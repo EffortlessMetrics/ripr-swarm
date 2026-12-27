@@ -123,6 +123,10 @@ fn a_result_local_gets_the_boundary_call_or_no_repair() -> Result<(), String> {
             None,
         ),
         (
+            "it('a', () => {\n  const r = area(2, [1].reduce((s) => {\n    const x = 1\n    return x\n  }, 0));\n  expect(r).toBe(2);\n});",
+            None,
+        ),
+        (
             "it('a', async () => { const p = area(2, 3); await expect(p).resolves.toBe(1); });",
             None,
         ),
@@ -220,8 +224,8 @@ fn a_test_without_room_for_a_second_check_gets_no_repair() -> Result<(), String>
         "it('a', () => { return expect(area(2, 3)).toBe(1); });",
         "it('a', () => { const r = area(2, 3); return expect(r).toBe(1); });",
         "it('a', () => { expect.assertions(1); expect(area(2, 3)).toBe(1); });",
-        "it('a', (tt) => { tt.plan(1); expect(area(2, 3)).toBe(1); });",
-        "it('a', (tt, done) => { tt.plan(1); expect(area(2, 3)).toBe(1); done(); });",
+        "it('a', async (tt: any, done: any): Promise<void> => {\n  const h = 3\n  tt.plan(1)\n  tt.assert.strictEqual(area(2, h), 1)\n});",
+        "function count() { expect.assertions(1); }\nbeforeEach(count);\nit('a', () => { expect(area(2, 3)).toBe(1); });",
         "beforeEach(() => { expect.assertions(1); });\nit('a', () => { expect(area(2, 3)).toBe(1); });",
     ] {
         assert_eq!(area(test)?, None, "{test}");
@@ -231,7 +235,8 @@ fn a_test_without_room_for_a_second_check_gets_no_repair() -> Result<(), String>
     for test in [
         "it('a', () => { const f = () => { return 2; }; f(); expect(area(2, 3)).toBe(1); });",
         "it('a', () => { const t = { plan: (n: number) => n }; t.plan(1); expect(area(2, 3)).toBe(1); });",
-        "const plans = { add: (tt) => tt };\nconst job = { plan: (n: number) => n };\nit('a', () => { plans.add(job); job.plan(1); expect(area(2, 3)).toBe(1); });",
+        "describe('x', () => { beforeEach(() => { expect.assertions(1); }); });\nit('a', () => { expect(area(2, 3)).toBe(1); });",
+        "it('a', () => { const e\u{301} = { plan: (n: number) => n }; e\u{301}.plan(1); expect(area(2, 3)).toBe(1); });",
         "it('a', () => { expect.hasAssertions(); expect(area(2, 3)).toBe(1); });",
         "it('a', () => { return Promise.resolve().then(() => { expect(area(2, 3)).toBe(1); }); });",
     ] {

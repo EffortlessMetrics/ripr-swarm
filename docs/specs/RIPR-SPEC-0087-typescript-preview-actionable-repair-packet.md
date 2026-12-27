@@ -312,7 +312,8 @@ that ineligibility and remains the sole packet-readiness authority.
 - **G-I. Room for one more assertion (#22152).** Outside `ErrorPath`, in the
   test the packet targets, an assertion that is itself returned (`return expect(area(2, 3)).toBe(1);`), or
   a test that states its number of assertions (`expect.assertions(1)`, also in a
-  `beforeEach` of the file, or `t.plan(1)` on a function parameter), fails the packet closed: a line added after the first never
+  `beforeEach` around it, or `t.plan(1)` where the assertion is one of `t`'s
+  own), fails the packet closed: a line added after the first never
   runs, and in the second it turns the test red. The analysis side states this in
   `typescript_oracle_second_check`. `expect.hasAssertions()`, and a block inside
   the returned value, leave room.

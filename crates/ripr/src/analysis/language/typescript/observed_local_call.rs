@@ -12,12 +12,13 @@ use super::parse::parse_on_worker;
 use super::{TypeScriptAssertion, TypeScriptOwner, TypeScriptTest, source_type_for};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    ArrowFunctionExpression, BindingIdentifier, CallExpression, Expression, Function,
-    IdentifierReference, ReturnStatement,
+    ArrowFunctionExpression, BindingIdentifier, BindingPattern, CallExpression, Expression,
+    Function, IdentifierReference, ReturnStatement, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, Span};
+use oxc_syntax::scope::ScopeFlags;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -144,22 +145,24 @@ fn whole_call<'a, 'b>(expression: &'b Expression<'a>) -> Option<(bool, &'b CallE
     }
 }
 
-/// `text` on one line. A line break inside a template or before a comment ends
-/// means something, so such text is refused.
+/// `text` on one line. In a template, before a comment ends and between two
+/// statements a line break means something, so such text is refused.
 fn one_line(text: &str) -> Option<String> {
     if !text.contains(['\n', '\r']) {
         return Some(text.to_string());
     }
-    (!text.contains(['`', '/', '\\']))
-        .then(|| text.lines().map(str::trim).collect::<Vec<_>>().join(" "))
+    let holds_code = ["`", "/", "\\", "=>", "function", "class", ") {", "){"]
+        .iter()
+        .any(|part| text.contains(part));
+    (!holds_code).then(|| text.lines().map(str::trim).collect::<Vec<_>>().join(" "))
 }
 
 /// For each of `checks`, why one more assertion after it cannot help its test:
 /// `returned` when nothing runs after it (`return expect(area(2, 3)).toBe(1);`),
 /// `counted` when the test states how many assertions it makes
-/// (`expect.assertions(1)`, `t.plan(1)`), `hook_counted` when a `beforeEach` of
-/// the file does. `expect.hasAssertions()` only asks for
-/// one. Each entry names its index in `checks`.
+/// (`expect.assertions(1)`, or `t.plan(1)` where the check is one of `t`'s own),
+/// `hook_counted` when a `beforeEach` around it does. `expect.hasAssertions()`
+/// only asks for one. Each entry names its index in `checks`.
 pub(super) fn second_checks(
     checks: &[(&TypeScriptTest, &TypeScriptAssertion)],
     sources: Option<&HashMap<PathBuf, String>>,
@@ -171,160 +174,232 @@ pub(super) fn second_checks(
     let mut found = Vec::new();
     for (path, indexes) in by_file {
         let source = sources.and_then(|files| files.get(path));
-        let each = source.is_some_and(|source| each_test_counts_assertions(source));
-        let file_code = std::cell::OnceCell::new();
-        let file_code = || {
-            file_code
-                .get_or_init(|| {
-                    source
-                        .map(|source| compact_code(source))
-                        .unwrap_or_default()
-                })
-                .as_str()
-        };
-        let mut returnable = Vec::new();
+        let hooks = source
+            .is_some_and(|source| source.contains("beforeEach") && source.contains("assertions"));
+        let mut open = Vec::new();
         for index in indexes {
             let (test, assertion) = checks[index];
-            if counts_assertions(&test.body_text, file_code) {
-                found.push((index, "counted"));
-            } else if each {
-                found.push((index, "hook_counted"));
-            } else if test.body_text.contains("return")
-                && let Some(at) = assertion.observed_start
-            {
-                returnable.push((index, at));
+            let body = &test.body_text;
+            match assertion.observed_start {
+                Some(at) => {
+                    if hooks
+                        || ["return", "assertions", "plan"]
+                            .iter()
+                            .any(|w| body.contains(w))
+                    {
+                        open.push((index, at));
+                    }
+                }
+                // A check that stands for a table row has no place of its own.
+                None => {
+                    if body.contains("assertions")
+                        && ts_mask_literals_and_comments(body).contains("expect.assertions(")
+                    {
+                        found.push((index, "counted"));
+                    }
+                }
             }
         }
         // One parse of the file answers for all of its tests.
         if let Some(source) = source
-            && !returnable.is_empty()
+            && !open.is_empty()
         {
-            let returned = parse_on_worker(path, source, move |file, source, allocator| {
+            let read = parse_on_worker(path, source, move |file, source, allocator| {
                 let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
-                returnable.retain(|(_, at)| {
-                    let mut finder = Returned {
-                        at: *at,
-                        returned: false,
-                    };
-                    finder.visit_program(&parsed.program);
-                    finder.returned
-                });
-                returnable
+                let mut counts = Counts::default();
+                counts.visit_program(&parsed.program);
+                open.into_iter()
+                    .filter_map(|(index, at)| {
+                        let mut place = Place {
+                            at,
+                            returned: false,
+                            root: None,
+                        };
+                        place.visit_program(&parsed.program);
+                        Some((index, counts.reason(&place)?))
+                    })
+                    .collect::<Vec<_>>()
             });
-            found.extend(
-                returned
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|(index, _)| (index, "returned")),
-            );
+            found.extend(read.unwrap_or_default());
         }
     }
     found
 }
 
-/// The code of `text` without literals, comments and white space.
-fn compact_code(text: &str) -> String {
-    ts_mask_literals_and_comments(text)
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect()
+/// The calls of one file that state a number of assertions.
+#[derive(Default)]
+struct Counts<'a> {
+    /// The functions around the current node, outermost first.
+    functions: Vec<Span>,
+    /// The function that calls `expect.assertions(...)`.
+    expected: Vec<Span>,
+    /// The function that calls `t.plan(...)`, with `t`.
+    planned: Vec<(Span, &'a str)>,
+    /// What a `beforeEach` runs, with the function around the hook.
+    hooks: Vec<(Option<Span>, Hook<'a>)>,
+    named: Vec<(&'a str, Span)>,
 }
 
-/// `beforeEach(() => { expect.assertions(1); })`, for any test of the file.
-fn each_test_counts_assertions(source: &str) -> bool {
-    if !source.contains("beforeEach") || !source.contains("assertions") {
-        return false;
-    }
-    let code = compact_code(source);
-    code.match_indices("beforeEach(").any(|(at, _)| {
-        let mut depth = 0i32;
-        let end = code[at..].find(|c: char| {
-            depth += i32::from(c == '(') - i32::from(c == ')');
-            c == ')' && depth == 0
-        });
-        end.is_some_and(|end| code[at..at + end].contains("expect.assertions("))
-    })
+enum Hook<'a> {
+    Inline(Span),
+    Named(&'a str),
 }
 
-fn counts_assertions<'c>(body: &str, file_code: impl Fn() -> &'c str) -> bool {
-    if !body.contains("assertions") && !body.contains("plan") {
-        return false;
-    }
-    let code = compact_code(body);
-    if code.contains("expect.assertions(") {
-        return true;
-    }
-    // `t.plan(1)`, where the runner hands `t` to the test: the name is a
-    // parameter of some function of the file, not an object of the test's own.
-    code.match_indices(".plan(").any(|(at, _)| {
-        let head = &code[..at];
-        let start = head
-            .rfind(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
-            .map_or(0, |before| before + 1);
-        let name = &head[start..];
-        !name.is_empty() && !head[..start].ends_with('.') && is_parameter(file_code(), name)
-    })
-}
-
-/// Whether some function in `code`, which holds no white space, has a parameter
-/// `name`: `(t)=>`, `(t,done)=>`, `(t:TestContext)=>`, `function(t){`, `t=>`.
-fn is_parameter(code: &str, name: &str) -> bool {
-    code.match_indices(name).any(|(at, _)| {
-        let after = &code[at + name.len()..];
-        let (head, bare) = match code[..at].strip_suffix("async") {
-            Some(head) => (head, true),
-            None => (&code[..at], false),
+impl<'a> Counts<'a> {
+    fn reason(&self, place: &Place<'a>) -> Option<&'static str> {
+        if place.returned {
+            return Some("returned");
+        }
+        let around = |span: &Span| place.is_in(*span);
+        if self.expected.iter().any(around)
+            || self
+                .planned
+                .iter()
+                .any(|(span, name)| around(span) && place.root == Some(*name))
+        {
+            return Some("counted");
+        }
+        let counts = |hook: &Hook<'_>| match hook {
+            Hook::Inline(span) => self.expected.contains(span),
+            Hook::Named(name) => self
+                .named
+                .iter()
+                .any(|(other, span)| other == name && self.expected.contains(span)),
         };
-        if after.starts_with("=>") {
-            return bare || head.ends_with(['(', ',']);
-        }
-        if bare || !head.ends_with(['(', ',']) || !after.starts_with([')', ',', ':']) {
-            return false;
-        }
-        let mut depth = 1i32;
-        let close = after.find(|c: char| {
-            depth += i32::from(c == '(') - i32::from(c == ')');
-            depth == 0
-        });
-        close.is_some_and(|close| {
-            let body = &after[close + 1..];
-            body.starts_with("=>") || body.starts_with('{')
-        })
-    })
+        self.hooks
+            .iter()
+            .any(|(scope, hook)| scope.as_ref().is_none_or(around) && counts(hook))
+            .then_some("hook_counted")
+    }
 }
 
-/// Whether the innermost statement list around `at` ends with a `return` that
-/// holds it. A block inside the returned value has room for one more line.
-struct Returned {
+impl<'a> Visit<'a> for Counts<'a> {
+    fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+        if let Some(id) = &function.id {
+            self.named.push((id.name.as_str(), function.span));
+        }
+        self.functions.push(function.span);
+        walk::walk_function(self, function, flags);
+        self.functions.pop();
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        self.functions.push(arrow.span);
+        walk::walk_arrow_function_expression(self, arrow);
+        self.functions.pop();
+    }
+
+    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+        if let BindingPattern::BindingIdentifier(id) = &declarator.id
+            && let Some(init) = &declarator.init
+        {
+            self.named
+                .push((id.name.as_str(), init.get_inner_expression().span()));
+        }
+        walk::walk_variable_declarator(self, declarator);
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        let callee = call.callee.get_inner_expression();
+        match callee {
+            Expression::StaticMemberExpression(access) => {
+                if let Some(function) = self.functions.last() {
+                    match access.property.name.as_str() {
+                        "assertions" if last_name(&access.object) == Some("expect") => {
+                            self.expected.push(*function);
+                        }
+                        "plan" => {
+                            if let Expression::Identifier(id) = access.object.get_inner_expression()
+                            {
+                                self.planned.push((*function, id.name.as_str()));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Expression::Identifier(id) if id.name == "beforeEach" => {
+                let hook = call.arguments.first().and_then(|argument| {
+                    match argument.as_expression()?.get_inner_expression() {
+                        Expression::Identifier(id) => Some(Hook::Named(id.name.as_str())),
+                        inline => Some(Hook::Inline(inline.span())),
+                    }
+                });
+                self.hooks
+                    .extend(hook.map(|hook| (self.functions.last().copied(), hook)));
+            }
+            _ => {}
+        }
+        walk::walk_call_expression(self, call);
+    }
+}
+
+/// `expect` of `expect` and of `t.expect`.
+fn last_name<'a>(expression: &Expression<'a>) -> Option<&'a str> {
+    match expression.get_inner_expression() {
+        Expression::Identifier(id) => Some(id.name.as_str()),
+        Expression::StaticMemberExpression(access) => Some(access.property.name.as_str()),
+        _ => None,
+    }
+}
+
+/// Where one check stands.
+struct Place<'a> {
     at: u32,
+    /// The innermost statement list around the check ends with a `return` that
+    /// holds it. A block inside the returned value has room for one more line.
     returned: bool,
+    /// `t` of `t.is(...)` and `t.assert.equal(...)`, for the call that takes the
+    /// checked value.
+    root: Option<&'a str>,
 }
 
-impl Returned {
-    fn holds(&self, span: Span) -> bool {
+impl Place<'_> {
+    fn is_in(&self, span: Span) -> bool {
         span.start <= self.at && self.at < span.end
     }
 }
 
-impl<'a> Visit<'a> for Returned {
+impl<'a> Visit<'a> for Place<'a> {
     fn visit_return_statement(&mut self, statement: &ReturnStatement<'a>) {
-        if self.holds(statement.span) {
+        if self.is_in(statement.span) {
             self.returned = true;
             walk::walk_return_statement(self, statement);
         }
     }
 
-    fn visit_function(&mut self, function: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
-        if self.holds(function.span) {
+    fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+        if self.is_in(function.span) {
             self.returned = false;
             walk::walk_function(self, function, flags);
         }
     }
 
     fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
-        if self.holds(arrow.span) {
+        if self.is_in(arrow.span) {
             self.returned &= arrow.expression;
             walk::walk_arrow_function_expression(self, arrow);
         }
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if !self.is_in(call.span) {
+            return;
+        }
+        if call
+            .arguments
+            .iter()
+            .any(|argument| self.is_in(argument.span()))
+        {
+            let mut object = call.callee.get_inner_expression();
+            while let Expression::StaticMemberExpression(access) = object {
+                object = access.object.get_inner_expression();
+            }
+            self.root = match object {
+                Expression::Identifier(id) => Some(id.name.as_str()),
+                _ => None,
+            };
+        }
+        walk::walk_call_expression(self, call);
     }
 }
