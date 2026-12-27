@@ -25,6 +25,7 @@ use ripr_contract::domain::language_capability::{
 use std::collections::BTreeMap;
 
 mod assertion_style;
+mod local_call;
 mod observed_value;
 
 /// The authority-boundary string carried by all TypeScript preview packets.
@@ -1869,6 +1870,49 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         boundary_parameters.as_ref(),
         evidence_value(finding, "typescript_oracle_nested_owner_call: "),
     );
+    // A shape that introduces a new call of the owner's own name, after a
+    // value-only oracle, is covered by the producer's proof that the name's
+    // import is its sole binding in the oracle's file, when the packet
+    // targets that same file.
+    let file_bound_owner = callable.is_some()
+        && callable == typescript_owner_name(finding)
+        && single_evidence_value(finding, "typescript_repair_file_binding: ") == callable
+        && proof_ref
+            .and_then(|reference| proof_row(finding, reference))
+            .is_some_and(|row| row.file == related_test.file);
+    let target_shape = match missing_discriminator.as_deref() {
+        Some(discriminator) => {
+            let facts = local_call::BoundaryFacts {
+                finding,
+                discriminator,
+                input: boundary_input.as_ref(),
+                parameters: boundary_parameters.as_ref(),
+            };
+            if is_plain_identifier(original) && finding.probe.family != ProbeFamily::ErrorPath {
+                // A local's call may name other locals of its own test.
+                let own_test = proof_ref
+                    .and_then(|reference| proof_row(finding, reference))
+                    .is_some_and(|row| std::ptr::eq(row, related_test));
+                let target = callable.filter(|name| {
+                    file_bound_owner
+                        && (own_test
+                            || single_evidence_value(finding, "typescript_oracle_local_call: ")
+                                .is_some_and(|call| {
+                                    names_only(call.trim_start_matches("await "), name)
+                                }))
+                });
+                local_call::judge_local_call(
+                    &facts,
+                    target_shape,
+                    target,
+                    typescript_owner_name(finding),
+                )
+            } else {
+                local_call::refuse_keyword_miss(&facts, target_shape, observed, callable)
+            }
+        }
+        None => target_shape,
+    };
     let target_shape = refuse_boundary_on_local(
         finding,
         target_shape,
@@ -1876,39 +1920,6 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         missing_discriminator.as_deref(),
         callable,
     );
-    // #21888: a complete packet would ask for `ser("a")` where the missing check
-    // is `value == null`, a call that both versions answer alike.
-    let target_shape = match (
-        target_shape,
-        typescript_boundary_keyword_fact(finding),
-        missing_discriminator.as_deref(),
-    ) {
-        (TargetAssertionShape::Observed { shape }, Some((index, values)), Some(discriminator)) => {
-            // The shape repeats the owner call inside `!ser("c")`,
-            // `ser("c") === false` or `ser("c") as T`, so judge that call.
-            let call = match observed_owner_value(observed, callable) {
-                ObservedOwnerValue::Text(text) => {
-                    value_preserving_core(&text).and_then(parse_static_call_expression)
-                }
-                ObservedOwnerValue::NotWholeOwnerCall => None,
-            };
-            match call.filter(|call| {
-                call_callee_is_owner(&call.callee, callable)
-                    && argument_equals_none(call, index, values)
-            }) {
-                Some(call) => TargetAssertionShape::Unreachable {
-                    shape: format!(
-                        "expect({}(/* boundary input for {discriminator} */)).toBe(expected)",
-                        call.callee
-                    ),
-                    observed_call: observed.to_string(),
-                    discriminator: discriminator.to_string(),
-                },
-                None => TargetAssertionShape::Observed { shape },
-            }
-        }
-        (shape, _, _) => shape,
-    };
     if unresolved_owner
         && !matches!(
             target_shape,
@@ -2019,21 +2030,13 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
                 .to_string(),
         )
     } else {
-        target_shape.packet_ineligibility_reason()
+        target_shape
+            .packet_ineligibility_reason()
+            .or_else(|| local_call::no_room_for_a_second_check(finding))
     };
     // A value-only assertion such as expect(result) introduces no callable.
     // Any eligible route that does introduce or borrow a call must carry the
     // declaration proof for this precise oracle and callable.
-    // A shape that introduces a new call of the owner's own name, after a
-    // value-only oracle, is covered by the producer's proof that the name's
-    // import is its sole binding in the oracle's file, when the packet
-    // targets that same file.
-    let file_bound_owner = callable.is_some()
-        && callable == typescript_owner_name(finding)
-        && single_evidence_value(finding, "typescript_repair_file_binding: ") == callable
-        && proof_ref
-            .and_then(|reference| proof_row(finding, reference))
-            .is_some_and(|row| row.file == related_test.file);
     if target_ineligibility.is_none()
         && !witnessed
         && !(is_plain_identifier(original)

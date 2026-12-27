@@ -138,6 +138,7 @@ mod fast_check;
 #[cfg(test)]
 mod fast_check_tests;
 mod named_object_calls;
+mod observed_local_call;
 mod passed_closure_guard;
 mod push_argument_guard;
 mod returned_member_effect;

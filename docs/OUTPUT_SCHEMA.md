@@ -4003,6 +4003,11 @@ JSON fields:
   the compared value is a local the owner sets itself. A call argument equal
   to the boundary literal is then not shown to hit it, so the packet fails
   closed with the boundary placeholder.
+  A result held in a local (#22152): `const r = area(2, 3); expect(r)` is
+  judged by the call `r` holds, so the shape is the boundary call
+  (`expect(area(10, 3)).toBe(expected)`) or the packet fails closed. It also
+  fails closed when the related assertion is returned or the test states its
+  number of assertions.
 - `perl_preview_card` is an additive optional object for Perl preview findings
   that already have strict fact-packet evidence, canonical gap identity,
   related-test evidence, missing discriminator evidence, verify-command

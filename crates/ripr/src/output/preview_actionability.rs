@@ -261,8 +261,14 @@ pub(crate) fn projected_preview_actionability_evidence(finding: &Finding) -> Vec
     let witness = super::typescript_packet_projection::selected_call_witness(finding);
     let public_lines = finding.evidence.iter().filter(|line| {
         Some(line.as_str()) != witness
-                // Producer-internal binding proof for packet projection.
-                && !line.starts_with("typescript_repair_file_binding: ")
+                // Producer-internal facts for packet projection.
+                && ![
+                    "typescript_repair_file_binding: ",
+                    "typescript_oracle_local_call: ",
+                    "typescript_oracle_second_check: ",
+                ]
+                .iter()
+                .any(|prefix| line.starts_with(prefix))
     });
     let Some(actionability) =
         preview_actionability_for(finding).filter(|row| row.repair_packet_ready)

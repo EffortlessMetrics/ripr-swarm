@@ -1112,6 +1112,28 @@ fn a_keyword_boundary_names_the_argument_it_reads() {
         fact("  value = first;", old, line, "value == null"),
         Some(None)
     );
+    // Another `value` in a block that ends before the comparison (#22166).
+    for block in [
+        "  for (const value of ['z']) { if (value === first) { return true; } }",
+        "  { const value = first; log(value); }",
+    ] {
+        assert_eq!(
+            fact(block, old, line, "value == null"),
+            named("null", "undefined"),
+            "{block}"
+        );
+    }
+    for block in [
+        "  for (const other of ['z']) { value = other; }",
+        "  { var value = first; }",
+        "  { const value = first; } value = first;",
+    ] {
+        assert_eq!(
+            fact(block, old, line, "value == null"),
+            Some(None),
+            "{block}"
+        );
+    }
     // The module on disk is not the diff's post-image.
     let stale = "export function keep(value: unknown): boolean {\n  return value === 'a';\n}\n";
     let owners = extract_owners(Path::new("src/keep.ts"), stale);

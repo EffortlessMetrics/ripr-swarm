@@ -1,0 +1,180 @@
+//! RIPR-SPEC-0087 / #22152, #22166: the repair for a boundary change must not
+//! repeat the assertion the test already makes on a result held in a local,
+//! and must not go where a second assertion never runs or breaks the test.
+
+#![cfg(feature = "lang-typescript")]
+
+use serde_json::Value;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Workspace(PathBuf);
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String> {
+    let path = root.join(relative);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("mkdir {}: {error}", parent.display()))?;
+    }
+    fs::write(&path, contents).map_err(|error| format!("write {}: {error}", path.display()))
+}
+
+/// The assertion the finished repair asks for, or `None` when no finding of the
+/// change is ready. The changed line is the first one of the body.
+fn ready_shape(head: &str, old: &str, new: &str, test: &str) -> Result<Option<String>, String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "ripr-ts-result-local-repair-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&root).map_err(|error| format!("mkdir {}: {error}", root.display()))?;
+    let workspace = Workspace(root);
+    let root = &workspace.0;
+    write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
+    write_file(
+        root,
+        "package.json",
+        r#"{"type":"module","scripts":{"test":"vitest run"},"devDependencies":{"vitest":"*"}}"#,
+    )?;
+    let tail = "    return 1;\n  }\n  return 2;\n}\n";
+    write_file(root, "src/m.ts", &format!("{head}\n  {new}\n{tail}"))?;
+    write_file(root, "test/m.test.ts", test)?;
+    write_file(
+        root,
+        "change.diff",
+        &format!(
+            "diff --git a/src/m.ts b/src/m.ts\n--- a/src/m.ts\n+++ b/src/m.ts\n@@ -1,3 +1,3 @@\n {head}\n-  {old}\n+  {new}\n     return 1;\n"
+        ),
+    )?;
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .args(["check", "--quiet", "--format", "json", "--root"])
+        .arg(root)
+        .arg("--diff")
+        .arg(root.join("change.diff"))
+        .output()
+        .map_err(|error| format!("spawn ripr check: {error}"))?;
+    let report: Value = serde_json::from_slice(&output.stdout).map_err(|error| {
+        format!(
+            "ripr check exited {}: {error}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        )
+    })?;
+    let [finding] = report["findings"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+    else {
+        return Err(format!("expected one finding: {report}"));
+    };
+    // A wrong class would make every "no repair" row pass for nothing.
+    if finding["classification"] != "weakly_exposed" {
+        return Err(format!("the change must read weakly_exposed: {finding}"));
+    }
+    if finding["preview_actionability"]["repair_packet_ready"] != true {
+        return Ok(None);
+    }
+    finding["typescript_repair_packet"]["assertion_shape"]
+        .as_str()
+        .map(|shape| Some(shape.to_string()))
+        .ok_or_else(|| format!("a ready repair without a shape: {finding}"))
+}
+
+const AREA: &str = "export function area(w: number, h: number): number {";
+const IMPORT: &str = "import { expect, it } from 'vitest';\nimport { area } from '../src/m';\n";
+
+fn area(test: &str) -> Result<Option<String>, String> {
+    ready_shape(
+        AREA,
+        "if (w < 10) {",
+        "if (w <= 10) {",
+        &format!("{IMPORT}{test}\n"),
+    )
+}
+
+#[test]
+fn a_result_local_gets_the_boundary_call_or_no_repair() -> Result<(), String> {
+    let boundary = Some("expect(area(10, 3)).toBe(expected)".to_string());
+    let rows = [
+        // The same call inside the assertion is the control.
+        (
+            "it('a', () => { expect(area(2, 3)).toBe(1); });",
+            boundary.clone(),
+        ),
+        (
+            "it('a', () => { const r = area(2, 3); expect(r).toBe(1); });",
+            boundary.clone(),
+        ),
+        (
+            "it('a', () => {\n  const r = area(\n    2,\n    3,\n  );\n  expect(r).toBe(1);\n});",
+            boundary,
+        ),
+        (
+            "it('a', () => { const r = area(2, 3) + 1; expect(r).toBe(2); });",
+            None,
+        ),
+        (
+            "it('a', () => { const { r } = { r: area(2, 3) }; expect(r).toBe(1); });",
+            None,
+        ),
+    ];
+    for (test, wanted) in rows {
+        assert_eq!(area(test)?, wanted, "{test}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_keyword_boundary_reads_the_call_behind_the_local() -> Result<(), String> {
+    let keyword = |call: &str| {
+        ready_shape(
+            "export function ser(value: unknown): number {",
+            "if (value === 'z') {",
+            "if (value === null) {",
+            &format!(
+                "import {{ expect, it }} from 'vitest';\nimport {{ ser }} from '../src/m';\nit('a', () => {{ const r = {call}; expect(r).toBe(2); }});\n"
+            ),
+        )
+    };
+    assert_eq!(keyword("ser('c')")?, None);
+    // A name may hold one of the two values.
+    assert_eq!(
+        keyword("ser(process.env.NAME)")?,
+        Some("expect(r).toBe(expected)".to_string())
+    );
+    Ok(())
+}
+
+#[test]
+fn a_test_without_room_for_a_second_check_gets_no_repair() -> Result<(), String> {
+    for test in [
+        "it('a', () => { return expect(area(2, 3)).toBe(1); });",
+        "it('a', () => { const r = area(2, 3); return expect(r).toBe(1); });",
+        "it('a', () => { expect.assertions(1); expect(area(2, 3)).toBe(1); });",
+    ] {
+        assert_eq!(area(test)?, None, "{test}");
+    }
+    // A `return` elsewhere, a count that is only a minimum, and a block inside
+    // the returned value all leave room.
+    for test in [
+        "it('a', () => { const f = () => { return 2; }; f(); expect(area(2, 3)).toBe(1); });",
+        "it('a', () => { expect.hasAssertions(); expect(area(2, 3)).toBe(1); });",
+        "it('a', () => { return Promise.resolve().then(() => { expect(area(2, 3)).toBe(1); }); });",
+    ] {
+        assert_eq!(
+            area(test)?,
+            Some("expect(area(10, 3)).toBe(expected)".to_string()),
+            "{test}"
+        );
+    }
+    Ok(())
+}

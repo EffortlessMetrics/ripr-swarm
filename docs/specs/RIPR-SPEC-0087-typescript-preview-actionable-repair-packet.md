@@ -271,8 +271,7 @@ that ineligibility and remains the sole packet-readiness authority.
   default may replace, an argument that is left out, any other spelling of a
   value (`NaN`, `1.0`, a template, `[1]`), an argument behind one that is no plain literal and holds
   `/`, `<` or a backtick (its commas may hide the position), a call with type
-  arguments, a result
-  held in a local (`const r = ser("c"); expect(r)`), and an edit of the operator.
+  arguments, and an edit of the operator.
   A plain-identifier boundary (`amount == threshold`, #4759) is judged only
   through `typescript_boundary_parameters` evidence naming both sides: the
   observed integer-literal arguments at those positions decide hit or miss,
@@ -289,6 +288,16 @@ that ineligibility and remains the sole packet-readiness authority.
   evidence, #20482) also fails closed with the placeholder: an argument equal
   to the boundary literal is not shown to reach the comparison
   (`const half = ms / 2; if (half >= 3600000)` under `f(3_600_000)`).
+  A result held in a local (`const r = area(2, 3); expect(r).toBe(1)`, #22152,
+  #22166) is judged by the call that the analysis side states in
+  `typescript_oracle_local_call`, by all the rules above. `expect(r)` stays the
+  shape only while that call is not shown to miss the comparison. A boundary
+  call is derived from it (`expect(area(10, 3))`) only where
+  `typescript_repair_file_binding` says the packet's test file binds the name
+  to the owner once, the assertion does not wait through `.resolves` or
+  `.rejects`, and, for another test of the file, the call holds only literals.
+  Otherwise, and where the local holds anything but one whole owner call, the
+  packet fails closed with the boundary placeholder.
 
 - **G-H. Refused strong effect observer (#7514).** For `SideEffect` and
   `CallDeletion`, a selected strong oracle whose typed observation state is
@@ -299,13 +308,21 @@ that ineligibility and remains the sole packet-readiness authority.
   report that an effect-observing assertion is needed. This does not change
   weaker-oracle strengthening, other probe families, or classification.
 
-If G-A through G-H all hold, the finding has *exactly* the evidence the Rust
+- **G-I. Room for one more assertion (#22152).** Outside `ErrorPath`, a related
+  assertion that is itself returned (`return expect(area(2, 3)).toBe(1);`), or
+  a test that states its number of assertions (`expect.assertions(1)`, a
+  `t.plan(1)`), fails the packet closed: a line added after the first never
+  runs, and in the second it turns the test red. The analysis side states this in
+  `typescript_oracle_second_check`. `expect.hasAssertions()`, and a block inside
+  the returned value, leave room.
+
+If G-A through G-I all hold, the finding has *exactly* the evidence the Rust
 packet requires except the four projection fields named in §3. PR 7 produces
 those four fields, builds the `GapRecord`, and calls the shared validator.
 
 ### 1.3 Result of the gate
 
-- Validator `Ok(())` **and** G-A–G-H hold ⇒ set
+- Validator `Ok(())` **and** G-A–G-I hold ⇒ set
   `repair_packet_ready: true`, set `actionability_category:
   "complete_repair_packet"`, set `gap_state: "actionable"`, clear
   `missing_actionability_fields` to `[]`. `authority_boundary` stays
