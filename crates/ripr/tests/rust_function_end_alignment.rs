@@ -154,7 +154,13 @@ fn a_test_module_after_an_edited_method_adds_no_finding() -> Result<(), String> 
     assert_append_adds_nothing(METHOD, &helper, 5)?;
     // A test is often named after what it tests.
     let named = module.replace("fn scales()", "fn scaled()");
-    assert_append_adds_nothing(METHOD, &named, 5)
+    assert_append_adds_nothing(METHOD, &named, 5)?;
+    let other_type = "pub struct W(pub u64);\nimpl W {\n    pub fn scaled(&self) -> u64 {\n        self.0 + 7\n    }\n}\n";
+    let found = checked(METHOD, &format!("{}{other_type}", edited(METHOD)))?;
+    if found.added.contains(&5) && found.probes.iter().all(|(line, _)| *line != 5) {
+        return Ok(());
+    }
+    Err(format!("{:?}, git added {:?}", found.probes, found.added))
 }
 
 /// The free function's old line `x * 2` was also reported beside its edit.
@@ -420,5 +426,30 @@ fn a_function_emptied_beside_a_new_namesake_is_still_reported() -> Result<(), St
     let full = |factor: u8| format!("    let v = x + 1;\n    c.set(v * {factor});\n");
     let before = store("unix", &full(2));
     let after = format!("{}{}", store("windows", &full(3)), store("unix", ""));
-    assert_reports(&before, &after, 7)
+    assert_reports(&before, &after, 7)?;
+    // An unchanged test of the same name is neither of the two.
+    let test = "#[cfg(test)]\nmod tests {\n    #[wasm_bindgen_test]\n    fn store() {\n        super::store(&std::cell::Cell::new(1), 2);\n    }\n}\n";
+    assert_reports(&format!("{before}{test}"), &format!("{after}{test}"), 7)
+}
+
+/// The old text went to a function of the same name in another place, and its
+/// own function is empty below, under its old name or a new one.
+#[test]
+fn a_function_emptied_below_a_namesake_elsewhere_is_still_reported() -> Result<(), String> {
+    let store = |owner: &str, name: &str, body: &str| {
+        format!("{owner} {{\n    fn {name}() {{\n{body}    }}\n}}\n")
+    };
+    let full = |factor: u8| format!("        let n = 2;\n        crate::bump(n * {factor});\n");
+    let types = "pub struct A;\npub struct B;\n";
+    let before = format!("{types}{}", store("impl A", "store", &full(3)));
+    for name in ["store", "save"] {
+        let empty = store("impl A", name, "");
+        let other = store("impl B", "store", &full(4));
+        assert_reports(&before, &format!("{types}{other}{empty}"), 10)?;
+        let test = other
+            .replace("impl B {", "#[cfg(test)]\nmod tests {")
+            .replace("    fn", "    #[test]\n    fn");
+        assert_reports(&before, &format!("{types}{test}{empty}"), 12)?;
+    }
+    Ok(())
 }

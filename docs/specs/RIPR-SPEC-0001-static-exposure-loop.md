@@ -1497,14 +1497,15 @@ all of the following hold:
 
 - below the last unchanged line above the function's end, the first old line
   that Git matched further down starts the rest of the same old function. The
-  same function means that the two have one name and the new file has no more
-  functions of that name than the old one, tests not counted, or that the
-  unchanged line above is
-  inside it on both sides and no function of the new file has the old name. A
-  helper pulled out above `scaled` is not `scaled`, and a second `store` is not
-  the first. Limits: two functions of one name that trade places are not told
-  apart, and when code appended after the function adds another function of its
-  name that is not a test, the function's end stays as Git showed it;
+  same function means one of two things. Either the two have the same name,
+  modules and `impl`, and the new file has no more functions there under that
+  name than the old one. Or only the name differs, the unchanged line above is
+  inside the function on both sides, and no function of the new file has the old
+  name. A helper pulled out above `scaled` is not `scaled`, a second `store` is
+  not the first, and neither is a `store` of another type or a test named
+  `store`. Limits: two functions of one name and place that trade places are not
+  told apart, and beside an added twin (another `#[cfg]`) or in an `impl` that
+  changed its type, the function's end stays as Git showed it;
 - every old line from there to the old function's end is unchanged text, and the
   new function ends with exactly those lines;
 - both files parse, and the old file can be rebuilt from the diff.
