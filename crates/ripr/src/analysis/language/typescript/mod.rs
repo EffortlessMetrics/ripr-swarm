@@ -384,6 +384,7 @@ mod suite_value;
 mod suite_value_tests;
 mod tests_extract;
 #[cfg(test)]
+mod tests_extract_chained_if_perf_tests;
 mod tests_extract_tests;
 mod throw_boundary_guard;
 #[cfg(test)]

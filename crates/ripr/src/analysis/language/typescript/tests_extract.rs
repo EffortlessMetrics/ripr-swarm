@@ -8072,14 +8072,44 @@ pub(crate) fn detect_conditional_assertion_credit(
 /// first/last-line range (#8714 review): a line-range check credits
 /// `if (flag) {} expect(...)` when the empty branch and the assertion share
 /// one line, while the probe reads the branch body's real content.
+/// A braceless `if (a) if (b) …` link: the inner `if` is the whole
+/// consequent and no `else` arm exists. Probing it re-walks the tail at
+/// every level (#20756); recursion into the inner `if` already finds any
+/// credited assertion deeper in the chain.
+fn braceless_if_chain_consequent(
+    consequent: &Statement<'_>,
+    alternate: &Option<Statement<'_>>,
+) -> bool {
+    matches!(consequent, Statement::IfStatement(_)) && alternate.is_none()
+}
+
+/// One `else if (x) {}` link before the next arm. The immediate consequent
+/// is empty, so the probe need only run when a later arm might hold an
+/// assertion on this same condition line.
+fn else_if_chain_link(alternate: &Statement<'_>) -> bool {
+    let Statement::IfStatement(inner) = alternate else {
+        return false;
+    };
+    let Statement::BlockStatement(block) = &inner.consequent else {
+        return false;
+    };
+    block.body.is_empty() && inner.alternate.is_some()
+}
+
 fn branch_statements_hold_assertion(
     statements: &[Statement<'_>],
     source: &SourceText<'_>,
-    sample: &CreditSites<'_>,
+    sample: &mut CreditSites<'_>,
 ) -> bool {
-    match sample.bindings {
-        Some(bindings) => statements_collect_assertion_probe_with(statements, source, bindings),
-        None => statements_collect_assertion_probe(statements, source),
+    match statements {
+        [single] => sample.holds_assertion_cached(single, source),
+        [] => false,
+        _ => match sample.bindings {
+            Some(bindings) => {
+                super::oracle::statements_collect_assertion_probe_with(statements, source, bindings)
+            }
+            None => super::oracle::statements_collect_assertion_probe(statements, source),
+        },
     }
 }
 
@@ -8097,6 +8127,10 @@ struct CreditSites<'b> {
     /// the runner-global bindings only.
     bindings: Option<&'b TypeScriptAssertionBindings>,
     covered: &'b [std::ops::Range<usize>],
+    /// Memoizes [`branch_statements_hold_assertion`] per statement span so a
+    /// deep chain of braceless `if`s or `else if`s is not re-walked at every
+    /// level (#20756).
+    holds_probe_cache: std::collections::HashMap<u32, bool>,
 }
 
 impl CreditSites<'_> {
@@ -8126,6 +8160,26 @@ impl CreditSites<'_> {
             sites: self.sites,
         })
     }
+
+    fn holds_assertion_cached(&mut self, stmt: &Statement<'_>, source: &SourceText<'_>) -> bool {
+        let key = stmt.span().start;
+        if let Some(&held) = self.holds_probe_cache.get(&key) {
+            return held;
+        }
+        let held = match self.bindings {
+            Some(bindings) => super::oracle::statements_collect_assertion_probe_with(
+                std::slice::from_ref(stmt),
+                source,
+                bindings,
+            ),
+            None => super::oracle::statements_collect_assertion_probe(
+                std::slice::from_ref(stmt),
+                source,
+            ),
+        };
+        self.holds_probe_cache.insert(key, held);
+        held
+    }
 }
 
 /// Recursive statement walk mirroring the collection walker: blocks,
@@ -8143,11 +8197,44 @@ fn find_conditional_assertion_credit(
 ) {
     // Statements after an unconditional exit are dead; the collector withholds
     // their assertions, so no live conditional credit can sit there.
-    let live_len = statements
-        .iter()
-        .position(super::oracle::statement_completes_abruptly)
-        .map_or(statements.len(), |index| index + 1);
+    let live_len = if statements.len() <= 1 {
+        // A one-statement slice is common when recursing into a braceless
+        // `if` chain; `position` would call `statement_completes_abruptly` on
+        // the whole nested tail at every level (#20756).
+        statements.len()
+    } else {
+        statements
+            .iter()
+            .position(super::oracle::statement_completes_abruptly)
+            .map_or(statements.len(), |index| index + 1)
+    };
     let statements = &statements[..live_len];
+    if let [stmt] = statements
+        && let Statement::IfStatement(if_stmt) = stmt
+        && constant_condition_value(&if_stmt.test).is_none()
+    {
+        if braceless_if_chain_consequent(&if_stmt.consequent, &if_stmt.alternate) {
+            find_conditional_assertion_credit(
+                std::slice::from_ref(&if_stmt.consequent),
+                source,
+                raw,
+                sample,
+            );
+            return;
+        }
+        if let Some(alternate) = &if_stmt.alternate
+            && else_if_chain_link(alternate)
+        {
+            find_conditional_assertion_credit(
+                std::slice::from_ref(&if_stmt.consequent),
+                source,
+                raw,
+                sample,
+            );
+            find_conditional_assertion_credit(std::slice::from_ref(alternate), source, raw, sample);
+            return;
+        }
+    }
     for (index, stmt) in statements.iter().enumerate() {
         let span = stmt.span();
         if sample
@@ -8227,17 +8314,28 @@ fn find_conditional_assertion_credit(
                         sample,
                     ),
                     None => {
-                        let consequent_holds = branch_statements_hold_assertion(
-                            std::slice::from_ref(&if_stmt.consequent),
-                            source,
-                            sample,
-                        );
-                        let alternate_holds = if_stmt.alternate.as_ref().is_some_and(|alternate| {
+                        let consequent_holds = if braceless_if_chain_consequent(
+                            &if_stmt.consequent,
+                            &if_stmt.alternate,
+                        ) {
+                            false
+                        } else {
                             branch_statements_hold_assertion(
-                                std::slice::from_ref(alternate),
+                                std::slice::from_ref(&if_stmt.consequent),
                                 source,
                                 sample,
                             )
+                        };
+                        let alternate_holds = if_stmt.alternate.as_ref().is_some_and(|alternate| {
+                            if else_if_chain_link(alternate) {
+                                false
+                            } else {
+                                branch_statements_hold_assertion(
+                                    std::slice::from_ref(alternate),
+                                    source,
+                                    sample,
+                                )
+                            }
                         });
                         if consequent_holds || alternate_holds {
                             let condition = snippet_for_span(
