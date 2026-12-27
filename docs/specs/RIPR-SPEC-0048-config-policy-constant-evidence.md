@@ -252,7 +252,7 @@ evaluates the test's assertion on each result.
     diff, with today's tests and doc examples in it, and the rule of the next
     bullet is asked there again. An import of the standard library does not
     count (unless the workspace has a module of that name), and one of a capitalised name only when that name is relevant. A file
-    is one of tests when a test-only `mod` mounts it, when it stands in `tests/`
+    is one of tests when a test-only `mod` mounts it, when it opens with `#![cfg(test)]`, when it stands in `tests/`
     or when the manifest declares it a test target, whatever its name. The
     answer is no when the old project cannot be put back or has no place for the
     test, when no test-only module holds the test and a relevant import or a

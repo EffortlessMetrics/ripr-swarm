@@ -20,7 +20,10 @@ use crate::analysis::facts::{FunctionSummary, RustIndex, TestSummary};
 use crate::analysis::rust_index::build_analysis_index_from_loaded_files;
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use crate::analysis::syntax::ra::has_test_attribute;
-use ra_ap_syntax::{AstNode, SyntaxNode, ast, ast::HasName};
+use ra_ap_syntax::{
+    AstNode, SyntaxNode, ast,
+    ast::{HasAttrs, HasName},
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -177,7 +180,8 @@ impl Changed {
                 function
                     .name()
                     .is_some_and(|name| name.text() == test.name.as_str())
-                    && !stands_in_a_test_only_item(function.syntax())
+                    && function.attrs().next().is_some()
+                    && !stands_in_a_test_only_module(function.syntax())
             })
             .any(|function| {
                 let around = enclosing(function.syntax());
@@ -270,14 +274,16 @@ fn qualifiers(source: &str) -> Option<BTreeSet<String>> {
 }
 
 /// Whether `file` is in no build but that of the tests: an integration test, or
-/// a file mounted by a test-only `mod`. A name such as `load_test.rs` says
-/// nothing.
+/// a file with a test-only gate, at its `mod` or of its own. A name such as
+/// `load_test.rs` says nothing.
 fn is_test_only(file: &Path, index: &RustIndex) -> bool {
     integration_test_root(index, file)
         || index.files().get(file).is_some_and(|facts| {
             let mounts = &facts.role_provenance;
             mounts.earliest_unresolved_reason.is_none()
                 && mounts.edges.iter().any(|edge| edge.requires_test)
+                || parse_clean_source_file_memoized(&facts.source)
+                    .is_some_and(|parse| is_gated(parse.tree().syntax()))
         })
 }
 
@@ -446,12 +452,19 @@ fn stands_in_a_module(item: &SyntaxNode) -> bool {
     })
 }
 
-/// Whether `item` or a module around it is gated on a test build.
-fn stands_in_a_test_only_item(item: &SyntaxNode) -> bool {
-    let attributes = item
-        .ancestors()
-        .flat_map(|around| around.children().filter_map(ast::Attr::cast));
+/// Whether `item` is gated on a test build before it or, for a module or a
+/// file, inside it.
+fn is_gated(item: &SyntaxNode) -> bool {
+    let body = ast::Module::cast(item.clone()).and_then(|module| module.item_list());
+    let inner = body.iter().flat_map(|body| body.syntax().children());
+    let attributes = item.children().chain(inner).filter_map(ast::Attr::cast);
     attributes_require_test(attributes.map(|attribute| attribute.syntax().text().to_string()))
+}
+
+/// Whether a module around `item` is gated on a test build. A gate of the item
+/// itself leaves the imports beside it in every build.
+fn stands_in_a_test_only_module(item: &SyntaxNode) -> bool {
+    item.ancestors().skip(1).any(|around| is_gated(&around))
 }
 
 /// The outermost items under `file` that only a test build has.
@@ -463,10 +476,8 @@ fn tests_in(file: &SyntaxNode) -> Vec<SyntaxNode> {
         if !stands_in_a_module(node) || found.last().is_some_and(inside) {
             continue;
         }
-        let attributes = node.children().filter_map(ast::Attr::cast);
-        if attributes_require_test(
-            attributes.map(|attribute| attribute.syntax().text().to_string()),
-        ) || matches!(&item, ast::Item::Fn(function) if has_test_attribute(function))
+        if is_gated(node)
+            || matches!(&item, ast::Item::Fn(function) if has_test_attribute(function))
         {
             found.push(node.clone());
         }

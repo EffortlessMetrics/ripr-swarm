@@ -1291,6 +1291,14 @@ fn the_old_project_has_the_tests_of_today() -> Result<(), String> {
             unit(10)
         )
     };
+    let gated = |import: &str| format!("#![cfg(test)]\nuse {import};\n{}", unit(10));
+    let mounts = |module: &str| format!("{mods}pub use self::{module}::scale;\nmod checks;\n");
+    let within = |module: &str, import: &str| {
+        format!(
+            "{mods}pub use self::{module}::scale;\nmod tests {{\n    #![cfg(test)]\n    use {import};\n{}}}\n",
+            unit(10)
+        )
+    };
     let below = |root: &str| {
         format!(
             "use {root}::rates::scale;\npub fn one() -> u32 {{\n    scale(1)\n}}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n{}}}\n",
@@ -1387,6 +1395,60 @@ fn the_old_project_has_the_tests_of_today() -> Result<(), String> {
             ],
             String::new(),
             true,
+        ),
+        (
+            "a file that gates itself and only turns its import",
+            vec![
+                ("src/lib.rs", mounts("rates"), mounts("rates")),
+                ("src/rates.rs", plain(3), plain(5)),
+                (
+                    "src/checks.rs",
+                    gated("crate::rates::scale"),
+                    gated("crate::scale"),
+                ),
+            ],
+            String::new(),
+            true,
+        ),
+        (
+            "a file that gates itself beside a turned re-export",
+            vec![
+                ("src/lib.rs", mounts("tw"), mounts("rates")),
+                ("src/rates.rs", plain(3), plain(5)),
+                (
+                    "src/checks.rs",
+                    gated("crate::rates::scale"),
+                    gated("crate::scale"),
+                ),
+            ],
+            String::new(),
+            false,
+        ),
+        (
+            "a module that gates itself and only turns its import",
+            vec![
+                (
+                    "src/lib.rs",
+                    within("rates", "crate::rates::scale"),
+                    within("rates", "crate::scale"),
+                ),
+                ("src/rates.rs", plain(3), plain(5)),
+            ],
+            String::new(),
+            true,
+        ),
+        (
+            "a module that gates itself beside a turned re-export",
+            vec![
+                (
+                    "src/lib.rs",
+                    within("tw", "crate::rates::scale"),
+                    within("rates", "crate::scale"),
+                ),
+                ("src/rates.rs", plain(3), plain(5)),
+            ],
+            String::new(),
+            false,
         ),
         (
             "a test in a module of that one",
