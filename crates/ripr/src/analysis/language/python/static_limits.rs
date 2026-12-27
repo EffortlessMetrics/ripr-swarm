@@ -1046,6 +1046,19 @@ fn prefix_step(
             return PrefixStep::HidesRest;
         }
         if byte == b'\'' || byte == b'"' {
+            // A field of a single-line f-string that contains the f-string's
+            // own quote is the 3.12 same-quote nest the pairing cannot
+            // follow (#9230): hide the rest rather than inventing a nested
+            // string. Newlines are not in a PrefixScan prefix (one physical
+            // line).
+            if let Some(literal) = stack.last()
+                && literal.formatted
+                && !literal.triple
+                && literal.in_field
+                && byte == literal.quote
+            {
+                return PrefixStep::HidesRest;
+            }
             if settled_only && at + 2 >= bytes.len() {
                 return PrefixStep::LeansOnEnd;
             }
@@ -1054,19 +1067,16 @@ fn prefix_step(
             // A single-line f-string whose quote pairing cannot be followed
             // (3.12 same-quote nesting in a field, a newline in a field)
             // hides what follows: a miss, never an invented call (#9230).
+            // An incomplete prefix that is not yet ambiguous still enters
+            // the literal: later `{x}` fields of `f"{x}{x}..."` are settled
+            // one character at a time instead of re-scanning the opening
+            // quote on every growing prefix (#20753).
             if !triple && formatted {
                 let mut chars = prefix[at..].chars();
-                let mut ran_out = false;
-                let ambiguous = single_line_fstring_is_ambiguous(std::iter::from_fn(|| {
-                    let next = chars.next();
-                    ran_out |= next.is_none();
-                    next
-                }));
+                let ambiguous =
+                    single_line_fstring_is_ambiguous(std::iter::from_fn(|| chars.next()));
                 if ambiguous {
                     return PrefixStep::HidesRest;
-                }
-                if settled_only && ran_out {
-                    return PrefixStep::LeansOnEnd;
                 }
             }
             stack.push(Literal {

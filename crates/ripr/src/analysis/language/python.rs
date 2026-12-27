@@ -3640,6 +3640,9 @@ mod new_declaration_tests;
 mod python_tests;
 
 #[cfg(test)]
+mod long_line_cost_tests;
+
+#[cfg(test)]
 mod class_identity_tests;
 #[cfg(test)]
 mod imported_mixins_tests;
