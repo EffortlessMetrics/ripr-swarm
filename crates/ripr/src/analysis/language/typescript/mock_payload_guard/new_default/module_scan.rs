@@ -125,8 +125,8 @@ pub(super) struct ModuleScan {
     /// Some `vi.mock` gives no factory.
     pub(super) replaced_without_factory: bool,
     pub(super) clears: Vec<Clear>,
-    /// `cloneElement`, or JSX code that reads an element's `type`: it can make
-    /// the element again with other props.
+    /// `cloneElement`, or code that makes elements and reads an element's
+    /// `type`: it can make the element again with other props.
     pub(super) rebuilds_elements: bool,
     reads_type: bool,
     has_jsx: bool,
