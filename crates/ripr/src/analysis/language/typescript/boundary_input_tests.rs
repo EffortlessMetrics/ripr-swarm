@@ -1082,8 +1082,11 @@ fn a_keyword_boundary_names_the_argument_it_reads() {
         );
         let owners = extract_owners(Path::new("src/keep.ts"), &source);
         let owner = owners.iter().find(|owner| owner.name == "keep")?;
+        // A body may hold a line break, which moves the changed line down.
+        let changed = 2 + body.split('\n').count();
+        assert_eq!(source.lines().nth(changed - 1), Some(line), "{body}");
         Some(ts_boundary_keyword_in_source(
-            &source, 3, line, old, missing, owner,
+            &source, changed, line, old, missing, owner,
         ))
     };
     let named = |keyword: &str, replaced: &str| {
