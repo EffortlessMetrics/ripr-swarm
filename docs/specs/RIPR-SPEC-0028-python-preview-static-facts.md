@@ -2482,7 +2482,8 @@ before, so it also needs a length that reaches the condition and does not enter
 (the bound of `<` and `>` is one). That last length is not asked for in a new
 function, when no length stays out, or when a call already passes one in a test
 that may expect an exception (a `with` or `try` block, or the word `raises`):
-what that test pins is not read. A call there whose length is not read counts
+what that test pins is not read. When a step above the condition may raise, such
+a test counts only if a `raise` stands below the condition and outside its body. A call there whose length is not read counts
 as one, and so does a call asserted empty (`assert f(x) is None`,
 `assert not f(x)`) where no condition, empty loop or uncalled function can keep
 it from running. A skipped test counts for neither. Only that last length is waived: the bound and an entering

@@ -674,6 +674,17 @@ fn a_length_that_stays_out_and_raises_is_not_asked_for_again() -> Result<(), Str
         let found = finding(&source, "", "    if len(xs) > 5:", &tests)?;
         assert_eq!(class(&found), expected, "{step}: {}", missing(&found));
     }
+    // `int` raises above the condition and the side that stays out returns.
+    let source = "def pick(xs):\n    ys = [int(x) for x in xs]\n    if len(xs) <= 5:\n        return \"big\"\n    return \"small\"\n";
+    let early = raising("with pytest.raises(ValueError):\n    pick([1, 2, 3, 4, 5, \"bad\"])");
+    let found = finding(source, "", line, &(five.clone() + &early))?;
+    assert_eq!(class(&found), "weakly_exposed");
+    // Only the other argument is unread: this call enters.
+    let source = "def pick(xs, mode=\"1\"):\n    if len(xs) <= 5:\n        return mode\n    return \"small\"\n";
+    let first = asserts(&[(FIVE, "1")]);
+    let entering = "def test_mode(mode):\n    with pytest.raises(ValueError):\n        pick([1, 2, 3], mode)\n\n\n";
+    let found = finding(source, "", line, &(first + entering))?;
+    assert_eq!(class(&found), "weakly_exposed");
     // The length is not a literal at the call.
     let source = format!("def pick(xs):\n{RAISES}");
     for unread in ["pick(items)", "pick(list(range(6)))"] {
@@ -813,6 +824,21 @@ fn a_new_function_has_no_old_code_behind_its_condition() -> Result<(), String> {
         "{}",
         missing(&found)
     );
+    // It stays new when an old comment names it.
+    let added: String = source.lines().map(|text| format!("+{text}\n")).collect();
+    let diff = format!(
+        "diff --git a/size.py b/size.py\n--- a/size.py\n+++ b/size.py\n@@ -1,1 +1,4 @@\n-# TODO: implement pick\n{added}"
+    );
+    let findings = findings_of(source, &diff, &asserts(&[(FIVE, "big")]))?;
+    let found = findings
+        .iter()
+        .find(|finding| {
+            finding["probe"]["expression"]
+                .as_str()
+                .is_some_and(|text| text.trim() == "if len(xs) >= 5:")
+        })
+        .ok_or("the new condition has a finding")?;
+    assert_eq!(class(found), "exposed", "{}", missing(found));
     // A changed `def` line is no new function: the old body ran for every length.
     let diff = "diff --git a/size.py b/size.py\n--- a/size.py\n+++ b/size.py\n@@ -1,2 +1,4 @@\n-def pick(xs, extra):\n-    return \"small\"\n+def pick(xs):\n+    if len(xs) >= 5:\n+        return \"big\"\n+    return \"small\"\n";
     let found = findings_of(source, diff, &asserts(&[(FIVE, "big")]))?

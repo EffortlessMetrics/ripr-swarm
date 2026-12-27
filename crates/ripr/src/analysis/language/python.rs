@@ -3118,20 +3118,21 @@ impl PythonAdapter {
                         &all_owners,
                     )
                     .is_some_and(|owner| {
-                        // An old line naming the function means it was there.
+                        let is_def = |text: &str| {
+                            let text = text.trim_start();
+                            (text.starts_with("def ") || text.starts_with("async def "))
+                                && mentions_python_name(text, &owner.name)
+                        };
                         changed
                             .added_lines
                             .iter()
                             .filter(|other| (owner.start_line..=added.line).contains(&other.line))
-                            .find(|other| {
-                                let text = other.text.trim_start();
-                                text.starts_with("def ") || text.starts_with("async def ")
-                            })
-                            .is_some_and(|def| mentions_python_name(&def.text, &owner.name))
+                            .any(|other| is_def(&other.text))
+                            // An old `def` of that name means it was there.
                             && !changed
                                 .removed_lines
                                 .iter()
-                                .any(|removed| mentions_python_name(&removed.text, &owner.name))
+                                .any(|removed| is_def(&removed.text))
                     }),
                     module_import_unshadowed: unshadowed_modules.contains(&changed.path),
                     pytest_import_unshadowed,

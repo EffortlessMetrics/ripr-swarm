@@ -216,6 +216,9 @@ struct LengthGuard {
     /// A step above the condition may raise (`int(x)`, `n += 1`), so a test
     /// that expects an exception may never get to the condition.
     may_raise_first: bool,
+    /// A `raise` stands below the condition and outside its body, so a call
+    /// that stays out may raise there.
+    raises_when_out: bool,
     /// The diff inserts the whole arm and its comparison is strict, so the
     /// length at the bound runs the old code (`inserted_guard.rs`, #21929).
     entering_is_enough: bool,
@@ -361,12 +364,33 @@ impl LengthGuard {
             &names,
             usize::from(condition.range().start()),
         ) || !builtin_ok("str");
+        let condition_start = condition.range().start();
+        let mut arm = None;
+        visit_statements(&function.body, &mut |stmt| {
+            if let Stmt::If(each) = stmt
+                && each.test.range() == condition.range()
+            {
+                arm = each
+                    .body
+                    .first()
+                    .zip(each.body.last())
+                    .map(|(first, last)| first.range().start()..last.range().end());
+            }
+        });
+        let mut raises_when_out = false;
+        visit_statements(&function.body, &mut |stmt| {
+            let start = stmt.range().start();
+            raises_when_out |= matches!(stmt, Stmt::Raise(_))
+                && start > condition_start
+                && !arm.as_ref().is_some_and(|arm| arm.contains(&start));
+        });
         Some(Self {
             parameter: parameter.to_string(),
             new,
             old,
             earlier,
             may_raise_first,
+            raises_when_out,
             entering_is_enough: false,
             arm_is_new: false,
             settled: Vec::new(),
@@ -917,14 +941,19 @@ pub(super) fn evidence(
             .iter()
             .filter(|candidate| never_runs(candidate.test).is_none())
         {
-            let raises = may_expect_an_exception(candidate.test);
+            // The exception may come from above the condition, unless the side
+            // that stays out raises too.
+            let raises = may_expect_an_exception(candidate.test)
+                && (!guard.may_raise_first || guard.raises_when_out);
             let empty = lines_asserted_empty(
                 candidate.test,
                 &candidate_call_names(owner, candidate, method_call),
             );
-            let (rows, _, unread) =
+            // A gap beside an unread call is a call that gave no row. An unread
+            // argument of a call with a row may be another parameter's.
+            let (rows, gaps, unread) =
                 candidate_call_rows(owner, &constants, candidate, method_call, skip, false);
-            guard.settled_unread |= raises && unread;
+            guard.settled_unread |= raises && gaps && unread;
             for row in &rows {
                 match row_length(row, &guard.parameter) {
                     Some(length) if raises || empty.contains(&row.line) => {
