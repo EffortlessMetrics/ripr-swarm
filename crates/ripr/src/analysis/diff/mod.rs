@@ -2,6 +2,7 @@ mod base_owner;
 mod copy_section;
 #[cfg(test)]
 mod differential_tests;
+pub(crate) mod dropped_operand;
 #[cfg(test)]
 mod limitations_tests;
 mod load;

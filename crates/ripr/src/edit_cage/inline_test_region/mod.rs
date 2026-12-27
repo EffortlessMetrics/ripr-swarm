@@ -28,6 +28,15 @@ pub(crate) use validate::validate_external_test_file_edit;
 #[cfg(test)]
 pub(crate) use validate::validate_inline_test_region_edit;
 
+/// A leading byte-order mark and the Rust text after it. rustc and the index
+/// drop the mark before reading a file, and the parser refuses it, so a region
+/// is read from the text alone (#21155). The retained copy keeps the mark, and
+/// a validator compares the two marks itself.
+fn split_byte_order_mark(source: &str) -> (&str, &str) {
+    let text = source.strip_prefix('\u{feff}').unwrap_or(source);
+    source.split_at(source.len() - text.len())
+}
+
 /// Allowed operation for V1: insert test-role items into the named body.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum InlineTestRegionOperation {

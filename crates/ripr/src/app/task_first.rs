@@ -2191,7 +2191,7 @@ fn seam_reads_changed_const(
     }
 }
 
-fn normalized_relative_path(path: &Path) -> String {
+pub(super) fn normalized_relative_path(path: &Path) -> String {
     let text = crate::analysis::stable_path_text(path);
     text.strip_prefix("./").unwrap_or(&text).to_string()
 }
@@ -2227,7 +2227,8 @@ fn crate_out_of_line_test_module_file(root: &Path, seam_file: &Path) -> Option<S
     if !root.join(&crate_root).is_file() {
         return None;
     }
-    let source = std::fs::read_to_string(root.join(&crate_root)).ok()?;
+    let raw = std::fs::read_to_string(root.join(&crate_root)).ok()?;
+    let source = crate::analysis::rust_source_text(raw.as_bytes()).text;
     let mut files = crate::analysis::governed_cfg_test_modules(&source)?
         .into_iter()
         .filter(|module| {
@@ -4526,8 +4527,9 @@ fn unscoped_diff_note(
 #[cfg(test)]
 mod unscoped_note_tests;
 
+#[derive(Debug)]
 pub(crate) struct RepairChange {
-    files: Vec<crate::analysis::ChangedFile>,
+    pub(super) files: Vec<crate::analysis::ChangedFile>,
     check: Option<super::diff_source::DefaultBranchCheck>,
 }
 

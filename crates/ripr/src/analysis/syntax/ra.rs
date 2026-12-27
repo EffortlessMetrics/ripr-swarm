@@ -3401,7 +3401,9 @@ fn path_last_segment_name(path: &ast::Path) -> Option<String> {
     Some(ident_name(name_ref.text()).to_string())
 }
 
-pub(super) fn use_tree_binds_name(tree: &ast::UseTree, name: &str) -> bool {
+/// Whether `tree` binds `name` in its scope, by its own last segment or by a
+/// rename. A glob names nothing here.
+pub(in crate::analysis) fn use_tree_binds_name(tree: &ast::UseTree, name: &str) -> bool {
     if let Some(rename) = tree.rename() {
         return rename
             .name()

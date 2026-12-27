@@ -45,7 +45,7 @@ fn agent_stub_kind_help_names_the_refusal_and_recovery() -> Result<(), String> {
         "--at considers only",
         "reported gaps",
         "existing tests already pin",
-        "no reported gap",
+        "no gap ripr can stub",
         "Pass --kind FAMILY or --seam-id ID instead",
     ] {
         if !kind.contains(needle) {

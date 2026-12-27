@@ -1,0 +1,11 @@
+# A leading byte-order mark does not hide the test module of a repaired file (#21155).
+[[extend]]
+id = "RIPR-SPEC-0181"
+tests = [
+  "crates/ripr/src/edit_cage/inline_test_region/attempt_tests.rs::a_leading_byte_order_mark_is_kept_and_does_not_hide_the_test_module",
+  "crates/ripr/src/edit_cage/external_test_file_region/attempt_tests.rs::a_leading_byte_order_mark_in_an_external_test_file_is_kept",
+]
+code = [
+  "crates/ripr/src/edit_cage/inline_test_region/attempt.rs",
+  "crates/ripr/src/edit_cage/inline_test_region/observe.rs",
+]

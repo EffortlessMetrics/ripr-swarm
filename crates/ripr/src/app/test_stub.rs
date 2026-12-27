@@ -12,7 +12,6 @@
 
 use crate::agent::loop_commands::{bound_root, display_path, root_path_display, shell_arg};
 use crate::analysis;
-use crate::analysis::ClassifiedSeam;
 use crate::analysis::owner_fn_line_span;
 use crate::analysis::repair_route::repair_packet_eligibility;
 use crate::analysis::seams::{
@@ -20,9 +19,10 @@ use crate::analysis::seams::{
 };
 use crate::analysis::test_stub::{
     RustTestStub, TestStubPlacement, TestStubRefusal, normalize_components, package_edition,
-    rust_test_stub, rust_test_stub_for_classified_seam,
+    rust_test_stub_choosing, rust_test_stub_for_classified_seam_choosing,
     rust_test_stub_for_selected_classified_seam,
 };
+use crate::analysis::{ClassifiedSeam, DroppedOperands};
 use crate::app::CheckOutput;
 use crate::app::agent_brief::AgentBriefPolicy;
 use crate::config::RiprConfig;
@@ -102,6 +102,13 @@ pub(crate) struct TestStubResolution {
     /// and refuses when the file changed in between.
     pub(crate) source: String,
     pub(crate) outcome: Result<RustTestStub, TestStubRefusal>,
+    /// The operand the change dropped from the seam's condition, and the
+    /// inputs that tell the versions apart (#20470).
+    pub(crate) dropped_operand: Option<String>,
+    /// The change `ripr check` reads, when it touches the seam's file. Reading
+    /// it can run a check, so the reading of a gripped seam takes it from here
+    /// rather than running that check again (#16146).
+    pub(crate) change: Option<super::task_first::RepairChange>,
     /// Inventory grip class when classification named this seam.
     /// `--at --kind` selects from a file parse without classifying; the
     /// use case looks up the selected entry afterward for placement, guard
@@ -400,12 +407,17 @@ impl<'a> AtCandidate<'a> {
     fn resolution(self, root: &Path, config: &RiprConfig, source: String) -> TestStubResolution {
         match self {
             Self::Shape(seam) => {
-                let outcome = rust_test_stub(seam, None, &source, Some(root));
+                let change = change_at(root, seam);
+                let dropped = dropped_operand(change.as_ref(), seam, &source);
+                let choice = dropped.as_ref().map(DroppedOperands::choice);
+                let outcome = rust_test_stub_choosing(seam, &source, Some(root), choice.as_deref());
                 TestStubResolution {
                     seam_id: seam.id().as_str().to_string(),
                     owner: seam.owner().to_string(),
                     source,
                     outcome,
+                    dropped_operand: dropped.map(|dropped| dropped.note()),
+                    change,
                     grip_class: None,
                     at_note: None,
                     // A file-parse selection carries no classified entry, so
@@ -557,7 +569,9 @@ fn seam_stub_outcome(root: &Path, config: &RiprConfig, entry: &ClassifiedSeam) -
         Ok(source) => source,
         Err(error) => return SeamStubOutcome::Refused(format!("{error:?}")),
     };
-    let resolution = resolution_for(root, config, entry, source);
+    // `ripr check` asks this of every finding: it needs to know whether a stub
+    // exists, not which inputs its test chooses.
+    let resolution = resolution_with(root, config, entry, source, None);
     // The weak-oracle guidance wins, as it does in `agent stub` itself.
     match (resolution.weak_oracle_guidance, resolution.outcome) {
         (Some(guidance), _) => SeamStubOutcome::WeakOracle(guidance),
@@ -1029,7 +1043,8 @@ fn const_consumer_route(
     name: &str,
     seam_index: &mut Option<analysis::FileSeamIndex>,
 ) -> Option<StubRouteDecision> {
-    let source = std::fs::read_to_string(root.join(file)).ok()?;
+    let raw = std::fs::read_to_string(root.join(file)).ok()?;
+    let source = analysis::rust_source_text(raw.as_bytes()).text;
     let lines = source.lines().collect::<Vec<_>>();
     let code = code_lines_of(&source);
     // Test modules (the parser's governed `cfg(test)` inventory) are never
@@ -1552,12 +1567,17 @@ fn return_value_direct_at_probe_line(
         ExpectedSink::ReturnValue,
         &crlf_pairs,
     );
-    let outcome = rust_test_stub(&seam, None, source, Some(root));
+    let change = change_at(root, &seam);
+    let dropped = dropped_operand(change.as_ref(), &seam, source);
+    let choice = dropped.as_ref().map(DroppedOperands::choice);
+    let outcome = rust_test_stub_choosing(&seam, source, Some(root), choice.as_deref());
     Some(TestStubResolution {
         seam_id: seam.id().as_str().to_string(),
         owner: seam.owner().to_string(),
         source: source.to_string(),
         outcome,
+        dropped_operand: dropped.map(|dropped| dropped.note()),
+        change,
         grip_class: None,
         at_note: None,
         next_repair: None,
@@ -1784,17 +1804,25 @@ fn resolve_at(
             )
         })
         .collect::<Vec<_>>();
-    let noun = match kind {
-        Some(kind) => format!("{} {noun}", kind.family),
-        None => noun.to_string(),
-    };
     let nearest = if listed.is_empty() {
         "none".to_string()
     } else {
         listed.join(", ")
     };
+    let missing = match kind {
+        Some(kind) => format!(
+            "no {} {noun} is in the function at {file}:{line}",
+            kind.family
+        ),
+        // These candidates are the whole-code gaps. `ripr check` also judges
+        // changed lines that hold no such spot (#15278), so "no gap is here"
+        // would deny a finding it just printed for this line.
+        None => format!(
+            "no gap ripr can stub is in the function at {file}:{line}; `ripr check` can still report a changed line there, and its next step then says how to test it"
+        ),
+    };
     Err(TestStubError::NotFound(format!(
-        "no {noun} is in the function at {file}:{line}; nearest: {nearest}"
+        "{missing}; nearest: {nearest}"
     )))
 }
 
@@ -1830,7 +1858,55 @@ fn resolution_for(
     entry: &ClassifiedSeam,
     source: String,
 ) -> TestStubResolution {
-    let outcome = rust_test_stub_for_classified_seam(root, entry, &source);
+    let change = change_at(root, &entry.seam);
+    let dropped = dropped_operand(change.as_ref(), &entry.seam, &source);
+    TestStubResolution {
+        change,
+        ..resolution_with(root, config, entry, source, dropped)
+    }
+}
+
+/// The change `ripr check` reads, when it touches the file of `seam`.
+fn change_at(root: &Path, seam: &RepoSeam) -> Option<super::task_first::RepairChange> {
+    super::task_first::live_check_diff_files_touching(root, None, seam.file())
+}
+
+/// What `change` dropped from an `&&` or `||` chain at `seam` (#20470).
+/// `None` when no such diff is readable or the edit is any
+/// other shape. `source` is the text the stub is made from, read before a
+/// `--write` adds the test to it.
+fn dropped_operand(
+    change: Option<&super::task_first::RepairChange>,
+    seam: &RepoSeam,
+    source: &str,
+) -> Option<DroppedOperands> {
+    let change = change?;
+    let file = super::task_first::normalized_relative_path(seam.file());
+    let changed = change
+        .files
+        .iter()
+        .find(|changed| super::task_first::normalized_relative_path(&changed.path) == file)?;
+    let owner = seam.owner();
+    let name = owner.rsplit("::").next().unwrap_or(owner);
+    analysis::dropped_operands(
+        source,
+        changed,
+        name,
+        seam.display_line(),
+        seam.expression(),
+    )
+}
+
+fn resolution_with(
+    root: &Path,
+    config: &RiprConfig,
+    entry: &ClassifiedSeam,
+    source: String,
+    dropped: Option<DroppedOperands>,
+) -> TestStubResolution {
+    let choice = dropped.as_ref().map(DroppedOperands::choice);
+    let outcome =
+        rust_test_stub_for_classified_seam_choosing(root, entry, &source, choice.as_deref());
     let next_repair = outcome
         .as_ref()
         .ok()
@@ -1840,6 +1916,8 @@ fn resolution_for(
         owner: entry.seam.owner().to_string(),
         source,
         outcome,
+        dropped_operand: dropped.map(|dropped| dropped.note()),
+        change: None,
         grip_class: Some(entry.class),
         at_note: None,
         next_repair,
@@ -1923,14 +2001,13 @@ pub(crate) fn check_reading_of_gripped_stub_seam(
     root: &Path,
     config: &RiprConfig,
     seam_id: &str,
+    change: Option<super::task_first::RepairChange>,
 ) -> super::task_first::CheckReadingOfGrippedSeam {
     use super::task_first::CheckReadingOfGrippedSeam;
-    let Ok(Some(location)) = analysis::locate_seam_file_at_with_config(root, config, seam_id)
-    else {
+    let Some(change) = change else {
         return CheckReadingOfGrippedSeam::Stands;
     };
-    let Some(change) =
-        super::task_first::live_check_diff_files_touching(root, None, &location.file)
+    let Ok(Some(location)) = analysis::locate_seam_file_at_with_config(root, config, seam_id)
     else {
         return CheckReadingOfGrippedSeam::Stands;
     };

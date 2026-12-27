@@ -104,11 +104,17 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
             &options.root,
             &config,
             &resolution.seam_id,
+            resolution.change.take(),
         );
         disclose_check_reading(&mut disclosure, &resolution.seam_id, &reading);
     }
     if let Some(note) = &resolution.at_note {
         disclosure.warnings.insert(0, note.clone());
+    }
+    // #20470: the kept text alone does not say which input tells the versions
+    // apart, so name the operand the change dropped.
+    if let (Some(note), Ok(_)) = (&resolution.dropped_operand, &resolution.outcome) {
+        disclosure.warnings.push(note.clone());
     }
     // #10683: a related test already reaches the boundary and only its
     // assertion is weak. A second skeleton test would not fix that; point at

@@ -3,6 +3,7 @@
 use super::artifacts::{
     ArtifactReadError, read_json, string_from_sources, string_path, u64_from_sources,
 };
+use super::freshness::edited_after_evidence;
 use super::options::FirstPrOptions;
 use super::selection::{Selection, TopGapSelection};
 use super::{
@@ -112,6 +113,21 @@ pub(super) fn review_card_repair_start(
             continue;
         }
         if let Some(top_gap) = top_gap_from_review_card(card, options) {
+            // #21572: the cards record the revision range, not the files, so
+            // after the named test is edited they would offer the finished
+            // repair again. Cards for another revision are not made stale by
+            // a worktree edit.
+            if let Some(edited) = edited_after_evidence(root, &[path.as_str()], &top_gap)
+                && selected_head_is_live(root, options)
+            {
+                return Err(CardFallback::Recover(Selection::blocked(
+                    "stale_artifact",
+                    format!(
+                        "The review cards at `{path}` predate the last edit to `{edited}`, so the repair they name may already be done; refresh them, then rerun first-pr to see whether the gap is still open."
+                    ),
+                    Some(seam_route),
+                )));
+            }
             return Ok(top_gap);
         }
         // Only a card with a real changed-line placement counts. A
@@ -414,7 +430,7 @@ fn card_is_unrepaired_changed_line_gap(card: &Value) -> bool {
 /// Whether the selected head is the live `HEAD`, the only case where a bare
 /// `ripr check --base <base>` (which analyzes the worktree) reads the same
 /// change first-pr was asked about.
-fn selected_head_is_live(root: &Path, options: &FirstPrOptions) -> bool {
+pub(super) fn selected_head_is_live(root: &Path, options: &FirstPrOptions) -> bool {
     let resolve = |revision: &str| {
         let commit = format!("{revision}^{{commit}}");
         run_git(

@@ -30,6 +30,7 @@
 use super::super::seams::RepoSeam;
 use super::super::syntax::fn_signature::OwnerSignature;
 use super::super::syntax::parse_clean_source_file;
+use super::super::syntax::ra::use_tree_binds_name;
 use ra_ap_syntax::ast::{self, HasAttrs, HasName};
 use ra_ap_syntax::{AstNode, SourceFile, SyntaxKind, SyntaxNode, TextSize};
 
@@ -547,9 +548,12 @@ pub(super) fn unstable_before_offset(owner: &ast::Fn, name: &str, start: TextSiz
             ident.name().is_some_and(|n| unraw(n.text()) == unraw(name))
                 && ident.mut_token().is_some()
         });
-    // A value item of the name anywhere in the body shadows the parameter
-    // for the whole block.
+    // A value item or an import of the name anywhere in the body shadows the
+    // parameter, or a file-level item, for the whole block (#20721).
     let local_item = body.syntax().descendants().any(|node| {
+        if let Some(tree) = ast::Use::cast(node.clone()).and_then(|item| item.use_tree()) {
+            return use_tree_binds_name(&tree, unraw(name));
+        }
         matches!(
             node.kind(),
             SyntaxKind::CONST | SyntaxKind::STATIC | SyntaxKind::FN
@@ -565,6 +569,30 @@ pub(super) fn unstable_before_offset(owner: &ast::Fn, name: &str, start: TextSiz
         .descendants()
         .filter(|node| node.text_range().start() < start)
         .any(|node| binds_or_assigns(&node, name))
+}
+
+/// Whether a glob import in the owner's body may be what names `value`: the
+/// body holds one, and nothing in the file declares or imports the name.
+pub(super) fn only_a_body_glob_names(owner: &ast::Fn, value: &str) -> bool {
+    let body_glob = owner.body().is_some_and(|body| {
+        body.syntax()
+            .descendants()
+            .filter_map(ast::UseTree::cast)
+            .any(|tree| tree.star_token().is_some())
+    });
+    body_glob
+        && !owner.syntax().ancestors().last().is_some_and(|file| {
+            file.descendants().any(|node| {
+                if let Some(tree) = ast::Use::cast(node.clone()).and_then(|item| item.use_tree()) {
+                    return use_tree_binds_name(&tree, unraw(value));
+                }
+                matches!(node.kind(), SyntaxKind::CONST | SyntaxKind::STATIC)
+                    && node
+                        .children()
+                        .find_map(ast::Name::cast)
+                        .is_some_and(|n| unraw(n.text()) == unraw(value))
+            })
+        })
 }
 
 pub(super) fn binds_or_assigns(node: &SyntaxNode, name: &str) -> bool {

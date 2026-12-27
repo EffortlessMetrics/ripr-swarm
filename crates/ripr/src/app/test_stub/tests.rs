@@ -2108,6 +2108,8 @@ fn write_test_stub_refuses_symlinked_tests_dir() -> Result<(), String> {
         owner: "clamp_to".to_string(),
         source: String::new(),
         outcome: Ok(stub.clone()),
+        dropped_operand: None,
+        change: None,
         grip_class: None,
         at_note: None,
         next_repair: None,

@@ -9,7 +9,9 @@ use std::ops::Range;
 use ra_ap_syntax::ast::{self, HasAttrs, HasName};
 use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode};
 
-use super::{InlineTestRegionError, InlineTestRegionRejectReason, digest_bytes};
+use super::{
+    InlineTestRegionError, InlineTestRegionRejectReason, digest_bytes, split_byte_order_mark,
+};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ObservedInlineTestRegion {
@@ -176,9 +178,11 @@ pub(crate) struct BodyElement {
 }
 
 /// Top-level items and trivia of a Rust source file, in source order. Used
-/// for pure-insertion validation of external test-surface files (#8710).
+/// for pure-insertion validation of external test-surface files (#8710). A
+/// leading byte-order mark is no element; the validator compares it.
 pub(crate) fn source_file_body(source: &str) -> Result<Vec<BodyElement>, InlineTestRegionError> {
-    let Some(parse) = crate::analysis::parse_clean_source_file(source) else {
+    let (_, text) = split_byte_order_mark(source);
+    let Some(parse) = crate::analysis::parse_clean_source_file(text) else {
         return Err(InlineTestRegionError::Unsupported {
             reason: InlineTestRegionRejectReason::Unparseable,
         });
