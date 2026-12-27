@@ -711,7 +711,7 @@ fn call_observation(
     row: &PythonOwnerCallValues,
     no_store: bool,
 ) -> CallObservation {
-    let Some(candidate) = candidate_for_row(related_candidates, row.line) else {
+    let Some(candidate) = candidate_for_row(related_candidates, row) else {
         return CallObservation::Unclear;
     };
     let strong = strong_admitted_assertions(candidate.test, focus);
@@ -764,12 +764,13 @@ fn joined_call_observation(
 
 fn candidate_for_row<'a>(
     related_candidates: &'a [PythonRelatedCandidate<'a>],
-    line: usize,
+    row: &PythonOwnerCallValues,
 ) -> Option<&'a PythonRelatedCandidate<'a>> {
+    // Tests of two files can stand on the same lines.
     related_candidates.iter().find(|candidate| {
         let start = candidate.test.line;
         let end = start + candidate.test.body_text.lines().count().saturating_sub(1);
-        line >= start && line <= end
+        candidate.test.file == row.file && (start..=end).contains(&row.line)
     })
 }
 

@@ -127,3 +127,35 @@ fn a_call_joined_to_a_strong_assertion_is_not_observed_by_it() -> Result<(), Str
     }
     Ok(())
 }
+
+#[test]
+fn a_call_is_looked_up_in_its_own_file() -> Result<(), String> {
+    use super::super::classify::classify_change_with_source;
+    use super::super::owners_tests::{extract_owners, extract_tests};
+    use crate::domain::ExposureClass;
+    use std::path::Path;
+
+    let source = "FREE = 5000\nFLAT = 700\n\n\ndef fee(subtotal):\n    if subtotal >= FREE:\n        return 0\n    return FLAT\n\n\ndef order(subtotal):\n    return subtotal\n";
+    let file = Path::new("shop.py");
+    let test_file = |name: &str, body: &str| {
+        let test = format!("from shop import order\n\n\ndef test_order():\n    {body}\n");
+        extract_tests(Path::new(name), &test)
+    };
+    let mut tests = test_file(
+        "tests/test_a.py",
+        "order(1000000000); assert order(6000) == 6000",
+    );
+    tests.extend(test_file("tests/test_b.py", "assert order(100) == 800"));
+    let finding = classify_change_with_source(
+        file,
+        12,
+        "    return subtotal",
+        Some("    return subtotal + fee(subtotal)"),
+        &extract_owners(file, source),
+        &tests,
+        Some(source),
+    )
+    .ok_or("the removed term must produce a finding")?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
