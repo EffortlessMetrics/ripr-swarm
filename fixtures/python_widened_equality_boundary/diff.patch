@@ -1,0 +1,9 @@
+diff --git a/src/fx/core.py b/src/fx/core.py
+--- a/src/fx/core.py
++++ b/src/fx/core.py
+@@ -1,4 +1,4 @@
+ def label(n, unit="B"):
+-    if n == 1:
++    if n <= 1:
+         return "one"
+     return f"{n}{unit}"

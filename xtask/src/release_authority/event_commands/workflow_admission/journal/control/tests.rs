@@ -35,7 +35,7 @@ esac
         token: "offline-test-control",
     };
     assert_eq!(api.account()?, (123, "control".into()));
-    let comment = api.post_start("owner/source", 42, "test record")?;
+    let comment = api.post_record("owner/source", 42, "test record")?;
     assert_eq!(
         (comment.id, comment.issue, comment.author_id),
         (12, 42, 123)

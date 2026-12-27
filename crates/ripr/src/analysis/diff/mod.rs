@@ -8,6 +8,7 @@ mod load;
 mod model;
 mod parse;
 mod path;
+mod separator;
 mod side_prefix;
 mod source;
 pub(crate) use base_owner::{
@@ -15,6 +16,7 @@ pub(crate) use base_owner::{
     owner_has_same_path_twin, owner_may_be_swapped, verified_base_owner,
 };
 pub(crate) use copy_section::expand_copy_destinations;
+pub(crate) use separator::separator_only_lines;
 pub(crate) use source::{reconstruct_old_lines_with_origins, reconstruct_old_source};
 pub mod records;
 
@@ -27,9 +29,9 @@ pub(crate) use load::no_work_tree_message;
 pub(crate) use load::not_a_work_tree_message;
 pub(crate) use load::root_is_outside_git;
 pub(crate) use load::{
-    AnalyzedRevisions, HeadRefState, LoadedDiff, WorktreeCommitMatch,
+    AnalyzedRevisions, HeadRefState, LoadedDiff, NoDefaultBaseStep, WorktreeCommitMatch,
     default_base_unresolved_message, doctor_base_history, git_operation_advisory,
-    git_operation_step, origin_lacks_head_pointer, probe_head_ref_state,
+    git_operation_step, no_default_base_step, origin_lacks_head_pointer, probe_head_ref_state,
     resolve_analyzed_revisions, working_tree_has_uncommitted_changes,
     worktree_tracked_content_matches_commit,
 };

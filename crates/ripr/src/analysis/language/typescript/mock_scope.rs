@@ -104,6 +104,7 @@ fn with_candidates<'a>(
         removed_throw_candidates: context.removed_throw_candidates.clone(),
         changes: context.changes.clone(),
         cross_module_fan_in_limited: context.cross_module_fan_in_limited,
+        tested_callers: context.tested_callers.clone(),
         collection_member_scan: context.collection_member_scan.for_same_run(),
         computed_module_load: context.computed_module_load.clone(),
         changed_paths: context.changed_paths.clone(),

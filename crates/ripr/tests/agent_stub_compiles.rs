@@ -397,6 +397,14 @@ impl Machine {
     }
 }
 
+pub fn zero_long(out: &mut [u8], n: usize) {
+    if n > 66 { out[0] = 0; }
+}
+
+pub fn shout(text: &mut str, n: usize) {
+    if n > 77 { text.make_ascii_uppercase(); }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -578,6 +586,16 @@ fn written_stubs_compile_and_stop_at_their_own_todo() -> Result<(), String> {
         (
             "(State::Running, Event::Fail) =>",
             Expect::WritesInput("Event::Fail;"),
+        ),
+        // The expected value of a `&mut [T]` or `&mut str` input is owned:
+        // a bare `let expected: [u8]` does not compile (#20570).
+        (
+            "n > 66",
+            Expect::WritesInput("let expected_out: std::vec::Vec<u8> = "),
+        ),
+        (
+            "n > 77",
+            Expect::WritesInput("let expected_text: std::string::String = "),
         ),
         // `#[derive(Default)]` beside an inherent `default(hits)`.
         (
@@ -834,11 +852,14 @@ fn check_human(root: &Path, diff: &Path) -> Result<String, String> {
 }
 
 /// The command `check` printed under `Write a test for it:`, as arguments
-/// after `ripr`.
+/// after `ripr`. One line naming the stub's inputs may precede it (#20283).
 fn printed_stub_args(stdout: &str) -> Option<Vec<String>> {
     let mut lines = stdout.lines();
     lines.find(|line| *line == "Write a test for it:")?;
-    let command = lines.next()?.trim();
+    let mut command = lines.next()?;
+    if command.starts_with("  Inputs from the changed code: ") {
+        command = lines.next()?;
+    }
     let mut words = command.split_whitespace();
     (words.next() == Some("ripr")).then(|| words.map(str::to_string).collect())
 }
