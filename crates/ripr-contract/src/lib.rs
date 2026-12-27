@@ -54,4 +54,7 @@ mod path_unicode;
 pub mod value_origins;
 
 #[cfg(test)]
+mod static_limit_wire_tests;
+
+#[cfg(test)]
 mod test_activation_tests;

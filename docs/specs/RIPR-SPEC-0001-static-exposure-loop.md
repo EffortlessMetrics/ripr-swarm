@@ -72,7 +72,9 @@ call or parameter list, or a Python subscript), when the bracket belongs to a
 macro call, a line of a project's own macro or a TypeScript block (where a
 comma joins two statements), when `>` follows, and when a line in between
 cannot be read on its own: a string or block comment over several lines, a
-template or raw string, or a `/` in TypeScript.
+template or raw string, or a `/` in TypeScript. So does a line inside a string or
+comment that spans lines, where the comma is text. The file is read from its top
+to know this, and once the reader loses its way every later line keeps its probe.
 
 A line that Git reports as both removed and added inside one replacement block
 seeds no probe on either side when its text is byte-identical (leading
@@ -960,7 +962,11 @@ branches, short-circuit operands, message arguments, bound or computed inputs,
 early returns and any extra owner reference leave the input set unresolved. The
 literal's length is its element count, the call's source and line are the
 witness, and the table gates above (unique free owner, eager path, admitted
-assertion context) still apply.
+assertion context) still apply. In this direct-call form the argument
+may also be exactly `&Vec::new()` or `&vec![]`, length zero (#6501). No indexed
+file may then declare a name `Vec`, or a macro named `vec`, respectively.
+Capacity, repeat or non-empty constructors, qualified or generic paths, `&mut`
+borrows and bound values are not read as empty.
 
 One bounded cardinality family reads a direct immutable slice parameter's
 `.len()` compared with a plain decimal integer. Every reach-bearing related
@@ -1207,10 +1213,20 @@ below. Then:
   plain decimal number; the edit moved only the operator between the strict
   and the inclusive form of one direction; and every mention of the owner's
   name in the workspace is its one definition, a plain `use`, or a call that
-  spells each guard as `true` or `false` and the compared argument as a
+  gives each guard as `true` or `false` and the compared argument as a
   plain decimal number, with nothing in the argument list but names,
   numbers and commas, and the compared literal fitting the parameter's
-  integer type. The rule runs only on a complete workspace index, and an
+  integer type. A call gives a value by spelling it, or by a plain name that
+  one immutable `let` in the function holding the call binds to that literal
+  (directly or through plain `let` copies). Apart from those copies the
+  function may use the name only as arguments of that one call. Neither its
+  body nor the owner's may spell `fn`, `mod`, `impl`, `trait`, `const`,
+  `static` or `use`, because an item or an import there may shadow the name.
+  Outside comments and strings neither body may hold a non-ASCII character,
+  because Rust can read two spellings of such a name as one.
+  For the same reason the owner's code before the condition must be ASCII
+  whichever way a call gives its values.
+  The rule runs only on a complete workspace index, and an
   indexed file that spells `include`, carries a `path` attribute, declares
   a `mod` whose file is not indexed beside it, or defines a macro beside a
   mention of the owner also stops it, because a call may sit where the
@@ -1227,11 +1243,22 @@ below. Then:
   file the workspace walk leaves out (a generated file, a configured
   exclusion, an ignored directory such as `tests/fixtures/`, a symlink, a
   path outside the packages) is not seen, nor is a macro defined in another
-  file that rewrites the arguments of a call spelled inside its invocation,
-  and a second hunk that changes the same function is judged by its own
-  finding;
-- other compound shapes, such as `&&` mixed with `||` and two comparisons,
-  retain their existing reading.
+  file that rewrites the arguments of a call spelled inside its invocation
+  or declares an item shadowing a `let` or a parameter, and a second hunk that
+  changes the same function is judged by its own finding;
+- an edit that changes a guard beside the comparison (`!flag && price > 100`
+  to `flag && price >= 100`, #20206) is read by the same rule for operands
+  all joined by `||` or all joined by `&&`. The whole old and the whole new
+  condition are evaluated for every call. When the related tests carry the
+  boundary value and both conditions give every call the same result, the
+  boundary is unresolved (`infection unknown`) with both conditions named.
+  The joiner and the compared operands must be the same on both versions, and
+  the line must be the owner's only change, because another edit may have
+  moved what the guard means. The owner's body may spell none of the item
+  or import keywords listed above, nor a non-ASCII character. A call that gets a different result, or
+  that the rule cannot read, leaves the reading as it was;
+- other compound shapes, such as `&&` mixed with `||`, two comparisons, and
+  an edit that swaps `&&` for `||`, retain their existing reading.
 
 Fixture `fixtures/rust_guarded_boundary_guard_missing` and honesty-corpus
 case `rust_guarded_boundary_guard_missing_not_promoted` pin the guard-missing
