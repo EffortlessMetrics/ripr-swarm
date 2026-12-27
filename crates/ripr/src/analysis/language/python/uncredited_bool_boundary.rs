@@ -44,6 +44,7 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
     owner_source: Option<&str>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
+    inserted_guard: Option<usize>,
 ) -> Option<(String, String)> {
     if owner.owner_kind != Some(OwnerKind::Function) {
         return None;
@@ -128,6 +129,7 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
         owner_source,
         &candidates,
         focus,
+        inserted_guard,
     )?;
     if evidence.activation != BoundaryActivation::Observed {
         return None;

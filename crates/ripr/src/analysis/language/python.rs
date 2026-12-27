@@ -2858,6 +2858,14 @@ impl PythonAdapter {
                     || line_is_in_ranges(removed.line, &old_docstring_ranges)
             });
             let counterparts = counterparts;
+            let inserted_guards = boundary::inserted_guard::inserted_guard_lines(
+                workspace_read
+                    .sources
+                    .get(&changed.path)
+                    .map(String::as_str),
+                changed,
+                &counterparts,
+            );
             let whole_match_arms = match_alternatives::whole_arm_edits(
                 &changed.path,
                 workspace_read
@@ -3103,6 +3111,7 @@ impl PythonAdapter {
                     whole_match_arm: whole_match_arms.get(&added.line).copied(),
                     sole_unpaired_line: changed.added_lines.len() == 1
                         && changed.removed_lines.is_empty(),
+                    inserted_guard: inserted_guards.contains(&added.line),
                     module_import_unshadowed: unshadowed_modules.contains(&changed.path),
                     pytest_import_unshadowed,
                     entry_test_indices: entry

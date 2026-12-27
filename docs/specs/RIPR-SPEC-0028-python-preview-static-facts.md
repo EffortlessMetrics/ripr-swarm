@@ -2236,7 +2236,8 @@ Otherwise the finding is `weakly_exposed` and names a separating value: the
 old or the new constant when one separates, else the midpoint (`score > 70`
 -> `score >= 71` differs only strictly between them). Literals of more than
 15 digits, and operands that are not plain decimal literals, keep the
-equality rule. When every relevant strong call can be placed and
+equality rule. A strict comparison in an arm the change inserts is the other
+exception (#21929, below). When every relevant strong call can be placed and
 none witnesses the boundary, the boundary is named as the missing discriminator
 (`amount == threshold`, with the observed
 operand values in its reason). A resolved boundary witness remains valid even
@@ -2368,6 +2369,67 @@ the call's literal is the compared value (#15287). An operand the owner
 rebinds in any other way still keeps the limitation, unless the tests also
 pass unread inputs as above, which fail closed.
 
+An `if` or `elif` the change inserts with its whole body, whose one comparison
+is `<` or `>`, is not witnessed at its boundary (#21929): with
+`if v < 0: return 0` inserted, `v == 0` runs the code it ran before. The arm is
+inserted whole when all of this holds:
+
+- the header is one line that holds only the condition, and it and every body
+  line are added without an old counterpart (a removed comment is none), in a
+  function that was there before;
+- no line of a following `elif` or `else` was added, or the rest of the chain
+  is all new and has no `else`;
+- the change removed no code where the arm stands, other than a line that
+  became another code line and that picks nothing by comparing (no `<`, `>`,
+  conditional expression, `min`, `max` or `abs`);
+- in that function, no removed line is repeated in the body, and no removed
+  `<` or `>` comparison over a name of the condition is gone.
+
+The comparison is the whole condition or an operand of its `and` / `or`. There
+`exposed` needs a strong call for which all of this holds:
+
+- the whole condition is true;
+- every condition decided before the header lets the call through. A check that
+  only raises (`if not isinstance(v, int): raise ...`, `assert`) is passed by a
+  call in a test that expects no exception. In a test that expects one, a
+  statement above the header that may raise leaves the call unread, unless
+  `match=` names text that the inserted body has and the rest of the function
+  lacks;
+- the result shows the body. The body returns, raises or yields, or it
+  changes a name, attribute or constant-key item that a later `return`, `raise`,
+  condition or loop reads, directly or through what is computed from it. A value
+  that is only printed or logged, or bound again before it is read, does not
+  show. A branch or handler that reads it counts whether or not the call takes
+  it. A handler starts from what held before any statement of the `try` body
+  that may fail, so not from before a constant it binds first. A `finally` that
+  changes an object already returned or an exception passes through on the way
+  to an outer handler is not followed, nor is what a nested function changes
+  through `nonlocal` or when it is called for no result. A `raise` in a `try`
+  body may pass its handlers. An `assert` that holds shows nothing, so an
+  added one shows only to a call in a block whose `match=` names its message, and
+  a later one that reads the value does not show. A `with` body is taken to finish. A
+  body that leaves an attribute changed (`self.total = 0`) shows in a test that
+  asserts on the call's result and, from the call on, on that attribute
+  (`assert cart.total == 0`);
+- the new and the old result are not computed to be equal. They are computed
+  when the body is one `return` or one assignment and a `return` stands right
+  below the arm, for numbers and strings. Two `return`s spelled alike are
+  equal, and so are `return []` and a `return items` that was passed no item. Results that are not computed (`return sum(items)`, a later
+  `if` that returns the same) are taken to differ, so a guard that repeats what
+  the old code did in such a way still earns `exposed`.
+
+Otherwise the finding is `weakly_exposed` and names the nearest integer past
+the bound for which the whole condition holds, that gets to the arm and is not
+computed to return the old value (`v == -1`), or the condition itself when
+neither operand is a number (`a < b`), when a part of it is not read, or when a
+call whose result is asserted already passes that value. An arm whose body the result does not show (a
+log line, a nested `if` that may do nothing), or a call that is not read, names
+no input. These keep the equality rule: an inclusive comparison (`v <= 0`), a
+comparison under `not`, a condition over several lines, a guard wrapped around
+old code, a guard in a loop, `except`, `finally` or `match` body, an
+`async def` owner, and an operand the owner rebinds above the guard or a call
+that passes no argument for it.
+
 A rebinding that no read call can run does not count (#18203): when every
 store of the operand in the parsed owner sits in the body of a top-level `if`
 with no `else` or `elif` whose test is one comparison of another parameter
@@ -2412,7 +2474,9 @@ yields is not read. On a changed line,
 whose old condition must have the same shape over the same name, a call is a
 witness when the two comparisons give its length different results. An added
 condition needs the length at the bound, unless an earlier arm takes it, and one
-that enters the new arm: the bound alone may never run it. The first length still
+that enters the new arm: the bound alone may never run it. A strict one inserted
+with its whole body, whose result shows that body, needs only an entering
+length whose new and old result are not computed to be equal (#21929). The first length still
 missing is named (`len(items) == 5`) unless a strong call passes an input the
 reader cannot see, or code outside the tests names the owner. Any other shape
 keeps the existing reading.
