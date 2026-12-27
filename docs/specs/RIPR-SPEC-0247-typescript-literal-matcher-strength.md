@@ -128,12 +128,15 @@ is credited only when the test is shown to tell the two calls apart:
   the same parameters, call `p` once and do not write what the argument reads;
   and the old and new argument have different values for those literals, or the
   old call had no such argument; or
-- the old owner did nothing with that parameter, or the old file did not have
-  the owner.
+- the old owner did nothing with that parameter, or the owner is new: the old
+  file does not name it, no function of the old file is gone (it could have
+  been renamed), and no removed line of the diff names it (it could have moved
+  from another file).
 
 The old owner is read from the old file, not from the removed lines: git keeps
 a line that both versions have, so the old lines of a function can stand in
-another function of the new file.
+another function of the new file. A changed line whose old counterpart is not a
+line of the old owner is not compared.
 
 Any other input (`f(Number("0"), send)`, an imported constant, a table row)
 earns nothing; that costs a false gap, never false credit. A mock under the

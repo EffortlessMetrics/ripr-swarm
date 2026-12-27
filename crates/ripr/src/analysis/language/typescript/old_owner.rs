@@ -4,6 +4,7 @@
 //! helper is written above a function, or the function moves, its old lines
 //! stand anywhere in the file (#21918).
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use super::comment_whitespace_only::reconstruct_old_source;
@@ -14,39 +15,72 @@ pub(crate) struct OldFile {
     /// The old text without literals and comments.
     code: String,
     owners: Vec<Arc<TypeScriptOwner>>,
+    /// The new file lacks one of them, so a new name can be a new name for it.
+    lost_one: bool,
 }
 
 impl OldFile {
     /// `None` when the diff does not fit `source`, the new text of the file.
-    pub(crate) fn read(changed: &ChangedFile, source: &str) -> Option<Self> {
+    pub(crate) fn read(
+        changed: &ChangedFile,
+        source: &str,
+        new_owners: &[TypeScriptOwner],
+    ) -> Option<Self> {
         let source = reconstruct_old_source(source, &changed.added_lines, &changed.removed_lines)?;
         let owners = extract_owners(&changed.path, &source);
+        let lost_one = owners
+            .iter()
+            .any(|old| !new_owners.iter().any(|new| is_same(old, new)));
         Some(Self {
+            lost_one,
             code: ts_mask_literals_and_comments(&source),
             owners: owners.into_iter().map(Arc::new).collect(),
         })
     }
 
-    pub(crate) fn owner(&self, new: &TypeScriptOwner) -> OldOwner {
-        let mut same = self.owners.iter().filter(|old| {
-            old.name == new.name
-                && old.class_name == new.class_name
-                && old.owner_kind == new.owner_kind
-        });
+    /// `removed`: the words on the removed lines of the whole diff, to notice
+    /// a function that comes from another file.
+    pub(crate) fn owner(&self, new: &TypeScriptOwner, removed: &BTreeSet<String>) -> OldOwner {
+        let mut same = self.owners.iter().filter(|old| is_same(old, new));
         match (same.next(), same.next()) {
             (Some(old), None) if old.source_text.is_some() => OldOwner::Known(Arc::clone(old)),
             // `export const f = g;` names it too.
-            (None, _) if !names(&self.code, last_segment(&new.name)) => OldOwner::Absent,
+            (None, _)
+                if !self.lost_one
+                    && !removed.contains(last_segment(&new.name))
+                    && !names(&self.code, last_segment(&new.name)) =>
+            {
+                OldOwner::Absent
+            }
             _ => OldOwner::Unknown,
         }
     }
+}
+
+fn is_same(old: &TypeScriptOwner, new: &TypeScriptOwner) -> bool {
+    old.name == new.name && old.class_name == new.class_name && old.owner_kind == new.owner_kind
+}
+
+/// The words on the removed lines of a diff.
+pub(crate) fn removed_words(files: &[ChangedFile]) -> BTreeSet<String> {
+    files
+        .iter()
+        .flat_map(|file| &file.removed_lines)
+        .flat_map(|line| {
+            line.text
+                .split(|ch| !mock_payload_guard::is_identifier_part(ch))
+        })
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 #[derive(Clone, Debug, Default)]
 pub(crate) enum OldOwner {
     #[default]
     Unknown,
-    /// The old file has nothing of that name.
+    /// The old file has nothing of that name, and nothing that could have been
+    /// renamed to it.
     Absent,
     Known(Arc<TypeScriptOwner>),
 }
@@ -79,6 +113,17 @@ impl OldOwner {
                 // `...rest` and patterns are not recorded, and take it too.
                 None => mentions == 0 && !old.params.is_empty() && !code.contains("..."),
             }
+    }
+
+    /// Whether `text` is one line of the old version. The diff pairs lines by
+    /// their place, so the counterpart of a changed line can belong to another
+    /// function.
+    pub(super) fn has_line(&self, text: &str) -> bool {
+        self.known().is_some_and(|(_, source)| {
+            code_lines(source)
+                .iter()
+                .any(|(line, code)| line == text.trim() && !code.is_empty())
+        })
     }
 
     /// Whether the new version of the function is the old one with `after` in

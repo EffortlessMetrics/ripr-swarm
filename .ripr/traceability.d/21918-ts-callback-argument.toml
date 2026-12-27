@@ -13,7 +13,7 @@ code = [
 [[extend]]
 id = "RIPR-SPEC-0247"
 tests = [
-  "crates/ripr/tests/typescript_callback_argument.rs::other_removed_lines_of_the_function_leave_the_old_call_unknown",
+  "crates/ripr/tests/typescript_callback_argument.rs::the_old_call_comes_from_the_old_version_of_the_function",
   "crates/ripr/tests/typescript_callback_argument.rs::a_check_that_sees_the_changed_argument_is_credited",
 ]
 code = [

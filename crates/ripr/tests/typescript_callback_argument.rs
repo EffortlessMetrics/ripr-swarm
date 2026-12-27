@@ -438,10 +438,10 @@ fn class_of_change(name: &str, old: &str, new: &str, body: &str) -> Result<Strin
         .ok_or_else(|| format!("no finding on line {}", line + 1))
 }
 
-/// What else the diff takes out of the function decides whether the old call
-/// is known, also when the block starts with a comment above it.
+/// What the function did before is read from the old file. The diff can place
+/// its old lines in another function, or pair the call with another one.
 #[test]
-fn other_removed_lines_of_the_function_leave_the_old_call_unknown() -> Result<(), String> {
+fn the_old_call_comes_from_the_old_version_of_the_function() -> Result<(), String> {
     let test = "const out = vi.fn(); f(3, out); expect(out).toHaveBeenCalledWith(6);";
     let head = "export function f(n: number, send: any) {\n";
     let typed = "/** Sends. */\nexport function f(n: number, send: (x: number) => void) {\n";
@@ -478,6 +478,22 @@ fn other_removed_lines_of_the_function_leave_the_old_call_unknown() -> Result<()
         (
             "export function f(n: number, a: any, send: any) {\n".to_string(),
             "export function f(n: number, send: any, a: any) {\n  send(n * 2);\n".to_string(),
+            "weakly_exposed",
+        ),
+        // The function had another name.
+        (
+            "export function g(n: number, send: any) {\n  send(n + 3);\n".to_string(),
+            format!("{head}  send(n * 2);\n"),
+            "weakly_exposed",
+        ),
+        // The line above it in the diff belongs to another function.
+        (
+            format!(
+                "function g(n: number, send: any) {{\n  send(n + 5);\n}}\n{head}  send(n + 3);\n"
+            ),
+            format!(
+                "{head}  send(n * 2);\n}}\nfunction g(n: number, send: any) {{\n  send(n + 6);\n"
+            ),
             "weakly_exposed",
         ),
     ];

@@ -139,7 +139,7 @@ impl CallbackChange {
             arguments: after,
             members,
         } = plain_call(&owner.file, new)?;
-        let old_line = old?;
+        let old_line = old.filter(|line| before_change.has_line(line))?;
         let old = plain_call(&owner.file, old_line)?;
         let before = old.arguments;
         // Reading a member of `undefined` throws. The new line did not, so
