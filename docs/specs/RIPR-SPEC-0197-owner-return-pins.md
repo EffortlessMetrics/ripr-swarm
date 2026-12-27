@@ -1048,7 +1048,8 @@ wrong credits.
      import of the name (`use util::version;`) binds, with no binding of the
      name in the test's body. The function is free, has a body, is not
      `async`, and carries only attributes the compiler resolves to nothing
-     (`track_caller`, `inline`, `allow`, ..). Its declared return type is one
+     (`track_caller`, `inline`, `allow`, ..), and the test is no documentation
+     test. Its declared return type is one
      plain name, not one of its type parameters, that leads from the
      function's own module to the workspace's one declaration of a type of
      that name, which no `cfg` may drop. A module reaches the declaration by
@@ -1061,8 +1062,12 @@ wrong credits.
      declared twice, or behind a `cfg` the function does not share, is not
      followed, and a glob gives way to an item of its module that takes the
      name, to an `include!`, and to a macro call when the call or a workspace
-     macro spells the name. An import path that starts at a module and a
-     crate of one name is not followed. A name no declaration or import is seen to bind types
+     macro spells the name. Each module on an import path is one that its
+     parent declares or imports once, under that name and without a `cfg`; a
+     module that only a glob or a macro supplies, an alias, and in edition
+     2015 a bare path outside the crate root are not followed. The called
+     name is followed to its function in the same way, from the test's module
+     or its own top-level import; there `#[cfg(test)]` drops nothing. A name no declaration or import is seen to bind types
      nothing: `String` of the prelude and `Duration` of `use std::time::*`
      are not a workspace `String` or `Duration`. A `Result` or
      `Option` return, a reference, a qualified or generic return type, and a

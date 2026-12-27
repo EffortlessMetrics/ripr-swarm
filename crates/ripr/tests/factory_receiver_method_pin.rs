@@ -570,27 +570,6 @@ fn a_module_path_that_may_lead_elsewhere_is_not_credited() -> Result<(), String>
                 ("src/h.rs", &*direct),
             ],
         ),
-        (
-            "src/h/clock.rs",
-            "h::built",
-            vec![
-                ("Cargo.toml", edition_2015),
-                ("src/lib.rs", "pub mod h;\n"),
-                ("src/h.rs", &child),
-            ],
-        ),
-        // A glob beside a `cfg` re-export that holds nothing of the name.
-        (
-            "src/clock.rs",
-            "facade::h::built",
-            vec![
-                (
-                    "src/lib.rs",
-                    "pub mod clock;\npub mod h;\npub mod errors {}\npub mod facade {\n    pub use crate::errors::*;\n    #[cfg(unix)]\n    pub use crate::h;\n}\n",
-                ),
-                ("src/h.rs", &direct),
-            ],
-        ),
         // From edition 2018 the module beside the import is meant.
         (
             "src/h/clock.rs",
@@ -620,6 +599,28 @@ fn a_module_path_that_may_lead_elsewhere_is_not_credited() -> Result<(), String>
     }
     let mut credited = Vec::new();
     for (case, declared, built, files) in [
+        (
+            "a cfg re-export beside a glob whose module hands on another",
+            "src/clock.rs",
+            "backend::h::built",
+            vec![
+                (
+                    "src/lib.rs",
+                    "pub mod clock;\npub mod h;\npub mod fallback {\n    pub mod imp {\n        pub mod h {\n            pub fn built() -> std::time::Duration {\n                std::time::Duration::ZERO\n            }\n        }\n    }\n    pub use self::imp::*;\n}\npub mod backend {\n    #[cfg(feature = \"fast\")]\n    pub use crate::h;\n    pub use crate::fallback::*;\n}\n",
+                ),
+                ("src/h.rs", &*direct),
+            ],
+        ),
+        (
+            "edition 2015 starts at the root, where a crate has the name",
+            "src/h/clock.rs",
+            "h::built",
+            vec![
+                ("Cargo.toml", edition_2015),
+                ("src/lib.rs", "pub mod h;\nextern crate rival as clock;\n"),
+                ("src/h.rs", &child),
+            ],
+        ),
         (
             "the root and an inline module both mount the name",
             "src/clock.rs",
@@ -779,8 +780,13 @@ fn a_same_file_helper_another_item_may_replace_is_not_credited() -> Result<(), S
     };
     const RIVAL_BUILDER: &str = "pub fn other() -> std::time::Duration {\n    std::time::Duration::from_secs(0)\n}\npub use self::other as built;\n";
     let class = |gate: &str, name: &str, items: &str, body: &str| {
+        let (outer, inner) = if gate.starts_with("#!") {
+            ("", gate)
+        } else {
+            (gate, "")
+        };
         let library = format!(
-            "{gate}\nmod fast {{\n    use super::Duration;\n    pub fn {name}() -> Duration {{\n        Duration::new()\n    }}\n}}\n{items}\n#[cfg(test)]\nmod tests {{\n    use super::Duration;\n    use super::fast::{name};\n\n    #[test]\n    fn reads_the_answer() {{\n        let _ = Duration::new().is_zero();\n        {body}\n        assert_eq!({name}().is_zero(), true);\n    }}\n}}\n"
+            "{outer}\nmod fast {{\n    {inner}\n    use super::Duration;\n    pub fn {name}() -> Duration {{\n        Duration::new()\n    }}\n}}\n{items}\n#[cfg(test)]\nmod tests {{\n    use super::Duration;\n    use super::fast::{name};\n\n    #[test]\n    fn reads_the_answer() {{\n        let _ = Duration::new().is_zero();\n        {body}\n        assert_eq!({name}().is_zero(), true);\n    }}\n}}\n"
         );
         TempRepo::create_named("src/lib.rs", &as_duration, &library, &[])?.class()
     };
@@ -796,9 +802,30 @@ fn a_same_file_helper_another_item_may_replace_is_not_credited() -> Result<(), S
             "{gate}"
         );
     }
+    // A glob of a `pub(super)` helper, and an import only tests compile.
+    for (above, tests) in [
+        (
+            "",
+            "    use super::Duration;\n    mod helpers {\n        use super::super::Duration;\n        pub(super) fn built() -> Duration {\n            Duration::new()\n        }\n    }\n    use helpers::*;\n",
+        ),
+        (
+            "mod helpers {\n    use super::Duration;\n    pub fn built() -> Duration {\n        Duration::new()\n    }\n}\n#[cfg(test)]\nuse helpers::built;\n",
+            "    use super::*;\n",
+        ),
+    ] {
+        let library = format!(
+            "{above}\n#[cfg(test)]\nmod tests {{\n{tests}\n    #[test]\n    fn reads_the_answer() {{\n        let _ = Duration::new().is_zero();\n        assert_eq!(built().is_zero(), true);\n    }}\n}}\n"
+        );
+        assert_eq!(
+            TempRepo::create_named("src/lib.rs", &as_duration, &library, &[])?.class()?,
+            ExposureClass::Exposed,
+            "{library}"
+        );
+    }
     let mut credited = Vec::new();
     for (gate, name, items, body) in [
         ("#[cfg(feature = \"fast\")]", "built", &swapped, ""),
+        ("#![cfg(feature = \"fast\")]", "built", &swapped, ""),
         (
             "",
             "built",

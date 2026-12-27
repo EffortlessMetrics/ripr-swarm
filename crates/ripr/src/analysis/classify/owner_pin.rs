@@ -11610,10 +11610,8 @@ impl FreeOwnerBinding<'_> {
                         Self::local_module_child(scope.file, scope.stack, first, index, syntax)?;
                     let scope_root = composed_root(scope.file, index);
                     if (scope.file != scope_root || !scope.stack.is_empty())
-                        && (Self::local_module_child(&scope_root, &[], first, index, syntax)
+                        && Self::local_module_child(&scope_root, &[], first, index, syntax)
                             .is_some()
-                            || (index.member_crates.use_paths_start_at_the_root(scope.file)
-                                && Self::root_imports(&scope_root, first, index, syntax)))
                     {
                         return None;
                     }
@@ -11645,16 +11643,6 @@ impl FreeOwnerBinding<'_> {
         }
     }
 
-    /// Whether the crate root `root` imports something as `first`, where a bare
-    /// path of the 2015 edition starts (#20447).
-    fn root_imports(root: &Path, first: &str, index: &RustIndex, syntax: &OwnerPinSyntax) -> bool {
-        syntax.file_scopes(index, root).is_none_or(|scopes| {
-            scopes
-                .scope_with_stack(&[])
-                .is_none_or(|scope| !partition_name_uses(&scope.uses, first).0.is_empty())
-        })
-    }
-
     fn local_module_child(
         file: &Path,
         stack: &[String],
@@ -11668,10 +11656,6 @@ impl FreeOwnerBinding<'_> {
         if scopes.scope_with_stack(&child).is_some() {
             return Some((file.to_path_buf(), child));
         }
-        // #20447: the table knows only what a file mounts at its top.
-        if !stack.is_empty() {
-            return None;
-        }
         let key = (file.to_path_buf(), segment.to_string());
         syntax
             .mod_children(index)
@@ -11682,67 +11666,6 @@ impl FreeOwnerBinding<'_> {
     /// #9971: follow exactly one module `use` re-export in the current
     /// scope when an inline or out-of-line child module is absent.
     fn follow_module_reexport(
-        &self,
-        index: &RustIndex,
-        syntax: &OwnerPinSyntax,
-        parent_scope: ScopeContext<'_>,
-        segment: &str,
-        reexport_hops: u8,
-    ) -> Option<(PathBuf, Vec<String>)> {
-        let scopes = syntax.file_scopes(index, parent_scope.file)?;
-        let module = scopes.scope_with_stack(parent_scope.stack)?;
-        // #20447: a re-export under a `cfg` may be compiled out where another
-        // import of the module supplies the name.
-        let (bindings, globs) = partition_name_uses(&module.uses, segment);
-        if bindings.len() > 1 {
-            return None;
-        }
-        let found =
-            self.follow_lone_reexport(index, syntax, parent_scope, segment, reexport_hops)?;
-        let conditional = !partition_name_uses(&module.conditional_uses, segment)
-            .0
-            .is_empty();
-        let rival = conditional
-            && globs.iter().any(|glob| {
-                self.glob_hands_on_another(glob, segment, &found, parent_scope, index, syntax)
-            });
-        (!rival).then_some(found)
-    }
-
-    /// Whether the workspace module of the glob import `glob` holds a module or
-    /// an import named `segment` other than `found`.
-    fn glob_hands_on_another(
-        &self,
-        glob: &UsePath,
-        segment: &str,
-        found: &(PathBuf, Vec<String>),
-        scope: ScopeContext<'_>,
-        index: &RustIndex,
-        syntax: &OwnerPinSyntax,
-    ) -> bool {
-        let Some((first, rest)) = split_glob_prefix(&glob.path) else {
-            return true;
-        };
-        let target = match Self::local_module_child(scope.file, scope.stack, first, index, syntax) {
-            Some((file, stack)) => {
-                self.resolve_module_path(index, syntax, scope, &file, &stack, &rest, 0)
-            }
-            None => self.resolve_use_prefix(first, &rest, scope, index, syntax, 0),
-        };
-        let Some((file, stack)) = target else {
-            return false;
-        };
-        if let Some(child) = Self::local_module_child(&file, &stack, segment, index, syntax) {
-            return child != *found;
-        }
-        syntax.file_scopes(index, &file).is_none_or(|scopes| {
-            scopes
-                .scope_with_stack(&stack)
-                .is_none_or(|scope| !partition_name_uses(&scope.uses, segment).0.is_empty())
-        })
-    }
-
-    fn follow_lone_reexport(
         &self,
         index: &RustIndex,
         syntax: &OwnerPinSyntax,
@@ -11835,9 +11758,7 @@ impl FreeOwnerBinding<'_> {
                 continue;
             }
             let key = (file.clone(), segment.to_string());
-            if stack.is_empty()
-                && let Some(next) = syntax.mod_children(index).get(&key)
-            {
+            if let Some(next) = syntax.mod_children(index).get(&key) {
                 file = next.clone()?;
                 stack = Vec::new();
                 continue;
@@ -18251,9 +18172,7 @@ struct ModuleScope {
 impl OwnerPinSyntax {
     /// #7097: out-of-line module children, built once per run from the
     /// recorded module edges. Two children under one (parent, name) —
-    /// cfg'd alternatives — resolve to neither. Edges record what a file
-    /// mounts at its top, so an inline module's `mod name;` is absent; a
-    /// `mod` in a function body is no module path's segment (#20447).
+    /// cfg'd alternatives — resolve to neither.
     fn mod_children(&self, index: &RustIndex) -> &BTreeMap<(PathBuf, String), Option<PathBuf>> {
         self.mod_children.get_or_init(|| {
             let mut children: BTreeMap<(PathBuf, String), Option<PathBuf>> = BTreeMap::new();
@@ -18265,9 +18184,6 @@ impl OwnerPinSyntax {
                 let (Some(edge), None) = (direct.next(), direct.next()) else {
                     continue;
                 };
-                if edge.block_level {
-                    continue;
-                }
                 let Some(name) = module_declaration_name(&edge.declaration) else {
                     continue;
                 };
