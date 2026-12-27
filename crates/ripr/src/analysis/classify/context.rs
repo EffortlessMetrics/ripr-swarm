@@ -118,6 +118,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     pub owner_baseline: Option<super::OwnerBaseline>,
     #[cfg(feature = "lang-rust")]
     pub tier_flow: Option<super::TierFlow>,
+    /// #21357: the test that notices a changed match arm's value.
+    #[cfg(feature = "lang-rust")]
+    pub arm_value_flow: Option<super::ArmValueFlow>,
     /// #14387: the diff's old text of the probe's line when that line is the
     /// owner's only changed line (one replaced line, nothing else added or
     /// removed inside the owner). `None` when the diff is not at hand or
@@ -217,6 +220,8 @@ impl<'a> ProbeContext<'a> {
             owner_baseline: None,
             #[cfg(feature = "lang-rust")]
             tier_flow: None,
+            #[cfg(feature = "lang-rust")]
+            arm_value_flow: None,
             owner_sole_change: None,
             moved_threshold_probe: None,
             owner_file_changed_lines: None,

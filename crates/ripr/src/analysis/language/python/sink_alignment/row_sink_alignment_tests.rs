@@ -23,6 +23,7 @@ fn row_align_owner(name: &str) -> PythonOwner {
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
         class_reexport_modules: Vec::new(),
+        importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
         test_local_shadows: Vec::new(),

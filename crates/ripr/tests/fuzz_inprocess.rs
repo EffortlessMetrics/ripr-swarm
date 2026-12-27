@@ -1185,6 +1185,66 @@ fn large_test_module_regression_finishes_within_the_deadline() -> Result<(), Str
     Ok(())
 }
 
+/// A change beside a large integration test file, whose tests import the owner
+/// and pin its error (#21429). Each assertion parsed and walked the whole test
+/// file several times: the parse memo dropped the file for the assertion's own
+/// short texts. 2,000 tests took over two minutes in a debug build and take 12
+/// seconds when the file is read once.
+#[test]
+fn large_integration_test_file_finishes_within_the_deadline() -> Result<(), String> {
+    const TESTS: usize = 2_000;
+    let library = "#[derive(Debug, PartialEq)]\npub enum E {\n    Minus,\n    Other,\n}\n\npub fn parse(s: &str) -> Result<u32, E> {\n    if s.starts_with('-') {\n        return Err(E::Minus);\n    }\n    if s.len() < 3 {\n        return Err(E::Other);\n    }\n    Ok(1)\n}\n";
+    let mut tests = String::from("use fuzz_subject::{E, parse};\n\nconst S: &str = \"-123\";\n\n");
+    for at in 0..TESTS {
+        tests.push_str(&format!(
+            "#[test]\nfn t{at}() {{\n    let input = S;\n    let got = parse(input);\n    assert_eq!(got, Err(E::Minus));\n}}\n"
+        ));
+    }
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -7,2 +7,5 @@\n pub fn parse(s: &str) -> Result<u32, E> {\n+    if s.starts_with('-') {\n+        return Err(E::Minus);\n+    }\n     if s.len() < 3 {\n";
+    let workspace = Workspace::create(&[
+        ("Cargo.toml", CARGO_TOML.as_bytes()),
+        ("src/lib.rs", library.as_bytes()),
+        ("tests/parse.rs", tests.as_bytes()),
+        ("ripr.toml", languages_toml().as_bytes()),
+        ("fuzz.diff", diff.as_bytes()),
+    ])?;
+    let artifact = workspace.root.join("artifact.json");
+    workspace
+        .check_within(
+            REGRESSION_DEADLINE,
+            &[
+                "--write-artifact".to_string(),
+                artifact.display().to_string(),
+            ],
+        )
+        .map_err(|error| {
+            format!(
+                "large integration test file ({} bytes): {error}",
+                tests.len()
+            )
+        })?
+        .map_err(|error| format!("the check refused the input: {error}"))?;
+    let text = std::fs::read_to_string(&artifact)
+        .map_err(|error| format!("read check artifact failed: {error}"))?;
+    let report: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|error| format!("check artifact is not JSON: {error}"))?;
+    let findings = report["findings"]
+        .as_array()
+        .ok_or_else(|| "check artifact has no findings array".to_string())?;
+    // Only the resolved imports relate the tests and credit their pin.
+    let credited = findings.iter().any(|finding| {
+        finding["class"].as_str() == Some("exposed")
+            && finding["probe"]["location"]["line"].as_u64() == Some(9)
+    });
+    if !credited {
+        return Err(format!(
+            "the added error was not reported as exposed ({} findings)",
+            findings.len()
+        ));
+    }
+    Ok(())
+}
+
 /// A generated lookup the structure fuzz found: an owner whose body is one
 /// `match` of thousands of literal arms, with one arm changed. In the original
 /// release-build reproducer, analysis finished in well under a second, but

@@ -18,6 +18,8 @@ The repair packet is written to `target/ripr/workflow/agent-packet.json`. By def
 
 `--seam-id <id> --phase after` remains a compatibility route. It succeeds only when exactly one awaiting attempt has that seam. Zero or multiple matches fail closed; RIPR does not guess which attempt is newest or intended.
 
+The after phase's `--test-result` option accepts a caller-run `cargo test` result for Rust test files only. A Python or TypeScript attempt that passes it is refused up front; finish those attempts without the flag. Once a compliant finish records the result, the finish summary, `ripr status` and `ripr agent status` report it as `Test run: reported by the caller, not run by ripr: N test(s) ran in <file> (P passed, F failed)` and name a reported failure; without one they say `Test run: none recorded`. The static movement is unaffected: a reported failure still reads `improved` when the static grip improved.
+
 To hand the seam to an external coding agent without the full packet,
 `ripr agent card --root . --seam-id <seam-id> --json` projects the compact
 default repair card (`RepairCardV1`, RIPR-SPEC-0194, #4667); the complete
@@ -26,8 +28,6 @@ canonical packet stays behind the card's explicit detail route and
 [Output Schema](OUTPUT_SCHEMA.md) § "Repair card" for the card fields.
 
 ## Governed Python sequence
-
-The after phase's `--test-result` option accepts a caller-run `cargo test` result for Rust test files only. A Python or TypeScript attempt that passes it is refused up front; finish those attempts without the flag. Once a compliant finish records the result, the finish summary, `ripr status` and `ripr agent status` report it as `Test run: reported by the caller, not run by ripr: N test(s) ran in <file> (P passed, F failed)` and name a reported failure; without one they say `Test run: none recorded`. The static movement is unaffected: a reported failure still reads `improved` when the static grip improved.
 
 Start with an accepted repair-trust selection manifest and its selected row ID
 ([RIPR-SPEC-0176](specs/RIPR-SPEC-0176-python-repair-trust-attempts.md)).
