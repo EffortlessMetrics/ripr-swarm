@@ -84,10 +84,12 @@ test counts, and the time for the cold build, the baseline and each version.
 Known blind spots: a test that checks source layout can fail on the blank lines
 that keep line numbers, and is then counted as noticing. A program that a test
 ends by force writes no coverage; its lines stay open only when no line of the
-file ran. Also functions that return `Poll` or another type cargo-mutants
-cannot make up, gaps in type bounds (the programs stay byte-identical), and
-versions that hang (`timeout` settles nothing). Each test process gets 8 GiB of
-address space by default; one that runs out of it is `inconclusive`.
+file ran. Also functions that return `Poll` or another type cargo-mutants cannot
+make up, gaps in type bounds (the programs stay byte-identical), and versions
+that hang (`timeout` settles nothing). Each test process gets 8 GiB of address
+space by default; one that aborts for lack of it is `inconclusive`. Code that
+handles a refused allocation and then fails a test counts as noticed; raise
+`--memory-gb` where that matters.
 
 Results on real and held-out pull requests are in [EVIDENCE.md](EVIDENCE.md).
 

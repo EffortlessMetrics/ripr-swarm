@@ -194,10 +194,30 @@ impl<'a> Session<'a> {
             ])
             .env("RUSTC_BOOTSTRAP", "1")
             .current_dir(&session.root);
-        // It fails when no `target` table is set.
+        // It fails when no `target` table is set, and leaves out variables.
         let config = proc::run(&mut config, &session.scratch, limit)?;
-        if config.stdout.contains("\"rustflags\"") {
+        let by_variable = std::env::vars()
+            .any(|(key, _)| key.starts_with("CARGO_TARGET_") && key.ends_with("_RUSTFLAGS"));
+        if config.stdout.contains("\"rustflags\"") || by_variable {
+            let mut build = Command::new("cargo");
+            build
+                .args(["-Zunstable-options", "config", "get", "build.rustflags"])
+                .env("RUSTC_BOOTSTRAP", "1")
+                .current_dir(&session.root);
+            let both = proc::run(&mut build, &session.scratch, limit)?.success();
+            if both && std::env::var_os("RUSTFLAGS").is_none() {
+                return Err(
+                    "the project sets compiler flags both for a target and for every \
+                     build, and Cargo uses one of them; choose by setting RUSTFLAGS"
+                        .to_string(),
+                );
+            }
             session.flags_key = "target.'cfg(all())'.rustflags";
+        }
+        if std::env::var_os("CARGO_ENCODED_RUSTFLAGS").is_some() {
+            return Err(
+                "CARGO_ENCODED_RUSTFLAGS hides every other flag; use RUSTFLAGS".to_string(),
+            );
         }
         let mut sysroot = Command::new("rustc");
         sysroot
@@ -1014,7 +1034,7 @@ impl<'a> Session<'a> {
                 "stable": roster, "stable_doctests": doc_roster.len(),
                 "doctests": if options.doctests { "included" } else { "left out" },
                 "unstable_or_failing_at_head": unstable,
-                "names": stable,
+                "names": stable, "doc_names": doc_roster,
                 "roster_sha256": product::sha256(format!("{stable:?}{doc_roster:?}").as_bytes()),
                 "memory_limit_gb": options.memory_gb,
                 "limit_ms": u64::try_from(limit.as_millis()).ok(),

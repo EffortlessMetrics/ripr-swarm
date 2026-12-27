@@ -122,6 +122,15 @@ impl Shop {
     }
 
     fn measure(&self, out: &str, extra: &[&str]) -> Outcome<(Value, String)> {
+        self.measure_with(out, extra, &[])
+    }
+
+    fn measure_with(
+        &self,
+        out: &str,
+        extra: &[&str],
+        env: &[(&str, &str)],
+    ) -> Outcome<(Value, String)> {
         let out = self.0.join(out);
         let done = ok(Command::new(env!("CARGO_BIN_EXE_rust-truth"))
             .args(["run", "--base", "HEAD~1", "--head", "HEAD", "--repo"])
@@ -131,6 +140,7 @@ impl Shop {
             .arg("--cargo-mutants")
             .arg(self.0.join("no-mutants"))
             .args(extra)
+            .envs(env.iter().copied())
             .env_remove("CARGO_TARGET_DIR"))?;
         let text = std::fs::read_to_string(out.join("receipt.json")).map_err(|e| e.to_string())?;
         let receipt = serde_json::from_str(&text).map_err(|e| e.to_string())?;
@@ -589,6 +599,53 @@ fn the_lint_cap_holds_beside_flags_of_the_project() -> Outcome<()> {
         };
         let (receipt, _) = case.shop()?.measure("first", &["--only", ":4-4"])?;
         assert_eq!(verdict(&receipt, ":4-4")?, "caught", "{name}: {receipt:#}");
+    }
+    Ok(())
+}
+
+/// Flags may also come from a variable, and two places at once are refused.
+#[test]
+fn compiler_flags_from_variables_are_seen() -> Outcome<()> {
+    let case = |config: &'static str, name: &'static str| Case {
+        name,
+        manifest: NO_DOCTESTS,
+        same: if config.is_empty() {
+            &[(
+                "tests/t.rs",
+                "#[test]\nfn t() { assert_eq!(shop::f(), 3); assert!(cfg!(own)); }\n",
+            )]
+        } else {
+            &[
+                (
+                    ".cargo/config.toml",
+                    "[build]\nrustflags = [\"--cfg\", \"other\"]\n",
+                ),
+                ("tests/t.rs", "#[test]\nfn t() {}\n"),
+            ]
+        },
+        file: "src/lib.rs",
+        old: "pub fn f() -> u32 {\n    let a = 2;\n    let _b = 1;\n    a\n}\n",
+        new: "pub fn f() -> u32 {\n    let a = 2; let b = 1;\n    let _b = 1;\n    a + b\n}\n",
+        mutants: &[],
+    };
+    let host = ok(Command::new("rustc").arg("-vV"))?.stdout;
+    let host = String::from_utf8_lossy(&host).into_owned();
+    let host = host
+        .lines()
+        .find_map(|l| l.strip_prefix("host: "))
+        .ok_or("no host")?;
+    let key = format!(
+        "CARGO_TARGET_{}_RUSTFLAGS",
+        host.replace('-', "_").to_uppercase()
+    );
+    let env = [(key.as_str(), "--cfg own -Dwarnings")];
+    let shop = case("", "variable").shop()?;
+    let (receipt, _) = shop.measure_with("first", &["--only", ":4-4"], &env)?;
+    assert_eq!(verdict(&receipt, ":4-4")?, "caught", "{receipt:#}");
+    let shop = case("both", "both").shop()?;
+    match shop.measure_with("first", &[], &env) {
+        Err(why) => assert!(why.contains("choose by setting RUSTFLAGS"), "{why}"),
+        Ok((receipt, _)) => return Err(format!("accepted: {receipt:#}")),
     }
     Ok(())
 }

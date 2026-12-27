@@ -425,6 +425,13 @@ pub fn verify_repair(before: &Value, after: &Value) -> Result<Value, String> {
     usable(after)?;
     let names = |receipt: &Value| -> BTreeSet<String> {
         let targets = receipt["tests"]["names"].as_object().into_iter().flatten();
+        let docs = receipt["tests"]["doc_names"]
+            .as_array()
+            .into_iter()
+            .flatten();
+        let docs = docs
+            .filter_map(Value::as_str)
+            .map(|name| format!("doc {name}"));
         targets
             .flat_map(|(label, names)| {
                 let names = names.as_array().into_iter().flatten();
@@ -432,6 +439,7 @@ pub fn verify_repair(before: &Value, after: &Value) -> Result<Value, String> {
                     .filter_map(Value::as_str)
                     .map(move |name| format!("{label} {name}"))
             })
+            .chain(docs)
             .collect()
     };
     if let Some(gone) = names(before).difference(&names(after)).next() {
@@ -718,6 +726,9 @@ mod tests {
             other[part][key] = json!("other");
             assert!(verify_repair(&before, &other).is_err(), "{key}");
         }
+        let mut documented = before.clone();
+        documented["tests"]["doc_names"] = json!(["src/a.rs - f #1"]);
+        assert!(verify_repair(&documented, &after).is_err());
         let mut lost = before.clone();
         lost["restored"] = json!(false);
         assert!(verify_repair(&lost, &after).is_err());
