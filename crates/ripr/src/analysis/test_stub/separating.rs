@@ -590,8 +590,7 @@ fn in_use(node: &ra_ap_syntax::SyntaxNode) -> bool {
 }
 
 /// The values of an integer type. `isize` and `usize` read as 64-bit, and the
-/// upper half of `u128` is out of reach, so finding
-/// no candidate proves nothing there.
+/// upper half of `u128` is out of reach, so finding no candidate proves nothing there.
 pub(super) fn type_range(ty: &str) -> (i128, i128) {
     match ty {
         "u8" => (0, u8::MAX.into()),
