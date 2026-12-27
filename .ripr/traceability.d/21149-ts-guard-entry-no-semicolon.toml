@@ -1,0 +1,12 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+code = [
+  "crates/ripr/src/analysis/language/typescript/guard_entry_guard.rs::last_statement_start",
+  "crates/ripr/src/analysis/language/typescript/guard_entry_guard.rs::ends_statement",
+]
+tests = [
+  "crates/ripr/src/analysis/language/typescript/guard_entry_guard/tests.rs::semicolon_free_statements_read_the_same_conditions",
+  "crates/ripr/src/analysis/language/typescript/guard_entry_guard/tests.rs::a_line_break_that_leaves_a_statement_open_reads_nothing",
+  "crates/ripr/src/analysis/language/typescript/tests/guard_entry_tests.rs::a_guard_after_a_semicolon_free_statement_is_read",
+  "fixtures/typescript_guard_skipped_without_semicolons",
+]

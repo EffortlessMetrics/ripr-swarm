@@ -87,9 +87,9 @@ use super::classify::{
     calls_only_a_module_function, direct_collection_mutation_receiver, free_function_call_text,
     is_ignored, observed_owner_call_rows_on_line, owner_call_text, predicate_line_arms_all_agree,
     predicate_line_bool_guards, qualified_owner_calls_resolve,
-    reach_evidence as classify_reach_evidence, related_tests_reach_owner_indirectly,
-    relation_establishes_reach, test_calls_free_function, test_count_pins_pushed_collection,
-    test_counts_pushed_collection_argument, whole_signature_parameters,
+    related_tests_reach_owner_indirectly, relation_establishes_reach, test_calls_free_function,
+    test_count_pins_pushed_collection, test_counts_pushed_collection_argument,
+    whole_signature_parameters,
 };
 use super::facts::{CallFact, FunctionImplContext};
 use super::new_test_target::{self, NewTestTargetAdmission};
@@ -3761,9 +3761,17 @@ fn reach_evidence(
         .iter()
         .any(|(_, reason)| relation_establishes_reach(*reason, owner_fn.is_some()));
     if !reaches {
-        let shared = classify_reach_evidence(related, owner_fn, || {
-            owner_fn.is_none_or(|owner| context.unseen_reach_names().may_reach_unseen(owner))
-        });
+        // #20861: a literal built-in or listed test macro is transparent
+        // only where the workspace does not rebind it.
+        let rebound =
+            |name: &str| crate::analysis::classify::macro_names_rebound(context.index, &[name]);
+        let shared = crate::analysis::classify::reach_evidence_reading_macros(
+            related,
+            owner_fn,
+            None,
+            crate::analysis::classify::ProximityMacros(&rebound),
+            || owner_fn.is_none_or(|owner| context.unseen_reach_names().may_reach_unseen(owner)),
+        );
         if shared.state != StageState::No {
             return shared;
         }
@@ -6819,35 +6827,6 @@ pub(in crate::analysis) fn test_has_contradicted_assertion(
             assertion_verdict_for_test(Some(owner_fn), &oracle.text, test, index),
             ExactValueVerdict::Contradicted { .. }
         )
-    })
-}
-
-/// Whether the whole-test contradiction has an established reading. The
-/// fold's premise is the written assertion's plain macro semantics, so a
-/// row the owner pin's reading refuses (a binding that may rebind the
-/// macro, a guard that may keep it from running) leaves the
-/// baseline-failing claim unestablished and the caller must not withhold
-/// on it (#5431, RIPR-SPEC-0240): the same refusal authority the outcome's
-/// named-limit projection consults, not a second rule. An equality-family
-/// row the pin admits reads established; non-equality rows (the #8610
-/// direct boolean assertions) carry their own fail-closed shape guards in
-/// [`value_contradiction::boolean_assertion_verdict_for_test`].
-pub(in crate::analysis) fn contradicted_assertion_reading_is_established(
-    test: &TestSummary,
-    owner_fn: &FunctionSummary,
-    probe: &crate::domain::Probe,
-    pin_syntax: &crate::analysis::classify::OwnerPinSyntax,
-    index: &RustIndex,
-) -> bool {
-    test.assertions.iter().all(|assertion| {
-        let contradicted = matches!(
-            assertion_verdict_for_test(Some(owner_fn), &assertion.text, test, index),
-            ExactValueVerdict::Contradicted { .. }
-        );
-        !contradicted
-            || pin_syntax
-                .equality_assertion_refusal(probe, Some(owner_fn), test, assertion, index)
-                .is_none()
     })
 }
 

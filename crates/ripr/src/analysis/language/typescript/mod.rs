@@ -103,6 +103,23 @@ mod clause_witness_tests;
 mod collapsed_observation_guard;
 mod collapsed_ternary_guard;
 mod committed_snapshot;
+pub(crate) use committed_snapshot::is_repository_boundary as snapshot_repository_boundary;
+/// Test seam for the committed-source tests: the strength of each assertion
+/// in `source` after committed-snapshot promotion under the current overlay.
+#[cfg(test)]
+pub(crate) fn committed_snapshot_strengths(
+    root: &std::path::Path,
+    relative: &std::path::Path,
+    source: &str,
+) -> Vec<crate::domain::OracleStrength> {
+    let mut tests = extract_tests(relative, source);
+    promote_committed_snapshots(root, relative, source, &mut tests);
+    tests
+        .iter()
+        .flat_map(|test| &test.assertions)
+        .map(|assertion| assertion.oracle_strength.clone())
+        .collect()
+}
 mod commonjs_default_class;
 mod commonjs_entries;
 mod commonjs_reexports;
@@ -140,6 +157,7 @@ mod fast_check_tests;
 mod named_object_calls;
 mod passed_closure_guard;
 mod push_argument_guard;
+mod react_hook_edit;
 mod returned_member_effect;
 #[cfg(test)]
 mod signed_literal_boundary_input_tests;

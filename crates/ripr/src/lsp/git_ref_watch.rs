@@ -6,12 +6,19 @@
 //!
 //! The ref stores are located through Git, watched where they are, and an event
 //! refreshes only when the resolved checkout identity moved.
+//!
+//! The checkout's Git index is watched with them (#20490): `git add` of a new
+//! file, or `git rm --cached`, changes which files the diff covers and writes
+//! nothing else.
 use super::config::LspAnalysisConfig;
 use std::path::{Path, PathBuf};
 
 /// Every path below `<base>/refs`: loose branch, tag and remote-tracking refs.
 pub(super) const LOOSE_REFS: &str = "refs/**";
 pub(super) const REFTABLE_STACK: &str = "reftable/tables.list";
+
+/// The checkout's own index, in its Git directory.
+pub(super) const INDEX: &str = "index";
 
 /// One watched ref-store location: the exact file `pattern` below `base`, or
 /// for [`LOOSE_REFS`] every path below `base/refs`.
@@ -71,7 +78,8 @@ pub(super) async fn ref_watch_paths(
 /// The files a ref move writes. A reftable repository writes its stack list;
 /// a linked worktree keeps its own `HEAD` in a per-worktree stack. A files
 /// repository writes the worktree's `HEAD`, a loose ref under the common
-/// `refs/`, or the common `packed-refs`.
+/// `refs/`, or the common `packed-refs`. Either format keeps one index per
+/// worktree.
 pub(super) fn ref_store_paths(git_dir: &Path, common_dir: &Path) -> Vec<RefWatchPath> {
     let at = |base: &Path, pattern| RefWatchPath {
         base: base.to_owned(),
@@ -83,10 +91,12 @@ pub(super) fn ref_store_paths(git_dir: &Path, common_dir: &Path) -> Vec<RefWatch
         if linked {
             paths.push(at(git_dir, REFTABLE_STACK));
         }
+        paths.push(at(git_dir, INDEX));
         return paths;
     }
     vec![
         at(git_dir, "HEAD"),
+        at(git_dir, INDEX),
         at(common_dir, "packed-refs"),
         at(common_dir, LOOSE_REFS),
     ]
@@ -119,4 +129,24 @@ pub(super) async fn checkout(root: PathBuf, config: LspAnalysisConfig) -> Option
     .await
     .ok()
     .flatten()
+}
+
+/// How many files the watched index tracks, from its fixed 12-byte header:
+/// `DIRC`, a version, then the entry count. `git status` and `git diff`
+/// rewrite the index to refresh cached file times, so a write alone means
+/// nothing; the count moves when a file becomes tracked or stops being
+/// tracked. `None` when no index can be read, as in a repository before its
+/// first `git add`.
+pub(super) fn tracked_file_count(paths: &[RefWatchPath]) -> Option<u32> {
+    use std::io::Read as _;
+    let index = paths.iter().find(|watched| watched.pattern == INDEX)?;
+    let mut header = [0u8; 12];
+    std::fs::File::open(index.base.join(INDEX))
+        .ok()?
+        .read_exact(&mut header)
+        .ok()?;
+    let [b'D', b'I', b'R', b'C', _, _, _, _, count @ ..] = header else {
+        return None;
+    };
+    Some(u32::from_be_bytes(count))
 }
