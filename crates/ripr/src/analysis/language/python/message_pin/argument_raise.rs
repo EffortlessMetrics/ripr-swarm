@@ -264,7 +264,21 @@ pub(in crate::analysis::language::python) fn body_passes_a_call_result(
 pub(in crate::analysis::language::python) fn exception_body_statements(
     assertion: &PythonAssertion,
 ) -> Option<Vec<Stmt>> {
-    body_statements(assertion, false)
+    exception_body_statements_from_gate(
+        &assertion.gate_text,
+        &assertion.text,
+        assertion.exception_body_end,
+        false,
+    )
+}
+
+pub(in crate::analysis::language::python) fn exception_body_statements_from_gate(
+    gate_text: &str,
+    item_text: &str,
+    exception_body_end: Option<usize>,
+    reindent_first: bool,
+) -> Option<Vec<Stmt>> {
+    body_statements_from_gate(gate_text, item_text, exception_body_end, reindent_first)
 }
 
 /// [`exception_body_statements`] for a body whose recorded text lost the
@@ -275,22 +289,26 @@ pub(in crate::analysis::language::python) fn exception_body_statements(
 pub(in crate::analysis::language::python) fn exception_body_statements_reindented(
     assertion: &PythonAssertion,
 ) -> Option<Vec<Stmt>> {
-    body_statements(assertion, true)
+    exception_body_statements_from_gate(
+        &assertion.gate_text,
+        &assertion.text,
+        assertion.exception_body_end,
+        true,
+    )
 }
 
-fn body_statements(assertion: &PythonAssertion, reindent_first: bool) -> Option<Vec<Stmt>> {
-    let gate_text = assertion.gate_text.as_str();
-    let rest = gate_text
-        .strip_prefix(assertion.text.as_str())?
-        .strip_prefix('\n')?;
+fn body_statements_from_gate(
+    gate_text: &str,
+    item_text: &str,
+    exception_body_end: Option<usize>,
+    reindent_first: bool,
+) -> Option<Vec<Stmt>> {
+    let rest = gate_text.strip_prefix(item_text)?.strip_prefix('\n')?;
     let start = gate_text.len() - rest.len();
     // The recorded body end excludes the rule 14 comparison joined after the
     // `with` block (#19746 item 5). A fact without it cannot tell that
     // comparison from the body, so an `assert` line keeps it unreadable.
-    let rest = match assertion
-        .exception_body_end
-        .filter(|end| (start..=gate_text.len()).contains(end))
-    {
+    let rest = match exception_body_end.filter(|end| (start..=gate_text.len()).contains(end)) {
         Some(end) => gate_text.get(start..end)?,
         None if rest
             .lines()
@@ -300,29 +318,63 @@ fn body_statements(assertion: &PythonAssertion, reindent_first: bool) -> Option<
         }
         None => rest,
     };
-    // The body keeps its own relative indentation; one more level under a
-    // header makes it a parseable suite whatever its base indent.
-    let indent = rest
+    // `text_for_range` can drop the first body line's indent while later
+    // lines keep theirs (#22171). Pad shorter lines so the suite parses.
+    let normalized = normalize_exception_body_indent(rest);
+    let mut lines: Vec<String> = normalized
         .lines()
-        .nth(1)
-        .filter(|_| reindent_first)
-        .and_then(|line| line.get(..line.len() - line.trim_start().len()))
-        .unwrap_or("");
-    let suite: String = rest
-        .lines()
-        .enumerate()
-        .map(|(index, line)| {
-            let lead = if index == 0 { indent } else { "" };
-            format!(" {lead}{line}\n")
+        .filter(|line| !line.trim().is_empty())
+        .map(str::to_string)
+        .collect();
+    if reindent_first && lines.len() > 1 {
+        let second_indent = lines[1].len() - lines[1].trim_start().len();
+        let first = lines[0].trim_start();
+        lines[0] = format!("{}{first}", " ".repeat(second_indent));
+    }
+    if lines.is_empty() {
+        return Some(Vec::new());
+    }
+    let min_leading = lines
+        .iter()
+        .map(|line| line.len() - line.trim_start().len())
+        .min()
+        .unwrap_or(0);
+    let suite: String = lines
+        .iter()
+        .map(|line| {
+            let text = line.get(min_leading..).unwrap_or(line.as_str());
+            format!("    {text}\n")
         })
         .collect();
-    let Ok(Mod::Module(module)) =
-        parse_module_result(Path::new("<exception-body>"), &format!("if 1:\n{suite}"))
+    let source = format!("if 1:\n{suite}");
+    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<exception-body>"), &source)
     else {
         return None;
     };
-    match module.body.into_iter().next()? {
-        Stmt::If(header) => Some(header.body),
-        _ => None,
-    }
+    let Stmt::If(header) = module.body.into_iter().next()? else {
+        return None;
+    };
+    Some(header.body)
+}
+
+fn normalize_exception_body_indent(body: &str) -> String {
+    let lines: Vec<&str> = body.lines().collect();
+    let max_leading = lines
+        .iter()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| line.len() - line.trim_start().len())
+        .max()
+        .unwrap_or(0);
+    lines
+        .iter()
+        .map(|line| {
+            if line.trim().is_empty() {
+                String::new()
+            } else {
+                let trimmed = line.trim_start();
+                format!("{}{}", " ".repeat(max_leading), trimmed)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }

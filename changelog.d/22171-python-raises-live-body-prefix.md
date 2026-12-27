@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a call after the first statement that can raise inside a `pytest.raises` / `assertRaises` body no longer counts as a boundary witness or strong-oracle owner credit (#22171).

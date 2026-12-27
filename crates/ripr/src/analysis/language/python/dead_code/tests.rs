@@ -72,6 +72,16 @@ fn given_a_branch_that_may_run_then_nothing_is_dead() {
 }
 
 #[test]
+fn given_a_raises_body_then_lines_after_the_first_raising_call_are_dead() {
+    assert_eq!(
+        dead_text(
+            "def test_a():\n    with pytest.raises(ValueError):\n        total(9)\n        total(2)\n"
+        ),
+        vec!["total(2)".to_string()]
+    );
+}
+
+#[test]
 fn a_dead_range_holds_only_its_own_offsets() {
     let ranges = [(10, 14)];
     assert!(!is_dead(&ranges, 9));

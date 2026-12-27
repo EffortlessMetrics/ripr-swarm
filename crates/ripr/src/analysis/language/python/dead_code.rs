@@ -16,9 +16,10 @@
 //! Any other condition is not evaluated, so a branch that may run keeps its
 //! calls. Nested function and class bodies are left alone.
 
+use super::exception_body_live::{live_body_prefix, raises_with_truncating_body};
 use super::expr_full_name;
 use super::oracles::constant_truth;
-use rustpython_parser::ast::{Expr, Ranged, Stmt};
+use rustpython_parser::ast::{self, Expr, Ranged, Stmt};
 use rustpython_parser::text_size::TextSize;
 
 /// Dead ranges of `body`, as byte offsets from `base` (the start of the
@@ -34,6 +35,23 @@ pub(super) fn is_dead(ranges: &[(usize, usize)], offset: usize) -> bool {
     ranges
         .iter()
         .any(|(start, end)| (*start..*end).contains(&offset))
+}
+
+fn walk_raises_or_full(
+    items: &[ast::WithItem],
+    body: &[Stmt],
+    base: TextSize,
+    out: &mut Vec<(usize, usize)>,
+) {
+    if raises_with_truncating_body(items) {
+        let prefix = live_body_prefix(body);
+        walk(prefix, base, out);
+        if prefix.len() < body.len() {
+            push_block(&body[prefix.len()..], base, out);
+        }
+        return;
+    }
+    walk(body, base, out);
 }
 
 fn walk(stmts: &[Stmt], base: TextSize, out: &mut Vec<(usize, usize)>) {
@@ -69,8 +87,12 @@ fn walk(stmts: &[Stmt], base: TextSize, out: &mut Vec<(usize, usize)>) {
                 walk(&for_stmt.body, base, out);
                 walk(&for_stmt.orelse, base, out);
             }
-            Stmt::With(with_stmt) => walk(&with_stmt.body, base, out),
-            Stmt::AsyncWith(with_stmt) => walk(&with_stmt.body, base, out),
+            Stmt::With(with_stmt) => {
+                walk_raises_or_full(&with_stmt.items, &with_stmt.body, base, out)
+            }
+            Stmt::AsyncWith(with_stmt) => {
+                walk_raises_or_full(&with_stmt.items, &with_stmt.body, base, out)
+            }
             Stmt::Try(try_stmt) => {
                 walk(&try_stmt.body, base, out);
                 for rustpython_parser::ast::ExceptHandler::ExceptHandler(handler) in

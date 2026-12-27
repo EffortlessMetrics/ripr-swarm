@@ -11,7 +11,7 @@ use super::owners_tests::collect_imports_from_statements;
 use super::probe_shape::classify_probe_shape;
 use super::related_tests::TestLookup;
 use super::related_tests::{
-    exception_body_calls, exception_body_observes_token, oracle_operand_calls,
+    exception_body_calls_reachable, exception_body_observes_token_reachable, oracle_operand_calls,
     oracle_operand_name_count, oracle_operand_names, oracle_operand_protocol_entry,
     owner_method_bound_locals, owner_method_result_locals, owner_module_callees,
     owner_result_locals, setup_bound_receivers,
@@ -1891,12 +1891,12 @@ pub(super) fn sink_alignment_and_rows(
     let observes_body_scoped = |unit: &AlignmentUnit<'_>, group: &[String]| -> bool {
         if exception_body_scoped(unit) {
             group.iter().any(|token| {
-                exception_body_observes_token(
+                exception_body_observes_token_reachable(
                     &unit.text,
                     &unit.reported,
                     unit.exception_body_end,
                     token,
-                )
+                ) == Some(true)
             })
         } else {
             observes(unit, group)
@@ -1921,14 +1921,15 @@ pub(super) fn sink_alignment_and_rows(
         |unit: &AlignmentUnit<'_>, group: &[String]| -> bool {
             if exception_body_scoped(unit) {
                 group.iter().any(|token| {
-                    exception_body_observes_token(
+                    exception_body_observes_token_reachable(
                         &unit.text,
                         &unit.reported,
                         unit.exception_body_end,
                         token,
-                    ) && !unit
-                        .test
-                        .is_some_and(|test| function_scope_stand_in(test, token, owner))
+                    ) == Some(true)
+                        && !unit
+                            .test
+                            .is_some_and(|test| function_scope_stand_in(test, token, owner))
                 })
             } else {
                 observes_imported_owner(unit, group)
@@ -2031,12 +2032,12 @@ pub(super) fn sink_alignment_and_rows(
                 // callable) makes (RIPR-SPEC-0238 rule 4).
                 let raised_in_body = |callee: &String| {
                     matches!(unit.kind, OracleKind::ExactErrorVariant)
-                        && exception_body_calls(
+                        && exception_body_calls_reachable(
                             &unit.text,
                             &unit.reported,
                             unit.exception_body_end,
                             callee,
-                        )
+                        ) == Some(true)
                 };
                 callees.iter().any(|callee| {
                     oracle_operand_calls(&unit.text, callee) || raised_in_body(callee)
