@@ -221,6 +221,7 @@ fn a_test_without_room_for_a_second_check_gets_no_repair() -> Result<(), String>
         "it('a', () => { const r = area(2, 3); return expect(r).toBe(1); });",
         "it('a', () => { expect.assertions(1); expect(area(2, 3)).toBe(1); });",
         "it('a', (tt) => { tt.plan(1); expect(area(2, 3)).toBe(1); });",
+        "it('a', (tt, done) => { tt.plan(1); expect(area(2, 3)).toBe(1); done(); });",
         "beforeEach(() => { expect.assertions(1); });\nit('a', () => { expect(area(2, 3)).toBe(1); });",
     ] {
         assert_eq!(area(test)?, None, "{test}");
@@ -230,6 +231,7 @@ fn a_test_without_room_for_a_second_check_gets_no_repair() -> Result<(), String>
     for test in [
         "it('a', () => { const f = () => { return 2; }; f(); expect(area(2, 3)).toBe(1); });",
         "it('a', () => { const t = { plan: (n: number) => n }; t.plan(1); expect(area(2, 3)).toBe(1); });",
+        "const plans = { add: (tt) => tt };\nconst job = { plan: (n: number) => n };\nit('a', () => { plans.add(job); job.plan(1); expect(area(2, 3)).toBe(1); });",
         "it('a', () => { expect.hasAssertions(); expect(area(2, 3)).toBe(1); });",
         "it('a', () => { return Promise.resolve().then(() => { expect(area(2, 3)).toBe(1); }); });",
     ] {

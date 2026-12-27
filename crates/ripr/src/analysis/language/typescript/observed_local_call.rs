@@ -157,7 +157,8 @@ fn one_line(text: &str) -> Option<String> {
 /// For each of `checks`, why one more assertion after it cannot help its test:
 /// `returned` when nothing runs after it (`return expect(area(2, 3)).toBe(1);`),
 /// `counted` when the test states how many assertions it makes
-/// (`expect.assertions(1)`, `t.plan(1)`). `expect.hasAssertions()` only asks for
+/// (`expect.assertions(1)`, `t.plan(1)`), `hook_counted` when a `beforeEach` of
+/// the file does. `expect.hasAssertions()` only asks for
 /// one. Each entry names its index in `checks`.
 pub(super) fn second_checks(
     checks: &[(&TypeScriptTest, &TypeScriptAssertion)],
@@ -184,8 +185,10 @@ pub(super) fn second_checks(
         let mut returnable = Vec::new();
         for index in indexes {
             let (test, assertion) = checks[index];
-            if each || counts_assertions(&test.body_text, file_code) {
+            if counts_assertions(&test.body_text, file_code) {
                 found.push((index, "counted"));
+            } else if each {
+                found.push((index, "hook_counted"));
             } else if test.body_text.contains("return")
                 && let Some(at) = assertion.observed_start
             {
@@ -259,17 +262,34 @@ fn counts_assertions<'c>(body: &str, file_code: impl Fn() -> &'c str) -> bool {
             .rfind(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
             .map_or(0, |before| before + 1);
         let name = &head[start..];
-        !name.is_empty()
-            && !head[..start].ends_with('.')
-            && [
-                format!("({name})=>"),
-                format!(",{name}=>"),
-                format!("async{name}=>"),
-                format!("({name}:"),
-                format!("({name}){{"),
-            ]
-            .iter()
-            .any(|parameter| file_code().contains(parameter.as_str()))
+        !name.is_empty() && !head[..start].ends_with('.') && is_parameter(file_code(), name)
+    })
+}
+
+/// Whether some function in `code`, which holds no white space, has a parameter
+/// `name`: `(t)=>`, `(t,done)=>`, `(t:TestContext)=>`, `function(t){`, `t=>`.
+fn is_parameter(code: &str, name: &str) -> bool {
+    code.match_indices(name).any(|(at, _)| {
+        let after = &code[at + name.len()..];
+        let (head, bare) = match code[..at].strip_suffix("async") {
+            Some(head) => (head, true),
+            None => (&code[..at], false),
+        };
+        if after.starts_with("=>") {
+            return bare || head.ends_with(['(', ',']);
+        }
+        if bare || !head.ends_with(['(', ',']) || !after.starts_with([')', ',', ':']) {
+            return false;
+        }
+        let mut depth = 1i32;
+        let close = after.find(|c: char| {
+            depth += i32::from(c == '(') - i32::from(c == ')');
+            depth == 0
+        });
+        close.is_some_and(|close| {
+            let body = &after[close + 1..];
+            body.starts_with("=>") || body.starts_with('{')
+        })
     })
 }
 

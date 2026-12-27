@@ -2508,7 +2508,8 @@ fn a_result_held_in_a_local_is_judged_by_its_call() -> Result<(), String> {
 fn a_test_without_room_for_one_more_check_gets_no_complete_packet() -> Result<(), String> {
     for (reason, says) in [
         ("returned", "returns its assertion"),
-        ("counted", "states how many assertions"),
+        ("counted", "states how many assertions it makes"),
+        ("hook_counted", "`beforeEach` states how many"),
     ] {
         let mut finding = complete_finding();
         assert!(

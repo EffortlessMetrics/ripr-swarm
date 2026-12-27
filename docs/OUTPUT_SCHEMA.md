@@ -4007,8 +4007,9 @@ JSON fields:
   judged by the call `r` holds. Where that call misses the boundary, or is not
   known, the shape is the boundary call (`expect(area(10, 3)).toBe(expected)`)
   or the packet fails closed. It also
-  fails closed when the related assertion is returned or the test states its
-  number of assertions.
+  fails closed, except for a changed `throw`, when the related assertion is
+  returned or the test, or a `beforeEach` of its file, states a number of
+  assertions.
 - `perl_preview_card` is an additive optional object for Perl preview findings
   that already have strict fact-packet evidence, canonical gap identity,
   related-test evidence, missing discriminator evidence, verify-command
