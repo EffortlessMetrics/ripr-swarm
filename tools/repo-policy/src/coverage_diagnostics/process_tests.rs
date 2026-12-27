@@ -29,8 +29,11 @@ fn fixed_command_preserves_full_population_and_inherited_environment() {
         command.get_args().collect::<Vec<_>>(),
         [
             "llvm-cov",
+            "nextest",
             "--workspace",
             "--all-features",
+            "--profile",
+            "ci",
             "--lcov",
             "--output-path",
             "lcov.info"
@@ -192,9 +195,10 @@ fn observation_limit_preserves_output_profiles_and_native_failure() -> Result<()
     // named for the first fixed Cargo argument and is never made executable.
     fs::write(
         observed_root.join("llvm-cov"),
-        r#"test "$#" -eq 5 || exit 81
-test "$1" = --workspace && test "$2" = --all-features || exit 82
-test "$3" = --lcov && test "$4" = --output-path && test "$5" = lcov.info || exit 83
+        r#"test "$#" -eq 8 || exit 81
+test "$1" = nextest && test "$2" = --workspace && test "$3" = --all-features || exit 82
+test "$4" = --profile && test "$5" = ci || exit 85
+test "$6" = --lcov && test "$7" = --output-path && test "$8" = lcov.info || exit 83
 IFS= read -r expected_inherited < expected-inherited
 test "${RIPR_COVERAGE_OBSERVATION_SENTINEL-}" = "$expected_inherited" || exit 84
 i=0

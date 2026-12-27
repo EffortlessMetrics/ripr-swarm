@@ -112,6 +112,17 @@ Fixed identity strings and other bounds of existing harnesses remain unchanged;
 this does not establish packet validation, full-program behavior, or a full-lane
 qualification.
 
+The command-error exit proof uses the same constructor-domain discipline for
+`CommandError`. Its one declaration generates the empty-message input cases,
+a wildcard-free exhaustive match with duplicate patterns denied, and one cover
+per input variant. The index bound comes from that declaration's length. Literal
+expected exit codes are `Failure` = 2, `Decision` = 3 and `Interrupted` = 130,
+independent of the production method and constants. Covers name the input
+constructors rather than the resulting exit code, so an intentionally wrong
+mapping can still demonstrate all inputs were reached while the assertion fails.
+Ordinary tests use the same guarded cases and literal oracle. This claim excludes
+message handling, command dispatch, process cleanup and receipt delivery.
+
 ### Exact self-computed oracle cap (#12109)
 
 The reveal-side scalar cap preserves the identity of weaker evidence. Its
@@ -153,6 +164,21 @@ must fail the exact contract. For native adequacy qualification, run that
 temporary mutation through the same exact-mapping harness, require an actual
 assertion counterexample, restore the production code, and rerun the positive
 proof. Compilation failure or timeout is not the required negative witness.
+
+### Terminal character policy (#12109)
+
+`terminal_text::kani_proofs::needs_terminal_escape_covers_controls_and_bidi` retains
+an unrestricted symbolic `char`. Its independent assertions include U+061C
+(Arabic letter mark), which is a format character rather than an
+`is_control()` character. An input-only cover before the assertions witnesses
+U+061C even when the production escape decision is wrong. Existing control, bidi, tag,
+ZWSP/BOM, printable-ASCII and newline/tab assertions and covers remain intact.
+
+The focused wrong-implementation control removes only U+061C from the actual
+`needs_terminal_escape` policy: the old harness assertions accept that change,
+while the added assertion must reject it. Ordinary Rust execution of extracted
+production and harness items is distinct from native Kani evidence and does
+not qualify the whole lane, string formatting or all invisible characters.
 
 ### The command
 
@@ -395,6 +421,12 @@ It does not claim:
 - Constant-only harness witnesses:
   `production_cap_is_256_mib`, `exit_code_constants_match_documented_table`,
   `generation_counter_saturates_at_max`, `default_budget_is_valid`.
+- Command-error constructor domain:
+  `crates/ripr/src/cli/exit_proof_domain/tests.rs`:
+  `command_error_domain_is_nonempty_and_unique`,
+  `every_command_error_matches_the_documented_exit_code`;
+  `crates/ripr/src/cli/exit_kani.rs`:
+  `command_error_exit_code_total_and_matches_table`.
 
 The Linux synthetic-process integration controls in
 `xtask/tests/kani_version_probe.rs` exercise normal and unavailable discovery,
