@@ -23,9 +23,11 @@ mod pieces;
 
 use super::returned_value_witness::strict_primitive_equality;
 use super::*;
+use oxc_ast::ast::{FormalParameters, FunctionBody};
 use oxc_ast::ast_kind::AstKind;
 use oxc_ast_visit::Visit;
-use std::sync::Arc;
+use std::collections::BTreeSet;
+use std::sync::{Arc, OnceLock};
 
 /// The module before and after the edit under one changed line.
 #[derive(Clone, Debug)]
@@ -51,11 +53,53 @@ pub(super) enum Row {
     Deleted(usize),
 }
 
+/// What the changed lines of one owner share: the asserted calls, each once,
+/// and whether each version of the module can give their expected texts.
+#[derive(Debug, Default)]
+pub(crate) struct Reading {
+    calls: Vec<pieces::AssertedCall>,
+    /// The first candidate that asserts each call.
+    candidates: Vec<usize>,
+    old: Vec<Option<bool>>,
+    new: Vec<Option<bool>>,
+}
+
+impl Reading {
+    fn of(
+        owner: &TypeScriptOwner,
+        versions: &Versions,
+        candidates: &[TypeScriptRelatedCandidate<'_>],
+        alias_map: Option<&TsAliasMap>,
+        workspace_root: Option<&Path>,
+    ) -> Self {
+        let mut known = BTreeSet::new();
+        let mut reading = Self::default();
+        for (index, candidate) in candidates.iter().enumerate() {
+            for call in asserted_calls(candidate, owner, alias_map, workspace_root) {
+                if known.insert(call.clone()) {
+                    reading.calls.push(call);
+                    reading.candidates.push(index);
+                }
+            }
+        }
+        if !reading.calls.is_empty() {
+            let can_give = |source: &str, lines| {
+                pieces::can_give(&owner.file, source, (&owner.name, lines), &reading.calls)
+            };
+            let old = can_give(&versions.old, None);
+            let new = can_give(&versions.new, Some(owner.start_line..=owner.end_line));
+            reading.old = old;
+            reading.new = new;
+        }
+        reading
+    }
+}
+
 /// The index in `candidates` of the first test with an exact assertion that
 /// passes on one version and fails on the other because of `row`.
 pub(super) fn observer(
     owner: &TypeScriptOwner,
-    versions: &Versions,
+    (versions, reading): (&Versions, &OnceLock<Reading>),
     row: Row,
     candidates: &[TypeScriptRelatedCandidate<'_>],
     alias_map: Option<&TsAliasMap>,
@@ -71,25 +115,11 @@ pub(super) fn observer(
         Row::Added(line) => Some(without_row(&owner.file, &versions.new, line)?),
         Row::Deleted(line) => Some(without_row(&owner.file, &versions.old, line)?),
     };
-    let calls: Vec<(usize, pieces::AssertedCall)> = candidates
-        .iter()
-        .enumerate()
-        .flat_map(|(index, candidate)| {
-            asserted_calls(candidate, owner, alias_map, workspace_root)
-                .into_iter()
-                .map(move |call| (index, call))
-        })
-        .collect();
-    if calls.is_empty() {
+    let reading =
+        reading.get_or_init(|| Reading::of(owner, versions, candidates, alias_map, workspace_root));
+    if reading.calls.is_empty() {
         return None;
     }
-    let asserted: Vec<pieces::AssertedCall> = calls.iter().map(|(_, call)| call.clone()).collect();
-    let lines = owner.start_line..=owner.end_line;
-    let can_give = |source: &str, lines| {
-        pieces::can_give(&owner.file, source, (&owner.name, lines), &asserted)
-    };
-    let old = can_give(&versions.old, None);
-    let new = can_give(&versions.new, Some(lines));
     let differ = |index: usize, one: &[Option<bool>], other: &[Option<bool>]| {
         matches!(
             (one.get(index), other.get(index)),
@@ -98,22 +128,21 @@ pub(super) fn observer(
     };
     let row = without.map(|without| {
         let whole = if matches!(row, Row::Deleted(_)) {
-            &old
+            &reading.old
         } else {
-            &new
+            &reading.new
         };
-        (whole, can_give(&without, None))
+        let without = pieces::can_give(&owner.file, &without, (&owner.name, None), &reading.calls);
+        (whole, without)
     });
-    calls
-        .iter()
-        .enumerate()
-        .find(|(index, _)| {
-            differ(*index, &old, &new)
+    (0..reading.calls.len())
+        .find(|index| {
+            differ(*index, &reading.old, &reading.new)
                 && row
                     .as_ref()
                     .is_none_or(|(whole, without)| differ(*index, whole, without))
         })
-        .map(|(_, (candidate, _))| *candidate)
+        .and_then(|index| reading.candidates.get(index).copied())
 }
 
 /// The owner calls whose whole result a test always compares with a text.
@@ -134,6 +163,7 @@ fn asserted_calls(
     }
     let receivers = unshadowed_owner_namespace_receivers(test, owner, alias_map, workspace_root);
     let names = ts_owner_call_names(candidate, owner, alias_map, workspace_root);
+    let mut plain: Option<Vec<String>> = None;
     test.assertions
         .iter()
         .filter(|assertion| {
@@ -154,10 +184,15 @@ fn asserted_calls(
             }
             let arguments =
                 ts_observed_owner_call_arguments(test, assertion, &names, owner, &receivers)?;
-            always_runs(test, assertion, &expected).then_some(pieces::AssertedCall {
-                arguments,
-                expected,
-            })
+            let observed = assertion.observed_expression.as_deref()?.trim();
+            plain
+                .get_or_insert_with(|| assertions_that_run(test))
+                .iter()
+                .any(|text| text.contains(observed) && text.contains(expected.trim()))
+                .then_some(pieces::AssertedCall {
+                    arguments,
+                    expected,
+                })
         })
         .collect()
 }
@@ -210,76 +245,135 @@ fn without_row(file: &Path, source: &str, line: usize) -> Option<String> {
     (!decides).then(|| format!("{}{}", &source[..row.start], &source[row.end..]))
 }
 
-/// Whether the test always gets to the assertion: it is a statement of the
-/// test callback itself, and no statement there branches, leaves early or
-/// assigns.
-fn always_runs(test: &TypeScriptTest, assertion: &TypeScriptAssertion, expected: &str) -> bool {
-    let Some(observed) = assertion.observed_expression.clone() else {
-        return false;
-    };
-    let expected = expected.to_string();
-    parse_on_worker(
-        &test.file,
-        &test.body_text,
-        move |file, source, allocator| {
-            let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
-            let [Statement::ExpressionStatement(registration)] = parsed.program.body.as_slice()
-            else {
-                return false;
-            };
-            let Expression::CallExpression(registration) =
-                registration.expression.get_inner_expression()
-            else {
-                return false;
-            };
-            // `test.fails` passes when the assertion does not.
-            let callee = registration.callee.span();
-            if !parsed.errors.is_empty()
-                || source[callee.start as usize..callee.end as usize].contains(".fail")
-            {
-                return false;
+/// The assertions the test always gets to, as written: statements of the test
+/// callback itself, when no statement there branches, leaves early, assigns or
+/// may skip the test.
+fn assertions_that_run(test: &TypeScriptTest) -> Vec<String> {
+    parse_on_worker(&test.file, &test.body_text, |file, source, allocator| {
+        let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
+        let [Statement::ExpressionStatement(registration)] = parsed.program.body.as_slice() else {
+            return None;
+        };
+        let Expression::CallExpression(registration) =
+            registration.expression.get_inner_expression()
+        else {
+            return None;
+        };
+        // `test.fails` passes when the assertion does not.
+        let callee = registration.callee.span();
+        if !parsed.errors.is_empty()
+            || source[callee.start as usize..callee.end as usize].contains(".fail")
+        {
+            return None;
+        }
+        let (params, body) = registration.arguments.iter().find_map(|argument| {
+            match argument.as_expression()? {
+                Expression::ArrowFunctionExpression(arrow) => Some((&arrow.params, &arrow.body)),
+                Expression::FunctionExpression(function) => {
+                    Some((&function.params, function.body.as_ref()?))
+                }
+                _ => None,
             }
-            registration
-                .arguments
-                .iter()
-                .find_map(|argument| match argument.as_expression()? {
-                    Expression::ArrowFunctionExpression(arrow) => Some(&arrow.body),
-                    Expression::FunctionExpression(function) => function.body.as_ref(),
-                    _ => None,
-                })
-                .is_some_and(|body| asserts_plainly(&body.statements, source, &observed, &expected))
-        },
-    )
-    .unwrap_or(false)
+        })?;
+        if Skips::may_skip(params, body, source) {
+            return None;
+        }
+        plain_assertions(&body.statements, source)
+    })
+    .ok()
+    .flatten()
+    .unwrap_or_default()
 }
 
-fn asserts_plainly(
-    statements: &[Statement<'_>],
-    source: &str,
-    observed: &str,
-    expected: &str,
-) -> bool {
-    let mut found = false;
+fn plain_assertions(statements: &[Statement<'_>], source: &str) -> Option<Vec<String>> {
+    let mut found = Vec::new();
     for statement in statements {
         match statement {
             Statement::ExpressionStatement(statement) => {
                 if matches!(statement.expression, Expression::AssignmentExpression(_)) {
-                    return false;
+                    return None;
                 }
                 let span = statement.span;
                 let text = &source[span.start as usize..span.end as usize];
                 let call = text.strip_prefix("await ").unwrap_or(text).trim_start();
-                found |= ["expect", "assert"]
+                if ["expect", "assert"]
                     .iter()
                     .any(|name| call.starts_with(name))
-                    && text.contains(observed.trim())
-                    && text.contains(expected.trim());
+                {
+                    found.push(text.to_string());
+                }
             }
             Statement::VariableDeclaration(_)
             | Statement::FunctionDeclaration(_)
             | Statement::EmptyStatement(_) => {}
-            _ => return false,
+            _ => return None,
         }
     }
-    found
+    Some(found)
+}
+
+/// A test callback that may skip its own test: it calls `skip()`, `this.skip()`
+/// or `context.skip()`, or hands its context to other code.
+struct Skips<'a> {
+    /// The callback's first parameter, when it is one name.
+    context: Option<&'a str>,
+    /// Where that name stands as the object of a member or as the callee.
+    plain_uses: BTreeSet<u32>,
+    uses: BTreeSet<u32>,
+    calls_skip: bool,
+}
+
+impl<'a> Skips<'a> {
+    fn may_skip(
+        params: &'a FormalParameters<'a>,
+        body: &'a FunctionBody<'a>,
+        source: &str,
+    ) -> bool {
+        let written = params.span;
+        // `({ skip }) =>` or `({ skip: leave }) =>`
+        if source[written.start as usize..written.end as usize].contains("skip")
+            || params.rest.is_some()
+        {
+            return true;
+        }
+        let mut reader = Self {
+            context: params
+                .items
+                .first()
+                .and_then(|first| first.pattern.get_identifier_name())
+                .map(|name| name.as_str()),
+            plain_uses: BTreeSet::new(),
+            uses: BTreeSet::new(),
+            calls_skip: false,
+        };
+        reader.visit_function_body(body);
+        reader.calls_skip || reader.uses != reader.plain_uses
+    }
+
+    fn plain(&mut self, value: &Expression<'a>) {
+        if let Expression::Identifier(name) = value.get_inner_expression()
+            && self.context == Some(name.name.as_str())
+        {
+            self.plain_uses.insert(name.span.start);
+        }
+    }
+}
+
+impl<'a> Visit<'a> for Skips<'a> {
+    fn enter_node(&mut self, kind: AstKind<'a>) {
+        match kind {
+            AstKind::IdentifierReference(name) => {
+                self.calls_skip |= name.name == "skip";
+                if self.context == Some(name.name.as_str()) {
+                    self.uses.insert(name.span.start);
+                }
+            }
+            AstKind::StaticMemberExpression(member) => {
+                self.calls_skip |= member.property.name == "skip";
+                self.plain(&member.object);
+            }
+            AstKind::CallExpression(call) => self.plain(&call.callee),
+            _ => {}
+        }
+    }
 }

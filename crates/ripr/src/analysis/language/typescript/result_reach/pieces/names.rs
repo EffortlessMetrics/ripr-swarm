@@ -4,7 +4,8 @@ use super::super::super::*;
 use oxc_ast::ast::{
     Argument, AssignmentOperator, AssignmentTarget, BindingPattern, Declaration, ForInStatement,
     ForOfStatement, ForStatementLeft, FormalParameters, FunctionBody, IfStatement, Program,
-    SimpleAssignmentTarget, UpdateExpression, WhileStatement,
+    SimpleAssignmentTarget, UpdateExpression, VariableDeclaration, VariableDeclarationKind,
+    WhileStatement,
 };
 use oxc_ast::ast_kind::AstKind;
 use oxc_ast_visit::Visit;
@@ -28,7 +29,7 @@ const FILLING_METHODS: [&str; 12] = [
 ];
 
 /// Global functions that keep nothing of their arguments and change nothing.
-const PLAIN_GLOBALS: [&str; 17] = [
+pub(super) const PLAIN_GLOBALS: [&str; 17] = [
     "Array",
     "BigInt",
     "Boolean",
@@ -74,7 +75,7 @@ impl<'a> Function<'a> {
     }
 
     /// Never 0, which is the module.
-    fn id(self) -> u32 {
+    pub(super) fn id(self) -> u32 {
         1 + match self {
             Self::Function(function) => function.span.start,
             Self::Arrow(arrow) => arrow.span.start,
@@ -113,7 +114,12 @@ pub(super) struct Member<'a> {
 pub(super) struct Scope<'a> {
     pub(super) id: u32,
     pub(super) names: BTreeMap<&'a str, Vec<Source<'a>>>,
+    /// Names declared at any level of the function.
     pub(super) declared: BTreeSet<&'a str>,
+    /// The declared names that stand for nothing further out anywhere in the
+    /// function: parameters, `var`, and what the body itself declares. A name
+    /// that only a block declares may be the module's name next to the block.
+    pub(super) settled: BTreeSet<&'a str>,
     pub(super) functions: BTreeMap<&'a str, Function<'a>>,
     pub(super) returns: Vec<&'a Expression<'a>>,
     pub(super) outer: Option<Rc<Scope<'a>>>,
@@ -221,10 +227,20 @@ pub(super) fn scope_of<'a>(function: Function<'a>, outer: Option<Rc<Scope<'a>>>)
             );
         }
     }
+    reader.scope.settled = reader.scope.declared.clone();
     let Some(body) = function.body() else {
         reader.scope.unreadable = true;
         return reader.scope;
     };
+    // A default value is read outside the body.
+    let mut defaults = Names::default();
+    defaults.visit_formal_parameters(params);
+    let of_body = body
+        .statements
+        .iter()
+        .flat_map(names_declared_by)
+        .filter(|name| !defaults.uses.contains_key(name));
+    reader.scope.settled.extend(of_body);
     if let Function::Arrow(arrow) = function
         && arrow.expression
     {
@@ -237,6 +253,27 @@ pub(super) fn scope_of<'a>(function: Function<'a>, outer: Option<Rc<Scope<'a>>>)
     }
     reader.visit_function_body(body);
     reader.scope
+}
+
+/// The names a statement declares in the block it stands in.
+fn names_declared_by<'a>(statement: &'a Statement<'a>) -> Vec<&'a str> {
+    match statement {
+        Statement::VariableDeclaration(declaration) => names_of(declaration),
+        Statement::FunctionDeclaration(function) => {
+            function.id.iter().map(|id| id.name.as_str()).collect()
+        }
+        Statement::ClassDeclaration(class) => class.id.iter().map(|id| id.name.as_str()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn names_of<'a>(declaration: &'a VariableDeclaration<'a>) -> Vec<&'a str> {
+    declaration
+        .declarations
+        .iter()
+        .flat_map(|declarator| declarator.id.get_binding_identifiers())
+        .map(|name| name.name.as_str())
+        .collect()
 }
 
 #[derive(Default)]
@@ -443,6 +480,11 @@ impl<'a> Visit<'a> for Names<'a> {
                     self.imported.insert(name);
                     self.add(name, Some(Source::Unknown));
                 }
+            }
+            AstKind::VariableDeclaration(declaration)
+                if declaration.kind == VariableDeclarationKind::Var && self.inside.is_empty() =>
+            {
+                self.scope.settled.extend(names_of(declaration));
             }
             AstKind::VariableDeclarator(declarator) => {
                 let source = declarator

@@ -652,3 +652,208 @@ fn text_no_literal_spells_is_not_credited() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// The class of a changed `"other"` in `let out`, for a function that sets
+/// `out` again in `rest`.
+fn first_text(case: &str, module: &str, rest: &str, test: &str) -> Result<ExposureClass, String> {
+    let with = |text: &str| {
+        format!(
+            "{module}export function f(v?: any, w?: any): any {{\n  let out: any = \"{text}\";\n  {rest}\n  return out;\n}}\n"
+        )
+    };
+    edited(case, &with("zip"), &with("other"), "let out", test)
+}
+
+/// Each test passes on both versions in Vitest: the text is written into a
+/// list that a text was cut into.
+#[test]
+fn text_put_into_a_list_made_from_a_text_is_not_credited() -> Result<(), String> {
+    let set = "if (v) { const p = v.split(\"-\"); p[0] = \"zip\"; out = p[0]; }";
+    for (case, rest) in [
+        (
+            "push",
+            "if (v) { const p = v.split(\"-\"); p.push(\"zip\"); out = p.pop(); }",
+        ),
+        ("index", set),
+        (
+            "match",
+            "if (v) { const p = v.match(/a/g); p.push(\"zip\"); out = p.pop(); }",
+        ),
+        (
+            "exec",
+            "if (v) { const p: any = /a/.exec(v); p.tag = \"zip\"; out = p.tag; }",
+        ),
+        (
+            "keys",
+            "if (v) { const p = Object.keys(v); p.push(\"zip\"); out = p.pop(); }",
+        ),
+        (
+            "from",
+            "if (v) { const p = Array.from(v); p.push(\"zip\"); out = p.pop(); }",
+        ),
+    ] {
+        let label = format!("reach-list-{case}");
+        assert_ne!(
+            first_text(&label, "", rest, "expect(f(\"a\")).toBe(\"zip\");")?,
+            ExposureClass::Exposed,
+            "{case}"
+        );
+    }
+    // The same list without the text.
+    assert_eq!(
+        first_text(
+            "reach-list-kept",
+            "",
+            "if (v) { out += v.split(\"-\").join(\"+\"); }",
+            "expect(f(\"1-2\")).toBe(\"zip1+2\");"
+        )?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}
+
+/// A name that a block declares again is the module's name next to the block.
+#[test]
+fn a_block_does_not_hide_the_module_name_beside_it() -> Result<(), String> {
+    let module = "const unit = \"zip\";\n";
+    for (case, module, rest) in [
+        (
+            "constant",
+            module,
+            "if (w) { const unit = \"k\"; out = unit; } else if (v) { out = unit; }",
+        ),
+        (
+            "loop",
+            module,
+            "for (const unit of [\"k\"]) { out = unit; }\n  if (v) { out = unit; }",
+        ),
+        (
+            "function",
+            "const unit = () => \"zip\";\n",
+            "if (w) { const unit = () => \"k\"; out = unit(); } else if (v) { out = unit(); }",
+        ),
+    ] {
+        let label = format!("reach-block-{case}");
+        assert_ne!(
+            first_text(&label, module, rest, "expect(f(1)).toBe(\"zip\");")?,
+            ExposureClass::Exposed,
+            "{case}"
+        );
+    }
+    assert_ne!(
+        first_text(
+            "reach-block-global",
+            "",
+            "if (w) { const String = (x: any) => \"k\"; out = String(v); } else if (v) { out = String(v); }",
+            "expect(f(\"zip\")).toBe(\"zip\");"
+        )?,
+        ExposureClass::Exposed
+    );
+    // The body's own name does hide it, and a block may be the only one.
+    for (case, rest) in [
+        ("body", "const unit = \"k\";\n  if (v) { out += unit; }"),
+        ("var", "if (v) { var unit = \"k\"; out += unit; }"),
+    ] {
+        let label = format!("reach-hidden-{case}");
+        assert_eq!(
+            first_text(&label, module, rest, "expect(f(1)).toBe(\"zipk\");")?,
+            ExposureClass::Exposed,
+            "{case}"
+        );
+    }
+    assert_eq!(
+        first_text(
+            "reach-block-only",
+            "",
+            "if (v) { const unit = \"k\"; out += unit; }",
+            "expect(f(1)).toBe(\"zipk\");"
+        )?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}
+
+/// Property names that the function reads: a group of a pattern, the members
+/// of a match, and an argument of a call of itself.
+#[test]
+fn property_names_the_call_writes_are_not_credited() -> Result<(), String> {
+    for (case, rest, call) in [
+        (
+            "group",
+            "if (v) { out = Object.keys(v.match(/(?<zip>a)/).groups)[0]; }",
+            "f(\"a\")",
+        ),
+        (
+            "exec-group",
+            "if (v) { out = Object.keys(/(?<zip>a)/.exec(v)!.groups!)[0]; }",
+            "f(\"a\")",
+        ),
+        (
+            "itself",
+            "if (v === 1) { return f({ zip: 1 }); }\n  if (v) { out = Object.keys(v)[0]; }",
+            "f(1)",
+        ),
+    ] {
+        let label = format!("reach-names-{case}");
+        let test = format!("expect({call}).toBe(\"zip\");");
+        assert_ne!(
+            first_text(&label, "", rest, &test)?,
+            ExposureClass::Exposed,
+            "{case}"
+        );
+    }
+    // JSON spells a control character in hexadecimal.
+    let with = |text: &str| {
+        format!(
+            "export function f(v?: any): any {{\n  let out: any = \"{text}\";\n  if (v) {{ out = JSON.stringify(v); }}\n  return out;\n}}\n"
+        )
+    };
+    assert_ne!(
+        edited(
+            "reach-json-control",
+            &with("\\\"\\\\u001a\\\""),
+            &with("other"),
+            "let out",
+            "expect(f(\"\\u001a\")).toBe(\"\\\"\\\\u001a\\\"\");"
+        )?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}
+
+/// Vitest and Mocha let a test skip itself from inside.
+#[test]
+fn a_test_that_may_skip_itself_credits_nothing() -> Result<(), String> {
+    let old = "export function f(v?: any) {\n  let out = \"a\";\n  if (v) {\n    out += \"zip\";\n  }\n  return out;\n}\n";
+    // `edited` writes a test around the body, so this closes it and opens one
+    // with a parameter.
+    let class = |case: &str, params: &str, before: &str| {
+        edited(
+            &format!("reach-skip-{case}"),
+            old,
+            &old.replace("zip", "other"),
+            "other",
+            &format!(
+                "}});\ntest(\"y\", ({params}) => {{\n  {before}\n  expect(f(1)).toBe(\"azip\");"
+            ),
+        )
+    };
+    for (case, params, before) in [
+        ("member", "context", "context.skip();"),
+        ("picked", "{ skip }", "skip();"),
+        ("renamed", "{ skip: leave }", "leave();"),
+        ("taken", "context", "const { skip } = context; skip();"),
+        ("handed-on", "context", "leave(context);"),
+    ] {
+        assert_ne!(
+            class(case, params, before)?,
+            ExposureClass::Exposed,
+            "{case}"
+        );
+    }
+    assert_eq!(
+        class("none", "context", "context.task;")?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}
