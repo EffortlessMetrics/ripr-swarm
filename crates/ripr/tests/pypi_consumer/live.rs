@@ -19,6 +19,7 @@ use super::oracles::{
     require_explicit_rust_only_is_limited_not_clean, require_identity_preserving_explain,
     require_no_config_python_preview,
 };
+use super::staging::{UV_STAGE_MAX_ATTEMPTS, stage_uv_bootstrap_with_retry};
 use super::support::{
     SpawnRequest, TempRoot, copy_tree, pack_wheel, python3, require_success, run, run_bash_script,
     stdout_text, workspace_root, write_executable,
@@ -162,17 +163,19 @@ fn install_with_uv(
     create_venv(python, &bootstrap)?;
     let bootstrap_python = bootstrap.join("bin/python");
     let spec = format!("uv=={UV_VERSION}");
-    let output = run(SpawnRequest {
-        program: &bootstrap_python,
-        args: &["-m", "pip", "install", "--disable-pip-version-check", &spec],
-        cwd: None,
-        path: Some(BASE_PATH),
-        extra_env: &[],
-        clear_env: false,
-    })?;
-    require_success(
-        &output,
+    stage_uv_bootstrap_with_retry(
         "stage the pinned uv client into an isolated bootstrap venv (network is allowed only for this staging step)",
+        UV_STAGE_MAX_ATTEMPTS,
+        || {
+            run(SpawnRequest {
+                program: &bootstrap_python,
+                args: &["-m", "pip", "install", "--disable-pip-version-check", &spec],
+                cwd: None,
+                path: Some(BASE_PATH),
+                extra_env: &[],
+                clear_env: false,
+            })
+        },
     )?;
 
     let uv = bootstrap.join("bin/uv");

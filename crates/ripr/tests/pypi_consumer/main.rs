@@ -19,6 +19,7 @@ mod live;
 mod oracles;
 #[cfg(unix)]
 mod project_environment;
+mod staging;
 #[cfg(unix)]
 mod support;
 
