@@ -27,6 +27,10 @@ const CHECK_ROUTE: &str = "run `ripr check --candidate-tree HEAD --format json >
 pub(super) struct WholeCheckFacts {
     /// Ids whose every finding is `exposed`, with a finding for every entry.
     exposed_gap_ids: BTreeSet<String>,
+    /// Exposed ids whose condition is also an open gap the baseline does not
+    /// list, with its `file:line`. The gap may have been renamed or moved, and
+    /// tested code may have taken over its old name.
+    reused_gap_ids: BTreeMap<String, String>,
     /// Ids with a finding ripr could not classify and none that is a gap.
     unjudged_gap_ids: BTreeSet<String>,
     /// Files with at least one finding, so files the run did read.
@@ -75,11 +79,13 @@ pub(crate) fn prepare_current(
     decisions.retain(|decision| {
         decision.get("source").and_then(Value::as_str) == Some(WHOLE_REPO_CHECK_SOURCE)
     });
+    refuse_requested_scope(&check)?;
     let entries_per_id = baseline_gap_counts(baseline_json);
     let mut unclaimed = entries_per_id.clone();
     let mut open = BTreeSet::new();
     let mut unlisted_without_id = gaps_without_id_at_creation(baseline_json);
     let mut unrecorded_gap = None;
+    let mut unrecorded_ids = BTreeMap::new();
     for decision in &decisions {
         let id = decision.get("canonical_gap_id").and_then(Value::as_str);
         open.extend(id.map(str::to_string));
@@ -89,13 +95,16 @@ pub(crate) fn prepare_current(
         };
         match known.filter(|count| **count > 0) {
             Some(count) => *count -= 1,
-            None if unrecorded_gap.is_none() => {
-                unrecorded_gap = Some(place(
+            None => {
+                let place = place(
                     decision.pointer("/placement/path").and_then(Value::as_str),
                     decision.pointer("/placement/line"),
-                ));
+                );
+                if let Some(id) = id {
+                    unrecorded_ids.insert(id.to_string(), place.clone());
+                }
+                unrecorded_gap.get_or_insert(place);
             }
-            None => {}
         }
     }
     // `--from-check` records no finding without a gap id, so one is not new
@@ -110,6 +119,8 @@ pub(crate) fn prepare_current(
         ..WholeCheckFacts::default()
     };
     let mut exposed = BTreeMap::<String, usize>::new();
+    let mut exposed_conditions = Vec::new();
+    let mut unrecorded_conditions = BTreeMap::new();
     for finding in check
         .get("findings")
         .and_then(Value::as_array)
@@ -128,15 +139,29 @@ pub(crate) fn prepare_current(
             }
             facts.files_with_findings.insert(path);
         }
-        let Some(id) = id.filter(|id| !open.contains(id)) else {
+        let Some(id) = id else {
             continue;
         };
+        if let Some(condition) = gap_condition(finding) {
+            if class == Some("exposed") {
+                exposed_conditions.push((id.clone(), condition));
+            } else if let Some(place) = unrecorded_ids.get(&id) {
+                unrecorded_conditions.insert(condition, place);
+            }
+        }
+        if open.contains(&id) {
+            continue;
+        }
         if class == Some("exposed") {
             *exposed.entry(id).or_default() += 1;
         } else {
             facts.unjudged_gap_ids.insert(id);
         }
     }
+    facts.reused_gap_ids = exposed_conditions
+        .into_iter()
+        .filter_map(|(id, condition)| Some((id, (*unrecorded_conditions.get(&condition)?).clone())))
+        .collect();
     // Two entries can share an id. If one of their gaps is `exposed` and the
     // other was renamed, the one finding does not answer for both.
     facts.exposed_gap_ids = exposed
@@ -174,6 +199,53 @@ pub(crate) fn prepare_current(
     current[FACTS_KEY] = serde_json::to_value(&facts)
         .map_err(|err| format!("failed to read check findings: {err}; this is a ripr bug, report it with the command you ran"))?;
     Ok(current.to_string())
+}
+
+/// `--path` and `--exclude` leave files out at the user's request, and the run
+/// still counts as complete. A gap that moved into one of them would look gone.
+/// Files that `ripr.toml` or `.gitattributes` leaves out carry the same kind
+/// from a later stage. Those rules are part of the repository and also applied
+/// when the baseline was made, so they do not refuse the check.
+fn refuse_requested_scope(check: &Value) -> Result<(), String> {
+    let scoped = check
+        .pointer("/analysis_outcome/outcome/limitations")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .find(|limitation| {
+            let text = |field: &str| limitation.get(field).and_then(Value::as_str);
+            text("kind") == Some("requested_scope_excluded")
+                && text("producer_stage") == Some("diff_load")
+        });
+    let Some(scoped) = scoped else {
+        return Ok(());
+    };
+    let detail = scoped
+        .get("bounded_detail")
+        .and_then(Value::as_str)
+        .unwrap_or("`--path` or `--exclude` left files out");
+    Err(format!(
+        "cannot compare the baseline with this check: it did not read the whole repository ({detail}), so a gap that moved into one of those files would look fixed; run `ripr check --candidate-tree HEAD --format json > check.json` without `--path` or `--exclude` and pass that file"
+    ))
+}
+
+/// What a gap id says apart from where the code is: a rename or a move keeps it.
+fn gap_condition(finding: &Value) -> Option<[String; 4]> {
+    let field = |name: &str| {
+        Some(
+            finding
+                .get("canonical_gap")?
+                .get(name)?
+                .as_str()?
+                .to_string(),
+        )
+    };
+    Some([
+        field("language")?,
+        field("behavior_kind")?,
+        field("probe_kind")?,
+        field("normalized_discriminator")?,
+    ])
 }
 
 fn place(path: Option<&str>, line: Option<&Value>) -> String {
@@ -272,6 +344,11 @@ pub(super) fn check_absence(
                 .to_string(),
         ));
     };
+    if let Some(place) = facts.reused_gap_ids.get(gap_id) {
+        return Some(CheckAbsence::NotEvaluated(format!(
+            "the current whole-repository check reports this gap id as `exposed`, but it also reports the same condition as an open gap at `{place}`, which the baseline does not list; the gap may have moved there while tested code took over its old name; add a test for `{place}`, or remove the entry by hand if the two are unrelated"
+        )));
+    }
     if facts.exposed_gap_ids.contains(gap_id) {
         return Some(CheckAbsence::Resolved(
             "The current whole-repository check reports this gap as `exposed`.".to_string(),

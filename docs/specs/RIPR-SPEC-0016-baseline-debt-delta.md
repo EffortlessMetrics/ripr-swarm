@@ -681,7 +681,9 @@ warns it came from a check artifact, not a gate decision.
 #### The current side for these entries
 
 `baseline diff --current` and `baseline update --current` also accept that check
-artifact, under the same refusals (issue #21852). An entry whose `source` is
+artifact, under the same refusals (issue #21852). They also refuse a check that
+`--path` or `--exclude` narrowed; files left out by `ripr.toml` or
+`.gitattributes` do not refuse it. An entry whose `source` is
 `whole_repo_check` is judged only by such an artifact, and such an artifact
 judges only those entries. The reason is identity: a gate decision is built from
 seams, several ids the check prints have no seam of that name, and a seam can be
@@ -694,6 +696,7 @@ no lower rule joins. Otherwise, first match wins:
 
 | The check | Entry |
 | --- | --- |
+| Reports the id as `exposed`, and the same condition (language, behavior kind, probe kind and discriminator) as an open gap with no baseline entry | not evaluated, naming that gap |
 | Reports the id only as `exposed`, once or more per entry | `resolved`, whatever builds are recorded |
 | Reports the id with a class it could not decide | not evaluated |
 | Reports nothing in the entry's file, which is not shown to be gone | not evaluated |
@@ -702,12 +705,20 @@ no lower rule joins. Otherwise, first match wins:
 | Does not print the id, and both sides record the same build | `resolved` |
 | Does not print the id, and the builds differ or one is unrecorded | not evaluated, naming both builds |
 
-Limit: an unclassified finding in another file does not hold an entry back,
-because most repositories have some. A gap that moves to another file and at the
-same time takes a form ripr cannot classify therefore reads as `resolved`. Gaps without an id are compared by number, so one
-that was fixed since the baseline was made can hide one that lost its id.
+The first row covers a gap that was renamed or moved while tested code took over
+its old name.
 
-The fourth row is there because a rename, a move or a reformat gives an open gap
+Limits:
+
+- An unclassified finding in another file does not hold an entry back, because
+  most repositories have some. A gap that moves to another file and at the same
+  time takes a form ripr cannot classify therefore reads as `resolved`.
+- Gaps without an id are compared by number, so one that was fixed since the
+  baseline was made can hide one that lost its id.
+- If tested code takes over the old name and the renamed gap's condition was
+  edited too, the entry is removed and the renamed gap is counted as new.
+
+The fifth row is there because a rename, a move or a reformat gives an open gap
 a new id. A gap id that has more open findings than entries counts as a gap with
 no entry. A file is gone when it is not under the root and every file the check
 reports on is.

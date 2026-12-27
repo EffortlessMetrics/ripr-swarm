@@ -348,6 +348,11 @@ classify or give an id. Remove it by hand if its code is gone. One case can be
 missed: code moved to another file and rewritten into a form ripr cannot
 classify or give an id.
 
+An entry whose gap reads as `exposed` also stays while the check reports the same
+condition as an open gap the baseline does not list: the code may have been
+renamed, with a tested function now under its old name. Run the check without
+`--path` or `--exclude`; a narrowed one is refused.
+
 Every other entry stays, and the command says why. A baseline from an older
 ripr, or one that records no build, still loses its fixed gaps. Once every entry
 left is one the current build printed, the update records that build.

@@ -147,6 +147,44 @@ fn a_gap_the_check_now_reports_as_exposed_leaves_the_baseline() -> Result<(), St
     Ok(())
 }
 
+/// A renamed gap whose old name now belongs to tested code: the old id is
+/// `exposed`, and the gap is open under a new one.
+#[test]
+fn an_exposed_id_stays_while_the_same_condition_is_an_unlisted_open_gap() -> Result<(), String> {
+    let with_condition = |mut finding: Value, discriminator: &str| {
+        finding["canonical_gap"] = json!({
+            "language": "rust",
+            "behavior_kind": "predicate_boundary",
+            "probe_kind": "predicate",
+            "normalized_discriminator": discriminator,
+        });
+        finding
+    };
+    let entries = || baseline(Some("b1"), vec![gap("gap:fee")]);
+    for (condition, kept) in [("x==10", 1), ("y==3", 0)] {
+        let current = check(
+            Some("b1"),
+            vec![
+                with_condition(finding("exposed", "gap:fee", FILE, 3), "x==10"),
+                with_condition(
+                    finding("weakly_exposed", "gap:charge", "src/lib.rs", 9),
+                    condition,
+                ),
+            ],
+        );
+        let shrunk = shrink(&entries(), &current)?;
+        assert_eq!(shrunk.kept.len(), kept, "{condition}");
+        if kept == 1 {
+            assert!(
+                shrunk.warnings[0].contains("src/lib.rs:9"),
+                "{:?}",
+                shrunk.warnings
+            );
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn a_gap_that_is_open_or_unclassified_stays() -> Result<(), String> {
     let current = check(
@@ -378,6 +416,19 @@ fn a_scoped_incomplete_or_shortened_check_is_refused() -> Result<(), String> {
     shortened["analysis_outcome"]["document_complete"] = json!(false);
     let refuse = |document: &Value| prepare_current(document.to_string(), "{}", root());
     refuse(&whole)?;
+    // `--path` and `--exclude` runs report themselves complete.
+    let mut requested = whole.clone();
+    requested["analysis_outcome"]["outcome"]["limitations"] = json!([{
+        "kind": "requested_scope_excluded",
+        "producer_stage": "diff_load",
+        "bounded_detail": "1 changed file(s) were outside the requested scope (--path src/a.rs)",
+    }]);
+    let refusal = refuse(&requested).err().unwrap_or_default();
+    assert!(refusal.contains("--path src/a.rs"), "{refusal}");
+    // Files `.gitattributes` or `ripr.toml` leaves out are the repository's own rule.
+    requested["analysis_outcome"]["outcome"]["limitations"][0]["producer_stage"] =
+        json!("language_adapter");
+    refuse(&requested)?;
     for document in [scoped, partial, shortened] {
         assert!(refuse(&document).is_err(), "{document}");
     }
