@@ -15240,6 +15240,21 @@ fn classify_resolved_owner_once(
     {
         evidence.push(fact.evidence_line());
     }
+    if probe_shape.family == ProbeFamily::Predicate
+        && context.single_line_replacement
+        && let [missing] = missing_discriminators.as_slice()
+        && let Some(old) = old_line_text
+        && let Some(keyword) = ts_boundary_keyword_for_change(
+            line,
+            line_text,
+            old,
+            &missing.value,
+            owner,
+            workspace_root,
+        )
+    {
+        evidence.push(keyword);
+    }
     if let Some(oracle) = &mock_payload_oracle {
         evidence.push(format!("mock_payload_evidence: {oracle}"));
     }

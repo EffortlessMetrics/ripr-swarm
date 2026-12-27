@@ -228,7 +228,7 @@ fn is_owner_call_at(text: &str, start: usize, owner: &str) -> bool {
 /// `text` without the value-preserving layers around it: parentheses,
 /// `await`, an expression thunk, a non-null `!`, and an `as` or `satisfies`
 /// suffix with a plain type. `None` for a block-bodied thunk.
-fn value_preserving_core(text: &str) -> Option<&str> {
+pub(super) fn value_preserving_core(text: &str) -> Option<&str> {
     let mut value = text.trim();
     loop {
         if let Some(inner) = whole_parenthesized_inner(value) {
