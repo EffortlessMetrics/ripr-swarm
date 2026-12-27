@@ -8,12 +8,14 @@
 
 use super::parse_clean_source_file;
 use super::ra::module_attributes_require_test;
+use super::run_memo::{self, Product};
 use crate::analysis::facts::cfg_predicates::{attribute_test_build_availability, rust_ident_name};
 use crate::analysis::facts::rust_source_text;
 use ra_ap_syntax::{
     AstNode, SyntaxKind, TextSize,
     ast::{self, HasArgList, HasAttrs, HasGenericParams, HasName},
 };
+use std::rc::Rc;
 
 /// How the owner takes `self`, when it is a method.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -380,6 +382,12 @@ pub(crate) fn shadows_type_name(source: &str, name: &str) -> bool {
     TypeNameBindings::from_source(source).shadows(name)
 }
 
+// Whole-file binding readings `TypeNameBindings::collect` did on this thread.
+#[cfg(test)]
+thread_local! {
+    static TYPE_NAME_COLLECTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Collect a file's binding evidence once when several parameter types need
 /// admission. Root rebinding still reaches a fixed point, but never rescans
 /// the AST for each root or queried type.
@@ -389,8 +397,10 @@ pub(crate) struct TypeNameBindings {
 }
 
 impl TypeNameBindings {
-    pub(crate) fn from_source(source: &str) -> Self {
-        Self::collect(source, None)
+    pub(crate) fn from_source(source: &str) -> Rc<Self> {
+        run_memo::memoize(Product::TypeNameBindings, 0, source, || {
+            Rc::new(Self::collect(source, None))
+        })
     }
 
     /// Generic spellings in the owner's enclosing declarations cannot prove
@@ -401,6 +411,8 @@ impl TypeNameBindings {
     }
 
     fn collect(source: &str, owner: Option<(&str, usize)>) -> Self {
+        #[cfg(test)]
+        TYPE_NAME_COLLECTIONS.with(|count| count.set(count.get() + 1));
         let Some(parse) = parse_clean_source_file(source) else {
             return Self {
                 names: Default::default(),

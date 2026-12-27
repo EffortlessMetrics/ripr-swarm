@@ -2806,6 +2806,12 @@ impl PythonAdapter {
                 line_is_in_ranges(*added, &new_export_ranges)
                     == line_is_in_ranges(removed.line, &old_export_ranges)
             });
+            // So was code whose place a docstring takes (#21458): the docstring is
+            // no edit of it, and naming it as the changed behavior is wrong.
+            counterparts.retain(|added, removed| {
+                !line_is_in_ranges(*added, new_docstring_ranges)
+                    || line_is_in_ranges(removed.line, &old_docstring_ranges)
+            });
             let counterparts = counterparts;
             let whole_match_arms = match_alternatives::whole_arm_edits(
                 &changed.path,
@@ -3106,12 +3112,9 @@ impl PythonAdapter {
                                     },
                                 )
                             }),
-                    compound_loop_edit: owner_for_changed_line(
-                        &changed.path,
-                        added.line,
-                        &all_owners,
-                    )
-                    .is_some_and(|owner| compound_loop_owners.contains(&owner.symbol_id())),
+                    loop_edit: owner_for_changed_line(&changed.path, added.line, &all_owners)
+                        .and_then(|owner| compound_loop_owners.get(&owner.symbol_id()).copied())
+                        .unwrap_or_default(),
                     removed_decorator: false,
                 };
                 if let Some(mut finding) = classify_change_with_value_origins(
@@ -3186,6 +3189,26 @@ impl PythonAdapter {
         // Resolve related pytest routes while the original test identities
         // are still available, including on findings without a repair.
         verify_interpreter::apply_at(&options.root, &mut findings, &all_tests);
+        // A project without tests has none to inspect: ask for a first one.
+        if all_tests.is_empty()
+            && refused_files == 0
+            && workspace_read.limits.is_empty()
+            && workspace_read.io_failures.is_empty()
+            && parse_failure_paths.is_empty()
+            && !workspace_files.iter().any(|file| is_test_file(file))
+            && !super::first_test::sources_may_hold_tests(
+                workspace_read.sources.values().map(String::as_str),
+            )
+        {
+            super::first_test::ask_for_first_test(
+                &mut findings,
+                &super::first_test::FirstTestWording {
+                    missing_prefix: classify::NO_PYTHON_TEST_REFERENCE_PREFIX,
+                    inspect: "check the existing tests for a call ripr does not trace, and if none runs it, ",
+                    no_tests: crate::domain::NO_PYTHON_TESTS,
+                },
+            );
+        }
         // Freeing the run's facts takes ~0.3 s on one thread for a large
         // workspace (#10914: pandas, ~23k tests). Nothing in the result
         // borrows them, so they are freed off the result path (`teardown`).
