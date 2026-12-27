@@ -12,15 +12,20 @@
 //!
 //! It also names an assertion whose panic the test discards: in a closure
 //! handed to `catch_unwind` or `thread::spawn` when the result is dropped
-//! (`let _ = catch_unwind(..)`, `let _ = thread::spawn(..).join()`).
+//! (`let _ = catch_unwind(..)`, `let _ = thread::spawn(..).join()`). A closure
+//! that shares a name with the code after the call is left alone: a channel, a
+//! flag or a value it writes can make the test fail without its assertion.
 //!
 //! Everything else keeps its credit: a condition ripr cannot evaluate may
-//! hold, and a closure handed to another call may run.
+//! hold, a statement with an attribute (`#[cfg(windows)] return;`) may not be
+//! there, and a closure handed to another call may run.
 
+use super::{UseBinding, UseLeaf, flatten_use_tree};
 use ra_ap_syntax::{
-    AstNode, SyntaxNode, TextRange, TextSize,
+    AstNode, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize,
     ast::{self, HasArgList, HasLoopBody, HasName},
 };
+use std::collections::BTreeSet;
 
 /// The part of `function` around `assertion` that never runs, or whose panic
 /// the test discards; `None` when the test can fail on the assertion. `exit`
@@ -33,12 +38,19 @@ pub(super) fn unheard_part(
     let end = function.syntax().text_range().end();
     if let Some(exit) = exit
         && assertion.text_range().start() > exit
+        && !assertion
+            .ancestors()
+            .take_while(|node| node != function.syntax())
+            .any(|node| ast::Fn::can_cast(node.kind()))
+        && !may_be_compiled_out(exit, function)
     {
         return Some(TextRange::new(exit, end));
     }
     let mut child = assertion.clone();
     while let Some(node) = child.parent() {
-        if &node == function.syntax() {
+        // A function written inside the test runs where it is called, not
+        // where it stands.
+        if &node == function.syntax() || ast::Fn::can_cast(node.kind()) {
             return None;
         }
         if inside_dead_body(&node, &child) || discarded_panic(&node, &child) {
@@ -128,6 +140,26 @@ fn is_empty(iterable: &ast::Expr) -> bool {
     }
 }
 
+/// Whether an attribute stands on the statement at `exit` or on a block
+/// around it: `#[cfg(windows)] return;` ends no test elsewhere.
+fn may_be_compiled_out(exit: TextSize, function: &ast::Fn) -> bool {
+    function
+        .syntax()
+        .token_at_offset(exit)
+        .right_biased()
+        .is_some_and(|token| {
+            token
+                .parent_ancestors()
+                .take_while(|node| node != function.syntax())
+                .any(|node| has_attribute(&node))
+        })
+}
+
+fn has_attribute(node: &SyntaxNode) -> bool {
+    node.children()
+        .any(|child| ast::Attr::can_cast(child.kind()))
+}
+
 /// An earlier statement of the same block leaves it on every run.
 fn follows_a_jump(statement: &SyntaxNode) -> bool {
     if !statement
@@ -138,7 +170,9 @@ fn follows_a_jump(statement: &SyntaxNode) -> bool {
     }
     std::iter::successors(statement.prev_sibling(), SyntaxNode::prev_sibling)
         .filter_map(ast::ExprStmt::cast)
+        .filter(|earlier| !has_attribute(earlier.syntax()))
         .filter_map(|earlier| earlier.expr())
+        .filter(|earlier| !has_attribute(earlier.syntax()))
         .any(|earlier| {
             matches!(
                 earlier,
@@ -191,15 +225,13 @@ fn discarded_panic(node: &SyntaxNode, child: &SyntaxNode) -> bool {
     let Some(ast::Expr::PathExpr(callee)) = call.expr() else {
         return false;
     };
-    let path: String = callee
-        .syntax()
-        .text()
-        .to_string()
-        .split_whitespace()
-        .collect();
-    let caught = path == "catch_unwind" || path.ends_with("::catch_unwind");
-    let spawned = path == "thread::spawn" || path.ends_with("::thread::spawn");
-    if !caught && !spawned {
+    let Some(root) = node.ancestors().last() else {
+        return false;
+    };
+    let callee = callee.syntax().text().to_string();
+    let caught = names_std_function(&callee, ["std", "panic", "catch_unwind"], &root);
+    let spawned = names_std_function(&callee, ["std", "thread", "spawn"], &root);
+    if (!caught && !spawned) || work_is_used_later(&call) {
         return false;
     }
     let mut result = call.syntax().clone();
@@ -216,4 +248,139 @@ fn discarded_panic(node: &SyntaxNode, child: &SyntaxNode) -> bool {
             || ast::LetStmt::cast(statement)
                 .is_some_and(|binding| matches!(binding.pat(), Some(ast::Pat::WildcardPat(_))))
     })
+}
+
+/// Whether `callee` is the standard library function at `wanted`, written in
+/// full or through an import of the file at `root`. The project's own
+/// `catch_unwind` or `thread::spawn` may pass a panic on.
+fn names_std_function(callee: &str, wanted: [&str; 3], root: &SyntaxNode) -> bool {
+    let segments: Vec<&str> = callee
+        .split("::")
+        .map(str::trim)
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    let (Some(first), Some(last)) = (segments.first(), segments.last()) else {
+        return false;
+    };
+    if last != &wanted[2] {
+        return false;
+    }
+    if segments == wanted {
+        return true;
+    }
+    let declared_here = root.descendants().any(|node| {
+        ast::Fn::cast(node.clone())
+            .and_then(|item| item.name())
+            .or_else(|| ast::Module::cast(node).and_then(|item| item.name()))
+            .is_some_and(|name| name.text() == *first)
+    });
+    if declared_here {
+        return false;
+    }
+    let mut leaves: Vec<UseLeaf> = Vec::new();
+    for tree in root
+        .descendants()
+        .filter_map(ast::Use::cast)
+        .filter_map(|item| item.use_tree())
+    {
+        flatten_use_tree(&tree, &[], &mut leaves);
+    }
+    leaves
+        .iter()
+        .filter(|leaf| matches!(&leaf.binding, UseBinding::Name(name) if name == first))
+        .any(|leaf| {
+            leaf.path
+                .iter()
+                .map(String::as_str)
+                .filter(|segment| *segment != "self")
+                .chain(segments.iter().skip(1).copied())
+                .eq(wanted)
+        })
+}
+
+/// Whether the closure handed to `call` shares a name with the code that runs
+/// after the call: a channel it sends on, a flag or a value it writes. The
+/// names one `let` binds (`let (tx, rx) = channel()`), and the names its value
+/// is made from (`let flag = Arc::clone(&done)`), stand for each other. A
+/// panic hook the test sets hears every panic.
+fn work_is_used_later(call: &ast::CallExpr) -> bool {
+    let (Some(arguments), Some(function)) = (
+        call.arg_list(),
+        call.syntax().ancestors().filter_map(ast::Fn::cast).last(),
+    ) else {
+        return true;
+    };
+    let mut shared = value_names(arguments.syntax());
+    for local in arguments
+        .syntax()
+        .descendants()
+        .filter_map(ast::LetStmt::cast)
+        .filter_map(|binding| binding.pat())
+    {
+        for name in value_names(local.syntax()) {
+            shared.remove(&name);
+        }
+    }
+    let range = call.syntax().text_range();
+    let bindings: Vec<BTreeSet<String>> = function
+        .syntax()
+        .descendants()
+        .filter_map(ast::LetStmt::cast)
+        .filter(|binding| binding.syntax().text_range().end() <= range.start())
+        .map(|binding| value_names(binding.syntax()))
+        .collect();
+    for names in bindings.iter().rev() {
+        if !names.is_disjoint(&shared) {
+            shared.extend(names.iter().cloned());
+        }
+    }
+    // In a loop the code before the call runs after it as well.
+    let after = call
+        .syntax()
+        .ancestors()
+        .take_while(|node| node != function.syntax())
+        .filter(|node| {
+            ast::ForExpr::can_cast(node.kind())
+                || ast::WhileExpr::can_cast(node.kind())
+                || ast::LoopExpr::can_cast(node.kind())
+        })
+        .last()
+        .map_or(range.end(), |repeat| repeat.text_range().start());
+    let later: BTreeSet<String> = function
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| token.text_range().start() >= after)
+        .filter(|token| !range.contains_range(token.text_range()))
+        .filter_map(|token| value_name(&token))
+        .collect();
+    !shared.is_disjoint(&later) || function.syntax().text().to_string().contains("set_hook")
+}
+
+fn value_names(node: &SyntaxNode) -> BTreeSet<String> {
+    node.descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter_map(|token| value_name(&token))
+        .collect()
+}
+
+/// The name `token` spells when it can stand for a value: not a method, a
+/// field, a path segment, a macro or a called function.
+fn value_name(token: &SyntaxToken) -> Option<String> {
+    if token.kind() != SyntaxKind::IDENT {
+        return None;
+    }
+    let beside = |token: &SyntaxToken, step: fn(&SyntaxToken) -> Option<SyntaxToken>| {
+        std::iter::successors(step(token), step).find(|token| !token.kind().is_trivia())
+    };
+    let next = beside(token, SyntaxToken::next_token);
+    // A macro argument spells `::` as two `:` tokens.
+    let path_goes_on = next.as_ref().is_some_and(|next| {
+        next.text() == ":" && next.next_token().is_some_and(|after| after.text() == ":")
+    });
+    let part_of_a_path = path_goes_on
+        || next.is_some_and(|next| matches!(next.text(), "(" | "!" | "::"))
+        || beside(token, SyntaxToken::prev_token)
+            .is_some_and(|before| matches!(before.text(), "." | "::"));
+    (!part_of_a_path).then(|| token.text().trim_start_matches("r#").to_string())
 }

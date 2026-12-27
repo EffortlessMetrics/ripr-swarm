@@ -99,3 +99,27 @@ fn a_guard_whose_sides_differ_at_the_limit_keeps_its_reading() -> Result<(), Str
     }
     Ok(())
 }
+
+/// One more place that spells the comparison may be the changed line.
+#[test]
+fn an_owner_that_spells_the_comparison_elsewhere_keeps_its_reading() -> Result<(), String> {
+    let withheld = "gives the same result on both sides at its limit";
+    for (other, reads_the_clamp) in [
+        ("over = n > top", false),
+        ("seen.append(n > top)", false),
+        ("over = [n > top]", false),
+        ("over = other.n > top", true),
+        ("over = 1  # n > top", true),
+    ] {
+        let source = format!(
+            "def clamp(n, top):\n    {other}\n    if n > top:\n        n = top\n    return n\n"
+        );
+        let finding = classify(&source, 3, BELOW_IT)?;
+        assert_eq!(
+            format!("{finding:?}").contains(withheld),
+            reads_the_clamp,
+            "{source}{finding:?}"
+        );
+    }
+    Ok(())
+}

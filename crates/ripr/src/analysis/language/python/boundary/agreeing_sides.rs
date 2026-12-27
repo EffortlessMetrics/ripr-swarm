@@ -12,12 +12,15 @@
 //! unchanged name. The two values must read the same once the compared
 //! operands stand for each other. Any other shape keeps its reading, and so
 //! does a comparison inside a loop: `if x >= best: best = x` picks one of
-//! several equal items, which a test can tell apart by identity.
+//! several equal items, which a test can tell apart by identity. An owner
+//! that spells the comparison anywhere else (`over = n > top`) keeps its
+//! reading too: the changed line may be that one.
 
 use super::guarded_rebinding::owner_function;
 use crate::analysis::language::python::PythonOwner;
 use crate::analysis::language::python::source_facts::parse_module_result;
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
+use rustpython_parser::{Mode, Tok, lexer::lex};
 use std::path::Path;
 
 /// Whether every `if` of `owner` on `condition` gives the same result on both
@@ -40,18 +43,68 @@ pub(super) fn sides_agree_at_the_limit(
     let mut reading = Reading {
         source: owner_source,
         wanted: compact(condition),
-        found: false,
+        found: 0,
         differs: false,
         looped: false,
     };
     reading.read(&function.body, true);
-    reading.found && !reading.differs
+    let span = usize::from(function.start())..usize::from(function.end());
+    reading.found > 0
+        && !reading.differs
+        && times_spelled(owner_source, span, condition) == Some(reading.found)
+}
+
+/// How often `span` of `source` spells `condition`. A longer path around it
+/// (`other.n > 20`) is another comparison. None when the text does not lex.
+fn times_spelled(source: &str, span: std::ops::Range<usize>, condition: &str) -> Option<usize> {
+    let tokens = |text: &str, mode: Mode, span: std::ops::Range<usize>| -> Option<Vec<Tok>> {
+        let mut tokens = Vec::new();
+        for token in lex(text, mode) {
+            let (token, range) = token.ok()?;
+            let layout = matches!(
+                token,
+                Tok::Newline | Tok::Indent | Tok::Dedent | Tok::EndOfFile
+            );
+            if !layout && span.contains(&usize::from(range.start())) {
+                tokens.push(token);
+            }
+        }
+        Some(tokens)
+    };
+    let wanted = tokens(condition, Mode::Expression, 0..condition.len())?;
+    let written = tokens(source, Mode::Module, span)?;
+    let joined = |at: Option<usize>| at.and_then(|at| written.get(at)) == Some(&Tok::Dot);
+    (!wanted.is_empty()).then(|| {
+        written
+            .windows(wanted.len())
+            .enumerate()
+            .filter(|(at, window)| {
+                *window == wanted.as_slice()
+                    && !joined(at.checked_sub(1))
+                    && !joined(Some(at + wanted.len()))
+            })
+            .count()
+    })
+}
+
+/// Whether `discriminator` is the limit itself, `n == top` for `n > top`.
+pub(super) fn is_the_limit(discriminator: &str, condition: &str) -> bool {
+    let sides = |text: &str, operators: &[&str]| -> Option<Vec<String>> {
+        operators.iter().find_map(|operator| {
+            let (left, right) = text.split_once(operator)?;
+            let mut sides = vec![compact(left), compact(right)];
+            sides.sort();
+            Some(sides)
+        })
+    };
+    let limit = sides(condition, &[">=", "<=", ">", "<"]);
+    limit.is_some() && sides(discriminator, &["=="]) == limit
 }
 
 struct Reading<'a> {
     source: &'a str,
     wanted: String,
-    found: bool,
+    found: usize,
     differs: bool,
     looped: bool,
 }
@@ -65,7 +118,7 @@ impl Reading<'_> {
     }
 
     fn note(&mut self, agrees: bool) {
-        self.found = true;
+        self.found += 1;
         self.differs |= !agrees || self.looped;
     }
 

@@ -35,6 +35,28 @@ fn a_moved_threshold_names_an_input_the_two_lines_treat_differently() {
     }
 }
 
+/// #21839: the input to ask for when the new threshold itself gives one
+/// result on both sides.
+#[test]
+fn a_clamp_names_an_input_beside_its_new_limit() {
+    for (before, after, expected) in [
+        ("n > 10", "n > 20", Some(11)),
+        ("n > 30", "n > 20", Some(30)),
+        ("n < 10", "n < 20", Some(10)),
+        ("n < 30", "n < 20", Some(29)),
+        ("n < 20", "n > 20", Some(21)),
+        ("n <= 20", "n >= 20", Some(21)),
+        // Only the new limit tells these apart, or nothing does.
+        ("n > 20", "n >= 20", None),
+        ("n > 19", "n > 20", None),
+        ("n >= 21", "n > 20", None),
+    ] {
+        let named =
+            ThresholdMove::read(before, after).and_then(|moved| moved.input_past_the_limit());
+        assert_eq!(named, expected, "{before} -> {after}");
+    }
+}
+
 #[test]
 fn the_new_threshold_of_an_inclusive_move_does_not_separate() {
     let moved = ThresholdMove::read("score >= 70", "score >= 71");

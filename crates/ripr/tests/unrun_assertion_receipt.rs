@@ -175,6 +175,28 @@ fn an_assertion_the_test_runs_still_closes_the_gap() -> Result<(), String> {
             "called-closure",
             "    let check = || assert_eq!(shipping(100), 0);\n    check();\n",
         ),
+        // The statement that leaves is not there on every platform.
+        (
+            "platform-return",
+            "    #[cfg(target_os = \"none\")]\n    return;\n    assert_eq!(shipping(100), 0);\n",
+        ),
+        (
+            "platform-panic",
+            "    #[cfg(target_os = \"none\")]\n    panic!(\"skipped\");\n    assert_eq!(shipping(100), 0);\n",
+        ),
+        // The dropped thread is heard through its channel or its flag.
+        (
+            "thread-with-channel",
+            "    let (tx, rx) = std::sync::mpsc::channel();\n    std::thread::spawn(move || {\n        assert_eq!(shipping(100), 0);\n        tx.send(()).unwrap();\n    });\n    rx.recv().unwrap();\n",
+        ),
+        (
+            "caught-with-flag",
+            "    let mut done = false;\n    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {\n        assert_eq!(shipping(100), 0);\n        done = true;\n    }));\n    assert!(done);\n",
+        ),
+        (
+            "function-below-return",
+            "    check();\n    return;\n    fn check() {\n        assert_eq!(shipping(100), 0);\n    }\n",
+        ),
     ])? {
         assert!(
             finish.contains("weak -> exposed"),

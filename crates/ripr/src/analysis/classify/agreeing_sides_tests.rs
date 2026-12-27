@@ -54,3 +54,25 @@ fn a_comparison_whose_sides_differ_at_the_limit_keeps_its_reading() {
     let equality = "fn f(min: usize) -> usize { if min == 20 { return 20; } min }";
     assert!(!agrees(equality, "min == 20"));
 }
+
+/// The changed line may be any of the places that spell the comparison, so
+/// one more of them ends the reading.
+#[test]
+fn an_owner_that_spells_the_comparison_elsewhere_keeps_its_reading() {
+    for body in [
+        "fn f(n: u32) -> (u32, bool) { let over = n >= 20; let mut n = n; if n >= 20 { n = 20; } (n, over) }",
+        "fn f(n: u32) -> u32 { note(n >= 20); if n >= 20 { return 20; } n }",
+        "fn f(n: u32) -> u32 { trace!(\"{}\", n >= 20); if n >= 20 { return 20; } n }",
+        "fn f(n: u32) -> R { let r = R { over: n >= 20 }; let n = if n >= 20 { 20 } else { n }; r.with(n) }",
+    ] {
+        assert!(!agrees(body, "n >= 20"), "{body}");
+    }
+    // Controls: every place is the clamp, or the text only looks alike.
+    for body in [
+        "fn f(a: &A, n: u32) -> u32 { note(a.n >= 20); if n >= 20 { return 20; } n }",
+        "fn f(n: u32) -> u32 { note(n >= 200); if n >= 20 { return 20; } n }",
+        "fn f(n: u32) -> u32 { /* n >= 20 */ if n >= 20 { return 20; } n }",
+    ] {
+        assert!(agrees(body, "n >= 20"), "{body}");
+    }
+}

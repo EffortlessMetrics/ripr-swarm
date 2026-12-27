@@ -188,3 +188,129 @@ fn a_python_clamp_starts_no_repair_at_its_limit() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Limit edits of `if n > 20 { return 20; } n`: the old comparison, the new
+/// one, the tested inputs, the class, and the input asked for.
+const EDITS: [(&str, &str, &[u32], &str, Option<&str>); 9] = [
+    ("n > 10", "n > 20", &[15], "exposed", None),
+    ("n > 10", "n > 20", &[20, 15], "exposed", None),
+    ("n > 30", "n > 20", &[25], "exposed", None),
+    ("n < 20", "n > 20", &[20, 25], "exposed", None),
+    // A real gap: no test lies where the two versions differ.
+    ("n > 10", "n > 20", &[20], "weakly_exposed", Some("n == 1")),
+    (
+        "n > 10",
+        "n > 20",
+        &[10, 99],
+        "weakly_exposed",
+        Some("n == 1"),
+    ),
+    ("n > 30", "n > 20", &[20], "weakly_exposed", Some("n == 30")),
+    ("n < 20", "n > 20", &[20], "weakly_exposed", Some("n == 21")),
+    // Nothing tells these two versions apart.
+    ("n > 20", "n >= 20", &[20, 25], "infection_unknown", None),
+];
+
+/// The class of the changed comparison and the inputs it asks for.
+fn reading(root: &Path, expression: &str) -> Result<(String, Vec<String>), String> {
+    let (stdout, _) = ripr(
+        root,
+        &["check", "--base", "HEAD~1", "--quiet", "--format", "json"],
+    )?;
+    let report: serde_json::Value =
+        serde_json::from_str(&stdout).map_err(|error| format!("check JSON: {error}\n{stdout}"))?;
+    let asked = report["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|finding| finding["activation"]["missing_discriminators"].as_array())
+        .flatten()
+        .filter_map(|missing| missing["value"].as_str().map(str::to_string))
+        .collect();
+    Ok((class_of(root, expression)?, asked))
+}
+
+fn assert_asked(asked: &[String], wanted: Option<&str>, case: &str) {
+    match wanted {
+        Some(wanted) => assert!(
+            asked.iter().any(|value| value.starts_with(wanted)),
+            "{case}: {asked:?}"
+        ),
+        None => assert!(asked.is_empty(), "{case}: {asked:?}"),
+    }
+}
+
+#[test]
+fn a_moved_rust_limit_is_read_between_the_two_limits() -> Result<(), String> {
+    for (old, new, inputs, class, wanted) in EDITS {
+        let owner = |condition: &str| {
+            format!(
+                "pub fn cap(n: u32) -> u32 {{\n    if {condition} {{\n        return 20;\n    }}\n    n\n}}\n"
+            )
+        };
+        let tests: String = inputs
+            .iter()
+            .map(|input| {
+                let value = if *input > 20 { 20 } else { *input };
+                format!("#[test]\nfn at_{input}() {{\n    assert_eq!(cap({input}), {value});\n}}\n")
+            })
+            .collect();
+        let fixture = changed(
+            &[
+                (".gitignore", "/target\nCargo.lock\n"),
+                ("Cargo.toml", CARGO_TOML),
+                ("tests/t.rs", &format!("use m::cap;\n\n{tests}")),
+            ],
+            "src/lib.rs",
+            &owner(old),
+            &owner(new),
+        )?;
+        let case = format!("{old} -> {new} at {inputs:?}");
+        let (found, asked) = reading(&fixture.0, new)?;
+        assert_eq!(found, class, "{case}");
+        assert_asked(&asked, wanted, &case);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_moved_python_limit_is_read_between_the_two_limits() -> Result<(), String> {
+    for clamp in ["return 20", "n = 20"] {
+        for (old, new, inputs, class, wanted) in EDITS {
+            // Python does not yet read a turned-round operator past the limit.
+            if old == "n < 20" || old == "n > 20" {
+                continue;
+            }
+            let owner = |condition: &str| {
+                format!("def cap(n):\n    if {condition}:\n        {clamp}\n    return n\n")
+            };
+            let tests: String = inputs
+                .iter()
+                .map(|input| {
+                    let value = if *input > 20 { 20 } else { *input };
+                    format!("    assert cap({input}) == {value}\n")
+                })
+                .collect();
+            let fixture = changed(
+                &[
+                    (
+                        "pyproject.toml",
+                        "[tool.pytest.ini_options]\npythonpath = [\".\"]\n",
+                    ),
+                    (
+                        "test_m.py",
+                        &format!("from m import cap\n\n\ndef test_cap():\n{tests}"),
+                    ),
+                ],
+                "m.py",
+                &owner(old),
+                &owner(new),
+            )?;
+            let case = format!("{clamp}: {old} -> {new} at {inputs:?}");
+            let (found, asked) = reading(&fixture.0, &format!("if {new}:"))?;
+            assert_eq!(found, class, "{case}");
+            assert_asked(&asked, wanted, &case);
+        }
+    }
+    Ok(())
+}

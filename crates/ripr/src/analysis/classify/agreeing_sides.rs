@@ -12,7 +12,8 @@
 //! statement right after the `if`, and the two values must read the same once
 //! one compared operand is written as the other. A bare assignment of the
 //! limit (`if n > top { n = top; }`) is the same clamp. Any other shape keeps
-//! its reading.
+//! its reading, and so does an owner that spells the comparison anywhere else
+//! (`let over = n > top;`): the changed line may be that one.
 
 use ra_ap_syntax::{
     AstNode, Edition, SourceFile, SyntaxNode,
@@ -31,7 +32,7 @@ pub(in crate::analysis) fn sides_agree_at_the_limit(owner_body: &str, comparison
         return false;
     }
     let file = SourceFile::parse(owner_body, Edition::CURRENT).tree();
-    let mut agrees = false;
+    let mut agreeing = 0;
     for branch in file.syntax().descendants().filter_map(ast::IfExpr::cast) {
         let Some(condition) = branch.condition().and_then(without_parens) else {
             continue;
@@ -42,9 +43,60 @@ pub(in crate::analysis) fn sides_agree_at_the_limit(owner_body: &str, comparison
         if !branch_agrees(&branch, &condition) {
             return false;
         }
-        agrees = true;
+        agreeing += 1;
     }
-    agrees
+    agreeing > 0 && agreeing == times_spelled(file.syntax(), &wanted)
+}
+
+/// How often the function spells `comparison`, macro arguments included. A
+/// longer path around it (`other.n > 20`) is another comparison.
+fn times_spelled(function: &SyntaxNode, comparison: &str) -> usize {
+    // A macro argument holds `>=` as two tokens and code holds it as one, so
+    // operators are compared by character.
+    let pieces = |tokens: Vec<String>| -> Vec<String> {
+        tokens
+            .into_iter()
+            .flat_map(|token| {
+                if token
+                    .chars()
+                    .all(|ch| ch.is_ascii_punctuation() && ch != '_')
+                {
+                    token.chars().map(String::from).collect()
+                } else {
+                    vec![token]
+                }
+            })
+            .collect()
+    };
+    let wanted = pieces(tokens(
+        SourceFile::parse(&format!("const _: bool = {comparison};"), Edition::CURRENT)
+            .tree()
+            .syntax(),
+    ));
+    // `const _ : bool = <comparison> ;`
+    let Some(wanted) = wanted
+        .get(5..wanted.len().saturating_sub(1))
+        .filter(|wanted| !wanted.is_empty())
+    else {
+        return 0;
+    };
+    let written = pieces(tokens(function));
+    let is = |at: Option<usize>, text: &str| {
+        at.and_then(|at| written.get(at))
+            .is_some_and(|token| token == text)
+    };
+    let joined = |at: usize, end: usize| {
+        let (before, second) = (at.checked_sub(1), at.checked_sub(2));
+        is(before, ".")
+            || is(Some(end), ".")
+            || (is(before, ":") && is(second, ":"))
+            || (is(Some(end), ":") && is(Some(end + 1), ":"))
+    };
+    written
+        .windows(wanted.len())
+        .enumerate()
+        .filter(|(at, window)| *window == wanted && !joined(*at, at + wanted.len()))
+        .count()
 }
 
 fn branch_agrees(branch: &ast::IfExpr, condition: &ast::Expr) -> bool {

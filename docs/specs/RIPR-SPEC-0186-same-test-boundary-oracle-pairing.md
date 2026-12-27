@@ -349,6 +349,16 @@ and the repo seam grip withholds the same credit and the same request. The
 give values that read the same once one compared operand is written as the
 other. A bare `n = top;` is the same clamp. A call, other than `Some`, `Ok` or
 `Err` around such a value, keeps the reading, and so does any other shape.
+An owner that spells the comparison anywhere else (`let over = min > 20;`)
+keeps it too, because the changed line may be that one.
+
+When the diff has the old comparison, the clamp's boundary is read past the
+limit instead: at any other input for which the old and the new comparison
+disagree. `min > 10` to `min > 20` is observed by a test at 15, and
+`min < 20` to `min > 20` by a test at 25. With no such test input, two integer
+literal limits name one to ask for, and a limit that is a parameter or a
+constant leaves the reading unresolved. `min > 20` to `min >= 20` disagrees at
+the limit alone, so it stays `infection_unknown`.
 
 An assertion RIPR-SPEC-0197 rule 7 borrows from a test-local check helper
 (#6482, including a top-level helper in a crate-root `tests/<name>.rs`

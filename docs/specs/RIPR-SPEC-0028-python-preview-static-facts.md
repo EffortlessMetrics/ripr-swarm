@@ -3492,8 +3492,14 @@ receipt cannot call the gap closed for that input. The reading needs an `if`
 or conditional expression whose whole condition is one ordering of two plain
 operands, and whose two sides return, or bind to one name, values that read
 the same once the operands stand for each other. `n = top` with no `else` is
-the same clamp. Any other shape keeps its reading. ripr does not yet read an
-input past the limit, and says so.
+the same clamp. Any other shape keeps its reading, and so does an owner that
+spells the comparison anywhere else (`over = n > top`).
+
+When the edit moved a literal limit (`n > 10` to `n > 20`), the input between
+the two limits still tells the versions apart (#18250): a call there keeps its
+credit, a call at the new limit earns none, and a missing input is asked for
+beside the new limit. Otherwise ripr does not yet read an input past the
+limit, and says so.
 
 ## Calls Back Into the Owner Amendment (#19548)
 
