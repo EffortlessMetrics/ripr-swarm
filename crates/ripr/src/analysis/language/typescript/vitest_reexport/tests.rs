@@ -28,7 +28,8 @@ fn any_other_mention_stays_as_written() -> Result<(), String> {
         "// import { it } from 'vite-plus/test'\n",
         "export function scaffold() {\n  return \"import { it } from '@effect/vitest'\"\n}\n",
     ] {
-        if !matches!(with_vitest_imports(Path::new("a.test.ts"), source), Cow::Borrowed(text) if text == source) {
+        if !matches!(with_vitest_imports(Path::new("a.test.ts"), source), Cow::Borrowed(text) if text == source)
+        {
             return Err(source.to_string());
         }
     }

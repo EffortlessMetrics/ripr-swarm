@@ -406,8 +406,7 @@ where
             #[cfg(test)]
             injected_worker_panic::fire(injection_owner, &owned_file);
             let allocator = Allocator::default();
-            let source =
-                super::vitest_reexport::with_vitest_imports(&owned_file, &owned_source);
+            let source = super::vitest_reexport::with_vitest_imports(&owned_file, &owned_source);
             analyze(&owned_file, &source, &allocator)
         }));
         if result.is_err() {

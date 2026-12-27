@@ -43,7 +43,9 @@ pub(crate) fn with_vitest_imports<'s>(file: &Path, source: &'s str) -> Cow<'s, s
             continue;
         };
         let written = module.span.start as usize..module.span.end as usize;
-        let quote = source.get(written.clone()).and_then(|text| text.chars().next());
+        let quote = source
+            .get(written.clone())
+            .and_then(|text| text.chars().next());
         if let Some(quote) = quote {
             let named = format!("{quote}vitest{quote}");
             let padded = format!("{named:<width$}", width = written.len());
