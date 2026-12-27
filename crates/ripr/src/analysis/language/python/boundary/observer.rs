@@ -6,7 +6,7 @@
 
 use super::super::approx_band::parse_expression;
 use super::super::related_tests::{
-    import_module_may_be_owners, owner_class_locals, owner_method_called_locals,
+    import_source_module_matches_owner, owner_class_locals, owner_method_called_locals,
     owner_module_callees, test_rebinds_import_alias,
 };
 use super::super::source_facts::parse_module_result;
@@ -35,11 +35,15 @@ pub(super) fn owner_calls(test: &PythonTest, owner: &PythonOwner) -> Vec<String>
         Some(OwnerKind::Method | OwnerKind::ClassMethod)
     ) {
         let mut calls = owner_module_callees(test, owner);
-        // The bare name is the owner's in its own file, or under a star
-        // import when nothing else imports the name.
-        let starred = test.imports.iter().any(|import| {
-            import.imported == "*" && import_module_may_be_owners(import, owner, &test.file)
-        });
+        // The bare name is the owner's in its own file, or when every star
+        // import reads the owner's module and nothing else imports the name.
+        let mut stars = test
+            .imports
+            .iter()
+            .filter(|import| import.imported == "*")
+            .peekable();
+        let starred = stars.peek().is_some()
+            && stars.all(|import| import_source_module_matches_owner(import, owner, &test.file));
         if (test.file == owner.file || starred)
             && !test.imports.iter().any(|import| import.alias == *method)
             && !test_rebinds_import_alias(test, method)

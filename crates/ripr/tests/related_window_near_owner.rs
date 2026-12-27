@@ -619,6 +619,11 @@ fn python_exception_test_is_named_by_the_call_in_its_block() -> Result<(), Strin
             "with pytest.raises(ValueError, match=\"too big.\"):\n        total(3)".to_owned(),
             "test_zero",
         ),
+        (
+            "with pytest.raises(ValueError, match=\"too big\" + \"|no name\"):\n        total(3)"
+                .to_owned(),
+            "test_zero",
+        ),
     ] {
         // Sorted after `test_total`, so it leads only when that one is unnamed.
         let scratch = Scratch::create()?;
@@ -704,6 +709,11 @@ fn python_second_assertion_must_call_the_owner_module() -> Result<(), String> {
     for (imports, call, expected) in [
         (
             format!("{alias}from src.other import eligible\n"),
+            "eligible",
+            "test_good",
+        ),
+        (
+            format!("{alias}from src.other import *\n"),
             "eligible",
             "test_good",
         ),

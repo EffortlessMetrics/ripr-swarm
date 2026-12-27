@@ -477,7 +477,7 @@ impl<'a> Arm<'a> {
 
     /// Whether the test expects the message the inserted body raises, and no
     /// other code of the function spells it. `match=` is a regex, so with
-    /// `plain` the message has to be free of regex syntax: `too.big` also
+    /// `plain` it has to be one literal free of regex syntax: `too.big` also
     /// accepts `too big`.
     fn raise_is_pinned(
         &self,
@@ -500,9 +500,11 @@ impl<'a> Arm<'a> {
                     let quote = rest.chars().next().filter(|ch| matches!(ch, '"' | '\''))?;
                     rest[1..].split_once(quote)
                 })
-                .any(|(message, _)| {
+                .any(|(message, after)| {
+                    let whole = after.trim_start().starts_with([',', ')'])
+                        && !message.contains(|ch| r"\.^$*+?{}[]|()".contains(ch));
                     !message.is_empty()
-                        && !(plain && message.contains(|ch| r"\.^$*+?{}[]|()".contains(ch)))
+                        && (whole || !plain)
                         && body.contains(message)
                         && ![above, below].iter().any(|text| text.contains(message))
                 })
