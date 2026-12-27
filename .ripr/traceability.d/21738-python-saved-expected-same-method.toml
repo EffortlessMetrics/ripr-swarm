@@ -1,0 +1,15 @@
+# Registers the Python saved-expected same-method tests and fixtures (#21738)
+# under the Python oracle and reach rules spec.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/tests/python_saved_expected.rs::an_expected_value_from_the_same_method_is_not_credited",
+  "crates/ripr/tests/python_saved_expected.rs::an_independent_expected_value_keeps_credit",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/derived_expectation.rs",
+]
+fixtures = [
+  "fixtures/python_saved_expected_same_method",
+  "fixtures/python_saved_expected_same_method_control",
+]

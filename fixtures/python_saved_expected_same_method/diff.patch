@@ -1,0 +1,9 @@
+diff --git a/src/ver.py b/src/ver.py
+--- a/src/ver.py
++++ b/src/ver.py
+@@ -3,4 +3,4 @@ class K:
+         self.cap = cap
+ 
+     def size(self):
+-        return self.cap + 1
++        return self.cap + 2
