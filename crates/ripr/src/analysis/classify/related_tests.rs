@@ -8103,6 +8103,29 @@ pub(in crate::analysis) fn method_call_site_resolves_to_impl_type_and_trait_in(
     )
 }
 
+/// [`method_call_site_resolves_to_impl_type_and_trait_in`] for a call that names
+/// no trait.
+pub(in crate::analysis) fn method_call_site_resolves_to_type_in(
+    test: &TestSummary,
+    masked_body: &str,
+    at: usize,
+    method: &str,
+    impl_type: &str,
+) -> bool {
+    !method.is_empty()
+        && !impl_type.is_empty()
+        && call_site_resolves_to_type(
+            masked_body,
+            at,
+            method,
+            impl_type,
+            None,
+            masked_body,
+            &test.body,
+            true,
+        )
+}
+
 fn method_call_resolves_to_impl_in(
     test: &TestSummary,
     masked_body: &str,

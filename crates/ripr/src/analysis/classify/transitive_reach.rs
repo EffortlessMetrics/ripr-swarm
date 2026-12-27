@@ -20,8 +20,12 @@
 //!   This check only sets `static_limit_kind` to name the limitation.
 //! - If no candidate transitive path is found the finding is left exactly as-is.
 
+mod always_run;
 mod isolated_calls;
+mod property_tests;
 mod reach_kind;
+
+pub(in crate::analysis) use always_run::withhold_always_run_gap;
 
 use crate::analysis::classify::call_identity::{
     path_qualified_call_types, production_text_calls_owner, shared_owner_call_identity,
@@ -158,6 +162,11 @@ pub(in crate::analysis) struct TransitiveReachIndex<'a> {
     /// within a run, but every seam of one owner asked again: on a repo-wide
     /// walk the repeated reverse walk was the largest single cost.
     reaching: Mutex<HashMap<String, ReachingSlot<'a>>>,
+    /// Answers of the always-run search (RIPR-SPEC-0240) by owner id
+    /// and changed statement.
+    always_run: Mutex<HashMap<(String, String), Option<always_run::AlwaysRunWitness>>>,
+    /// Properties a same-file macro runs as tests (#21352), read on first use.
+    property_tests: OnceLock<Vec<TestFact>>,
 }
 
 /// One owner name's memoized reverse walk: filled once, shared by every seam
@@ -2462,6 +2471,8 @@ impl<'a> TransitiveReachIndex<'a> {
             effect_methods: super::effect_carrier::EffectMethods::new(index),
             witnesses: WitnessMemo::default(),
             reaching: Mutex::new(HashMap::new()),
+            always_run: Mutex::default(),
+            property_tests: OnceLock::new(),
         }
     }
 

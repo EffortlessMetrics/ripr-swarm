@@ -2535,6 +2535,11 @@ fn apply_rust_no_static_path_limit(
     transitive_reach: &classify::TransitiveReachIndex<'_>,
     dependency_edges: Option<&classify::DependencyEdgeContext<'_>>,
 ) {
+    // RIPR-SPEC-0240: first, because it names the test, the calls and the
+    // check, where every limit below names only a possible path.
+    if classify::withhold_always_run_gap(finding, transitive_reach) {
+        return;
+    }
     if needs_proximity_reach_limit(finding) {
         apply_rust_proximity_reach_limit(finding, probe, index, transitive_reach, dependency_edges);
         return;

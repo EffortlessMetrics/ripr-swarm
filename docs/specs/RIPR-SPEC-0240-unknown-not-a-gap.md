@@ -416,6 +416,55 @@ that also changes unsaturated inputs, and it would move a finding toward
 `exposed` (a clean claim), not toward a repair signal, so it needs its own
 corpus and decision. `call_budget_slice_positive.rs` pins the three readings.
 
+### A line an outcome-checking test always runs (#21212, #5352, #21352)
+
+A private helper is often tested only through a public caller. No test is seen
+calling the helper, so its changed line reads as a certain gap, although a test
+runs that line on every pass and compares what the caller handed back.
+
+A lost link between a test and a line is not enough to withhold the gap. On 18
+crates.io releases (#21212), 470 lines that ripr called gaps were edited and
+each crate's tests were run: behind a caller, inside a branch, match arm or
+loop, about one line in four was a real gap. Hiding every such line was tried on 25
+December 2026 and hid 26 useful findings. So
+`transitive_reach::always_run::withhold_always_run_gap` needs each step shown
+from syntax:
+
+- **the line always runs** when its owner runs: no `if` branch, match arm,
+  loop body, closure, lazy operand, `let .. else`, `async` block, nested item
+  or attributed node encloses it, and no `return` or `?` comes before it. A bare
+  `assert..(..)` or `assert..!(..)` statement keeps its gap: on inputs that pass
+  it, it changes no outcome;
+- **each caller always calls** the next function from such a position, for at
+  most the hop bound of RIPR-SPEC-0114, and the call names that function by
+  identity: `Self::name`, `self.name`, a chain of `self` fields whose
+  declared types (behind `&` or `Box`) lead to the function's type, a receiver
+  or path of that type, or a free function that is the only one of its name and
+  that the caller's file holds or imports. A second definition on a type of the
+  same name refuses, and so do configured twins of a struct that disagree;
+- **a test always calls** the last of them. In a test an earlier `?` and a loop
+  over a non-empty list written in the test do not count as exits. An ignored,
+  `#[should_panic]` or `cfg`-gated test never counts. A property written in the
+  file's own quickcheck or proptest macro counts as a test when that
+  `macro_rules!` takes `fn $name(..) { $($code)* }` items and writes each body
+  under `#[test] fn $name()`. An earlier `return` in a property is not an exit,
+  because the framework runs the body on many inputs;
+- **the test checks that call's outcome** with an exact (`strong`) assertion
+  that always runs and reads the call itself, a binding made from it, or the
+  value it was called on or handed as `&mut`. Reading one field
+  of the outcome counts only when the changed statement names that field.
+
+The finding becomes `static_unknown` under the existing
+`rust_transitive_reach_unresolved` or
+`rust_integration_public_api_path_unresolved` limit, and its next step names
+the test and the functions on the way. Nothing is credited, because ripr does
+not follow the changed value to the comparison.
+
+The rule leaves two readings alone. A changed `predicate` keeps its class: it
+asks for an input at the boundary, which running the line does not supply. A
+finding whose owner a test calls itself keeps its class: that test's own
+assertion decides it.
+
 ### Caller-loop selector domains (#5503)
 
 A table-like owner (`fn max_scalar_value(n: usize) -> u32 { match n { 1 =>

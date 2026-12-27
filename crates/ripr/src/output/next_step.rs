@@ -99,6 +99,10 @@ pub(crate) fn unresolved_edge_guidance(finding: &Finding) -> Option<String> {
         return None;
     }
     let edge = detail(crate::domain::LIMITATION_FIRST_UNRESOLVED_EDGE_PREFIX)?;
+    // The producer named the test that runs the line and what to check in it.
+    if edge == crate::domain::LIMITATION_UNFOLLOWED_OUTCOME_EDGE {
+        return Some(step.clone());
+    }
     let boundary = detail(crate::domain::LIMITATION_HELPER_BOUNDARY_PREFIX)
         .map(|boundary| format!(" ({boundary})"))
         .unwrap_or_default();

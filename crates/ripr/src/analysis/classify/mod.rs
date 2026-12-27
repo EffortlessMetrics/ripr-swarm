@@ -366,7 +366,7 @@ pub(in crate::analysis) use transitive_reach::{
     macro_reach_limitation_detail_lines, macro_reach_witness_pointer,
     trait_dispatch_ambiguity_detail_lines, trait_dispatch_ambiguity_pointer,
     transitive_reach_limit_kind, transitive_reach_limitation_detail_lines,
-    transitive_reach_witness_pointer,
+    transitive_reach_witness_pointer, withhold_always_run_gap,
 };
 
 pub(in crate::analysis) use targeted_calls::{TargetedCallShape, TargetedCallSyntax};

@@ -418,3 +418,9 @@ pub(crate) fn is_untied_strong_oracle(finding: &Finding) -> bool {
             .iter()
             .any(|line| line.starts_with(UNTIED_STRONG_ORACLE_PREFIX))
 }
+
+/// The first unresolved edge of a line that an outcome-checking test always
+/// runs (RIPR-SPEC-0240). The producer's own next step names that test, so
+/// renderers keep it.
+pub(crate) const LIMITATION_UNFOLLOWED_OUTCOME_EDGE: &str =
+    "whether the outcome the test compares depends on the changed line";

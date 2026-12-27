@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: `check` no longer calls a private helper's changed line a gap when a test always runs that line through the helper's callers and compares the outcome exactly. The finding reads "cannot tell", and its next step names the test and the functions on the way. Property tests written in a file's own quickcheck or proptest macro count too (#21352). Lines in a branch, loop, match arm or closure stay gaps, and nothing is credited (#21212).
