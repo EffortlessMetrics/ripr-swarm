@@ -27,9 +27,12 @@ fn wrapper_error_binding_gloss_has_no_whitespace_runs() {
     let gloss = StaticLimitKind::WrapperErrorBindingUnresolved.describe();
     assert!(!gloss.contains("  "), "{gloss}");
     assert!(
-        gloss.contains("boxed wrapper (`map_err(Into::into)`), so"),
+        gloss.contains("`map_err(Into::into)` or a `map_err` closure), so"),
         "{gloss}"
     );
+    // #20280: the converter may build a named variant directly, so the
+    // gloss names no boxing.
+    assert!(!gloss.contains("boxed"), "{gloss}");
 }
 
 #[test]
