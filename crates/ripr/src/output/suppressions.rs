@@ -1211,6 +1211,15 @@ fn is_ambiguous_owner_function(function: &str) -> bool {
     crate::output::outcome::duplicate_owner_base(function).is_some()
 }
 
+/// The repo seams a manifest's live `exposure_gap` entries accept (#20382),
+/// with a warning for each entry that could not be applied.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RepoSuppressedSeams {
+    /// Seam ids.
+    pub(crate) seams: std::collections::BTreeSet<String>,
+    pub(crate) warnings: Vec<String>,
+}
+
 /// One check finding suppressed by an explicit `--suppression-policy` file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SuppressedCheckFinding {

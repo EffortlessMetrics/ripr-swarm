@@ -284,6 +284,7 @@ pub(crate) fn render_check_with_config_and_progress(
             |mut report| {
                 let owner_opt_outs =
                     withhold_repo_classified_owner_opt_outs(&mut report.classified);
+                let suppressed = repo_suppressed_seams(output, &report.classified, config)?;
                 Ok(
                     repo_exposure::render_repo_exposure_summary_json_with_owner_opt_outs(
                         &report.classified,
@@ -292,6 +293,7 @@ pub(crate) fn render_check_with_config_and_progress(
                         output.base.as_deref(),
                         output.mode.as_str(),
                         owner_opt_outs,
+                        &suppressed,
                     ),
                 )
             },
@@ -779,14 +781,13 @@ fn ripr_repo_canonical_actionable_summary(
         suppressions_path: config.suppressions().display_path(),
         ..badge::BadgePolicy::default()
     };
-    let (suppressed, suppression_warnings) =
-        repo_badge_suppressed_seams(output, &report.classified, config)?;
+    let suppressed = repo_suppressed_seams(output, &report.classified, config)?;
     let mut summary = badge::ripr_canonical_actionable_gap_badge_summary_with_suppressed(
         &report.classified,
-        &suppressed,
+        &suppressed.seams,
         policy,
     );
-    summary.warnings.extend(suppression_warnings);
+    summary.warnings.extend(suppressed.warnings);
     // A seam-capped inventory must not project its partial count as a clean
     // full-run badge (review round 1, #5261): the limit travels with the
     // summary so the public projection resolves to the limited state.
@@ -797,16 +798,16 @@ fn ripr_repo_canonical_actionable_summary(
     Ok((summary, scan))
 }
 
-/// Ids of the seams a live `exposure_gap` entry accepts (#20382), with a
-/// warning for each entry that could not be applied. The matcher is the one
-/// `review-comments` uses for seams. It sees the whole inventory at once, so
-/// an id two seams share is never applied. A malformed manifest refuses, as
-/// it does for the diff badge.
-fn repo_badge_suppressed_seams(
+/// The seams a live `exposure_gap` entry accepts, for the repo badges and
+/// `repo-exposure-summary-json`, which share one open-gap count (#20382). The
+/// matcher is the one `review-comments` uses for seams. It sees the whole
+/// inventory at once, so an id two seams share is never applied. A malformed
+/// manifest refuses, as it does for the diff badge.
+fn repo_suppressed_seams(
     output: &CheckOutput,
     classified: &[analysis::ClassifiedSeam],
     config: &RiprConfig,
-) -> Result<(BTreeSet<String>, Vec<String>), String> {
+) -> Result<suppressions::RepoSuppressedSeams, String> {
     let entries =
         suppressions::exposure_gap_suppression_entries(&load_suppressions(output, config)?);
     if entries.is_empty() {
@@ -826,7 +827,7 @@ fn repo_badge_suppressed_seams(
                 .or(entry.path.as_deref())
                 .unwrap_or("unnamed");
             format!(
-                "exposure_gap suppression `{selector}` uses static_class, which does not apply to repo badge seams; entry not applied"
+                "exposure_gap suppression `{selector}` uses static_class, which does not apply to repo seams; entry not applied"
             )
         })
         .collect();
@@ -837,19 +838,28 @@ fn repo_badge_suppressed_seams(
         &applicable,
         Some(&BTreeSet::new()),
     );
+    // An id reported as ambiguous carries its own reason; matching it again
+    // would add that it names no gap.
+    let bound: Vec<_> = applicable
+        .into_iter()
+        .filter(|entry| {
+            !entry.finding_id.as_ref().is_some_and(|id| {
+                let quoted = format!("`{id}`");
+                ambiguous.iter().any(|warning| warning.contains(&quoted))
+            })
+        })
+        .collect();
     warnings.extend(ambiguous);
     let (matched, unapplied) = suppressions::apply_check_suppressions(
         &candidates,
-        &applicable,
+        &bound,
         &suppressions::current_iso_date(),
     );
-    warnings.extend(
-        unapplied
-            .into_iter()
-            .filter(|warning| warning.starts_with("expired ")),
-    );
-    let suppressed = matched.into_keys().collect();
-    Ok((suppressed, warnings))
+    warnings.extend(unapplied);
+    Ok(suppressions::RepoSuppressedSeams {
+        seams: matched.into_keys().collect(),
+        warnings,
+    })
 }
 
 /// Diff-first preview languages present at the root (#18309), in stable

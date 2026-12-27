@@ -2653,10 +2653,11 @@ fn legacy_next_command(
             });
             return None;
         }
-        if let Some(blocked) = pilot_blocked_check_warning(root) {
-            warnings.push(blocked);
-            return None;
-        }
+        // A blocked `ripr check` route says nothing about Rust, so pilot's
+        // reasons below still apply beside it (#21095).
+        let check_blocked = pilot_blocked_check_warning(root);
+        let rerun_changes_nothing = check_blocked.is_some();
+        warnings.extend(check_blocked);
         if let Some(routes) = pilot_routed_changed_code_to_check(root) {
             warnings.push(AgentStatusWarning {
                 kind: "pilot_routed_to_check_no_repair_target".to_string(),
@@ -2746,6 +2747,9 @@ fn legacy_next_command(
                 artifact: PILOT_SUMMARY_ARTIFACT.to_string(),
                 message: pilot_rust_excluded_message(&excluded),
             });
+            return None;
+        }
+        if rerun_changes_nothing {
             return None;
         }
         // #11395: `ripr pilot` refuses a root with no Cargo.toml and no source

@@ -1191,3 +1191,58 @@ fn pilot_that_analyzed_no_code_is_not_a_clean_result() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// #21095: a blocked `ripr check` route must not hide pilot's other reasons.
+/// With Rust left out of `[languages]` and no Git repository, status gives
+/// both steps; inside a repository only the language step is left of the two.
+#[test]
+fn status_outside_git_still_says_rust_is_switched_off() -> Result<(), String> {
+    let repo = Repo {
+        root: std::env::temp_dir().join(format!("ripr-status-rust-off-{}", std::process::id())),
+    };
+    std::fs::create_dir_all(repo.root.join("src")).map_err(|error| error.to_string())?;
+    for (path, text) in [
+        ("Cargo.toml", CARGO_TOML),
+        ("src/lib.rs", "pub fn a() -> u8 {\n    1\n}\n"),
+        ("a.py", "def f(x):\n    return x + 1\n"),
+        ("ripr.toml", "[languages]\nenabled = [\"python\"]\n"),
+    ] {
+        repo.write(path, text)?;
+    }
+    let kinds = || -> Result<Vec<String>, String> {
+        let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+            .current_dir(&repo.root)
+            .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+            .args(["pilot", "--root", "."])
+            .output()
+            .map_err(|error| error.to_string())?;
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let status = agent_status_below(&repo.root, &repo.root, Some(&std::env::temp_dir()))?;
+        assert!(status["next_command"].is_null(), "{status:#}");
+        Ok(status["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|warning| warning["kind"].as_str().map(str::to_string))
+            .collect())
+    };
+    let outside = kinds()?;
+    for kind in [
+        "pilot_check_blocked_no_repair_target",
+        "pilot_rust_excluded_no_repair_target",
+    ] {
+        assert!(outside.iter().any(|found| found == kind), "{outside:?}");
+    }
+    repo.git(&["init", "-q"])?;
+    let inside = kinds()?;
+    assert!(
+        inside
+            .iter()
+            .any(|found| found == "pilot_rust_excluded_no_repair_target")
+            && !inside
+                .iter()
+                .any(|found| found == "pilot_check_blocked_no_repair_target"),
+        "{inside:?}"
+    );
+    Ok(())
+}

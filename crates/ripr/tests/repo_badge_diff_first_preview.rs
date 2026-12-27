@@ -8,7 +8,8 @@
 //! and Rust source that did not parse. #20511 checks that `repo-sarif` names
 //! the diff-first languages too.
 //!
-//! #20382 checks that both repo badges apply `exposure_gap` suppressions.
+//! #20382 checks that both repo badges and the repo exposure summary apply
+//! `exposure_gap` suppressions and report the same counts and warnings.
 
 use serde_json::Value;
 use std::fs;
@@ -360,11 +361,35 @@ fn suppression(selector: &str) -> String {
     )
 }
 
+/// The badge document, checked against the summary of the same tree.
+fn badge_and_summary(fx: &Fixture) -> Result<Value, String> {
+    let badge = fx.badge_json()?;
+    let text = fx.badge("repo-exposure-summary-json")?;
+    let summary: Value =
+        serde_json::from_str(&text).map_err(|error| format!("summary: {error}: {text}"))?;
+    for count in ["unsuppressed_exposure_gaps", "suppressed_exposure_gaps"] {
+        assert_eq!(
+            badge["counts"][count], summary["metrics"][count],
+            "{count}: {badge} {summary}"
+        );
+        assert_eq!(
+            summary["top_files"][0][count], summary["metrics"][count],
+            "{count}: {summary}"
+        );
+    }
+    let warnings = summary
+        .get("warnings")
+        .cloned()
+        .unwrap_or_else(|| Value::Array(Vec::new()));
+    assert_eq!(badge["warnings"], warnings, "{badge} {summary}");
+    Ok(badge)
+}
+
 #[test]
 fn repo_badge_applies_exposure_gap_suppressions() -> Result<(), String> {
     let fx = Fixture::new("suppressed")?;
     one_gap(&fx)?;
-    let before = fx.badge_json()?;
+    let before = badge_and_summary(&fx)?;
     let open = before["counts"]["unsuppressed_exposure_gaps"]
         .as_u64()
         .unwrap_or_default();
@@ -376,7 +401,8 @@ fn repo_badge_applies_exposure_gap_suppressions() -> Result<(), String> {
         manifest,
         &suppression("path = \"src/lib.rs\"\nfunction = \"discount\""),
     )?;
-    let after = fx.badge_json()?;
+    let after = badge_and_summary(&fx)?;
+    assert_eq!(after["warnings"], serde_json::json!([]), "{after}");
     assert_eq!(after["counts"]["unsuppressed_exposure_gaps"], 0, "{after}");
     assert_eq!(after["counts"]["suppressed_exposure_gaps"], open, "{after}");
     assert_eq!(
@@ -386,28 +412,38 @@ fn repo_badge_applies_exposure_gap_suppressions() -> Result<(), String> {
 
     // Another function, an expired entry and a narrowed one apply to nothing.
     for (selector, warning) in [
-        ("path = \"src/lib.rs\"\nfunction = \"other\"", None),
+        (
+            "path = \"src/lib.rs\"\nfunction = \"other\"",
+            "did not match",
+        ),
+        ("path = \"src/nope.rs\"", "`src/nope.rs` did not match"),
+        ("finding_id = \"probe:gone\"", "`probe:gone` did not match"),
+        // Its own reason is given once, not a second "did not match".
+        ("finding_id = \"probe:gone:a.2\"", "collision ordinal"),
         (
             "path = \"src/lib.rs\"\nfunction = \"discount\"\nexpires = \"2020-01-01\"",
-            Some("expired"),
+            "expired",
         ),
         (
             "path = \"src/lib.rs\"\nstatic_class = \"weakly_exposed\"",
-            Some("static_class"),
+            "static_class",
         ),
     ] {
         fx.write(manifest, &suppression(selector))?;
-        let badge = fx.badge_json()?;
+        let badge = badge_and_summary(&fx)?;
         assert_eq!(
             badge["counts"]["unsuppressed_exposure_gaps"], open,
             "{selector}: {badge}"
         );
-        if let Some(warning) = warning {
-            assert!(
-                badge["warnings"].to_string().contains(warning),
-                "{selector}: {badge}"
-            );
-        }
+        assert_eq!(
+            badge["warnings"].as_array().map(Vec::len),
+            Some(1),
+            "{badge}"
+        );
+        assert!(
+            badge["warnings"].to_string().contains(warning),
+            "{selector}: {badge}"
+        );
     }
 
     // A malformed manifest is refused, not ignored.
