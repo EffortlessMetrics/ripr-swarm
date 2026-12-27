@@ -472,7 +472,10 @@ test('unrelated root', () => {
 "#;
     let no_credit = owner_finding("freeze-mistarget", owner, old, "freeze", mistargeted)?;
     if no_credit.class == "exposed" {
-        return Err("freeze-mistarget: must not credit isFrozen on an argument not passed to freeze".to_string());
+        return Err(
+            "freeze-mistarget: must not credit isFrozen on an argument not passed to freeze"
+                .to_string(),
+        );
     }
     Ok(())
 }
