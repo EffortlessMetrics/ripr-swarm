@@ -128,8 +128,14 @@ fn contract_violations(workflow: &str) -> Vec<String> {
     }
     // ci-policy already owns these required leaves. Reintroducing their shell
     // commands repeats the same source scans, rather than adding qualification.
+    // The PR evidence job (#20606) must not repeat them either.
+    let evidence_blocks: Vec<_> = job_body(workflow, "pr-evidence")
+        .unwrap_or_default()
+        .split("\n      - ")
+        .skip(1)
+        .collect();
     for command in COLLECTED_POLICY_COMMANDS {
-        if blocks.iter().any(|block| {
+        if blocks.iter().chain(&evidence_blocks).any(|block| {
             block.lines().any(|line| {
                 let line = line.trim();
                 !line.starts_with('#') && line.contains(&format!("cargo xtask {command}"))
@@ -181,21 +187,11 @@ fn contract_violations(workflow: &str) -> Vec<String> {
     if !summary.lines().any(|line| line == "        if: always()") {
         findings.push("summary: must run after non-success".to_owned());
     }
-    for id in REQUIRED_GATES
-        .iter()
-        .map(|(id, _)| *id)
-        .chain(std::iter::once("pr_evidence"))
-    {
+    for id in REQUIRED_GATES.iter().map(|(id, _)| *id) {
         let variable = format!("{}_RESULT", id.replace('-', "_").to_ascii_uppercase());
         let binding = format!("          {variable}: ${{{{ steps.{id}.outcome }}}}");
-        // The two pr_evidence rows share one printf to preserve the workflow's
-        // reviewed executable-line budget. Pin both argument positions so the
-        // compact form cannot swap or fabricate the required outcome.
-        let row = if id == "pr_evidence" {
-            format!("            {COMBINED_PR_EVIDENCE_PRINTF}")
-        } else {
-            format!("            printf '| {id} | %s |\\n' \"${{{variable}:-not_reported}}\"")
-        };
+        let row =
+            format!("            printf '| {id} | %s |\\n' \"${{{variable}:-not_reported}}\"");
         if !summary.lines().any(|line| line == binding) || !summary.lines().any(|line| line == row)
         {
             findings.push(format!("summary: {id} must retain its actual outcome"));
@@ -208,16 +204,323 @@ fn contract_violations(workflow: &str) -> Vec<String> {
             findings.push(format!("summary: {id} must bind its actual outcome"));
         }
     }
-    if !summary.lines().any(|line| {
-        line == "          PR_EVIDENCE_SCOPE: ${{ steps.pr_evidence.outputs.evidence }}"
-    }) {
-        findings.push("summary: pr_evidence scope must retain its actual output".to_owned());
-    }
+    findings.extend(pr_evidence_job_violations(workflow));
     for id in ["dependencies", "process_policy", "network_policy"] {
         if summary.contains(&format!("steps.{id}.outcome"))
             || summary.contains(&format!("| {id} |"))
         {
             findings.push(format!("summary: {id} has no separate execution outcome"));
+        }
+    }
+    findings
+}
+
+/// The header of the PR evidence job (#20606), up to `steps:`. It names no
+/// `needs`, so it runs beside the gates, and no job-level `if:`, so it cannot
+/// be skipped into a success.
+const PR_EVIDENCE_JOB_HEADER: &[&str] = &[
+    "name: PR evidence",
+    "runs-on: ${{ fromJSON(inputs.runner-config) }}",
+    "timeout-minutes: ${{ inputs.job-timeout-minutes }}",
+    "permissions:",
+    "contents: read",
+    "actions: read",
+    "checks: read",
+    "outputs:",
+    "pr_evidence: ${{ steps.pr_evidence.outputs.evidence }}",
+    "env:",
+    "CARGO_BUILD_JOBS: ${{ inputs.cargo-build-jobs }}",
+    "CARGO_TERM_COLOR: always",
+    "steps:",
+];
+const PR_EVIDENCE_IF: &str =
+    "if: github.event_name == 'pull_request' || github.event_name == 'merge_group'";
+/// Every step in order with its only allowed `if:`. The guards, the admitted
+/// binding, the producers and the sweep carry none beyond the event condition.
+const PR_EVIDENCE_STEPS: &[(&str, Option<&str>)] = &[
+    (
+        "uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0",
+        None,
+    ),
+    (
+        "name: Check native queue group before PR evidence setup",
+        None,
+    ),
+    ("name: Verify admitted integration before proof", None),
+    ("name: Isolate hosted Rust toolchain", Some(HOSTED_ONLY_IF)),
+    (
+        "uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1",
+        None,
+    ),
+    ("name: Verify hosted Rust toolchain", Some(HOSTED_ONLY_IF)),
+    (
+        "name: Align hosted dev and test debug settings",
+        Some(HOSTED_ONLY_IF),
+    ),
+    ("name: Restore hosted Rust cache", Some(HOSTED_ONLY_IF)),
+    (
+        "name: Add swap headroom for the memory-heavy builds",
+        Some(HOSTED_ONLY_IF),
+    ),
+    (
+        "name: Fetch locked dependencies for PR evidence",
+        Some(PR_EVIDENCE_IF),
+    ),
+    ("name: Build the PR evidence producer", Some(PR_EVIDENCE_IF)),
+    ("name: Check native queue group before PR evidence", None),
+    ("name: PR evidence", Some(PR_EVIDENCE_IF)),
+    ("name: Schema producer sweep of PR evidence", None),
+    ("name: Write PR evidence summary", Some("if: always()")),
+    (
+        "name: Upload PR evidence",
+        Some("if: failure() || inputs.upload-success-artifacts"),
+    ),
+];
+const HOSTED_ONLY_IF: &str = "if: ${{ !inputs.use-scratch }}";
+/// Steps the evidence job must keep identical to the gates job's own.
+const SHARED_SETUP_STEPS: &[&str] = &[
+    "uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0",
+    "name: Verify admitted integration before proof",
+    "name: Isolate hosted Rust toolchain",
+    "name: Verify hosted Rust toolchain",
+    "name: Align hosted dev and test debug settings",
+    "name: Add swap headroom for the memory-heavy builds",
+];
+/// The whole `run:` block, not its tail: an early `exit 0` anywhere before the
+/// producers would skip them on a green step.
+const PR_EVIDENCE_SCRIPT: &str = r####"          # #12437: the diff-scoped producers below do not apply to a history-sync
+          # merge. The record binds tested G (this checkout) to admitted H and
+          # declared S/B: G's parents are (base tip, H), B is in the base tip, S is
+          # in H but not the base tip. The Result accepts it only for that H.
+          if [ "$ADMISSION_REASON" = history_sync_admitted ]; then
+            bind() { echo "::error::history-sync binding refused: $1"; exit 1; }
+            s="${SYNC_SOURCE##*@}" g="$(git rev-parse HEAD)" rc=0
+            [ "$EVENT_NAME" = pull_request ] && [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ && "$s" =~ ^[0-9a-f]{40}$ && "$SYNC_BASE" =~ ^[0-9a-f]{40}$ ]] && [ "$ADMISSION_HEAD" = "$HEAD_SHA" ] || bind "admitted head '$ADMISSION_HEAD' / S '$s' / B '$SYNC_BASE' do not bind this $EVENT_NAME head '$HEAD_SHA'"
+            [ "$(git rev-parse --verify -q "$g^2")" = "$HEAD_SHA" ] && [ -z "$(git rev-parse -q --verify "$g^3")" ] || bind "tested commit $g is not the base tip merged with H $HEAD_SHA"
+            git merge-base --is-ancestor "$SYNC_BASE" "$g^1" && git merge-base --is-ancestor "$s" "$HEAD_SHA" || bind "B $SYNC_BASE is not in the tested base tip or S $s is not in H"
+            git merge-base --is-ancestor "$s" "$g^1" || rc=$?
+            [ "$rc" -eq 1 ] || bind "S $s is already in the tested base tip (or ancestry is unreadable)"
+            mkdir -p target/ripr/pr
+            jq -n --arg head "$HEAD_SHA" --arg g "$g" --arg s "$SYNC_SOURCE" --arg b "$SYNC_BASE" '{status: "not_applicable", reason: "history_sync", issue: 12437, head: $head, tested_commit: $g, source: $s, destination_base: $b, skipped: ["ripr-pr", "ripr-pr --check", "ripr-review-comments", "impacted-evidence", "ripr-pr-summary", "ripr-annotations", "schema sweep pr-evidence/review-comments rows"]}' > target/ripr/pr/not-applicable.json
+            echo "::notice title=PR evidence not_applicable: history_sync::diff-scoped PR evidence is not applicable to history-sync head $HEAD_SHA (tested $g); every other gate ran (#12437)"
+            { echo "### PR evidence"; echo ""; echo "- status: \`not_applicable\`"; echo "- reason: \`history_sync\`"; echo "- head: \`$HEAD_SHA\`; tested: \`$g\`; source: \`$SYNC_SOURCE\`; destination base: \`$SYNC_BASE\`"; } >> "$GITHUB_STEP_SUMMARY"
+            echo "evidence=not_applicable:history_sync:$HEAD_SHA" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # #15217: a verified relocation moves inline test bodies out of line token for
+          # token, so these diff-scoped producers have no changed behavior to read.
+          if [ "$ADMISSION_REASON" = mechanical_relocation_admitted ]; then
+            [[ "$ADMISSION_HEAD" =~ ^[0-9a-f]{40}$ ]] && { [ "$EVENT_NAME" != pull_request ] || [ "$ADMISSION_HEAD" = "$HEAD_SHA" ]; } || { echo "::error::relocation binding refused: admitted head '$ADMISSION_HEAD' does not bind this $EVENT_NAME head '$HEAD_SHA'"; exit 1; }
+            mkdir -p target/ripr/pr
+            jq -n --arg head "$ADMISSION_HEAD" --arg tested "$HEAD_SHA" '{status: "not_applicable", reason: "mechanical_relocation", issue: 15217, head: $head, tested_commit: $tested, skipped: ["ripr-pr", "ripr-pr --check", "ripr-review-comments", "impacted-evidence", "ripr-pr-summary", "ripr-annotations", "schema sweep pr-evidence/review-comments rows"]}' > target/ripr/pr/not-applicable.json
+            echo "::notice title=PR evidence not_applicable: mechanical_relocation::diff-scoped PR evidence is not applicable to verified relocation head $ADMISSION_HEAD (tested $HEAD_SHA); every other gate ran (#15217)"
+            { echo "### PR evidence"; echo ""; echo "- status: \`not_applicable\`"; echo "- reason: \`mechanical_relocation\`"; echo "- head: \`$ADMISSION_HEAD\`; tested: \`$HEAD_SHA\`"; } >> "$GITHUB_STEP_SUMMARY"
+            echo "evidence=not_applicable:mechanical_relocation:$ADMISSION_HEAD" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          cargo xtask ripr-pr --base "$BASE_SHA" --head "$HEAD_SHA"
+          cargo xtask ripr-pr --base "$BASE_SHA" --head "$HEAD_SHA" --check
+          cargo xtask ripr-review-comments --base "$BASE_SHA" --head "$HEAD_SHA" --check-output target/ripr/pr/check.json
+          cargo xtask ripr-review-comments --base "$BASE_SHA" --head "$HEAD_SHA" --check --check-output target/ripr/pr/check.json
+          cargo xtask impacted-evidence
+          cargo xtask impacted-evidence --check
+          cargo xtask ripr-pr-summary
+          cargo xtask ripr-pr-summary --check
+          cargo xtask ripr-annotations
+          cargo xtask ripr-annotations --check
+          echo "evidence=produced" >> "$GITHUB_OUTPUT"
+"####;
+const PR_SCHEMA_SWEEP_SCRIPT: &[&str] = &[
+    "# Only the typed not_applicable records (#12437, #15217) withhold the PR rows.",
+    "if { [ \"$EVENT_NAME\" = \"pull_request\" ] || [ \"$EVENT_NAME\" = \"merge_group\" ]; } && [[ \"$PR_EVIDENCE\" != not_applicable:* ]]; then",
+    "cargo xtask schema-producer-sweep \\",
+    "--artifact schemas/ripr/pr-evidence.schema.json=target/ripr/pr/repo-exposure.json \\",
+    "--artifact schemas/ripr/review-comments.schema.json=target/ripr/review/comments.json",
+    "else",
+    "echo \"PR rows withheld for $EVENT_NAME: ${PR_EVIDENCE:-no PR subject}\"",
+    "fi",
+];
+
+/// A job's steps, without the blank and comment lines that introduce the next.
+fn job_steps(body: &str) -> Vec<String> {
+    body.split("\n      - ")
+        .skip(1)
+        .map(|block| {
+            let mut lines: Vec<_> = block.lines().collect();
+            while lines
+                .last()
+                .is_some_and(|line| line.trim().is_empty() || line.trim_start().starts_with('#'))
+            {
+                lines.pop();
+            }
+            lines.join("\n")
+        })
+        .collect()
+}
+
+fn step_titled<'a>(steps: &'a [String], title: &str) -> Option<&'a str> {
+    let mut matches = steps
+        .iter()
+        .filter(|step| step.lines().next() == Some(title));
+    let found = matches.next()?;
+    matches.next().is_none().then_some(found.as_str())
+}
+
+/// Trimmed nonblank lines of a step's `run: |` block.
+fn run_lines(step: &str) -> Vec<&str> {
+    step.split_once("        run: |\n")
+        .map(|(_, script)| script.lines().map(str::trim).collect::<Vec<_>>())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|line| !line.is_empty())
+        .collect()
+}
+
+/// #20606: PR evidence runs in its own job. Everything the step needed in the
+/// gates job (queue guards, admitted binding, setup) and everything that read
+/// its files must be in that job, and the workflow output must come from it.
+fn pr_evidence_job_violations(workflow: &str) -> Vec<String> {
+    let mut findings = Vec::new();
+    let (Some(gates), Some(job)) = (
+        job_body(workflow, "rust-gates"),
+        job_body(workflow, "pr-evidence"),
+    ) else {
+        return vec!["pr-evidence: expected one gates job and one evidence job".to_owned()];
+    };
+    if gates.contains("steps.pr_evidence")
+        || gates.contains("cargo xtask ripr-pr")
+        || gates.contains("target/ripr/pr/")
+    {
+        findings.push("pr-evidence: the gates job must not run or read PR evidence".to_owned());
+    }
+    // The upload action roots an artifact at the common ancestor of its paths, so
+    // one path outside target/ripr/ keeps the published `ripr/reports/` layout.
+    if !step_titled(&job_steps(gates), "name: Upload RIPR reports").is_some_and(|upload| {
+        upload.contains(
+            "          path: |\n            target/ripr/reports/\n            target/ripr/receipts/\n            target/nextest/ci/run-context.txt\n          if-no-files-found: ignore\n",
+        )
+    }) {
+        findings.push("pr-evidence: the gates artifact must keep its target/ root".to_owned());
+    }
+    let wiring = "        value: ${{ jobs.pr-evidence.outputs.pr_evidence }}";
+    if workflow.lines().filter(|line| *line == wiring).count() != 1
+        || workflow.contains("jobs.rust-gates.outputs.pr_evidence")
+    {
+        findings
+            .push("pr-evidence: the workflow output must come from the evidence job".to_owned());
+    }
+    let header: Vec<_> = job
+        .lines()
+        .take_while(|line| !line.starts_with("      - "))
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect();
+    if header != PR_EVIDENCE_JOB_HEADER {
+        findings.push(format!("pr-evidence: job header changed: {header:?}"));
+    }
+    for forbidden in ["continue-on-error", "/mnt/ci-scratch", "needs:"] {
+        if job
+            .lines()
+            .any(|line| !line.trim_start().starts_with('#') && line.contains(forbidden))
+        {
+            findings.push(format!("pr-evidence: must not contain `{forbidden}`"));
+        }
+    }
+    let steps = job_steps(job);
+    let gate_steps = job_steps(gates);
+    let layout: Vec<_> = steps
+        .iter()
+        .map(|step| {
+            let conditions: Vec<_> = step
+                .lines()
+                .filter(|line| line.starts_with("        if:"))
+                .map(str::trim)
+                .collect();
+            (step.lines().next().unwrap_or_default(), conditions)
+        })
+        .collect();
+    let expected: Vec<_> = PR_EVIDENCE_STEPS
+        .iter()
+        .map(|(title, condition)| (*title, condition.iter().copied().collect::<Vec<_>>()))
+        .collect();
+    if layout != expected {
+        findings.push("pr-evidence: step order or step conditions changed".to_owned());
+    }
+    // Only the guard before the producers reads the groups ahead (#17438), as in
+    // the gates job, whose setup guard does not either.
+    for (title, inputs) in [
+        (
+            "name: Check native queue group before PR evidence setup",
+            "",
+        ),
+        (
+            "name: Check native queue group before PR evidence",
+            "\n        with:\n          predecessors: 'true'",
+        ),
+    ] {
+        let guard = format!("{title}\n        uses: ./.github/actions/queue-group-current{inputs}");
+        if step_titled(&steps, title) != Some(guard.as_str()) {
+            findings.push(format!("pr-evidence: `{title}` must be the native guard"));
+        }
+    }
+    for title in SHARED_SETUP_STEPS {
+        let own = step_titled(&steps, title);
+        if own.is_none() || own != step_titled(&gate_steps, title) {
+            findings.push(format!(
+                "pr-evidence: `{title}` must equal the gates job's step"
+            ));
+        }
+    }
+    let evidence = step_titled(&steps, "name: PR evidence").unwrap_or_default();
+    let script = evidence.split_once("        run: |\n").map(|(_, run)| run);
+    if step_id(evidence) != Some("pr_evidence") || script != Some(PR_EVIDENCE_SCRIPT.trim_end()) {
+        findings.push("pr-evidence: producer commands changed".to_owned());
+    }
+    for binding in [
+        "          BASE_SHA: ${{ steps.admitted.outputs.base || github.event.pull_request.base.sha || github.event.merge_group.base_sha }}",
+        "          HEAD_SHA: ${{ steps.admitted.outputs.head || github.event.pull_request.head.sha || github.event.merge_group.head_sha }}",
+    ] {
+        if !evidence.lines().any(|line| line == binding) {
+            findings.push("pr-evidence: must prefer the admitted identities".to_owned());
+        }
+    }
+    let sweep =
+        step_titled(&steps, "name: Schema producer sweep of PR evidence").unwrap_or_default();
+    if step_id(sweep) != Some("pr_schema_sweep")
+        || run_lines(sweep) != PR_SCHEMA_SWEEP_SCRIPT
+        || !sweep.contains("          EVENT_NAME: ${{ github.event_name }}\n")
+        || !sweep.contains("          PR_EVIDENCE: ${{ steps.pr_evidence.outputs.evidence }}\n")
+    {
+        findings.push("pr-evidence: the PR schema rows must read this run's bytes".to_owned());
+    }
+    let build = step_titled(&steps, "name: Build the PR evidence producer").unwrap_or_default();
+    if !build.ends_with("\n        run: cargo build --locked -p ripr") {
+        findings.push("pr-evidence: the producer build changed".to_owned());
+    }
+    // The two pr_evidence rows share one printf. Pin both argument positions so
+    // the compact form cannot swap or fabricate the required outcome.
+    let summary = step_titled(&steps, "name: Write PR evidence summary").unwrap_or_default();
+    for line in [
+        "          PR_EVIDENCE_RESULT: ${{ steps.pr_evidence.outcome }}".to_owned(),
+        "          PR_EVIDENCE_SCOPE: ${{ steps.pr_evidence.outputs.evidence }}".to_owned(),
+        "          PR_SCHEMA_SWEEP_RESULT: ${{ steps.pr_schema_sweep.outcome }}".to_owned(),
+        format!("            {COMBINED_PR_EVIDENCE_PRINTF}"),
+        "            printf '| pr_schema_sweep | %s |\\n' \"${PR_SCHEMA_SWEEP_RESULT:-not_reported}\"".to_owned(),
+    ] {
+        if !summary.lines().any(|candidate| candidate == line) {
+            findings.push(format!("summary: pr_evidence lost `{}`", line.trim()));
+        }
+    }
+    let upload = step_titled(&steps, "name: Upload PR evidence").unwrap_or_default();
+    for line in [
+        "          name: ${{ inputs.artifact-name }}-pr-evidence",
+        "            target/ripr/reports/",
+        "            target/ripr/pr/",
+        "            target/ripr/review/",
+        "            target/xtask/impacted-evidence/",
+    ] {
+        if !upload.lines().any(|candidate| candidate == line) {
+            findings.push(format!("pr-evidence: upload lost `{}`", line.trim()));
         }
     }
     findings
@@ -549,11 +852,22 @@ fn rust_gate_workflow_rejects_missing_required_command() {
 #[test]
 fn rust_gate_workflow_rejects_repeated_collected_policy_commands() {
     for command in COLLECTED_POLICY_COMMANDS {
-        let changed = format!("{WORKFLOW}\n      - run: cargo xtask {command}\n");
-        assert!(
-            contract_violations(&changed)
-                .contains(&format!("{command}: already executed by ci-policy"))
-        );
+        let step = format!("      - run: cargo xtask {command}\n");
+        for changed in [
+            // The last job of the file, PR evidence, then the gates job.
+            format!("{WORKFLOW}\n{step}"),
+            WORKFLOW.replacen(
+                "      - name: Required Rust doctests\n",
+                &format!("{step}\n      - name: Required Rust doctests\n"),
+                1,
+            ),
+        ] {
+            assert_ne!(changed, WORKFLOW);
+            assert!(
+                contract_violations(&changed)
+                    .contains(&format!("{command}: already executed by ci-policy"))
+            );
+        }
     }
 }
 
@@ -636,11 +950,14 @@ fn rust_gate_workflow_rejects_optional_ci_policy_and_invented_leaf_outcomes() {
         );
     }
     let summary_header = "            printf '| Gate | Outcome |\\n| --- | --- |\\n'";
-    assert_eq!(WORKFLOW.matches(summary_header).count(), 1);
+    // The gates job's own table comes first; the PR evidence job has another.
+    let gates = job_body(WORKFLOW, "rust-gates").unwrap_or_default();
+    assert_eq!(gates.matches(summary_header).count(), 1);
     for id in ["dependencies", "process_policy", "network_policy"] {
-        let changed = WORKFLOW.replace(
+        let changed = WORKFLOW.replacen(
             summary_header,
             &format!("{summary_header}\n            printf '| {id} | success |\\n'"),
+            1,
         );
         assert_ne!(changed, WORKFLOW);
         assert!(
@@ -797,6 +1114,222 @@ fn combined_pr_evidence_summary_cannot_swap_or_fabricate_its_outcome() {
             findings.iter().any(|finding| finding.starts_with("summary: pr_evidence")),
             "fabricated summary was accepted: {findings:?}"
         );
+    }
+}
+
+#[test]
+fn pr_evidence_job_keeps_every_binding_of_the_former_gates_step() {
+    assert_eq!(pr_evidence_job_violations(WORKFLOW), Vec::<String>::new());
+}
+
+/// Edits only the evidence job, so a control cannot pass by breaking the gates
+/// job's copy of a shared line.
+fn edit_evidence_job(from: &str, to: &str) -> Result<String, String> {
+    let job = job_body(WORKFLOW, "pr-evidence").ok_or("missing evidence job")?;
+    if !job.contains(from) {
+        return Err(format!("control must engage: {from}"));
+    }
+    Ok(WORKFLOW.replacen(job, &job.replacen(from, to, 1), 1))
+}
+
+#[test]
+fn pr_evidence_job_rejects_lost_guards_bindings_and_consumers() -> Result<(), String> {
+    let guard = "        uses: ./.github/actions/queue-group-current\n";
+    for (from, to, expected) in [
+        // The two queue guards, removed, replaced or made skippable.
+        (
+            "      - name: Check native queue group before PR evidence setup\n        uses: ./.github/actions/queue-group-current\n",
+            "",
+            "step order",
+        ),
+        (
+            "      - name: Check native queue group before PR evidence\n        uses: ./.github/actions/queue-group-current\n        with:\n          predecessors: 'true'\n",
+            "",
+            "step order",
+        ),
+        // #17438: evidence behind an entry already known to have failed.
+        (
+            "        with:\n          predecessors: 'true'\n",
+            "",
+            "`name: Check native queue group before PR evidence` must be the native guard",
+        ),
+        (
+            "          predecessors: 'true'\n",
+            "          predecessors: 'false'\n",
+            "`name: Check native queue group before PR evidence` must be the native guard",
+        ),
+        (guard, "        run: 'true'\n", "must be the native guard"),
+        (
+            guard,
+            "        if: false\n        uses: ./.github/actions/queue-group-current\n",
+            "step order",
+        ),
+        // The admitted binding: renamed id, weakened body, dropped preference.
+        (
+            "        id: admitted\n",
+            "        id: other\n",
+            "must equal the gates job's step",
+        ),
+        (
+            "              [[ \"$(git rev-parse 'HEAD^{tree}')\" == \"$ADMITTED_TREE\" ]]\n",
+            "",
+            "must equal the gates job's step",
+        ),
+        (
+            "HEAD_SHA: ${{ steps.admitted.outputs.head || github.event.pull_request.head.sha || github.event.merge_group.head_sha }}",
+            "HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}",
+            "must prefer the admitted identities",
+        ),
+        (
+            "          fetch-depth: 0\n",
+            "          fetch-depth: 2\n",
+            "must equal the gates job's step",
+        ),
+        // A job or step that stops failing or running.
+        (
+            "    timeout-minutes: ${{ inputs.job-timeout-minutes }}\n",
+            "    timeout-minutes: ${{ inputs.job-timeout-minutes }}\n    if: github.event_name == 'pull_request'\n",
+            "job header changed",
+        ),
+        (
+            "        id: pr_evidence\n        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'\n",
+            "        id: pr_evidence\n        if: github.event_name == 'pull_request'\n",
+            "step order",
+        ),
+        (
+            "    timeout-minutes: ${{ inputs.job-timeout-minutes }}\n",
+            "    timeout-minutes: ${{ inputs.job-timeout-minutes }}\n    continue-on-error: true\n",
+            "must not contain `continue-on-error`",
+        ),
+        (
+            "    timeout-minutes: ${{ inputs.job-timeout-minutes }}\n",
+            "    timeout-minutes: ${{ inputs.job-timeout-minutes }}\n    needs: [rust-gates]\n",
+            "must not contain `needs:`",
+        ),
+        (
+            "          cargo xtask impacted-evidence --check\n",
+            "",
+            "producer commands changed",
+        ),
+        (
+            "          cargo xtask ripr-annotations --check\n",
+            "          cargo xtask ripr-annotations --check || true\n",
+            "producer commands changed",
+        ),
+        // An early success: before the branches, between them and the producers,
+        // and inside the producer list.
+        (
+            "          if [ \"$ADMISSION_REASON\" = history_sync_admitted ]; then\n",
+            "          exit 0\n          if [ \"$ADMISSION_REASON\" = history_sync_admitted ]; then\n",
+            "producer commands changed",
+        ),
+        (
+            "          cargo xtask ripr-pr --base \"$BASE_SHA\" --head \"$HEAD_SHA\"\n",
+            "          exit 0\n          cargo xtask ripr-pr --base \"$BASE_SHA\" --head \"$HEAD_SHA\"\n",
+            "producer commands changed",
+        ),
+        (
+            "          cargo xtask impacted-evidence\n",
+            "          exit 0\n          cargo xtask impacted-evidence\n",
+            "producer commands changed",
+        ),
+        (
+            "\"$ADMISSION_REASON\" = mechanical_relocation_admitted",
+            "\"$ADMISSION_REASON\" != mechanical_relocation_admitted",
+            "producer commands changed",
+        ),
+        // The consumers that moved with the files.
+        (
+            "              --artifact schemas/ripr/pr-evidence.schema.json=target/ripr/pr/repo-exposure.json \\\n",
+            "",
+            "PR schema rows",
+        ),
+        (
+            "\"$PR_EVIDENCE\" != not_applicable:*",
+            "\"$PR_EVIDENCE\" == produced",
+            "PR schema rows",
+        ),
+        (
+            "            target/ripr/review/\n",
+            "",
+            "upload lost `target/ripr/review/`",
+        ),
+        (
+            "          name: ${{ inputs.artifact-name }}-pr-evidence\n",
+            "          name: ${{ inputs.artifact-name }}\n",
+            "upload lost `name:",
+        ),
+        // The run-keyed scratch trees belong to the gates job.
+        (
+            "      CARGO_TERM_COLOR: always\n",
+            "      CARGO_TERM_COLOR: always\n      CARGO_TARGET_DIR: /mnt/ci-scratch/target/x\n",
+            "must not contain `/mnt/ci-scratch`",
+        ),
+    ] {
+        let changed = edit_evidence_job(from, to)?;
+        let findings = pr_evidence_job_violations(&changed);
+        if !findings.iter().any(|finding| finding.contains(expected)) {
+            return Err(format!("{to:?} was accepted: {findings:?}"));
+        }
+        if contract_violations(&changed).is_empty() {
+            return Err(format!("{to:?} did not reach the gate contract"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn pr_evidence_output_cannot_come_from_the_gates_job_or_a_dropped_job() -> Result<(), String> {
+    let wiring = "${{ jobs.pr-evidence.outputs.pr_evidence }}";
+    for (from, to, expected) in [
+        (
+            wiring,
+            "${{ jobs.rust-gates.outputs.pr_evidence }}",
+            "workflow output must come from the evidence job",
+        ),
+        (
+            wiring,
+            "produced",
+            "workflow output must come from the evidence job",
+        ),
+        (
+            "      pr_evidence: ${{ steps.pr_evidence.outputs.evidence }}\n",
+            "      pr_evidence: produced\n",
+            "job header changed",
+        ),
+        (
+            "            target/ripr/receipts/\n            target/nextest/ci/run-context.txt\n",
+            "            target/ripr/receipts/\n",
+            "gates artifact must keep its target/ root",
+        ),
+        (
+            "\n  pr-evidence:\n",
+            "\n  pr-evidence-renamed:\n",
+            "expected one gates job and one evidence job",
+        ),
+    ] {
+        let changed = WORKFLOW.replacen(from, to, 1);
+        assert_ne!(changed, WORKFLOW, "control must engage: {from}");
+        let findings = pr_evidence_job_violations(&changed);
+        if !findings.iter().any(|finding| finding.contains(expected)) {
+            return Err(format!("{to:?} was accepted: {findings:?}"));
+        }
+    }
+    Ok(())
+}
+
+/// The caller reads one result for the whole reusable workflow, so a failed
+/// evidence job fails the required Result, and its failed steps count as a
+/// product failure in the supersession report.
+#[test]
+fn routed_result_reads_the_evidence_job_through_the_reusable_result() {
+    for required in [
+        "          GITHUB_PR_EVIDENCE: ${{ needs.rust-github.outputs.pr_evidence }}\n",
+        "          GITHUB_RESULT: ${{ needs.rust-github.result }}\n",
+        "elif [ \"$GITHUB_RESULT\" != \"success\" ]; then status=fail",
+        "                    (.name | test(\"^Ripr Rust Small on GitHub Hosted / (Rust gates|PR evidence)$\")) or\n",
+    ] {
+        assert_eq!(ROUTED.matches(required).count(), 1, "{required}");
     }
 }
 

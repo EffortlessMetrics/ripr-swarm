@@ -158,6 +158,11 @@ the highest strength, and sink alignment reads only that assertion's text.
 
 ## Behavior
 
+A change that adds a case to a rule below, or narrows one, goes in an addendum
+file under `RIPR-SPEC-0238.d/` (see `docs/SPEC_FORMAT.md`, Addenda), not in this
+file. Addenda are normative and are read together with this spec. A change
+that replaces a rule, and every acceptance example, still edits this file.
+
 ### One authority
 
 `python/oracles.rs` stays the single classifier of Python assertion kind
@@ -200,8 +205,11 @@ Only the test function's own body is read. The walker enters `if`, `for`,
 2. a single `is` whose one side is the literal `True` or `False` and whose
    two sides are not the same tokens (`f(x) is False`, `True is f(x)`):
    `exact_value` / strong, like `== True|False`, whatever `f` returns (#15250);
-   any other comparison (`!=`, `<`, `<=`, `>`, `>=`, `is`, `is not`,
-   `in`, `not in`, including `is None` and `is not True|False`):
+   a whole assertion comparing a call result to `None` with a single `is`,
+   in either operand order, likewise records `exact_value` / strong. Its
+   exposure credit follows the concrete return-or-raise rule in RIPR-SPEC-0028
+   (#18100 J2). Any other comparison (`!=`, `<`, `<=`, `>`, `>=`, `is`, `is not`,
+   `in`, `not in`, including `is not None|True|False`):
    `relational_check` / weak;
 3. a call to `isinstance`: `relational_check` / weak;
 4. any other call: the call table below, else `smoke_only` / smoke;
@@ -1667,7 +1675,23 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    through the bound-receiver branch (`Cls.m(`, `Cls(...).m(`, or
    `v = Cls(...)` then `v.m(`, where `v` is assigned once; another
    construction of the class in the test, such as `expected = Cls(...)`,
-   leaves that binding intact, #17495; an exact-value operand may also name a
+   leaves that binding intact, #17495; `v` may be assigned more than once
+   when every binding is a `v = Cls(...)` statement of the test function
+   itself, with that call as the whole value: a binding under `if`, a loop,
+   `with`, `try` or `match`, any other value or binding form of `v`, a
+   parameter `v`, a body that binds `Cls`, a body with the letters
+   `nonlocal` or `global`, a `;`, a line ending in `\`, or a control
+   character or blank other than a space, a tab and a line feed (with its
+   carriage return) anywhere, strings and comments included, or
+   a construction that does not start its own line as `v = ...` leaves it
+   unbound; such a rebuilt `v` fixes the
+   class a `v.m(` call runs on, not one instance, so a read of state or an
+   effect the call left on `v` still needs the single assignment, while the
+   gates that withhold result credit for a changed print, file write,
+   collaborator call or unread store count the rebuilt receiver's call as
+   an owner call and never count a later mention of `v` as a read of it,
+   #20533; an
+   exact-value operand may also name a
    local the test binds once to the whole `<bound receiver>.m(...)` result,
    `r = Cls(...).m(x)` then `r["k"] == v`, #17650; the assertion must
    read `r` whole or through a key, index or attribute the changed line

@@ -22,3 +22,16 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — rust_closure_adaptor_tail_boundary_far (3)
+
+Reason:
+RIPR-SPEC-0197: #20337 the filter pin returns the same count on both versions, and the reason now says so
+
+Command:
+`cargo xtask goldens bless rust_closure_adaptor_tail_boundary_far --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
