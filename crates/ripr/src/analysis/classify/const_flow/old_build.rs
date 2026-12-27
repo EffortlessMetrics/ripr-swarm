@@ -12,7 +12,7 @@
 
 use super::admission::{enclosing, is_inert, test_calls_the_readers, tokens};
 use crate::analysis::classify::OwnerPinSyntax;
-use crate::analysis::classify::call_identity::{prime_call_identity_shapes, under_tests_dir};
+use crate::analysis::classify::call_identity::{integration_test_root, prime_call_identity_shapes};
 use crate::analysis::classify::related_tests::normalize_path;
 use crate::analysis::diff::{ChangedFile, reconstruct_old_source};
 use crate::analysis::facts::cfg_predicates::attributes_require_test;
@@ -35,10 +35,18 @@ pub(super) struct OldBuild {
 
 #[derive(Debug)]
 struct Primed {
-    /// The names the diff gives otherwise than before.
-    changed: BTreeSet<String>,
+    changed: Changed,
     /// Built when a test of a changed constant may go through one of them.
     index: Option<(RustIndex, OwnerPinSyntax)>,
+}
+
+/// What the diff gives otherwise than before, outside the tests.
+#[derive(Debug, Default)]
+struct Changed {
+    /// The names, or [`ANY`].
+    names: BTreeSet<String>,
+    /// Each changed `use`: its file, the modules around it, and its name.
+    imports: BTreeSet<(PathBuf, Vec<String>, String)>,
 }
 
 impl OldBuild {
@@ -58,12 +66,16 @@ impl OldBuild {
         self.primed.get_or_init(|| {
             let Some(changed) = changed_names(&self.files, index) else {
                 return Primed {
-                    changed: [ANY.to_string()].into(),
+                    changed: Changed {
+                        names: [ANY.to_string()].into(),
+                        ..Changed::default()
+                    },
                     index: None,
                 };
             };
-            let wanted = changed.contains(ANY)
-                || !changed.is_empty() && !changed.is_disjoint(&names_around(constants, index));
+            let wanted = changed.names.contains(ANY)
+                || !changed.names.is_empty()
+                    && !changed.names.is_disjoint(&names_around(constants, index));
             let index = wanted
                 .then(|| old_index(&self.root, &self.files, index))
                 .flatten();
@@ -86,7 +98,7 @@ impl OldBuild {
         else {
             return false;
         };
-        if changed.is_empty() {
+        if changed.names.is_empty() {
             return true;
         }
         let Some(mut names) = names_in(test, index) else {
@@ -96,8 +108,11 @@ impl OldBuild {
         for reader in readers {
             names.extend(names_to(reader));
         }
-        if names.is_disjoint(changed) {
+        if names.is_disjoint(&changed.names) {
             return true;
+        }
+        if changed.imports_beside(test, &names, index) {
+            return false;
         }
         let Some((old, syntax)) = old else {
             return false;
@@ -127,6 +142,48 @@ impl OldBuild {
             before.push(reader);
         }
         test_calls_the_readers(test, &before, old, syntax)
+    }
+}
+
+impl Changed {
+    /// Whether an import of one of `names` changed in the module of `test`. In
+    /// a module that only a test build has, it is in the old project as it is
+    /// now; anywhere else the old project has the old one, which is not what
+    /// the test of today says.
+    fn imports_beside(
+        &self,
+        test: &TestSummary,
+        names: &BTreeSet<String>,
+        index: &RustIndex,
+    ) -> bool {
+        if index.doctest_source(test).is_some()
+            || !self.imports.iter().any(|(file, _, _)| *file == test.file)
+        {
+            return false;
+        }
+        let Some(source) = index
+            .files()
+            .get(&test.file)
+            .and_then(|facts| parse_clean_source_file_memoized(&facts.source))
+        else {
+            return true;
+        };
+        source
+            .tree()
+            .syntax()
+            .descendants()
+            .filter_map(ast::Fn::cast)
+            .filter(|function| {
+                function
+                    .name()
+                    .is_some_and(|name| name.text() == test.name.as_str())
+            })
+            .any(|function| {
+                let around = enclosing(function.syntax());
+                self.imports.iter().any(|(file, modules, name)| {
+                    *file == test.file && *modules == around && names.contains(name)
+                })
+            })
     }
 }
 
@@ -215,7 +272,7 @@ fn qualifiers(source: &str) -> Option<BTreeSet<String>> {
 /// a file mounted by a test-only `mod`. A name such as `load_test.rs` says
 /// nothing.
 fn is_test_only(file: &Path, index: &RustIndex) -> bool {
-    under_tests_dir(file)
+    integration_test_root(index, file)
         || index.files().get(file).is_some_and(|facts| {
             let mounts = &facts.role_provenance;
             mounts.earliest_unresolved_reason.is_none()
@@ -243,9 +300,10 @@ fn old_sources(files: &[ChangedFile], index: &RustIndex) -> Option<BTreeMap<Path
 
 /// The names that a changed file gives by another item than before. A module or
 /// an import that is gone stands for every name, since a `use` in any file may
-/// have gone through it.
-fn changed_names(files: &[ChangedFile], index: &RustIndex) -> Option<BTreeSet<String>> {
-    let mut changed = BTreeSet::new();
+/// have gone through it. So does one that is new beside a glob import, which may
+/// have given its name before.
+fn changed_names(files: &[ChangedFile], index: &RustIndex) -> Option<Changed> {
+    let mut changed = Changed::default();
     for (path, before) in old_sources(files, index)? {
         let source = &index.files().get(&path)?.source;
         let (Some(old), Some(new)) = (routes(&before), routes(source)) else {
@@ -264,8 +322,16 @@ fn changed_names(files: &[ChangedFile], index: &RustIndex) -> Option<BTreeSet<St
             let led_on = route.item.starts_with("mod")
                 || route.item.starts_with("use")
                     && route.name.starts_with(|ch: char| !ch.is_uppercase());
-            let moved = led_on && old.contains(route);
-            changed.insert(if moved {
+            let beside_glob = || {
+                let mut known = old.iter().chain(&new);
+                known.any(|other| other.name == ANY && other.modules == route.modules)
+            };
+            if route.item.starts_with("use") {
+                let import = (path.clone(), route.modules.clone(), route.name.clone());
+                changed.imports.insert(import);
+            }
+            let moved = led_on && (old.contains(route) || beside_glob());
+            changed.names.insert(if moved {
                 ANY.to_string()
             } else {
                 route.name.clone()
@@ -284,11 +350,11 @@ fn is_standard(item: &str, index: &RustIndex) -> bool {
     let root = path.trim_start_matches("::").split("::").next();
     root.filter(|root| matches!(*root, "std" | "core" | "alloc"))
         .is_some_and(|root| {
-            let module = format!("mod {root}");
+            let modules = [format!("mod {root}"), format!("mod r#{root}")];
             !index
                 .files()
                 .iter()
-                .any(|(_, facts)| facts.source.contains(&module))
+                .any(|(_, facts)| modules.iter().any(|name| facts.source.contains(name)))
         })
 }
 
@@ -372,13 +438,20 @@ fn with_tests_of(before: &str, after: &str) -> Option<String> {
     Some(text)
 }
 
+/// Whether `item` stands in no body, `impl` or trait.
+fn stands_in_a_module(item: &SyntaxNode) -> bool {
+    item.parent().is_some_and(|around| {
+        ast::ItemList::can_cast(around.kind()) || ast::SourceFile::can_cast(around.kind())
+    })
+}
+
 /// The outermost items under `file` that only a test build has.
 fn tests_in(file: &SyntaxNode) -> Vec<SyntaxNode> {
     let mut found: Vec<SyntaxNode> = Vec::new();
     for item in file.descendants().filter_map(ast::Item::cast) {
         let node = item.syntax();
         let inside = |outer: &SyntaxNode| outer.text_range().contains_range(node.text_range());
-        if found.last().is_some_and(inside) {
+        if !stands_in_a_module(node) || found.last().is_some_and(inside) {
             continue;
         }
         let attributes = node.children().filter_map(ast::Attr::cast);
@@ -399,8 +472,9 @@ struct Route {
     /// The keyword of the item and the path of a `use`, or the text of a
     /// macro call.
     item: String,
-    /// The modules around it, and the attributes on the way.
-    place: Vec<String>,
+    modules: Vec<String>,
+    /// Those of the item and of all around it.
+    attributes: Vec<String>,
 }
 
 /// The names each module of `source` gives outside test-only items.
@@ -411,9 +485,7 @@ fn routes(source: &str) -> Option<BTreeSet<Route>> {
     for item in root.syntax().descendants().filter_map(ast::Item::cast) {
         let node = item.syntax();
         // An item of a body, or a macro in an expression, names nothing outside.
-        if !node.parent().is_some_and(|around| {
-            ast::ItemList::can_cast(around.kind()) || ast::SourceFile::can_cast(around.kind())
-        }) {
+        if !stands_in_a_module(node) {
             continue;
         }
         let attributes: Vec<ast::Attr> = node
@@ -429,20 +501,18 @@ fn routes(source: &str) -> Option<BTreeSet<Route>> {
         if attributes_require_test(attributes.iter().map(text)) {
             continue;
         }
-        let place: Vec<String> = enclosing(node)
-            .into_iter()
-            .chain(
-                attributes
-                    .iter()
-                    .filter(|attribute| !is_inert(attribute) && !is_header(attribute))
-                    .map(text),
-            )
+        let modules = enclosing(node);
+        let attributes: Vec<String> = attributes
+            .iter()
+            .filter(|attribute| !is_inert(attribute) && !is_header(attribute))
+            .map(text)
             .collect();
         let mut give = |name: String, item: String| {
             found.insert(Route {
                 name,
                 item,
-                place: place.clone(),
+                modules: modules.clone(),
+                attributes: attributes.clone(),
             });
         };
         let mut declare = |name: Option<ast::Name>, item: &str| {

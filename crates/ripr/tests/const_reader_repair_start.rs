@@ -1285,6 +1285,13 @@ fn the_old_project_has_the_tests_of_today() -> Result<(), String> {
     };
     let local = |module: &str| format!("{mods}pub mod core;\npub use core::{module}::k;\n");
     let core = "pub mod v1 {\n    pub mod k {\n        pub use crate::tw::scale;\n    }\n}\npub mod v2 {\n    pub mod k {\n        pub use crate::rates::scale;\n    }\n}\n";
+    let turned = |module: &str, import: &str| {
+        format!(
+            "{mods}pub use self::{module}::scale;\nmod tests {{\n    use crate::{import};\n{}}}\n",
+            unit(10)
+        )
+    };
+    let target = "[package]\nname = \"fx\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[[test]]\nname = \"score\"\npath = \"checks/score.rs\"\n";
     let plain = |factor| rates("", factor, "");
     let with_doc = |import: &str, factor, value| rates(&doc(import, value), factor, "");
     for (case, files, test, cleared) in [
@@ -1340,6 +1347,38 @@ fn the_old_project_has_the_tests_of_today() -> Result<(), String> {
                 ("src/load_test.rs", through("tw"), through("rates")),
             ],
             outside("fx::load_test::scale"),
+            false,
+        ),
+        (
+            "a test module of every build that also turns its import",
+            vec![
+                (
+                    "src/lib.rs",
+                    turned("tw", "rates::scale"),
+                    turned("rates", "scale"),
+                ),
+                ("src/rates.rs", plain(3), plain(5)),
+            ],
+            String::new(),
+            false,
+        ),
+        (
+            "a test target outside `tests` that also turns its import",
+            vec![
+                (
+                    "src/lib.rs",
+                    format!("{mods}pub use self::tw::scale;\n"),
+                    format!("{mods}pub use self::rates::scale;\n"),
+                ),
+                ("Cargo.toml", target.to_string(), target.to_string()),
+                ("src/rates.rs", plain(3), plain(5)),
+                (
+                    "checks/score.rs",
+                    outside("fx::rates::scale"),
+                    outside("fx::scale"),
+                ),
+            ],
+            String::new(),
             false,
         ),
         (
