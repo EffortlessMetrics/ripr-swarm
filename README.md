@@ -88,9 +88,16 @@ Python and JavaScript developers can also install 0.11 alpha prereleases on
 Linux x86-64: `uv tool install ripr-rs` (or `pipx install ripr-rs`; the PyPI
 name is `ripr-rs`, because `ripr` is another project) and
 `npm install --save-dev @effortlessmetrics/ripr` (run it as `npx ripr check`).
+If a bare `ripr` is not found after the uv install, uv's tool directory is not
+on your PATH: run it as `"$(uv tool dir --bin)/ripr"`, or run
+`uv tool update-shell` once and open a new shell.
 Like 0.10.0, they read committed changes, analyze Python with no setup, and
 analyze TypeScript or JavaScript only once a `ripr.toml` enables it; see
 [Python and npm packages](docs/QUICKSTART.md#python-and-npm-packages-prerelease).
+
+On the default branch itself these published builds have nothing to compare.
+Run `ripr check --base HEAD~1` there to check the last commit, or use a larger
+number to go further back.
 
 What to read in the output: the changed behavior, the related tests, and the
 recommended next test. No configuration file is required (except for

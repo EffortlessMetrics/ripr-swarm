@@ -400,6 +400,9 @@ pub(crate) const COLLAPSED_CONDITIONAL_NEXT_STEP: &str = "Look for an input on w
 /// The same sharing for a return replaced by a literal every related exact
 /// assertion already expects (#18936).
 pub(crate) const RETURNED_LITERAL_NEXT_STEP: &str = "Add a case where the replaced expression gives a result other than the new literal, and expect that result; every related exact assertion already expects the literal.";
+/// The same for a returned condition whose edit keeps the one result every
+/// related exact assertion expects (#18936).
+pub(crate) const RETURNED_CLAUSE_NEXT_STEP: &str = "Add a case where the replaced and the changed condition give different results, and expect the replaced one's result; every related exact assertion already expects a result both conditions give.";
 pub(crate) const TYPESCRIPT_DEFAULT_CONTEXT_PREFIX: &str = "typescript_default_context: ";
 
 /// Evidence-line prefix the TypeScript preview classifier writes on a
@@ -412,6 +415,11 @@ pub(crate) const TYPESCRIPT_DEFAULT_CONTEXT_PREFIX: &str = "typescript_default_c
 /// a possible gap (`note`) ranked behind other findings. The class, counts and
 /// JSON severity are unchanged.
 pub(crate) const UNTIED_STRONG_ORACLE_PREFIX: &str = "untied_strong_oracle: ";
+
+/// The words of the Python missing line for a change every related test reaches
+/// only through helper calls (#18015). Readers match this shared phrase, so the
+/// producer and the advice stay in step.
+pub(crate) const PYTHON_HELPER_ONLY_REACH_MARKER: &str = "reach it only through helper calls";
 
 /// Whether `finding` is a `weakly_exposed` finding the producer marked with
 /// [`UNTIED_STRONG_ORACLE_PREFIX`]. Any other class never qualifies, so a later
