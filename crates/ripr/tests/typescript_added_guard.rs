@@ -20,27 +20,56 @@ impl Drop for Workspace {
     }
 }
 
-/// A label, the owner's file as the body of a diff (`+` added, `-` removed,
-/// a space for the rest), and the body of the test file.
-type Row = (&'static str, &'static str, &'static str);
+/// One row: a label, the owner's file as the body of a diff (`+` added, `-`
+/// removed, a space for the rest), and the test file after `> `. A row without
+/// a test uses `DATA`, one without an owner `OWNER`. A blank line ends a row.
+struct Row {
+    label: &'static str,
+    owner: Vec<&'static str>,
+    test: String,
+}
+
+fn rows(table: &'static str) -> Vec<Row> {
+    let read = |row: &'static str| {
+        let (label, rest) = row.split_once('\n').unwrap_or((row, ""));
+        let (test, owner): (Vec<_>, Vec<_>) = rest.lines().partition(|line| line.starts_with("> "));
+        let test: Vec<_> = test.iter().filter_map(|line| line.get(2..)).collect();
+        Row {
+            label,
+            owner: if owner.is_empty() {
+                OWNER.lines().collect()
+            } else {
+                owner
+            },
+            test: if test.is_empty() {
+                DATA.to_string()
+            } else {
+                test.join("\n")
+            },
+        }
+    };
+    table.trim().split("\n\n").map(read).collect()
+}
+
+const OWNER: &str = r#" export function f(s: string, p: string) {
++  if (s.startsWith("data:")) return s;
+   return p + s;
+ }"#;
 
 const DATA: &str = r#"test("d", () => { expect(f("data:x", "https://")).toBe("data:x"); });"#;
 
 /// The test fails on the old code and passes on the new code.
-const NOTICED: &[Row] = &[
-    (
-        "a prefix the asserted value lacks",
-        r#" export function f(s: string, p: string) {
+const NOTICED: &str = r#"
+a prefix the asserted value lacks
+ export function f(s: string, p: string) {
 +  if (s.startsWith("data:")) {
 +    return s;
 +  }
    return p + s;
- }"#,
-        DATA,
-    ),
-    (
-        "a regular expression in the old body",
-        r#" export function f(s: string, p: string) {
+ }
+
+a regular expression in the old body
+ export function f(s: string, p: string) {
 +  if (s.startsWith("data:")) {
 +    return s;
 +  }
@@ -52,463 +81,302 @@ const NOTICED: &[Row] = &[
      return p + s;
    }
    return p + s.slice(match[0].length);
- }"#,
-        DATA,
-    ),
-    (
-        "a suffix the asserted value lacks",
-        r#" export function f(s: string) {
-+  if (s.startsWith("data:")) {
-+    return s;
-+  }
+ }
+
+a suffix the asserted value lacks
+ export function f(s: string) {
++  if (s.startsWith("data:")) return s;
    return s.trim() + '/';
- }"#,
-        r#"test("d", () => { expect(f("data:x")).toBe("data:x"); });"#,
-    ),
-    (
-        "a template prefix",
-        r#" export function f(s: string, p: string) {
-+  if (s.startsWith("data:")) {
-+    return s;
-+  }
+ }
+> test("d", () => { expect(f("data:x")).toBe("data:x"); });
+
+a template prefix
+ export function f(s: string, p: string) {
++  if (s.startsWith("data:")) return s;
    return `${p}${s}`;
- }"#,
-        DATA,
-    ),
-    (
-        "a constant local",
-        r#" export function f(s: string, p: string) {
-+  if (s.startsWith("data:")) {
-+    return s;
-+  }
+ }
+
+a constant local
+ export function f(s: string, p: string) {
++  if (s.startsWith("data:")) return s;
    const out = p + s;
    return out;
- }"#,
-        DATA,
-    ),
-    (
-        "null beside a string",
-        r#" export function f(s: string) {
+ }
+
+null beside a string
+ export function f(s: string) {
 +  if (s.endsWith('/')) return null;
    return s.trim();
- }"#,
-        r#"test("d", () => { expect(f("a/")).toBe(null); });"#,
-    ),
-    (
-        "undefined beside a string",
-        r#" export function f(s: string) {
+ }
+> test("d", () => { expect(f("a/")).toBe(null); });
+
+undefined beside a string
+ export function f(s: string) {
 +  if (s.includes('/')) return;
    return s + '!';
- }"#,
-        r#"test("d", () => { expect(f("a/b")).toBe(undefined); });"#,
-    ),
-    (
-        "a length is never negative",
-        r#" export function f(s: string) {
+ }
+> test("d", () => { expect(f("a/b")).toBe(undefined); });
+
+a length is never negative
+ export function f(s: string) {
 +  if (s.startsWith('data:')) return -1;
    return s.length;
- }"#,
-        r#"test("d", () => { expect(f("data:x")).toBe(-1); });"#,
-    ),
-    (
-        "a negated test",
-        r#" export function f(s: string) {
+ }
+> test("d", () => { expect(f("data:x")).toBe(-1); });
+
+a negated test
+ export function f(s: string) {
 +  if (!s.startsWith('/')) return s;
    return s + '/';
- }"#,
-        r#"test("d", () => { expect(f("a")).toBe("a"); });"#,
-    ),
-    (
-        "an empty argument",
-        r#" export function f(s: string) {
+ }
+> test("d", () => { expect(f("a")).toBe("a"); });
+
+an empty argument
+ export function f(s: string) {
 +  if (!s) return s;
    return s + '/';
- }"#,
-        r#"test("d", () => { expect(f("")).toBe(""); });"#,
-    ),
-    (
-        "a module constant",
-        r#" const DATA = 'data:';
+ }
+> test("d", () => { expect(f("")).toBe(""); });
+
+a module constant
+ const DATA = 'data:';
  export function f(s: string, p: string) {
 +  if (s.startsWith(DATA)) return s;
    return p + s;
- }"#,
-        DATA,
-    ),
-    (
-        "a default parameter",
-        r#" export function f(s: string, p = 'https://') {
-+  if (s.startsWith("data:")) {
-+    return s;
-+  }
-   return p + s;
- }"#,
-        r#"test("d", () => { expect(f("data:x")).toBe("data:x"); });"#,
-    ),
-    (
-        "a guard before it that does not hold",
-        r#" export function f(s: string, p: string) {
-   if (s === '') return '';
-+  if (s.startsWith("data:")) {
-+    return s;
-+  }
-   return p + s;
- }"#,
-        DATA,
-    ),
-    (
-        "a parameter written after the guard",
-        r#" export function f(s: string, p: string) {
-+  if (s.startsWith("data:")) {
-+    return s;
-+  }
-   s = s.slice(1);
-   return p + s;
- }"#,
-        DATA,
-    ),
-    (
-        "an arrow function",
-        r#" export const f = (s: string, p: string) => {
-+  if (s.startsWith('data:')) return s;
-   return p + s;
- };"#,
-        DATA,
-    ),
-    (
-        "a table row",
-        r#" export function f(s: string, p: string) {
-+  if (s.startsWith("data:")) {
-+    return s;
-+  }
-   return p + s;
- }"#,
-        r#"test.each([["data:x", "https://", "data:x"]])("t", (a, b, c) => { expect(f(a, b)).toBe(c); });"#,
-    ),
-    (
-        "a local that holds the result",
-        r#" export function f(s: string, p: string) {
-+  if (s.startsWith("data:")) {
-+    return s;
-+  }
-   return p + s;
- }"#,
-        r#"test("d", () => { const out = f("data:x", "https://"); expect(out).toBe("data:x"); });"#,
-    ),
-    (
-        "an unrelated prototype call",
-        r#" export function f(s: string, p: string) {
-   void Object.prototype.hasOwnProperty.call({}, s);
-+  if (s.startsWith("data:")) {
-+    return s;
-+  }
-   return p + s;
- }"#,
-        DATA,
-    ),
-    (
-        "constants in the test",
-        r#" export function f(s: string, p: string) {
+ }
+
+a default parameter
+ export function f(s: string, p = 'https://') {
 +  if (s.startsWith("data:")) return s;
    return p + s;
- }"#,
-        r#"test("d", () => { const u = "data:x"; const base = "https://"; expect(f(u, base)).toBe(u); });"#,
-    ),
-    (
-        "a length test before the guard",
-        r#" export function f(s: string, p: string) {
+ }
+> test("d", () => { expect(f("data:x")).toBe("data:x"); });
+
+a guard before it that does not hold
+ export function f(s: string, p: string) {
+   if (s === '') return '';
++  if (s.startsWith("data:")) return s;
+   return p + s;
+ }
+
+a parameter written after the guard
+ export function f(s: string, p: string) {
++  if (s.startsWith("data:")) return s;
+   s = s.slice(1);
+   return p + s;
+ }
+
+an arrow function
+ export const f = (s: string, p: string) => {
++  if (s.startsWith('data:')) return s;
+   return p + s;
+ };
+
+a table row
+> test.each([["data:x", "https://", "data:x"]])("t", (a, b, c) => { expect(f(a, b)).toBe(c); });
+
+a local that holds the result
+> test("d", () => { const out = f("data:x", "https://"); expect(out).toBe("data:x"); });
+
+an unrelated prototype call
+ export function f(s: string, p: string) {
+   void Object.prototype.hasOwnProperty.call({}, s);
++  if (s.startsWith("data:")) return s;
+   return p + s;
+ }
+
+constants in the test
+> test("d", () => { const u = "data:x"; const base = "https://"; expect(f(u, base)).toBe(u); });
+
+a length test before the guard
+ export function f(s: string, p: string) {
    if (s.length === 0) return s;
 +  if (s.startsWith("data:")) return s;
    return p + s;
- }"#,
-        DATA,
-    ),
-];
+ }
+"#;
 
 /// The test passes on both versions, fails on both, would still pass with the
 /// guard deleted, or states no exact value.
-const NOT_SHOWN: &[Row] = &[
-    (
-        "no input enters the guard",
-        r#" export function f(s: string, p: string) {
-+  if (s.startsWith("data:")) {
-+    return s;
-+  }
-   return p + s;
- }"#,
-        r#"test("d", () => { expect(f("x", "https://")).toBe("https://x"); });"#,
-    ),
-    (
-        "the old code returns the same",
-        r#" export function f(s: string, p: string) {
-+  if (s.startsWith("data:")) {
-+    return s;
-+  }
+const NOT_SHOWN: &str = r#"
+no input enters the guard
+> test("d", () => { expect(f("x", "https://")).toBe("https://x"); });
+
+the old code returns the same
+ export function f(s: string, p: string) {
++  if (s.startsWith("data:")) return s;
    return s;
- }"#,
-        DATA,
-    ),
-    (
-        "one old exit returns the same",
-        r#" export function f(s: string, p: string) {
-+  if (s.startsWith("data:")) {
-+    return s;
-+  }
+ }
+
+one old exit returns the same
+ export function f(s: string, p: string) {
++  if (s.startsWith("data:")) return s;
    if (/x/.test(s)) return s;
    return p + s;
- }"#,
-        DATA,
-    ),
-    (
-        "an empty prefix",
-        r#" export function f(s: string, p: string) {
-+  if (s.startsWith("data:")) {
-+    return s;
-+  }
-   return p + s;
- }"#,
-        r#"test("d", () => { expect(f("data:x", "")).toBe("data:x"); });"#,
-    ),
-    (
-        "a prefix the asserted value has",
-        r#" export function f(s: string, p: string) {
-+  if (s.startsWith("data:")) {
-+    return s;
-+  }
+ }
+
+an empty prefix
+> test("d", () => { expect(f("data:x", "")).toBe("data:x"); });
+
+a prefix the asserted value has
+ export function f(s: string, p: string) {
++  if (s.startsWith("data:")) return s;
    return p + s.slice(5);
- }"#,
-        r#"test("d", () => { expect(f("data:x", "data:")).toBe("data:x"); });"#,
-    ),
-    (
-        "neither version gives the value",
-        r#" export function f(s: string, p: string) {
-+  if (s.startsWith("data:")) {
-+    return s;
-+  }
-   return p + s;
- }"#,
-        r#"test("d", () => { expect(f("data:x", "https://")).toBe("other"); });"#,
-    ),
-    (
-        "a prefix parameter assigned before the return",
-        r#" export function f(s: string, p: string) {
-+  if (s.startsWith("data:")) {
-+    return s;
-+  }
+ }
+> test("d", () => { expect(f("data:x", "data:")).toBe("data:x"); });
+
+neither version gives the value
+> test("d", () => { expect(f("data:x", "https://")).toBe("other"); });
+
+a prefix parameter assigned before the return
+ export function f(s: string, p: string) {
++  if (s.startsWith("data:")) return s;
    p = '';
    return p + s;
- }"#,
-        DATA,
-    ),
-    (
-        "a prefix parameter destructured before the return",
-        r#" export function f(s: string, p: string) {
-+  if (s.startsWith("data:")) {
-+    return s;
-+  }
+ }
+
+a prefix parameter destructured before the return
+ export function f(s: string, p: string) {
++  if (s.startsWith("data:")) return s;
    [p] = [''];
    return p + s;
- }"#,
-        DATA,
-    ),
-    (
-        "a prefix parameter shorthand before the return",
-        r#" export function f(s: string, p: string) {
-+  if (s.startsWith("data:")) {
-+    return s;
-+  }
+ }
+
+a prefix parameter shorthand before the return
+ export function f(s: string, p: string) {
++  if (s.startsWith("data:")) return s;
    ({ p } = { p: '' });
    return p + s;
- }"#,
-        DATA,
-    ),
-    (
-        "a prefix parameter loop before the return",
-        r#" export function f(s: string, p: string) {
-+  if (s.startsWith("data:")) {
-+    return s;
-+  }
+ }
+
+a prefix parameter loop before the return
+ export function f(s: string, p: string) {
++  if (s.startsWith("data:")) return s;
    for (p of ['']) {}
    return p + s;
- }"#,
-        DATA,
-    ),
-    (
-        "a prefix parameter cast before the return",
-        r#" export function f(s: string, p: string) {
-+  if (s.startsWith("data:")) {
-+    return s;
-+  }
+ }
+
+a prefix parameter cast before the return
+ export function f(s: string, p: string) {
++  if (s.startsWith("data:")) return s;
    (p as any) = '';
    return p + s;
- }"#,
-        DATA,
-    ),
-    (
-        "a prefix parameter nested before the return",
-        r#" export function f(s: string, p: string) {
-+  if (s.startsWith("data:")) {
-+    return s;
-+  }
+ }
+
+a prefix parameter nested before the return
+ export function f(s: string, p: string) {
++  if (s.startsWith("data:")) return s;
    const clear = () => { p = ''; };
    clear();
    return p + s;
- }"#,
-        DATA,
-    ),
-    (
-        "a prefix shadowed in a block",
-        r#" export function f(s: string, p: string) {
-+  if (s.startsWith("data:")) {
-+    return s;
-+  }
+ }
+
+a prefix shadowed in a block
+ export function f(s: string, p: string) {
++  if (s.startsWith("data:")) return s;
    { const p = ''; return p + s; }
- }"#,
-        DATA,
-    ),
-    (
-        "an earlier guard returns first",
-        r#" export function f(s: string, p: string) {
+ }
+
+an earlier guard returns first
+ export function f(s: string, p: string) {
    if (s.length > 2) return s;
-+  if (s.startsWith("data:")) {
-+    return s;
-+  }
++  if (s.startsWith("data:")) return s;
    return p + s;
- }"#,
-        DATA,
-    ),
-    (
-        "an earlier guard ripr cannot decide",
-        r#" export function f(s: string, p: string) {
+ }
+
+an earlier guard ripr cannot decide
+ export function f(s: string, p: string) {
    if (/^data/.test(s)) return s;
-+  if (s.startsWith("data:")) {
-+    return s;
-+  }
++  if (s.startsWith("data:")) return s;
    return p + s;
- }"#,
-        DATA,
-    ),
-    (
-        "an earlier guard throws",
-        r#" export function f(s: string, p: string) {
+ }
+
+an earlier guard throws
+ export function f(s: string, p: string) {
    if (/:/.test(s)) throw new Error('q');
-+  if (s.startsWith("data:")) {
-+    return s;
-+  }
++  if (s.startsWith("data:")) return s;
    return p + s;
- }"#,
-        DATA,
-    ),
-    (
-        "a match may be null",
-        r#" export function f(s: string) {
+ }
+
+a match may be null
+ export function f(s: string) {
 +  if (s.startsWith('data:')) return null;
    return s.match(/zz/);
- }"#,
-        r#"test("d", () => { expect(f("data:x")).toBe(null); });"#,
-    ),
-    (
-        "the old end of the body gives undefined",
-        r#" export function f(s: string) {
+ }
+> test("d", () => { expect(f("data:x")).toBe(null); });
+
+the old end of the body gives undefined
+ export function f(s: string) {
 +  if (s.startsWith('data:')) return;
    if (/q/.test(s)) return s + '!';
- }"#,
-        r#"test("d", () => { expect(f("data:x")).toBe(undefined); });"#,
-    ),
-    (
-        "a comparison may be true",
-        r#" export function f(s: string) {
+ }
+> test("d", () => { expect(f("data:x")).toBe(undefined); });
+
+a comparison may be true
+ export function f(s: string) {
 +  if (s.startsWith('data:')) return true;
    return s.length > 2;
- }"#,
-        r#"test("d", () => { expect(f("data:x")).toBe(true); });"#,
-    ),
-    (
-        "an object may hold an empty prefix",
-        r#" export function f(s: string, o: any) {
-+  if (s.startsWith("data:")) {
-+    return s;
-+  }
+ }
+> test("d", () => { expect(f("data:x")).toBe(true); });
+
+an object may hold an empty prefix
+ export function f(s: string, o: any) {
++  if (s.startsWith("data:")) return s;
    return o.p + s;
- }"#,
-        r#"test("d", () => { expect(f("data:x", { p: "" })).toBe("data:x"); });"#,
-    ),
-    (
-        "a fallback is one of its operands",
-        r#" export function f(s: string, p?: string) {
-+  if (s.startsWith("data:")) {
-+    return s;
-+  }
+ }
+> test("d", () => { expect(f("data:x", { p: "" })).toBe("data:x"); });
+
+a fallback is one of its operands
+ export function f(s: string, p?: string) {
++  if (s.startsWith("data:")) return s;
    return p || s;
- }"#,
-        r#"test("d", () => { expect(f("data:x")).toBe("data:x"); });"#,
-    ),
-    (
-        "a finally block returns the value",
-        r#" export function f(s: string, p: string) {
-+  if (s.startsWith("data:")) {
-+    return s;
-+  }
+ }
+> test("d", () => { expect(f("data:x")).toBe("data:x"); });
+
+a finally block returns the value
+ export function f(s: string, p: string) {
++  if (s.startsWith("data:")) return s;
    try { return p + s; } finally { if (/x/.test(s)) return s; }
- }"#,
-        DATA,
-    ),
-    (
-        "a switch case returns the value",
-        r#" export function f(s: string, p: string) {
-+  if (s.startsWith("data:")) {
-+    return s;
-+  }
+ }
+
+a switch case returns the value
+ export function f(s: string, p: string) {
++  if (s.startsWith("data:")) return s;
    switch (s.length) { case 6: return s; default: return p + s; }
- }"#,
-        DATA,
-    ),
-    (
-        "a loop returns the value",
-        r#" export function f(s: string, p: string) {
-+  if (s.startsWith("data:")) {
-+    return s;
-+  }
+ }
+
+a loop returns the value
+ export function f(s: string, p: string) {
++  if (s.startsWith("data:")) return s;
    for (const c of s) { if (c === 'x') return s; }
    return p + s;
- }"#,
-        DATA,
-    ),
-    (
-        "a labeled break reaches the value",
-        r#" export function f(s: string, p: string) {
-+  if (s.startsWith("data:")) {
-+    return s;
-+  }
+ }
+
+a labeled break reaches the value
+ export function f(s: string, p: string) {
++  if (s.startsWith("data:")) return s;
    a: { if (/x/.test(s)) break a; return p + s; }
    return s;
- }"#,
-        DATA,
-    ),
-    (
-        "the guard only moved",
-        r#" export function f(s: string, p: string) {
+ }
 
+the guard only moved
+ export function f(s: string, p: string) {
 +  if (s.startsWith('data:')) return s;
    void p;
 -  if (s.startsWith("data:")) return s;
    return p + s;
- }"#,
-        DATA,
-    ),
-    (
-        "the rest changed to the same value",
-        r#" export function f(s: string, p: string) {
+ }
+
+the rest changed to the same value
+ export function f(s: string, p: string) {
 +  if (s.startsWith('data:')) return s;
    void p;
 -  return p + s;
 +  return s;
- }"#,
-        DATA,
-    ),
-    (
-        "the module exports another function",
-        r#" function g(s: string, p: string) { return s; }
+ }
+
+the module exports another function
+ function g(s: string, p: string) { return s; }
 -function f(s: string, p: string) {
 +export function f(s: string, p: string) {
 +  if (s.startsWith('data:')) return s;
@@ -516,120 +384,52 @@ const NOT_SHOWN: &[Row] = &[
  }
 -void f;
 -export { g as f };
-+void g;"#,
-        DATA,
-    ),
-    (
-        "a negated matcher",
-        r#" export function f(s: string, p: string) {
-+  if (s.startsWith("data:")) {
-+    return s;
-+  }
-   return p + s;
- }"#,
-        r#"test("d", () => { expect(f("data:x", "https://")).not.toBe("https://data:x"); });"#,
-    ),
-    (
-        "a wrapped result",
-        r#" export function f(s: string, p: string) {
-+  if (s.startsWith("data:")) {
-+    return s;
-+  }
-   return p + s;
- }"#,
-        r#"test("d", () => { expect(f("data:x", "https://").slice(-6)).toBe("data:x"); });"#,
-    ),
-    (
-        "an assertion under a condition",
-        r#" export function f(s: string, p: string) {
-+  if (s.startsWith("data:")) {
-+    return s;
-+  }
-   return p + s;
- }"#,
-        r#"test("d", () => { if (1 > 2) { expect(f("data:x", "https://")).toBe("data:x"); } });"#,
-    ),
-    (
-        "an assertion under a condition beside another",
-        r#" export function f(s: string, p: string) {
-+  if (s.startsWith("data:")) {
-+    return s;
-+  }
-   return p + s;
- }"#,
-        r#"test("d", () => { if (1 > 2) { expect(f("data:x", "https://")).toBe("data:x"); } expect(1).toBe(1); });"#,
-    ),
-    (
-        "an assertion after an early return",
-        r#" export function f(s: string, p: string) {
-+  if (s.startsWith("data:")) {
-+    return s;
-+  }
-   return p + s;
- }"#,
-        r#"test("d", () => { if (Date.now() > 0) return; expect(f("data:x", "https://")).toBe("data:x"); });"#,
-    ),
-    (
-        "a caught assertion",
-        r#" export function f(s: string, p: string) {
-+  if (s.startsWith("data:")) {
-+    return s;
-+  }
-   return p + s;
- }"#,
-        r#"test("d", () => { try { expect(f("data:x", "https://")).toBe("data:x"); } catch {} });"#,
-    ),
-    (
-        "a constant that is another name in a block",
-        r#" export function f(s: string, p: string) {
-+  if (s.startsWith("data:")) return s;
-   return p + s;
- }"#,
-        r#"test("d", () => { const u = "data:x"; const p = "https://"; { const p = ""; expect(f(u, p)).toBe(u); } });"#,
-    ),
-    (
-        "a length test that ends the call",
-        r#" export function f(s: string, p: string) {
++void g;
+
+a negated matcher
+> test("d", () => { expect(f("data:x", "https://")).not.toBe("https://data:x"); });
+
+a wrapped result
+> test("d", () => { expect(f("data:x", "https://").slice(-6)).toBe("data:x"); });
+
+an assertion under a condition
+> test("d", () => { if (1 > 2) { expect(f("data:x", "https://")).toBe("data:x"); } });
+
+an assertion under a condition beside another
+> test("d", () => { if (1 > 2) { expect(f("data:x", "https://")).toBe("data:x"); } expect(1).toBe(1); });
+
+an assertion after an early return
+> test("d", () => { if (Date.now() > 0) return; expect(f("data:x", "https://")).toBe("data:x"); });
+
+a caught assertion
+> test("d", () => { try { expect(f("data:x", "https://")).toBe("data:x"); } catch {} });
+
+a constant that is another name in a block
+> test("d", () => { const u = "data:x"; const p = "https://"; { const p = ""; expect(f(u, p)).toBe(u); } });
+
+a length test that ends the call
+ export function f(s: string, p: string) {
    if (s.length > 2) return s;
 +  if (s.startsWith("data:")) return s;
    return p + s;
- }"#,
-        DATA,
-    ),
-    (
-        "an empty table in a variable",
-        r#" export function f(s: string, p: string) {
-+  if (s.startsWith("data:")) return s;
-   return p + s;
- }"#,
-        r#"const rows: string[] = []; test.each(rows)("d", () => { expect(f("data:x", "https://")).toBe("data:x"); });"#,
-    ),
-    (
-        "a test that skips itself",
-        r#" export function f(s: string, p: string) {
-+  if (s.startsWith("data:")) return s;
-   return p + s;
- }"#,
-        r#"test("d", (c) => { c["skip"](); expect(f("data:x", "https://")).toBe("data:x"); });"#,
-    ),
-    (
-        "a function the module replaces",
-        r#" if (true) { f = (s) => s; }
+ }
+
+an empty table in a variable
+> const rows: string[] = []; test.each(rows)("d", () => { expect(f("data:x", "https://")).toBe("data:x"); });
+
+a test that skips itself
+> test("d", (c) => { c["skip"](); expect(f("data:x", "https://")).toBe("data:x"); });
+
+a function the module replaces
+ if (true) { f = (s) => s; }
  export function f(s: string, p: string) {
 +  if (s.startsWith("data:")) return s;
    return p + s;
- }"#,
-        DATA,
-    ),
-    (
-        "a test that skips itself through a parameter",
-        r#" export function f(s: string, p: string) {
-+  if (s.startsWith("data:")) return s;
-   return p + s;
- }"#,
-        r#"test("d", ({ skip: leave }) => { leave(); expect(f("data:x", "https://")).toBe("data:x"); });"#,
-    ),
-];
+ }
+
+a test that skips itself through a parameter
+> test("d", ({ skip: leave }) => { leave(); expect(f("data:x", "https://")).toBe("data:x"); });
+"#;
 
 fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String> {
     let path = root.join(relative);
@@ -656,10 +456,11 @@ fn guard_classes(label: &str, rows: &[Row]) -> Result<Vec<String>, String> {
         r#"{"name":"g","type":"module","devDependencies":{"vitest":"^3.0.0"}}"#,
     )?;
     let mut patch = String::new();
-    for (index, (_, owner, test)) in rows.iter().enumerate() {
+    for (index, Row { owner, test, .. }) in rows.iter().enumerate() {
         let side = |other: char| -> Vec<&str> {
             owner
-                .lines()
+                .iter()
+                .copied()
                 .filter(|line| !line.starts_with(other))
                 .map(|line| line.get(1..).unwrap_or_default())
                 .collect()
@@ -675,9 +476,10 @@ fn guard_classes(label: &str, rows: &[Row]) -> Result<Vec<String>, String> {
             ),
         )?;
         patch.push_str(&format!(
-            "diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n@@ -1,{} +1,{} @@\n{owner}\n",
+            "diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n@@ -1,{} +1,{} @@\n{}\n",
             old.len(),
-            new.len()
+            new.len(),
+            owner.join("\n")
         ));
     }
     write_file(root, "change.diff", &patch)?;
@@ -701,7 +503,7 @@ fn guard_classes(label: &str, rows: &[Row]) -> Result<Vec<String>, String> {
         .ok_or_else(|| "report has no findings".to_string())?;
     rows.iter()
         .enumerate()
-        .map(|(index, (name, _, _))| {
+        .map(|(index, Row { label, .. })| {
             let file = format!("src/c{index}.ts");
             findings
                 .iter()
@@ -713,18 +515,25 @@ fn guard_classes(label: &str, rows: &[Row]) -> Result<Vec<String>, String> {
                 })
                 .and_then(|finding| finding["classification"].as_str())
                 .map(str::to_string)
-                .ok_or_else(|| format!("{name}: no finding on the guard"))
+                .ok_or_else(|| format!("{label}: no finding on the guard"))
         })
         .collect()
 }
 
-fn assert_class(label: &str, rows: &[Row], expected: &str) -> Result<(), String> {
-    let classes = guard_classes(label, rows)?;
+fn assert_class(
+    label: &str,
+    table: &'static str,
+    count: usize,
+    expected: &str,
+) -> Result<(), String> {
+    let rows = rows(table);
+    assert_eq!(rows.len(), count);
+    let classes = guard_classes(label, &rows)?;
     let wrong: Vec<String> = rows
         .iter()
         .zip(&classes)
         .filter(|(_, class)| *class != expected)
-        .map(|((name, _, _), class)| format!("{name}: {class}"))
+        .map(|(row, class)| format!("{}: {class}", row.label))
         .collect();
     assert!(
         wrong.is_empty(),
@@ -736,10 +545,10 @@ fn assert_class(label: &str, rows: &[Row], expected: &str) -> Result<(), String>
 
 #[test]
 fn an_exact_test_of_an_added_guard_is_credited() -> Result<(), String> {
-    assert_class("noticed", NOTICED, "exposed")
+    assert_class("noticed", NOTICED, 20, "exposed")
 }
 
 #[test]
 fn a_test_the_old_code_could_pass_does_not_credit_an_added_guard() -> Result<(), String> {
-    assert_class("not-shown", NOT_SHOWN, "weakly_exposed")
+    assert_class("not-shown", NOT_SHOWN, 40, "weakly_exposed")
 }
