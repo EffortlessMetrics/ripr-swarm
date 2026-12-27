@@ -1520,7 +1520,12 @@ jobs:
             [ "$REPOSITORY" = EffortlessMetrics/ripr-swarm ] || return 1
             [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ && "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]] || return 1
             [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ && "$EXPECTED_HEAD" =~ ^[0-9a-f]{40}$ ]] || return 1
-            [[ "$EXPECTED_REQUEST" == "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ]] || return 1
+            [[ "$EXPECTED_REQUEST" == "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ]] || {
+              local recovery="Remove and re-add merge-ready after the current run ends to request fresh admission"
+              [ "$EVENT_NAME" != merge_group ] || recovery="Re-queue the pull request after this entry ends to qualify a fresh group"
+              echo "::error::Admission does not match run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT. $recovery (#8858)."
+              return 1
+            }
             read_pr() {
               local target_pr="$1" target_head="$2" response status_line headers http=unframed native=0
               pr=
@@ -1640,7 +1645,7 @@ jobs:
           # Name the refused stage in the job log. The step already fails closed;
           # without this the log shows only an exit code (#8858).
           why=before_check
-          trap 'rc=$?; [ "$rc" -eq 0 ] || echo "::error::eligibility recheck refused at stage $why (exit $rc) for PR #$PR_NUMBER head $EXPECTED_HEAD"; [ "$rc" -eq 0 ] || [ "$why" != admission_binding ] || [ "$GITHUB_RUN_ATTEMPT" -le 1 ] || { [ "$EVENT_NAME" = merge_group ] && echo "::error::this is attempt $GITHUB_RUN_ATTEMPT but the admitted request was minted by attempt 1: a re-run cannot pass. Re-queue the pull request to qualify a new merge group (#8858)." || echo "::error::this is attempt $GITHUB_RUN_ATTEMPT but the admitted request was minted by attempt 1: a re-run cannot pass. Remove and re-add merge-ready to start a fresh run (#8858)."; }' EXIT
+          trap 'rc=$?; [ "$rc" -eq 0 ] || echo "::error::eligibility recheck refused at stage $why (exit $rc) for PR #$PR_NUMBER head $EXPECTED_HEAD"' EXIT
           # Retry only a classified PR transport failure, within this admission.
           # Re-entering discards every prior PR, review page and pagination cursor.
           collection=0
