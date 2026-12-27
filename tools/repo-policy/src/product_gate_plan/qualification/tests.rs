@@ -129,6 +129,60 @@ fn full_portfolio_covers_each_independent_required_proposition() -> Result<(), S
     Ok(())
 }
 
+/// The scope alone is docs-only; the pull request's own delta is not.
+#[test]
+fn a_pull_request_delta_cannot_hide_behind_a_docs_scope() -> Result<(), String> {
+    let docs = Change {
+        status: "M".into(),
+        path: "docs/guide.md".into(),
+    };
+    let scope = Scope {
+        protected_main: String::new(),
+        accepted_base: String::new(),
+        event_base: String::new(),
+        head: String::new(),
+        entries: vec![Entry {
+            base: String::new(),
+            head: String::new(),
+            changes: vec![docs],
+        }],
+    };
+    for (path, docs_only) in [("docs/other.md", true), ("crates/ripr/src/lib.rs", false)] {
+        let delta = Entry {
+            base: String::new(),
+            head: String::new(),
+            changes: vec![Change {
+                status: "M".into(),
+                path: path.into(),
+            }],
+        };
+        let plan = ProductGatePlan::qualification(Request {
+            event: "pull_request",
+            reason: "candidate_current_unique_bounded",
+            labels: &BTreeSet::new(),
+            scope: &scope,
+            pr_delta: Some(&delta),
+            docs_eligible: true,
+            transaction: "o/r/head/17/1",
+        })?;
+        assert_eq!(plan.selection.docs_only, docs_only, "{path}");
+        assert_eq!(plan.selection.rust, !docs_only, "{path}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_repeated_obligation_is_refused() -> Result<(), String> {
+    let mut rows = queue(&["crates/ripr/src/lib.rs"])?.obligations;
+    rows.extend(queue(&["crates/ripr/src/lib.rs"])?.obligations.pop());
+    let repeated = rows.last().ok_or("no obligation")?.id;
+    assert_eq!(
+        Portfolio::from_rows(rows).err(),
+        Some(format!("duplicate obligation {repeated}"))
+    );
+    Ok(())
+}
+
 #[test]
 fn selectors_and_opaque_resources_cannot_waive_their_own_proof() -> Result<(), String> {
     for path in [
