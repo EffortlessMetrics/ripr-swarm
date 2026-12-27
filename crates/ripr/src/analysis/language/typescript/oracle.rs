@@ -980,9 +980,20 @@ fn collect_nested_callback_assertions(
             expression_body: polled.expression,
             ..context.nested()
         };
+        let mut polled_assertions = Vec::new();
         for statement in polled.settled_statements() {
-            collect_expect_assertions_in_statement(statement, source, &body, out);
+            collect_expect_assertions_in_statement(
+                statement,
+                source,
+                &body,
+                &mut polled_assertions,
+            );
         }
+        out.extend(
+            polled_assertions
+                .into_iter()
+                .filter(|assertion| context.bindings.wait_for.settles(assertion)),
+        );
         return;
     }
     let Some(member) = call.callee.as_member_expression() else {

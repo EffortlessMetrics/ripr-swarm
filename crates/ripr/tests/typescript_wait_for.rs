@@ -34,6 +34,25 @@ fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String>
 /// The one finding for `run`, which passes `1` to its callback on the base
 /// and `2` after the change, under one test holding `body`.
 fn finding(header: &str, body: &str) -> Result<Value, String> {
+    finding_for(
+        "export function run(cb: (n: number) => void) {\n",
+        ["  cb(1);", "  cb(2);"],
+        "}\n",
+        header,
+        &format!("  const cb = vi.fn();\n  run(cb);\n{body}"),
+    )
+}
+
+/// The one finding for `src/run.ts`, whose line 2 changes from the first to
+/// the second of `lines` between `head` and `tail`, under one test holding
+/// `body`.
+fn finding_for(
+    head: &str,
+    [old, new]: [&str; 2],
+    tail: &str,
+    header: &str,
+    body: &str,
+) -> Result<Value, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let parent = std::env::temp_dir();
     fs::create_dir_all(&parent).map_err(|error| format!("mkdir {}: {error}", parent.display()))?;
@@ -51,11 +70,7 @@ fn finding(header: &str, body: &str) -> Result<Value, String> {
         "package.json",
         r#"{"type":"module","devDependencies":{"vitest":"*","@testing-library/react":"*"}}"#,
     )?;
-    write_file(
-        root,
-        "src/run.ts",
-        "export function run(cb: (n: number) => void) {\n  cb(2);\n}\n",
-    )?;
+    write_file(root, "src/run.ts", &format!("{head}{new}\n{tail}"))?;
     write_file(
         root,
         "src/custom.ts",
@@ -65,13 +80,15 @@ fn finding(header: &str, body: &str) -> Result<Value, String> {
         root,
         "test/run.test.ts",
         &format!(
-            "{header}\nimport {{ run }} from '../src/run';\n\ntest('run', async () => {{\n  const cb = vi.fn();\n  run(cb);\n{body}\n}});\n"
+            "{header}\nimport {{ run }} from '../src/run';\n\ntest('run', async () => {{\n{body}\n}});\n"
         ),
     )?;
     write_file(
         root,
         "change.diff",
-        "diff --git a/src/run.ts b/src/run.ts\n--- a/src/run.ts\n+++ b/src/run.ts\n@@ -1,3 +1,3 @@\n export function run(cb: (n: number) => void) {\n-  cb(1);\n+  cb(2);\n }\n",
+        &format!(
+            "diff --git a/src/run.ts b/src/run.ts\n--- a/src/run.ts\n+++ b/src/run.ts\n@@ -1,2 +1,2 @@\n {head}-{old}\n+{new}\n"
+        ),
     )?;
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
         .current_dir(root)
@@ -240,5 +257,61 @@ fn only_the_librarys_own_wait_for_is_known_to_reject() -> Result<(), String> {
     assert_ne!(class(TESTING_LIBRARY, &shadowed)?, "exposed", "{shadowed}");
     let shadowed_vi = "  {\n    const vi = { waitFor: async (callback: () => unknown) => void callback };\n    await vi.waitFor(() => expect(cb).toHaveBeenCalledWith(1));\n  }";
     assert_ne!(class(VITEST, shadowed_vi)?, "exposed", "{shadowed_vi}");
+    Ok(())
+}
+
+/// Each attempt computes `run(150)` anew, so its value is settled.
+#[test]
+fn a_fresh_call_of_the_changed_function_is_credited() -> Result<(), String> {
+    for body in [
+        "  await waitFor(() => expect(run(150)).toBe(130));",
+        "  await waitFor(async () => {\n    expect(await run(150)).toBe(130);\n  });",
+    ] {
+        let finding = finding_for(
+            "export function run(amount: number) {\n",
+            ["  return amount - 20;", "  return amount - 10;"],
+            "}\n",
+            TESTING_LIBRARY,
+            body,
+        )?;
+        assert_eq!(finding["classification"], "exposed", "{body}");
+    }
+    Ok(())
+}
+
+/// Found on refinedev/refine `useLogout`: the changed call's argument is
+/// asserted nowhere, and a check of another member of a value the test
+/// already holds is no witness of it.
+#[test]
+fn a_value_the_test_already_holds_is_not_collected() -> Result<(), String> {
+    for (header, observed) in [
+        (TESTING_LIBRARY, "view.data"),
+        (TESTING_LIBRARY, "view.read().data"),
+        (TESTING_LIBRARY, "`${view.data}`"),
+        (VITEST, "view.data"),
+    ] {
+        let call = if header == VITEST {
+            "vi.waitFor"
+        } else {
+            "waitFor"
+        };
+        let finding = finding_for(
+            "export function run(close: (key: string) => void) {\n",
+            ["  close('old');", "  close('new');"],
+            "  const view = { data: 1, read: () => view };\n  return view;\n}\n",
+            header,
+            &format!(
+                "  const view: any = run(() => undefined);\n  await {call}(() => {{\n    expect({observed}).toBe(1);\n  }});"
+            ),
+        )?;
+        assert_ne!(
+            finding["classification"], "exposed",
+            "{observed}: {finding}"
+        );
+        assert_eq!(
+            finding["related_tests"][0]["oracle_kind"], "unknown",
+            "{observed}: {finding}"
+        );
+    }
     Ok(())
 }

@@ -4382,9 +4382,9 @@ form of the sibling rule (`const cfg = f(); expect(cfg.verbose)`, #14856) reads
 `vi.waitFor(callback)` call the callback again until it stops throwing, await
 a promise it returns, and reject when it never passes. A test that awaits or
 returns one therefore fails unless every unconditional assertion of the
-callback held in one attempt, so those assertions are collected as the test's
-own and every other rule reads them as if they stood in the test body. The
-test must establish the reading:
+callback held in one attempt. Those a passing attempt settles are collected as
+the test's own, and every other rule reads them as if they stood in the test
+body. The test must establish the reading:
 
 - `waitFor` is a named import (under any local name) from
   `@testing-library/dom`, `react`, `react/pure`, `react-native`, `preact`,
@@ -4408,8 +4408,16 @@ check that something has not happened, or of how many calls there are so far
 or which is the last, can pass on the first attempt and fail later. A
 negated check (`.not`, `notStrictEqual`, `t.not`) and the call-count,
 last-call and last-return matchers inside the callback are therefore not
-collected. A value that passes through the expected one before it settles on
-another is not modelled: such a check is credited as the direct spelling is.
+collected. A value the test already holds (`result.current.status`, a queried
+element) can pass through the expected one before it settles on another, so
+only two observations are: a mock's recorded calls, which stay recorded, and a
+fresh call of a function the file imports, `owner(args)`, with an optional
+`await` and member path. An imported getter of changing state
+(`expect(getTotal())`) is read as such a call; its passing attempt can be an
+intermediate one, as with the direct spelling. (Before this limit was set, an
+exact check of `result.current.data` credited an unrelated changed call in
+refinedev/refine `useLogout` and `useForgotPassword`, through the effect
+reading #20694 tracks.)
 
 **Rule 8. A mocked dependency on the changed line is `static_unknown`.**
 When the changed line calls a symbol imported (`imported_symbol_call`)
@@ -6602,8 +6610,8 @@ keys); do not take the next number.
 - #21732 (rule 31): `crates/ripr/tests/typescript_wait_for.rs` pins the
   credited spellings against the same assertion outside `waitFor`, and each
   refusal (unawaited, caught, conditional, early exit, negated, call count,
-  last call, floating inner matcher, project, `react-hooks`, re-declared and
-  shadowed `waitFor`). Fixtures `typescript_wait_for_awaited_payload` and
+  last call, floating inner matcher, a value the test already holds, project,
+  `react-hooks`, re-declared and shadowed `waitFor`). Fixtures `typescript_wait_for_awaited_payload` and
   `typescript_wait_for_unawaited_payload` pin the production `check` output
   and are RIPR-SPEC-0108 honesty-corpus cases.
 

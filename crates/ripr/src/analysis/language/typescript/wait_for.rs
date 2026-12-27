@@ -8,9 +8,12 @@
 //!
 //! One attempt is less than an assertion that runs once at the end: a check
 //! that something has NOT happened, or how often it has happened so far, can
-//! hold on the first attempt and stop holding later. Those checks are not
-//! collected (fail closed), nor is anything a condition, an early exit or a
-//! `waitFor` the test does not await stands in front of.
+//! hold on the first attempt and stop holding later, and a value the test
+//! already holds (`result.current.status`, a queried element) can pass
+//! through the expected one on its way to another. Only a recorded mock
+//! call, which stays recorded, and a fresh call of a function the file
+//! imports are collected (fail closed); nothing a condition, an early exit or
+//! a `waitFor` the test does not await stands in front of is.
 
 use super::*;
 
@@ -52,6 +55,9 @@ pub(crate) struct WaitForBindings {
     functions: Vec<String>,
     /// Locals bound to Vitest's `vi`, whose member is `waitFor`.
     vitest_objects: Vec<String>,
+    /// Locals of functions the file may import from its own modules, which a
+    /// callback calls anew on every attempt.
+    functions_under_test: Vec<String>,
 }
 
 impl WaitForBindings {
@@ -63,6 +69,9 @@ impl WaitForBindings {
             }
             Some("vi" | "vitest") if module == "vitest" => {
                 self.vitest_objects.push(local.to_string());
+            }
+            Some(_) if !WAIT_FOR_MODULES.contains(&module) => {
+                self.functions_under_test.push(local.to_string());
             }
             _ => {}
         }
@@ -80,6 +89,42 @@ impl WaitForBindings {
         Self {
             functions: kept(&self.functions),
             vitest_objects: kept(&self.vitest_objects),
+            functions_under_test: kept(&self.functions_under_test),
+        }
+    }
+
+    /// Whether a passing attempt of the callback settles what `assertion`
+    /// says: a recorded mock call, or the value of `owner(args)` (with an
+    /// optional `await` and member path) computed in that attempt.
+    pub(super) fn settles(&self, assertion: &TypeScriptAssertion) -> bool {
+        matches!(assertion.oracle_kind, OracleKind::MockExpectation)
+            || assertion
+                .observed_expression
+                .as_deref()
+                .is_some_and(|observed| self.is_fresh_call(observed))
+    }
+
+    fn is_fresh_call(&self, observed: &str) -> bool {
+        let allocator = Allocator::default();
+        let Ok(expression) =
+            Parser::new(&allocator, observed, SourceType::tsx()).parse_expression()
+        else {
+            return false;
+        };
+        let mut current = expression.get_inner_expression();
+        loop {
+            current = match current {
+                Expression::AwaitExpression(awaited) => awaited.argument.get_inner_expression(),
+                Expression::StaticMemberExpression(member) => member.object.get_inner_expression(),
+                Expression::CallExpression(call) => {
+                    return matches!(&call.callee, Expression::Identifier(name)
+                        if self
+                            .functions_under_test
+                            .iter()
+                            .any(|local| *local == name.name.as_str()));
+                }
+                _ => return false,
+            };
         }
     }
 
