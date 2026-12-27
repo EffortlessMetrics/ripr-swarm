@@ -27,7 +27,6 @@
 //! row binds, or no call at all, leaves the verdict to the other rules.
 
 use super::PythonOwner;
-use super::arm_activation::builtin_names_intact;
 use super::assertion_selection::PythonAssertionFocus;
 use super::boundary::{
     PythonOwnerCallValues, other_owner_call_values, strong_owner_call_values, unrebound_constants,
@@ -177,9 +176,7 @@ pub(super) fn python_operand_evidence(
         return None;
     }
     let edit = edited_operand(old_line, new_line, || {
-        owner_source.is_some_and(|source| {
-            builtin_names_intact(owner, &without_bool_annotations(source), &["bool"])
-        })
+        owner_source.is_some_and(bool_is_builtin)
     })?;
     let connective = edit.new.connective.or(edit.old.connective)?;
     // The value that ends the chain early: truthy under `or`, falsy under
@@ -269,78 +266,143 @@ fn decided(
     last
 }
 
-/// `source` with each `bool` that only annotates blanked (`-> bool`,
-/// `flag: bool = False`, `items: list[bool]`): an annotation binds nothing, but
-/// the line-based rebinding check refuses a `def` or a `name: bool` that spells
-/// it. A target or parameter named `bool` stays. A source that does not lex, or
-/// a walrus in an annotation, is returned as it is.
-fn without_bool_annotations(source: &str) -> String {
-    /// Where the current tokens sit.
+/// Whether every `bool` the module spells is the builtin. Each spelling must
+/// sit where it can only be read: an annotation, a call `bool(..)`, inside a
+/// call's arguments, or on the right of an assignment. Any other place (a
+/// target, a parameter, an import, a `case` pattern, an attribute, the name in
+/// a string) may rebind it and answers false, as does a star import.
+fn bool_is_builtin(source: &str) -> bool {
+    let Ok(tokens) = lex(source, Mode::Module)
+        .map(|token| token.map(|(tok, _)| tok))
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        return false;
+    };
+    tokens
+        .split(|tok| matches!(tok, Tok::Newline | Tok::Semi | Tok::Indent | Tok::Dedent))
+        .all(statement_only_reads_bool)
+}
+
+/// [`bool_is_builtin`] for the tokens of one statement.
+fn statement_only_reads_bool(statement: &[Tok]) -> bool {
+    /// Where the current token sits.
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum At {
         /// The names that start a statement, `flag` or `self.flag`.
         Target,
-        /// The rest of a statement.
         Body,
         /// `def name`, before the parameter list opens.
         Header,
-        /// The parameter list.
         Parameters,
-        /// An annotation, and where the tokens after it sit.
-        Annotation { parameter: bool },
+        /// `flag: bool` and `-> bool`.
+        Annotation,
+        /// `(flag: bool)`
+        ParameterAnnotation,
     }
+    let star_import =
+        matches!(statement.first(), Some(Tok::From)) && matches!(statement.last(), Some(Tok::Star));
+    if star_import {
+        return false;
+    }
+    let is_bool = |tok: &Tok| matches!(tok, Tok::Name { name } if name == "bool");
+    // A string on its own is documentation.
+    let documents = statement
+        .iter()
+        .all(|tok| matches!(tok, Tok::String { .. }));
+    // `case Flag(bool):` captures; `lambda bool:` and `for bool in` bind.
+    let pattern = matches!(statement.first(), Some(Tok::Case));
+    let binder = statement
+        .iter()
+        .any(|tok| matches!(tok, Tok::Lambda | Tok::For));
+    let last_assignment = {
+        let mut depth = 0usize;
+        let mut last = None;
+        for (index, tok) in statement.iter().enumerate() {
+            match tok {
+                Tok::Lpar | Tok::Lsqb | Tok::Lbrace => depth += 1,
+                Tok::Rpar | Tok::Rsqb | Tok::Rbrace => depth = depth.saturating_sub(1),
+                Tok::Equal if depth == 0 => last = Some(index),
+                _ => {}
+            }
+        }
+        last
+    };
     let mut at = At::Target;
-    let mut depth = 0usize;
-    let mut blanked: Vec<std::ops::Range<usize>> = Vec::new();
-    for token in lex(source, Mode::Module) {
-        let Ok((tok, range)) = token else {
-            return source.to_string();
-        };
+    // The open brackets, and whether each holds a call's arguments.
+    let mut open: Vec<bool> = Vec::new();
+    for (index, tok) in statement.iter().enumerate() {
+        let before = index.checked_sub(1).and_then(|at| statement.get(at));
+        let after = statement.get(index + 1);
+        let annotates = matches!(at, At::Annotation | At::ParameterAnnotation);
         match tok {
             Tok::Lpar | Tok::Lsqb | Tok::Lbrace => {
-                depth += 1;
-                at = match at {
-                    At::Header if depth == 1 && tok == Tok::Lpar => At::Parameters,
-                    At::Target => At::Body,
-                    other => other,
-                };
-            }
-            Tok::Rpar | Tok::Rsqb | Tok::Rbrace => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 && matches!(at, At::Parameters | At::Annotation { parameter: true }) {
+                let parameters = at == At::Header && open.is_empty() && *tok == Tok::Lpar;
+                let call = !parameters
+                    && at != At::Header
+                    && *tok == Tok::Lpar
+                    && matches!(before, Some(Tok::Name { .. } | Tok::Rpar | Tok::Rsqb));
+                open.push(call);
+                if parameters {
+                    at = At::Parameters;
+                } else if at == At::Target {
                     at = At::Body;
                 }
             }
-            Tok::Newline | Tok::Semi | Tok::Indent | Tok::Dedent => at = At::Target,
+            Tok::Rpar | Tok::Rsqb | Tok::Rbrace => {
+                open.pop();
+                if open.is_empty() && matches!(at, At::Parameters | At::ParameterAnnotation) {
+                    at = At::Body;
+                }
+            }
             Tok::Def => at = At::Header,
-            Tok::Rarrow => at = At::Annotation { parameter: false },
-            Tok::Colon if at == At::Target || (at == At::Parameters && depth == 1) => {
-                at = At::Annotation {
-                    parameter: at == At::Parameters,
-                };
-            }
-            Tok::Colon | Tok::Equal
-                if at == (At::Annotation { parameter: false }) && depth == 0 =>
-            {
-                at = At::Body;
-            }
-            Tok::Comma | Tok::Equal if at == (At::Annotation { parameter: true }) && depth == 1 => {
+            Tok::Rarrow => at = At::Annotation,
+            Tok::Colon if at == At::Target => at = At::Annotation,
+            Tok::Colon if at == At::Parameters && open.len() == 1 => at = At::ParameterAnnotation,
+            Tok::Colon | Tok::Equal if at == At::Annotation && open.is_empty() => at = At::Body,
+            Tok::Comma | Tok::Equal if at == At::ParameterAnnotation && open.len() == 1 => {
                 at = At::Parameters;
             }
-            Tok::ColonEqual if matches!(at, At::Annotation { .. }) => return source.to_string(),
-            Tok::Name { ref name } if name == "bool" && matches!(at, At::Annotation { .. }) => {
-                blanked.push(range.into());
+            Tok::Name { .. } if is_bool(tok) => {
+                // `flag: bool = False` assigns to `flag`.
+                let rebinds = matches!(after, Some(Tok::ColonEqual))
+                    || (matches!(after, Some(Tok::Equal)) && !annotates);
+                let called = matches!(after, Some(Tok::Lpar))
+                    && !matches!(before, Some(Tok::Def | Tok::Class | Tok::Dot));
+                let argument = open.contains(&true) && !matches!(before, Some(Tok::Dot));
+                let default = at == At::Parameters
+                    && matches!(before, Some(Tok::Equal))
+                    && matches!(after, Some(Tok::Comma | Tok::Rpar));
+                let assigned = last_assignment.is_some_and(|assignment| assignment < index)
+                    && !matches!(before, Some(Tok::Dot));
+                let read = annotates
+                    || (!pattern && called)
+                    || (!pattern && !binder && (argument || assigned))
+                    || (!binder && default);
+                if rebinds || !read {
+                    return false;
+                }
+            }
+            // `globals()["bool"]`, `setattr(module, "bool", ..)`,
+            // `patch("builtins.bool")`, and code held in a string.
+            Tok::String { value, .. } if !documents && !annotates => {
+                let named = value == "bool" || value.ends_with(".bool");
+                let code = value.contains('=')
+                    && value
+                        .split(|c: char| !c.is_alphanumeric() && c != '_')
+                        .any(|word| word == "bool");
+                if named || code {
+                    return false;
+                }
+                if at == At::Target {
+                    at = At::Body;
+                }
             }
             Tok::Name { .. } | Tok::Dot | Tok::Async => {}
             _ if at == At::Target => at = At::Body,
             _ => {}
         }
     }
-    let mut text = source.to_string();
-    for range in blanked.into_iter().rev() {
-        text.replace_range(range, "    ");
-    }
-    text
+    true
 }
 
 /// The old and the new chain and the one operand the edit touches; None
@@ -626,40 +688,59 @@ fn truth(
 }
 
 #[cfg(test)]
-mod annotation_tests {
-    use super::without_bool_annotations;
+mod bool_reading_tests {
+    use super::bool_is_builtin;
 
     #[test]
-    fn only_a_bool_that_annotates_is_blanked() {
-        for (source, expected) in [
-            ("def f(x) -> bool:\n    return bool(x)\n", 1),
-            (
-                "def f(x: bool = False, *, y: list[bool]) -> None:\n    pass\n",
-                0,
-            ),
-            (
-                "async def f(x: int) -> dict[str, bool]:\n    return bool(x)\n",
-                1,
-            ),
-            ("flag: bool = bool(1)\n", 1),
-            (
-                "class K:\n    flag: bool\n    self.other: bool = bool(1)\n",
-                1,
-            ),
-            // Bindings and reads stay.
-            ("bool: int = 3\n", 1),
-            ("def f(bool: int):\n    pass\n", 1),
-            ("def f(x=lambda bool: 1):\n    pass\n", 1),
-            ("if x: bool = str\n", 1),
-            ("def bool(x) -> bool:\n    return x\n", 1),
-            ("def f(x: (bool := str)) -> bool:\n    return x\n", 2),
-            ("bool = str\nitems = {1: bool}\n", 2),
+    fn a_bool_that_is_only_read_or_annotates_is_the_builtin() {
+        for source in [
+            "def f(x) -> bool:\n    return bool(x)\n",
+            "def f(\n    x: bool = False,\n    *,\n    y: list[bool],\n) -> None:\n    pass\n",
+            "async def f(x: int) -> dict[str, bool]:\n    return not bool(x)\n",
+            "def f(x: \"bool | None\" = None) -> \"bool\":\n    return x\n",
+            "class K:\n    flag: bool\n    kind: type = bool\n    self.other: bool = bool(1)\n",
+            "def f(x):\n    \"\"\"Say so.\n\n    Returns:\n        bool: True if x == 1.\n    \"\"\"\n",
+            "from typing import Any  # bool: see below\n",
+            "def f(x, kind=bool):\n    return isinstance(x, (bool, int))\n",
+            "KINDS = (bool, int)\nNAMES: dict = {bool: \"b\"}\n",
+            "x = 1; y: bool = True\n",
+            "msg = f\"cannot convert to bool: {x!r}\"\n",
         ] {
-            assert_eq!(
-                without_bool_annotations(source).matches("bool").count(),
-                expected,
-                "{source}"
-            );
+            assert!(bool_is_builtin(source), "{source}");
+        }
+    }
+
+    #[test]
+    fn a_bool_that_may_be_rebound_is_not() {
+        for source in [
+            "bool = str\n",
+            "bool: type = str\n",
+            "flag = bool = str\n",
+            "flag, bool = 1, str\n",
+            "(\n    flag,\n    bool,\n) = 1, str\n",
+            "def f(bool):\n    pass\n",
+            "def f(x, bool: type = str):\n    pass\n",
+            "def f(x=lambda bool: 1):\n    pass\n",
+            "def f(x: (bool := str)) -> bool:\n    return x\n",
+            "def f() -> bool: bool = 1\n",
+            "def bool(x) -> bool:\n    return x\n",
+            "class bool:\n    pass\n",
+            "for (flag, bool) in pairs():\n    pass\n",
+            "with opened((1, 2)) as (flag, bool):\n    pass\n",
+            "if x: from copy import copy as bool\n",
+            "from tools import *\n",
+            "from tools import bool\n",
+            "match x:\n    case [bool]:\n        pass\n",
+            "match x:\n    case Flag(bool):\n        pass\n",
+            "globals()[\"bool\"] = str\n",
+            "globals().update(bool=str)\n",
+            "setattr(builtins, \"bool\", str)\n",
+            "builtins.bool = str\n",
+            "msg = f\"{(bool := 1)}\"\n",
+            "exec(\"bool = str\")\n",
+            "def f(:\n",
+        ] {
+            assert!(!bool_is_builtin(source), "{source}");
         }
     }
 }

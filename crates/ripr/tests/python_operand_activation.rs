@@ -311,7 +311,7 @@ fn a_wrapped_operand_asks_for_a_different_truth() -> Result<(), String> {
 }
 
 /// `-> bool` and `flag: bool` bind nothing, so typed code is read alike; a
-/// `bool` the file does rebind keeps the credit (#21863).
+/// `bool` the file may rebind is not read (#21863).
 #[test]
 fn a_bool_annotation_leaves_the_wrapped_operand_readable() -> Result<(), String> {
     for (other, expected) in [
@@ -321,6 +321,10 @@ fn a_bool_annotation_leaves_the_wrapped_operand_readable() -> Result<(), String>
         ),
         ("def other(size, bool=str):\n    return size\n", "exposed"),
         ("bool: type = str\n", "exposed"),
+        (
+            "def other(size):\n    \"\"\"Say so.\n\n    Returns:\n        bool: True if set.\n    \"\"\"\n    return size\n",
+            "weakly_exposed",
+        ),
     ] {
         let row = (
             "annotated",

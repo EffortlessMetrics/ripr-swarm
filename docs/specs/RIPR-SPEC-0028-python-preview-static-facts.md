@@ -3229,15 +3229,18 @@ The chain is read the same inside `bool(...)`, `not (...)` or plain parentheses
 that hold the whole expression on both sides of the edit (#21863), as in
 `return bool(a or b == 2)`. Under `bool` and `not` only the chain's truth leaves
 the owner, so equal truth is an equal result whatever the operands are. An edit
-that adds, drops or changes the wrapper is not read, nor is a `bool` the file
-rebinds; a type annotation such as `-> bool` rebinds nothing. A method keeps the
-existing reading (#22099), since its test also constructs the object. Because a plain `assert` pins a bool, a related call beside a weaker
-assertion counts for a wrapped chain too, and a path to the owner whose inputs
-are not shown (a helper, an alias, `map`) leaves the reading alone. A path that
-no plain module-level import shows (an import inside `try` or a function,
-`pytest.importorskip`, a subprocess) is not seen (#22016). So does a
-test in another file that imports the owner's module as a whole, or any module
-whose imports lead to it, since a method or a table there may call the owner. Where only
+that adds, drops or changes the wrapper is not read, nor is any chain in
+`bool(...)` when the module may rebind `bool`: each `bool` it spells must be an
+annotation, a call, or a read inside a call or on the right of an assignment.
+Because a plain `assert` pins a bool, a related call beside a weaker assertion
+counts for a wrapped chain too, and a path to the owner whose inputs are not
+shown (a helper, an alias, `map`) leaves the reading alone. So does a test in
+another file that imports the owner's module as a whole, or any module whose
+imports lead to it, since a method or a table there may call the owner. A path
+that no plain import shows (an import under a module-level `try`,
+`pytest.importorskip`, a subprocess) is not seen (#22016). A method, and a
+function in a module that defines a class, keep the existing reading (#22099).
+Where only
 truth matters and an operand is not a bool, the advice asks for inputs where
 exactly one of the two operands is true.
 The rule only withholds: a mixed chain, a conditional expression, an operand
