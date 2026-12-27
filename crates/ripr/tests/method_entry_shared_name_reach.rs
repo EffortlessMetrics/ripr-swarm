@@ -5,7 +5,8 @@
 //! `Marks::update` is one call to the changed `Marks::adjust_by`. A second
 //! workspace function named `update` (`Other::update`) makes the name
 //! non-unique, so the name alone is not identity. The test relates only when
-//! its receiver is established as a `Marks` (here by a declared type); a test
+//! its receiver is established as a `Marks` (here by a declared type, the
+//! binding's or that of the function that builds it); a test
 //! that calls only `Other::update`, or whose receiver type is not established,
 //! stays unrelated. The reach never raises the class to `exposed` by itself.
 
@@ -221,11 +222,34 @@ fn a_test_calling_only_the_other_type_stays_unrelated() -> Result<(), String> {
     Ok(())
 }
 
+/// #20447: `build` declares that it returns a `Marks`.
+#[test]
+fn a_receiver_built_by_a_function_that_declares_the_type_reaches_the_changed_method()
+-> Result<(), String> {
+    for (name, body) in [
+        (
+            "updates_built",
+            "let mut m = build();\n    m.update();\n    assert_eq!(m.0, 4);",
+        ),
+        (
+            "updates_chained",
+            "build().update();\n    assert_eq!(build().0, 3);",
+        ),
+    ] {
+        let repo = TempRepo::create(&api_tests(&format!("fn {name}() {{\n    {body}\n}}\n")))?;
+        let findings = repo.findings()?;
+        assert_eq!(call_related(&findings), [name], "{findings:?}");
+        assert_reach_yes(&findings);
+        assert_no_exposed(&findings);
+    }
+    Ok(())
+}
+
 #[test]
 fn a_receiver_whose_type_is_not_established_is_not_credited_by_name() -> Result<(), String> {
     let repo = TempRepo::create(&api_tests(
         "fn updates_built() {
-    let mut m = build();
+    let mut m = std::convert::identity(build());
     m.update();
     assert_eq!(m.0, 4);
 }
@@ -547,7 +571,7 @@ fn a_field_receiver_is_not_credited_by_name() -> Result<(), String> {
 fn a_chained_call_on_a_builder_result_is_not_credited_by_name() -> Result<(), String> {
     let repo = TempRepo::create(&api_tests(
         "fn updates_chained() {
-    build().update();
+    std::convert::identity(build()).update();
     assert_eq!(build().0, 3);
 }
 ",
