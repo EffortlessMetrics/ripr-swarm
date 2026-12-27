@@ -35,7 +35,8 @@ pub(super) struct HandedOn<'a> {
     files: Vec<HandedFile>,
     by_stem: HashMap<String, Vec<usize>>,
     places: HashSet<String>,
-    may_throw: bool,
+    only_compute: bool,
+    requires: bool,
     packages: LocalPackages<'a>,
 }
 
@@ -169,23 +170,47 @@ impl<'a> Text<'a> {
         })
     }
 
-    /// Whether it throws, rejects or asserts by name.
-    fn may_throw(&self) -> bool {
-        self.words().iter().any(|word| {
-            let word = word.to_ascii_lowercase();
-            [
-                "throw",
-                "reject",
-                "assert",
-                "invariant",
-                "expect",
-                "check",
-                "verify",
-                "ensure",
-            ]
-            .iter()
-            .any(|check| word.contains(check))
-        })
+    /// Whether it does nothing with the value of `names` that can fail: it
+    /// calls no other function, reads no member or index, and throws nothing.
+    /// Loads and `exports.g =` do not count.
+    fn only_computes(&self, names: &HashSet<String>) -> bool {
+        let code = self.code();
+        let word_before = |at: usize| {
+            let before = code.get(..at).unwrap_or_default().trim_end();
+            let start = before
+                .rfind(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+                .map_or(0, |last| {
+                    last + before
+                        .get(last..)
+                        .and_then(|text| text.chars().next())
+                        .map_or(1, char::len_utf8)
+                });
+            (before, before.get(start..).unwrap_or_default())
+        };
+        let fails = ["throw", "new", "in", "instanceof"];
+        !identifiers(code).any(|word| fails.contains(&word))
+            && !["</", "/>", "`"].iter().any(|text| code.contains(text))
+            && code.match_indices(['(', '[', '.', '}']).all(|(at, found)| {
+                let after = code.get(at + 1..).unwrap_or_default().trim_start();
+                let (before, word) = word_before(at);
+                match found {
+                    "(" if word.is_empty() => !before.ends_with([')', ']', '.', '}']),
+                    "(" => {
+                        names.contains(word)
+                            || matches!(word, "function" | "async" | "return" | "if" | "require")
+                    }
+                    // `number[]`
+                    "[" => after.starts_with(']'),
+                    "." => {
+                        matches!(word, "module" | "exports")
+                            || word.starts_with(|c: char| c.is_ascii_digit())
+                    }
+                    // `const { a } = f(1)` fails on a missing value.
+                    _ => after
+                        .strip_prefix('=')
+                        .is_none_or(|value| value.trim_start().starts_with("require(")),
+                }
+            })
     }
 
     fn loads_of<'t>(&'t self, stems: &'t [String]) -> impl Iterator<Item = &'t Load> {
@@ -380,10 +405,17 @@ impl<'a> HandedOn<'a> {
                 }
             }
         }
+        let mut holders = files
+            .iter()
+            .enumerate()
+            .filter(|(_, file)| !file.names.is_empty())
+            .map(|(at, file)| (loaders.get(at).map(|(_, text)| text), file));
         // A file whose text was not read may do anything.
-        let may_throw = files.iter().enumerate().any(|(at, file)| {
-            !file.names.is_empty() && loaders.get(at).is_none_or(|(_, text)| text.may_throw())
-        });
+        let only_compute = holders
+            .clone()
+            .all(|(text, file)| text.is_some_and(|text| text.only_computes(&file.names)));
+        let requires =
+            holders.any(|(text, _)| text.is_none_or(|text| text.words().contains("require")));
         let mut by_stem: HashMap<String, Vec<usize>> = HashMap::new();
         for (at, file) in files.iter().enumerate() {
             if !file.names.is_empty() || file.by_default || file.unread {
@@ -396,15 +428,21 @@ impl<'a> HandedOn<'a> {
             files,
             by_stem,
             places,
-            may_throw,
+            only_compute,
+            requires,
             packages,
         })
     }
 
-    /// Whether a file that holds the owner or one of its callers checks
-    /// something itself, so that only running it can fail a test.
-    pub(super) fn a_caller_may_throw(&self) -> bool {
-        self.may_throw
+    /// Whether no file that holds the owner or a caller can fail on what the
+    /// owner returns, so that running it alone notices nothing.
+    pub(super) fn callers_only_compute(&self) -> bool {
+        self.only_compute
+    }
+
+    /// Whether one of those files loads another by `require`.
+    pub(super) fn a_caller_requires(&self) -> bool {
+        self.requires
     }
 
     /// Every name in `text` that a file it loads gives it.

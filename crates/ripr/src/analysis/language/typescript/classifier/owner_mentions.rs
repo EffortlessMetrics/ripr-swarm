@@ -138,8 +138,8 @@ pub(super) fn another_test_may_run_owner(
             callers::Given::Names(names) => match reads {
                 None => {
                     !names.is_empty()
-                        && !(only_runs(text, &names) && !handed.a_caller_may_throw())
-                        && !replaces_module(owner, &path, text, sources)
+                        && !(handed.callers_only_compute() && only_runs(text, &names))
+                        && !replaces_module(owner, &path, text, sources, handed.a_caller_requires())
                 }
                 Some((_, reads)) => {
                     let names: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -150,15 +150,25 @@ pub(super) fn another_test_may_run_owner(
     })
 }
 
-/// `` import(`./${name}`) ``.
+/// `` import(`./${name}`) ``, `require("./" + name)`: a load whose argument is
+/// more than one plain text.
 fn loads_a_worked_out_path(source: &str) -> bool {
-    source.match_indices("(`").any(|(at, open)| {
-        let before = source.get(..at).unwrap_or_default().trim_end();
-        let path = source.get(at + open.len()..).unwrap_or_default();
-        (before.ends_with("import") || before.ends_with("require"))
-            && path
-                .split_once('`')
-                .is_none_or(|(path, _)| path.contains("${"))
+    ["import(", "require("].iter().any(|call| {
+        source.match_indices(call).any(|(at, _)| {
+            let argument = source.get(at + call.len()..).unwrap_or_default();
+            let argument = argument.trim_start();
+            let Some(quote) = argument
+                .chars()
+                .next()
+                .filter(|c| matches!(c, '\'' | '"' | '`'))
+            else {
+                return true;
+            };
+            let path = argument.get(1..).and_then(|text| text.split_once(quote));
+            path.is_none_or(|(path, rest)| {
+                quote == '`' && path.contains("${") || !rest.trim_start().starts_with([')', ','])
+            })
+        })
     })
 }
 
@@ -175,7 +185,10 @@ fn only_runs(source: &str, names: &BTreeSet<String>) -> bool {
     let code = ts_mask_keeping_byte_offsets(source);
     let names_something = |text: &str| {
         text.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
-            .any(|word| word.starts_with(|c: char| !c.is_ascii_digit()))
+            .any(|word| {
+                word.starts_with(|c: char| !c.is_ascii_digit())
+                    && !matches!(word, "true" | "false" | "null")
+            })
     };
     // The arguments of the call that `after` starts with name nothing:
     // `g(3, (r) => check(r))` hands the value on.
@@ -200,6 +213,7 @@ fn only_runs(source: &str, names: &BTreeSet<String>) -> bool {
     if !expects_plainly || !imports_names {
         return false;
     }
+    let imports = harmless.len();
     for name in names {
         for at in identifier_offsets(&code, name) {
             if harmless.iter().any(|span| span.contains(&at)) {
@@ -209,8 +223,14 @@ fn only_runs(source: &str, names: &BTreeSet<String>) -> bool {
                 return false;
             };
             let before = before.trim_end();
-            let before = before.strip_suffix("await").unwrap_or(before).trim_end();
-            let is_statement = before.ends_with(['{', '}', ';'])
+            let gap = before.strip_suffix("await").unwrap_or(before);
+            let before = gap.trim_end();
+            // `g(3)` on the line above ends without a semicolon.
+            let is_after_call = before.ends_with(')')
+                && code
+                    .get(before.len()..at)
+                    .is_some_and(|gap| gap.contains('\n'));
+            let is_statement = (is_after_call || before.ends_with(['{', '}', ';']))
                 && is_plain_call(after)
                 && ends_its_expression(after);
             match after_brackets(after) {
@@ -218,6 +238,9 @@ fn only_runs(source: &str, names: &BTreeSet<String>) -> bool {
                 _ => return false,
             }
         }
+    }
+    if harmless.len() == imports {
+        return false;
     }
     let mut start = None;
     code.char_indices()
@@ -243,12 +266,14 @@ fn only_runs(source: &str, names: &BTreeSet<String>) -> bool {
 /// `true` when the test file at `path` replaces the module of `owner` for
 /// everything it loads: `vi.mock("./m", () => ({ f: () => 1 }))`. A factory
 /// that names anything of its own, and a manual mock beside the module, may
-/// still run the owner.
+/// still run the owner. Vitest leaves what a source file takes by `require`
+/// as it is.
 fn replaces_module(
     owner: &TypeScriptOwner,
     path: &str,
     source: &str,
     sources: &HashMap<PathBuf, String>,
+    a_caller_requires: bool,
 ) -> bool {
     if ["Actual", "Original", "nmock", "resetModules", "__mocks__"]
         .iter()
@@ -288,7 +313,11 @@ fn replaces_module(
                 }
                 None => rest.starts_with(')') && !has_manual_mock(),
             };
-            at_margin && is_whole && callers::leads_to(Path::new(path), target, &owner.file)
+            let is_seen = !(a_caller_requires && call.starts_with("vi"));
+            at_margin
+                && is_whole
+                && is_seen
+                && callers::leads_to(Path::new(path), target, &owner.file)
         })
     })
 }
@@ -311,6 +340,10 @@ fn is_made_of_mocks(code: &str) -> bool {
         "null",
         "undefined",
     ];
+    // `true ? real : null` is no key.
+    if code.contains('?') {
+        return false;
+    }
     let mut rest = code;
     while let Some(start) = rest.find(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$')) {
         let text = rest.get(start..).unwrap_or_default();

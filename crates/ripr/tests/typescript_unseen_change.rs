@@ -499,6 +499,42 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
             ],
         ),
         (
+            "a caller whose helper throws",
+            &BLOCK,
+            "import { f } from \"./m\";\n",
+            "",
+            vec![
+                (
+                    "src/g.ts",
+                    "import { f } from \"./m\";\nimport { limit } from \"./limit\";\nexport function g(n: number) { return limit(f(n)); }\n",
+                ),
+                (
+                    "src/g.test.ts",
+                    "import { it } from \"vitest\";\nimport { g } from \"./g\";\nit(\"b\", () => {\n  g(3);\n});\n",
+                ),
+                (
+                    "src/limit.ts",
+                    "export function limit(v: number) { if (v > 6) throw new Error(\"big\"); return v; }\n",
+                ),
+            ],
+        ),
+        (
+            "a caller that reads a member of a lookup",
+            &BLOCK,
+            "import { f } from \"./m\";\n",
+            "",
+            vec![
+                (
+                    "src/g.ts",
+                    "import { f } from \"./m\";\nconst LABELS: any = { 6: \"six\" };\nexport function g(n: number) { return LABELS[f(n)].length; }\n",
+                ),
+                (
+                    "src/g.test.ts",
+                    "import { it } from \"vitest\";\nimport { g } from \"./g\";\nit(\"b\", () => {\n  g(3);\n});\n",
+                ),
+            ],
+        ),
+        (
             "a directory that ends in a slash",
             &FACTOR,
             "import { f } from \"./m\";\nimport { g } from \"./lib/\";\n",
@@ -769,6 +805,7 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
         &[
             ("alone", &FACTOR, alone.clone()),
             ("on a line of its own", &BLOCK, alone.clone()),
+            ("Windows line endings", &FACTOR, alone.replace('\n', "\r\n")),
             ("an unused caller", &inside, alone),
             (
                 "a local of each test",
@@ -878,6 +915,20 @@ fn a_caller_no_test_runs_is_no_reason_to_keep_credit() -> Result<(), String> {
                 (
                     "src/g.test.ts",
                     "import { expect, it } from \"vitest\";\nimport { g } from \"./g\";\nit(\"g\", () => {\n  g(5);\n  expect(1 + 1).toBe(2);\n});\n",
+                ),
+            ],
+        ),
+        (
+            "a test that runs the caller twice without semicolons",
+            "",
+            vec![
+                (
+                    "src/g.ts",
+                    "import { f } from \"./m\"\nexport function g(n: number) { return f(n) }\n",
+                ),
+                (
+                    "src/g.test.ts",
+                    "import { expect, it } from \"vitest\"\nimport { g } from \"./g\"\nit(\"g\", () => {\n  g(5)\n  g(6)\n  expect(true).toBe(true)\n})\n",
                 ),
             ],
         ),

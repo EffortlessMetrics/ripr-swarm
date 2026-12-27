@@ -231,6 +231,8 @@ fn analyzed_source(root: &Path, file: &Path) -> Option<String> {
         .ok()
         .flatten()
         .and_then(super::super::decode_source_bytes)
+        // Every place the analysis knows is a place in the text with `\n`.
+        .map(super::super::normalize_crlf)
 }
 
 /// The owner's file with the changed line, and with the old line in its

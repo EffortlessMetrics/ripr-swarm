@@ -4270,14 +4270,17 @@ that function on the inputs that the related assertions write. The finding reads
   it. Those test files do not use such a name outside a judged expression
   either. No test file loads a file that discovery leaves out, such as a
   build. Not followed are an alias that only a
-  Vite or Vitest configuration gives, a global set by a file no test loads by
+  Vite or Vitest configuration gives, a directory whose `package.json` names an
+  entry other than its index file, a global set by a file no test loads by
   path, and a whole module handed on by CommonJS (`module.exports =
   require("./g")`, `exports.u = require("./g")`). Credit stays, wrongly at
   times, for a caller that the test mocks, and where the callers are too many
   to follow. A test file that only runs the caller (`g(5);`) and checks nothing
-  it names does not count, unless a file that holds the owner or a caller throws
-  or asserts by name; neither does one that replaces the owner's module with a
-  mock made only of literals and mock functions. A relative path names the one file it leads to, also where others
+  it names does not count where no file that holds the owner or a caller can fail
+  on the value: none calls another function, reads a member or an index, or
+  throws. Neither does one that replaces the owner's module with a
+  mock made only of literals and mock functions (Vitest does not mock what a
+  source file loads by `require`). A relative path names the one file it leads to, also where others
   share its name. Rule 18 asks this last question too, except beside a tested
   caller, where it reads `static_unknown` (Tested callers, #21048);
 - some input near a tested one gives different values on the two versions.
