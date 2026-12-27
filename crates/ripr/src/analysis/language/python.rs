@@ -715,17 +715,21 @@ struct PythonOwner {
     /// Empty for class and module owners. Used only to bind literal test-call
     /// arguments to predicate boundary operands (`boundary.rs`).
     parameters: Vec<PythonParameter>,
-    /// Dotted package paths whose `__init__.py` re-exports this owner under
-    /// its own name (`reexports.rs`). Empty until the workspace pass fills it.
+    /// Dotted paths of the packages (through `__init__.py`) and of the modules
+    /// (through an explicit import) that re-export this owner under its own name (`reexports.rs`). Empty until the workspace pass fills it.
     reexport_modules: Vec<String>,
-    /// For a method owner whose class is defined at module top level: dotted
-    /// package paths whose `__init__.py` re-exports that class under its own
-    /// name (`reexports.rs`). With the owner's own module paths these are the
+    /// For a method owner whose class is defined at module top level: the same
+    /// for that class (`reexports.rs`). With the owner's own module paths these are the
     /// only modules a `from M import Class` may name and still mean the
     /// owner's class. Empty for other owners and until the workspace pass
     /// fills it.
     #[serde(default)]
     class_reexport_modules: Vec<String>,
+    /// Those of `reexport_modules` and `class_reexport_modules` that are plain
+    /// modules (`app/http.py`), which `from app import http` binds. Empty until
+    /// the workspace pass fills it.
+    #[serde(default)]
+    importing_modules: Vec<String>,
     /// Whether a `from <owner module> import *` binds this owner: the name is
     /// public and the module's `__all__` is absent or lists it. `false` until
     /// the workspace pass fills it, and when the module source is unavailable
@@ -2802,6 +2806,12 @@ impl PythonAdapter {
                 line_is_in_ranges(*added, &new_export_ranges)
                     == line_is_in_ranges(removed.line, &old_export_ranges)
             });
+            // So was code whose place a docstring takes (#21458): the docstring is
+            // no edit of it, and naming it as the changed behavior is wrong.
+            counterparts.retain(|added, removed| {
+                !line_is_in_ranges(*added, new_docstring_ranges)
+                    || line_is_in_ranges(removed.line, &old_docstring_ranges)
+            });
             let counterparts = counterparts;
             let whole_match_arms = match_alternatives::whole_arm_edits(
                 &changed.path,
@@ -3179,6 +3189,26 @@ impl PythonAdapter {
         // Resolve related pytest routes while the original test identities
         // are still available, including on findings without a repair.
         verify_interpreter::apply_at(&options.root, &mut findings, &all_tests);
+        // A project without tests has none to inspect: ask for a first one.
+        if all_tests.is_empty()
+            && refused_files == 0
+            && workspace_read.limits.is_empty()
+            && workspace_read.io_failures.is_empty()
+            && parse_failure_paths.is_empty()
+            && !workspace_files.iter().any(|file| is_test_file(file))
+            && !super::first_test::sources_may_hold_tests(
+                workspace_read.sources.values().map(String::as_str),
+            )
+        {
+            super::first_test::ask_for_first_test(
+                &mut findings,
+                &super::first_test::FirstTestWording {
+                    missing_prefix: classify::NO_PYTHON_TEST_REFERENCE_PREFIX,
+                    inspect: "check the existing tests for a call ripr does not trace, and if none runs it, ",
+                    no_tests: crate::domain::NO_PYTHON_TESTS,
+                },
+            );
+        }
         // Freeing the run's facts takes ~0.3 s on one thread for a large
         // workspace (#10914: pandas, ~23k tests). Nothing in the result
         // borrows them, so they are freed off the result path (`teardown`).

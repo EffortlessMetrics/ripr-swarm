@@ -342,6 +342,31 @@ fn discover_config_entry(root: &Path) -> Option<(PathBuf, bool)> {
     None
 }
 
+/// The directories above `root` whose `ripr.toml` discovery reads or, had the
+/// file been there, would read for `root`: nearest first, through the selected
+/// one or the repository boundary. Empty when `root` has its own file.
+pub(crate) fn enclosing_config_directories(root: &Path) -> Vec<PathBuf> {
+    if config_present_at_root(root) {
+        return Vec::new();
+    }
+    let Ok(search_root) = std::fs::canonicalize(root) else {
+        return Vec::new();
+    };
+    let mut directories = Vec::new();
+    for directory in search_root.ancestors() {
+        if directory != search_root {
+            directories.push(directory.to_path_buf());
+            if config_present_at_root(directory) {
+                break;
+            }
+        }
+        if is_repository_boundary(directory) || is_unit_test_temp_root(directory) {
+            break;
+        }
+    }
+    directories
+}
+
 /// Unit tests stage their roots under the process temp dir, which
 /// `.cargo/config.toml` places inside the checkout. The checkout's own
 /// `ripr.toml` is this repository's policy, not a fixture's, so in unit tests
@@ -785,6 +810,16 @@ fn add_detected_preview_languages(
                     .to_string(),
             );
         }
+    }
+    // A root that holds only Python packages in subfolders (`libs/*`) is a
+    // Python project too (#20828). A root another language claims keeps its
+    // own reading, and a binary without `lang-python` discloses the files as
+    // not analyzed instead of refusing.
+    if LanguageId::Python.is_available()
+        && !config.languages.enabled.contains(&LanguageId::Python)
+        && !language_detection::nested_python_packages_unclaimed(root).is_empty()
+    {
+        config.languages.enabled.push(LanguageId::Python);
     }
     // Unlike Python, a binary built without `lang-typescript` stays silent:
     // `detect_typescript_project` is inert there, and a root `tsconfig.json`

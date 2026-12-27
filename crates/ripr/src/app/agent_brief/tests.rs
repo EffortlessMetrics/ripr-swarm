@@ -2186,6 +2186,47 @@ fn changed_scope_static_limited_gap_seams_are_itemized_in_both_selection_paths()
 }
 
 #[test]
+fn a_switched_off_changed_gap_is_itemized_in_both_selection_paths() -> Result<(), String> {
+    // #21216: the class is off for every seam here, but only the gap on the
+    // changed line is changed behavior a reader must hear about.
+    let config = tests_only_parse("[severity.seams]\nweakly_gripped = \"off\"\n")?;
+    let seams = vec![
+        classified(
+            "src/pricing.rs",
+            40,
+            "pricing::other",
+            "n > 1",
+            SeamGripClass::WeaklyGripped,
+        ),
+        classified(
+            "src/pricing.rs",
+            3,
+            "pricing::total",
+            "n >= 100",
+            SeamGripClass::WeaklyGripped,
+        ),
+    ];
+    let working_set =
+        AgentBriefResolvedWorkingSet::base("main", vec![AgentBriefLine::new("src/pricing.rs", 3)]);
+    let direct = select_with_config(&seams, &working_set, 3, &config);
+    assert_eq!(direct.withheld_changed_gaps.len(), 1, "{direct:?}");
+    let gap = &direct.withheld_changed_gaps[0];
+    assert_eq!((gap.line, gap.reason), (3, SEVERITY_OFF_CHANGED_GAP_REASON));
+    assert!(gap.message.contains("ripr.toml"), "{}", gap.message);
+
+    let mut bounded =
+        BoundedAgentBrief::new(&working_set, 3, AgentBriefPolicy::from_config(&config))?;
+    for (ordinal, entry) in seams.iter().enumerate() {
+        bounded.observe(ordinal, entry.clone())?;
+    }
+    assert_eq!(
+        bounded.selection()?.withheld_changed_gaps,
+        direct.withheld_changed_gaps
+    );
+    Ok(())
+}
+
+#[test]
 fn changed_owner_gap_is_itemized_even_when_a_related_test_line_also_changed() -> Result<(), String>
 {
     // Devin on #13924: the PR edits another line inside the owner and the

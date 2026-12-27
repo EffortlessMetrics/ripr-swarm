@@ -688,6 +688,15 @@ fn unit_struct_value_admits_only_spellings_nothing_else_can_bind() {
     assert!(decide(
         "// struct Unit { x: u32 }\npub struct Units;\nconst UNIT: u32 = 1;\nfn n() -> u32 {\n    let v = Unit;\n    Unit.advance() + v.advance()\n}\nimpl Unit {}\n"
     ));
+    // #21430: a use in a type or an expression declares nothing.
+    for used in [
+        "fn take(u: &mut Unit) {}\n",
+        "pub struct Shelf { unit: Unit, all: Vec<Unit> }\n",
+        "fn make() -> crate::Unit { let u: Unit = Unit; run(&u, &Unit, Unit); u }\n",
+        "impl Shelf<Unit> {}\nconst ALL: [Unit; 1] = [Unit];\n",
+    ] {
+        assert!(decide(used), "{used}");
+    }
     for rival in [
         // Another declaration, or a non-unit or generic one.
         "pub struct Unit;\n",
@@ -708,8 +717,13 @@ fn unit_struct_value_admits_only_spellings_nothing_else_can_bind() {
         "use self::Text::Unit;\n",
         "const r#Unit: &str = \"\";\n",
         "fn f(x: Kind) -> u32 { match x { Unit => 1 } }\n",
-        // Type positions and macro input are not read.
-        "fn take(u: &mut Unit) {}\n",
+        "fn f(x: Kind) { let Kind { a: Unit } = x; }\n",
+        "fn f() { [1].map(|Unit| Unit); }\n",
+        "fn f<Unit>(x: Unit) {}\n",
+        "use crate::m::{Unit};\n",
+        // A raw spelling, macro input and a file that does not parse.
+        "fn take(u: r#Unit) {}\n",
+        "fn take(u: Unit) {\n",
         "value!(Unit);\n",
         "constant!(= Unit);\n",
         // A macro that may declare any name it is given.
@@ -3480,10 +3494,13 @@ fn text_declared_constants_read_macro_items_and_skip_non_declarations() {
     for text in [
         "extern { static X: u32; } const fn f() -> u32 { 1 }",
         "fn f(p: *const u8, s: &'static str) -> u8 { 0 }",
-        "static ÉTAT: u32 = 1;",
     ] {
         assert!(text_declared_constants(text).is_empty(), "{text}");
     }
+    assert_eq!(
+        text_declared_constants("static ÉTAT: u32 = 1;"),
+        vec![("ÉTAT".to_string(), ": u32 = 1".to_string())]
+    );
 }
 
 #[test]
@@ -16140,7 +16157,8 @@ fn index_operand_reads_a_non_ascii_indexed_place() {
     assert!(index_operand("größe["));
     assert!(index_operand("values["));
     assert!(!index_operand("return ["));
-    assert!(!index_operand("grö ["));
+    assert_eq!(index_operand("grö ["), index_operand("gro ["));
+    assert!(!index_operand("→ ["));
 }
 
 /// #13703: a file read proves the roots of only the rooted spellings the
