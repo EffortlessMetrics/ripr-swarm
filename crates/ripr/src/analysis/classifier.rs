@@ -493,6 +493,10 @@ fn classify_with_owner(
                                 &const_readers,
                                 index,
                                 syntax,
+                            ) && candidate_index.changed_consts().led_to_readers(
+                                test,
+                                &const_readers,
+                                index,
                             )
                         },
                     )

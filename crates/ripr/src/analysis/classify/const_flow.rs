@@ -18,6 +18,7 @@
 mod admission;
 mod assoc;
 pub(super) mod expr;
+mod old_build;
 
 pub(in crate::analysis) use self::admission::{
     const_items_are_plain, readers_are_unedited, test_calls_the_readers,
@@ -42,6 +43,7 @@ const TEST_LIMIT: usize = 8;
 #[derive(Clone, Debug, Default)]
 pub(in crate::analysis) struct ChangedConsts {
     by_line: BTreeMap<(String, usize), ConstChange>,
+    before: old_build::OldBuild,
 }
 
 #[derive(Clone, Debug)]
@@ -91,7 +93,48 @@ impl ChangedConsts {
                 );
             }
         }
-        Self { by_line }
+        Self {
+            by_line,
+            before: old_build::OldBuild::default(),
+        }
+    }
+
+    /// Keep the diff of the project at `root`, for the question where a test's
+    /// names led before it. Only a changed constant asks it.
+    pub(in crate::analysis) fn with_old_build(
+        mut self,
+        root: &std::path::Path,
+        files: &[ChangedFile],
+    ) -> Self {
+        if !self.by_line.is_empty() {
+            self.before = old_build::OldBuild::new(root, files.to_vec());
+        }
+        self
+    }
+
+    /// Read the project as it was before the diff. Call it before any probe is
+    /// queued: `led_to_readers` answers no without it.
+    pub(in crate::analysis) fn prime_old_build(&self, index: &crate::analysis::facts::RustIndex) {
+        let constants: Vec<String> = self
+            .by_line
+            .values()
+            .filter(|change| const_value_changes(change))
+            .filter_map(|change| Some(parse_const_decl(change.new_declaration.trim())?.name))
+            .collect();
+        if !constants.is_empty() {
+            self.before.prime(&constants, index);
+        }
+    }
+
+    /// Whether the names `test` calls `readers` by led to them before the
+    /// diff too.
+    pub(in crate::analysis) fn led_to_readers(
+        &self,
+        test: &TestSummary,
+        readers: &[&FunctionSummary],
+        index: &crate::analysis::facts::RustIndex,
+    ) -> bool {
+        self.before.leads_to(test, readers, index)
     }
 
     pub(in crate::analysis) fn lookup(

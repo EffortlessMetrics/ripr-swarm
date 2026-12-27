@@ -58,7 +58,7 @@ impl Repo {
         repo.git(&["branch", "-M", "main"])?;
         repo.git(&["checkout", "-qb", "feature"])?;
         repo.write("src/lib.rs", new_src)?;
-        repo.git(&["commit", "-qam", "change"])?;
+        repo.git(&["commit", "--allow-empty", "-qam", "change"])?;
         Ok(repo)
     }
 
@@ -1157,6 +1157,552 @@ fn a_module_that_loses_its_cfg_does_not_clear_the_constant() -> Result<(), Strin
             check.contains("holds with FACTOR = 5 and fails with 3"),
             cleared,
             "{old}\n{check}"
+        );
+    }
+    Ok(())
+}
+
+/// #21255: the test's name may have led to another function before the diff,
+/// one that already gave the new result, while the reader stands unedited.
+#[test]
+fn a_name_the_diff_points_at_the_reader_does_not_clear_the_constant() -> Result<(), String> {
+    let rates = |factor: u32| {
+        format!(
+            "pub const FACTOR: u32 = {factor};\n\npub fn scale(n: u32) -> u32 {{\n    n * FACTOR\n}}\n"
+        )
+    };
+    let twin = "pub static scale: fn(u32) -> u32 = |n| n * 5;\n";
+    let mods = "pub mod rates;\npub mod tw;\n";
+    let direct = "pub use self::rates::scale;\n";
+    let renamed = "pub use self::r::scale;\n";
+    for (old, new, import, cleared) in [
+        (direct.to_string(), direct.to_string(), "fx::scale", true),
+        ("pub use self::tw::scale;\n".to_string(), direct.to_string(), "fx::scale", false),
+        (
+            "macro_rules! bring {\n    ($m:ident) => {\n        pub use self::$m::scale;\n    };\n}\nbring!(tw);\n".to_string(),
+            direct.to_string(),
+            "fx::scale",
+            false,
+        ),
+        ("pub use self::tw::*;\n".to_string(), direct.to_string(), "fx::scale", false),
+        (
+            format!("#[cfg(windows)]\n{direct}#[cfg(not(windows))]\npub use self::tw::scale;\n"),
+            direct.to_string(),
+            "fx::scale",
+            false,
+        ),
+        // Other names may come, go and move.
+        (
+            format!("{direct}use std::fmt::*;\nuse self::tw::*;\nmod a {{}}\n"),
+            "pub use self::rates::{FACTOR, scale};\nuse std::fmt::Debug;\n#[cfg(unix)]\nmod a {}\nmod b {}\n".to_string(),
+            "fx::scale",
+            true,
+        ),
+        // A name that is new was in no test that compiled.
+        (
+            String::new(),
+            format!("{direct}pub mod prelude {{\n    pub use crate::rates::scale;\n}}\n"),
+            "fx::rates::scale",
+            true,
+        ),
+        // An inline module that moves to a file gives the same names there.
+        (
+            format!("{direct}pub mod m {{\n    pub use crate::rates::FACTOR;\n}}\n"),
+            format!("{direct}pub mod m;\n"),
+            "fx::scale",
+            true,
+        ),
+        // The file behind a `mod`, which the test or a `use` goes through.
+        (String::new(), String::new(), "fx::rates::scale", true),
+        (
+            "#[path = \"tw.rs\"]\npub mod rates;\n".to_string(),
+            mods.to_string(),
+            "fx::rates::scale",
+            false,
+        ),
+        (
+            format!("#[path = \"tw.rs\"]\npub mod r;\n{renamed}"),
+            format!("#[path = \"rates.rs\"]\npub mod r;\n{renamed}"),
+            "fx::scale",
+            false,
+        ),
+    ] {
+        // A row that mounts a module itself brings all of them.
+        let source = |routes: &str| match routes.contains("pub mod r") {
+            true => routes.to_string(),
+            false => format!("{mods}{routes}"),
+        };
+        let test = format!(
+            "use {import};\n\n#[test]\nfn scales() {{\n    assert_eq!(scale(2), 10);\n}}\n"
+        );
+        let files = [
+            ("src/rates.rs", rates(3)),
+            ("src/tw.rs", twin.to_string()),
+            ("src/m.rs", "pub use crate::rates::FACTOR;\n".to_string()),
+        ];
+        let files = files.each_ref().map(|(name, text)| (*name, text.as_str()));
+        let repo = Repo::create_with_files(&source(&old), &source(&new), &test, &files)?;
+        repo.write("src/rates.rs", &rates(5))?;
+        repo.git(&["commit", "-qam", "rate"])?;
+        let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+        assert_eq!(
+            check.contains("holds with FACTOR = 5 and fails with 3"),
+            cleared,
+            "{old} to {new}\n{check}"
+        );
+    }
+    Ok(())
+}
+
+/// #21255: the tests of today are asked in the project of before, wherever they
+/// stand, and a file is one of tests by how it is mounted, not by its name.
+#[test]
+fn the_old_project_has_the_tests_of_today() -> Result<(), String> {
+    let doc = |import: &str, value: u32| {
+        format!("/// ```\n/// use {import};\n/// assert_eq!(scale(2), {value});\n/// ```\n")
+    };
+    let rates = |doc: &str, factor: u32, tests: &str| {
+        format!(
+            "pub const FACTOR: u32 = {factor};\n\n{doc}pub fn scale(n: u32) -> u32 {{\n    n * FACTOR\n}}\n{tests}"
+        )
+    };
+    let twin = "pub static scale: fn(u32) -> u32 = |n| n * 5;\n";
+    let unit =
+        |value: u32| format!("#[test]\nfn scales() {{\n    assert_eq!(scale(2), {value});\n}}\n");
+    let outside = |import: &str| format!("use {import};\n\n{}", unit(10));
+    // A tidied import elsewhere is what has the old project asked.
+    let tidy = [
+        "use crate::tw;\npub fn b() -> u32 {\n    (tw::scale)(1)\n}\n",
+        "pub fn b() -> u32 {\n    (crate::tw::scale)(1)\n}\n",
+    ];
+    let mods = "pub mod b;\npub mod rates;\npub mod tw;\n";
+    let named = "#[cfg(test)]\nmod test_rates;\n";
+    let held = |value: u32| format!("use crate::rates::scale;\n{}", unit(value));
+    let through = |module: &str| {
+        format!(
+            "pub use crate::{module}::scale;\n#[cfg(test)]\nmod tests {{\n    #[test]\n    fn q() {{}}\n}}\n"
+        )
+    };
+    let local = |module: &str| format!("{mods}pub mod core;\npub use core::{module}::k;\n");
+    let core = "pub mod v1 {\n    pub mod k {\n        pub use crate::tw::scale;\n    }\n}\npub mod v2 {\n    pub mod k {\n        pub use crate::rates::scale;\n    }\n}\n";
+    let turned = |module: &str, import: &str| {
+        format!(
+            "{mods}pub use self::{module}::scale;\nmod tests {{\n    use crate::{import};\n{}}}\n",
+            unit(10)
+        )
+    };
+    let gated = |import: &str| format!("#![cfg(test)]\nuse {import};\n{}", unit(10));
+    let mounts = |module: &str| format!("{mods}pub use self::{module}::scale;\nmod checks;\n");
+    let within_file = |value: u32| format!("use crate::scale;\n{}", unit(value));
+    let helped = "#![cfg(test)]\nmod common;\nuse self::common::scale;\n#[test]\nfn scales() {\n    assert_eq!(scale(2), 10);\n}\n";
+    let remounted = |file: &str, other: &str| {
+        format!("{other}#[path = \"{file}.rs\"]\npub mod r;\nmod checks;\n")
+    };
+    let within = |module: &str, import: &str| {
+        format!(
+            "{mods}pub use self::{module}::scale;\nmod tests {{\n    #![cfg(test)]\n    use {import};\n{}}}\n",
+            unit(10)
+        )
+    };
+    let below = |root: &str| {
+        format!(
+            "use {root}::rates::scale;\npub fn one() -> u32 {{\n    scale(1)\n}}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n{}}}\n",
+            unit(10)
+        )
+    };
+    let nested = |file: &str, other: &str, import: &str| {
+        format!(
+            "{other}#[path = \"{file}.rs\"]\npub mod r;\nmod tests {{\n    use {import};\n    mod inner {{\n        use super::scale;\n{}}}\n}}\n",
+            unit(10)
+        )
+    };
+    let target = "[package]\nname = \"fx\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[[test]]\nname = \"score\"\npath = \"checks/score.rs\"\n";
+    let plain = |factor| rates("", factor, "");
+    let with_doc = |import: &str, factor, value| rates(&doc(import, value), factor, "");
+    for (case, files, test, cleared) in [
+        (
+            "a doc example edited with the constant",
+            vec![
+                ("src/lib.rs", mods.to_string(), mods.to_string()),
+                (
+                    "src/rates.rs",
+                    with_doc("fx::rates::scale", 3, 6),
+                    with_doc("fx::rates::scale", 5, 10),
+                ),
+            ],
+            String::new(),
+            true,
+        ),
+        (
+            "a test beside the code",
+            vec![
+                ("src/lib.rs", mods.to_string(), mods.to_string()),
+                (
+                    "src/rates.rs",
+                    rates("", 3, &unit(6)),
+                    rates("", 5, &unit(10)),
+                ),
+            ],
+            String::new(),
+            true,
+        ),
+        (
+            "a test file with a name of its own",
+            vec![
+                (
+                    "src/lib.rs",
+                    format!("{mods}{named}"),
+                    format!("{mods}{named}"),
+                ),
+                ("src/rates.rs", plain(3), plain(5)),
+                ("src/test_rates.rs", held(6), held(10)),
+            ],
+            String::new(),
+            true,
+        ),
+        (
+            "a product file named like a test",
+            vec![
+                (
+                    "src/lib.rs",
+                    format!("{mods}pub mod load_test;\n"),
+                    format!("{mods}pub mod load_test;\n"),
+                ),
+                ("src/rates.rs", plain(3), plain(5)),
+                ("src/load_test.rs", through("tw"), through("rates")),
+            ],
+            outside("fx::load_test::scale"),
+            false,
+        ),
+        (
+            "a test module of every build that also turns its import",
+            vec![
+                (
+                    "src/lib.rs",
+                    turned("tw", "rates::scale"),
+                    turned("rates", "scale"),
+                ),
+                ("src/rates.rs", plain(3), plain(5)),
+            ],
+            String::new(),
+            false,
+        ),
+        (
+            "a test-only module below an import that is spelled otherwise",
+            vec![
+                (
+                    "src/lib.rs",
+                    format!("{mods}pub mod foo;\n"),
+                    format!("{mods}pub mod foo;\n"),
+                ),
+                ("src/rates.rs", plain(3), plain(5)),
+                ("src/foo.rs", below("super"), below("crate")),
+            ],
+            String::new(),
+            true,
+        ),
+        (
+            "a file that gates itself and only turns its import",
+            vec![
+                ("src/lib.rs", mounts("rates"), mounts("rates")),
+                ("src/rates.rs", plain(3), plain(5)),
+                (
+                    "src/checks.rs",
+                    gated("crate::rates::scale"),
+                    gated("crate::scale"),
+                ),
+            ],
+            String::new(),
+            true,
+        ),
+        (
+            "a file that gates itself beside a turned re-export",
+            vec![
+                ("src/lib.rs", mounts("tw"), mounts("rates")),
+                ("src/rates.rs", plain(3), plain(5)),
+                (
+                    "src/checks.rs",
+                    gated("crate::rates::scale"),
+                    gated("crate::scale"),
+                ),
+            ],
+            String::new(),
+            false,
+        ),
+        (
+            "a module that gates itself and only turns its import",
+            vec![
+                (
+                    "src/lib.rs",
+                    within("rates", "crate::rates::scale"),
+                    within("rates", "crate::scale"),
+                ),
+                ("src/rates.rs", plain(3), plain(5)),
+            ],
+            String::new(),
+            true,
+        ),
+        (
+            "a module that gates itself beside a turned re-export",
+            vec![
+                (
+                    "src/lib.rs",
+                    within("tw", "crate::rates::scale"),
+                    within("rates", "crate::scale"),
+                ),
+                ("src/rates.rs", plain(3), plain(5)),
+            ],
+            String::new(),
+            false,
+        ),
+        (
+            "a test file below one that gates itself",
+            vec![
+                ("src/lib.rs", mounts("rates"), mounts("rates")),
+                ("src/rates.rs", plain(3), plain(5)),
+                (
+                    "src/checks.rs",
+                    "#![cfg(test)]\nmod below;\n".to_string(),
+                    "#![cfg(test)]\nmod below;\n".to_string(),
+                ),
+                ("src/checks/below.rs", held(6), within_file(10)),
+            ],
+            String::new(),
+            true,
+        ),
+        (
+            "a test file below one that gates itself, beside a turned re-export",
+            vec![
+                ("src/lib.rs", mounts("tw"), mounts("rates")),
+                ("src/rates.rs", plain(3), plain(5)),
+                (
+                    "src/checks.rs",
+                    "#![cfg(test)]\nmod below;\n".to_string(),
+                    "#![cfg(test)]\nmod below;\n".to_string(),
+                ),
+                ("src/checks/below.rs", held(10), within_file(10)),
+            ],
+            String::new(),
+            false,
+        ),
+        (
+            "a helper of a file that gates itself, beside a turned module",
+            vec![
+                (
+                    "src/lib.rs",
+                    remounted("tw", "pub mod rates;\n"),
+                    remounted("rates", ""),
+                ),
+                ("src/rates.rs", plain(3), plain(5)),
+                ("src/checks.rs", helped.to_string(), helped.to_string()),
+                (
+                    "src/checks/common.rs",
+                    "pub use crate::rates::scale;\n".to_string(),
+                    "pub use crate::r::scale;\n".to_string(),
+                ),
+            ],
+            String::new(),
+            false,
+        ),
+        (
+            "a test in a module of that one",
+            vec![
+                (
+                    "src/lib.rs",
+                    nested("tw", "pub mod rates;\n", "crate::rates::scale"),
+                    nested("rates", "", "crate::r::scale"),
+                ),
+                ("src/rates.rs", plain(3), plain(5)),
+            ],
+            String::new(),
+            false,
+        ),
+        (
+            "a test target outside `tests` that only turns its own import",
+            vec![
+                (
+                    "src/lib.rs",
+                    format!("{mods}pub use self::rates::scale;\n"),
+                    format!("{mods}pub use self::rates::scale;\n"),
+                ),
+                ("Cargo.toml", target.to_string(), target.to_string()),
+                ("src/rates.rs", plain(3), plain(5)),
+                (
+                    "checks/score.rs",
+                    outside("fx::rates::scale"),
+                    outside("fx::scale"),
+                ),
+            ],
+            String::new(),
+            true,
+        ),
+        (
+            "a test target outside `tests` that also turns its import",
+            vec![
+                (
+                    "src/lib.rs",
+                    format!("{mods}pub use self::tw::scale;\n"),
+                    format!("{mods}pub use self::rates::scale;\n"),
+                ),
+                ("Cargo.toml", target.to_string(), target.to_string()),
+                ("src/rates.rs", plain(3), plain(5)),
+                (
+                    "checks/score.rs",
+                    outside("fx::rates::scale"),
+                    outside("fx::scale"),
+                ),
+            ],
+            String::new(),
+            false,
+        ),
+        (
+            "a doc example through a module named core",
+            vec![
+                ("src/lib.rs", local("v1"), local("v2")),
+                ("src/core.rs", core.to_string(), core.to_string()),
+                (
+                    "src/rates.rs",
+                    with_doc("fx::k::scale", 3, 10),
+                    with_doc("fx::k::scale", 5, 10),
+                ),
+            ],
+            String::new(),
+            false,
+        ),
+    ] {
+        let mut before = vec![("src/tw.rs", twin), ("src/b.rs", tidy[0])];
+        before.extend(
+            files[1..]
+                .iter()
+                .map(|(name, old, _)| (*name, old.as_str())),
+        );
+        let repo = Repo::create_with_files(&files[0].1, &files[0].2, &test, &before)?;
+        repo.write("src/b.rs", tidy[1])?;
+        for (name, _, new) in &files[1..] {
+            repo.write(name, new)?;
+        }
+        repo.git(&["commit", "-qam", "rate"])?;
+        let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+        assert_eq!(
+            check.contains("holds with FACTOR = 5 and fails with 3"),
+            cleared,
+            "{case}\n{check}"
+        );
+    }
+    Ok(())
+}
+
+/// #21255: the name the diff points elsewhere may stand in another file than
+/// the one the test spells, and a `pub(crate)` one leads every unit test.
+#[test]
+fn a_name_pointed_elsewhere_in_another_file_does_not_clear_the_constant() -> Result<(), String> {
+    let rates = |factor: u32| {
+        format!(
+            "pub const FACTOR: u32 = {factor};\n\npub fn scale(n: u32) -> u32 {{\n    n * FACTOR\n}}\n"
+        )
+    };
+    let twin = "pub static scale: fn(u32) -> u32 = |n| n * 5;\n";
+    let case = |import: &str| {
+        format!("use {import};\n\n#[test]\nfn scales() {{\n    assert_eq!(scale(2), 10);\n}}\n")
+    };
+    let unit = format!(
+        "pub mod api;\npub mod rates;\npub mod tw;\n\n#[cfg(test)]\nmod tests {{\n{}}}\n",
+        case("crate::api::scale")
+    );
+    let mount = |file: &str| format!("#[path = \"{file}\"]\npub mod r;\npub mod api;\n");
+    let through = "pub use crate::r::scale;\n";
+    // The unit tests of `api` in a file of their own.
+    let apart = "pub mod api;\npub mod rates;\npub mod tw;\n".to_string();
+    let private = |path: &str| {
+        format!(
+            "use {path}::scale;\npub fn one() -> u32 {{\n    scale(1)\n}}\n#[cfg(test)]\n#[path = \"api_tests.rs\"]\nmod tests;\n"
+        )
+    };
+    // A module of the same name, brought from one of two places.
+    let twice = "pub mod a;\npub mod b;\npub mod api;\n".to_string();
+    let module = |from: &str| {
+        format!(
+            "use crate::{from}::rates;\npub fn one() -> u32 {{\n    rates::scale(1)\n}}\n#[cfg(test)]\nmod tests {{\n{}}}\n",
+            case("super::rates::scale")
+        )
+    };
+    // Only then do two files hold it: elsewhere it would have two parents.
+    let mounted = |file: &str, lib: &str| match lib == twice {
+        true => format!("#[path = \"{file}\"]\npub mod rates;\n"),
+        false => String::new(),
+    };
+    // A file that stops using the reader leaves the other files' tests alone.
+    let user = format!(
+        "pub mod api;\npub mod rates;\n#[cfg(test)]\nmod tests {{\n{}}}\n",
+        case("crate::rates::scale")
+    );
+    let inside = |module: &str| format!("pub(crate) use crate::{module}::scale;\n");
+    let outside = case("fx::api::scale");
+    for (lib, api, test, cleared) in [
+        (
+            [&unit, &unit],
+            [&inside("rates"), &inside("rates")],
+            "",
+            true,
+        ),
+        ([&unit, &unit], [&inside("tw"), &inside("rates")], "", false),
+        (
+            [&apart, &apart],
+            [&private("super::rates"), &private("crate::rates")],
+            "",
+            true,
+        ),
+        (
+            [&apart, &apart],
+            [&private("crate::tw"), &private("crate::rates")],
+            "",
+            false,
+        ),
+        ([&twice, &twice], [&module("a"), &module("a")], "", true),
+        ([&twice, &twice], [&module("b"), &module("a")], "", false),
+        (
+            [&user, &user],
+            [
+                &"use crate::rates::scale;\npub fn one() -> u32 {\n    scale(1)\n}\n".to_string(),
+                &"pub fn one() -> u32 {\n    1\n}\n".to_string(),
+            ],
+            "",
+            true,
+        ),
+        (
+            [&mount("rates.rs"), &mount("rates.rs")],
+            [&through.to_string(), &through.to_string()],
+            outside.as_str(),
+            true,
+        ),
+        (
+            [&mount("tw.rs"), &mount("rates.rs")],
+            [&through.to_string(), &through.to_string()],
+            outside.as_str(),
+            false,
+        ),
+    ] {
+        let files = [
+            ("src/rates.rs", rates(3)),
+            ("src/tw.rs", twin.to_string()),
+            ("src/api.rs", api[0].clone()),
+            ("src/api_tests.rs", case("super::scale")),
+            // No file of the build, and changed below.
+            ("fixtures/one.rs", "fn a() {}\n".to_string()),
+            ("src/a.rs", mounted("rates.rs", lib[0])),
+            ("src/b.rs", mounted("tw.rs", lib[0])),
+        ];
+        let files = files.each_ref().map(|(name, text)| (*name, text.as_str()));
+        let repo = Repo::create_with_files(lib[0], lib[1], test, &files)?;
+        repo.write("src/rates.rs", &rates(5))?;
+        repo.write("src/api.rs", api[1])?;
+        repo.write("fixtures/one.rs", "fn b( {}\n")?;
+        repo.git(&["commit", "-qam", "rate"])?;
+        let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+        assert_eq!(
+            check.contains("holds with FACTOR = 5 and fails with 3"),
+            cleared,
+            "{lib:?} {api:?}\n{check}"
         );
     }
     Ok(())

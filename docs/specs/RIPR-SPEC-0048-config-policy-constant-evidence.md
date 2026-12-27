@@ -243,10 +243,29 @@ evaluates the test's assertion on each result.
     single declarations and attributes hold there too. The old initializer is
     read through the new reader, which no version had when both change
     (`n <= 12` to `n <= LIMIT` beside `LIMIT` 10 to 12);
+  - the names the test reaches the reader by led to it before the diff too.
+    Otherwise another function may have answered the test before
+    (`pub use self::tw::scale;` to `pub use self::rates::scale;`). When a
+    changed file outside the tests drops or alters an import, a module, a macro
+    call at item level or an item of a relevant name, or adds one of a relevant
+    name or beside a glob import, the project is put back as it was before the
+    diff, with today's tests and doc examples in it, and the rule of the next
+    bullet is asked there again. An import of the standard library does not
+    count (unless the workspace has a module of that name), and one of a capitalised name only when that name is relevant. A file
+    is one of tests when a test-only `mod` mounts it, when it or a file that mounts it opens with
+    `#![cfg(test)]`, when it stands in `tests/`
+    or when the manifest declares it a test target, whatever its name. The
+    answer is no when the old project cannot be put back or has no place for the
+    test, when no test-only module holds the test and a relevant import or a
+    glob import changed in a module that does, when the old project holds a second item of the name that the
+    rule cannot rule out, and when the old spelling of an import is one that the
+    rule does not follow. A change in `Cargo.toml`, a `cfg` that a
+    `cfg_attr` adds to a `mod`, a deleted file and the old
+    place of a renamed file are not seen;
   - each such call reaches that reader rather than another item of its name,
     under the RIPR-SPEC-0197 free-call rule. That rule does not follow a
-    re-export (`pub use m::f`) or a call through a module path (`m::f(2)`), so
-    such a test stays unread;
+    re-export spelled `pub use m::f` or a call through a module path
+    (`m::f(2)`), so such a test stays unread;
   - the constant and its readers carry no attribute but `allow`, `deny`, `doc`,
     `expect`, `inline` and `must_use`, no module around them and no file carries
     a `cfg`, and no `const _` item of the file names the constant;

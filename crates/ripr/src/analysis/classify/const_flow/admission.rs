@@ -23,9 +23,9 @@ const INERT: [&str; 6] = ["allow", "deny", "doc", "expect", "inline", "must_use"
 type Declared = (ast::Name, Vec<ast::Attr>);
 
 /// Whether `source` declares `constant` and each of `readers` in items that
-/// carry only inert attributes, in modules without a `cfg`. A `cfg` may compile another declaration in
-/// their place, and an attribute macro may rewrite them. An item a macro
-/// writes is not found and refuses.
+/// carry only inert attributes, in modules without a `cfg`. A `cfg` may compile
+/// another declaration in their place, and an attribute macro may rewrite them.
+/// An item a macro writes is not found and refuses.
 pub(in crate::analysis) fn const_items_are_plain(
     source: &str,
     constant: &str,
@@ -99,7 +99,7 @@ fn stands_in_a_conditional_module(item: &SyntaxNode) -> bool {
     })
 }
 
-fn is_inert(attribute: &ast::Attr) -> bool {
+pub(super) fn is_inert(attribute: &ast::Attr) -> bool {
     attribute
         .simple_name()
         .is_some_and(|name| INERT.contains(&name.as_str()))
@@ -168,7 +168,7 @@ pub(in crate::analysis) fn readers_are_unedited(
 }
 
 /// The names of the items around `item`.
-fn enclosing(item: &SyntaxNode) -> Vec<String> {
+pub(super) fn enclosing(item: &SyntaxNode) -> Vec<String> {
     item.ancestors()
         .skip(1)
         .filter_map(|node| Some(ast::AnyHasName::cast(node)?.name()?.text().to_string()))
@@ -176,7 +176,7 @@ fn enclosing(item: &SyntaxNode) -> Vec<String> {
 }
 
 /// What `item` spells apart from comments, whitespace and inert attributes.
-fn tokens(item: &SyntaxNode) -> Vec<String> {
+pub(super) fn tokens(item: &SyntaxNode) -> Vec<String> {
     item.descendants_with_tokens()
         .filter_map(|element| element.into_token())
         .filter(|token| !token.kind().is_trivia())
