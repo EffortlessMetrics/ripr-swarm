@@ -34,6 +34,9 @@ struct Unit {
     binds: BTreeSet<String>,
     uses: BTreeSet<String>,
     kind: Kind,
+    /// Whether what it binds can keep a function for later: a value or a
+    /// class, not a `def`.
+    keeps: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -139,7 +142,14 @@ fn unit(file: &Path, stmt: &Stmt) -> Unit {
             binds.extend(global.names.iter().map(|name| name.to_string()));
         }
     });
-    Unit { binds, uses, kind }
+    let keeps =
+        kind != Kind::Import && !matches!(stmt, Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_));
+    Unit {
+        binds,
+        uses,
+        kind,
+        keeps,
+    }
 }
 
 /// The names one statement binds itself.
@@ -212,7 +222,8 @@ fn names_reaching<'m>(root: &'m str, namesake: &str, units: &'m [Unit]) -> BTree
         .filter(|unit| unit.kind != Kind::Import)
         .flat_map(|unit| unit.binds.iter().map(String::as_str))
         .collect();
-    let mut reaching = BTreeSet::from([root]);
+    let mut reaching = names_fed_by(root, namesake, units);
+    reaching.insert(root);
     loop {
         let before = reaching.len();
         // The enclosing definition's own mentions are of its locals.
@@ -235,6 +246,31 @@ fn names_reaching<'m>(root: &'m str, namesake: &str, units: &'m [Unit]) -> BTree
     }
 }
 
+/// The module-level names in which the enclosing definition may leave the
+/// nested function, or itself: a name it declares `global`, a cache it fills,
+/// the list its decorator appends to, the base class that keeps its
+/// subclasses. The shared name is its own local.
+fn names_fed_by<'m>(root: &str, namesake: &str, units: &'m [Unit]) -> BTreeSet<&'m str> {
+    let mut fed = BTreeSet::new();
+    let mut seen = BTreeSet::from([namesake]);
+    let mut open = vec![root];
+    while let Some(name) = open.pop() {
+        if !seen.insert(name) {
+            continue;
+        }
+        for unit in units.iter().filter(|unit| unit.binds.contains(name)) {
+            if name == root {
+                fed.extend(unit.binds.iter().map(String::as_str));
+            }
+            if unit.keeps {
+                fed.extend(unit.binds.get(name).map(String::as_str));
+            }
+            open.extend(unit.uses.iter().map(String::as_str));
+        }
+    }
+    fed
+}
+
 /// Whether the test takes the owner's name from the module, where it is
 /// something else, and mentions nothing that may run the nested function.
 pub(super) fn test_uses_namesake(test: &PythonTest, owner: &PythonOwner) -> bool {
@@ -249,6 +285,11 @@ pub(super) fn test_uses_namesake(test: &PythonTest, owner: &PythonOwner) -> bool
     from_module
         && !test_binds_local(test, &owner.name)
         && !test.constant_rebinding.assigns_attribute(&owner.name)
+        && !test_texts(test).any(|text| {
+            REFLECTIVE
+                .iter()
+                .any(|name| mentions_identifier(text, name))
+        })
         && !reaching.iter().any(|name| {
             test_texts(test).any(|text| mentions_identifier(text, name))
                 || test.imports.iter().any(|import| import.imported == *name)

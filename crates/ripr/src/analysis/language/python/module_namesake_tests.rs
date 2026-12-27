@@ -92,3 +92,60 @@ fn a_module_name_that_may_run_the_nested_function_keeps_the_credit() -> Result<(
     }
     Ok(())
 }
+
+/// #22130 review: the enclosing definition itself leaves the nested function,
+/// or the way to it, in a name the module reads later.
+#[test]
+fn a_name_the_enclosing_definition_fills_keeps_the_credit() -> Result<(), String> {
+    let cached = FACTORY.replace("    return app\n", "    CACHE['x'] = app\n    return app\n");
+    let global = FACTORY
+        .replace("    def app", "    global INNER\n    def app")
+        .replace("    return app\n", "    INNER = app\n");
+    let kept = SERVER.replace("class Server:", "class Server(Base):");
+    for (lib, module, test) in [
+        (
+            format!("CACHE = {{}}\n\n\n{cached}make(str)\n\n\n"),
+            "def app(environ):\n    return CACHE['x'](environ)\n",
+            "assert lib.app({}) == '{}'",
+        ),
+        (
+            format!("INNER = None\n\n\n{global}make(str)\n\n\n"),
+            "def app(environ):\n    return INNER(environ)\n",
+            "assert lib.app({}) == '{}'",
+        ),
+        (
+            format!(
+                "MADE = []\n\n\ndef keep(f):\n    MADE.append(f)\n    return f\n\n\n@keep\n{FACTORY}"
+            ),
+            "def app(environ):\n    return MADE[0](str)(environ)\n",
+            "assert lib.app({}) == '{}'",
+        ),
+        (
+            format!("class Base:\n    pass\n\n\n{kept}"),
+            "def app(environ):\n    return Base.__subclasses__()[0]().run(str)(environ)\n",
+            "assert lib.app({}) == '{}'",
+        ),
+        (
+            FACTORY.to_string(),
+            PLAIN,
+            "assert lib.app() == 'main'\n    assert getattr(lib, 'ma' + 'ke')(str)({}) == '{}'",
+        ),
+    ] {
+        assert_ne!(
+            class_of(&lib, module, test)?,
+            ExposureClass::NoStaticPath,
+            "{lib}{module}"
+        );
+    }
+    // A function both of them call keeps nothing.
+    let shared = FACTORY.replace("    return app\n", "    log()\n    return app\n");
+    assert_eq!(
+        class_of(
+            &format!("def log():\n    return 'main'\n\n\n{shared}"),
+            "def app():\n    return log()\n",
+            "assert lib.app() == 'main'",
+        )?,
+        ExposureClass::NoStaticPath
+    );
+    Ok(())
+}
