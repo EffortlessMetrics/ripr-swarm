@@ -173,6 +173,20 @@ without order, so it over-approximates). A comparison or `is` operand, an
 attribute base (`name.__name__`), an arithmetic operand, an unused assignment
 and a name bound by a `lambda` or comprehension parameter inside it are not
 escapes.
+
+A loop or comprehension that iterates a module table also lets its entries
+escape (#19110). The first iterable in a comprehension resolves in the outer
+scope. Later iterables and the body see the comprehension's bindings. Storing
+a value into an attribute or subscript, selecting a conditional callee and
+supplying a parameter default also count. Defaults resolve in the defining
+scope, before the function binds its own parameters. A call or escaping use
+can refer to a chain of simple aliases, including an assignment expression.
+Each alias is followed at most once. Shadowed uses leave outer aliases unused.
+For this disclosure, `setattr(obj, "field", callback)` counts as an attribute
+store when the written field is known and the callback remains uniquely bound.
+A dynamic field or another opaque namespace writer keeps the binding unresolved.
+The ordinary credit checks continue to treat `setattr` as a dynamic writer.
+
 The referrer must be reached by a test: the test relates to the referrer
 directly, reaches it through the weak caller relation (`helper_owner_call`), or
 the referrer is a method that satisfies the same-class trigger above.
@@ -216,10 +230,20 @@ relates through that dunder (#13776, example 7):
    or constructs the class for `__init__` (`constructor_call`). For a caller
    that is not a dunder, the call itself must be on such a receiver: the class
    imported from the owner's module called through (`Parser.parse(`),
-   constructed inline (`Parser(...).parse(`), bound once to a local (`p =
+   constructed inline (`Parser(...).parse(`), bound to a local (`p =
    Parser(...)` then `p.parse(`), or a setup-hook or literal fixture instance
    of the class. A separate reference to the class beside `Other().parse()`
-   relates nothing (#18375). The nearest
+   relates nothing (#18375). The calls are read from the parsed body, so
+   `Parser(...)` and `.parse(` on separate lines are one call. Every binding
+   of a local receiver in the body must be a construction of the class. Any
+   other one withholds the relation, because the call may then run on another
+   object: a test parameter, a walrus, `for`, comprehension, `with`, tuple or
+   `except` target, an import, a `case` capture, a `global` declaration, or a
+   nested `def`, `class` or parameter of that name (#18332). `with
+   Parser(...) as p` counts among them, because `__enter__` may return
+   another object. The reading does
+   not follow order or scope, so a name reused in an unrelated comprehension
+   withholds it too. The nearest
    caller the test relates to is named in the `helper_owner_call: <caller>
    calls ...` evidence line.
 
@@ -373,7 +397,7 @@ read as written below.
 - `crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs`
 - `crates/ripr/src/analysis/language/python/tests.rs::unbound_dunder_reach_stage_is_unknown_while_ordinary_untested_owner_stays_no`
 - `fixtures/python_dunder_truthiness_foreign_import/`
-- `crates/ripr-contract/src/domain/language.rs::tests::static_limit_kind_wire_strings_are_stable`
+- `crates/ripr-contract/src/domain/language/tests.rs::static_limit_kind_wire_strings_are_stable`
 - `fixtures/python_transitive_reach_positive/`
 - `fixtures/python_transitive_reach_negative/`
 - `fixtures/python_public_method_helper_reach/` (same-class caller relation and row order)

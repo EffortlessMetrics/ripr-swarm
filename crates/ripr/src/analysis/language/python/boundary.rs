@@ -68,6 +68,8 @@ use crate::{
 use std::collections::BTreeMap;
 
 mod guarded_rebinding;
+mod later_rebinding;
+mod length_boundary;
 
 /// One strong related call to the owner with the literal value each bound
 /// parameter takes (an explicit argument or a literal default).
@@ -160,7 +162,9 @@ pub(super) enum BoundaryActivation {
     /// the boundary (#15287). Unlike `Unresolved`, the activating input is
     /// test-side text the analysis failed to read, not owner-internal state,
     /// so the finding fails closed; no repair target is named because the
-    /// unread input may already sit on the boundary.
+    /// unread input may already sit on the boundary. Table rows passed as
+    /// `f(*args)` read the same way when their items are known but the owner
+    /// keeps them from placing the boundary (#20516).
     UnreadInput,
     /// A starred pytest table cannot settle the selected return.
     UnplacedSplat,
@@ -347,7 +351,29 @@ pub(super) fn python_boundary_evidence(
             owner.qualified_name, condition
         );
     }
+    // Reading a table row passed as `f(*args)` (#20516) places inputs; it is
+    // no reason to trust an oracle when no input could be placed after all.
+    if evidence.activation == BoundaryActivation::Unresolved
+        && passes_table_rows(owner, related_candidates, focus)
+    {
+        evidence.activation = BoundaryActivation::UnreadInput;
+        evidence.discriminator = None;
+    }
     Some(evidence)
+}
+
+/// Whether a strong related test calls the owner with a parametrize row as
+/// its whole argument list.
+fn passes_table_rows(
+    owner: &PythonOwner,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> bool {
+    let constants = unrebound_constants(owner, related_candidates);
+    strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false)
+        .rows
+        .iter()
+        .any(|row| row.expansion.is_some_and(|case| case.whole_argument_list))
 }
 
 fn boundary_evidence_from_test_calls(
@@ -359,6 +385,18 @@ fn boundary_evidence_from_test_calls(
     focus: &PythonAssertionFocus,
 ) -> Option<PythonBoundaryEvidence> {
     let condition = predicate_condition(line_text);
+    if let Some(source) = owner_source
+        && let Some(read) = length_boundary::evidence(
+            line_text,
+            old_line_text,
+            owner,
+            source,
+            related_candidates,
+            focus,
+        )
+    {
+        return Some(read);
+    }
     let relational = relational_operators(&condition);
     let equality_gate = relational.is_empty();
     let (operators, old_equality_operands, negated) = if equality_gate {
@@ -549,7 +587,8 @@ fn boundary_evidence_from_test_calls(
                 && walk.is_none()
                 && !numeric_coercion_rebinding(source, owner, operand, &rows, small_bound)
                 && (split_off_boundary
-                    || !guarded_rebinding::never_runs(source, owner, operand, &rows))
+                    || (!guarded_rebinding::never_runs(source, owner, operand, &rows)
+                        && !later_rebinding::only_after_the_condition(source, owner, line_text)))
             {
                 // The owner rebinds the operand (a loop counter such as
                 // `start -= 1`), so the call argument does not stay the
@@ -2316,6 +2355,7 @@ type CaseArguments = Vec<(String, String)>;
 /// the element literals of list-like arguments, the key literals of dict
 /// arguments, and whether an explicit argument was a bare name the reader
 /// could not bind (#15287).
+/// Last, the item count of each list or tuple display (#20255).
 type BoundArguments = (
     BTreeMap<String, Binding>,
     CaseArguments,
@@ -2323,16 +2363,19 @@ type BoundArguments = (
     BTreeMap<String, Vec<String>>,
     bool,
     LoopArguments,
+    BTreeMap<String, usize>,
 );
 
 /// Owner parameters whose argument is a test `for`-loop name over a closed
 /// literal sequence, with the values it takes (#18201).
 type LoopArguments = Vec<(String, Vec<String>)>;
 
-/// The element literals and dict key literals one call binds, by parameter.
+/// The element literals, dict key literals and display item counts one call
+/// binds, by parameter.
 type ArgumentDisplays<'a> = (
     &'a BTreeMap<String, Vec<String>>,
     &'a BTreeMap<String, Vec<String>>,
+    &'a BTreeMap<String, usize>,
 );
 
 /// A literal binding for one owner parameter in one test call.
@@ -2348,6 +2391,8 @@ pub(super) struct Binding {
 pub(super) struct CaseExpansion {
     first: bool,
     statement_len: usize,
+    /// The case spells the call's whole argument list (`f(*args)`, #20516).
+    whole_argument_list: bool,
 }
 
 /// One analyzable call to the owner from a strong related test.
@@ -2367,6 +2412,9 @@ pub(super) struct CallRow {
     /// display (`d` in `score({"k": 2})`), for the `dict.get` fallback rule
     /// (#16203).
     pub(super) dict_keys: BTreeMap<String, Vec<String>>,
+    /// The item count of each owner parameter bound to a list or tuple
+    /// display, whatever its items are (`length_boundary.rs`, #20255).
+    pub(super) lengths: BTreeMap<String, usize>,
 }
 
 /// Owner calls from related tests whose strongest assertion is strong: the
@@ -2595,6 +2643,53 @@ fn candidate_call_rows(
                 }) {
                     continue;
                 }
+                // `f(*row)` over a table of argument lists is one written-out
+                // call per case (#20516).
+                if let Some(cases) = splat_case_arguments(candidate.test, arglist) {
+                    candidate_rows += 1;
+                    let line = first_line + text[..offset].matches('\n').count();
+                    let arglist_end =
+                        arglist.as_ptr().addr() - text.as_ptr().addr() + arglist.len();
+                    let text = call_line_text(text, offset, arglist_end + 1 - offset);
+                    for (index, (shown, arguments)) in cases.into_iter().enumerate() {
+                        // An item of the row is module-scope text, so no test
+                        // local or argname gives it a value.
+                        let bound = arguments.and_then(|arguments| {
+                            bind_call_arguments(
+                                owner,
+                                constants,
+                                candidate.test,
+                                skip,
+                                arguments,
+                                None,
+                                false,
+                            )
+                        });
+                        let Some((bindings, _, elements, dict_keys, unread_name, _, lengths)) =
+                            bound.filter(|(_, items, ..)| items.is_empty())
+                        else {
+                            gaps = true;
+                            unbound = true;
+                            continue;
+                        };
+                        unbound |= unread_name;
+                        rows.push(CallRow {
+                            expansion: Some(CaseExpansion {
+                                first: index == 0,
+                                statement_len: text.len(),
+                                whole_argument_list: true,
+                            }),
+                            file: candidate.test.file.clone(),
+                            line,
+                            text: format!("{text}{PARAMETRIZE_ROW_MARKER}{shown}]"),
+                            bindings,
+                            elements,
+                            dict_keys,
+                            lengths,
+                        });
+                    }
+                    continue;
+                }
                 let Some((
                     bindings,
                     case_arguments,
@@ -2602,6 +2697,7 @@ fn candidate_call_rows(
                     dict_keys,
                     mut unread_name,
                     loop_arguments,
+                    lengths,
                 )) = bind_call_arguments(
                     owner,
                     constants,
@@ -2641,16 +2737,33 @@ fn candidate_call_rows(
                                 })
                             })
                         });
+                        // A list the test also names elsewhere (`v.pop()`) may
+                        // not keep the row's item count (#20255).
+                        let measured: Vec<(String, String)> = case_arguments
+                            .iter()
+                            .filter(|(_, argname)| {
+                                length_boundary::named_once(&candidate.test.body_text, argname)
+                            })
+                            .cloned()
+                            .collect();
                         rows.extend(parametrize.cases.iter().enumerate().map(|(index, case)| {
-                            parametrize_case_row(
+                            let mut row = parametrize_case_row(
                                 &candidate.test.file,
                                 line,
                                 &text,
                                 &bindings,
-                                (&elements, &dict_keys),
+                                (&elements, &dict_keys, &lengths),
                                 &case_arguments,
                                 (index, case),
-                            )
+                            );
+                            for (parameter, argname) in &measured {
+                                row.lengths.extend(
+                                    case.get(argname)
+                                        .and_then(|value| length_boundary::display_length(value))
+                                        .map(|length| (parameter.clone(), length)),
+                                );
+                            }
+                            row
                         }));
                     }
                     _ => rows.extend(binding_sets.into_iter().map(|bindings| CallRow {
@@ -2661,6 +2774,7 @@ fn candidate_call_rows(
                         bindings,
                         elements: elements.clone(),
                         dict_keys: dict_keys.clone(),
+                        lengths: lengths.clone(),
                     })),
                 }
             }
@@ -2668,6 +2782,38 @@ fn candidate_call_rows(
     }
     gaps |= candidate_rows == 0;
     (rows, gaps, unbound)
+}
+
+/// Each parametrize case of a call whose whole argument list is `*NAME`, as
+/// the text to show and the arguments the case's list or tuple display spells
+/// out (`None` for a case with any other value). `None` when `NAME` is no
+/// argname of every case, or the test names it anywhere else and so may change
+/// the list before the call.
+fn splat_case_arguments<'t>(
+    test: &'t PythonTest,
+    arglist: &str,
+) -> Option<Vec<(String, Option<&'t str>)>> {
+    let name = arglist
+        .trim()
+        .trim_end_matches(',')
+        .strip_prefix('*')?
+        .trim();
+    let parametrize = test.parametrize.as_ref()?;
+    if !is_bare_name(name)
+        || !parametrize.binds(name)
+        || test_body_binds_local(test, name)
+        || case_name_may_be_rebound(&test.body_text, name)
+        || !length_boundary::named_once(&test.body_text, name)
+    {
+        return None;
+    }
+    let cases = parametrize.cases.iter().filter_map(|case| {
+        let value = case.get(name)?.trim();
+        let items = length_boundary::display_length(value)
+            .and_then(|_| value.get(1..value.len().checked_sub(1)?));
+        Some((format!("{name}={value}"), items))
+    });
+    Some(cases.collect())
 }
 
 /// The most call rows one call expands to across loop-driven arguments.
@@ -2833,6 +2979,7 @@ fn bind_call_arguments(
     let mut bindings = BTreeMap::new();
     let mut elements = BTreeMap::new();
     let mut dict_keys = BTreeMap::new();
+    let mut lengths = BTreeMap::new();
     let mut case_arguments = Vec::new();
     let mut unread_name = false;
     let mut loop_arguments = Vec::new();
@@ -2878,8 +3025,16 @@ fn bind_call_arguments(
         if let Some(keys) = super::call_variant::literal_dict_keys(value) {
             dict_keys.insert(name.clone(), keys);
         }
+        if let Some(length) = length_boundary::display_length(value) {
+            lengths.insert(name.clone(), length);
+        }
         if let Some(literals) = literal_elements(value) {
             elements.insert(name, literals);
+        } else if call_start.is_some_and(|start| {
+            super::test_local_literal::test_local_is_empty_display(test, value, start)
+        }) {
+            lengths.insert(name.clone(), 0);
+            elements.insert(name, Vec::new());
         } else if let Some(value) = literal_value(value)
             .or_else(|| super::integer_expression::folded_integer(value))
             .or_else(|| imported_constant_value(owner, constants, test, value))
@@ -2958,6 +3113,7 @@ fn bind_call_arguments(
         dict_keys,
         unread_name,
         loop_arguments,
+        lengths,
     ))
 }
 
@@ -3013,7 +3169,7 @@ fn parametrize_case_row(
     line: usize,
     text: &str,
     bindings: &BTreeMap<String, Binding>,
-    (elements, dict_keys): ArgumentDisplays<'_>,
+    (elements, dict_keys, lengths): ArgumentDisplays<'_>,
     case_arguments: &[(String, String)],
     (index, case): (usize, &BTreeMap<String, String>),
 ) -> CallRow {
@@ -3050,6 +3206,7 @@ fn parametrize_case_row(
         expansion: Some(CaseExpansion {
             first: index == 0,
             statement_len: text.len(),
+            whole_argument_list: false,
         }),
         file: file.to_path_buf(),
         line,
@@ -3057,6 +3214,7 @@ fn parametrize_case_row(
         bindings,
         elements,
         dict_keys,
+        lengths: lengths.clone(),
     }
 }
 

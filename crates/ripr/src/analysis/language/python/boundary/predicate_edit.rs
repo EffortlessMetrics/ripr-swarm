@@ -11,6 +11,8 @@ use crate::analysis::language::python::{
 };
 use rustpython_parser::ast::{Mod, Ranged, Stmt};
 
+mod equality_order;
+
 #[derive(Clone, Copy)]
 struct Comparison<'a> {
     left: &'a str,
@@ -53,6 +55,22 @@ fn if_condition(line: &str) -> Option<&str> {
         .map(str::trim)
 }
 
+pub(in crate::analysis::language::python) fn comparison_evidence(
+    edit: (usize, &str, &str),
+    sole_line: bool,
+    owner: &PythonOwner,
+    source: &str,
+    candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> Option<PythonBoundaryEvidence> {
+    if sole_line
+        && let Some(evidence) = equality_order::evidence(edit, owner, source, candidates, focus)
+    {
+        return Some(evidence);
+    }
+    same_result_gap(edit, owner, source, candidates, focus)
+}
+
 /// True when some call gives the old and the new comparison different results
 /// while the new operands are unequal: that call already sees the edit away
 /// from the boundary.
@@ -70,7 +88,7 @@ pub(super) fn splits_off_boundary(new: &str, old: Option<&str>, rows: &[CallRow]
 
 /// Return only an exclusion. A row which changes branch, or an unreadable
 /// path or call, leaves the other oracle and boundary rules in charge.
-pub(in crate::analysis::language::python) fn same_result_gap(
+fn same_result_gap(
     (line, new, old): (usize, &str, &str),
     owner: &PythonOwner,
     source: &str,
@@ -163,6 +181,19 @@ pub(in crate::analysis::language::python) fn same_result_gap(
             return None;
         }
     }
+    let observed_values = observed_arguments(&rows);
+    Some(PythonBoundaryEvidence {
+        activation: BoundaryActivation::Missing,
+        discriminator: Some(format!("({old_condition}) != ({new_condition})")),
+        observed_calls: Default::default(),
+        observed_values,
+        reason: format!(
+            "Every strong related call gives `{old_condition}` and `{new_condition}` the same truth value, so no observed input selects a different branch"
+        ),
+    })
+}
+
+fn observed_arguments(rows: &[CallRow]) -> Vec<ValueFact> {
     let mut observed_values = rows
         .iter()
         .flat_map(|row| {
@@ -179,15 +210,7 @@ pub(in crate::analysis::language::python) fn same_result_gap(
         })
         .collect();
     crate::analysis::classify::sort_value_facts(&mut observed_values);
-    Some(PythonBoundaryEvidence {
-        activation: BoundaryActivation::Missing,
-        discriminator: Some(format!("({old_condition}) != ({new_condition})")),
-        observed_calls: Default::default(),
-        observed_values,
-        reason: format!(
-            "Every strong related call gives `{old_condition}` and `{new_condition}` the same truth value, so no observed input selects a different branch"
-        ),
-    })
+    observed_values
 }
 
 /// Read only the straight-line prefix of a plain function up to the changed

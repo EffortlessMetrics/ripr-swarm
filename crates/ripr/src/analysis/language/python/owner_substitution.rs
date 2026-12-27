@@ -7,7 +7,9 @@
 //! forms in `static_limits.rs`; this module adds the forms that name the
 //! owner itself. It only takes credit away: [`stand_in_limit`] is asked once
 //! an assertion would credit the edit, and looks at the test that holds that
-//! assertion. A reading another rule already withheld (`bound_receiver_guard`
+//! assertion. For an edit inside a raise's arguments, which a spelled class
+//! name does not credit (#20640), [`every_strong_test_stand_in_limit`] names
+//! the limit instead of a test that never runs the raise. A reading another rule already withheld (`bound_receiver_guard`
 //! keeps `weakly_exposed` for a method replaced on its receiver) stands, and
 //! so does credit from a test that leaves the owner in place. The forms:
 //!
@@ -31,11 +33,11 @@
 //! and a module-level rebinding of an imported class. Those keep the earlier
 //! reading.
 
-use super::related_tests::{PythonHiddenCode, PythonRelatedCandidate};
+use super::related_tests::{PythonHiddenCode, PythonRelatedCandidate, strongest_rank};
 use super::sink_alignment::CreditedAssertion;
 use super::static_limits::PythonStaticLimit;
 use super::{PythonOwner, PythonTest};
-use crate::domain::{OwnerKind, StaticLimitKind};
+use crate::domain::{OracleStrength, OwnerKind, StaticLimitKind};
 
 /// The `mocked_module` limit when the test holding the `credited` assertion
 /// replaces `owner` in its body. Without a named assertion any related test
@@ -55,17 +57,41 @@ pub(super) fn stand_in_limit(
             })
         })
         .any(|test| body_replaces_owner(test, owner))
-        .then(|| PythonStaticLimit {
-            kind: StaticLimitKind::MockedModule,
-            evidence: format!(
-                "static_limit mocked_module: related test replaces `{}` before asserting on it",
-                owner.name
-            ),
-            missing: format!(
-                "Static limit `mocked_module`: the related Python test assigns or patches a stand-in over `{}`, so its assertion reads the stand-in; static evidence cannot tell whether any test runs the changed code.",
-                owner.name
-            ),
-        })
+        .then(|| replaced_owner_limit(owner))
+}
+
+/// The `mocked_module` limit when no assertion is credited and every strong
+/// related test replaces `owner` in its body, so no test runs the edit. One
+/// strong test that leaves the owner in place can be strengthened, and the
+/// finding keeps the reading it had.
+pub(super) fn every_strong_test_stand_in_limit(
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    owner: &PythonOwner,
+) -> Option<PythonStaticLimit> {
+    let mut strong = related_candidates
+        .iter()
+        .filter(|candidate| candidate.relation.uses_oracle())
+        .map(|candidate| candidate.test)
+        .filter(|test| strongest_rank(test) >= OracleStrength::Strong.rank())
+        .peekable();
+    strong.peek()?;
+    strong
+        .all(|test| body_replaces_owner(test, owner))
+        .then(|| replaced_owner_limit(owner))
+}
+
+fn replaced_owner_limit(owner: &PythonOwner) -> PythonStaticLimit {
+    PythonStaticLimit {
+        kind: StaticLimitKind::MockedModule,
+        evidence: format!(
+            "static_limit mocked_module: related test replaces `{}` before asserting on it",
+            owner.name
+        ),
+        missing: format!(
+            "Static limit `mocked_module`: the related Python test assigns or patches a stand-in over `{}`, so its assertion reads the stand-in; static evidence cannot tell whether any test runs the changed code.",
+            owner.name
+        ),
+    }
 }
 
 /// Whether `test`'s body replaces `owner` by one of the forms above.

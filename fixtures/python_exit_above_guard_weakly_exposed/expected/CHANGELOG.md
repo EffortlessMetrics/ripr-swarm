@@ -1,5 +1,18 @@
 # Golden Output Changes
 
+## Pending — python_exit_above_guard_weakly_exposed (3)
+
+Reason:
+RIPR-SPEC-0260: the reason no longer says no input satisfies the guard, which the observed input 95 does (#17848)
+
+Command:
+`cargo xtask goldens bless python_exit_above_guard_weakly_exposed --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
 ## Pending — python_exit_above_guard_weakly_exposed (1)
 
 Reason:

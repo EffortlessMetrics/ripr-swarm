@@ -210,7 +210,17 @@ pub(super) fn gap_record_comment_json(
         "grip_class": record.evidence_class.as_str(),
         "severity": "warning",
         "reason": why,
-        "missing_discriminator": repair_route.changed_behavior.as_deref().or(repair_route.assertion_shape.as_deref()),
+        // A preview route's own missing check comes first; its changed
+        // behavior restates the change (#20338).
+        "missing_discriminator": repair_route
+            .missing_discriminator
+            .as_deref()
+            .filter(|check| {
+                crate::output::gap_decision_ledger::is_preview_source_language(&record.language)
+                    && !check.trim().is_empty()
+            })
+            .or(repair_route.changed_behavior.as_deref())
+            .or(repair_route.assertion_shape.as_deref()),
         "suggested_test": {
             "intent": repair_intent(&repair_route.route_kind),
             "candidate_values": [],
@@ -248,6 +258,14 @@ pub(super) fn gap_record_comment_json(
         && let Some(object) = value.as_object_mut()
     {
         object.insert("seam_id".to_string(), json!(seam_id));
+    }
+    if let Some(expression) = anchor.changed_expression.as_deref()
+        && let Some(object) = value.as_object_mut()
+    {
+        object.insert(
+            "changed_source".to_string(),
+            json!({ "expression": expression, "owner": anchor.owner.as_deref() }),
+        );
     }
     if let Some(projection) = causal_projection
         && let Some(object) = value.as_object_mut()
@@ -289,13 +307,22 @@ pub(super) fn seam_claimed_dedupe_keys(
 }
 
 pub(super) fn gap_record_suppressed_json(record: &GapRecord, reason: &str, message: &str) -> Value {
-    json!({
+    let mut row = json!({
         "gap_id": gap_record_id(record),
         "file": record.anchor.as_ref().and_then(|anchor| anchor.file.clone()),
         "line": record.anchor.as_ref().and_then(|anchor| anchor.line),
         "reason": reason,
         "message": message,
-    })
+    });
+    // An already-observed record asks for nothing; the digest reads this to
+    // keep it out of the manual-review count (#20330).
+    if record.gap_state == crate::domain::EvidenceState::AlreadyObserved.as_str() {
+        row["gap_state"] = json!(record.gap_state);
+    }
+    if let Some(summary) = record.finding_summary.as_ref() {
+        row["finding"] = json!(summary);
+    }
+    row
 }
 
 pub(super) fn gap_record_dedupe_key(record: &GapRecord) -> Option<&str> {
@@ -724,9 +751,31 @@ pub(super) fn analysis_scope_json(scope: &ReviewCommentsAnalysisScope) -> Value 
             scope
                 .excluded_languages
                 .iter()
-                .map(|row| row.to_json_value())
+                .map(|(row, _)| row.to_json_value())
                 .collect::<Vec<_>>()
         );
+        // Only the changed production files admitted to Rust seam extraction are
+        // reviewed here. Immediate callers and gap-ledger anchors are different scopes.
+        let mut counts = serde_json::Map::new();
+        if !scope.changed_production_files.is_empty() {
+            counts.insert(
+                "rust".into(),
+                json!({
+                    "reviewed_changed_production_files": scope.changed_production_files.len(),
+                    "unsupported_changed_files": 0,
+                }),
+            );
+        }
+        for (row, changed_files) in &scope.excluded_languages {
+            counts.insert(
+                row.label.clone(),
+                json!({
+                    "reviewed_changed_production_files": 0,
+                    "unsupported_changed_files": changed_files,
+                }),
+            );
+        }
+        value["diff_review_file_counts"] = Value::Object(counts);
     }
     if !scope.parser_declined_files.is_empty() {
         value["parser_declined_files"] = json!(scope.parser_declined_files);
@@ -734,6 +783,7 @@ pub(super) fn analysis_scope_json(scope: &ReviewCommentsAnalysisScope) -> Value 
     if !scope.absent_changed_files.is_empty() {
         value["absent_changed_files"] = json!(scope.absent_changed_files);
     }
+    scope.config_scope.insert_into(&mut value);
     value
 }
 

@@ -59,7 +59,14 @@ Role is derived from authoritative context in priority order:
    Autodiscovered targets live under `tests/`/`benches/` by construction,
    so `autotests = false` / `autobenches = false` need no separate
    handling; malformed manifests yield no targets and layout keeps
-   applying (fail-closed toward production);
+   applying (fail-closed toward production).
+   A changed `src/` module at or below the directory of a `[[bench]]` root
+   its own package declares there is `bench_evidence` too when only that
+   package's evidence roots compile it (#21212). The package's module walk
+   must be complete and must not reach the module from a library or binary
+   root, no other package may reach it through a `#[path]` or `include!`
+   edge ripr can resolve, and the package must have no build script and no
+   `[[test]]` root in that directory. Anything else keeps the layout rule;
 3. package layout: `tests/` anywhere and a `tests.rs` stem (matching
    the pre-existing contracts); `xtask/`, non-source directories, and
    files without a `src` component (the full pre-#3283 repo production
@@ -813,7 +820,7 @@ refusal controls also run in a plain child, so an ambient coverage wrapper canno
 satisfy their negative assertions. Production provider admission and #11545's remaining
 source/configuration and corpus scope are unchanged.
 
-`analysis/workspace/source_role.rs` unit tests pin the layout rules,
+`crates/ripr/src/analysis/workspace/source_role/tests.rs` unit tests pin the layout rules,
 Cargo-autodiscovery shapes, override priority, windows normalization,
 the seeding/evidence partition, and the cargo-fuzz harness test-evidence
 rule (`cargo_fuzz_harness_is_test_evidence_even_when_declared_as_a_bin`). `analysis/workspace/cargo_targets.rs`

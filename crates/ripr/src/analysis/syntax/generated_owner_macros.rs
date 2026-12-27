@@ -189,6 +189,32 @@ pub(crate) fn generated_owner_invocation_start(
     Some(call.syntax().text_range().start().into())
 }
 
+/// Byte range of the bounded owner-macro definition's transcriber in
+/// `source`. An unindexed `fn` spelling inside it is the template, not a
+/// rival definition of the generated owner (#19550).
+pub(crate) fn generated_owner_macro_template_span(
+    source: &str,
+    line: usize,
+    name: &str,
+) -> Option<std::ops::Range<usize>> {
+    let expansion = expand_owner_macro_at(source, line)?;
+    if expansion.owner_name != name {
+        return None;
+    }
+    let parse = parse_clean_source_file(source)?;
+    let root = parse.tree();
+    let definition = root
+        .syntax()
+        .descendants()
+        .filter_map(ast::MacroRules::cast)
+        .find(|rule| {
+            rule.name()
+                .is_some_and(|rule_name| rule_name.text() == expansion.macro_name)
+        })?;
+    let (_, transcriber) = single_arm(&definition)?;
+    let range = transcriber.text_range();
+    Some(range.start().into()..range.end().into())
+}
 /// [`expand_owner_macro_at`] for the same file with the invocation on
 /// `line` replaced by `invocation` (the old side of a one-line edit). The
 /// rest of the source, the definition included, is read as it is now, so a

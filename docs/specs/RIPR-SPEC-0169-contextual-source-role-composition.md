@@ -91,7 +91,7 @@ file occurrence under a closed rule set:
   non-root owner, repeated owner file, disagreeing declaration, owner already
   in the ambiguous set, or unresolved include limitation anywhere in the index
   stays ambiguous. Test: `target_root_exemption_conjuncts_each_fail_closed`
-  in `facts/role_composition.rs`. Non-claim: crate-root detection (`CrateRoots`) ignores
+  in `crates/ripr/src/analysis/facts/role_composition/tests.rs`. Non-claim: crate-root detection (`CrateRoots`) ignores
   `autobins`/`autotests`/`autobenches`/`autoexamples = false`, so a disabled
   autodiscovered layout file is still treated as a root.
 - **Role agreement is not unique execution context.** Retain every approved
@@ -124,7 +124,7 @@ file occurrence under a closed rule set:
   `non_complementary_cfg_module_declarations_stay_ambiguous`,
   `cfg_test_pair_stays_ambiguous` and
   `other_attributes_do_not_merge_distinct_module_identities` in
-  `facts/role_composition.rs`.
+  `crates/ripr/src/analysis/facts/role_composition/tests.rs`.
 - **Unknown fails closed.** Ambiguous module ownership (two claiming
   parents, or both default layouts present), cyclic or depth-bounded chains,
   conflicting module/include contexts, dynamic or conditionally introduced

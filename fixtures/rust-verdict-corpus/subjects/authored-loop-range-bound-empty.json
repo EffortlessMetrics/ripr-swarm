@@ -1,0 +1,17 @@
+{
+  "subject_id": "authored-loop-range-bound-empty",
+  "origin": "authored",
+  "version_label": "authored 2026-12-19 for #11972 (RIPR-SPEC-0370 range-bound pins)",
+  "license": "MIT OR Apache-2.0",
+  "shared_corpus": null,
+  "retained_files": [
+    {
+      "path": "Cargo.toml",
+      "sha256": "eddad420260d762fa23d663666edba0f3268d9d3f01eeadca213dbd1cafd6e54"
+    },
+    {
+      "path": "src/lib.rs",
+      "sha256": "e3af22ee80c5016a9d77711cdf3930f25c2107c242cbeab5571c668c6e8ea5da"
+    }
+  ]
+}
