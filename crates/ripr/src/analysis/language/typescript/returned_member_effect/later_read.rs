@@ -20,14 +20,16 @@ const REF_MAKERS: &[&str] = &["ref", "shallowRef", "computed"];
 /// Where a changed ref write can be seen, when the owner proves it.
 ///
 /// `old_file` gives the file before the edit and the line a removed text stood
-/// on. A replaced line has to be a whole statement there too. A deleted line
-/// is read in that file, where it still runs: another line of the same edit
-/// may have been its reader.
-pub(crate) fn later_read_scope<'s>(
+/// on. A replaced or deleted line is read there too, where it still runs:
+/// another line of the same edit may have been its reader.
+pub(crate) fn later_read_scope<'s, F>(
     owner: OwnerPlace<'_>,
     change: ChangedText<'_>,
-    old_file: &dyn Fn(&str, Option<usize>) -> Option<(&'s str, usize)>,
-) -> Option<EffectScope> {
+    old_file: F,
+) -> Option<EffectScope>
+where
+    F: Fn(&str, Option<usize>) -> Option<(&'s str, usize)>,
+{
     if change.line <= owner.start_line || change.line > owner.end_line {
         return None;
     }
@@ -45,7 +47,7 @@ pub(crate) fn later_read_scope<'s>(
     if on_disk == change.text.trim() {
         if let Some(old) = change.old {
             let (source, line) = old_file(old, None)?;
-            written_at(owner.file, source, line, &target).then_some(())?;
+            read_file(owner.file, source, 1, line, &target, false)?;
         }
         return read_file(
             owner.file,
@@ -139,21 +141,6 @@ impl<'a> Visit<'a> for DeclaredNames {
     }
 }
 
-/// Whether `line` of `source` is one whole statement that writes `target`.
-fn written_at(file: &Path, source: &str, line: usize, target: &str) -> bool {
-    let Some(written) = line_span(source, line) else {
-        return false;
-    };
-    let target = target.to_string();
-    parse_on_worker(file, source, move |file, source, allocator| {
-        let parsed = oxc_parser::Parser::new(allocator, source, source_type_for(file)).parse();
-        !parsed.panicked
-            && parsed.errors.is_empty()
-            && WholeWrite::found(&parsed.program, written, &target)
-    })
-    .unwrap_or(false)
-}
-
 /// Finds a write that is a statement of its own in a block. The line alone
 /// cannot show it: `count.value = on` may go on with `? a() : b()` on the next
 /// line, be the value of an arrow function, or be all of an `if` without
@@ -228,7 +215,7 @@ fn line_ref_write(file: &Path, line: &str) -> Option<String> {
 /// The ref a statement writes a plain value to, and nothing else.
 fn plain_ref_write(statement: &ExpressionStatement<'_>) -> Option<String> {
     match &statement.expression {
-        Expression::AssignmentExpression(assignment) if is_value(&assignment.right) => {
+        Expression::AssignmentExpression(assignment) if is_plain(&assignment.right) => {
             match &assignment.left {
                 oxc_ast::ast::AssignmentTarget::StaticMemberExpression(member) => {
                     ref_value(member).map(|name| name.name.to_string())
@@ -243,6 +230,51 @@ fn plain_ref_write(statement: &ExpressionStatement<'_>) -> Option<String> {
             _ => None,
         },
         _ => None,
+    }
+}
+
+/// A value whose reading cannot throw or run code: deleting it with the write
+/// then changes nothing but the ref. `name.value` is one only when `name` is a
+/// ref of the owner, which [`later_read`] checks.
+fn is_plain(value: &Expression<'_>) -> bool {
+    use oxc_syntax::operator::{BinaryOperator, UnaryOperator};
+    match untyped(value) {
+        Expression::StaticMemberExpression(member) => ref_value(member).is_some(),
+        Expression::BinaryExpression(binary) => {
+            !matches!(
+                binary.operator,
+                BinaryOperator::In | BinaryOperator::Instanceof
+            ) && is_plain(&binary.left)
+                && is_plain(&binary.right)
+        }
+        Expression::LogicalExpression(logical) => {
+            is_plain(&logical.left) && is_plain(&logical.right)
+        }
+        Expression::ConditionalExpression(conditional) => {
+            is_plain(&conditional.test)
+                && is_plain(&conditional.consequent)
+                && is_plain(&conditional.alternate)
+        }
+        Expression::UnaryExpression(unary) => {
+            unary.operator != UnaryOperator::Delete && is_plain(&unary.argument)
+        }
+        Expression::TemplateLiteral(template) => template.expressions.iter().all(is_plain),
+        Expression::ArrayExpression(array) => array
+            .elements
+            .iter()
+            .all(|element| element.as_expression().is_some_and(is_plain)),
+        Expression::ObjectExpression(object) => {
+            object.properties.iter().all(|property| match property {
+                ObjectPropertyKind::ObjectProperty(property) => {
+                    !property.computed
+                        && property.kind == oxc_ast::ast::PropertyKind::Init
+                        && is_plain(&property.value)
+                }
+                ObjectPropertyKind::SpreadProperty(_) => false,
+            })
+        }
+        Expression::Identifier(_) => true,
+        other => is_literal(other),
     }
 }
 
@@ -469,6 +501,7 @@ enum UnitValue<'p> {
     Function,
     /// `computed(() => ..)` and `computed({ get, set })`.
     Derived {
+        getter: Span,
         setter: Option<Setter<'p>>,
     },
     /// `ref(false)`: made here, from a value nothing else holds.
@@ -566,7 +599,14 @@ fn later_read<'p>(
         UnitValue::Ref => {}
         UnitValue::Derived {
             setter: Some(setter),
+            ..
         } => {
+            if uses
+                .within(setter.span)
+                .any(|found| found.kind == UseKind::Value && !is_ref(&found.name))
+            {
+                return None;
+            }
             for statement in &setter.body.statements {
                 let Statement::ExpressionStatement(statement) = statement else {
                     return None;
@@ -623,6 +663,7 @@ fn later_read<'p>(
         }
         UnitValue::Derived {
             setter: Some(setter),
+            ..
         } if place.inside(setter.span) => {
             if after_write(&uses, setter.span, place.target, written_until, &shown) {
                 return None;
@@ -654,9 +695,25 @@ fn later_read<'p>(
             nearest.push(unit.name.clone());
         }
     }
-    if runs
-        .values()
-        .any(|(span, at, until)| after_write(&uses, *span, *at, *until, &shown))
+    // A function that runs the write, and runs it before on the way there, may
+    // read what the earlier run left.
+    let runs_before = |span: Span, at: u32| {
+        uses.within(span).any(|found| {
+            found.at < at
+                && (found.kind == UseKind::Call && runs.contains_key(&found.name)
+                    || found.kind == UseKind::Assign && setters.contains(&found.name))
+        })
+    };
+    // What the written value reads has to be a ref: a `computed` runs code.
+    let reads_code = uses
+        .uses
+        .iter()
+        .filter(|found| place.target <= found.at && found.at < written_until)
+        .any(|found| found.kind == UseKind::Value && !is_ref(&found.name));
+    if reads_code
+        || runs.values().any(|(span, at, until)| {
+            after_write(&uses, *span, *at, *until, &shown) || runs_before(*span, *at)
+        })
     {
         return None;
     }
@@ -668,30 +725,34 @@ fn later_read<'p>(
             .map(|(key, _)| key.clone())
             .collect()
     };
-    // A function shows the write when it reads a shown name, itself or in a
-    // function it calls. One that only overwrites the refs shows nothing.
+    // A name shows the write when it is the ref, a `computed` whose getter
+    // reads a name that shows it, or a function that does, itself or in a
+    // function it calls. A `computed` that names the ref only in its setter
+    // shows nothing, and neither does a function that only overwrites it.
     let is_function =
         |name: &str| unit(name).is_some_and(|unit| matches!(unit.value, UnitValue::Function));
-    let showing = grow(
-        shown.iter().filter(|name| !is_function(name)).cloned(),
-        &units,
-        |unit, showing| {
-            uses.within(unit.span).any(|found| {
-                showing.contains(&found.name) && !(found.overwrites && is_ref(&found.name))
-            })
-        },
-    );
-    // A function whose returned value holds what the write left.
-    let answering = grow(
-        shown.iter().filter(|name| !is_function(name)).cloned(),
-        &units,
-        |unit, answering| {
-            uses.in_returned(unit.span).any(|found| {
-                answering.contains(&found.name)
-                    && matches!(found.kind, UseKind::Value | UseKind::Call)
-            })
-        },
-    );
+    let refs = || shown.iter().filter(|name| is_ref(name)).cloned();
+    let reader = |unit: &Unit<'_>| match unit.value {
+        UnitValue::Derived { getter, .. } => getter,
+        _ => unit.span,
+    };
+    let showing = grow(refs(), &units, |unit, showing| {
+        uses.within(reader(unit)).any(|found| {
+            showing.contains(&found.name) && !(found.overwrites && is_ref(&found.name))
+        })
+    });
+    // A name whose value holds what the write left: it returns a name that
+    // does, and writes none of them on the way.
+    let answering = grow(refs(), &units, |unit, answering| {
+        let holds = |found: &NameUse| {
+            answering.contains(&found.name) && matches!(found.kind, UseKind::Value | UseKind::Call)
+        };
+        uses.in_returned(reader(unit)).any(holds)
+            && uses
+                .within(reader(unit))
+                .filter(|found| shown.contains(&found.name))
+                .all(holds)
+    });
     let deferring = grow(std::iter::empty(), &units, |unit, deferring| {
         shown.contains(&unit.name) && uses.defers(unit.span, &shown, deferring)
     });
@@ -779,7 +840,10 @@ fn unit_value<'p>(value: &'p Expression<'p>) -> UnitValue<'p> {
         ("ref" | "shallowRef", Some(start)) if is_literal(start) || is_empty_value(start) => {
             UnitValue::Ref
         }
-        ("computed", Some(getter)) if is_function(getter) => UnitValue::Derived { setter: None },
+        ("computed", Some(getter)) if is_function(getter) => UnitValue::Derived {
+            getter: getter.span(),
+            setter: None,
+        },
         ("computed", Some(Expression::ObjectExpression(object))) => {
             accessor_pair(object).unwrap_or(UnitValue::Other)
         }
@@ -802,7 +866,7 @@ fn accessor_pair<'p>(object: &'p oxc_ast::ast::ObjectExpression<'p>) -> Option<U
         return None;
     };
     let mut setter = None;
-    let mut getter = false;
+    let mut getter = None;
     for property in [first, second] {
         let ObjectPropertyKind::ObjectProperty(property) = property else {
             return None;
@@ -814,7 +878,7 @@ fn accessor_pair<'p>(object: &'p oxc_ast::ast::ObjectExpression<'p>) -> Option<U
             static_key(&property.key)?.as_str(),
             untyped(&property.value),
         ) {
-            ("get", value) if is_function(value) => getter = true,
+            ("get", value) if is_function(value) => getter = Some(value.span()),
             ("set", Expression::ArrowFunctionExpression(arrow)) if !arrow.expression => {
                 setter = Some(Setter {
                     span: arrow.span,
@@ -830,7 +894,10 @@ fn accessor_pair<'p>(object: &'p oxc_ast::ast::ObjectExpression<'p>) -> Option<U
             _ => return None,
         }
     }
-    (getter && setter.is_some()).then_some(UnitValue::Derived { setter })
+    Some(UnitValue::Derived {
+        getter: getter?,
+        setter: Some(setter?),
+    })
 }
 
 // ---- The test side ----

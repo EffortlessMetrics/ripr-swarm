@@ -664,3 +664,115 @@ fn the_advice_names_no_member_that_answers_nothing() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Every test of a related file counts, whatever it asserts with.
+#[test]
+fn any_later_use_of_the_ref_keeps_the_credit() -> Result<(), String> {
+    let later = |name: &'static str, check: &str| {
+        let more = format!(
+            "\ntest('later', async () => {{\n  const {{ bump, count }} = useCount([])\n  bump()\n  {check}\n}})\n"
+        );
+        row(
+            name,
+            COUNT,
+            COUNT_WRITE,
+            COUNT_EDIT,
+            count_test("  const { bump } = useCount(log)\n  bump()\n") + &more,
+        )
+    };
+    check(
+        &[
+            later("a loose matcher", "expect(count.value).toBeGreaterThan(0)"),
+            later(
+                "a polled matcher",
+                "await vi.waitFor(() => expect(count.value).toBe(2))",
+            ),
+            later(
+                "a throw",
+                "if (count.value !== 2) throw new Error('not two')",
+            ),
+            later(
+                "a helper loaded while the test runs",
+                "const { run } = await import('./help')\n  expect(run()).toBe(2)",
+            ),
+        ],
+        "exposed",
+    )
+}
+
+/// Without the write its value is not read either, and that can show.
+#[test]
+fn a_write_whose_value_may_throw_or_run_code_keeps_the_credit() -> Result<(), String> {
+    let write = |name: &'static str, from: &'static str, owner: String| Row {
+        name,
+        owner,
+        from,
+        to: "",
+        test: count_test("  const { bump } = useCount(log)\n  bump({})\n"),
+    };
+    check(
+        &[
+            write(
+                "a member of a value the caller gives",
+                "      count.value = data.user.id\n",
+                COUNT
+                    .replace("const bump = () => {", "const bump = (data: any) => {")
+                    .replace(
+                        COUNT_WRITE,
+                        "    try {\n      count.value = data.user.id\n    } catch {\n      log_.push('bad')\n    }\n",
+                    ),
+            ),
+            write(
+                "a computed that runs code",
+                "    count.value = size.value\n",
+                COUNT
+                    .replace(
+                        "  const log_ = log\n",
+                        "  const log_ = log\n  const size = computed(() => log_.push('size'))\n",
+                    )
+                    .replace(COUNT_WRITE, "    count.value = size.value\n"),
+            ),
+            write(
+                "a function that ran itself before the write",
+                COUNT_WRITE,
+                COUNT.replace("const bump = () => {", "const bump = (n?: any) => {").replace(
+                    COUNT_WRITE,
+                    "    if (n) bump()\n    log_.push(String(count.value))\n    count.value = next\n",
+                ),
+            ),
+        ],
+        "exposed",
+    )?;
+    check(
+        &[write(
+            "a value read from another ref",
+            "    count.value = size.value + 1\n",
+            COUNT
+                .replace(
+                    "  const log_ = log\n",
+                    "  const log_ = log\n  const size = ref<number>(1)\n",
+                )
+                .replace("ref(0)", "ref<number>(0)")
+                .replace(COUNT_WRITE, "    count.value = size.value + 1\n"),
+        )],
+        "weakly_exposed",
+    )
+}
+
+/// `model` names `draft` only in its setter, and `reset` answers its own
+/// value: a test that asserts either passes on both versions.
+#[test]
+fn the_advice_names_a_member_that_holds_the_written_value() -> Result<(), String> {
+    let owner = "import { computed, ref } from 'vue'\n\nexport function useDraft(query: { value: boolean }, log: string[]) {\n  const draft = ref(false)\n  const model = computed({\n    get: () => query.value,\n    set: (v: boolean) => {\n      draft.value = v\n    },\n  })\n  function toggle() {\n    model.value = true\n    log.push('t')\n  }\n  function reset() {\n    draft.value = false\n    return draft.value\n  }\n  function shown() {\n    return draft.value\n  }\n  return { model, toggle, reset, shown }\n}\n";
+    let test = "import { expect, test } from 'vitest'\nimport { useDraft } from '../src/m'\n\ntest('model', () => {\n  expect(useDraft({ value: true }, []).model.value).toBe(true)\n})\n\ntest('logs', () => {\n  const log: string[] = []\n  const { toggle } = useDraft({ value: false }, log)\n  toggle()\n  expect(log.length).toBe(1)\n})\n";
+    for (from, to) in [
+        ("      draft.value = v\n", "      draft.value = !v\n"),
+        ("    model.value = true\n", "    model.value = false\n"),
+    ] {
+        let missing = finding(owner, from, to, test)?["missing"].to_string();
+        if !missing.contains("Assert `shown` after the call to `toggle`.") {
+            return Err(missing);
+        }
+    }
+    Ok(())
+}

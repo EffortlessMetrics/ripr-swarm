@@ -185,30 +185,24 @@ pub(crate) fn add_inherited_owner_mocks(
     }
 }
 
-/// Whether a test file that names no owner call ripr relates to an assertion
-/// still loads the owner's module: through a helper, a component, or a mount
-/// of its own (#21299). Its assertions may see an edit no related test sees.
+/// Whether a test file other than `read_files` loads `owner_module`: through a
+/// helper, a component, or a mount of its own (#21299). Its assertions may see
+/// an edit the files in `read_files` do not.
 ///
 /// An import that cannot be resolved counts when its last segment is the
 /// owner module's name. A single-file component (`.vue`, `.svelte`) is not
 /// read, so a test that loads one counts too, and so does a test that loads a
 /// module by a computed path.
-pub(crate) fn owner_runs_in_other_tests(
-    owner: &TypeScriptOwner,
+pub(crate) fn module_loaded_by_other_tests(
+    owner_module: &str,
     all_tests: &[TypeScriptTest],
-    candidates: &[TypeScriptRelatedCandidate<'_>],
+    read_files: &HashSet<&Path>,
     inputs: &ModuleGraphInputs<'_>,
 ) -> bool {
-    let read_as_related: HashSet<&Path> = candidates
-        .iter()
-        .filter(|candidate| candidate.relation.uses_oracle())
-        .map(|candidate| candidate.test.file.as_path())
-        .collect();
     let graph = ModuleGraph::new(inputs);
-    let owner_module = normalized_module_path(&owner.file);
     let mut seen: HashSet<String> = all_tests
         .iter()
-        .filter(|test| !read_as_related.contains(test.file.as_path()))
+        .filter(|test| !read_files.contains(test.file.as_path()))
         .map(|test| normalized_module_path(&test.file))
         .collect();
     let mut queue: Vec<String> = seen.iter().cloned().collect();
@@ -234,7 +228,7 @@ pub(crate) fn owner_runs_in_other_tests(
                         queue.push(next);
                     }
                 }
-                Edge::Opaque(text) if unresolved_specifier_tail_matches(&text, &owner_module) => {
+                Edge::Opaque(text) if unresolved_specifier_tail_matches(&text, owner_module) => {
                     return true;
                 }
                 Edge::Outside | Edge::Opaque(_) => {}
@@ -242,6 +236,21 @@ pub(crate) fn owner_runs_in_other_tests(
         }
     }
     false
+}
+
+/// Whether a test file loads a module other than by a static import, so its
+/// import list does not show all the code its tests run.
+pub(crate) fn loads_modules_dynamically(source: &str) -> bool {
+    has_computed_module_load(source)
+        || ["import", "require", "importActual", "importMock"]
+            .iter()
+            .any(|call| {
+                source.match_indices(call).any(|(at, _)| {
+                    source[at + call.len()..]
+                        .trim_start()
+                        .starts_with(['(', '<'])
+                })
+            })
 }
 
 /// `true` only when `mock`, declared in `test_file`, is shown to name a

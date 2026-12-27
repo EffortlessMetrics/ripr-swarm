@@ -10,6 +10,9 @@ tests = [
   "crates/ripr/tests/typescript_ref_write_later_read.rs::a_deleted_write_is_read_in_the_file_it_ran_in",
   "crates/ripr/tests/typescript_ref_write_later_read.rs::a_test_that_reaches_the_owner_through_other_code_keeps_the_credit",
   "crates/ripr/tests/typescript_ref_write_later_read.rs::the_advice_names_no_member_that_answers_nothing",
+  "crates/ripr/tests/typescript_ref_write_later_read.rs::any_later_use_of_the_ref_keeps_the_credit",
+  "crates/ripr/tests/typescript_ref_write_later_read.rs::a_write_whose_value_may_throw_or_run_code_keeps_the_credit",
+  "crates/ripr/tests/typescript_ref_write_later_read.rs::the_advice_names_a_member_that_holds_the_written_value",
 ]
 fixtures = [
   "fixtures/typescript_ref_write_unread",

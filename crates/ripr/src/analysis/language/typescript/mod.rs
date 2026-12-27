@@ -586,35 +586,48 @@ fn changed_owner_line_context<'a>(
 }
 
 /// What the Vue ref reader needs beyond the owner's current source (#21299).
-/// `None` for an owner that writes no `.value`, which skips the import walk.
-fn ref_write_facts(
+/// `None` for a file whose diff touches no `.value`.
+fn ref_write_facts<'a>(
     owner: &TypeScriptOwner,
-    all_tests: &[TypeScriptTest],
-    context: &OwnerLineContext<'_>,
+    all_tests: &'a [TypeScriptTest],
+    context: &OwnerLineContext<'a>,
     source: Option<&str>,
     changed: &crate::analysis::diff::ChangedFile,
-    module_graph: &offpath_mocks::ModuleGraphInputs<'_>,
-) -> Option<classifier::RefWriteFacts> {
+    module_graph: &'a offpath_mocks::ModuleGraphInputs<'a>,
+) -> Option<classifier::RefWriteFacts<'a>> {
     changed
         .added_lines
         .iter()
         .chain(&changed.removed_lines)
         .any(|line| line.text.contains(".value"))
         .then_some(())?;
-    let source = source.filter(|source| source.contains("ref(") || source.contains("Ref("))?;
+    let read_files: std::collections::HashSet<&'a Path> = context
+        .related_candidates
+        .iter()
+        .filter(|candidate| candidate.relation.uses_oracle())
+        .map(|candidate| candidate.test.file.as_path())
+        .collect();
+    let owner_module = normalized_module_path(&owner.file);
+    let answer = std::cell::OnceCell::new();
     Some(classifier::RefWriteFacts {
         old_source: comment_whitespace_only::reconstruct_old_source(
-            source,
+            source?,
             &changed.added_lines,
             &changed.removed_lines,
         ),
         removed_lines: changed.removed_lines.clone(),
-        runs_in_other_tests: offpath_mocks::owner_runs_in_other_tests(
-            owner,
-            all_tests,
-            &context.related_candidates,
-            module_graph,
-        ),
+        // The import walk reads every test file, so it waits until the rule
+        // would otherwise withdraw the credit.
+        loaded_by_other_tests: std::rc::Rc::new(move || {
+            *answer.get_or_init(|| {
+                offpath_mocks::module_loaded_by_other_tests(
+                    &owner_module,
+                    all_tests,
+                    &read_files,
+                    module_graph,
+                )
+            })
+        }),
     })
 }
 
