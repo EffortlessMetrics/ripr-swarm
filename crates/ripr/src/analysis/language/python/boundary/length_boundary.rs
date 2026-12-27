@@ -621,23 +621,43 @@ pub(super) fn expects_an_exception(
         .any(may_expect_an_exception)
 }
 
-/// Whether the call's own statement asserts that the call, by one of `names`,
-/// gives an empty result, and asserts nothing else.
-fn asserted_empty(row: &CallRow, names: &[String]) -> bool {
-    let statement = row
-        .expansion
-        .and_then(|case| row.text.get(..case.statement_len))
-        .unwrap_or(&row.text);
-    let Ok(Mod::Module(module)) =
-        parse_module_result(std::path::Path::new("t.py"), statement.trim())
-    else {
-        return false;
+/// The lines on which `test` calls the owner, by one of `names`, in an
+/// assertion that this call itself gives an empty result. A line that holds
+/// another call by such a name is left out: a row knows only its line.
+fn lines_asserted_empty(test: &PythonTest, names: &[String]) -> Vec<usize> {
+    let Ok(Mod::Module(module)) = parse_module_result(&test.file, &test.body_text) else {
+        return Vec::new();
     };
-    let [statement] = module.body.as_slice() else {
-        return false;
+    let named_line = |expr: &Expr| -> Option<usize> {
+        let Expr::Call(call) = expr else {
+            return None;
+        };
+        let called = match call.func.as_ref() {
+            Expr::Name(name) => name.id.as_str(),
+            Expr::Attribute(name) => name.attr.as_str(),
+            _ => return None,
+        };
+        let named = names
+            .iter()
+            .any(|name| name.rsplit('.').next() == Some(called));
+        let before = test.body_text.get(..usize::from(call.func.end()))?;
+        named.then(|| test.line + before.matches('\n').count())
     };
+    let mut called = Vec::new();
+    visit_exprs_in_statements(&module.body, &mut |expr| called.extend(named_line(expr)));
+    let mut lines = Vec::new();
+    visit_statements(&module.body, &mut |stmt| {
+        lines.extend(value_asserted_empty(stmt).and_then(named_line));
+    });
+    lines.retain(|line| called.iter().filter(|other| *other == line).count() == 1);
+    lines
+}
+
+/// `value` in `assert value is None`, `assert not value`,
+/// `self.assertIsNone(value)` or `self.assertFalse(value)`.
+fn value_asserted_empty(stmt: &Stmt) -> Option<&Expr> {
     let is_none = |expr: &Expr| matches!(expr, Expr::Constant(value) if value.value.is_none());
-    let value = match statement {
+    let value = match stmt {
         Stmt::Assert(assert) => match assert.test.as_ref() {
             Expr::UnaryOp(not) if not.op == ast::UnaryOp::Not => not.operand.as_ref(),
             Expr::Compare(is)
@@ -645,36 +665,27 @@ fn asserted_empty(row: &CallRow, names: &[String]) -> bool {
             {
                 is.left.as_ref()
             }
-            _ => return false,
+            _ => return None,
         },
-        Stmt::Expr(check) => match check.value.as_ref() {
-            Expr::Call(call) => match (call.func.as_ref(), call.args.first()) {
+        Stmt::Expr(check) => {
+            let Expr::Call(call) = check.value.as_ref() else {
+                return None;
+            };
+            match (call.func.as_ref(), call.args.first()) {
                 (Expr::Attribute(check), Some(value))
                     if ["assertIsNone", "assertFalse"].contains(&check.attr.as_str()) =>
                 {
                     value
                 }
-                _ => return false,
-            },
-            _ => return false,
-        },
-        _ => return false,
+                _ => return None,
+            }
+        }
+        _ => return None,
     };
-    let value = match value {
-        Expr::Await(wait) => wait.value.as_ref(),
-        value => value,
-    };
-    let Expr::Call(call) = value else {
-        return false;
-    };
-    let called = match call.func.as_ref() {
-        Expr::Name(name) => name.id.as_str(),
-        Expr::Attribute(name) => name.attr.as_str(),
-        _ => return false,
-    };
-    names
-        .iter()
-        .any(|name| name.rsplit('.').next() == Some(called))
+    match value {
+        Expr::Await(wait) => Some(wait.value.as_ref()),
+        value => Some(value),
+    }
 }
 
 fn may_expect_an_exception(test: &PythonTest) -> bool {
@@ -877,13 +888,16 @@ pub(super) fn evidence(
     {
         for candidate in related_candidates {
             let raises = may_expect_an_exception(candidate.test);
-            let names = candidate_call_names(owner, candidate, method_call);
+            let empty = lines_asserted_empty(
+                candidate.test,
+                &candidate_call_names(owner, candidate, method_call),
+            );
             let (rows, _, unread) =
                 candidate_call_rows(owner, &constants, candidate, method_call, skip, false);
             guard.settled_unread |= raises && unread;
             for row in &rows {
                 match row_length(row, &guard.parameter) {
-                    Some(length) if raises || asserted_empty(row, &names) => {
+                    Some(length) if raises || empty.contains(&row.line) => {
                         guard.settled.push(length)
                     }
                     None if raises => guard.settled_unread = true,

@@ -640,12 +640,24 @@ fn a_length_that_stays_out_and_raises_is_not_asked_for_again() -> Result<(), Str
         ("assert not CALL, \"six\"  # none", "exposed"),
         ("unittest.TestCase().assertIsNone(CALL)", "exposed"),
         ("unittest.TestCase().assertFalse(CALL, \"six\")", "exposed"),
+        ("assert (\n    CALL\n    is None\n)", "exposed"),
+        (
+            "assert not pick(\n    [1, 2, 3, 4, 5, 6]\n), (\n    \"six\"\n)",
+            "exposed",
+        ),
+        (
+            "unittest.TestCase().assertFalse(\n    CALL,\n    \"six\",\n)",
+            "exposed",
+        ),
         ("assert CALL is not False", "weakly_exposed"),
         // None of these asserts that the call gives an empty result.
         ("assert not CALL == 99", "weakly_exposed"),
         ("assert not CALL or True", "weakly_exposed"),
         ("assert print(CALL) is None", "weakly_exposed"),
         ("assert not print(CALL)", "weakly_exposed"),
+        ("assert not other.pick(CALL)", "weakly_exposed"),
+        ("assert not other.pick(\n    CALL\n)", "weakly_exposed"),
+        ("assert not other.pick(), CALL", "weakly_exposed"),
         (
             "unittest.TestCase().assertFalse(CALL == 99)",
             "weakly_exposed",
