@@ -2529,7 +2529,14 @@ fn ts_mask_typeof_consumed_owner_names(
 /// the identifiers around it. A `/` opens a regex literal where an operand is
 /// expected (at the start, or after an operator or opening punctuation);
 /// elsewhere it is division.
+///
+/// The answer depends on the text alone, and one test body is asked for once
+/// per owner, import and gate, so a run keeps it (#11613).
 pub(crate) fn ts_mask_literals_and_comments(text: &str) -> String {
+    super::related_tests::run_cached_mask(text, ts_mask_literals_and_comments_uncached)
+}
+
+fn ts_mask_literals_and_comments_uncached(text: &str) -> String {
     let prepared = super::literal_mask::prepare(text, None);
     ts_mask_lexically(
         &prepared.code,
@@ -8489,6 +8496,13 @@ struct DynamicImportBinding {
     source: String,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Bodies [`dynamic_import_namespace_bindings`] masked and scanned.
+    pub(super) static DYNAMIC_IMPORT_BODY_READS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 /// `const|let|var <name> = [await] import("<module>")` bindings in a test
 /// body. Located on the string/comment-masked body so text inside literals
 /// cannot fabricate a binding; the module source is then read from the same
@@ -8511,6 +8525,13 @@ fn dynamic_import_namespace_bindings(body_text: &str) -> Vec<DynamicImportBindin
             && chars[at..at + n].iter().collect::<String>() == word
             && chars.get(at + n).is_none_or(|c| !is_ident_char(*c))
     }
+    // Every binding read below spells the `import` callee, and masking only
+    // blanks text, so a body without the word has none. Most bodies do.
+    if !body_text.contains("import") {
+        return Vec::new();
+    }
+    #[cfg(test)]
+    DYNAMIC_IMPORT_BODY_READS.with(|count| count.set(count.get() + 1));
     let masked = ts_mask_literals_and_comments(body_text);
     // The receiver extraction reads original characters at masked character
     // offsets; a length divergence would mean an offset-mismatched masker,
@@ -12361,14 +12382,12 @@ fn classify_resolved_owner_once(
     });
     // #18936: a return replaced by a literal every related assertion on the
     // owner already expects; an assertion that held before holds after.
-    let returned_literal_expected = (strong_oracle_present
+    let return_pin_applies = strong_oracle_present
         && context.single_line_replacement
         && !context.cross_module_fan_in_limited
         && pin_facts.is_empty()
-        && lookup_change.is_none())
-    .then(|| returned_literal_pin(owner, line, line_text, old_line_text))
-    .flatten()
-    .filter(|change| {
+        && lookup_change.is_none();
+    let already_expected = |change: &ReturnedLiteralPin| {
         ts_returned_literal_already_expected(
             change,
             owner,
@@ -12378,7 +12397,11 @@ fn classify_resolved_owner_once(
             alias_map,
             workspace_root,
         )
-    });
+    };
+    let returned_literal_expected = return_pin_applies
+        .then(|| returned_literal_pin(owner, line, line_text, old_line_text))
+        .flatten()
+        .filter(already_expected);
     let returned_expression_unexercised = strong_oracle_present
         && !shape_has_its_own_rule
         && ts_returned_expression_unexercised(
@@ -12995,9 +13018,34 @@ fn classify_resolved_owner_once(
     // rule above that names the exact input to add (a collapsed conditional, a
     // dropped operand, an unentered arm) keeps its own text, still without a
     // discriminator every assertion already checks.
-    let literal_already_expected = returned_literal_expected.is_some();
-    let returned_literal_expected = returned_literal_expected
-        .filter(|_| !ladder_exposed || matches!(verdict.class, ExposureClass::Exposed));
+    let still_exposed = matches!(verdict.class, ExposureClass::Exposed);
+    let mut literal_already_expected = returned_literal_expected.is_some();
+    let mut returned_literal_expected =
+        returned_literal_expected.filter(|_| !ladder_exposed || still_exposed);
+    // A changed clause of the returned condition is read last: only when no
+    // other rule had anything to say about the line.
+    if ladder_exposed && still_exposed && return_pin_applies && !literal_already_expected {
+        returned_literal_expected = returned_clause_pin(owner, line, line_text, old_line_text)
+            .filter(already_expected)
+            // A worked-out result beats the assumption that the check passed
+            // before the edit: this one tells the two versions apart.
+            .filter(|_| {
+                super::direct_comparison::witness(
+                    owner,
+                    line,
+                    line_text,
+                    old_line_text,
+                    related_candidates,
+                    &predicate_activations,
+                    super::direct_comparison::Workspace {
+                        root: workspace_root,
+                        alias_map,
+                    },
+                )
+                .is_none()
+            });
+        literal_already_expected = returned_literal_expected.is_some();
+    }
     if ladder_exposed && let Some(change) = &returned_literal_expected {
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.observe_state = StageState::Weak;
@@ -13930,7 +13978,13 @@ fn classify_resolved_owner_once(
     {
         step
     } else if literal_already_expected && matches!(class, ExposureClass::WeaklyExposed) {
-        crate::domain::RETURNED_LITERAL_NEXT_STEP.to_string()
+        returned_literal_expected
+            .as_ref()
+            .map_or(
+                crate::domain::RETURNED_LITERAL_NEXT_STEP,
+                returned_literal_next_step,
+            )
+            .to_string()
     } else {
         match &class {
         ExposureClass::Exposed => {
