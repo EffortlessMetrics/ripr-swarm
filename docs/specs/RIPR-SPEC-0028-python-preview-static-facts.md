@@ -3898,27 +3898,35 @@ second import name such as `from shop import fee as real`, a helper, a
 decorator, the owner's module or another production function) all keep the
 existing reading.
 
-The test itself must spell a replaced name only as a call and spell no
-other imported name of the owner at all. A test that imports the owner
-again in its body, calls it through an attribute (`core.fee(10)`), binds
-the name again (`fee, n = core.fee, 10`), or names the owner under an
-import that is not replaced keeps its reading. So does a test that makes
-any other call besides `pytest.raises`, `pytest.approx`, `readouterr` and
-plain builtins, or spells another import of its module: a production
-function that calls the owner, a helper, or an object handed to the
-stand-in may reach the owner by its own route. The body may spell only replaced names, locals it binds itself, `pytest`,
-`capsys`, `capfd` and their members, exception classes and plain builtins:
-a module constant, a fixture parameter or any other object may reach the
-owner through a property, an operator or a subscripted callable. The same
-tests without the module-level replacement keep `exposed`.
+Nothing else in the module may rewire the replacement. A `def` or lambda
+whose defaults are plain literals keeps no state, so other code may call it;
+any other use of the name (`fee.configure_mock(side_effect=core.fee)`,
+`wire(fee)`), and any use at all of a class, a mock or a stand-in with a
+mutable default outside the tests read below, keeps the existing reading. So
+does a module whose setup or teardown functions, `pytest_*` functions, autouse
+fixtures, decorated functions or running top-level statements spell a name the
+module binds other than `pytest`, a plain mock and the replaced names, and one
+that spells `usefixtures` or `pytest_plugins`. An autouse fixture, a hook or a
+project import in a `conftest.py` above the test, or another file that assigns
+the name on the test module, may put the owner back and keeps the reading too.
+
+The test itself must be closed: every name its body reads is a replaced name
+being called, a local the body binds, `pytest.raises` or `pytest.approx`,
+`readouterr` of `capsys` or `capfd`, a plain builtin, a builtin exception or a
+parameter whose own `pytest.mark.parametrize` rows spell no module name. Any
+other parameter is a value from elsewhere whatever it is called, since `@pytest.mark.parametrize("value",
+[core.fee(10)])` gives the test the owner's result; so are a module name, an
+expression inside an f-string and a member of `self`, also one that shares the
+name of a local. The test may carry only `pytest.mark` decorators that spell
+no module name, and its class no base but `object` or `unittest.TestCase`. A
+test that is not closed keeps its reading, and the same tests without the
+module-level replacement keep `exposed`.
 
 Known limits, kept as the existing reading: a stand-in whose docstring or
 body names itself, a module that lists the name in `__all__`, and a
-replacement under `if True:` still read `exposed`. A `conftest.py` hook or
-another test file that assigns the owner back onto the module
-(`item.module.fee = core.fee`) is not read and gets the stand-in reading;
-so does a test whose only route to the owner is an autouse fixture or a
-`usefixtures` mark that prints or raises through production code.
+replacement under `if True:` still read `exposed`. A fixture that a plugin
+installs around every test, or an autouse fixture a test module imports by
+name, is not read and gets the stand-in reading.
 
 ## Missing branch input guidance (#10705)
 

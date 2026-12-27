@@ -72,9 +72,13 @@ fn diff(old: &str, new: &str) -> String {
     )
 }
 
-/// The findings for the edit `old` -> `new` of `size.py` under one test body.
-fn findings(old: &str, new: &str, test: &str) -> Result<Vec<Value>, String> {
+/// The findings for the edit `old` -> `new` of `size.py` under one test body,
+/// with a `conftest.py` beside it unless that is empty.
+fn findings(old: &str, new: &str, test: &str, conftest: &str) -> Result<Vec<Value>, String> {
     let scratch = Scratch::create()?;
+    if !conftest.is_empty() {
+        scratch.write("tests/conftest.py", conftest)?;
+    }
     scratch.write("size.py", new)?;
     scratch.write("tests/__init__.py", "")?;
     scratch.write("tests/test_size.py", &format!("import pytest\n{test}"))?;
@@ -101,13 +105,13 @@ fn findings(old: &str, new: &str, test: &str) -> Result<Vec<Value>, String> {
 }
 
 /// The finding on the changed line holding `text`.
-fn finding(old: &str, new: &str, text: &str, test: &str) -> Result<Value, String> {
+fn finding(old: &str, new: &str, text: &str, test: &str, conftest: &str) -> Result<Value, String> {
     let line = new
         .lines()
         .position(|line| line.contains(text))
         .map(|at| at + 1)
         .ok_or("the new source must hold the changed line")?;
-    findings(old, new, test)?
+    findings(old, new, test, conftest)?
         .into_iter()
         .find(|finding| finding["probe"]["line"].as_u64() == Some(line as u64))
         .ok_or_else(|| format!("no finding on line {line}"))
@@ -132,7 +136,16 @@ const CAPTURED: &str =
     "def test_f(capsys):\n    f('x')\n    assert capsys.readouterr().out == 'hey x\\n'\n";
 
 fn class_of(sources: (&str, &str), text: &str, test: &str) -> Result<String, String> {
-    let finding = finding(sources.0, sources.1, text, test)?;
+    class_beside(sources, text, test, "")
+}
+
+fn class_beside(
+    sources: (&str, &str),
+    text: &str,
+    test: &str,
+    conftest: &str,
+) -> Result<String, String> {
+    let finding = finding(sources.0, sources.1, text, test, conftest)?;
     Ok(finding["classification"].as_str().unwrap_or("").to_string())
 }
 
@@ -308,6 +321,53 @@ fn tests_that_reach_the_imported_owner_keep_credit() -> Result<(), String> {
     let class = class_of(FEE, "amount * 3", module)?;
     if class != "exposed" {
         return Err(format!("`size.f` is the owner: {class}"));
+    }
+    Ok(())
+}
+
+/// The assertion compares the stand-in with a value the owner gave, or code
+/// around the test hands the calls back to the owner. Real pytest fails each
+/// of these on the old source.
+#[test]
+fn tests_that_read_the_owner_beside_the_stand_in_keep_credit() -> Result<(), String> {
+    let head = "import size\nfrom size import f\n\n\ndef f(*args):\n    return 30\n\n\n";
+    let mocked =
+        "from unittest.mock import Mock\nimport size\nfrom size import f\n\nf = Mock()\n\n\n";
+    for module in [
+        format!(
+            "{head}@pytest.mark.parametrize('args, value', [(10, size.f(10))])\ndef test_f(args, value):\n    got = f(args)\n    assert got == value\n"
+        ),
+        format!(
+            "{head}class TestF:\n    result = size.f(10)\n\n    def test_f(self):\n        result = f(10)\n        assert result == 30\n        assert self.result == 30\n"
+        ),
+        format!(
+            "{mocked}@pytest.fixture(autouse=True)\ndef spy():\n    f.configure_mock(side_effect=size.f)\n\n\n{BOUND}"
+        ),
+    ] {
+        let class = class_of(FEE, "amount * 3", &module)?;
+        if class != "exposed" {
+            return Err(format!(
+                "the test notices the change: {class} for {module:?}"
+            ));
+        }
+    }
+    // A `conftest.py` that runs around every test may put the owner back; one
+    // that only offers a fixture does not.
+    let module = format!("{head}{BOUND}");
+    for (conftest, expected) in [
+        (
+            "import pytest\nimport size\n\n\n@pytest.fixture(autouse=True)\ndef put(request):\n    request.module.f = size.f\n",
+            "exposed",
+        ),
+        (
+            "import pytest\n\n\n@pytest.fixture\ndef amount():\n    return 10\n",
+            "weakly_exposed",
+        ),
+    ] {
+        let class = class_beside(FEE, "amount * 3", &module, conftest)?;
+        if class != expected {
+            return Err(format!("expected {expected}, got {class} for {conftest:?}"));
+        }
     }
     Ok(())
 }
