@@ -1,0 +1,221 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::facts"))]
+use super::{build_package_invisible_declaration_scan, module_may_be_declared_invisibly_reference};
+use crate::analysis::facts::build_index;
+use crate::analysis::facts::model::RustIndex;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+fn temp_dir(name: &str) -> Result<PathBuf, String> {
+    let dir = std::env::temp_dir().join(format!(
+        "ripr-invisible-mod-{name}-{}",
+        crate::testing::unique_temp_suffix()
+    ));
+    fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    Ok(dir)
+}
+
+fn write_manifest(root: &Path) -> Result<(), String> {
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname='invisible-mod'\nversion='0.1.0'\nedition='2024'\n",
+    )
+    .map_err(|error| error.to_string())
+}
+
+fn write(root: &Path, relative: &str, source: &str) -> Result<PathBuf, String> {
+    let full = root.join(relative);
+    if let Some(parent) = full.parent() {
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    fs::write(&full, source).map_err(|error| error.to_string())?;
+    Ok(PathBuf::from(relative))
+}
+
+fn package_dir() -> PathBuf {
+    PathBuf::from("")
+}
+
+fn assert_scan_matches_reference(
+    index: &RustIndex,
+    workspace_root: &Path,
+    package: &Path,
+    candidate: &Path,
+) -> Result<(), String> {
+    let reference =
+        module_may_be_declared_invisibly_reference(index, workspace_root, package, candidate);
+    let scan = build_package_invisible_declaration_scan(index, workspace_root, package);
+    let optimized = scan.may_hide_declaration(candidate);
+    if reference != optimized {
+        return Err(format!(
+            "scan mismatch for {}: reference={reference} optimized={optimized}",
+            candidate.display()
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn undeclared_src_module_with_no_markers_is_not_hidden() -> Result<(), String> {
+    let root = temp_dir("plain-orphan")?;
+    write_manifest(&root)?;
+    let files = vec![
+        write(&root, "src/lib.rs", "pub fn root() {}\n")?,
+        write(&root, "src/orphan.rs", "pub fn stranded() -> i32 { 1 }\n")?,
+    ];
+    let index = build_index(&root, &files).map_err(|error| error.to_string())?;
+    assert_scan_matches_reference(&index, &root, &package_dir(), Path::new("src/orphan.rs"))?;
+    let scan = build_package_invisible_declaration_scan(&index, &root, &package_dir());
+    assert!(
+        !scan.may_hide_declaration(Path::new("src/orphan.rs")),
+        "orphan must not be treated as invisibly declared"
+    );
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn another_file_mentioning_mod_stem_hides_only_that_stem() -> Result<(), String> {
+    let root = temp_dir("mod-mention")?;
+    write_manifest(&root)?;
+    let files = vec![
+        write(&root, "src/lib.rs", "mod linked;\n")?,
+        write(&root, "src/linked.rs", "pub fn reached() -> i32 { 1 }\n")?,
+        write(&root, "src/orphan.rs", "pub fn stranded() -> i32 { 2 }\n")?,
+    ];
+    let index = build_index(&root, &files).map_err(|error| error.to_string())?;
+    assert_scan_matches_reference(&index, &root, &package_dir(), Path::new("src/linked.rs"))?;
+    assert_scan_matches_reference(&index, &root, &package_dir(), Path::new("src/orphan.rs"))?;
+    let scan = build_package_invisible_declaration_scan(&index, &root, &package_dir());
+    assert!(scan.may_hide_declaration(Path::new("src/linked.rs")));
+    assert!(!scan.may_hide_declaration(Path::new("src/orphan.rs")));
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn candidate_own_mod_mention_hides_itself() -> Result<(), String> {
+    let root = temp_dir("self-mod")?;
+    write_manifest(&root)?;
+    let files = vec![
+        write(&root, "src/lib.rs", "pub fn root() {}\n")?,
+        write(
+            &root,
+            "src/self_mod.rs",
+            "mod self_mod;\npub fn f() -> i32 { 1 }\n",
+        )?,
+    ];
+    let index = build_index(&root, &files).map_err(|error| error.to_string())?;
+    assert_scan_matches_reference(&index, &root, &package_dir(), Path::new("src/self_mod.rs"))?;
+    let scan = build_package_invisible_declaration_scan(&index, &root, &package_dir());
+    assert!(scan.may_hide_declaration(Path::new("src/self_mod.rs")));
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn macro_rules_in_candidate_own_file_hides_itself() -> Result<(), String> {
+    let root = temp_dir("self-macro")?;
+    write_manifest(&root)?;
+    let files = vec![
+        write(&root, "src/lib.rs", "pub fn root() {}\n")?,
+        write(
+            &root,
+            "src/macro_owner.rs",
+            "macro_rules! declare { () => {}; }\npub fn f() -> i32 { 1 }\n",
+        )?,
+        write(&root, "src/other.rs", "pub fn g() -> i32 { 2 }\n")?,
+    ];
+    let index = build_index(&root, &files).map_err(|error| error.to_string())?;
+    for candidate in ["src/macro_owner.rs", "src/other.rs"] {
+        assert_scan_matches_reference(&index, &root, &package_dir(), Path::new(candidate))?;
+    }
+    let scan = build_package_invisible_declaration_scan(&index, &root, &package_dir());
+    assert!(scan.may_hide_declaration(Path::new("src/macro_owner.rs")));
+    assert!(scan.may_hide_declaration(Path::new("src/other.rs")));
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn cfg_if_or_macro_rules_in_sibling_hides_unrelated_candidates() -> Result<(), String> {
+    let root = temp_dir("sibling-macro")?;
+    write_manifest(&root)?;
+    let files = vec![
+        write(
+            &root,
+            "src/lib.rs",
+            "cfg_if::cfg_if! { if #[cfg(unix)] { mod unix; } }\n",
+        )?,
+        write(&root, "src/unix.rs", "pub fn a() -> i32 { 1 }\n")?,
+        write(&root, "src/orphan.rs", "pub fn stranded() -> i32 { 2 }\n")?,
+    ];
+    let index = build_index(&root, &files).map_err(|error| error.to_string())?;
+    for candidate in ["src/unix.rs", "src/orphan.rs"] {
+        assert_scan_matches_reference(&index, &root, &package_dir(), Path::new(candidate))?;
+    }
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn mod_stem_boundary_matches_reference() -> Result<(), String> {
+    let root = temp_dir("mod-boundary")?;
+    write_manifest(&root)?;
+    let files = vec![
+        write(&root, "src/lib.rs", "mod foobar_extra;\n")?,
+        write(&root, "src/foobar.rs", "pub fn f() -> i32 { 1 }\n")?,
+        write(&root, "src/foobar_extra.rs", "pub fn g() -> i32 { 2 }\n")?,
+    ];
+    let index = build_index(&root, &files).map_err(|error| error.to_string())?;
+    assert_scan_matches_reference(&index, &root, &package_dir(), Path::new("src/foobar.rs"))?;
+    assert_scan_matches_reference(
+        &index,
+        &root,
+        &package_dir(),
+        Path::new("src/foobar_extra.rs"),
+    )?;
+    let scan = build_package_invisible_declaration_scan(&index, &root, &package_dir());
+    assert!(
+        !scan.may_hide_declaration(Path::new("src/foobar.rs")),
+        "mod foobar_extra must not hide foobar stem"
+    );
+    assert!(scan.may_hide_declaration(Path::new("src/foobar_extra.rs")));
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn many_undeclared_src_files_scan_once_with_matching_results() -> Result<(), String> {
+    const FILE_COUNT: usize = 800;
+    let root = temp_dir("scale")?;
+    write_manifest(&root)?;
+    fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+    let mut files = vec![write(&root, "src/lib.rs", "pub fn root() {}\n")?];
+    for index in 0..FILE_COUNT {
+        let path = format!("src/m{index}.rs");
+        let source = format!("pub fn f{index}() -> i32 {{ {index} }}\n");
+        write(&root, &path, &source)?;
+        files.push(PathBuf::from(path));
+    }
+    let index = build_index(&root, &files).map_err(|error| error.to_string())?;
+    let started = Instant::now();
+    let scan = build_package_invisible_declaration_scan(&index, &root, &package_dir());
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed.as_secs() < 5,
+        "single package scan took {:?} for {FILE_COUNT} files",
+        elapsed
+    );
+    for file_index in [0, 1, FILE_COUNT / 2, FILE_COUNT - 1] {
+        let candidate = PathBuf::from(format!("src/m{file_index}.rs"));
+        assert_scan_matches_reference(&index, &root, &package_dir(), &candidate)?;
+        assert!(
+            !scan.may_hide_declaration(&candidate),
+            "{} should stay outside invisible declaration doubt",
+            candidate.display()
+        );
+    }
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}

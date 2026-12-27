@@ -1107,6 +1107,8 @@ fn files_outside_module_tree(
     // reaches never compiles its own declarations either, and a poisoning
     // file that is a root or is linked blocks every claim.
     let conditional_targets = conditional_module_targets(index);
+    let mut invisible_declaration_scans: BTreeMap<PathBuf, PackageInvisibleDeclarationScan> =
+        BTreeMap::new();
     let poison_only_in_unlinked = index
         .files
         .iter()
@@ -1140,9 +1142,19 @@ fn files_outside_module_tree(
             if conditional_targets
                 .as_ref()
                 .is_some_and(|targets| !targets.contains(file))
-                && !module_may_be_declared_invisibly(index, workspace_root, &package_dir, file)
             {
-                outside.insert(file.clone());
+                let scan = invisible_declaration_scans
+                    .entry(package_dir.clone())
+                    .or_insert_with(|| {
+                        build_package_invisible_declaration_scan(
+                            index,
+                            workspace_root,
+                            &package_dir,
+                        )
+                    });
+                if !scan.may_hide_declaration(file) {
+                    outside.insert(file.clone());
+                }
             }
         } else if poison_only_in_unlinked && stray_files::is_stray_shape(relative) {
             stray_candidates.push((file.clone(), package_dir.clone()));
@@ -1195,12 +1207,100 @@ fn conditional_module_targets(index: &RustIndex) -> Option<BTreeSet<PathBuf>> {
     Some(targets)
 }
 
-/// True when a `mod <stem>` declaration for `file` could exist where the
-/// producer does not capture it: anywhere in the package's sources or build
-/// script as text (inline or nested modules, macro token trees), or when the
-/// package defines or uses a module-generating macro (`macro_rules!`,
-/// `cfg_if!`). Unreadable sources count as doubt.
-fn module_may_be_declared_invisibly(
+/// One pass over a package's indexed sources and `build.rs` for invisible
+/// `mod` declarations (#20765).
+struct PackageInvisibleDeclarationScan {
+    macro_rules_or_cfg_if: bool,
+    unreadable_source_doubt: bool,
+    declared_mod_stems: BTreeSet<String>,
+}
+
+impl PackageInvisibleDeclarationScan {
+    /// True when a `mod <stem>` declaration for `file` could exist where the
+    /// producer does not capture it: anywhere in the package's sources or build
+    /// script as text (inline or nested modules, macro token trees), or when the
+    /// package defines or uses a module-generating macro (`macro_rules!`,
+    /// `cfg_if!`). Unreadable sources count as doubt.
+    fn may_hide_declaration(&self, file: &Path) -> bool {
+        let Some(stem) = file.file_stem().and_then(|stem| stem.to_str()) else {
+            return true;
+        };
+        self.unreadable_source_doubt
+            || self.macro_rules_or_cfg_if
+            || self.declared_mod_stems.contains(stem)
+    }
+}
+
+fn mod_declaration_boundary_ok(text: &str, declaration_end: usize) -> bool {
+    !text[declaration_end..]
+        .chars()
+        .next()
+        .is_some_and(|next| next.is_alphanumeric() || next == '_')
+}
+
+fn mod_stems_declared_in_source_text(text: &str) -> BTreeSet<String> {
+    const NEEDLE: &str = "mod ";
+    let mut stems = BTreeSet::new();
+    let mut search_from = 0;
+    while let Some(rel) = text[search_from..].find(NEEDLE) {
+        let mod_at = search_from + rel;
+        let mut index = mod_at + NEEDLE.len();
+        let stem_start = index;
+        while let Some(ch) = text[index..].chars().next() {
+            if ch.is_alphanumeric() || ch == '_' {
+                index += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        if index > stem_start && mod_declaration_boundary_ok(text, index) {
+            stems.insert(text[stem_start..index].to_owned());
+        }
+        search_from = mod_at + NEEDLE.len();
+    }
+    stems
+}
+
+fn build_package_invisible_declaration_scan(
+    index: &RustIndex,
+    workspace_root: &Path,
+    package_dir: &Path,
+) -> PackageInvisibleDeclarationScan {
+    let build_rs = package_dir.join("build.rs");
+    let mut sources: Vec<PathBuf> = index
+        .files
+        .keys()
+        .filter(|candidate| candidate.starts_with(package_dir))
+        .cloned()
+        .collect();
+    sources.push(build_rs.clone());
+    let mut scan = PackageInvisibleDeclarationScan {
+        macro_rules_or_cfg_if: false,
+        unreadable_source_doubt: false,
+        declared_mod_stems: BTreeSet::new(),
+    };
+    for source in sources {
+        let full = workspace_root.join(&source);
+        match std::fs::read_to_string(&full) {
+            Ok(text) => {
+                if text.contains("macro_rules!") || text.contains("cfg_if") {
+                    scan.macro_rules_or_cfg_if = true;
+                }
+                scan.declared_mod_stems
+                    .extend(mod_stems_declared_in_source_text(&text));
+            }
+            Err(_) => {
+                if source != build_rs {
+                    scan.unreadable_source_doubt = true;
+                }
+            }
+        }
+    }
+    scan
+}
+
+#[cfg(test)]
+pub(super) fn module_may_be_declared_invisibly_reference(
     index: &RustIndex,
     workspace_root: &Path,
     package_dir: &Path,
@@ -1223,12 +1323,9 @@ fn module_may_be_declared_invisibly(
             Ok(text) => {
                 text.contains("macro_rules!")
                     || text.contains("cfg_if")
-                    || text.match_indices(&declaration).any(|(at, _)| {
-                        !text[at + declaration.len()..]
-                            .chars()
-                            .next()
-                            .is_some_and(|next| next.is_alphanumeric() || next == '_')
-                    })
+                    || text
+                        .match_indices(&declaration)
+                        .any(|(at, _)| mod_declaration_boundary_ok(&text, at + declaration.len()))
             }
             Err(_) => source != &package_dir.join("build.rs"),
         }
@@ -2515,3 +2612,6 @@ mod tests;
 
 #[cfg(test)]
 mod cycle_depth_tests;
+
+#[cfg(test)]
+mod invisible_module_declaration_tests;

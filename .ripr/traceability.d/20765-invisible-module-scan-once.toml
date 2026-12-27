@@ -1,0 +1,15 @@
+# #20765: invisible module-declaration doubt scans each package source once.
+[[extend]]
+id = "RIPR-SPEC-0356"
+tests = [
+  "crates/ripr/src/analysis/facts/role_composition/invisible_module_declaration_tests.rs::undeclared_src_module_with_no_markers_is_not_hidden",
+  "crates/ripr/src/analysis/facts/role_composition/invisible_module_declaration_tests.rs::another_file_mentioning_mod_stem_hides_only_that_stem",
+  "crates/ripr/src/analysis/facts/role_composition/invisible_module_declaration_tests.rs::candidate_own_mod_mention_hides_itself",
+  "crates/ripr/src/analysis/facts/role_composition/invisible_module_declaration_tests.rs::macro_rules_in_candidate_own_file_hides_itself",
+  "crates/ripr/src/analysis/facts/role_composition/invisible_module_declaration_tests.rs::cfg_if_or_macro_rules_in_sibling_hides_unrelated_candidates",
+  "crates/ripr/src/analysis/facts/role_composition/invisible_module_declaration_tests.rs::mod_stem_boundary_matches_reference",
+  "crates/ripr/src/analysis/facts/role_composition/invisible_module_declaration_tests.rs::many_undeclared_src_files_scan_once_with_matching_results",
+]
+code = [
+  "crates/ripr/src/analysis/facts/role_composition.rs",
+]
