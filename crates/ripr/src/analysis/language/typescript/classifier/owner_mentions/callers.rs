@@ -169,6 +169,10 @@ fn read_load<'a>(stems: BTreeSet<Cow<'a, str>>, head: Option<&str>) -> Load<'a> 
             .iter()
             .find_map(|keyword| bound.strip_prefix(keyword))
         else {
+            // `export function g() { return import("./m").then(..) }`.
+            if !bound.starts_with('{') {
+                load.whole.push("default".to_string());
+            }
             return load;
         };
         bound = rest.trim_start();

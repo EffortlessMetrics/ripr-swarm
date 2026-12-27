@@ -539,6 +539,16 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
             ],
         ),
         (
+            "a caller that loads the module when it runs",
+            &FACTOR,
+            "import { f } from \"./m\";\nimport { g } from \"./g\";\n",
+            "it(\"b\", async () => { expect(await g(3)).toBe(7); });\n",
+            vec![(
+                "src/g.ts",
+                "export function g(n: number) { return import(\"./m\").then((m) => m.f(n) + 1); }\n",
+            )],
+        ),
+        (
             "a class that is handed the module",
             &FACTOR,
             "import { f } from \"./m\";\nimport h, {\n  other,\n} from \"./g\";\n",
