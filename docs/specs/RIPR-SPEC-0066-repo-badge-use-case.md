@@ -285,6 +285,15 @@ artifact — never a silent green.
   that holds Rust source keeps the Rust verdict (even with zero analyzed
   seams) and lists the skipped language in `preview_skipped`.
 
+### Nothing analyzed (#20380)
+
+- Source: `analyzed_seams = 0` because the root holds no source ripr analyzes
+  (`run_status = "limited_no_analyzable_source"`), or because at least one
+  Rust file did not parse (`run_status = "limited_unparsed_rust"`).
+- Badge: `ripr: limited`; `limited_reason` names the cause and the next step.
+  Rust source that parses and holds no seam keeps `0 actionable`: ripr read
+  it and found nothing to list.
+
 ### Stale endpoint
 
 - Source: committed `badges/ripr.json` older than the configured

@@ -371,6 +371,10 @@ impl AdmissionQuery {
         if !unseen.may_reach_unseen(owner) || classify::is_assertion_shaped_owner(owner, index) {
             self.mentioned.extend(names.iter().cloned());
         }
+        // A dependent that names a function of an uncalled chain may enter it.
+        if let Some(chain) = unseen.uncalled_chain(owner, index) {
+            self.mentioned.extend(chain.names);
+        }
         let same_named = index
             .functions()
             .iter()

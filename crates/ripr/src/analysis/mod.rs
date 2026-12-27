@@ -1,4 +1,5 @@
 pub(crate) use ripr_contract::analysis::cancellation;
+mod body_memo;
 pub(crate) mod canonical_gap;
 #[cfg(test)]
 mod classification_properties;
@@ -38,10 +39,12 @@ pub(crate) use input_facts::{
 pub(crate) mod language;
 pub(crate) mod language_outcome;
 mod linguist_attributes;
+mod name_letter;
 pub(crate) mod new_test_target;
 pub(crate) mod owner_opt_out;
 pub(crate) mod path_glob;
 mod pipeline;
+pub(crate) use name_letter::{is_name_byte_at, is_name_letter, starts_value_name};
 pub(crate) mod python_env;
 pub(crate) use extract::{mask_comments_and_strings, rust_identity_spans};
 // Source-role recognition stays with the cfg-predicate authority (#3530/#3534);
@@ -112,13 +115,14 @@ mod workspace;
 
 pub(crate) use diff::root_is_outside_git;
 pub(crate) use diff::{
-    is_ripr_artifact_path_under, parse_unified_diff_bounded_with_metadata_core,
+    ParsedDiff, is_ripr_artifact_path_under, parse_unified_diff_bounded_with_metadata_core,
     parse_unified_diff_with_metadata,
 };
 pub(crate) use diff_scope_filter::DiffIntake;
 pub use diff_scope_filter::DiffScopeFilter;
 
 pub(crate) use diff::LoadedDiff;
+pub(crate) use diff::WORKING_TREE_PROBE_DEADLINE;
 #[cfg(test)]
 pub(crate) use diff::bare_repository_message;
 /// Shared pinned PR-evidence diff assembly (#3930, #4004): the one named

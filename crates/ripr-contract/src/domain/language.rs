@@ -785,7 +785,7 @@ impl StaticLimitKind {
                  exercises the underlying behavior."
             }
             StaticLimitKind::MockedModule => {
-                "A mocked module replaces the real implementation, so a passing test may not \
+                "A related test replaces a module with a mock, so a passing test may not \
                  observe the actual changed behavior."
             }
             StaticLimitKind::OpaqueCustomAssertionHelper => {
