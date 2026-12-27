@@ -35,6 +35,34 @@ const NUXT_MODULES: &[&str] = &["#app", "#imports", "#components", "#build", "vu
 /// Most directory entries read while looking for component files.
 const MAX_ENTRIES: usize = 200_000;
 
+/// Module keys for files whose stem ends with `.spec` and share a basename.
+fn module_keys_for_workspace_files(files: &[PathBuf]) -> HashMap<PathBuf, String> {
+    let mut by_base: HashMap<String, usize> = HashMap::new();
+    for file in files {
+        *by_base.entry(normalized_module_path(file)).or_insert(0) += 1;
+    }
+    files
+        .iter()
+        .map(|file| {
+            let base = normalized_module_path(file);
+            let key = if by_base.get(&base).copied().unwrap_or(0) > 1 {
+                file.extension()
+                    .and_then(|ext| ext.to_str())
+                    .filter(|_| {
+                        file.file_stem()
+                            .and_then(|stem| stem.to_str())
+                            .is_some_and(|stem| stem.contains(".spec"))
+                    })
+                    .map(|ext| format!("{base}::{ext}"))
+                    .unwrap_or(base)
+            } else {
+                base
+            };
+            (file.clone(), key)
+        })
+        .collect()
+}
+
 /// Whether a test file other than `read_files` loads the owner's module, or
 /// code that names the owner: through a helper, a component, or a mount of its
 /// own. Its assertions may see an edit the files in `read_files` do not.
@@ -65,8 +93,8 @@ pub(crate) fn module_loaded_by_other_tests(
         .map(PathBuf::as_path)
         .chain(all_tests.iter().map(|test| test.file.as_path()))
         .filter(|file| !read_files.contains(file))
-        .map(normalized_module_path)
-        .chain(project.setup_files().map(str::to_string))
+        .map(|file| project.module_key(file))
+        .chain(project.setup_files())
         .collect();
     if is_method {
         // A mock under `__mocks__` stands in for a module the class loads.
@@ -77,12 +105,17 @@ pub(crate) fn module_loaded_by_other_tests(
     }
     // A related test may still use a wrapper of the owner it does not import.
     for file in read_files {
-        let text = project.texts.get(&normalized_module_path(file));
-        let used = text.and_then(|(file, text)| project.auto_imported(file, text, owner_name));
-        let Some(used) = used else {
+        let text = project.texts.get(&project.module_key(file));
+        let Some(used) =
+            text.and_then(|(file, source)| project.auto_imported(file, source, owner_name))
+        else {
             return true;
         };
-        seen.extend(used.into_iter().map(str::to_string));
+        seen.extend(
+            used.into_iter()
+                .filter(|used| *used != owner_module)
+                .map(str::to_string),
+        );
     }
     let mut queue: Vec<String> = seen.iter().cloned().collect();
     while let Some(module) = queue.pop() {
@@ -90,10 +123,11 @@ pub(crate) fn module_loaded_by_other_tests(
             return true;
         };
         let auto_imports = project.manifests.auto_imports(file);
-        let (Some(loaded), Some(globbed), Some(auto)) = (
+        let (Some(loaded), Some(globbed), Some(auto), Some(config_auto)) = (
             actual_modules(source),
             project.globbed(source),
             project.auto_imported(file, source, ""),
+            project.config_auto_imported(file, source),
         ) else {
             return true;
         };
@@ -104,10 +138,20 @@ pub(crate) fn module_loaded_by_other_tests(
             return true;
         }
         let imported = imported_modules(source);
-        let mut next = [globbed, auto].concat();
+        let mut next: Vec<String> = globbed
+            .into_iter()
+            .map(str::to_string)
+            .chain(auto.into_iter().map(str::to_string))
+            .chain(config_auto)
+            .chain(project.manual_mock_modules(file, source))
+            .chain(project.middleware_modules(source))
+            .collect();
         // A file does not import its own names.
         next.retain(|next| *next != module);
-        for specifier in import_specifiers(source).into_iter().chain(loaded.clone()) {
+        for specifier in super::import_specifiers(source)
+            .into_iter()
+            .chain(loaded.clone())
+        {
             let path = specifier.split(['?', '#']).next().unwrap_or_default();
             let is_asset = Path::new(path)
                 .extension()
@@ -115,11 +159,11 @@ pub(crate) fn module_loaded_by_other_tests(
                 .is_some_and(|extension| ASSET_EXTENSIONS.contains(&extension));
             if specifier.starts_with("vue-router/") {
                 // `vue-router/auto-routes` holds every page.
-                let pages: Vec<&str> = project.in_folder("pages").collect();
-                if pages.is_empty() {
+                let known = next.len();
+                next.extend(project.in_folder("pages").map(str::to_string));
+                if next.len() == known {
                     return true;
                 }
-                next.extend(pages);
                 continue;
             }
             if is_asset
@@ -140,14 +184,14 @@ pub(crate) fn module_loaded_by_other_tests(
             {
                 return true;
             }
-            next.extend(named);
+            next.extend(named.into_iter().map(str::to_string));
         }
-        if next.contains(&owner_module) {
+        if next.iter().any(|module| module == owner_module) {
             return true;
         }
         for next in next {
-            if seen.insert(next.to_string()) {
-                queue.push(next.to_string());
+            if seen.insert(next.clone()) {
+                queue.push(next);
             }
         }
     }
@@ -269,6 +313,7 @@ fn actual_modules(source: &str) -> Option<Vec<String>> {
 struct Project<'a> {
     graph: ModuleGraph<'a>,
     texts: HashMap<String, (PathBuf, Cow<'a, str>)>,
+    module_keys: HashMap<PathBuf, String>,
     manifests: Manifests<'a>,
     /// The modules behind each exported name, and behind each component's own
     /// name in small letters. A default export goes by its file's, like that.
@@ -281,17 +326,30 @@ impl<'a> Project<'a> {
     /// `None` when the component files cannot all be listed.
     fn new(inputs: &'a ModuleGraphInputs<'a>) -> Option<Self> {
         let graph = ModuleGraph::new(inputs);
-        let mut texts: HashMap<_, _> = graph
-            .files
+        let module_keys = module_keys_for_workspace_files(inputs.workspace_files);
+        let mut texts: HashMap<_, _> = module_keys
             .iter()
-            .filter_map(|(module, file)| {
+            .filter_map(|(file, key)| {
                 let source: &'a String = graph.sources.get(&normalized_path(file))?;
-                let text = Cow::Borrowed(source.as_str());
-                Some((module.clone(), ((*file).clone(), text)))
+                Some((key.clone(), (file.clone(), Cow::Borrowed(source.as_str()))))
             })
             .collect();
         let root = inputs.workspace_root?;
         let mut members = HashSet::new();
+        for file in inputs.workspace_files {
+            if file.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                continue;
+            }
+            if file.file_name().and_then(|name| name.to_str()) != Some("package.json") {
+                continue;
+            }
+            if let Some(source) = graph.sources.get(&normalized_path(file))
+                && let Ok(json) = serde_json::from_str::<serde_json::Value>(source)
+                && let Some(name) = json["name"].as_str()
+            {
+                members.insert(name.to_string());
+            }
+        }
         for file in component_files(root)? {
             let text = super::super::read_source_text(&root.join(&file))?;
             if file.ends_with("package.json") {
@@ -299,11 +357,16 @@ impl<'a> Project<'a> {
                 members.extend(manifest.and_then(|json| Some(json["name"].as_str()?.to_string())));
                 continue;
             }
-            texts.insert(normalized_path(&file), (file, Cow::Owned(text)));
+            let key = module_keys
+                .get(&file)
+                .cloned()
+                .unwrap_or_else(|| normalized_path(&file));
+            texts.insert(key, (file, Cow::Owned(text)));
         }
         Some(Self {
             graph,
             texts,
+            module_keys,
             manifests: Manifests {
                 root: inputs.workspace_root,
                 members,
@@ -311,6 +374,13 @@ impl<'a> Project<'a> {
             },
             names: std::cell::OnceCell::new(),
         })
+    }
+
+    fn module_key(&self, file: &Path) -> String {
+        self.module_keys
+            .get(file)
+            .cloned()
+            .unwrap_or_else(|| normalized_module_path(file))
     }
 
     /// The workspace modules `specifier` may name. One that does not resolve
@@ -373,8 +443,8 @@ impl<'a> Project<'a> {
             let (folder, _) = pattern.split_once('*')?;
             let (folder, _) = folder.rsplit_once('/')?;
             let folder = folder.trim_start_matches(['.', '/', '~', '@']);
-            let before = call.split(['"', '\'', '`']).next()?;
-            if folder.is_empty() || before.split_once('(')?.1.contains('[') {
+            let arguments = call.split_once('(')?.1.trim_start();
+            if folder.is_empty() || arguments.starts_with('[') {
                 return None;
             }
             let folder = format!("{folder}/");
@@ -396,10 +466,10 @@ impl<'a> Project<'a> {
             .filter(move |module| module.rsplit('/').skip(1).any(|part| part == name))
     }
 
-    /// The files a test runner config names after `setupFiles`, up to a line that
-    /// starts with another key.
-    fn setup_files(&self) -> impl Iterator<Item = &str> {
-        self.texts
+    /// The files a test runner config names under `setupFiles`.
+    fn setup_files(&self) -> impl Iterator<Item = String> + '_ {
+        let literal_setup_files = self
+            .texts
             .iter()
             .filter(|(module, _)| module.ends_with(".config") || module.contains("vitest"))
             .flat_map(|(_, (file, source))| {
@@ -411,15 +481,82 @@ impl<'a> Project<'a> {
                         let first = lines.next().into_iter();
                         first.chain(lines.take_while(|line| !starts_with_key(line)))
                     })
+                    .filter(|line| !line.contains("coverage") && !line.contains("exclude"))
                     .flat_map(|line| line.split(['"', '\'', '`']))
-                    .flat_map(|path| self.modules(file, path))
+                    .flat_map(|path| self.modules(file, path).into_iter().map(str::to_string))
+            });
+        let bound_setup_files = self.texts.iter().flat_map(|(_, (file, source))| {
+            setup_files_from_bindings(file, source)
+                .into_iter()
+                .flat_map(|path| self.modules(file, &path))
+                .map(str::to_string)
+        });
+        literal_setup_files.chain(bound_setup_files)
+    }
+
+    /// Aliased names from `unplugin-auto-import`, including preset packages.
+    fn config_auto_imported(&self, file: &Path, source: &str) -> Option<Vec<String>> {
+        let mut aliases = self.manifests.config_auto_import_modules(file)?;
+        if let Some(root) = self.manifests.root {
+            for package in self.manifests.workspace_preset_packages(file, root) {
+                let key = normalized_module_path(&package);
+                let text = self
+                    .texts
+                    .get(&key)
+                    .map(|(_, source)| source.clone())
+                    .or_else(|| {
+                        super::super::read_source_text(&root.join(&package)).map(Cow::Owned)
+                    });
+                if let Some(text) = text {
+                    aliases.extend(parse_auto_import_aliases(&text));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for word in words(source).collect::<HashSet<_>>() {
+            if let Some(targets) = aliases.get(word) {
+                out.extend(targets.clone());
+            }
+        }
+        Some(out)
+    }
+
+    /// Vitest manual mocks (`vi.mock` without a factory) under `__mocks__/`.
+    fn manual_mock_modules(&self, importer: &Path, source: &str) -> Vec<String> {
+        manual_mock_specifiers(source)
+            .into_iter()
+            .flat_map(|specifier| self.modules(importer, &specifier))
+            .flat_map(|module| manual_mock_keys(&self.texts, module))
+            .collect()
+    }
+
+    /// Nuxt route middleware files named from a page's `middleware:` value.
+    fn middleware_modules(&self, source: &str) -> Vec<String> {
+        page_middleware_names(source)
+            .into_iter()
+            .flat_map(|name| self.middleware_keys(&name))
+            .collect()
+    }
+
+    fn middleware_keys(&self, name: &str) -> Vec<String> {
+        let stem = format!("middleware/{name}");
+        self.texts
+            .keys()
+            .filter(|key| {
+                bare_module(key) == stem
+                    || key
+                        .strip_prefix(&stem)
+                        .is_some_and(|tail| tail.is_empty() || tail.starts_with("::"))
             })
+            .cloned()
+            .collect()
     }
 
     /// The modules `source` can use without an import, by any name but `known`.
-    /// `None` when its tags cannot be read.
     fn auto_imported(&self, file: &Path, source: &str, known: &str) -> Option<Vec<&str>> {
-        if !self.manifests.auto_imports(file) {
+        let enabled =
+            self.manifests.auto_imports(file) || self.manifests.uses_auto_import_preset(file);
+        if !enabled {
             return Some(Vec::new());
         }
         if bare_text(source).contains("lang=pug") {
@@ -447,6 +584,27 @@ impl<'a> Project<'a> {
                     let name = stem.split('.').next().unwrap_or_default();
                     let modules = names.1.entry(tag_name(name)).or_default();
                     modules.push(module.clone());
+                }
+                if module.contains("plugins/") {
+                    for (alias, binding) in plugin_component_registrations(source) {
+                        let mut resolved = Vec::new();
+                        for line in source.lines() {
+                            if line.contains("import") && line.contains(&binding) {
+                                for specifier in super::import_specifiers(line) {
+                                    resolved.extend(
+                                        self.modules(file, &specifier)
+                                            .into_iter()
+                                            .map(str::to_string),
+                                    );
+                                }
+                            }
+                        }
+                        names
+                            .1
+                            .entry(tag_name(&alias))
+                            .or_default()
+                            .extend(resolved);
+                    }
                 }
             }
             names
@@ -513,12 +671,16 @@ fn component_files(root: &Path) -> Option<Vec<PathBuf>> {
             }
             let name = entry.file_name();
             let path = folder.join(&name);
-            let name = name.to_string_lossy();
             if entry.file_type().ok()?.is_dir() {
+                let name = name.to_string_lossy();
                 if !name.starts_with('.') && !["node_modules", "dist"].contains(&name.as_ref()) {
                     folders.push(path);
                 }
-            } else if name == "package.json" || is_component(&name) {
+            } else if name == "package.json"
+                || path
+                    .extension()
+                    .is_some_and(|extension| extension == "vue" || extension == "svelte")
+            {
                 out.push(path);
             }
         }
@@ -627,6 +789,9 @@ impl Manifests<'_> {
 
     /// Whether `specifier` loads a package from outside the workspace.
     fn is_package(&self, importer: &Path, specifier: &str) -> bool {
+        if is_relative_specifier(specifier) {
+            return false;
+        }
         if specifier.starts_with("node:")
             || NODE_BUILTINS.contains(&specifier)
             || is_test_library(specifier)
@@ -639,7 +804,7 @@ impl Manifests<'_> {
             .take(segments)
             .collect::<Vec<_>>()
             .join("/");
-        if is_relative_specifier(specifier) || self.members.contains(&name) {
+        if self.members.contains(&name) {
             return false;
         }
         let key = format!("\"{name}\"");
@@ -697,4 +862,285 @@ impl Manifests<'_> {
                 })
             })
     }
+
+    /// Whether a runner config spreads a preset that wires auto-imports.
+    fn uses_auto_import_preset(&self, file: &Path) -> bool {
+        CONFIGS.split(' ').any(|config| {
+            self.any_above(file, config, |text| {
+                text.contains("...preset")
+                    || text.contains("unplugin-auto-import")
+                    || text.contains("AutoImport(")
+            })
+        })
+    }
+
+    /// Auto-import alias names from config files and preset packages.
+    fn config_auto_import_modules(&self, file: &Path) -> Option<NamedModules> {
+        let mut out = NamedModules::new();
+        for config in CONFIGS.split(' ') {
+            if let Some(text) = self.text_above(file, config) {
+                out.extend(parse_auto_import_aliases(&text));
+            }
+        }
+        Some(out)
+    }
+
+    fn text_above(&self, file: &Path, name: &str) -> Option<String> {
+        let root = self.root?;
+        file.ancestors().skip(1).find_map(|folder| {
+            let path = folder.join(name);
+            let mut texts = self.texts.borrow_mut();
+            let text = texts.entry(path).or_insert_with_key(|path| {
+                super::super::read_source_text(&root.join(path)).unwrap_or_default()
+            });
+            (!text.is_empty()).then(|| text.clone())
+        })
+    }
+
+    fn workspace_preset_packages(&self, file: &Path, root: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for config in CONFIGS.split(' ') {
+            let Some(text) = self.text_above(file, config) else {
+                continue;
+            };
+            for specifier in super::import_specifiers(&text) {
+                if is_relative_specifier(&specifier) {
+                    continue;
+                }
+                if let Some(path) = preset_index_in_workspace(root, &specifier) {
+                    out.push(path);
+                }
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
 }
+
+/// The preset entry file for a workspace package `name`, when it exists.
+fn preset_index_in_workspace(root: &Path, name: &str) -> Option<PathBuf> {
+    for stem in ["index.ts", "index.js", "index.mjs", "index.cjs"] {
+        let path = PathBuf::from("packages").join(name).join(stem);
+        if root.join(&path).is_file() {
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn setup_files_from_bindings(file: &Path, source: &str) -> Vec<String> {
+    let mut bindings: HashMap<&str, Vec<String>> = HashMap::new();
+    for line in source.lines() {
+        let line = line.trim();
+        let Some((left, right)) = line.split_once('=') else {
+            continue;
+        };
+        if !left.contains("const") || !right.contains('[') {
+            continue;
+        }
+        let name = left
+            .split_whitespace()
+            .nth_back(0)
+            .filter(|name| name.chars().all(|ch| ch.is_alphanumeric() || ch == '_'));
+        let Some(name) = name else {
+            continue;
+        };
+        let literals = right
+            .split(['"', '\'', '`'])
+            .skip(1)
+            .step_by(2)
+            .filter(|path| path.starts_with('.') || path.starts_with('/'))
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        if !literals.is_empty() {
+            bindings.insert(name, literals);
+        }
+    }
+    let mut out = Vec::new();
+    for (at, _) in source.match_indices("setupFiles") {
+        let tail = source[at + "setupFiles".len()..].trim_start();
+        let binding = tail
+            .strip_prefix(':')
+            .map(str::trim_start)
+            .and_then(|name| {
+                name.split(|ch: char| ch.is_whitespace() || matches!(ch, '}' | ']' | ','))
+                    .next()
+            })
+            .filter(|name| !name.is_empty() && !name.starts_with('['));
+        if let Some(name) = binding
+            && let Some(paths) = bindings.get(name)
+        {
+            out.extend(paths.iter().cloned());
+        }
+    }
+    let _ = file;
+    out
+}
+
+fn manual_mock_specifiers(source: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for call in ["vi.mock", "jest.mock", "jest.doMock"] {
+        for (at, _) in source.match_indices(call) {
+            let rest = source[at + call.len()..].trim_start();
+            let Some(rest) = rest.strip_prefix('(') else {
+                continue;
+            };
+            let rest = rest.trim_start();
+            let Some(quote) = rest
+                .chars()
+                .next()
+                .filter(|ch| matches!(ch, '"' | '\'' | '`'))
+            else {
+                continue;
+            };
+            let body = &rest[quote.len_utf8()..];
+            let Some(end) = body.find(quote) else {
+                continue;
+            };
+            let specifier = &body[..end];
+            let tail = body[end + quote.len_utf8()..].trim_start();
+            let has_factory =
+                tail.starts_with(',') && tail[1..].trim_start().starts_with(['(', '{']);
+            if !has_factory {
+                out.push(specifier.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn manual_mock_keys(texts: &HashMap<String, (PathBuf, Cow<'_, str>)>, module: &str) -> Vec<String> {
+    let parent = module.rsplit_once('/').map_or("", |(parent, _)| parent);
+    let leaf = module.rsplit('/').next().unwrap_or(module);
+    let mock_base = if parent.is_empty() {
+        format!("__mocks__/{leaf}")
+    } else {
+        format!("{parent}/__mocks__/{leaf}")
+    };
+    texts
+        .keys()
+        .filter(|key| bare_module(key) == mock_base)
+        .cloned()
+        .collect()
+}
+
+fn page_middleware_names(source: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (at, _) in source.match_indices("middleware") {
+        let tail = source[at + "middleware".len()..].trim_start();
+        let Some(tail) = tail.strip_prefix(':') else {
+            continue;
+        };
+        let tail = tail.trim_start();
+        if let Some(inner) = tail
+            .strip_prefix('[')
+            .map(|rest| rest.split(']').next().unwrap_or_default())
+        {
+            for literal in inner.split(['"', '\'', '`']).skip(1).step_by(2) {
+                if !literal.is_empty() {
+                    out.push(literal.to_string());
+                }
+            }
+        } else if let Some(quote) = tail
+            .chars()
+            .next()
+            .filter(|ch| matches!(ch, '"' | '\'' | '`'))
+        {
+            let body = &tail[quote.len_utf8()..];
+            if let Some(end) = body.find(quote) {
+                let name = &body[..end];
+                if !name.is_empty() {
+                    out.push(name.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn plugin_component_registrations(source: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (at, _) in source.match_indices(".component(") {
+        let args = source[at + ".component(".len()..]
+            .split(')')
+            .next()
+            .unwrap_or_default();
+        let mut parts = args.split(',').map(str::trim);
+        let alias = parts.next().and_then(strip_string_literal);
+        let binding = parts
+            .next()
+            .map(|binding| {
+                binding
+                    .trim_matches(|ch: char| ch.is_whitespace() || ch == ')')
+                    .to_string()
+            })
+            .filter(|binding| !binding.is_empty());
+        if let (Some(alias), Some(binding)) = (alias, binding) {
+            out.push((alias, binding));
+        }
+    }
+    out
+}
+
+fn strip_string_literal(token: &str) -> Option<String> {
+    let quote = token.chars().next()?;
+    if !matches!(quote, '"' | '\'' | '`') || !token.ends_with(quote) {
+        return None;
+    }
+    Some(token[quote.len_utf8()..token.len() - quote.len_utf8()].to_string())
+}
+
+fn parse_auto_import_aliases(text: &str) -> NamedModules {
+    let mut out = NamedModules::new();
+    let mut search_at = 0;
+    while let Some(start) = text[search_at..].find("[['") {
+        let at = search_at + start;
+        let before = &text[..at];
+        let Some(from) = before
+            .rsplit("from:")
+            .next()
+            .and_then(|tail| tail.split(['\"', '\'', '`']).nth(1))
+        else {
+            search_at = at + 3;
+            continue;
+        };
+        let module = auto_import_module_path(from);
+        let pairs = text[at..].split("']]").next().unwrap_or_default();
+        for pair in pairs.split("[['").skip(1) {
+            let Some((alias, _)) = pair.split_once("', '") else {
+                continue;
+            };
+            if !alias.is_empty() {
+                out.entry(alias.to_string())
+                    .or_default()
+                    .push(module.clone());
+            }
+        }
+        for pair in pairs.split("['").skip(1) {
+            let Some((alias, rest)) = pair.split_once("', '") else {
+                continue;
+            };
+            let is_default = rest.starts_with("'default'") || rest.starts_with("\"default\"");
+            if is_default && !alias.is_empty() {
+                out.entry(alias.to_string())
+                    .or_default()
+                    .push(module.clone());
+            }
+        }
+        search_at = at + 3;
+    }
+    out
+}
+
+fn auto_import_module_path(from: &str) -> String {
+    let trimmed = from
+        .trim()
+        .trim_start_matches(['.', '/'])
+        .trim_end_matches(".ts");
+    normalized_module_path(Path::new(trimmed))
+}
+
+#[cfg(test)]
+#[path = "other_tests/tests.rs"]
+mod tests;
