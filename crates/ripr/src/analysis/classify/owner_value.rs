@@ -2092,24 +2092,16 @@ impl ClosedChange {
     /// `T`-typed parameter (and `self`) becomes the field's integer, `p.0`
     /// becomes `p`, and the constructor wrapper is dropped. Anything else in
     /// the owner stays outside the subset and answers `None`.
-    pub(super) fn read_tuple(
-        definition: &str,
+    /// Both full owner texts lowered to the closed tuple subset (#19602).
+    pub(super) fn read_tuple_versions(
+        after_definition: &str,
+        before_definition: &str,
         name: &str,
-        changed_line: usize,
-        before: &str,
         tuple: &TupleOwner<'_>,
     ) -> Option<Self> {
-        if before.trim().is_empty() || before.contains('\n') {
-            return None;
-        }
-        let mut lines: Vec<&str> = definition.lines().collect();
-        *lines.get_mut(changed_line)? = before.trim_end();
         Some(Self {
-            after: ClosedOwner::read_ints(&lower_tuple_owner(definition, name, tuple)?, name)?,
-            before: ClosedOwner::read_ints(
-                &lower_tuple_owner(&lines.join("\n"), name, tuple)?,
-                name,
-            )?,
+            after: ClosedOwner::read(&lower_tuple_owner(after_definition, name, tuple)?, name)?,
+            before: ClosedOwner::read(&lower_tuple_owner(before_definition, name, tuple)?, name)?,
         })
     }
 
@@ -3228,10 +3220,124 @@ fn lower_tuple_owner(definition: &str, name: &str, tuple: &TupleOwner<'_>) -> Op
     ))
 }
 
+fn peel_outer_parens(mut text: &str) -> &str {
+    loop {
+        let trimmed = text.trim();
+        if !(trimmed.starts_with('(') && trimmed.ends_with(')')) {
+            return text.trim();
+        }
+        let masked = crate::analysis::extract::mask_comments_and_strings(trimmed);
+        let mut depth = 0i32;
+        let mut closes_at = None;
+        for (at, byte) in masked.bytes().enumerate() {
+            match byte {
+                b'(' => depth += 1,
+                b')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        closes_at = Some(at);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if closes_at != Some(trimmed.len() - 1) {
+            return text.trim();
+        }
+        text = &trimmed[1..trimmed.len() - 1];
+    }
+}
+
+fn peel_tuple_field_zero(operand: &str) -> &str {
+    peel_outer_parens(
+        operand
+            .trim()
+            .strip_suffix(".0")
+            .map(str::trim)
+            .unwrap_or(operand),
+    )
+}
+
+/// Lower `Money(2) + Money(3)` for `add` / `Money` when both sides are literal
+/// `type_name(..)` and `token` is the operator (`+`).
+fn lower_tuple_binary_operator(
+    call: &str,
+    name: &str,
+    type_name: &str,
+    token: &str,
+) -> Option<String> {
+    let call = peel_tuple_field_zero(call);
+    let masked = crate::analysis::extract::mask_comments_and_strings(call);
+    let literal = |operand: &str| -> Option<String> {
+        let operand = peel_outer_parens(operand.trim());
+        let rest = operand.strip_prefix(type_name)?.trim_start();
+        let inner = rest.strip_prefix('(')?.strip_suffix(')')?;
+        Some(inner.trim().to_string())
+    };
+    let mut depth = 0i32;
+    let mut split_at = None;
+    for (at, ch) in masked.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ if depth == 0 && masked[at..].starts_with(token) => {
+                split_at = Some(at);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let split_at = split_at?;
+    let left = literal(&call[..split_at])?;
+    let right = literal(call[split_at + token.len()..].trim())?;
+    Some(format!("{name}({left}, {right})"))
+}
+
 /// The call `Money(0).add(Money(1))` or `plus(Money(0), Money(1))` of owner
 /// `name` as the scalar call `name(0, 1)`, when every operand is a literal
-/// `type_name(<literal>)`.
+/// `type_name(<literal>)`. Operator syntax (`Money(0) + Money(1)` for
+/// `add`) is lowered the same way (#19602).
+pub(super) fn peel_balanced_outer_parens(text: &str) -> &str {
+    let mut text = text.trim();
+    while let Some(rest) = text.strip_prefix('(')
+        && let Some(without_close) = rest.strip_suffix(')')
+    {
+        let masked = crate::analysis::extract::mask_comments_and_strings(text);
+        let bytes = masked.as_bytes();
+        if bytes.first() != Some(&b'(') {
+            break;
+        }
+        let mut depth = 0usize;
+        let mut close_at = None;
+        for (offset, byte) in bytes.iter().enumerate() {
+            if *byte == b'(' {
+                depth += 1;
+            } else if *byte == b')' {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    close_at = Some(offset);
+                    break;
+                }
+            }
+        }
+        if close_at != Some(text.len() - 1) {
+            break;
+        }
+        text = without_close.trim();
+    }
+    text
+}
+
 pub(super) fn lower_tuple_call(call: &str, name: &str, type_name: &str) -> Option<String> {
+    let call = peel_balanced_outer_parens(call);
+    lower_tuple_call_named(call, name, type_name).or_else(|| {
+        let token = super::related_tests::operator_dispatch::binary_std_operator_token(name)?;
+        lower_tuple_binary_operator(call, name, type_name, token)
+    })
+}
+
+fn lower_tuple_call_named(call: &str, name: &str, type_name: &str) -> Option<String> {
     let call = call.trim();
     let masked = crate::analysis::extract::mask_comments_and_strings(call);
     let literal = |operand: &str| -> Option<String> {

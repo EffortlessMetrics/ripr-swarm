@@ -188,13 +188,46 @@ pub(crate) fn unresolved_boundary_operand(missing: &[String]) -> Option<String> 
 /// (<test>)` and withholds the repair card; the Safe next action then asks to
 /// run that test first instead of prescribing a new one, so it agrees with the
 /// Missing check. Shared with the gap ledger so the two wordings cannot drift.
+///
+/// #17435: a withheld card for an uncredited membership assertion on the
+/// owner's result (`uncredited_membership_assertion: ..`) counts the same, so
+/// every route that refuses a boundary-withheld card refuses this one too.
 pub(crate) fn uncredited_boundary_test(evidence: &[String]) -> Option<String> {
+    uncredited_test_after(evidence, "uncredited_boundary_assertion: ")
+        .or_else(|| uncredited_membership_test(evidence))
+}
+
+/// The related test whose membership assertion already checks the owner's
+/// result against a collection (#17435).
+pub(crate) fn uncredited_membership_test(evidence: &[String]) -> Option<String> {
+    uncredited_test_after(evidence, "uncredited_membership_assertion: ")
+}
+
+fn uncredited_test_after(evidence: &[String], prefix: &str) -> Option<String> {
     evidence.iter().find_map(|line| {
-        let rest = line.strip_prefix("uncredited_boundary_assertion: ")?;
+        let rest = line.strip_prefix(prefix)?;
         let (_, test) = rest.rsplit_once(" (")?;
         let test = test.strip_suffix(')')?.trim();
         (!test.is_empty()).then(|| test.to_string())
     })
+}
+
+/// The reason and manual step for a card withheld by an existing uncredited
+/// assertion: the membership wording for #17435, the boundary wording
+/// otherwise.
+pub(crate) fn uncredited_assertion_reason_and_step(
+    evidence: &[String],
+) -> Option<(String, &'static str)> {
+    if let Some(test) = uncredited_membership_test(evidence) {
+        return Some((
+            format!(
+                "`{test}` already checks the changed code's result against a collection, but static evidence cannot read that membership check as an exact check"
+            ),
+            "run that test against the change first, and strengthen it by hand only if it still passes",
+        ));
+    }
+    uncredited_test_after(evidence, "uncredited_boundary_assertion: ")
+        .map(|test| uncredited_boundary_reason_and_step(&test))
 }
 
 /// Reason and manual step for a Python finding whose card is withheld because
@@ -585,9 +618,16 @@ pub(crate) fn render_human_triage(
             // findings. #4320 review: the framing must also keep the
             // currentness distinction — `unresolved_subject` is the
             // explicit unknown, not base-side evidence.
-            out.push_str(&no_selection_safe_action_line(&triage.omitted));
+            out.push_str(&no_selection_safe_action_line(
+                &triage.omitted,
+                rerun_format_flags(output),
+            ));
             // #15617: a removal-only run also lists what was removed.
-            if let Some(rows) = removal_action::removal_only_rows(&output.root, &triage.omitted) {
+            if let Some(rows) = removal_action::removal_only_rows(
+                &output.root,
+                &triage.omitted,
+                rerun_format_flags(output),
+            ) {
                 out.push_str(&rows);
             }
         }
@@ -1012,9 +1052,15 @@ pub(crate) fn render_human_triage(
                 // resolver for this finding and it produced a stub; a refusal
                 // prints its reason, and no decision prints nothing.
                 match navigation.stub_route_for(&finding.id) {
-                    Some(StubRouteDecision::Stub { file, line, kind }) => {
+                    Some(StubRouteDecision::Stub {
+                        file,
+                        line,
+                        kind,
+                        preview,
+                    }) => {
                         let command = navigation.stub_command(file, *line, kind);
                         out.push_str("Write a test for it:\n");
+                        push_stub_preview(out, preview);
                         out.push_str(&format!("  {command}\n"));
                         super::push_powershell_variant(out, "  ", &command);
                     }
@@ -1099,7 +1145,10 @@ pub(crate) fn render_human_triage(
     } else {
         out.push_str("\nHidden:\n");
         if triage.selected.is_none() {
-            out.push_str(&no_selection_hidden_line(&triage.omitted));
+            out.push_str(&no_selection_hidden_line(
+                &triage.omitted,
+                rerun_format_flags(output),
+            ));
         } else {
             out.push_str(&selected_hidden_line(&triage.omitted));
         }
@@ -1234,8 +1283,21 @@ pub(crate) fn render_human_triage(
             ));
         }
     }
-    out.push_str("  Full evidence: rerun with --format human-full\n");
-    out.push_str("  Machine data: rerun with --format json\n\n");
+    let rerun = rerun_format_flags(output);
+    out.push_str(&format!("  Full evidence: rerun with {rerun} human-full\n"));
+    out.push_str(&format!("  Machine data: rerun with {rerun} json\n\n"));
+}
+
+/// The flags a "rerun with `--format`" hint names before the format value.
+/// A bare human check on a clean base branch analyzes the last commit
+/// (#13644), but no other format does, so the hint carries that base or the
+/// rerun reports an empty range (#20454). Any other run keeps its own flags.
+fn rerun_format_flags(output: &CheckOutput) -> &'static str {
+    if output.base.as_deref() == Some(crate::app::diff_source::LAST_COMMIT_BASE) {
+        "--base HEAD~1 --format"
+    } else {
+        "--format"
+    }
 }
 
 /// #4320: the `Hidden:` list names omitted findings so the reader can confirm
@@ -1455,6 +1517,21 @@ fn unlisted_class_mix(omitted: &[&Finding]) -> String {
         })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// The inputs the stub under "Write a test for it" already holds, read from
+/// the stub the printed command produces and labelled as that command labels
+/// them (#20283). It restates the stub and adds no claim about the test's
+/// result; the text is repository-derived, so it is spelled single-line and
+/// terminal-safe. Nothing is printed when the stub derived no input.
+fn push_stub_preview(out: &mut String, preview: &crate::app::test_stub::StubPreview) {
+    if preview.derived_inputs.is_empty() {
+        return;
+    }
+    out.push_str(&format!(
+        "  Inputs from the changed code: {}\n",
+        crate::terminal_text::single_line(&preview.derived_inputs.join(", "))
+    ));
 }
 
 /// Share display eligibility across the selected row and hidden routing.
@@ -2254,16 +2331,16 @@ fn selected_hidden_line(omitted: &[&Finding]) -> String {
 }
 
 /// The `Hidden:` count line for a run where nothing was candidate-actionable.
-fn no_selection_hidden_line(omitted: &[&Finding]) -> String {
+fn no_selection_hidden_line(omitted: &[&Finding], rerun: &str) -> String {
     let suffix = omitted_identity_suffix(omitted);
     match no_selection_mix(omitted) {
         NoSelectionMix::AllBaseSide => format!(
-            "  All {} finding(s) are base-side evidence, not candidate edit targets — rerun with --format human-full for the full evidence{}.\n",
+            "  All {} finding(s) are base-side evidence, not candidate edit targets — rerun with {rerun} human-full for the full evidence{}.\n",
             omitted.len(),
             suffix
         ),
         NoSelectionMix::AllUnresolved => format!(
-            "  All {} finding(s) have unresolved subject currentness — not established base-side or candidate edit targets; rerun with --format human-full for the full evidence{}.\n",
+            "  All {} finding(s) have unresolved subject currentness — not established base-side or candidate edit targets; rerun with {rerun} human-full for the full evidence{}.\n",
             omitted.len(),
             suffix
         ),
@@ -2271,7 +2348,7 @@ fn no_selection_hidden_line(omitted: &[&Finding]) -> String {
             base_side,
             unresolved,
         } => format!(
-            "  None of the {} finding(s) is a candidate edit target ({} base-side, {} unresolved currentness) — rerun with --format human-full for the full evidence{}.\n",
+            "  None of the {} finding(s) is a candidate edit target ({} base-side, {} unresolved currentness) — rerun with {rerun} human-full for the full evidence{}.\n",
             omitted.len(),
             base_side,
             unresolved,
@@ -2281,19 +2358,22 @@ fn no_selection_hidden_line(omitted: &[&Finding]) -> String {
 }
 
 /// The safe-next-action line for a run where nothing was candidate-actionable.
-fn no_selection_safe_action_line(omitted: &[&Finding]) -> String {
-    if let Some(line) = removal_action::removal_only_safe_action_line(omitted) {
+fn no_selection_safe_action_line(omitted: &[&Finding], rerun: &str) -> String {
+    if let Some(line) = removal_action::removal_only_safe_action_line(omitted, rerun) {
         return line;
     }
     match no_selection_mix(omitted) {
-        NoSelectionMix::AllBaseSide => {
-            "  Safe next action: all findings are base-side evidence, not candidate edit targets; rerun with --format human-full to inspect the full evidence before treating this run as actionable\n".to_string()
-        }
-        NoSelectionMix::AllUnresolved => {
-            "  Safe next action: no finding is resolved to the candidate (subject currentness unresolved); rerun with --format human-full to inspect the full evidence before treating this run as actionable\n".to_string()
-        }
-        NoSelectionMix::Mixed { base_side, unresolved } => format!(
-            "  Safe next action: no finding is a candidate edit target ({} base-side, {} unresolved currentness); rerun with --format human-full to inspect the full evidence before treating this run as actionable\n",
+        NoSelectionMix::AllBaseSide => format!(
+            "  Safe next action: all findings are base-side evidence, not candidate edit targets; rerun with {rerun} human-full to inspect the full evidence before treating this run as actionable\n"
+        ),
+        NoSelectionMix::AllUnresolved => format!(
+            "  Safe next action: no finding is resolved to the candidate (subject currentness unresolved); rerun with {rerun} human-full to inspect the full evidence before treating this run as actionable\n"
+        ),
+        NoSelectionMix::Mixed {
+            base_side,
+            unresolved,
+        } => format!(
+            "  Safe next action: no finding is a candidate edit target ({} base-side, {} unresolved currentness); rerun with {rerun} human-full to inspect the full evidence before treating this run as actionable\n",
             base_side, unresolved
         ),
     }
@@ -2608,8 +2688,8 @@ fn python_no_repair_card_reason_and_step(finding: &Finding) -> (String, &'static
     } else if let Some(scope_reason) = repo_scope_no_repair_reason(finding) {
         // #5531: the typed repo scope, not placement, is why no card exists.
         (scope_reason, "add or strengthen a test by hand")
-    } else if let Some(test) = uncredited_boundary_test(&finding.evidence) {
-        uncredited_boundary_reason_and_step(&test)
+    } else if let Some(reason_and_step) = uncredited_assertion_reason_and_step(&finding.evidence) {
+        reason_and_step
     } else if finding.activation.missing_discriminators.is_empty() {
         // #11103: the boundary decline already names the equality in the
         // Missing check but cannot bind one operand to a test input, so no
@@ -3111,7 +3191,9 @@ pub(crate) fn finding_routes_json(
     );
     if offers_test_stub(finding) {
         match navigation.stub_route_for(&finding.id) {
-            Some(StubRouteDecision::Stub { file, line, kind }) => {
+            Some(StubRouteDecision::Stub {
+                file, line, kind, ..
+            }) => {
                 routes.insert(
                     "stub_command".to_string(),
                     navigation.stub_command(file, *line, kind).into(),

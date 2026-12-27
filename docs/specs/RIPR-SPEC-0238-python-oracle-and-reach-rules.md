@@ -30,6 +30,8 @@ Linked issues:
 - #6733 (a removed term that is zero at every asserted input; rule 20)
 - #9185 (a message-only change under a literal pattern that fits both
   messages; rule 2)
+- #17016 (a stale literal pattern beside an unchanged sibling raise that
+  carries the same old message; rule 2)
 - #7586 (a mock passed for a called parameter, and the wrapped-argument
   gate; rule 17, example 9)
 - #14803 (async test styles: `IsolatedAsyncioTestCase`, `asyncSetUp`,
@@ -426,6 +428,19 @@ one changed raise only (#12952); the general class-only table row stays weak.
    specifier), an exception class change and a
    matches-neither pattern under any other raised class fail open and keep
    the existing verdict.
+   Same-message sibling reach (#17016): a literal pattern that matches the old
+   message and rejects the new one can pass on an unchanged sibling `raise` of
+   the same exception that still carries the old message, without executing
+   the edited raise. When the owner's own body holds such a sibling, that
+   pattern keeps the existing verdict only when static evidence establishes
+   that every strong owner call represented by the candidate reaches the
+   edited raise before any same-message sibling. The reach proof is strict:
+   an opaque input, an unreadable owner call, a potentially intercepted owner,
+   or control flow outside the plain literal `if` proof cannot establish it.
+   In those shapes the pattern counts with the non-discriminating patterns and
+   the finding is `weakly_exposed` with missing discriminator
+   `message "<new message>"`; a missed credit is allowed, a false `exposed`
+   is not.
    Argument evaluated first (#18850): when the changed line is a predicate
    and EVERY strong `exact_error_variant` assertion of the strong related
    tests carries such a literal pattern that matches none of the owner's
@@ -1598,6 +1613,14 @@ changed raise (#14267). Text this reader hides is only text: the replacement
 field of an f-string is code, so the body reader sees a call spelled in
 `f"{levels.parse('')}"`, and a `def ` or `class ` spelled inside a body string
 defines nothing and defers no call (#14267 review).
+An edit confined to the arguments of a one-line `raise Cls(...)` that keeps
+`Cls` and its cause changes what the exception carries, not whether it is
+raised or with which class. The changed-sink-token branch's fallback to every
+token of a control-flow line therefore yields no token for it, for a method
+and a free-function owner alike: `pytest.raises(TypeError)` spelling the
+unchanged class, or a test local named like an owner parameter, does not
+credit the edit (#20640). A test whose own call makes the owner raise is
+credited through the owner-name branches as before.
 With no crediting branch, a strong oracle
 is `orthogonal`; without an admitted strong oracle alignment stays `unknown`.
 This reverses the legacy no-token observing exception (#7526), which could
@@ -1819,6 +1842,28 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
     A changed element on its own line of a multi-line literal bound by
     `return` or an assignment is judged as the joined enclosing literal, so
     the same rules apply as for a one-line literal.
+    A literal slice or negative index is resolved to the elements it reads
+    (#20312). When the assertion is one equality (`assert L == R`, or a
+    two-operand `assertEqual`, `assertListEqual` or `assertSequenceEqual`),
+    one operand is a dotted name or call followed only by a chain of
+    subscripts, each a decimal integer or a slice of decimal integers with
+    at least one slice or negative index among them, and the other operand
+    is a literal, the chain is applied to the positions of the changed
+    literal as Python applies it. The assertion observes the change exactly
+    when a changed position is among those selected:
+    `triple(1, 2, 3)[:1] == [1]` does not observe a change to the second
+    element and `triple(1, 2, 3)[-2] == 4` does. A literal with an unpacked
+    or generated element, an index out of range, a zero step, a computed
+    bound, a subscript below a single element and any other assertion shape
+    keep the reading above.
+    A returned tuple is read the same way (#20312): when a one-line
+    `return a, b` or `return (a, b)` changes some elements and keeps their
+    number, an equality of the owner's result with a literal does not
+    observe the change when its subscripts read only unchanged elements
+    (`span(3, 7)[0] == 3`, also with a plain positive index), and neither
+    does `len(span(3, 7)) == 2`. The rule only withholds credit. A starred
+    element, a generator, a decorated owner other than a static or class
+    method, a shadowed `len` and any other assertion keep their reading.
 11. **The f-string length gate reads the crediting assertion.** For a
     changed f-string whose literal text changed and whose interpolations
     did not, an assertion that is a pure `len(...)` aggregate cannot
