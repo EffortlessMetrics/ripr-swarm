@@ -2128,7 +2128,8 @@ The comparison is the whole condition or an operand of its `and` / `or`. There
   condition or loop reads, directly or through what is computed from it. A value
   that is only printed or logged, or bound again before it is read, does not
   show. A branch or handler that reads it counts whether or not the call takes
-  it. A body that leaves an attribute changed (`self.total = 0`) shows in a
+  it. After a handler, what the `try` body bound may still hold the older value;
+  a `with` body is taken to finish. A body that leaves an attribute changed (`self.total = 0`) shows in a
   test that asserts on the call's result and, from the call on, on that
   attribute (`assert cart.total == 0`);
 - the new and the old result are not computed to be equal. They are computed

@@ -509,6 +509,18 @@ impl Flow<'_> {
                     self.rest(&with.body);
                 }
                 Stmt::Try(tried) => {
+                    // What the body binds first, from a constant, is bound
+                    // when a handler runs. The rest may not be.
+                    let certain = tried
+                        .body
+                        .iter()
+                        .take_while(|stmt| {
+                            matches!(stmt, Stmt::Assign(assign)
+                                if matches!(assign.value.as_ref(), Expr::Constant(_)))
+                        })
+                        .count();
+                    let mut caught = self.clone();
+                    caught.rest(&tried.body[..certain]);
                     let mut body = self.clone();
                     body.rest(&tried.body);
                     let mut paths: Vec<Self> = tried
@@ -516,9 +528,8 @@ impl Flow<'_> {
                         .iter()
                         .map(|handler| {
                             let ast::ExceptHandler::ExceptHandler(handler) = handler;
-                            // From the end of the body: what it bound first
-                            // is taken as bound.
                             let mut path = body.clone();
+                            path.changed.extend(caught.changed.iter().cloned());
                             path.ended = false;
                             path.rest(&handler.body);
                             path

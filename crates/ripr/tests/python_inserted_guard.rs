@@ -5,7 +5,8 @@
 //! passes on both versions. The finding asks for an input that enters the arm
 //! and only a call with one clears it. Each `exposed` row's test passes on the
 //! new file and stops passing on the old one; each `weakly_exposed` row's test
-//! passes on both, unless the row says otherwise.
+//! passes on both, unless the row says otherwise. Some rows use names the file
+//! does not define (`LOCK`, `check`); they are read, not run.
 //!
 //! Static evidence only: no case here claims a runtime mutation outcome.
 
@@ -894,4 +895,28 @@ fn a_length_guard_nothing_shows_names_no_length() -> Result<(), String> {
         ..logs
     };
     empty.reads("no item", "assert pick([]) == []", weak(""))
+}
+
+/// The assignment in the `try` body did not happen when the handler runs.
+#[test]
+fn a_default_a_failed_try_leaves_in_place_shows() -> Result<(), String> {
+    for rest in [
+        "try:\n    size = int(text)\nexcept ValueError:\n    return size\nreturn size",
+        "try:\n    size = int(text)\nexcept ValueError:\n    pass\nreturn size",
+    ] {
+        let edit = Edit {
+            parameters: "text, count",
+            setup: "size = count",
+            guard: "if count < 0:\n    size = 0",
+            rest,
+        };
+        edit.reads(rest, "assert pick('x', -5) == 0", EXPOSED)?;
+    }
+    let bound = Edit {
+        setup: "size = 0",
+        guard: "if count < 0:\n    size = 1",
+        rest: "try:\n    size = 2\n    check(count)\nexcept ValueError:\n    pass\nreturn size",
+        ..PLAIN
+    };
+    bound.reads("bound first", "assert pick(-1) == 2", weak(""))
 }
