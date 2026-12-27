@@ -7,6 +7,8 @@ tests = [
   "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_guard_the_reader_cannot_follow_keeps_the_rebound_answer",
   "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::another_operand_or_an_equal_result_is_no_witness",
   "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::an_operator_call_keeps_its_verdict_below_a_guard",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::an_edit_seen_away_from_the_boundary_counts_for_its_own_assertion",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::the_gap_message_is_true_of_the_calls_kept_from_the_comparison",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/boundary/after_guards.rs",

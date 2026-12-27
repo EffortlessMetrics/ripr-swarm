@@ -2211,7 +2211,7 @@ of a number, a boolean or `None`, `not`, `and`, `or`, or `math.isfinite`,
 `math.isnan` or `math.isinf` of a number, where `math` is only ever the plain
 import and no related test names the function. A call for which a guard ending in
 `return` or `raise` holds, one an earlier arm of the chain takes, and one for
-which an unchanged operand is false never get to the comparison, so they are
+which an unchanged operand is false are not decided by the comparison, so they are
 neither witnesses nor observed values. The calls that do are placed like an
 unrebound parameter's. A call with a result that is not known, or a guard that holds and does not
 leave, is an unread call: it is no witness, and no missing input is named beside
@@ -2219,10 +2219,11 @@ it. When every strong call the reader recognizes is read and known not to get
 there, the boundary is missing. A missing boundary names the equal operands as the input to add only
 when the edit keeps both operands and one of the calls would get to the
 comparison with them equal, because a guard may send exactly that input away.
-When no call is known to get there and one may, when the edit's two comparisons agree
-where their unchanged operands are equal (`n == 5` to `n >= 5`), or when a call
-that gets there already gives them different results with unequal operands
-(`n < 5` to `n >= 5`), the limitation stays.
+When no call is known to get there and one may, or when the edit's two comparisons agree
+where their unchanged operands are equal (`n == 5` to `n >= 5`), the limitation stays.
+A call that gets there and gives the two comparisons different results with
+unequal numbers (`n < 5` to `n >= 5`) is a witness too, for its own assertion
+only.
 
 A condition that is exactly one `<`, `<=`, `>` or `>=` between `len(name)` and
 an integer literal is placed by the number of items each strong call passes

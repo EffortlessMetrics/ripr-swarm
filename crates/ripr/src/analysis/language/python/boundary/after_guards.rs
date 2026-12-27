@@ -40,6 +40,10 @@ pub(super) struct Reach {
     /// Calls whose way to the changed condition is not known. They are no
     /// witnesses, and one of them may already sit on the boundary.
     pub(super) unknown: Vec<CallRow>,
+    /// The reaching calls that give the old and the new comparison different
+    /// results with unequal sides (`n < 5` -> `n >= 5`). Each one is a witness
+    /// of the edit away from the boundary, for its own assertion only.
+    pub(super) off_boundary: Vec<CallRow>,
     /// One of the calls would get to the comparison with its sides equal, so
     /// that input can be named as the missing one. A guard may send exactly
     /// that input away.
@@ -83,17 +87,15 @@ pub(super) fn split(
         reaching: Vec::new(),
         unreached: Vec::new(),
         unknown: Vec::new(),
+        off_boundary: Vec::new(),
         boundary_is_reachable: false,
     };
     for row in rows {
         let reaches = reads.gets_to(&place, edited, row);
-        // `n < 5` -> `n >= 5` also differs away from the boundary. A call that
-        // sees the edit there leaves no equal input to ask for, so the
-        // limitation keeps the test's own verdict.
         if reaches == Some(true)
             && old_op.is_some_and(|old_op| reads.differs_off_equality(&place, edited, old_op, row))
         {
-            return None;
+            reach.off_boundary.push(row.clone());
         }
         let calls = match reaches {
             Some(true) => &mut reach.reaching,

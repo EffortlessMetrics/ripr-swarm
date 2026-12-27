@@ -884,9 +884,10 @@ fn an_operator_call_keeps_its_verdict_below_a_guard() -> Result<(), String> {
 /// `value < 5` -> `value >= 5` changes every result, so a call off the
 /// boundary already notices the edit.
 #[test]
-fn an_edit_seen_away_from_the_boundary_keeps_the_verdict() -> Result<(), String> {
+fn an_edit_seen_away_from_the_boundary_counts_for_its_own_assertion() -> Result<(), String> {
     for (before, after) in [
         ("if flag and value < 5", "if flag and value >= 5"),
+        ("if value < 5", "if value >= 5"),
         ("if flag and value == 5", "if flag and value > 5"),
         ("if flag and value <= 5", "if flag and value > 5"),
     ] {
@@ -912,6 +913,13 @@ fn an_edit_seen_away_from_the_boundary_keeps_the_verdict() -> Result<(), String>
             };
             let found = finding(&source, &before, &after, &asserts(&[("9", "big")]))?;
             assert_eq!(class(&found), "exposed", "{after}: {}", missing(&found));
+            // Nothing checks what that call returns.
+            for call in ["pick(9)", "assert pick(9)"] {
+                let tests =
+                    format!("def test_pick():\n    {call}\n    assert pick(None) is None\n\n");
+                let found = finding(&source, &before, &after, &tests)?;
+                assert_eq!(class(&found), "weakly_exposed", "{after}: {call}");
+            }
         }
     }
     Ok(())
@@ -923,7 +931,22 @@ fn the_gap_message_is_true_of_the_calls_kept_from_the_comparison() -> Result<(),
     let found = floor_edit(TWO, &asserts(&[("2, floor=2", "two"), ("3, floor=2", "3")]))?;
     let text = missing(&found);
     assert!(
-        text.contains("test call that gets to the changed condition places value equal to floor"),
+        text.contains(
+            "for which the changed comparison decides the result places value equal to floor"
+        ),
+        "{text}"
+    );
+    // The same for a moved bound.
+    let source = "def pick(value):\n    if value == 6:\n        return \"six\"\n    if value > 6:\n        value = 0\n        return \"big\"\n    return \"small\"\n";
+    let found = finding(
+        source,
+        "    if value > 5:",
+        "    if value > 6:",
+        &asserts(&[("6", "six"), ("9", "big")]),
+    )?;
+    let text = missing(&found);
+    assert!(
+        text.contains("for which the changed comparison decides the result places value where"),
         "{text}"
     );
     // A later operand decides here.
