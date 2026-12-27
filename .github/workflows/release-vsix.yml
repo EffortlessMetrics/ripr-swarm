@@ -1,0 +1,129 @@
+# Builds the one VSIX of a release before anything is published and keeps it as
+# an Actions artifact. The retained catalog can name that artifact, so the
+# release transaction uploads those exact bytes and publish-extension.yml later
+# promotes them (ripr#1646). This workflow holds no secret and no write
+# permission, and it publishes nothing.
+name: Build Release VSIX (read-only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version, for example 0.11.0"
+        required: true
+        type: string
+      source_sha:
+        description: "Full 40-hex SOURCE_RELEASE_HEAD; the run must be dispatched at it"
+        required: true
+        type: string
+      server_run_id:
+        description: "Run ID of the release-server-binaries.yml run whose retained manifest this release publishes"
+        required: true
+        type: string
+      manifest_sha256:
+        description: "Raw-byte SHA-256 of ripr-server-manifest-v<version>.json in that run"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-vsix:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # To download the manifest artifact of another run.
+      actions: read
+    env:
+      # Through env, not template expansion, so the inputs are data.
+      RAW_VERSION: ${{ inputs.version }}
+      SOURCE_SHA: ${{ inputs.source_sha }}
+      SERVER_RUN_ID: ${{ inputs.server_run_id }}
+      MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
+    steps:
+      - name: Require exact inputs at the dispatched commit
+        env:
+          RUN_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          [[ "${RAW_VERSION#v}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+            || { echo "::error::version must be a stable MAJOR.MINOR.PATCH release such as 0.11.0 (got $RAW_VERSION)"; exit 1; }
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]] \
+            || { echo "::error::source_sha must be 40 lowercase hex and manifest_sha256 64 lowercase hex"; exit 1; }
+          [[ "$SERVER_RUN_ID" =~ ^[1-9][0-9]*$ ]] \
+            || { echo "::error::server_run_id must be a run number"; exit 1; }
+          [ "$RUN_SHA" = "$SOURCE_SHA" ] \
+            || { echo "::error::dispatched at $RUN_SHA but source_sha is $SOURCE_SHA"; exit 1; }
+
+      - name: Require the server run to be this candidate's
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${SERVER_RUN_ID}" \
+            --jq '[(.path | split("@")[0]), .head_sha, .status, .conclusion] | @tsv')"
+          want="$(printf '%s\t%s\tcompleted\tsuccess' .github/workflows/release-server-binaries.yml "$SOURCE_SHA")"
+          [ "$run" = "$want" ] \
+            || { echo "::error::run $SERVER_RUN_ID is not a successful release-server-binaries.yml run at $SOURCE_SHA: $run"; exit 1; }
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: editors/vscode/package-lock.json
+
+      - name: Download the retained server manifest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ripr-server-qualification-manifest
+          path: ${{ github.workspace }}/server
+          run-id: ${{ inputs.server_run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Bind the receipted manifest digest into the editor descriptor
+        # Fails unless the downloaded manifest has exactly this digest.
+        run: |
+          set -euo pipefail
+          version="${RAW_VERSION#v}"
+          jq -e --arg v "$version" '.version == $v' editors/vscode/package.json >/dev/null \
+            || { echo "::error::package.json version does not equal $version"; exit 1; }
+          cargo xtask release-bind-server-descriptor \
+            --version "$version" \
+            --manifest "server/ripr-server-manifest-v${version}.json" \
+            --manifest-sha256 "$MANIFEST_SHA256"
+
+      - name: Compile and package the VSIX
+        # `npm run package` applies the same inventory bounds and license-notice
+        # checks as CI.
+        working-directory: editors/vscode
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          npm run compile
+          npm run package
+
+      - name: Verify the VSIX and record its digest
+        working-directory: editors/vscode
+        run: |
+          set -euo pipefail
+          vsix="dist/ripr-${RAW_VERSION#v}.vsix"
+          cargo xtask vscode-verify-vsix -- "$vsix"
+          # To a file, not a pipe: `grep -q` closing a pipe early would fail
+          # the extraction under pipefail.
+          unzip -p "$vsix" extension/out/src/serverDescriptor.js > "$RUNNER_TEMP/serverDescriptor.js"
+          grep -Fq "$MANIFEST_SHA256" "$RUNNER_TEMP/serverDescriptor.js" \
+            || { echo "::error::VSIX does not embed the receipted manifest digest"; exit 1; }
+          echo "VSIX sha256 $(sha256sum "$vsix" | cut -d' ' -f1)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Retain the VSIX for the release transaction
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: ripr-release-vsix
+          path: editors/vscode/dist/ripr-*.vsix
+          if-no-files-found: error

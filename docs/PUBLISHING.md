@@ -1,6 +1,7 @@
 # Publishing
 
-`ripr` is intentionally a single published package.
+`ripr` is the one user-facing package. Its support crate `ripr-contract` is
+published in lockstep with it.
 
 The full release checklist lives in [RELEASE.md](RELEASE.md). This page keeps
 the short command sequence.
@@ -17,14 +18,11 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo doc --workspace --no-deps
 cargo package -p ripr --list
-cargo publish -p ripr --dry-run
+cargo xtask publish-dry-run
 ```
 
-Then publish:
-
-```bash
-cargo publish -p ripr
-```
+Then publish from the publish stage, `ripr-contract` first, following
+[RELEASE.md](RELEASE.md). Do not run a plain `cargo publish` of the checkout.
 
 Verify `repository` points at the canonical GitHub repository before publishing.
 Do not add a `homepage` that repeats it: cargo 1.100 warns with

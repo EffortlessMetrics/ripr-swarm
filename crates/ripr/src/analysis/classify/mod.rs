@@ -25,8 +25,11 @@ mod const_readers;
 mod context;
 mod custom_eq;
 mod decision;
+mod derived_value;
 mod diff_touched;
 mod discarded_owner_value;
+mod display_text_flow;
+pub(in crate::analysis) use display_text_flow::{DisplayTextFlow, evaluate_display_text_flow};
 mod disjunction_boundary;
 pub(in crate::analysis) mod drafted_boundary;
 mod effect_carrier;
@@ -58,6 +61,7 @@ mod literal_assertion;
 pub(in crate::analysis) use literal_assertion::{
     asserts_only_dropped_literals, compares_fresh_field_projection,
 };
+mod inserted_guard_return;
 mod literal_condition;
 mod literal_length_boundary;
 mod macro_item_names;
@@ -80,6 +84,7 @@ mod reach;
 mod receiver_unestablished;
 mod refusal_miss;
 mod related_tests;
+mod removed_owner_lines;
 mod reveal;
 mod self_copy_comparison;
 mod tolerance_macro;
@@ -123,7 +128,8 @@ pub(in crate::analysis) use activation::{
 pub(in crate::analysis) use arm_selection::{
     ArmSelector, arm_pattern_unchanged, computed_arm_input, error_path_arm_probe,
     match_arm_selection_witness_linkage, match_arm_selection_witness_schema_version,
-    oracle_pins_owner_result, removed_exit_guard, unresolved_parameter_field_selector,
+    oracle_pins_owner_result, removed_exit_guard, shared_result_variants,
+    unresolved_parameter_field_selector,
 };
 pub(in crate::analysis) use binding_return_flow::{
     BindingReturnFlow, TupleFlowContext, binding_return_assertion_runs,
@@ -140,6 +146,7 @@ pub(in crate::analysis) use builder_override::{
     getter_plainly_reads_key, method_cannot_store, owner_touches_field_only_at, parameter_rebound,
     setter_plainly_writes,
 };
+pub(in crate::analysis) use call_identity::path_qualified_call_types;
 pub(in crate::analysis) use call_identity::{
     CallIdentityMemos, CallTarget, OwnerCallIdentity, SpelledPathIdentities, TestFileRootBinding,
     bare_owner_call_settles_on_owner, bound_free_owner_calls, calls_only_a_module_function,
@@ -163,7 +170,7 @@ pub(in crate::analysis) use decision::{
     exact_oracle_gap_next_step, is_unsafe_obligation, missing_evidence, recommended_next_step,
     recommended_next_step_with_boundary, self_comparison_next_step, stop_reasons,
 };
-pub(in crate::analysis) use diff_touched::DiffTouchedTests;
+pub(in crate::analysis) use diff_touched::{ChangedLineCounts, DiffTouchedTests};
 pub(in crate::analysis) use effect_carrier::{EffectObservation, EffectStateCarrier};
 pub(in crate::analysis) use element_field_pin::{
     drop_is_plain, drop_is_plain_in_closed_sources, observes_returned_element_field,
@@ -196,6 +203,7 @@ pub(in crate::analysis) use gap_admission::{
     withhold_read_limited_workspace_gap, withhold_truncated_discovery_gap,
 };
 pub(in crate::analysis) use gated_doctest::withhold_gated_doctest_gap;
+pub(in crate::analysis) use helper_transfer::receivers_are_entry_type;
 #[cfg(test)]
 pub(in crate::analysis) use helper_transfer::resolve_chain;
 pub(in crate::analysis) use helper_transfer::{FieldProjectionReceipt, field_projection_receipt};
@@ -224,6 +232,7 @@ pub(in crate::analysis) use infection::{
     OwnerFileSource, OwnerInputs, exercised_bool_chain_return_sink, infection_evidence_for_owner,
     is_operator_edit_agreeing_at_equality,
 };
+pub(in crate::analysis) use inserted_guard_return::inserted_guard_return_probe;
 pub(in crate::analysis) use literal_condition::{LiteralConditionChange, literal_condition_change};
 pub(in crate::analysis) use literal_length_boundary::refine_literal_length_boundary;
 pub(in crate::analysis) use mask_pin::unexercised_mask_bits;
@@ -263,6 +272,7 @@ pub(in crate::analysis) use owner_value_sink::{
 pub(in crate::analysis) use pinned_shape::{
     withhold_pinned_shape_gap, withhold_result_collect_err_pin,
 };
+pub(in crate::analysis) use propagation_witness::owned_text_return_witness;
 pub(in crate::analysis) use propagation_witness::{
     PropagationWitnessV1, VectorPushComparison, assertion_compares_hand_built_field,
     assertion_observes_collection_argument, assertion_observes_direct_collection_for_probe,
@@ -279,6 +289,7 @@ pub(in crate::analysis) use propagation_witness::{
     early_return_literal_witness, fallible_literal_witness, format_tail_witness,
     result_map_witness,
 };
+pub(in crate::analysis) use reach::file_is_a_program_entry;
 #[cfg(test)]
 pub(in crate::analysis) use reach::take_external_docs_parse_count;
 pub(in crate::analysis) use reach::{
@@ -296,17 +307,21 @@ pub(in crate::analysis) use refusal_miss::{
     RefusalMemo, assertion_refusal_counts_as_analyzer_limit, name_forwarded_callback_limits,
     split_assertion_not_credited_misses,
 };
+pub(in crate::analysis) use related_tests::DependentPackageAdmission;
 pub(in crate::analysis) use related_tests::{
-    DependencyEdgeContext, RelatedTestCandidateIndex, assertion_pins_display_string,
+    DependencyEdgeContext, RelatedTestCandidateIndex,
+    assertion_calls_only_a_free_function_namesake, assertion_pins_display_string,
     body_contains_owner_call, call_text_may_call_free_function, changes_only_string_literals,
-    companion_scope_admits, declared_dependent_package_calls_owner,
-    find_related_tests_with_candidate_index, free_helper_call_resolves, impl_self_type_name,
-    inherent_owner_call_resolves, is_display_fmt_owner, is_drop_destructor,
+    companion_scope_admits, find_related_tests_with_candidate_index, free_helper_call_resolves,
+    impl_self_type_name, inherent_owner_call_resolves, is_display_fmt_owner, is_drop_destructor,
     is_free_function_call_at, is_partial_eq_method, manifests_with_unindexed_files,
     method_call_resolves_to_impl, module_stem, own_crate_qualified_owner_path,
     owner_call_is_direct, owner_call_selects_generic_sibling, owner_call_text,
     owner_dispatch_trait, owner_impl_identity_shadowed, owner_trait_name, package_prefix,
     requires_inherent_receiver_identity, resolves_method_in_prefix, test_calls_free_function,
+};
+pub(in crate::analysis) use removed_owner_lines::{
+    one_line_tail_change, whole_body_tail_lost_its_old_return,
 };
 #[cfg(feature = "lang-rust")]
 pub(in crate::analysis) use reveal::RELATED_TESTS_RENDER_CAP;
@@ -362,5 +377,6 @@ pub(in crate::analysis) use transitive_reach::{
 pub(in crate::analysis) use targeted_calls::{TargetedCallShape, TargetedCallSyntax};
 
 pub(in crate::analysis) use call_identity::{call_sits_in_an_unsettled_macro, cfg_predicate};
+pub(in crate::analysis) use related_tests::call_text_only_calls_free_function;
 pub(in crate::analysis) use related_tests::call_text_spells_bare_free_call;
 pub(in crate::analysis) use related_tests::free_function_call_text;

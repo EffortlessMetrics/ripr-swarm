@@ -309,7 +309,8 @@ class NativeAdmissionTests(WorkflowFixture):
         values = dict(ADMISSION_RESULT='success', PROOF_PHASE='qualification',
                       ADMISSION_STATUS='admitted', DOCS_DETECT_RESULT='success',
                       DOCS_ONLY='false', EVENT_NAME='merge_group', LABEL_NAME='',
-                      SELECT_RESULT='success', SELECTED='true', CANCELLED='false')
+                      SELECT_RESULT='success', SELECTED='true', CANCELLED='false',
+                      REPOSITORY='EffortlessMetrics/ripr-swarm')
         values.update(overrides)
         atoms = {
             'needs.admission.result': 'ADMISSION_RESULT',
@@ -321,6 +322,8 @@ class NativeAdmissionTests(WorkflowFixture):
             'needs.vscode-select.outputs.selected': 'SELECTED',
             'github.event_name': 'EVENT_NAME',
             'github.event.label.name': 'LABEL_NAME',
+            # policy/repository-guard.toml: product jobs run only in ripr-swarm.
+            'github.repository': 'REPOSITORY',
         }
         for atom, variable in atoms.items():
             expression = expression.replace(atom, f'"${variable}"')
@@ -414,6 +417,9 @@ class NativeAdmissionTests(WorkflowFixture):
         for phase in ('qualification',):
             for job in ('rust-github', 'rust-github-tests', 'vscode-select', 'vscode-e2e'):
                 self.assertTrue(self.allocated(job, PROOF_PHASE=phase), job)
+                # The repository guard keeps the swarm portfolio out of public ripr.
+                self.assertFalse(self.allocated(job, PROOF_PHASE=phase,
+                                                REPOSITORY='EffortlessMetrics/ripr'), job)
             self.assertFalse(self.allocated('docs-gate', PROOF_PHASE=phase))
             self.assertTrue(self.allocated('docs-gate', PROOF_PHASE=phase, DOCS_ONLY='true'))
             for job in ('rust-github', 'rust-github-tests'):

@@ -91,3 +91,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_strong_snapshot_untied (9)
+
+Reason:
+RIPR-SPEC-0122: say ripr could not tell instead of claiming a gap (#20570)
+
+Command:
+`cargo xtask goldens bless ts_strong_snapshot_untied --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

@@ -77,7 +77,7 @@ tests or mutants; "exposed" is static evidence only. It does not edit files.
 Before you start: save the source change; steps 1-5 read it uncommitted. Commit it only for guided repair.
 Only edit tests; never change production code to make a gap go away. Resolve the intended base
 to a commit once (`git rev-parse <branch>`) and pass `--worktree` with that fixed `--base <sha>`
-to every check; untracked files are invisible until `git add -N PATH`; `/target/` in .gitignore.
+to every check; untracked files are invisible until `git add -N PATH`; `/target/` in .gitignore. Run `cargo test` on the change first: a test that fails already notices it, so STOP and report that instead of writing one.
 
 Loop (max 3 rounds per gap):
 1. FIND    `ripr check --quiet --format agent --worktree --base <sha>`.
@@ -206,6 +206,12 @@ subset:
   test ripr reads as `strong`/`medium` on another finding of the same
   changed function in this run.
   No related test bound to it may assert only weakly (`weak` or `smoke`).
+  That exact test must be one this diff adds (#20302): its first line is an
+  added line. Exact tests that were there before the change leave the
+  finding listed as an `unconfirmed_gaps=` row under an `open=` line that
+  asks for one test of the changed line, with `verify=refused`; write that
+  test and run VERIFY again. A changed line another finding already reads
+  `exposed` on needs no added test.
   The loop may end in DONE; report the `limits=` as unproven, not as
   exposed. Any gap, `no_static_path`, weak or smoke-only related test, test
   without an exact assertion, preview finding or suppressed unexposed
