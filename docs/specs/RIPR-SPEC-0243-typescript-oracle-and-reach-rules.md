@@ -4153,7 +4153,9 @@ that function on the inputs that the related assertions write. The finding reads
   it. Those test files do not use such a name outside a judged expression
   either. No test file loads a file that discovery leaves out, such as a
   build. An alias that only a Vite or Vitest configuration gives, and a global
-  set by a file no test loads by path, are not followed. Rule 18 asks this
+  set by a file no test loads by path, are not followed. Credit stays, wrongly
+  at times, for a caller that the test mocks, and where the callers are too many
+  to follow. Rule 18 asks this
   last question too;
 - some input near a tested one gives different values on the two versions.
   Where the changed line reads a missing value (`a ?? 7`), the call without

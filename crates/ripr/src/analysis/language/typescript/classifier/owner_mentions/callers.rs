@@ -3,12 +3,14 @@
 //! declaration that calls it (`export const g = (n) => f(n) + 1`), callers of
 //! callers included.
 
+use std::borrow::Cow;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use super::{
-    PathBuf, TsAliasMap, TypeScriptOwner, first_word, identifier_offsets, in_declared_pattern,
-    is_ident_byte, module_stems, ts_mask_literals_and_comments,
+    Path, PathBuf, TsAliasMap, TypeScriptOwner, first_word, identifier_offsets,
+    in_declared_pattern, is_ident_byte, module_stems, normalized_path,
+    ts_mask_literals_and_comments,
 };
 
 const QUOTES: [char; 3] = ['\'', '"', '`'];
@@ -32,7 +34,8 @@ pub(super) struct HandedOn<'a> {
 
 #[derive(Default)]
 struct HandedFile {
-    /// How an import names the file, without its ending.
+    /// How an import names the file, without its ending; its path; and every
+    /// directory above it, with a slash at the end.
     stems: Vec<String>,
     names: HashSet<String>,
     /// `export default f`, `module.exports = f`.
@@ -50,20 +53,58 @@ struct Gain {
 /// One source text and what this reader asks of it, each worked out once.
 struct Text<'a> {
     raw: &'a str,
-    loads: BTreeSet<&'a str>,
-    /// It takes names from a package of this workspace.
-    takes_from_package: bool,
+    loads: Vec<Load<'a>>,
     code: OnceCell<String>,
     words: OnceCell<HashSet<String>>,
 }
 
+/// A line that names a path or a package.
+struct Load<'a> {
+    stems: BTreeSet<Cow<'a, str>>,
+    /// The local names of the default export or the whole module, `default`
+    /// where it has none.
+    whole: Vec<String>,
+    /// `export * from "./m"`.
+    passes_all: bool,
+    /// `utils` in `export * as utils from "./m"`.
+    passes_as: Option<String>,
+}
+
+impl Load<'_> {
+    fn is_of(&self, stems: &[String]) -> bool {
+        stems.iter().any(|stem| self.stems.contains(stem.as_str()))
+    }
+}
+
 impl<'a> Text<'a> {
-    fn new(raw: &'a str, packages: &LocalPackages<'_>) -> Self {
-        let loads = loaded_stems(raw);
+    fn new(path: &Path, raw: &'a str, packages: &LocalPackages<'_>) -> Self {
+        let mut loads = Vec::new();
+        // Where the statement of the line may have begun: `import h, {`.
+        let mut open: Option<&str> = None;
+        let mut above = "";
+        for line in raw.lines() {
+            let start = line.trim_start();
+            let binds = ["import ", "export ", "const ", "let ", "var "]
+                .iter()
+                .any(|keyword| start.starts_with(keyword));
+            if binds {
+                open = Some(start);
+            }
+            let mut stems = loaded_stems(line);
+            stems.extend(packages.loaded_by(path, line).map(Cow::Owned));
+            if !stems.is_empty() {
+                let head = if binds || start.starts_with('}') || above.ends_with('=') {
+                    open
+                } else {
+                    None
+                };
+                loads.push(read_load(stems, head));
+            }
+            above = line.trim_end();
+        }
         Self {
             raw,
             loads,
-            takes_from_package: packages.are_loaded_by(raw),
             code: OnceCell::new(),
             words: OnceCell::new(),
         }
@@ -84,40 +125,61 @@ impl<'a> Text<'a> {
         })
     }
 
+    fn loads_of<'t>(&'t self, stems: &'t [String]) -> impl Iterator<Item = &'t Load<'a>> {
+        self.loads.iter().filter(|load| load.is_of(stems))
+    }
+
     /// The local names under which it uses the default export, or the whole
     /// module, of a file with one of `stems`. Empty when it only takes named
     /// exports from it.
     fn whole_module_names(&self, stems: &[String]) -> Vec<String> {
-        let mut names = Vec::new();
-        for line in self.raw.lines() {
-            let loads = loaded_stems(line);
-            if !stems.iter().any(|stem| loads.contains(stem.as_str())) {
-                continue;
-            }
-            let line = line.trim_start();
-            let Some(bound) = ["import ", "const ", "let ", "var "]
-                .iter()
-                .find_map(|keyword| line.strip_prefix(keyword))
-            else {
-                // `(await import("./g")).default(5)` binds no name.
-                if !line.starts_with('}') {
-                    names.push("default".to_string());
-                }
-                continue;
-            };
-            let bound = bound.trim_start();
-            let bound = bound
-                .strip_prefix('*')
-                .and_then(|rest| rest.trim_start().strip_prefix("as "))
-                .unwrap_or(bound);
-            names.extend(first_word(bound).filter(|_| !bound.starts_with('{')));
-        }
+        let mut names: Vec<String> = self
+            .loads_of(stems)
+            .flat_map(|load| load.whole.iter().cloned())
+            .collect();
         if self.words().contains("default") {
             names.push("default".to_string());
             names.extend(renamed(self.code(), "default"));
         }
         names
     }
+}
+
+/// `head` is the first line of the statement, when it binds or exports.
+fn read_load<'a>(stems: BTreeSet<Cow<'a, str>>, head: Option<&str>) -> Load<'a> {
+    let mut load = Load {
+        stems,
+        whole: Vec::new(),
+        passes_all: false,
+        passes_as: None,
+    };
+    let Some((keyword, bound)) = head.and_then(|head| head.split_once(' ')) else {
+        // `(await import("./g")).default(5)` binds no name.
+        load.whole.push("default".to_string());
+        return load;
+    };
+    let mut bound = bound.trim_start();
+    if keyword == "export" {
+        if let Some(rest) = bound.strip_prefix('*') {
+            load.passes_as = rest.trim_start().strip_prefix("as ").and_then(first_word);
+            load.passes_all = load.passes_as.is_none();
+            return load;
+        }
+        let Some(rest) = ["const ", "let ", "var "]
+            .iter()
+            .find_map(|keyword| bound.strip_prefix(keyword))
+        else {
+            return load;
+        };
+        bound = rest.trim_start();
+    }
+    let bound = bound
+        .strip_prefix('*')
+        .and_then(|rest| rest.trim_start().strip_prefix("as "))
+        .unwrap_or(bound);
+    load.whole
+        .extend(first_word(bound).filter(|_| !bound.starts_with('{')));
+    load
 }
 
 impl<'a> HandedOn<'a> {
@@ -136,28 +198,22 @@ impl<'a> HandedOn<'a> {
             .filter(|(path, _)| {
                 **path != owner.file && !super::super::super::discovery::is_test_file(path)
             })
-            .map(|(path, text)| (path, Text::new(text, &packages)))
+            .map(|(path, text)| (path, Text::new(path, text, &packages)))
             .collect();
         loaders.sort_unstable_by_key(|(path, _)| *path);
         let mut takers: HashMap<&str, Vec<usize>> = HashMap::new();
         for (at, (_, text)) in loaders.iter().enumerate() {
-            for &stem in &text.loads {
+            for stem in text.loads.iter().flat_map(|load| &load.stems) {
                 takers.entry(stem).or_default().push(at);
             }
         }
-        let package_takers: Vec<usize> = loaders
-            .iter()
-            .enumerate()
-            .filter_map(|(at, (_, text))| text.takes_from_package.then_some(at))
-            .collect();
-
         // The owner's module stands first, then every loader in order.
         let mut files: Vec<HandedFile> = vec![HandedFile {
-            stems: module_stems(&owner.file),
+            stems: names_of_file(&owner.file),
             ..HandedFile::default()
         }];
         files.extend(loaders.iter().map(|(path, _)| HandedFile {
-            stems: module_stems(path),
+            stems: names_of_file(path),
             ..HandedFile::default()
         }));
         let module = files.first_mut()?;
@@ -183,7 +239,7 @@ impl<'a> HandedOn<'a> {
                 .flatten()
                 .copied()
                 .collect();
-            for &at in by_path.iter().chain(&package_takers) {
+            for at in by_path {
                 if at + 1 == gain.at {
                     continue;
                 }
@@ -192,28 +248,29 @@ impl<'a> HandedOn<'a> {
                     return None;
                 }
                 let (_, text) = loaders.get(at)?;
-                let is_loaded = by_path.contains(&at);
                 let file = files.get_mut(at + 1)?;
                 let before = (file.by_default, file.unread);
-                let whole = if is_loaded {
-                    text.whole_module_names(&stems)
-                } else {
-                    Vec::new()
-                };
+                let whole = text.whole_module_names(&stems);
                 let mut taken: Vec<String> = gain
                     .names
                     .iter()
                     .filter(|name| !file.names.contains(*name) && text.words().contains(*name))
                     .cloned()
                     .collect();
-                if is_loaded && by_default {
+                if by_default {
                     // `export { default } from "./g"`.
                     file.by_default |= whole.iter().any(|name| name == "default");
                     taken.extend(whole.iter().filter(|name| *name != "default").cloned());
                 }
-                file.unread |= is_loaded && unread;
+                file.unread |= unread;
+                if !gain.names.is_empty() {
+                    taken.extend(
+                        text.loads_of(&stems)
+                            .filter_map(|load| load.passes_as.clone()),
+                    );
+                }
                 let mut names = file.take_names(text.code(), taken, &whole);
-                if is_loaded && text.raw.contains("export *") {
+                if text.loads_of(&stems).any(|load| load.passes_all) {
                     for name in &gain.names {
                         if file.names.insert(name.clone()) {
                             names.push(name.clone());
@@ -241,12 +298,13 @@ impl<'a> HandedOn<'a> {
     }
 
     /// Every name in `text` that a file it loads gives it.
-    pub(super) fn given_to(&self, text: &str) -> Given {
-        let text = Text::new(text, &self.packages);
+    pub(super) fn given_to(&self, path: &Path, text: &str) -> Given {
+        let text = Text::new(path, text, &self.packages);
         let loaded: BTreeSet<usize> = text
             .loads
             .iter()
-            .filter_map(|stem| self.by_stem.get(*stem))
+            .flat_map(|load| &load.stems)
+            .filter_map(|stem| self.by_stem.get(stem.as_ref()))
             .flatten()
             .copied()
             .collect();
@@ -258,20 +316,12 @@ impl<'a> HandedOn<'a> {
             names.extend(
                 text.words()
                     .iter()
-                    .filter(|word| file.names.contains(*word))
+                    .filter(|word| file.names.contains(*word) && !is_only_a_key(&text, word))
                     .cloned(),
             );
             if file.by_default {
                 names.extend(text.whole_module_names(&file.stems));
             }
-        }
-        if text.takes_from_package {
-            names.extend(
-                text.words()
-                    .iter()
-                    .filter(|word| self.files.iter().any(|file| file.names.contains(*word)))
-                    .cloned(),
-            );
         }
         let other: Vec<String> = names
             .iter()
@@ -308,7 +358,8 @@ impl HandedFile {
         gained
     }
 
-    /// `other.f(1)` is not the owner; `m.f(1)` and `exports.f` are.
+    /// `other.f(1)` is not the owner; `m.f(1)` and `exports.f` are. A file
+    /// that holds the whole module may have given it another name.
     fn is_other_member(&self, code: &str, at: usize, modules: &[String]) -> bool {
         let before = code.get(..at).unwrap_or_default().trim_end();
         let Some(receiver) = before.strip_suffix('.') else {
@@ -318,9 +369,9 @@ impl HandedFile {
             .rfind(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
             .map_or(0, |at| at + 1);
         let word = receiver.get(start..).unwrap_or_default();
-        !word.is_empty()
+        modules.is_empty()
+            && !word.is_empty()
             && !matches!(word, "exports" | "this" | "globalThis")
-            && !modules.iter().any(|module| module == word)
             && !self.names.contains(word)
     }
 
@@ -367,6 +418,34 @@ impl HandedFile {
             Around::Unnamed => self.unread = true,
         }
     }
+}
+
+/// Every use of `name` in the code is the key of an object: `{ f: 1 }`.
+fn is_only_a_key(text: &Text<'_>, name: &str) -> bool {
+    let code = text.code();
+    let uses = identifier_offsets(code, name);
+    !uses.is_empty()
+        && !quoted_words(text.raw).any(|word| word == name)
+        && uses.iter().all(|&at| {
+            let before = code.get(..at).unwrap_or_default().trim_end();
+            let after = code.get(at + name.len()..).unwrap_or_default();
+            after.trim_start().starts_with(':')
+                && before.ends_with(['{', ','])
+                && !in_declared_pattern(before)
+        })
+}
+
+fn names_of_file(path: &Path) -> Vec<String> {
+    let mut names = module_stems(path);
+    let path = normalized_path(path);
+    names.push("/".to_string());
+    names.extend(
+        path.match_indices('/')
+            .filter_map(|(end, _)| path.get(..=end))
+            .map(String::from),
+    );
+    names.push(path);
+    names
 }
 
 /// The names other than its own under which `source` hands `owner` on.
@@ -539,56 +618,70 @@ fn identifiers(text: &str) -> impl Iterator<Item = &str> {
         .filter(|word| !word.is_empty())
 }
 
-/// The words that fill a whole string literal.
+/// The words that fill a whole string literal, where code can hold one. An
+/// apostrophe of a comment mostly follows a word.
 fn quoted_words(text: &str) -> impl Iterator<Item = &str> {
-    text.split(QUOTES)
-        .filter(|part| !part.is_empty() && part.len() < 80 && part.bytes().all(is_ident_byte))
+    let mut before = "";
+    text.split(QUOTES).filter(move |part| {
+        let opens = before
+            .trim_end()
+            .ends_with(['[', '(', ',', '|', '=', ':', '?']);
+        before = part;
+        opens && !part.is_empty() && part.len() < 80 && part.bytes().all(is_ident_byte)
+    })
 }
 
 /// The packages of this workspace, and the path aliases of its configuration.
 struct LocalPackages<'a> {
     alias_map: Option<&'a TsAliasMap>,
     /// Most files load the same few packages.
-    known: RefCell<HashMap<String, bool>>,
+    known: RefCell<HashMap<String, Option<String>>>,
 }
 
 impl LocalPackages<'_> {
-    fn are_loaded_by(&self, text: &str) -> bool {
-        let Some(alias_map) = self.alias_map else {
-            return false;
-        };
-        ["from", "import", "require"].iter().any(|word| {
-            text.match_indices(word).any(|(at, _)| {
-                let rest = text.get(at + word.len()..).unwrap_or_default();
-                let path = rest
-                    .trim_start_matches([' ', '('])
-                    .strip_prefix(QUOTES)
-                    .and_then(|rest| rest.split(QUOTES).next());
-                path.is_some_and(|path| {
-                    !path.is_empty()
-                        && path.len() < 200
-                        && !path.starts_with(['.', '/'])
-                        && self.is_local(alias_map, path)
-                })
-            })
-        })
+    /// The files and directories of this workspace that `line` of `file`
+    /// loads by the name of a package or an alias.
+    fn loaded_by(&self, file: &Path, line: &str) -> impl Iterator<Item = String> {
+        let mut found = Vec::new();
+        if let Some(alias_map) = self.alias_map
+            && ["from", "import", "require"]
+                .iter()
+                .any(|word| line.contains(word))
+        {
+            let quoted = line.split(QUOTES).skip(1).step_by(2);
+            let paths = quoted.filter(|path| {
+                !path.is_empty() && path.len() < 200 && !path.starts_with(['.', '/'])
+            });
+            found.extend(paths.filter_map(|path| self.resolve(alias_map, file, path)));
+        }
+        found.into_iter()
     }
 
-    fn is_local(&self, alias_map: &TsAliasMap, path: &str) -> bool {
-        if let Some(&known) = self.known.borrow().get(path) {
-            return known;
+    fn resolve(&self, alias_map: &TsAliasMap, file: &Path, name: &str) -> Option<String> {
+        if name.starts_with('#') && !alias_map.paths_key_matches(name) {
+            // The package of the importer decides.
+            let target = alias_map.resolve_subpath_import(file, name);
+            return Some(target.map_or("/".to_string(), |target| normalized_path(&target)));
         }
-        let local = path.starts_with('#')
-            || alias_map.workspace_package_dir_for(path).is_some()
-            || alias_map.resolve(path).is_some();
-        self.known.borrow_mut().insert(path.to_string(), local);
-        local
+        if let Some(known) = self.known.borrow().get(name) {
+            return known.clone();
+        }
+        let target = alias_map.resolve(name).map(|file| normalized_path(&file));
+        // A package whose entry is a build may hand on any of its files.
+        let target = target.or_else(|| {
+            let directory = alias_map.workspace_package_dir_for(name)?;
+            Some(format!("{}/", normalized_path(directory)))
+        });
+        self.known
+            .borrow_mut()
+            .insert(name.to_string(), target.clone());
+        target
     }
 }
 
 /// The last part of every path that `text` quotes, with and without what
 /// follows each dot. A type import runs nothing.
-fn loaded_stems(text: &str) -> BTreeSet<&str> {
+fn loaded_stems(text: &str) -> BTreeSet<Cow<'_, str>> {
     let mut stems = BTreeSet::new();
     for line in text.lines() {
         let trimmed = line.trim_start();
@@ -604,11 +697,12 @@ fn loaded_stems(text: &str) -> BTreeSet<&str> {
                 && found.starts_with(QUOTES)
                 && !part.is_empty()
             {
-                stems.insert(part);
+                stems.insert(Cow::Borrowed(part));
                 stems.extend(
                     part.match_indices('.')
                         .filter_map(|(dot, _)| part.get(..dot))
-                        .filter(|stem| !stem.is_empty()),
+                        .filter(|stem| !stem.is_empty())
+                        .map(Cow::Borrowed),
                 );
             }
             start = Some(at + 1);

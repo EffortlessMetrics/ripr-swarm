@@ -127,9 +127,10 @@ pub(super) fn another_test_may_run_owner(
         if super::super::returned_literal_pin_guard::loads_an_undiscovered_path(text) {
             return true;
         }
+        let given = handed.given_to(path, text);
         let path = normalized_path(path);
         let reads = judged.iter().find(|(judged, _)| *judged == path);
-        match handed.given_to(text) {
+        match given {
             callers::Given::Unread => true,
             callers::Given::Names(names) => match reads {
                 None => !names.is_empty(),

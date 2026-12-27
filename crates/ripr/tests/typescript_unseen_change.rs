@@ -512,6 +512,43 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
             )],
         ),
         (
+            "a caller that takes the whole of an alias",
+            &FACTOR,
+            "import { f } from \"./m\";\nimport { g } from \"./g\";\n",
+            "it(\"b\", () => { expect(g(3)).toBe(7); });\n",
+            vec![
+                ("tsconfig.json", ALIASES),
+                ("src/index.ts", "export * from \"./m\";\n"),
+                (
+                    "src/g.ts",
+                    "import * as lib from \"@lib\";\nexport const g = (n: number) => lib.f(n) + 1;\n",
+                ),
+            ],
+        ),
+        (
+            "a caller of a module that is exported as one name",
+            &FACTOR,
+            "import { f } from \"./m\";\nimport { g } from \"./g\";\n",
+            "it(\"b\", () => { expect(g(3)).toBe(7); });\n",
+            vec![
+                ("src/index.ts", "export * as utils from \"./m\";\n"),
+                (
+                    "src/g.ts",
+                    "import { utils } from \"./index\";\nexport function g(n: number) {\n  return utils.f(n) + 1;\n}\n",
+                ),
+            ],
+        ),
+        (
+            "a class that is handed the module",
+            &FACTOR,
+            "import { f } from \"./m\";\nimport h, {\n  other,\n} from \"./g\";\n",
+            "it(\"b\", () => { expect(new h().run(3)).toBe(7 * other); });\n",
+            vec![(
+                "src/g.ts",
+                "import * as math from \"./m\";\nexport default class S {\n  constructor(private readonly deps = math) {}\n  run(n: number) {\n    return this.deps.f(n) + 1;\n  }\n}\nexport const other = 1;\n",
+            )],
+        ),
+        (
             "a class field",
             &FACTOR,
             "import { f } from \"./m\";\n",
@@ -598,6 +635,8 @@ fn a_long_chain_of_callers_is_followed_to_its_test() -> Result<(), String> {
     }
 }
 
+const ALIASES: &str = "{\"compilerOptions\":{\"baseUrl\":\".\",\"paths\":{\"@/*\":[\"src/*\"],\"@lib\":[\"src/index.ts\"]}}}";
+
 /// #22003, the other way round: nothing here runs the caller, so the blind
 /// direct test still earns no credit.
 #[test]
@@ -637,6 +676,32 @@ fn a_caller_no_test_runs_is_no_reason_to_keep_credit() -> Result<(), String> {
                 (
                     "src/h.test.ts",
                     "import { expect, it } from \"vitest\";\nimport { h } from \"./g\";\nit(\"h\", () => { expect(h({ f: () => 1 })).toBe(1); });\n",
+                ),
+            ],
+        ),
+        (
+            "a test of another file, loaded by an alias",
+            "",
+            vec![
+                ("tsconfig.json", ALIASES),
+                ("src/parse.ts", "export const parse = (s: string) => s;\n"),
+                (
+                    "src/p.test.ts",
+                    "import { expect, it } from \"vitest\";\nimport { parse } from \"@/parse\";\nit(\"p\", () => { const f = \"x\"; expect(parse(f)).toBe(\"x\"); });\n",
+                ),
+            ],
+        ),
+        (
+            "a key and a comment that spell its name",
+            "",
+            vec![
+                (
+                    "src/g.ts",
+                    "import { f } from \"./m\";\nexport function g(n: number) { return f(n); }\n",
+                ),
+                (
+                    "src/r.test.ts",
+                    "import { expect, it } from \"vitest\";\nimport { other } from \"./m\";\n// unlike 'f', this one is constant\nit(\"r\", () => { const s = { f: 1 }; expect(s).toEqual({ f: other }); });\n",
                 ),
             ],
         ),
