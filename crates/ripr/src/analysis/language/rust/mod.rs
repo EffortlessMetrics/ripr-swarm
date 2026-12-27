@@ -3824,7 +3824,7 @@ impl RustAdapter {
         // the changed packages' index, reuse it as the main index: only
         // the admitted extras (and any file whose bytes moved since the
         // probe read them) are parsed, through the same fact cache, and
-        // post-processing re-runs once over the merged index. Without an
+        // post-processing runs once over the merged parsed index. Without an
         // admission probe the main build is the only build, as before.
         let main_index_started = std::time::Instant::now();
         let admission_reused = admission_core.is_some();
@@ -4452,6 +4452,13 @@ impl RustAdapter {
                 Ok(classified) => classified,
                 Err(_) => {
                     let _run_memo = crate::analysis::syntax::run_memo::enter();
+                    // The other scans above run when a probe first asks. This
+                    // one does not, and answers no until it has run.
+                    if !seeded_probes.is_empty() && cancellation::checkpoint().is_ok() {
+                        related_test_candidate_index
+                            .changed_consts()
+                            .prime_old_build(&index);
+                    }
                     seeded_probes.iter().map(classify_one).collect()
                 }
             }

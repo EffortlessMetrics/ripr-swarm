@@ -809,6 +809,26 @@ fn an_edited_file_outside_the_checked_paths_stays_undecided() -> Result<(), Stri
             confirm(&format!("{case}, {mark}"), wanted, repo.exposed()?)?;
         }
     }
+    // `git diff --binary` can carry the edit as a patch that is not text.
+    let turned = Repo::create(&[
+        ("src/lib.rs", &format!("{mods}pub use tw::*;\n")),
+        ("src/tw.rs", TWIN),
+        ("tests/t.rs", &test),
+    ])?;
+    turned.write("src/lib.rs", &format!("{mods}pub use rates::*;\n"))?;
+    turned.write(".git/info/attributes", "src/lib.rs -diff\n")?;
+    let output = Command::new("git")
+        .current_dir(&turned.0)
+        .args(["diff", "--binary"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    let patch = String::from_utf8_lossy(&output.stdout).to_string();
+    if !patch.contains("GIT binary patch") {
+        return Err(format!("no binary patch: {patch}"));
+    }
+    turned.write("target/change.diff", &patch)?;
+    let read = turned.exposed_with(&["--diff", "target/change.diff"])?;
+    confirm("binary patch", false, read)?;
     Ok(())
 }
 

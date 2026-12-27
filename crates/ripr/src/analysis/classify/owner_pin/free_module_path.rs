@@ -419,6 +419,7 @@ impl FreeOwnerBinding<'_> {
         Self {
             follow: true,
             route: Default::default(),
+            body_binds_head: self.body_binds_head,
             doctest: self.doctest,
             name: self.name,
             owner_file: self.owner_file,
@@ -435,6 +436,41 @@ impl FreeOwnerBinding<'_> {
     pub(super) fn followed_reading_admits(
         &self,
         test: &TestSummary,
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
+        !self.follow
+            && index.doctest_source(test).is_none()
+            // A build may drop a conditional import, and then a glob beside
+            // it supplies the name.
+            && !mask_comments_and_strings(&test.body).contains("cfg")
+            && self.followed_files_admit(&test.file, index, syntax)
+    }
+
+    /// The part of [`Self::followed_reading_admits`] that is the same for
+    /// every test of `test_file`.
+    fn followed_files_admit(
+        &self,
+        test_file: &Path,
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
+        let key = (test_file.to_path_buf(), self.owner_file.clone());
+        if let Some(known) = syntax.path_memo.borrow().followed_files.get(&key) {
+            return *known;
+        }
+        let admits = self.followed_files_admit_uncached(test_file, index, syntax);
+        syntax
+            .path_memo
+            .borrow_mut()
+            .followed_files
+            .insert(key, admits);
+        admits
+    }
+
+    fn followed_files_admit_uncached(
+        &self,
+        test_file: &Path,
         index: &RustIndex,
         syntax: &OwnerPinSyntax,
     ) -> bool {
@@ -467,22 +503,18 @@ impl FreeOwnerBinding<'_> {
                         )
                 })
             });
-        !self.follow
-            && index.doctest_source(test).is_none()
-            && plain_start(&test.file)
+        plain_start(test_file)
             && plain_start(self.owner_file)
             && plain_attributes(self.owner_file)
-            && plain_attributes(&test.file)
+            && plain_attributes(test_file)
             && parents_plain
-            // A build may drop a conditional import, and then a glob beside
-            // it supplies the name.
-            && !mask_comments_and_strings(&test.body).contains("cfg")
-            && syntax.file_scopes(index, &test.file).is_some_and(|scopes| {
-                scopes.scopes.iter().all(|scope| {
-                    scope.macro_calls.is_empty() && scope.conditional_uses.is_empty()
-                })
+            && syntax.file_scopes(index, test_file).is_some_and(|scopes| {
+                scopes
+                    .scopes
+                    .iter()
+                    .all(|scope| scope.macro_calls.is_empty() && scope.conditional_uses.is_empty())
             })
-            && !self.test_file_attribute_may_write(&test.file, index, syntax)
+            && !self.test_file_attribute_may_write(test_file, index, syntax)
     }
 
     /// Whether no build drops or replaces the module `stack` of `file`: the

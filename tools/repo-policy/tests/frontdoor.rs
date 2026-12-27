@@ -821,6 +821,49 @@ fn executable_frontdoor_matches_predecessor_decisions_and_report_bytes() -> Resu
     Ok(())
 }
 
+/// The merge-ready preflight itself refuses the two `ripr` test-file mistakes
+/// that otherwise first fail in the merge queue (#21160).
+#[test]
+fn preflight_refuses_test_named_production_modules_and_too_many_test_programs() -> Result<(), String>
+{
+    let fixture = Fixture::executable()?;
+    let write = |path: &str, text: &str| {
+        let path = fixture.0.join(path);
+        path.parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&path, text))
+            .map_err(|e| e.to_string())
+    };
+    write("crates/ripr/Cargo.toml", "[package]\nname = \"ripr\"\n")?;
+    write("crates/ripr/src/lib.rs", "mod added;\n")?;
+    fixture.git(&["add", "crates/ripr"])?;
+    let output = fixture.run("preflight")?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    write("crates/ripr/src/lib.rs", "mod added_tests;\n")?;
+    write("crates/ripr/src/added_tests.rs", "pub struct Added;\n")?;
+    for index in 0..251 {
+        write(&format!("crates/ripr/tests/case_{index}.rs"), "")?;
+    }
+    fixture.git(&["add", "crates/ripr"])?;
+    let output = fixture.run("preflight")?;
+    assert!(!output.status.success());
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        message.contains("crates/ripr/src/added_tests.rs is used by production code"),
+        "{message}"
+    );
+    assert!(
+        message.contains("251 files in crates/ripr/tests/"),
+        "{message}"
+    );
+    Ok(())
+}
+
 #[test]
 fn executable_policy_reads_index_modes_even_with_a_verified_two_check_receipt() -> Result<(), String>
 {

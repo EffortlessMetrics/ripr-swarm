@@ -77,6 +77,7 @@ mod single_exit_unwrap;
 mod tuple_receiver;
 mod type_name_counts;
 mod unseen_member;
+mod unseen_rebinding;
 mod value_collapse;
 pub(in crate::analysis) use fallible_check::{FallibleCheckReceipt, fallible_check_receipt};
 use shared_macro_scan::ScanPart;
@@ -666,6 +667,21 @@ pub(in crate::analysis) struct OwnerPinSyntax {
     projected_collection_workspace: SyncMemo<ProjectedCollectionWorkspaceMemo>,
     /// #7097: bare-call binding verdicts per [`BareCallKey`].
     bare_call_memo: SyncMemo<BTreeMap<BareCallKey, bool>>,
+    /// #21514: what a library name is bound to, per scope, name and owner.
+    rebound_memo: SyncMemo<unseen_rebinding::ReboundMemo>,
+    /// #21514: whether the module such a name leads to hands out another
+    /// item of the owner's name.
+    twin_memo: SyncMemo<unseen_rebinding::TwinMemo>,
+    /// #21514: every `mod` declaration that mounts a file, per (parent
+    /// file, name), with its line; unlike `mod_children` it keeps a file
+    /// that is mounted more than once.
+    mounts: OnceLock<unseen_rebinding::Mounts>,
+    /// #21514: per file, the (parent, child) pairs of the `mod`
+    /// declarations above it.
+    ancestry: SyncMemo<BTreeMap<PathBuf, unseen_rebinding::Ancestry>>,
+    /// #21514: per file, whether its first line or a mounting file's
+    /// hides an inner `cfg`.
+    first_line_memo: SyncMemo<BTreeMap<PathBuf, bool>>,
     /// #7097: out-of-line module children per (parent file, `mod` name):
     /// the composed child file, or `None` when declarations conflict.
     /// Built once per run; the index is immutable.
@@ -741,6 +757,9 @@ struct PathCallMemo {
     /// #21350, per (file, module read or the whole file, owner file):
     /// whether an attribute there may be a macro that writes an item.
     macro_written_items: BTreeMap<(PathBuf, MacroItemScope, PathBuf), bool>,
+    /// #21350, per (test file, owner file): whether the two files and those
+    /// above the owner allow the followed reading.
+    followed_files: BTreeMap<(PathBuf, PathBuf), bool>,
     /// #21350, per (file, inline module, names): whether the diff left what
     /// gives those names there as it was.
     unedited_modules: BTreeMap<(PathBuf, Vec<String>, BTreeSet<String>), bool>,
@@ -861,6 +880,16 @@ pub(in crate::analysis) struct WithheldMacroBindings {
 }
 
 impl WithheldMacroBindings {
+    /// The stored macro-site scans of the workspace `drop_ins` reads, for
+    /// [`Self::absorb_with_stored_scans`]; `None` without a workspace root.
+    pub(in crate::analysis) fn stored_scans(
+        drop_ins: &DropInManifests,
+    ) -> Option<Arc<crate::analysis::seam_cache::RepoMacroSiteScanCache>> {
+        drop_ins
+            .root()
+            .map(persisted_macro_scan::macro_site_scan_cache)
+    }
+
     /// Record one workspace-wide withheld site: an expansion-only
     /// core-prelude site goes to `expansion` (#16197), anything else
     /// refuses `name` for every test as before.
@@ -895,6 +924,7 @@ impl WithheldMacroBindings {
         self.absorb_with_members(path, source, packages, drop_ins, &Default::default())
     }
 
+    #[cfg(test)]
     pub(in crate::analysis) fn absorb_with_members(
         &mut self,
         path: &Path,
@@ -902,6 +932,25 @@ impl WithheldMacroBindings {
         packages: &BTreeSet<String>,
         drop_ins: &DropInManifests,
         members: &crate::analysis::facts::member_crates::MemberCrates,
+    ) -> bool {
+        self.absorb_with_stored_scans(path, source, packages, drop_ins, members, None)
+    }
+
+    /// Fold one withheld file in, reading its binding sites from `stored`
+    /// when a stored scan of the same text replays exactly (#11613) and
+    /// parsing the file otherwise. Returns `true` once nothing further can
+    /// change the result, so the caller can stop reading. The fold visits
+    /// every withheld file of a narrowed run, and a repeat run or an editor
+    /// save withholds the same unchanged files, so without the store each
+    /// run parsed all of them again (#13754).
+    pub(in crate::analysis) fn absorb_with_stored_scans(
+        &mut self,
+        path: &Path,
+        source: &str,
+        packages: &BTreeSet<String>,
+        drop_ins: &DropInManifests,
+        members: &crate::analysis::facts::member_crates::MemberCrates,
+        stored: Option<&crate::analysis::seam_cache::RepoMacroSiteScanCache>,
     ) -> bool {
         if self.any_name {
             return true;
@@ -915,12 +964,31 @@ impl WithheldMacroBindings {
         };
         let root = withheld_crate_root(path);
         let binary_root = OnceCell::new();
-        for (name, site) in macro_binding_scan(
-            source,
-            packages,
-            &assertion_context_macros(),
-            &drop_in_verified,
-        ) {
+        let sites = match stored {
+            // The stored scan is the unfiltered one `macro_binding_scan`
+            // filters: the same names, no module declaration resolved, the
+            // same drop-in questions (recorded and asked again on replay).
+            Some(stored) => persisted_macro_scan::trusted_macro_binding_site_sets_reused(
+                Some(stored),
+                source,
+                packages,
+                &assertion_context_macros(),
+                &[],
+                &|_, _| false,
+                &drop_in_verified,
+            )
+            .0
+            .into_iter()
+            .filter(|(_, site)| site.scope.is_none())
+            .collect(),
+            None => macro_binding_scan(
+                source,
+                packages,
+                &assertion_context_macros(),
+                &drop_in_verified,
+            ),
+        };
+        for (name, site) in sites {
             let binary = *binary_root.get_or_init(|| members.is_non_importable_target_root(path));
             let local_root = if binary {
                 Some(path)
@@ -6981,6 +7049,26 @@ impl OwnerReturnPin {
             })
     }
 
+    /// #19785: the literal owner spelling's both-versions fold withholds an
+    /// exact integer pin when neither version returns that integer at the call.
+    /// Module-integer-const comparisons keep [`Self::const_read_call_is_unconfirmed`].
+    fn plain_fold_expected_neither_version_withholds(
+        &self,
+        call_text: Option<&str>,
+        expected: &str,
+    ) -> bool {
+        let Some(change) = self.pointer_return_change.as_ref() else {
+            return false;
+        };
+        if change.reads_module_constants() || !matches!(self.call, PinCall::Bare) {
+            return false;
+        }
+        call_text.is_some_and(|operand| {
+            value_collapse::bare_owner_call(operand, &self.name).is_some()
+                && change.expected_matches_neither_version(operand.trim(), expected)
+        })
+    }
+
     /// #15345: the call text the closed owner subset evaluates. An admitted
     /// associated `T::name(..)` call is read as the bare `name(..)` it
     /// resolves to, so a value neither version computes is refused for an
@@ -9975,6 +10063,13 @@ impl OwnerReturnPin {
         {
             return false;
         }
+        if helper.is_none()
+            && substituted.is_none()
+            && !self.skip_current_literal_check.get()
+            && self.plain_fold_expected_neither_version_withholds(call_text, expected)
+        {
+            return false;
+        }
         // A real payload edit can coincide at this test's input. The stored
         // change already has a different payload in the same reachable arm.
         if let ReturnPathGate::ErrVariant {
@@ -10620,6 +10715,7 @@ impl OwnerReturnPin {
         FreeOwnerBinding {
             follow: false,
             route: Default::default(),
+            body_binds_head: false,
             doctest,
             name: &self.name,
             owner_file: &self.owner_file,
@@ -10904,6 +11000,9 @@ struct FreeOwnerBinding<'a> {
     follow: bool,
     /// #21350: where the followed reading looked its names up.
     route: std::cell::RefCell<followed_diff::FollowedRoute>,
+    /// #21514: the test body's own block binds the head of its `use`,
+    /// so the module scope's binding of that name is shadowed.
+    body_binds_head: bool,
     doctest: bool,
     name: &'a String,
     owner_file: &'a PathBuf,
@@ -10968,13 +11067,15 @@ impl FreeOwnerBinding<'_> {
         if let Some(known) = syntax.path_memo.borrow().verdicts.get(&key) {
             return *known;
         }
-        let verdict = self.path_reaches_owner_uncached(prefix, test, test_source, index, syntax)
-            || {
-                let following = self.following();
-                following.path_walks_to_owner(prefix, test, test_source, index, syntax)
-                    && self.followed_reading_admits(test, index, syntax)
-                    && following.route_is_unedited(test, index, syntax)
-            };
+        let verdict =
+            (!unseen_rebinding::first_line_hides_file(index, syntax, &test.file, test_source)
+                && self.path_reaches_owner_uncached(prefix, test, test_source, index, syntax))
+                || {
+                    let following = self.following();
+                    following.path_walks_to_owner(prefix, test, test_source, index, syntax)
+                        && self.followed_reading_admits(test, index, syntax)
+                        && following.route_is_unedited(test, index, syntax)
+                };
         syntax.path_memo.borrow_mut().verdicts.insert(key, verdict);
         verdict
     }
@@ -11124,13 +11225,21 @@ impl FreeOwnerBinding<'_> {
         if let Some(known) = syntax.bare_call_memo.borrow().get(&key) {
             return *known;
         }
+        // #21514: a first line the compiler reads as an inner `cfg`.
         let verdict =
-            self.bare_call_reaches_owner_uncached(test, test_source, index, syntax, false) || {
-                let following = self.following();
-                following.bare_call_reaches_owner_uncached(test, test_source, index, syntax, false)
-                    && self.followed_reading_admits(test, index, syntax)
-                    && following.route_is_unedited(test, index, syntax)
-            };
+            (!unseen_rebinding::first_line_hides_file(index, syntax, &test.file, test_source)
+                && self.bare_call_reaches_owner_uncached(test, test_source, index, syntax, false))
+                || {
+                    let following = self.following();
+                    following.bare_call_reaches_owner_uncached(
+                        test,
+                        test_source,
+                        index,
+                        syntax,
+                        false,
+                    ) && self.followed_reading_admits(test, index, syntax)
+                        && following.route_is_unedited(test, index, syntax)
+                };
         syntax.bare_call_memo.borrow_mut().insert(key, verdict);
         verdict
     }
@@ -11187,8 +11296,36 @@ impl FreeOwnerBinding<'_> {
                 source: test_source,
                 stack: &scope.stack,
             };
-            return body_bindings.len() == 1
-                && self.use_names_owner(body_bindings[0], context, &owner_inline, index, syntax);
+            // #21514: an import in the body that gives the path's head to
+            // a module (`use common::fx; use fx::scale;`).
+            let head = split_binding_use(body_bindings[0], self.name).map_or(
+                unseen_rebinding::BodyHead::Free,
+                |(first, middle)| {
+                    unseen_rebinding::body_head(
+                        &test.body,
+                        (first, &middle),
+                        self.name,
+                        context,
+                        self.owner_file,
+                        index,
+                        syntax,
+                    )
+                },
+            );
+            let binding = FreeOwnerBinding {
+                follow: self.follow,
+                route: Default::default(),
+                body_binds_head: matches!(head, unseen_rebinding::BodyHead::Bound),
+                doctest: self.doctest,
+                name: self.name,
+                owner_file: self.owner_file,
+                owner_start_line: self.owner_start_line,
+            };
+            let reaches = !matches!(head, unseen_rebinding::BodyHead::Twin)
+                && body_bindings.len() == 1
+                && binding.use_names_owner(body_bindings[0], context, &owner_inline, index, syntax);
+            self.add_route_of(binding);
+            return reaches;
         }
         if !body_globs.is_empty() {
             let context = ScopeContext {
@@ -11521,6 +11658,19 @@ impl FreeOwnerBinding<'_> {
                     );
                 }
                 self.resolve_module_path(index, syntax, scope, &root, &[], segments, reexport_hops)
+                    // #21514: the name may be bound to something that hands
+                    // out another item of the owner's name.
+                    .filter(|_| {
+                        self.body_binds_head
+                            || !unseen_rebinding::crate_name_rebound(
+                                (first, segments),
+                                self.name,
+                                scope,
+                                self.owner_file,
+                                index,
+                                syntax,
+                            )
+                    })
             }
         }
     }
@@ -11875,6 +12025,7 @@ pub(in crate::analysis) fn integration_test_relative_import_delivers_entry(
     let binding = FreeOwnerBinding {
         follow: false,
         route: Default::default(),
+        body_binds_head: false,
         doctest: false,
         name: &entry.name,
         owner_file: &entry.file,
@@ -13027,7 +13178,13 @@ fn has_cfg_that_may_drop(node: &impl ast::HasAttrs) -> bool {
         Some(ast::Meta::CfgAttrMeta(meta)) => {
             cfg_attr_payload_may_drop(&meta.syntax().text().to_string())
         }
-        _ => false,
+        // #21514: `#[r#cfg(..)]` and `#[r#cfg_attr(..)]` are the same
+        // attributes under a raw spelling.
+        _ => attr
+            .path()
+            .and_then(|path| path.segment())
+            .and_then(|segment| segment.name_ref())
+            .is_some_and(|name| name.text() == "r#cfg" || name.text() == "r#cfg_attr"),
     })
 }
 
@@ -17753,6 +17910,7 @@ fn free_call_reaches_definition(
     let binding = FreeOwnerBinding {
         follow: false,
         route: Default::default(),
+        body_binds_head: false,
         doctest: index.doctest_source(test).is_some(),
         name: &owner.name,
         owner_file: &owner.file,
@@ -17880,6 +18038,7 @@ pub(in crate::analysis) fn same_file_free_helper_call_reaches_owner(
     let binding = FreeOwnerBinding {
         follow: false,
         route: Default::default(),
+        body_binds_head: false,
         doctest: false,
         name: &helper.name,
         owner_file: &helper.file,
@@ -18651,12 +18810,14 @@ fn climb_one_level(
 
 /// Whether another workspace definition of the owner's name could take a
 /// call by that name. A bare call competes with every other module-level
-/// function of the name; a method call competes with every other method of
-/// the name that has a body (overrides, inherent methods of other types,
-/// other traits' methods), except a pure `(**self).name(..)` forward, which
-/// dispatches to the same method on the pointee. A definition whose item
-/// container is unknown (lexical fallback) always competes, and so does a
-/// `fn name` the parser never indexed (inside a `macro_rules!` body).
+/// function of the name in the owner's package. One of another package
+/// (#21601) is reached only by naming its crate, or a re-export of it, and the
+/// binding of the call to the owner reads both. A method call competes with
+/// every other method of the name that has a body (overrides, inherent methods
+/// of other types, other traits' methods), except a pure `(**self).name(..)`
+/// forward, which dispatches to the same method on the pointee. A definition
+/// whose item container is unknown (lexical fallback) always competes, and so
+/// does a `fn name` the parser never indexed (inside a `macro_rules!` body).
 ///
 /// An associated `T::name(..)` call (#6617, RIPR-SPEC-0172) competes with
 /// every other definition of the name that is not a module-level or local
@@ -18704,6 +18865,9 @@ fn other_definition_competes(
                     && !associated
                     && !settled_per_test.is_some_and(|identity| identity.settles(index, function))
                     && !compiled_out_by_features(index, function)
+                    && !index
+                        .member_crates
+                        .of_two_packages(&owner.file, &function.file)
             }
             _ if associated => true,
             _ => {

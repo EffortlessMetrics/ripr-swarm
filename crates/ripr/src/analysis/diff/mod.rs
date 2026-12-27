@@ -23,7 +23,7 @@ pub(crate) use separator::separator_only_lines;
 pub(crate) use source::{reconstruct_old_lines_with_origins, reconstruct_old_source};
 pub mod records;
 
-pub(crate) use every_section::every_changed_file;
+pub(crate) use every_section::{every_changed_file, has_a_rust_binary_patch};
 pub(crate) use load::WORKING_TREE_PROBE_DEADLINE;
 #[cfg(test)]
 pub(crate) use load::bare_repository_message;
@@ -46,6 +46,7 @@ pub(crate) use load::{
     load_diff_with_effective_base_core, load_worktree_diff_with_effective_base_core,
     names_shallow_no_merge_base, no_merge_base_diagnosis, resolve_effective_base_core,
 };
+pub(crate) use load::{editor_next_step_for_unresolved_base, editor_next_step_outside_git};
 pub use load::{
     load_diff, load_diff_range, load_pr_evidence_diff_range, load_worktree_diff,
     probe_working_tree_tracked_changes_within, resolve_base_commit, resolve_default_base_commit,

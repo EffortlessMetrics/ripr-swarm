@@ -18,10 +18,10 @@ use super::config::{
 };
 use super::diagnostics::{
     AnalysisPendingRecovery, DiagnosticBatch, DiagnosticRefreshPlan, DiagnosticResultIdCache,
-    WorkspaceDiagnostics, analysis_pending_diagnostics, analysis_pending_withdrawal_diagnostics,
-    delivered_diagnostics_for_uri, delivery_omission_diagnostic, empty_scope_marker_payload,
-    is_empty_scope_marker, snapshot_serves_empty_scope_marker, take_all_uris,
-    withdrawn_quarantine_diagnostics,
+    WorkspaceAnalysisFailure, WorkspaceDiagnostics, analysis_pending_diagnostics,
+    analysis_pending_withdrawal_diagnostics, delivered_diagnostics_for_uri,
+    delivery_omission_diagnostic, empty_scope_marker_payload, is_empty_scope_marker,
+    snapshot_serves_empty_scope_marker, take_all_uris, withdrawn_quarantine_diagnostics,
 };
 use super::hover::{
     NoEvidenceState, UnanalyzedFileCause, classify_unanalyzed_file, unanalyzed_file_hover_route,
@@ -480,19 +480,18 @@ impl Backend {
     pub(super) async fn report_refresh_failure_after(
         &self,
         request: &RefreshRequest,
-        message: String,
+        failure: WorkspaceAnalysisFailure,
         duration: Duration,
-        kind: AnalysisFailureKind,
     ) {
         // Record the failure (and drop uncovered save digests) before the
         // client can observe the failure log: a client that re-saves
         // identical bytes in response to that log must not race the
         // invalidation and be deduplicated (#10033).
-        self.mark_attempt_failed(request, kind, &message);
+        self.mark_attempt_failed(request, &failure);
         self.client
             .log_message(
                 MessageType::WARNING,
-                refresh_failed_log_message(&message, duration),
+                refresh_failed_log_message(&failure.message, duration),
             )
             .await;
         self.publish_analysis_status().await;
@@ -1497,6 +1496,7 @@ impl Backend {
             let failure = AnalysisFailure {
                 kind,
                 message: bounded_failure_message(message),
+                next_step: None,
             };
             self.latch_base_withdrawal(&failure);
             health.failure = Some(failure);
@@ -1671,12 +1671,7 @@ impl Backend {
         health.pending_scope = Some(request.scope.as_str().to_string());
     }
 
-    fn mark_attempt_failed(
-        &self,
-        request: &RefreshRequest,
-        kind: AnalysisFailureKind,
-        message: &str,
-    ) {
+    fn mark_attempt_failed(&self, request: &RefreshRequest, failure: &WorkspaceAnalysisFailure) {
         self.invalidate_uncovered_save_digests();
         let Ok(mut health) = self.analysis_health.lock() else {
             return;
@@ -1686,8 +1681,9 @@ impl Backend {
         health.reason = Some(request.reason.as_str().to_string());
         health.requested_scope = Some(request.scope.as_str().to_string());
         let failure = AnalysisFailure {
-            kind,
-            message: bounded_failure_message(message),
+            kind: failure.kind,
+            message: bounded_failure_message(&failure.message),
+            next_step: failure.next_step.as_deref().map(bounded_failure_message),
         };
         self.latch_base_withdrawal(&failure);
         health.failure = Some(failure);
@@ -1788,6 +1784,7 @@ impl Backend {
                     message: bounded_failure_message(&deadline_exceeded_log_message(
                         refresh_deadline_ms(request.config.refresh_deadline),
                     )),
+                    next_step: None,
                 });
             }
             RefreshAttemptOutcome::Superseded => health.state = AnalysisAttemptState::Superseded,
@@ -2338,6 +2335,9 @@ impl Backend {
             "failure": health.failure.clone().map(|failure| serde_json::json!({
                 "kind": failure.kind.as_str(),
                 "message": failure.message,
+                // #21109: one step that can work in this repository; null
+                // when its Git facts name none.
+                "next_step": failure.next_step,
             })),
             "pending": health.pending(),
             "pending_attempt_id": health.pending_attempt_id.map(|id| id.to_string()),
@@ -2651,6 +2651,7 @@ impl Backend {
         let failure = AnalysisFailure {
             kind,
             message: bounded_failure_message(&message.into()),
+            next_step: None,
         };
         if let Ok(mut current) = self.configuration_failure.lock() {
             *current = Some(failure.clone());
@@ -2706,6 +2707,7 @@ impl Backend {
             .map(|failure| AnalysisPendingRecovery::AnalysisFailed {
                 kind: failure.kind,
                 detail: failure.message,
+                next_step: failure.next_step,
             })
     }
 
@@ -2728,6 +2730,7 @@ impl Backend {
                 |failure| AnalysisPendingRecovery::AnalysisFailed {
                     kind: failure.kind,
                     detail: failure.message,
+                    next_step: failure.next_step,
                 },
             ),
             recovery => recovery,
@@ -3057,6 +3060,7 @@ impl Backend {
                     message: bounded_failure_message(&format!(
                         "workspace/configuration scope URI for the selected root is invalid: {error}"
                     )),
+                    next_step: None,
                 }));
                 self.publish_analysis_status().await;
                 return;
@@ -3086,6 +3090,7 @@ impl Backend {
                     self.set_config_pull_state(ConfigPullState::Failed(AnalysisFailure {
                         kind: AnalysisFailureKind::ConfigPullInvalid,
                         message: bounded_failure_message(&pulled_rejection_summary(&rejections)),
+                        next_step: None,
                     }));
                     self.publish_analysis_status().await;
                     // #15312: the typed state lives only in
@@ -3114,6 +3119,7 @@ impl Backend {
                     message: bounded_failure_message(&format!(
                         "workspace/configuration request failed: {error}"
                     )),
+                    next_step: None,
                 }));
                 self.publish_analysis_status().await;
             }
@@ -3697,7 +3703,8 @@ impl Backend {
                     .analysis_config()
                     .and_then(|config| config.base_ref.clone());
                 let definite_cause = snapshot.analysis_outcome.as_ref().and_then(|outcome| {
-                    deletion_only_scope_disclosure(outcome, requested_base.as_deref())
+                    base_independent_scope_disclosure(outcome, requested_base.as_deref())
+                        .map(|(disclosure, _)| disclosure)
                 });
                 return NoEvidenceState::AnalyzedNoScope {
                     kind,
@@ -5285,8 +5292,8 @@ pub(super) fn empty_scope_disclosure(
     if let Some(untracked) = untracked_scope_disclosure(untracked_routed_paths) {
         return Some(untracked);
     }
-    if let Some(deletion) = deletion_only_scope_disclosure(outcome, requested_base) {
-        return Some(deletion);
+    if let Some((disclosure, _)) = base_independent_scope_disclosure(outcome, requested_base) {
+        return Some(disclosure);
     }
     if let Some(empty_diff) = default_base_empty_diff_disclosure(outcome, requested_base) {
         return Some(empty_diff);
@@ -5375,12 +5382,58 @@ fn default_base_empty_diff_disclosure(
     ))
 }
 
+/// An empty scope whose cause is in the changed files themselves, so another
+/// base is no recovery: the sentence, and the route it ends with. Shared by
+/// the status, the marker and the hover.
+pub(super) fn base_independent_scope_disclosure(
+    outcome: &crate::analysis_outcome::AnalysisOutcome,
+    requested_base: Option<&str>,
+) -> Option<(String, &'static str)> {
+    if let Some(deletion) = deletion_only_scope_disclosure(outcome, requested_base) {
+        return Some((deletion, EMPTY_SCOPE_LSP_DELETION_ROUTE));
+    }
+    evidence_only_scope_disclosure(outcome)
+        .map(|disclosure| (disclosure, EMPTY_SCOPE_LSP_EVIDENCE_ONLY_ROUTE))
+}
+
+/// #20489: every changed source file is test code or sits outside a source
+/// layout. The producers keep `evidence_only_change` records only when that
+/// holds for the whole run, and each one names its files and the reason, so
+/// the sentence is theirs.
+fn evidence_only_scope_disclosure(
+    outcome: &crate::analysis_outcome::AnalysisOutcome,
+) -> Option<String> {
+    if !outcome.kind.is_no_behavioral_candidates() {
+        return None;
+    }
+    let details = outcome
+        .limitations
+        .iter()
+        .filter(|limitation| {
+            limitation.kind == crate::analysis_outcome::AnalysisLimitationKind::EvidenceOnlyChange
+        })
+        .filter_map(|limitation| limitation.bounded_detail.as_deref())
+        .collect::<Vec<_>>();
+    if details.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{}. This is not an all-clear. {EMPTY_SCOPE_LSP_EVIDENCE_ONLY_ROUTE}",
+        details.join("; ")
+    ))
+}
+
+/// The recovery when only test evidence changed (#20489): production behavior
+/// is what ripr checks.
+pub(super) const EMPTY_SCOPE_LSP_EVIDENCE_ONLY_ROUTE: &str =
+    "Save a change to production code and run ripr.refresh to check it.";
+
 /// #16992: the saved diff only deleted files, so a base retry cannot help:
 /// deleted code has no new side to analyze. The deleted paths and the
 /// no-other-section fact are the producer's own record on the run-local
 /// changed-line index, under the same gate as MCP's `empty_scope_hint`
 /// deletion arm (`no_scope`, zero changed files, deletion-only index).
-pub(super) fn deletion_only_scope_disclosure(
+fn deletion_only_scope_disclosure(
     outcome: &crate::analysis_outcome::AnalysisOutcome,
     requested_base: Option<&str>,
 ) -> Option<String> {
@@ -8804,6 +8857,9 @@ fn workspace_status_receipt_summary(
     let receipt_movement = top_gap
         .map(|artifact| receipt_status_from_ledger(root, &ledger_path, artifact).0)
         .unwrap_or_else(|| serde_json::Value::String("not_available".to_string()));
+    // The value `ripr.collectReceiptStatus` reports, which also reads the
+    // receipt the offered command writes (#20523).
+    let receipt_status = collect_receipt_status_fields(root, top_gap, snapshot).0;
 
     // latest_attempt_outcome from swarm-attempt-ledger.json.
     let attempt_ledger_path = root.join("target/ripr/reports/swarm-attempt-ledger.json");
@@ -8815,6 +8871,7 @@ fn workspace_status_receipt_summary(
 
     serde_json::json!({
         "receipt_movement": receipt_movement,
+        "receipt_status": receipt_status,
         "latest_attempt_outcome": latest_attempt_outcome,
         "route_quality_summary": route_quality_summary,
     })
@@ -9038,7 +9095,8 @@ fn workspace_status_top_actionable_packet(snapshot: &AnalysisSnapshot) -> serde_
         .map(String::as_str)
         .unwrap_or("");
     let repair_kind = artifact
-        .gap_state()
+        .repair_kind()
+        .or_else(|| artifact.gap_state())
         .unwrap_or(crate::domain::EvidenceState::Actionable.as_str());
     let mut packet = serde_json::json!({
         "canonical_gap_id": canonical_gap_id,

@@ -819,7 +819,17 @@ fn unparsed_manifest_without_any_ancestor_workspace_stays_a_limitation() -> Resu
 
 #[test]
 fn unparsed_manifest_is_kept_when_member_syntax_is_not_modeled() {
-    for pattern in ["crates/**", "crates/[ab]*", "crates/?", "../x", "/abs"] {
+    for pattern in [
+        "crates/**",
+        "crates/[ab]*",
+        "crates/?",
+        "../x",
+        "/abs",
+        "",
+        "./",
+        "crates/./app",
+        "c:crates",
+    ] {
         assert_eq!(member_pattern_selects(pattern, "tests/fixture"), None);
     }
     assert_eq!(

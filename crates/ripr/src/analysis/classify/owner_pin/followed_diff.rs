@@ -48,6 +48,11 @@ pub(in crate::analysis) struct EditedFiles {
 }
 
 impl EditedFiles {
+    /// For a scan without a diff: every file is as it was.
+    pub(in crate::analysis) fn none() -> Self {
+        Self::from_changed_files([], true, &[])
+    }
+
     pub(in crate::analysis) fn from_changed_files<'a>(
         files: impl IntoIterator<Item = &'a ChangedFile>,
         complete: bool,
@@ -182,8 +187,17 @@ impl FreeOwnerBinding<'_> {
         }
     }
 
+    /// Adds what `inner`, a copy of this binding, looked up on its way.
+    pub(super) fn add_route_of(&self, inner: FreeOwnerBinding<'_>) {
+        let inner = inner.route.into_inner();
+        let mut route = self.route.borrow_mut();
+        route.modules.extend(inner.modules);
+        route.names.extend(inner.names);
+    }
+
     /// Whether the diff left every name on the route this binding followed
-    /// for `test` as it was. An index without a diff has no old version.
+    /// for `test` as it was. A caller that does not say what the diff edits
+    /// gets no; a scan without a diff says that nothing is edited.
     pub(super) fn route_is_unedited(
         &self,
         test: &TestSummary,
@@ -191,7 +205,7 @@ impl FreeOwnerBinding<'_> {
         syntax: &OwnerPinSyntax,
     ) -> bool {
         let Some(edited) = &syntax.edited_files else {
-            return true;
+            return false;
         };
         if !edited.complete || edited.manifest_moves_names {
             return false;

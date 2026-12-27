@@ -914,6 +914,14 @@ shadowed in the body, a nested `function`, a template substitution, a
 regular-expression literal, a non-ASCII parameter or callback body, or a
 substituted body that does not re-parse.
 
+Amended for #21475: a type on the table, on one of its rows or on a cell
+(`[...] as const`, `[...] as any[]`, `[...] satisfies Row[]`, `<Row[]>[...]`)
+and parentheses around it are erased before the test runs, so they are looked
+through, for array rows and object rows alike. A table whose elements are plain
+literals (`it.each([0, 5])`) hands each element to the callback as its one
+argument, and reads one case per element when the callback takes exactly one
+parameter.
+
 Amended for #9533: a `for (const [a, b] of rows) { ... }` loop over a
 test-local table reads the same way. `rows` must be a top-level `const`
 in the test body holding an inline array of literal rows, declared before
@@ -1555,7 +1563,10 @@ throws share that line, the owner is unread for this guard (amended
 2026-12-20, #19522). A parameter named `reject`, as in
 `new Promise((resolve, reject) => ...)`, throws nothing and is not a site.
 A `reject` handed on (`.catch(reject)`, `fail = reject`) is one, because it
-forwards an error ripr cannot read (amended 2026-12-24, #19416). An anchored regex credits only when ripr can match it as a plain literal
+forwards an error ripr cannot read (amended 2026-12-24, #19416). A name
+counts as a parameter only when `=>` or the body `{` follows its list on
+the same line: `g(reject)` before a block on the next line is a call
+(amended 2026-12-26, #19416). An anchored regex credits only when ripr can match it as a plain literal
 (no flags other than `u`, no metacharacters between the anchors other
 than escapes) whose text equals `String(err)` on exactly one side.
 `node:assert` tests the regex against `String(err)`: ripr knows it as
@@ -3391,7 +3402,15 @@ code of the old or new line, outside comments and strings (`5` against
 `years >= 5`): an input off every compared
 literal (`price(150)` for `amount >= 100 ? 120 : amount` to
 `amount > 100 ? 130 : amount`) separates the versions only through a changed
-arm value and says nothing about the predicate. The changed line must be a
+arm value and says nothing about the predicate. A comparison with a computed
+or parenthesised side has no such literal (#21469). There the arguments must
+instead put it on its boundary: both of its sides, evaluated on the literal
+arguments, are the same number (`x + 1 >= 100` at `99`, `Math.floor(x / 2) >
+100` at `201`). A minus sign before a number is part of the literal. This
+way in, and the literal one where the condition already names a boundary
+(`x >= 100 && x <= 500`), are open only when the test body has no statement
+that can leave or skip a part of it (`if`, a loop, `switch`, `try`, `return`,
+`throw`), so the assertion runs. The changed line must be a
 one-for-one replacement of the owner's complete one-line `return`, the owner
 a synchronous, non-generator function whose changed `return` is its first
 statement (nothing after the opening brace, on the declaration line or
@@ -3400,9 +3419,15 @@ A negated, loose (`equal`), relational, partial or asymmetric matcher, a
 non-literal expected value or argument, a wrapped or partial read of the
 result, a promise modifier anywhere in the test (whitespace after the dot
 included), a shadowed owner name, a lookup-table change, a `return` that
-mentions `String`, `JSON` or `Math` (a module binding can rebind the global
-the evaluator folds), or an expression the evaluator cannot read on the
-asserted input grants nothing. `discount(6)` and `discount(4)`, which give the same value on both
+mentions `String` or `JSON` (a module binding can rebind the global the
+evaluator folds), one that mentions `Math` when the owner's or the test's file
+does more with `Math` than call its functions and read its constants, names
+the global object or `stubGlobal`, or loads a module only for its side effects,
+one that mentions `Math` when any other file ripr read, without tests of its
+own, may replace a member of it (an assignment, also through a cast or an
+alias, `Object.assign(Math, ..)`, `spyOn(Math, ..)`, `stubGlobal('Math', ..)`;
+a replacement inside an installed package is not seen), or an expression the
+evaluator cannot read on the asserted input grants nothing. `discount(6)` and `discount(4)`, which give the same value on both
 versions, stay `weakly_exposed`.
 
 **Rule 19. A same-file assertion helper called with literals is its asserts
@@ -5263,6 +5288,26 @@ keys); do not take the next number.
   `test.each` tuple can supply the input and expected string together when the
   callback passes a literal array cell directly to the owner in one assertion.
 
+- #21212 (one of several changed lines): when more than one code line of the
+  owner's body changed (lines of the signature do not count) and the only thing the finding could say is that no assertion
+  ties to this line, a strong exact assertion (`toBe`, `toEqual`,
+  `toStrictEqual`, `node:assert` strict equality) on the whole result of an
+  owner call makes the line `infection_unknown` instead of `weakly_exposed`.
+  The finding names that test and credits nothing. The line stays
+  `weakly_exposed` when it compares a parameter or a plain copy of one, when
+  it asks what text one starts with, ends with or holds
+  (`input.startsWith("data:")`), when it is an `if` on a parameter, its member
+  or the negation of one, when
+  it is an `if` on a local that holds such a comparison, when it is an `if`
+  whose arm has a `throw` among its statements, when it is a `case` whose
+  label no related test names in any spelling, when it runs only behind a
+  condition (inside an `if`, `else`, `case`, `default` or `catch`), when the
+  assertion reads anything but the whole result or expects only `true`,
+  `false`, `null` or `undefined`, when the line is in a loop or a callback and
+  the assertion expects only what an empty input leaves (`0`, `1`, `[]`, `{}`,
+  `''`), and when
+  it is the owner's only changed line. Pinned by
+  `crates/ripr/tests/typescript_rewritten_owner.rs`.
 - #15285 case 4 (added input-class fallback): an edit that wraps a read in
   `|| d` or `?? d` changes behavior only on a falsy or nullish input, so an
   exact assertion on any other input passes on both versions. The finding
@@ -6697,6 +6742,10 @@ keys); do not take the next number.
   locates the changed default and reads call arguments; `ts_unused_default`
   in `classifier.rs` applies it in `ts_apply_post_ladder_rules` and the
   infection stage, withdrawing credit only on proof.
+- #21212: `crates/ripr/src/analysis/language/typescript/rewritten_owner.rs`
+  finds the whole-result assertion and refuses the concrete gaps;
+  `classify_resolved_owner` in `classifier.rs` asks it last, only for a weak
+  finding whose limitation is still the ladder's own.
 - #16969: `crates/ripr/src/analysis/language/typescript/dropped_operand_guard.rs`
   reads the dropped operand; `ts_return_change_witnessed` in `classifier.rs`
   evaluates observed literal owner calls and `ts_apply_post_ladder_rules`

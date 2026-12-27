@@ -983,6 +983,12 @@ const SCALE_OLD: &str =
 const SCALE_NEW: &str =
     "pub const FACTOR: u32 = 5;\n\npub fn scale(n: u32) -> u32 {\n    n * FACTOR\n}\n";
 
+/// Whether the check read the changed constant at all; a refusal says nothing
+/// about a line that is not in the report.
+fn reports(check: &str, constant: &str) -> bool {
+    !check.contains("Summary: 0 changed") && check.contains(&format!("const {constant}: "))
+}
+
 /// The `ripr check` summary counts for `FACTOR` 3 to 5 under a test `body`.
 fn scale_check(body: &str) -> Result<String, String> {
     let test = format!("use fx::{{FACTOR, scale}};\n\n#[test]\nfn scales() {{\n    {body}\n}}\n");
@@ -1133,6 +1139,7 @@ fn a_reader_the_diff_also_edits_does_not_clear_the_constant() -> Result<(), Stri
     ] {
         let repo = Repo::create(&old, &new, test)?;
         let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+        assert!(reports(&check, "FACTOR"), "{check}");
         assert_eq!(
             check.contains("holds with FACTOR = 5 and fails with 3"),
             cleared,
@@ -1172,6 +1179,7 @@ fn a_module_that_loses_its_cfg_does_not_clear_the_constant() -> Result<(), Strin
     ] {
         let repo = Repo::create(&old, &module(5), test)?;
         let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+        assert!(reports(&check, "FACTOR"), "{check}");
         assert_eq!(
             check.contains("holds with FACTOR = 5 and fails with 3"),
             cleared,
@@ -1264,6 +1272,7 @@ fn a_name_the_diff_points_at_the_reader_does_not_clear_the_constant() -> Result<
         repo.write("src/rates.rs", &rates(5))?;
         repo.git(&["commit", "-qam", "rate"])?;
         let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+assert!(reports(&check, "FACTOR"), "{check}");
         assert_eq!(
             check.contains("holds with FACTOR = 5 and fails with 3"),
             cleared,
@@ -1319,6 +1328,7 @@ fn a_check_of_some_files_knows_the_edits_of_the_others() -> Result<(), String> {
                 ]
                 .concat();
                 let check = text(&repo.ripr(&args)?);
+                assert!(reports(&check, "FACTOR"), "{check}");
                 assert!(check.contains("FACTOR"), "{scope:?} {attributes}\n{check}");
                 assert_eq!(
                     check.contains("holds with FACTOR = 5 and fails with 3"),
@@ -1660,6 +1670,7 @@ fn the_old_project_has_the_tests_of_today() -> Result<(), String> {
         }
         repo.git(&["commit", "-qam", "rate"])?;
         let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+        assert!(reports(&check, "FACTOR"), "{check}");
         assert_eq!(
             check.contains("holds with FACTOR = 5 and fails with 3"),
             cleared,
@@ -1776,6 +1787,7 @@ fn a_name_pointed_elsewhere_in_another_file_does_not_clear_the_constant() -> Res
         repo.write("fixtures/one.rs", "fn b( {}\n")?;
         repo.git(&["commit", "-qam", "rate"])?;
         let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+        assert!(reports(&check, "FACTOR"), "{check}");
         assert_eq!(
             check.contains("holds with FACTOR = 5 and fails with 3"),
             cleared,
@@ -1844,6 +1856,7 @@ fn a_macro_the_diff_removes_does_not_clear_the_constant() -> Result<(), String> 
     ] {
         let repo = Repo::create(&old, &source(12), test)?;
         let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+        assert!(reports(&check, "LIMIT"), "{check}");
         assert_eq!(
             check.contains("holds with LIMIT = 12 and fails with 10"),
             cleared,
@@ -1866,6 +1879,7 @@ fn a_macro_the_diff_removes_does_not_clear_the_constant() -> Result<(), String> 
         repo.git(&["add", "-A"])?;
         repo.git(&["commit", "-qm", "files"])?;
         let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+        assert!(reports(&check, "LIMIT"), "{check}");
         assert_eq!(
             check.contains("holds with LIMIT = 12 and fails with 10"),
             cleared,
@@ -1993,6 +2007,20 @@ fn a_test_left_out_half_way_does_not_clear_a_rewrite() -> Result<(), String> {
         (vec![pin.to_string()], true),
         (vec![format!("{pin}\n    {more}")], false),
         (vec![format!("{more}\n    {pin}")], false),
+        // The test's own check of the constant fails.
+        (vec![format!("assert_eq!(fx::FACTOR, 4);\n    {pin}")], true),
+        (
+            vec![format!(
+                "use fx::FACTOR;\n    assert_eq!(FACTOR, 4);\n    {pin}"
+            )],
+            false,
+        ),
+        (
+            vec![format!(
+                "use fx::FACTOR;\n    assert_eq!(FACTOR, 3);\n    {pin}"
+            )],
+            true,
+        ),
         // Another test still decides.
         (vec![format!("{pin}\n    {more}"), pin.to_string()], true),
     ] {
@@ -2005,6 +2033,54 @@ fn a_test_left_out_half_way_does_not_clear_a_rewrite() -> Result<(), String> {
         let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
         assert_eq!(check.contains("1 exposed"), cleared, "{tests}\n{check}");
     }
+    Ok(())
+}
+
+/// The test's own check of the constant may overflow in the constant's type
+/// with the new value, and then the test fails with both.
+#[test]
+fn a_check_that_computes_on_the_constant_does_not_clear_it() -> Result<(), String> {
+    let source = |ty: &str, limit: u32| {
+        format!(
+            "pub const LIMIT: {ty} = {limit};\n\npub fn within(n: {ty}) -> bool {{\n    n <= LIMIT\n}}\n"
+        )
+    };
+    let up = "assert!(within(100));";
+    let down = "assert!(!within(11));";
+    for (ty, values, own, pin, cleared) in [
+        ("u32", (12, 10), "assert!(LIMIT - 11 < 5);", down, false),
+        ("u32", (12, 10), "assert_eq!(1, LIMIT - 11);", down, false),
+        ("u8", (12, 100), "assert!(LIMIT * 3 > 5);", up, false),
+        (
+            "u8",
+            (12, 100),
+            "assert!((LIMIT * 3).min(9) == 9);",
+            up,
+            false,
+        ),
+        ("u32", (12, 10), "assert_eq!(LIMIT, 10);", down, true),
+        ("u32", (12, 10), "assert_eq!(LIMIT, 2 * 5);", down, true),
+        ("i32", (12, 10), "assert!(LIMIT > -5);", down, true),
+        ("u32", (12, 10), "assert_eq!(LIMIT, 12);", down, false),
+    ] {
+        for body in [format!("{own}\n    {pin}"), format!("{pin}\n    {own}")] {
+            let test =
+                format!("use fx::{{LIMIT, within}};\n\n#[test]\nfn limits() {{\n    {body}\n}}\n");
+            let repo = Repo::create(&source(ty, values.0), &source(ty, values.1), &test)?;
+            let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+            assert!(reports(&check, "LIMIT"), "{check}");
+            let credit = format!("holds with LIMIT = {} and fails with 12", values.1);
+            assert_eq!(check.contains(&credit), cleared, "{ty} {body}\n{check}");
+        }
+    }
+    // An old-value test keeps the credit it had.
+    let test = "use fx::{LIMIT, within};\n\n#[test]\nfn limits() {\n    assert_eq!(LIMIT * 2, 24);\n    assert!(within(11));\n}\n";
+    let repo = Repo::create(&source("u32", 12), &source("u32", 10), test)?;
+    let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+    assert!(
+        check.contains("holds with LIMIT = 12 and fails with 10"),
+        "{check}"
+    );
     Ok(())
 }
 
@@ -2066,6 +2142,7 @@ fn a_name_that_is_not_the_changed_constant_decides_nothing() -> Result<(), Strin
         let test = format!("use fx::label;\n{items}\n\n#[test]\nfn labels() {{\n    {body}\n}}\n");
         let repo = Repo::create(&source(3), &source(5), &test)?;
         let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+        assert!(reports(&check, "LIMIT"), "{check}");
         let found = check
             .contains("holds with LIMIT = 5 and fails with 3")
             .then_some("with LIMIT = 5")

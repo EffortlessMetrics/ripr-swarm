@@ -271,9 +271,9 @@ evaluates the test's assertion on each result.
     all the same. The answer is no beside a submodule or symlink change, a
     Rust file shown as binary and a section the parser did not read;
   - each such call reaches that reader rather than another item of its name,
-    under the RIPR-SPEC-0197 free-call rule. That rule does not follow a
-    re-export spelled `pub use m::f` or a call through a module path
-    (`m::f(2)`), so such a test stays unread;
+    under the RIPR-SPEC-0197 free-call rule. A glob re-export
+    or a call through a module path (`m::f(2)`) counts only under that
+    spec's "Followed names" conditions, and a test they refuse stays unread;
   - the constant and its readers carry no attribute but `allow`, `deny`, `doc`,
     `expect`, `inline` and `must_use`, no module around them and no file carries
     a `cfg`, and no `const _` item of the file names the constant;
@@ -284,6 +284,8 @@ evaluates the test's assertion on each result.
   constant in a way not evaluated is left out too.
 - A test's direct check of the constant (`assert_eq!(LIMIT, 10)`) counts when
   deciding which initializer the test passes with, but is not evidence itself.
+  One that does arithmetic on the constant (`LIMIT - 11`) may overflow in its
+  type and is not evaluated; a test written for the new value then earns nothing.
   A check of another constant of that name says nothing: one that the test's
   own module declares with a literal, when the test names no path to the
   changed one and imports nothing itself. A plain string that spells `{LIMIT}`
@@ -308,8 +310,9 @@ Limits of the reading:
 
 - It assumes the rest of the test passes. A test that fails with both values for
   a reason ripr does not evaluate (another function's assertion, a constant or
-  function derived from the changed one, the constant under another name, an
-  `unwrap`) can still be credited.
+  function derived from the changed one, the constant under another name
+  or a path, arithmetic on it, a check of it with a message, in `debug_assert!`
+  or through `matches!`, an `unwrap`) can still be credited.
 - It assumes both values build. `[T; LIMIT]`, or a constant computed from the
   changed one, may stop the build with the other value.
 - A test written for the old value is not asked whether its call reaches the
@@ -327,7 +330,7 @@ Outcomes, over every related test that calls a reader:
 | Some test passes with exactly one of the two initializers, whether it was written for the old value or for the new one (#21255) | `exposed` (credited); the test discriminates the changed value |
 | Every related test is evaluated and every assertion holds on both | `weakly_exposed` (gap); the tests reach the reader and cannot tell the values apart |
 | A value-keeping rewrite | decided by the neighbour rule below |
-| Anything else: a test, assertion or reader that is unevaluable, no related test calls a reader | unchanged: `static_unknown` with reach `weak` |
+| Anything else, also beside a test that would be credited: a test, assertion or reader that is unevaluable, no related test calls a reader | unchanged: `static_unknown` with reach `weak` |
 
 A rewrite that keeps the value (`10` to `5 + 5`) has no old/new pair, so it is
 asked the mutation question instead: the integer constant is evaluated one

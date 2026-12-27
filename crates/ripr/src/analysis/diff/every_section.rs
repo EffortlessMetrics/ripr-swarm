@@ -17,6 +17,7 @@ pub(crate) fn every_changed_file(diff_text: &str, root: &Path) -> Option<Vec<Cha
     let unread = diff.truncated_file_sections > 0
         || diff.submodule_file_count > 0
         || diff.symlink_file_count > 0
+        || has_a_rust_binary_patch(diff_text)
         || diff.binary_paths.iter().any(|path| is_rust(path))
         || diff.limitations.iter().any(|limitation| {
             let path = limitation.path.as_deref();
@@ -27,6 +28,18 @@ pub(crate) fn every_changed_file(diff_text: &str, root: &Path) -> Option<Vec<Cha
     }
     expand_copy_destinations(&mut diff.changed_files, &diff.copy_destination_paths, root).ok()?;
     Some(diff.changed_files)
+}
+
+/// Whether `git diff --binary` wrote a Rust file as a `GIT binary patch`, which
+/// the parser passes over without a trace.
+pub(crate) fn has_a_rust_binary_patch(diff_text: &str) -> bool {
+    let mut header = "";
+    diff_text.lines().any(|line| {
+        if line.starts_with("diff --git ") {
+            header = line;
+        }
+        line.trim_end() == "GIT binary patch" && header.contains(".rs")
+    })
 }
 
 #[cfg(test)]

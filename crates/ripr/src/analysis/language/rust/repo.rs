@@ -184,6 +184,7 @@ impl RustAdapter {
                             // #15104: a repo scan has no diff, so no
                             // declaration changed.
                             .with_unchanged_module_declarations(&index)
+                            .with_edited_files(classify::EditedFiles::none())
                     });
                 let (mut finding, pre_cap_syntax_only) =
                     classifier::classify_probe_with_candidate_index_and_origins_with_direct_rows(
