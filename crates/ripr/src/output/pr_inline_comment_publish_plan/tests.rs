@@ -689,6 +689,11 @@ fn the_plan_counts_findings_the_review_report_left_out() -> Result<(), String> {
     let whole = summary(serde_json::json!({"cap_omitted_seams": 0}))?;
     assert!(whole.get("cap_omitted_seams").is_none(), "{whole}");
     assert!(whole.get("unevaluated_seams").is_none(), "{whole}");
+    // A cap that dropped only unchanged code is not this pull request's news.
+    let unchanged = summary(serde_json::json!({
+        "cap_omitted_seams": 5, "cap_omitted_seams_may_include_changed_lines": false
+    }))?;
+    assert!(unchanged.get("cap_omitted_seams").is_none(), "{unchanged}");
     Ok(())
 }
 

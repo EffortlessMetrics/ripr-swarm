@@ -12481,6 +12481,8 @@ Field contract:
 - `summary.cap_omitted_seams` (optional, present only when nonzero; #20325) is
   the guidance's `analysis_scope.cap_omitted_seams`: findings `review-comments`
   left out of its report at the item limit, which no other count here includes.
+  It is absent when the guidance says none of them can sit on a changed line
+  (`cap_omitted_seams_may_include_changed_lines: false`).
   `summary.unevaluated_seams` (optional, present only when nonzero) is its
   `unevaluated_seams` plus `budget_stopped_seams`. The published review text
   states both.
