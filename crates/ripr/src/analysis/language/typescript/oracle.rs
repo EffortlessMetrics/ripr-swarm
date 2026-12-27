@@ -4837,19 +4837,22 @@ pub(crate) fn collect_oracle_metadata_evidence_lines(
     // construction, plus gate-denied relations whose test still calls the
     // owner by name — assertion classification is independent of relation
     // credit (see `candidate_observes_owner_call`).
-    let strongest_assertion_with_file = candidates
-        .iter()
-        .filter(|candidate| candidate_observes_owner_call(candidate))
-        // Each test contributes the assertion its related-test row shows
-        // (#5525), so the metadata and the row never describe different
-        // assertions of one test; across tests the last strongest wins, the
-        // same rule the repair packet uses to pick its target row.
-        .filter_map(|candidate| {
-            select_family_relevant_assertion(&candidate.test.assertions, Some(probe_family))
-                .assertion()
-                .map(|assertion| (assertion, candidate))
-        })
-        .max_by_key(|(assertion, _)| assertion.oracle_strength.rank());
+    let selected_assertions = || {
+        candidates
+            .iter()
+            .filter(|candidate| candidate_observes_owner_call(candidate))
+            // Each test contributes the assertion its related-test row shows
+            // (#5525), so the metadata and the row never describe different
+            // assertions of one test; across tests the last strongest wins, the
+            // same rule the repair packet uses to pick its target row.
+            .filter_map(|candidate| {
+                select_family_relevant_assertion(&candidate.test.assertions, Some(probe_family))
+                    .assertion()
+                    .map(|assertion| (assertion, candidate))
+            })
+    };
+    let strongest_assertion_with_file =
+        selected_assertions().max_by_key(|(assertion, _)| assertion.oracle_strength.rank());
 
     match strongest_assertion_with_file {
         Some((assertion, candidate)) => {
@@ -4916,12 +4919,19 @@ pub(crate) fn collect_oracle_metadata_evidence_lines(
             if let Some(call) = &local_call {
                 lines.push(format!("typescript_oracle_local_call: {call}"));
             }
-            if let Some(reason) = super::observed_local_call::second_check(
-                test,
-                assertion,
-                sources.and_then(|files| files.get(&test.file)),
-            ) {
-                lines.push(format!("typescript_oracle_second_check: {reason}"));
+            // The packet may target another test with an equally strong
+            // assertion, so each of them states this for itself.
+            let rows: Vec<_> = selected_assertions()
+                .filter(|(row, _)| row.oracle_strength.rank() == assertion.oracle_strength.rank())
+                .map(|(row, candidate)| (candidate.test, row))
+                .collect();
+            for (index, reason) in super::observed_local_call::second_checks(&rows, sources) {
+                let (test, row) = rows[index];
+                lines.push(format!(
+                    "typescript_oracle_second_check: {reason} {}:{}",
+                    normalized_path(&test.file),
+                    test.evidence_line(row)
+                ));
             }
             lines
         }

@@ -2515,9 +2515,18 @@ fn a_test_without_room_for_one_more_check_gets_no_complete_packet() -> Result<()
             typescript_gap_record_for(&finding)
                 .is_some_and(|record| validate_agent_gap_record_packet(&record).is_ok())
         );
-        finding
-            .evidence
-            .push(format!("typescript_oracle_second_check: {reason}"));
+        finding.evidence.push(format!(
+            "typescript_oracle_second_check: {reason} tests/discount.test.ts:5"
+        ));
+        // The same fact about another test does not matter.
+        let mut other = complete_finding();
+        other.evidence.push(format!(
+            "typescript_oracle_second_check: {reason} tests/other.test.ts:5"
+        ));
+        assert!(
+            typescript_gap_record_for(&other)
+                .is_some_and(|record| validate_agent_gap_record_packet(&record).is_ok())
+        );
         let record = typescript_gap_record_for(&finding).ok_or("no record")?;
         let error = validate_agent_gap_record_packet(&record)
             .err()

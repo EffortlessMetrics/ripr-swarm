@@ -1068,9 +1068,13 @@ fn parameter_is_read_only(
 /// other binding form, and a loop without a block, is `None`.
 fn inner_block_scope(tokens: &[Tok], at: usize) -> Option<std::ops::Range<usize>> {
     let keyword = at.checked_sub(1)?;
-    // `'x' as const`, then a line that starts with the name, declares nothing.
+    // `'x' as const` or `o.const`, then a line that starts with the name,
+    // declares nothing.
     if !matches!(tokens[keyword].kind, Kind::Const | Kind::Let)
-        || tokens[keyword.checked_sub(1)?].kind == Kind::As
+        || matches!(
+            tokens[keyword.checked_sub(1)?].kind,
+            Kind::As | Kind::Dot | Kind::QuestionDot
+        )
     {
         return None;
     }

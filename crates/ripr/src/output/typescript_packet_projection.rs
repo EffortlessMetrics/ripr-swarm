@@ -1897,14 +1897,13 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
                     file_bound_owner
                         && (own_test
                             || single_evidence_value(finding, "typescript_oracle_local_call: ")
-                                .is_some_and(|call| {
-                                    names_only(call.trim_start_matches("await "), name)
-                                }))
+                                .is_some_and(|call| names_only(call, name)))
                 });
                 local_call::judge_local_call(
                     &facts,
                     target_shape,
                     target,
+                    own_test,
                     typescript_owner_name(finding),
                 )
             } else {
@@ -2032,7 +2031,7 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
     } else {
         target_shape
             .packet_ineligibility_reason()
-            .or_else(|| local_call::no_room_for_a_second_check(finding))
+            .or_else(|| local_call::no_room_for_a_second_check(finding, related_test))
     };
     // A value-only assertion such as expect(result) introduces no callable.
     // Any eligible route that does introduce or borrow a call must carry the

@@ -158,12 +158,69 @@ fn a_keyword_boundary_reads_the_call_behind_the_local() -> Result<(), String> {
     Ok(())
 }
 
+/// The packet targets the first of two equally strong tests, while the call is
+/// read from the last one.
+#[test]
+fn the_repair_fits_the_test_it_targets() -> Result<(), String> {
+    let free = "it('b', () => { expect(area(2, 3)).toBe(1); });";
+    let boundary = Some("expect(area(10, 3)).toBe(expected)".to_string());
+    for (first, second, wanted) in [
+        (
+            free,
+            "it('c', () => { const r = area(2, 3); expect(r).toBe(1); });",
+            boundary.clone(),
+        ),
+        (
+            "it('a', () => { expect.assertions(1); expect(area(2, 3)).toBe(1); });",
+            free,
+            None,
+        ),
+        (
+            "it('a', () => { return expect(area(2, 3)).toBe(1); });",
+            free,
+            None,
+        ),
+        (
+            free,
+            "it('c', () => { return expect(area(2, 3)).toBe(1); });",
+            boundary,
+        ),
+        // `await` does not compile in the first test.
+        (
+            free,
+            "it('c', async () => { const r = await area(2, 3); expect(r).toBe(1); });",
+            None,
+        ),
+        // `h` belongs to the second test.
+        (
+            free,
+            "it('c', () => { const h = 3; const r = area(2, h); expect(r).toBe(1); });",
+            None,
+        ),
+    ] {
+        assert_eq!(
+            area(&format!("{first}\n{second}"))?,
+            wanted,
+            "{first} {second}"
+        );
+    }
+    // The copied argument means something else where the assertion is.
+    assert_eq!(
+        area(
+            "it('a', () => { const x = 3; const r = area(2, x); { const x = 'q'; expect(r).toBe(1); } });"
+        )?,
+        None
+    );
+    Ok(())
+}
+
 #[test]
 fn a_test_without_room_for_a_second_check_gets_no_repair() -> Result<(), String> {
     for test in [
         "it('a', () => { return expect(area(2, 3)).toBe(1); });",
         "it('a', () => { const r = area(2, 3); return expect(r).toBe(1); });",
         "it('a', () => { expect.assertions(1); expect(area(2, 3)).toBe(1); });",
+        "it('a', (tt) => { tt.plan(1); expect(area(2, 3)).toBe(1); });",
         "beforeEach(() => { expect.assertions(1); });\nit('a', () => { expect(area(2, 3)).toBe(1); });",
     ] {
         assert_eq!(area(test)?, None, "{test}");

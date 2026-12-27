@@ -4,7 +4,7 @@
 //! `const r = area(2, 3); expect(r).toBe(1);` observes only `r`, so the finding
 //! did not say which input the test uses, and the repair could repeat the
 //! assertion the test already makes. [`observed_local_call`] states the call
-//! behind the local. [`second_check`] states when a line added after the
+//! behind the local. [`second_checks`] states when a line added after the
 //! assertion cannot help: it is returned, or the test counts its assertions.
 
 use super::classifier::{observed_local_initializer, ts_mask_literals_and_comments};
@@ -12,18 +12,22 @@ use super::parse::parse_on_worker;
 use super::{TypeScriptAssertion, TypeScriptOwner, TypeScriptTest, source_type_for};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    ArrowFunctionExpression, CallExpression, Expression, Function, ReturnStatement,
+    ArrowFunctionExpression, BindingIdentifier, CallExpression, Expression, Function,
+    IdentifierReference, ReturnStatement,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, Span};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 /// `area(2, 3)`, or `await area(2, 3)`, when the asserted local holds exactly
 /// that call of the owner, called by its own name, by an `alias` or as a
 /// member of an object. Type arguments, casts and parentheses around the call
 /// are left out. Anything else, such as `area(2, 3) + 1`, is `None`. So is any
 /// local of a test that waits through a matcher (`expect(p).resolves`): the
-/// local is then a promise, which `toBe` never equals.
+/// local is then a promise, which `toBe` never equals. So is a call that reads
+/// a name the test binds twice.
 pub(super) fn observed_local_call(
     test: &TypeScriptTest,
     assertion: &TypeScriptAssertion,
@@ -42,7 +46,7 @@ pub(super) fn observed_local_call(
     let mut names = aliases.to_vec();
     names.push(owner.name.clone());
     let member = owner.name.clone();
-    parse_on_worker(&test.file, &wrapped, move |file, source, allocator| {
+    let (call, names) = parse_on_worker(&test.file, &wrapped, move |file, source, allocator| {
         let expression = parse_wrapped(file, source, allocator)?;
         let Expression::ArrowFunctionExpression(arrow) = &expression else {
             return None;
@@ -68,13 +72,56 @@ pub(super) fn observed_local_call(
             .collect::<Option<Vec<_>>>()?
             .join(", ");
         let wait = if awaited { "await " } else { "" };
-        Some(format!("{wait}{callee}({arguments})"))
+        let mut read = ReadNames::default();
+        read.visit_arguments(&call.arguments);
+        Some((format!("{wait}{callee}({arguments})"), read.0))
     })
-    .ok()?
+    .ok()??;
+    (!any_bound_twice(test, names)).then_some(call)
+}
+
+#[derive(Default)]
+struct ReadNames(HashSet<String>);
+
+impl<'a> Visit<'a> for ReadNames {
+    fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+        self.0.insert(id.name.to_string());
+    }
+}
+
+/// Whether the test binds one of `names` more than once, so that a call copied
+/// to the assertion may read another value there.
+fn any_bound_twice(test: &TypeScriptTest, names: HashSet<String>) -> bool {
+    struct Bindings {
+        names: HashSet<String>,
+        seen: HashSet<String>,
+        twice: bool,
+    }
+    impl<'a> Visit<'a> for Bindings {
+        fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
+            if self.names.contains(id.name.as_str()) {
+                self.twice |= !self.seen.insert(id.name.to_string());
+            }
+        }
+    }
+    if names.is_empty() {
+        return false;
+    }
+    parse_on_worker(&test.file, &test.body_text, move |file, body, allocator| {
+        let parsed = Parser::new(allocator, body, source_type_for(file)).parse();
+        let mut bindings = Bindings {
+            names,
+            seen: HashSet::new(),
+            twice: false,
+        };
+        bindings.visit_program(&parsed.program);
+        parsed.panicked || bindings.twice
+    })
+    .unwrap_or(true)
 }
 
 fn parse_wrapped<'a>(
-    file: &std::path::Path,
+    file: &Path,
     source: &'a str,
     allocator: &'a Allocator,
 ) -> Option<Expression<'a>> {
@@ -107,33 +154,69 @@ fn one_line(text: &str) -> Option<String> {
         .then(|| text.lines().map(str::trim).collect::<Vec<_>>().join(" "))
 }
 
-/// Why one more assertion after `assertion` cannot help its test: `returned`
-/// when nothing runs after it (`return expect(area(2, 3)).toBe(1);`), `counted`
-/// when the test states how many assertions it makes (`expect.assertions(1)`,
-/// `t.plan(1)`). `expect.hasAssertions()` only asks for one.
-pub(super) fn second_check(
-    test: &TypeScriptTest,
-    assertion: &TypeScriptAssertion,
-    source: Option<&String>,
-) -> Option<&'static str> {
-    if counts_assertions(&test.body_text)
-        || source.is_some_and(|source| each_test_counts_assertions(source))
-    {
-        return Some("counted");
+/// For each of `checks`, why one more assertion after it cannot help its test:
+/// `returned` when nothing runs after it (`return expect(area(2, 3)).toBe(1);`),
+/// `counted` when the test states how many assertions it makes
+/// (`expect.assertions(1)`, `t.plan(1)`). `expect.hasAssertions()` only asks for
+/// one. Each entry names its index in `checks`.
+pub(super) fn second_checks(
+    checks: &[(&TypeScriptTest, &TypeScriptAssertion)],
+    sources: Option<&HashMap<PathBuf, String>>,
+) -> Vec<(usize, &'static str)> {
+    let mut by_file: BTreeMap<&Path, Vec<usize>> = BTreeMap::new();
+    for (index, (test, _)) in checks.iter().enumerate() {
+        by_file.entry(test.file.as_path()).or_default().push(index);
     }
-    let at = assertion.observed_start?;
-    let source = source.filter(|_| test.body_text.contains("return"))?;
-    parse_on_worker(&test.file, source, move |file, source, allocator| {
-        let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
-        let mut finder = Returned {
-            at,
-            returned: false,
+    let mut found = Vec::new();
+    for (path, indexes) in by_file {
+        let source = sources.and_then(|files| files.get(path));
+        let each = source.is_some_and(|source| each_test_counts_assertions(source));
+        let file_code = std::cell::OnceCell::new();
+        let file_code = || {
+            file_code
+                .get_or_init(|| {
+                    source
+                        .map(|source| compact_code(source))
+                        .unwrap_or_default()
+                })
+                .as_str()
         };
-        finder.visit_program(&parsed.program);
-        finder.returned
-    })
-    .is_ok_and(|returned| returned)
-    .then_some("returned")
+        let mut returnable = Vec::new();
+        for index in indexes {
+            let (test, assertion) = checks[index];
+            if each || counts_assertions(&test.body_text, file_code) {
+                found.push((index, "counted"));
+            } else if test.body_text.contains("return")
+                && let Some(at) = assertion.observed_start
+            {
+                returnable.push((index, at));
+            }
+        }
+        // One parse of the file answers for all of its tests.
+        if let Some(source) = source
+            && !returnable.is_empty()
+        {
+            let returned = parse_on_worker(path, source, move |file, source, allocator| {
+                let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
+                returnable.retain(|(_, at)| {
+                    let mut finder = Returned {
+                        at: *at,
+                        returned: false,
+                    };
+                    finder.visit_program(&parsed.program);
+                    finder.returned
+                });
+                returnable
+            });
+            found.extend(
+                returned
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(index, _)| (index, "returned")),
+            );
+        }
+    }
+    found
 }
 
 /// The code of `text` without literals, comments and white space.
@@ -160,26 +243,34 @@ fn each_test_counts_assertions(source: &str) -> bool {
     })
 }
 
-fn counts_assertions(body: &str) -> bool {
+fn counts_assertions<'c>(body: &str, file_code: impl Fn() -> &'c str) -> bool {
     if !body.contains("assertions") && !body.contains("plan") {
         return false;
     }
     let code = compact_code(body);
-    code.contains("expect.assertions(")
-        || ["t", "tc", "ctx", "context"].iter().any(|context| {
-            // An object of the test's own is not the runner's context.
-            if ["const", "let", "var"]
-                .iter()
-                .any(|keyword| code.contains(&format!("{keyword}{context}=")))
-            {
-                return false;
-            }
-            code.match_indices(&format!("{context}.plan("))
-                .any(|(at, _)| {
-                    !code[..at]
-                        .ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'))
-                })
-        })
+    if code.contains("expect.assertions(") {
+        return true;
+    }
+    // `t.plan(1)`, where the runner hands `t` to the test: the name is a
+    // parameter of some function of the file, not an object of the test's own.
+    code.match_indices(".plan(").any(|(at, _)| {
+        let head = &code[..at];
+        let start = head
+            .rfind(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+            .map_or(0, |before| before + 1);
+        let name = &head[start..];
+        !name.is_empty()
+            && !head[..start].ends_with('.')
+            && [
+                format!("({name})=>"),
+                format!(",{name}=>"),
+                format!("async{name}=>"),
+                format!("({name}:"),
+                format!("({name}){{"),
+            ]
+            .iter()
+            .any(|parameter| file_code().contains(parameter.as_str()))
+    })
 }
 
 /// Whether the innermost statement list around `at` ends with a `return` that

@@ -7,12 +7,12 @@
 
 use super::{
     ObservedOwnerValue, TargetAssertionShape, TypeScriptBoundaryInputFact,
-    TypeScriptBoundaryParametersFact, argument_equals_none, call_callee_is_owner, evidence_value,
-    observed_owner_value, parse_static_call_expression, single_evidence_value,
+    TypeScriptBoundaryParametersFact, argument_equals_none, call_callee_is_owner,
+    observed_owner_value, parse_static_call_expression, proof_row, single_evidence_value,
     split_static_comparison, typescript_boundary_keyword_fact,
     typescript_target_assertion_shape_with_boundary_facts, value_preserving_core,
 };
-use crate::domain::Finding;
+use crate::domain::{Finding, RelatedTest};
 
 /// What the target shape of one finding is judged by.
 pub(super) struct BoundaryFacts<'a> {
@@ -26,10 +26,12 @@ pub(super) struct BoundaryFacts<'a> {
 /// `expect(local)`. It stands only when the call behind the local is known and
 /// is not shown to miss the missing check. `callable` is the name the packet's
 /// test may call; a derived call of any other name is only a placeholder.
+/// `own_test` says that this test is the one that holds the local.
 pub(super) fn judge_local_call(
     facts: &BoundaryFacts<'_>,
     shape: TargetAssertionShape,
     callable: Option<&str>,
+    own_test: bool,
     owner: Option<&str>,
 ) -> TargetAssertionShape {
     let discriminator = facts.discriminator;
@@ -65,7 +67,17 @@ pub(super) fn judge_local_call(
     );
     let judged = refuse_keyword_miss(facts, judged, call, Some(callee));
     match judged {
-        TargetAssertionShape::Observed { .. } => shape,
+        TargetAssertionShape::Observed { .. } if own_test => shape,
+        // The packet's test is another one, which has no such local.
+        TargetAssertionShape::Observed { .. } if Some(callee) == callable => {
+            TargetAssertionShape::Observed {
+                shape: format!("expect({stated}).toBe(expected)"),
+            }
+        }
+        TargetAssertionShape::Observed { .. } => TargetAssertionShape::NotWholeOwnerCall {
+            shape: placeholder(callee),
+            owner: callee.to_string(),
+        },
         TargetAssertionShape::DerivedBoundary {
             observed_call,
             boundary_call,
@@ -131,14 +143,28 @@ pub(super) fn refuse_keyword_miss(
     }
 }
 
-/// Why the related test has no room for one more assertion, as the analyzer
+/// Why the `target` test has no room for one more assertion, as the analyzer
 /// states it. The repair of a changed `throw` names the class in the check
 /// that is there, so it needs no room.
-pub(super) fn no_room_for_a_second_check(finding: &Finding) -> Option<String> {
+pub(super) fn no_room_for_a_second_check(
+    finding: &Finding,
+    target: &RelatedTest,
+) -> Option<String> {
     if finding.probe.family == crate::domain::ProbeFamily::ErrorPath {
         return None;
     }
-    let why = match evidence_value(finding, "typescript_oracle_second_check: ")? {
+    let reason = finding
+        .evidence
+        .iter()
+        .filter_map(|line| {
+            line.strip_prefix("typescript_oracle_second_check: ")?
+                .split_once(' ')
+        })
+        .find(|(_, reference)| {
+            proof_row(finding, reference).is_some_and(|row| std::ptr::eq(row, target))
+        })?
+        .0;
+    let why = match reason {
         "returned" => "returns its assertion, so a line added after it never runs",
         "counted" => "states how many assertions it makes, so one more turns it red",
         _ => return None,
