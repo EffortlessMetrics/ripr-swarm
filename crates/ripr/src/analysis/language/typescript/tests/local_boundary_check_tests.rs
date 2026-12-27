@@ -14,6 +14,17 @@ const LITERAL: &str = "test(\"literal\", () => {\n  expect(f(\"a\", \"..\")).toB
 const COUNTED: &str = "let depth = 0; for (const p of parts) { depth += p === \"..\" ? -1 : 1; }";
 
 fn run(label: &str, signature: &str, body: &str, tests: &str) -> Result<Finding, String> {
+    run_beside(label, signature, body, tests, None)
+}
+
+/// [`run`] with one more test file, given as its path and text.
+fn run_beside(
+    label: &str,
+    signature: &str,
+    body: &str,
+    tests: &str,
+    beside: Option<(&str, &str)>,
+) -> Result<Finding, String> {
     let root = ts_unique_tempdir(label)?;
     let source = format!(
         "{signature} {{\n  {body}\n{NEW}\n    return \"in\";\n  }}\n  return \"out\";\n}}\n"
@@ -27,6 +38,9 @@ fn run(label: &str, signature: &str, body: &str, tests: &str) -> Result<Finding,
         HEAD
     };
     ts_write_file(&root.join("test/f.test.ts"), &format!("{head}{tests}"))?;
+    if let Some((path, text)) = beside {
+        ts_write_file(&root.join(path), text)?;
+    }
     let line = 3;
     let changed_line = |text: &str| crate::analysis::diff::ChangedLine {
         line,
@@ -125,6 +139,32 @@ fn the_readable_check_is_named_beside_an_unreadable_one() -> Result<(), String> 
             ),
             Some("1 at test/f.test.ts:9"),
         ),
+        // Written type arguments do not change the call.
+        (
+            "type-arguments",
+            format!(
+                "{SPREAD}{}",
+                LITERAL.replace("expect(f(", "expect(f<string>(")
+            ),
+            Some("1 at test/f.test.ts:9"),
+        ),
+        (
+            "type-arguments-through-namespace",
+            format!(
+                "import {{ expect, test }} from \"vitest\";\nimport * as m from \"../src/f\";\n{}{}",
+                SPREAD.replace("f(...", "m.f(..."),
+                LITERAL.replace("expect(f(", "expect(m.f<string>(")
+            ),
+            Some("1 at test/f.test.ts:8"),
+        ),
+        (
+            "type-arguments-derived",
+            format!(
+                "{SPREAD}{}",
+                LITERAL.replace("f(\"a\", \"..\")", "f<string>(\"a\", \"..\").trim()")
+            ),
+            None,
+        ),
         (
             "other-callee",
             format!("{SPREAD}{}", LITERAL.replace("expect(f(", "expect(g(")),
@@ -183,6 +223,29 @@ fn a_boundary_on_a_parameter_still_names_the_spread_test() -> Result<(), String>
             .any(|line| line.contains("with spread arguments")),
         "{:?}",
         finding.missing
+    );
+    Ok(())
+}
+
+/// A test beside the owner that imports it through a re-export ranks below a
+/// direct import, but it is the closest place to look.
+#[test]
+fn the_closest_test_file_is_named_before_a_better_related_one() -> Result<(), String> {
+    let near = format!(
+        "import {{ expect, test }} from \"vitest\";\nimport {{ f }} from \"./index\";\n{LITERAL}"
+    );
+    let finding = run_beside(
+        "local-check-closest",
+        "export function f(...parts: string[]): string",
+        COUNTED,
+        &LITERAL.repeat(3),
+        Some(("src/f.test.ts", &near)),
+    )?;
+    assert_eq!(
+        checks(&finding),
+        Some("4 at src/f.test.ts:4, test/f.test.ts:10, test/f.test.ts:7"),
+        "{:?}",
+        finding.evidence
     );
     Ok(())
 }

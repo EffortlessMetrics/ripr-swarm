@@ -8787,6 +8787,15 @@ fn ts_readable_exact_checks(
     workspace_root: Option<&Path>,
 ) -> Vec<String> {
     let mut sites = Vec::new();
+    // The candidates come ranked by how they reach the owner. The list names
+    // only a few places, so the test files closest to the owner go first.
+    let mut candidates: Vec<_> = candidates.iter().collect();
+    candidates.sort_by_key(|candidate| {
+        std::cmp::Reverse(super::related_tests::shared_directory_depth(
+            &owner.file,
+            &candidate.test.file,
+        ))
+    });
     for candidate in candidates {
         let test = candidate.test;
         if !candidate.relation.uses_oracle()
@@ -8810,6 +8819,14 @@ fn ts_readable_exact_checks(
                 && ts_oracle_kind_matches_seam(&assertion.oracle_kind, &ProbeFamily::Predicate)
                 && assertion.expected_value_or_variant.is_some()
                 && ts_observed_owner_call_arguments(test, assertion, &names, owner, &receivers)
+                    .or_else(|| {
+                        ts_generic_owner_call_arguments(
+                            assertion.observed_expression.as_deref()?,
+                            &names,
+                            owner,
+                            &receivers,
+                        )
+                    })
                     .is_some_and(|args| {
                         args.iter()
                             .all(|arg| super::local_boundary_operand::spells_its_value(arg))
@@ -8827,6 +8844,33 @@ fn ts_readable_exact_checks(
         }
     }
     sites
+}
+
+/// The arguments of the owner call `observed` is, whole, when it writes its
+/// type arguments: `name<T>(...)` or `ns.owner<T>(...)`, optionally awaited.
+fn ts_generic_owner_call_arguments(
+    observed: &str,
+    names: &[&str],
+    owner: &TypeScriptOwner,
+    receivers: &[String],
+) -> Option<Vec<String>> {
+    let observed = observed.trim();
+    let observed = observed
+        .strip_prefix("await ")
+        .map_or(observed, str::trim_start);
+    let qualified = receivers
+        .iter()
+        .filter_map(|receiver| observed.strip_prefix(receiver.as_str()))
+        .filter_map(|rest| rest.trim_start().strip_prefix('.'))
+        .map(|callee| (callee.trim_start(), owner.name.as_str()));
+    names
+        .iter()
+        .map(|name| (observed, *name))
+        .chain(qualified)
+        .filter_map(|(callee, name)| generic_owner_argument_list(callee, name))
+        .find(|rest| ts_is_one_argument_list(rest))
+        .and_then(|rest| balanced_call_arguments(&rest[1..]))
+        .map(positional_prefix)
 }
 
 /// Build the named limitation for a predicate whose boundary no strong
