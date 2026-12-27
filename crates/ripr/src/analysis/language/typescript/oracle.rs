@@ -4944,7 +4944,7 @@ pub(crate) fn collect_oracle_metadata_evidence_lines(
             );
             // RIPR-SPEC-0243 rule 9c (#21887): a repair shape that calls an
             // `async` owner has to await the call. A value held in a local
-            // needs this even when no callable is proven for the shape.
+            // needs this even when no callable is established for the shape.
             if let Some(result) = super::pending_promise_guard::owner_async_result(owner, sources) {
                 lines.push(format!(
                     "typescript_repair_call_result: {}",

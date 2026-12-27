@@ -279,7 +279,7 @@ fn other_assertion_libraries_and_owner_forms_read_the_same() -> Result<(), Strin
         ),
     ];
     // The awaited shape each complete packet must show. A method call and a
-    // `require` binding have no proven callable, so they get no packet.
+    // `require` binding have no established callable, so they get no packet.
     let shapes = [
         Some("t.is(await load(50), expected)"),
         Some("expect(await load(50)).to.equal(expected)"),
@@ -381,6 +381,10 @@ fn only_a_local_that_awaited_the_owner_is_compared_as_written() -> Result<(), St
         ),
         (
             "class F { run(n: number) { return load(n); } } const p = new F().run(49); await expect(p).resolves.toBe('ok');",
+            false,
+        ),
+        (
+            "const c = await Promise.resolve({ get: (n: number) => load(n) }); const p = c.get(49); await expect(p).resolves.toBe('ok');",
             false,
         ),
         (
@@ -493,6 +497,12 @@ fn an_async_iterator_gets_no_complete_packet() -> Result<(), String> {
         &test,
     ))?;
     assert_eq!((class.as_str(), ready), ("weakly_exposed", false));
+    let text = check(
+        &vitest_case("export async function* load(n: number) {", &test),
+        "json",
+    )?;
+    assert!(text.contains("compares the async iterator that `load` returns"));
+    assert!(!text.contains("`await` the call before comparing"));
     // `.rejects` needs a promise, so no text asks for it here.
     let throwing = Case {
         action: "throw new RangeError('big');",

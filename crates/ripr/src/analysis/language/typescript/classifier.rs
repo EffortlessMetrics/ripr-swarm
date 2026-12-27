@@ -11463,6 +11463,7 @@ fn classify_resolved_owner_once(
         owner,
         related_candidates,
         &pending_demoted,
+        sources,
     );
     let written_candidates = related_candidates;
     let pending_rebound: Vec<TypeScriptRelatedCandidate<'_>>;

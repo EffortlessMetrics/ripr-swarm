@@ -468,8 +468,44 @@ fn settles<'a>(value: &Expression<'a>, locals: &mut Vec<&'a str>) -> bool {
     }
 }
 
-/// A call of a plain global, or of a method of a settled value, with settled
-/// arguments: `String(r)`, `JSON.stringify(r)`, `r.trim()`.
+/// Methods of strings, numbers, arrays and dates that take no callback and
+/// return a plain value. A method outside this list may be a client's own and
+/// return a promise (`(await makeClient()).get(5)`).
+const PLAIN_METHODS: [&str; 30] = [
+    "at",
+    "charAt",
+    "charCodeAt",
+    "codePointAt",
+    "concat",
+    "endsWith",
+    "flat",
+    "getTime",
+    "includes",
+    "indexOf",
+    "join",
+    "lastIndexOf",
+    "normalize",
+    "padEnd",
+    "padStart",
+    "repeat",
+    "replace",
+    "replaceAll",
+    "slice",
+    "split",
+    "startsWith",
+    "substring",
+    "toFixed",
+    "toISOString",
+    "toLowerCase",
+    "toString",
+    "toUpperCase",
+    "trim",
+    "trimEnd",
+    "trimStart",
+];
+
+/// A call of a plain global, or of a plain method of a settled value, with
+/// settled arguments: `String(r)`, `JSON.stringify(r)`, `r.trim()`.
 fn call_settles<'a>(call: &CallExpression<'a>, locals: &mut Vec<&'a str>) -> bool {
     let plain = |callee: &Expression<'a>| {
         matches!(callee.get_inner_expression(), Expression::Identifier(id)
@@ -477,7 +513,9 @@ fn call_settles<'a>(call: &CallExpression<'a>, locals: &mut Vec<&'a str>) -> boo
     };
     let callee = match call.callee.get_inner_expression() {
         Expression::StaticMemberExpression(access) => {
-            plain(&access.object) || settles(&access.object, locals)
+            plain(&access.object)
+                || (PLAIN_METHODS.contains(&access.property.name.as_str())
+                    && settles(&access.object, locals))
         }
         callee => plain(callee),
     };
@@ -729,6 +767,7 @@ pub(super) fn ts_pending_promise_missing(
     owner: &TypeScriptOwner,
     candidates: &[TypeScriptRelatedCandidate<'_>],
     demoted: &[(usize, TypeScriptTest)],
+    sources: Option<&HashMap<PathBuf, String>>,
 ) -> Option<String> {
     let (index, test) = demoted.first()?;
     let original = candidates.get(*index)?.test;
@@ -738,6 +777,13 @@ pub(super) fn ts_pending_promise_missing(
         .zip(&original.assertions)
         .find(|(copy, original)| copy.oracle_kind != original.oracle_kind)
         .map(|(copy, _)| copy.line)?;
+    if owner_async_result(owner, sources) == Some(AsyncResult::Iterator) {
+        return Some(format!(
+            "The assertion at {}:{line} compares the async iterator that `{}` returns with a literal. It reads the iterator, not the values it yields, so it does not observe this change; read the yielded values before comparing.",
+            normalized_path(&test.file),
+            owner.name,
+        ));
+    }
     Some(format!(
         "The assertion at {}:{line} compares the un-awaited result of the `async` `{}` with a literal. It reads the promise, not the value inside it, so it does not observe this change; `await` the call before comparing.",
         normalized_path(&test.file),

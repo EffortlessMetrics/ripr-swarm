@@ -1375,16 +1375,17 @@ related test's own style (`expect(await load(50)).toBe(expected)`,
 the rejection. A local that holds the promise is awaited too
 (`expect(await p).toBe(expected)`). A local is left as written when everything the
 test body writes to it is read as a plain value: an awaited expression, a
-literal, or a combination, member, method result or plain global function
-(`String(r)`, `JSON.stringify(r)`) of such values. An async iterator, any other
-local (one that comes from an un-awaited helper, constructor or callback, or is
-never written in the test body), and any form with no known awaited spelling get
-no complete packet.
+literal, or a combination or member of such values, a known string, number,
+array or date method of one (`r.trim()`), or a plain global function of one
+(`String(r)`, `JSON.stringify(r)`). An async iterator, any other
+local (one that comes from an un-awaited helper, client method, constructor or
+callback, or is never written in the test body), and any form with no known
+awaited spelling get no complete packet.
 
 Neither does a changed predicate in an owner that has a `throw` statement or a
 `reject(..)` call on the changed line or after it, because the boundary call may
-reject and then no value comparison can pass. The packet and the next step say so, and ask for
-the rejection check instead. The exception is an owner whose only such throw stands
+reject and then no value comparison can pass. The packet and the next step say
+so, and ask for the rejection check instead. The exception is an owner whose only such throw stands
 directly in the branch of the changed `if`, with no `else` and one strict
 comparison (`n > 50`) as its condition, which is false at the boundary. A
 rejection raised earlier in the owner, or by a function it calls, is not read;
