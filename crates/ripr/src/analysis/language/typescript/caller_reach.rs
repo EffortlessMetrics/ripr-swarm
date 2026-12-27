@@ -65,9 +65,6 @@ struct ModuleNames {
     forwards: Vec<(String, Option<String>, String)>,
     /// `export * from "source"`.
     stars: Vec<String>,
-    /// It assigns `module.exports`, so its default export is the object
-    /// `require` returns and `{ a }` takes a member of it.
-    commonjs: bool,
     /// The imports and re-exports above by the module they come from.
     from: HashMap<String, Vec<Link>>,
 }
@@ -677,17 +674,6 @@ impl<'a> CallerReachIndex<'a> {
         for importer in named {
             self.link_users(place, importer, place.member.clone(), &mut users);
         }
-        // `const { a } = require("./m")` of `module.exports = { a }`. The
-        // default export of an ES module gives its members to nobody that way.
-        if place.name == DEFAULT
-            && let Some(member) = &place.member
-            && let Some(file) = self.graph.files.get(&place.module)
-            && self.module(file)?.commonjs
-        {
-            for importer in links.named.get(member).into_iter().flatten() {
-                self.link_users(place, importer, None, &mut users);
-            }
-        }
         for importer in &links.whole {
             let default_import = match importer.link {
                 Link::Import(at) => importer.module.imports.get(at)?.imported.is_some(),
@@ -1133,7 +1119,6 @@ impl ModuleNames {
                 };
                 self.declarations.push(declared);
             }
-            Statement::ExpressionStatement(statement) if self.assign(&statement.expression) => {}
             statement => {
                 if let Some(declaration) = statement.as_declaration() {
                     self.declare(declaration);
@@ -1151,10 +1136,6 @@ impl ModuleNames {
                     let Some(init) = &declarator.init else {
                         continue;
                     };
-                    if let Some(source) = required(init) {
-                        self.require(&declarator.id, source);
-                        continue;
-                    }
                     let names = declarator.id.get_binding_identifiers();
                     let names = names.iter().map(|name| name.name.to_string());
                     self.loose.makes(names, init);
@@ -1203,99 +1184,6 @@ impl ModuleNames {
             }
             _ => {}
         }
-    }
-
-    /// `const m = require("./m")` and `const { a } = require("./m")`.
-    fn require(&mut self, pattern: &BindingPattern<'_>, source: &str) {
-        let mut import = |local: String, imported: Option<String>| {
-            self.imports.push(Imported {
-                local,
-                imported,
-                source: source.to_string(),
-            });
-        };
-        match pattern {
-            BindingPattern::BindingIdentifier(name) => import(name.name.to_string(), None),
-            BindingPattern::ObjectPattern(object) => {
-                for property in &object.properties {
-                    if let Some(key) = property.key.static_name()
-                        && let Some(local) = property.value.get_binding_identifier()
-                    {
-                        import(local.name.to_string(), Some(key.to_string()));
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// Reads `module.exports = f`, `exports.a = f` and `Known.member = ..`;
-    /// `false` for any other statement.
-    fn assign(&mut self, expression: &Expression<'_>) -> bool {
-        let Expression::AssignmentExpression(assignment) = expression else {
-            return false;
-        };
-        let Some(target) = assignment.left.as_member_expression() else {
-            return false;
-        };
-        self.commonjs |= target.is_specific_member_access("module", "exports");
-        let value = &assignment.right;
-        let property = target.static_property_name().unwrap_or_default();
-        let root = match target.object() {
-            Expression::Identifier(root) => root.name.to_string(),
-            object => match object.as_member_expression() {
-                // `module.exports.a = f`, `Known.prototype.a = f`.
-                Some(inner) if inner.is_specific_member_access("module", "exports") => {
-                    "exports".to_string()
-                }
-                Some(inner) => match inner.object() {
-                    Expression::Identifier(root) => root.name.to_string(),
-                    _ => return false,
-                },
-                None => return false,
-            },
-        };
-        match (root.as_str(), property) {
-            // The file exports its last whole value; which of two that is
-            // depends on what runs.
-            ("module", "exports") if self.exports.iter().any(|(name, _)| name == DEFAULT) => {
-                self.exports.retain(|(name, _)| name != DEFAULT);
-                self.exports.push((DEFAULT.to_string(), String::new()));
-            }
-            ("module", "exports") if matches!(value, Expression::Identifier(_)) => {
-                if let Expression::Identifier(name) = value {
-                    self.exports
-                        .push((DEFAULT.to_string(), name.name.to_string()));
-                }
-            }
-            ("module", "exports") => {
-                self.exports
-                    .push((DEFAULT.to_string(), DEFAULT.to_string()));
-                self.declarations
-                    .push(declared_value(DEFAULT.to_string(), value));
-            }
-            ("exports", property) if !property.is_empty() => {
-                let name = format!("exports.{property}");
-                self.exports.push((property.to_string(), name.clone()));
-                self.declarations.push(declared_value(name, value));
-            }
-            _ => self.declarations.push(declared_value(root, value)),
-        }
-        true
-    }
-}
-
-fn required<'e>(init: &'e Expression<'_>) -> Option<&'e str> {
-    let Expression::CallExpression(call) = init.get_inner_expression() else {
-        return None;
-    };
-    match (&call.callee, call.arguments.as_slice()) {
-        (Expression::Identifier(callee), [Argument::StringLiteral(source)])
-            if callee.name == "require" =>
-        {
-            Some(source.value.as_str())
-        }
-        _ => None,
     }
 }
 
@@ -1397,22 +1285,6 @@ fn declared_class(name: String, class: &Class<'_>) -> Declared {
         }
         None => None,
     };
-    // React calls the methods of `class App extends React.Component`, so a use
-    // of the component uses all of them.
-    let component = class.super_class.as_ref().is_some_and(|parent| {
-        let parent = parent.get_inner_expression();
-        let called = match parent {
-            Expression::Identifier(name) => Some(name.name.as_str()),
-            parent => parent
-                .as_member_expression()
-                .and_then(MemberExpression::static_property_name),
-        };
-        called.is_some_and(|name| name.ends_with("Component"))
-            || class.body.body.iter().any(|element| {
-                matches!(element, ClassElement::MethodDefinition(method)
-                    if method.key.static_name().as_deref() == Some("render"))
-            })
-    });
     for element in &class.body.body {
         let key = match element {
             ClassElement::MethodDefinition(method) if !method.kind.is_constructor() => {
@@ -1426,9 +1298,6 @@ fn declared_class(name: String, class: &Class<'_>) -> Declared {
             _ => None,
         };
         let uses = uses_of(|uses| uses.visit_class_element(element));
-        if component {
-            rest.add(uses.clone());
-        }
         match key {
             Some(key) => {
                 let accessor = matches!(element, ClassElement::MethodDefinition(method)

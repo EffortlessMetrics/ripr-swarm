@@ -695,7 +695,7 @@ The related-test graph follows a caller only over steps it can name. When it
 relates no test to a changed top-level function, ripr walks back from the
 function over every top-level declaration whose code names it (as a value, a
 callback, a call or a member of an object literal), then over whatever names
-that declaration, through imports, `require`, re-exports and barrels. When the
+that declaration, through imports, re-exports and barrels. When the
 walk meets a file with an asserting test that uses one of those declarations,
 the finding reads `static_unknown` with reach, observation and discrimination
 unknown, and names the test file and the declaration it uses. A file named
@@ -707,10 +707,7 @@ from a value made from it (`s = new S()`, `s = make()`, `s = module.get(S)`,
 or the code around the tests names the class. The same name on another object,
 as in `repo.save` or `new Map().get`, does not count, nor on what a method of
 the made value returns.
-React
-calls the methods of a component class itself, so a use of a class that
-extends `Component` or `PureComponent`, or that has a parent and a `render`
-method, is a use of all its members. A declaration of the test file itself,
+A declaration of the test file itself,
 such as `function Probe() { useLabel("a") }`, counts when the file's tests use
 it, also for the changed function's own name; the finding then names it. When
 only a default export as a whole leads to the function, as with
@@ -725,7 +722,7 @@ file does not count when it mocks a module on the way or replaces a name on
 the way with `spyOn`, `replaceProperty`, `stub`, `mock.method` or
 `s.save = vi.fn()`, or when ripr
 reads no assertion directly in any of its tests, as with only
-`waitFor(() => { expect(..) })` or supertest's `.expect(200)`; and a module that writes `module.exports` twice exports nothing here.
+`waitFor(() => { expect(..) })` or supertest's `.expect(200)`.
 These tests do not count either, in the spellings listed here:
 
 - one that never runs: `skip` or `todo` in its call or its suite's, `xit` and
@@ -754,16 +751,13 @@ So does a function that returns an object, whichever member the test calls.
 
 Some code is not followed, and its function keeps `no_static_path`: a member
 picked by a computed name (`formatters[kind](n)`), an object used whole
-(`{ ...base }`), `module.exports = require("./m")` and
-`exports = module.exports = f`, a dynamic `import()`, a statement of a source
+(`{ ...base }`), what a module assigns to `module.exports` or `exports`, a
+method that React calls on a component class, a dynamic `import()`, a statement of a source
 module that declares nothing (`app.get("/", ..)`), a `require` inside a hook,
 a namespace, an object that a source module makes from the class
 (`export const s = new S()`), one from a helper file of the tests, a function
 of the test file that wraps `s.save(n)`, and a second way to the
 function beside one that the test mocks.
-`const { a } = require("./m")` takes the member `a` of the object the module
-assigns to `module.exports`; a named import of an ES module takes no member of
-its default export.
 The walk ignores conditions and argument values, so it says only that the code
 leads there. The rule
 relates no test, credits no oracle and offers no repair. A method, a function
