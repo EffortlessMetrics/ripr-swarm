@@ -2099,15 +2099,15 @@ fn base_branch_for_head(
     }
     let mut closest: Option<(String, u64)> = None;
     for name in branches.others.into_iter().take(MERGE_BASE_PROBE_CAP) {
-        if git_line(&["merge-base", &name, "HEAD"])?.is_none() {
-            continue;
-        }
         // Git reads a short name as the tag before the branch, so a branch
         // that shares its name with a tag would be counted, and recommended,
         // as the tag's commit. Such a name is never offered.
         // Only tags are covered: a name shadowed by another `refs/` namespace
         // (`refs/notes/..`) is still read by its short spelling.
         if tag_names.contains(&name) {
+            continue;
+        }
+        if git_line(&["merge-base", &name, "HEAD"])?.is_none() {
             continue;
         }
         let Some(commits) = commits_lacking(&name)? else {
@@ -2224,37 +2224,37 @@ fn default_base_failure_context(root: &Path, git_timeout: Option<Duration>) -> S
         String::new()
     } else {
         match (related.first(), unrelated.is_empty(), current.first()) {
-        (Some(first), _, _) => format!(
-            " Other branches here: {}; for example `--base {first}`.",
-            listed(&related)
-        ),
-        (None, false, _) if all_checked => {
-            let parent_recovery = if head_parent_commit_resolves(root, git_timeout) {
-                ", or use `--base HEAD~1` for the last commit"
-            } else {
-                ""
-            };
-            format!(
-                " No other branch here shares history with HEAD ({}), so none can be a base; \
+            (Some(first), _, _) => format!(
+                " Other branches here: {}; for example `--base {first}`.",
+                listed(&related)
+            ),
+            (None, false, _) if all_checked => {
+                let parent_recovery = if head_parent_commit_resolves(root, git_timeout) {
+                    ", or use `--base HEAD~1` for the last commit"
+                } else {
+                    ""
+                };
+                format!(
+                    " No other branch here shares history with HEAD ({}), so none can be a base; \
                  fetch the branch this work started from{parent_recovery}.",
-                listed(&unrelated)
-            )
-        }
-        (None, true, Some(only)) => {
-            if head_parent_commit_resolves(root, git_timeout) {
-                format!(
-                    " `{only}` is the only branch, so there is no separate base to compare; use \
-                     `--base HEAD~1` for the last commit or `--base HEAD --worktree` for \
-                     uncommitted edits."
-                )
-            } else {
-                format!(
-                    " `{only}` is the only branch, so there is no separate base to compare; use \
-                     `--base HEAD --worktree` for uncommitted edits."
+                    listed(&unrelated)
                 )
             }
-        }
-        (None, false, _) | (None, true, None) => String::new(),
+            (None, true, Some(only)) => {
+                if head_parent_commit_resolves(root, git_timeout) {
+                    format!(
+                        " `{only}` is the only branch, so there is no separate base to compare; use \
+                     `--base HEAD~1` for the last commit or `--base HEAD --worktree` for \
+                     uncommitted edits."
+                    )
+                } else {
+                    format!(
+                        " `{only}` is the only branch, so there is no separate base to compare; use \
+                     `--base HEAD --worktree` for uncommitted edits."
+                    )
+                }
+            }
+            (None, false, _) | (None, true, None) => String::new(),
         }
     };
     let set_head_note = if origin_lacks_head_pointer(root, git_timeout) {

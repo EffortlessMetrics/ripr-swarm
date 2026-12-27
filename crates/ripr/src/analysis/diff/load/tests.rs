@@ -4863,9 +4863,10 @@ fn base_branch_for_head_finds_nearest_branch_among_many_without_main() -> std::i
 }
 
 #[test]
-fn base_branch_for_head_honors_git_deadline_on_branch_probes() -> Result<(), String> {
+fn no_default_base_step_zero_git_deadline_fails_closed_against_answered_control()
+-> Result<(), String> {
     let dir =
-        unique_fixture_root("base-branch-probe-deadline").map_err(|error| error.to_string())?;
+        unique_fixture_root("no-default-base-step-deadline").map_err(|error| error.to_string())?;
     ignore_remove_dir_all(&dir);
     init_git_repo(&dir, "trunk").map_err(|error| error.to_string())?;
     for index in 0..4 {
@@ -4873,11 +4874,22 @@ fn base_branch_for_head_honors_git_deadline_on_branch_probes() -> Result<(), Str
             .map_err(|error| error.to_string())?;
     }
     run_git_checked(&dir, &["checkout", "trunk"]).map_err(|error| error.to_string())?;
+    run_git_checked(&dir, &["commit", "--allow-empty", "-m", "tip"]).map_err(|e| e.to_string())?;
 
-    assert!(
-        base_branch_for_head(&dir, Some(Duration::ZERO)).is_err(),
-        "a zero deadline must leave branch probes unanswered, not hang or fabricate a branch"
+    assert_eq!(
+        no_default_base_step(&dir, Some(Duration::ZERO)),
+        NoDefaultBaseStep::Unknown,
+        "a zero git deadline must not recommend a peer branch"
     );
+    match no_default_base_step(&dir, None) {
+        NoDefaultBaseStep::OtherBranch { name, commits }
+            if name.starts_with("peer") && commits == 1 => {}
+        other => {
+            return Err(format!(
+                "without a deadline a peer branch one commit behind HEAD must be found, got {other:?}"
+            ));
+        }
+    }
     ignore_remove_dir_all(&dir);
     Ok(())
 }
