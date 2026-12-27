@@ -757,14 +757,18 @@ The gap ledger does not start this repair on Windows for a project below the
 workspace root: the command stays at the root there (#14230), and the new
 test has no node that the project-local form could name.
 
-Four things stay outside this rule. A check in a file that is not Python (a
+Five things stay outside this rule. A check in a file that is not Python (a
 doctest in a README), or a call from one (a `_target_` in YAML), is not seen.
 Neither is a module handed to a template when it exports the function only
 through `import *`, nor code in a dot directory, `node_modules` or an installed
-environment. A module the edit deletes, or a name an added import replaces, is
-not compared with the old code. And ripr refuses a raise that visibly
-cannot run (after a statement that always leaves or an `assert`, under a
-constant, version or platform test, or under a test that already left), but
+environment. Another error whose text only a run spells the same way is not
+seen: a value in an f-string, a `%` or `format` argument, a text added to a
+variable, decoded bytes, or a literal split in the default of a `lambda` or the
+guard of a `case`. A file that cannot be parsed is searched for the longest
+word of the message only. A module the edit deletes, or a name an added import
+replaces, is not compared with the old code. And ripr refuses a raise that
+visibly cannot run (after a statement that always leaves or an `assert`, under
+a constant, version or platform test, or under a test that already left), but
 does not prove that some input reaches it.
 
 Any shape the adapter cannot read keeps the ordinary placement and stays

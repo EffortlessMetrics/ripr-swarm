@@ -356,6 +356,10 @@ fn no_start_when_the_named_check_cannot_tell_the_versions_apart() -> Result<(), 
         ),
     )?;
     refuses(
+        "the message starts with two dots",
+        &with("", OLD, "raise TypeError(\"..width is below zero\")"),
+    )?;
+    refuses(
         "the message holds a pattern",
         &with("", OLD, "raise ValueError(\"width (w) is below zero\")"),
     )?;
@@ -408,6 +412,11 @@ fn no_start_when_the_named_check_cannot_tell_the_versions_apart() -> Result<(), 
         ),
         ("an escape", NEW, "TypeError(\"width\\x20is below zero\")"),
         ("a sum", NEW, "TypeError(\"width is \" + \"below zero\")"),
+        (
+            "a sum that starts with a value",
+            NEW,
+            "TypeError(\"box \" + str(h) + \": width is \" + \"below zero\")",
+        ),
         (
             "an escape that a dot matches",
             "raise TypeError(\"width.is below zero\")",

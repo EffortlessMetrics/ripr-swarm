@@ -213,7 +213,8 @@ impl Texts {
     }
 }
 
-/// The text `expr` spells, with nothing where an f-string puts a value.
+/// The text `expr` spells, with nothing where an f-string or a sum puts a
+/// value.
 fn text_of(expr: &Expr) -> Option<String> {
     match expr {
         Expr::Constant(constant) => match &constant.value {
@@ -222,7 +223,10 @@ fn text_of(expr: &Expr) -> Option<String> {
         },
         Expr::JoinedStr(joined) => Some(joined.values.iter().filter_map(text_of).collect()),
         Expr::BinOp(sum) if matches!(sum.op, ast::Operator::Add) => {
-            Some(text_of(&sum.left)? + &text_of(&sum.right)?)
+            match (text_of(&sum.left), text_of(&sum.right)) {
+                (Some(left), Some(right)) => Some(left + &right),
+                (left, right) => left.or(right),
+            }
         }
         _ => None,
     }
