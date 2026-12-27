@@ -1,5 +1,6 @@
 use super::PythonOwner;
 use super::probe_shape::looks_like_call_expression;
+use super::raised_message::raised_message_discriminator;
 use super::related_tests::is_python_identifier_char;
 use super::sink_alignment::parse_dict_literal_fields;
 use super::static_limits::{
@@ -27,6 +28,23 @@ pub(super) fn python_missing_discriminators(
         python_missing_discriminator_reason(probe_family, line),
         flow_sink.cloned(),
     )]
+}
+
+/// The missing check of a changed raise whose message is not on the `raise`
+/// line (#20586). See [`super::raised_message`].
+pub(super) fn python_raised_message_discriminator(
+    line: usize,
+    line_text: &str,
+    old_line_text: Option<&str>,
+    source: Option<&str>,
+    flow_sink: Option<&FlowSinkFact>,
+) -> Option<MissingDiscriminatorFact> {
+    let value = raised_message_discriminator(source?, line, line_text, old_line_text)?;
+    Some(MissingDiscriminatorFact::equality_spelled(
+        value,
+        python_missing_discriminator_reason(&ProbeFamily::ErrorPath, line),
+        flow_sink.cloned(),
+    ))
 }
 
 /// A changed entry of a multi-line `return {` literal (#15357): the entry is
