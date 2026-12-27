@@ -53,6 +53,20 @@ test.run();"#,
 }
 
 #[test]
+fn for_of_loop_binding_does_not_hide_collector_outside_loop() {
+    let source = r#"import { test } from "uvu";
+import * as assert from "uvu/assert";
+test("a", () => {
+  for (const test of [1]) { check(test); }
+  if (test) return;
+  assert.is(price(10), 1);
+});
+test.run();
+"#;
+    assert_eq!(admits(source), None);
+}
+
+#[test]
 fn top_level_test_shadow_still_refuses() {
     let source = r#"import { test } from "uvu";
 import * as assert from "uvu/assert";

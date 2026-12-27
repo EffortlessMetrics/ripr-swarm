@@ -173,6 +173,15 @@ fn conditional_each_row_expects_are_not_substituted() {
 }
 
 #[test]
+fn expression_each_row_with_string_question_mark_still_substitutes() {
+    let source = r#"it.each([[10]])("%i", q => expect(status(q)).toBe("Ready?"))"#;
+    assert_eq!(
+        super::each_row_bodies(source).as_ref().map(Vec::len),
+        Some(1)
+    );
+}
+
+#[test]
 fn unconditional_each_rows_still_substitute() {
     let source =
         r#"it.each([[10, 1], [20, 1]])("%i", (q, want) => { expect(price(q)).toBe(want); })"#;

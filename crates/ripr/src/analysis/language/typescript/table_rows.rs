@@ -595,7 +595,7 @@ fn substituted_case_assertions(
     returns_to_runner: bool,
 ) -> Option<Vec<TypeScriptAssertion>> {
     if has_unicode_space(body)
-        || super::table_loop_rows::callback_body_has_disallowed_control_flow(body)
+        || super::table_loop_rows::substitution_body_guards_on_row_parameter(body, params)
     {
         return None;
     }
@@ -1338,7 +1338,7 @@ pub(crate) fn each_row_bodies(registration: &str) -> Option<Vec<String>> {
         }
         let body = registration.get(body_span)?;
         if has_unicode_space(body)
-            || super::table_loop_rows::callback_body_has_disallowed_control_flow(body)
+            || super::table_loop_rows::substitution_body_guards_on_row_parameter(body, &params)
             || params
                 .iter()
                 .any(|param| local_identifier_declared_in_test_body(body, param))

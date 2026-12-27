@@ -42,11 +42,6 @@ fn guarded_each_rows_stay_weakly_exposed() -> Result<(), String> {
         ),
     ] {
         let finding = price_finding(label, test_source)?;
-        assert_ne!(
-            finding.class,
-            ExposureClass::Exposed,
-            "{label}: guarded row must not read exposed"
-        );
         assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
     }
     Ok(())

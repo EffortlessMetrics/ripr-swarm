@@ -226,39 +226,6 @@ impl ScopedNames {
     }
 }
 
-fn bind_binding_pattern(scopes: &mut ScopedNames, pattern: &BindingPattern<'_>) {
-    match pattern {
-        BindingPattern::BindingIdentifier(ident) => scopes.bind(ident.name.as_str()),
-        BindingPattern::ArrayPattern(array) => {
-            for binding in (&array.elements).into_iter().flatten() {
-                bind_binding_pattern(scopes, binding);
-            }
-        }
-        BindingPattern::ObjectPattern(object) => {
-            for property in &object.properties {
-                bind_binding_pattern(scopes, &property.value);
-            }
-            if let Some(rest) = &object.rest
-                && let BindingPattern::BindingIdentifier(ident) = &rest.argument
-            {
-                scopes.bind(ident.name.as_str());
-            }
-        }
-        BindingPattern::AssignmentPattern(assignment) => {
-            bind_binding_pattern(scopes, &assignment.left);
-        }
-    }
-}
-
-fn bind_formal_parameters(scopes: &mut ScopedNames, params: &oxc_ast::ast::FormalParameters<'_>) {
-    if let Some(rest) = &params.rest {
-        bind_binding_pattern(scopes, &rest.rest.argument);
-    }
-    for param in &params.items {
-        bind_binding_pattern(scopes, &param.pattern);
-    }
-}
-
 impl<'a> Visit<'a> for ScopedNames {
     fn visit_binding_identifier(&mut self, ident: &oxc_ast::ast::BindingIdentifier<'a>) {
         self.bind(ident.name.as_str());
@@ -280,7 +247,6 @@ impl<'a> Visit<'a> for ScopedNames {
         flags: oxc_syntax::scope::ScopeFlags,
     ) {
         self.push();
-        bind_formal_parameters(self, &function.params);
         walk::walk_function(self, function, flags);
         self.pop();
     }
@@ -290,8 +256,31 @@ impl<'a> Visit<'a> for ScopedNames {
         arrow: &oxc_ast::ast::ArrowFunctionExpression<'a>,
     ) {
         self.push();
-        bind_formal_parameters(self, &arrow.params);
         walk::walk_arrow_function_expression(self, arrow);
+        self.pop();
+    }
+
+    fn visit_for_of_statement(&mut self, stmt: &oxc_ast::ast::ForOfStatement<'a>) {
+        self.push();
+        walk::walk_for_of_statement(self, stmt);
+        self.pop();
+    }
+
+    fn visit_for_in_statement(&mut self, stmt: &oxc_ast::ast::ForInStatement<'a>) {
+        self.push();
+        walk::walk_for_in_statement(self, stmt);
+        self.pop();
+    }
+
+    fn visit_for_statement(&mut self, stmt: &oxc_ast::ast::ForStatement<'a>) {
+        self.push();
+        walk::walk_for_statement(self, stmt);
+        self.pop();
+    }
+
+    fn visit_catch_clause(&mut self, clause: &oxc_ast::ast::CatchClause<'a>) {
+        self.push();
+        walk::walk_catch_clause(self, clause);
         self.pop();
     }
 }
