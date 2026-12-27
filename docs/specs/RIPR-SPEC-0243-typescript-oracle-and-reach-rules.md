@@ -6503,14 +6503,6 @@ keys); do not take the next number.
   `typescript_vitest_loose_equality_predicate_control` keep `exposed` where a
   tested input changes the result without holding the added text.
 
-- #21917 (rule 24a, response body):
-  `crates/ripr/tests/typescript_response_body.rs` runs `ripr check` on each
-  read form, a synchronous owner and `Response.json`, and on the controls that
-  keep `exposed` (a body read in any form, a changed status, a status without a
-  body, a body built another way, another `Response`). Fixture
-  `typescript_vitest_response_status_only` is a RIPR-SPEC-0108 honesty-corpus
-  case.
-
 - #17759 (collapsed conditional):
   `crates/ripr/src/analysis/language/typescript/tests/collapsed_ternary_tests.rs`
   pins the reader (both kept arms, argument and arrow positions, nested
@@ -6525,6 +6517,14 @@ keys); do not take the next number.
   absence of a repair packet. Fixtures `typescript_vitest_collapsed_ternary_unentered` and
   `typescript_vitest_collapsed_ternary_entered_control` pin the production
   `check` output and are RIPR-SPEC-0108 honesty-corpus cases.
+
+- #21917 (rule 24a, response body):
+  `crates/ripr/tests/typescript_response_body.rs` runs `ripr check` on each
+  read form, a synchronous owner and `Response.json`, and on the controls that
+  keep `exposed` (a body read in any form, a changed status, a status without a
+  body, a body built another way, another `Response`). Fixture
+  `typescript_vitest_response_status_only` is a RIPR-SPEC-0108 honesty-corpus
+  case.
 
 - #17137 (rule 6a): `crates/ripr/tests/javascript_shared_keyword_token.rs`
   runs `ripr check` on a chaining-identity test whose local is initialized
