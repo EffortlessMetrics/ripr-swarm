@@ -69,7 +69,7 @@ mod tests {
 
     #[cfg(windows)]
     fn exit_status(code: i32) -> ExitStatus {
-        std::os::windows::process::ExitStatusExt::from_raw(code as u32)
+        std::os::windows::process::ExitStatusExt::from_raw(code.cast_unsigned())
     }
 
     #[cfg(unix)]
