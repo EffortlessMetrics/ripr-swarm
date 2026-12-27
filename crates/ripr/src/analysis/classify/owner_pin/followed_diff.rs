@@ -16,6 +16,7 @@ use crate::analysis::classify::call_identity::under_tests_dir;
 use crate::analysis::classify::related_tests::normalize_path;
 use crate::analysis::diff::{ChangedFile, reconstruct_old_source};
 use crate::analysis::extract::mask_comments_and_strings;
+use crate::analysis::facts::cfg_predicates::attribute_requires_test;
 use crate::analysis::facts::inert_attribute::{attribute_is_inert_builtin, builtin_derive_only};
 use crate::analysis::rust_index::{RustIndex, TestSummary};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
@@ -315,8 +316,7 @@ fn stands_in_test_module(source: &str, stack: &[String]) -> bool {
                     .name()
                     .is_some_and(|name| strip_raw(name.text()) == stack[depth])
                     && module.attrs().any(|attribute| {
-                        let text = spelled(attribute.syntax()).replace(' ', "");
-                        text == "#[cfg(test)]" || text.starts_with("#[cfg(all(test,")
+                        attribute_requires_test(&attribute.syntax().text().to_string())
                     })
             })
     })
