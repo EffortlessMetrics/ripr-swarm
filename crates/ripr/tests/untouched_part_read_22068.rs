@@ -452,7 +452,7 @@ index 1111111..2222222 100644
 @@ -4,4 +4,3 @@
 -    if from.0 == 7 { return Pair(1, from.1); }
      // no early return
- 
+\x20
      Pair(from.0 * 2, from.1)
 ";
     let suite =
