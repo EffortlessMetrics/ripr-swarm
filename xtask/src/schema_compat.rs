@@ -214,6 +214,7 @@ fn contains_reference(schema: &Value) -> bool {
         | "then"
         | "else"
         | "not"
+        | "contentSchema"
         | "allOf"
         | "anyOf"
         | "oneOf"
@@ -1226,12 +1227,16 @@ mod tests {
             return Err("the validator accepted the schema despite the dangling reference".into());
         }
 
-        let nested = json!({"anyOf":[
-            {"type":"string"},
-            {"properties":{"x":{"$ref":"#/$defs/missing"}}}
-        ]});
-        if !matches!(assess(&old, &nested), Compat::Violations(_)) {
-            return Err("nested reference alternative was accepted".into());
+        for added_arm in [
+            json!({"properties":{"x":{"$ref":"#/$defs/missing"}}}),
+            json!({"contentSchema":{"$ref":"#/$defs/missing"}}),
+        ] {
+            let nested = json!({"anyOf":[{"type":"string"},added_arm]});
+            if !matches!(assess(&old, &nested), Compat::Violations(_)) {
+                return Err(format!(
+                    "nested reference alternative was accepted: {nested}"
+                ));
+            }
         }
 
         // `$ref`-shaped data is not a reference when it is instance payload
