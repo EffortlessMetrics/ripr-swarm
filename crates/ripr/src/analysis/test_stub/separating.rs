@@ -174,12 +174,15 @@ fn is_std_length(text: &str, seam: &RepoSeam, signature: &OwnerSignature, source
             let head = ty.split('<').next().unwrap_or(ty).trim();
             let own_type = || {
                 parse_clean_source_file(source).is_none_or(|parse| {
-                    parse
-                        .tree()
-                        .syntax()
-                        .descendants()
-                        .filter_map(ast::Name::cast)
-                        .any(|declared| declared.text() == head)
+                    parse.tree().syntax().descendants().any(|node| {
+                        let import = ast::Use::cast(node.clone()).and_then(|it| it.use_tree());
+                        if let Some(path) = import.map(|tree| tree.to_string()) {
+                            let root = path.split("::").next();
+                            return !matches!(root, Some("std" | "alloc" | "core"))
+                                && !super::word_offsets(&path, head).is_empty();
+                        }
+                        ast::Name::cast(node).is_some_and(|declared| declared.text() == head)
+                    })
                 })
             };
             ty.starts_with('[') || (TYPES.contains(&head) && !own_type())

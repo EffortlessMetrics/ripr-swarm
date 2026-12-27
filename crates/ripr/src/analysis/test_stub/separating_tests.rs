@@ -370,6 +370,14 @@ fn a_shadowed_parameter_and_mixed_length_units_are_never_refused_as_the_same_con
     }
     let own = "pub struct Bag(Vec<u8>);\nimpl Bag {\n    pub fn is_empty(&self) -> bool {\n        self.0.iter().all(|slot| *slot == 0)\n    }\n}\npub fn owner(v: &Bag) -> bool {\n    v.is_empty()\n}\n";
     stub(own, "v.is_empty()\n", "v.len() == 0")?;
+    let vec = |path: &str| {
+        let source = format!(
+            "use {path}::Vec;\npub fn owner(v: &Vec<u8>) -> bool {{\n    v.len() == 0\n}}\n"
+        );
+        stub(&source, "v.len() == 0", "v.is_empty()").err()
+    };
+    assert_eq!(vec("crate::custom"), None);
+    assert_eq!(vec("std::vec").as_deref(), Some("same_condition"));
     // Nothing is above `u8::MAX`.
     let bound = "const CAP: u8 = u8::MAX;\npub fn owner(v: u8) -> bool {\n    v == CAP\n}\n";
     assert_eq!(
