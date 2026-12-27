@@ -2012,6 +2012,60 @@ fn explain_agent_preview_weak_gap_keeps_the_discriminator_and_test_open() {
     );
 }
 
+/// #20570: when ripr could not follow the existing tests, both agent surfaces
+/// say so and send the agent to those tests. With no `missing=` value the row is
+/// a limit, not a counted gap, so the documented loop ends in a report instead
+/// of a new test; with one, it stays counted and the look comes first.
+#[test]
+fn unfollowed_existing_tests_are_a_limit_to_read_not_a_gap_to_write_for() {
+    let untied = format!(
+        "{}line_shape_unrecognised",
+        crate::domain::UNTIED_STRONG_ORACLE_PREFIX
+    );
+    let mut unread = preview_weak_gap("probe:a", 2);
+    unread.activation.missing_discriminators.clear();
+    // Control: the same finding without the producer's marker stays a gap.
+    let control = rendered(&output(vec![unread.clone()]));
+    assert!(control.contains(" unconfirmed_gaps=1 "), "{control}");
+    assert!(!control.contains("could not follow"), "{control}");
+
+    let mut helper = unread.clone();
+    helper.missing = vec![format!(
+        "the related tests {} (for example `test_a`)",
+        crate::domain::PYTHON_HELPER_ONLY_REACH_MARKER
+    )];
+    unread.evidence.push(untied.clone());
+    for finding in [unread, helper] {
+        let check = rendered(&output(vec![finding.clone()]));
+        assert!(!check.contains("unconfirmed_gaps="), "{check}");
+        assert!(check.contains(" weakly_exposed=1"), "{check}");
+        assert!(check.contains("limits=weakly_exposed:1"), "{check}");
+        for text in [check, explained(&finding)] {
+            assert!(
+                text.contains("\nstop=ripr could not follow the existing tests to this change"),
+                "{text}"
+            );
+            assert!(text.contains("add a test only if none checks"), "{text}");
+        }
+    }
+
+    let mut with_value = preview_weak_gap("probe:a", 2);
+    with_value.evidence.push(untied);
+    let check = rendered(&output(vec![with_value.clone()]));
+    assert!(check.contains(" unconfirmed_gaps=1 "), "{check}");
+    assert!(
+        check.contains("check the related tests for the missing= input before adding a test"),
+        "{check}"
+    );
+    let explain = explained(&with_value);
+    assert!(explain.contains("|missing=pct == 50|"), "{explain}");
+    assert!(
+        explain.contains("cannot tell whether an existing test already covers this change"),
+        "{explain}"
+    );
+    assert!(!explain.contains("asserts too weakly"), "{explain}");
+}
+
 #[test]
 fn explain_agent_preview_controls_stay_closed_without_established_evidence() {
     // No producer-recorded discriminator: still the honest stop.
@@ -3594,6 +3648,45 @@ fn mixed_no_path_note_keeps_the_test_route_and_names_the_analyzer_limit() {
         note.contains("if none does, add co-located tests that observe the changed behavior; where a finding's next step says tests through the public API cannot close its limitation, add a test only for an independently confirmed gap."),
         "{note}"
     );
+}
+
+/// #20570: a finding the producer refused to report as a gap names the existing
+/// assertion to check first. Both agent `stop=` lines carry that step instead
+/// of the co-located-test route, which had an agent write a second test. The
+/// typed stop reason decides, never the wording.
+#[test]
+fn unreported_gap_agent_stops_carry_the_producers_check_first_step() {
+    let step = "ripr could not read whether the assertions in `encodes` run as the standard `assert_eq!`, so it does not report a gap. Check that one of them compares the changed value; add a test only if none does.";
+    let mut withheld = trace_limited_infection_unknown("probe:withheld", 7);
+    withheld.class = ExposureClass::StaticUnknown;
+    withheld.static_limit_kind = Some(StaticLimitKind::RustAssertionContextUnresolved);
+    withheld.recommended_next_step = Some(step.to_string());
+    withheld.stop_reasons = vec![crate::domain::StopReason::GapEvidenceUnresolved];
+    let stops = |finding: &Finding| -> Vec<String> {
+        [rendered(&output(vec![finding.clone()])), explained(finding)]
+            .iter()
+            .map(|text| {
+                text.lines()
+                    .find(|line| line.starts_with("stop="))
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .collect()
+    };
+    let expected = format!(
+        "stop={}; static advisory, not runtime proof",
+        step.trim_end_matches('.')
+    );
+    assert_eq!(stops(&withheld), vec![expected.clone(), expected]);
+
+    let mut control = withheld.clone();
+    control.stop_reasons.clear();
+    for stop in stops(&control) {
+        assert!(
+            stop.contains("the documented route is a co-located test"),
+            "{stop}"
+        );
+    }
 }
 
 /// An incomplete run still names the explain drill-in for the finding the
