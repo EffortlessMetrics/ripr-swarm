@@ -25,7 +25,7 @@ Linked issues:
 
 Linked PRs:
 
-- None yet
+- #12529
 
 Support-tier impact:
 
@@ -80,13 +80,18 @@ parsed function body:
   the initialization, so nothing can shadow or rebind the walked parameter;
 - `P` is a parameter whose type is a built-in integer slice (`&[T]`,
   `&mut [T]`, `Vec<T>`, `&Vec<T>`, with `T` one of `i8`..`i128`, `isize`,
-  `u8`..`u128`, `usize`) and its name appears only in its declaration and the
-  loop;
+  `u8`..`u128`, `usize`) or, for one whitelisted word-count shape, a slice of
+  string slices (`&[&str]`, `&mut [&str]`, `Vec<&str>`, `&Vec<&str>`, with
+  optional lifetime annotations on the element type) and its name appears only
+  in its declaration and the loop;
 - the loop body is one statement, the update: `acc += term`, `acc -= term`,
   `acc = acc + term` or `acc = acc - term`, on one line;
-- `term` is the loop variable, `*variable`, an integer literal, or a **call
-  term** (below). The elements are a built-in integer type, so the update is
-  the primitive operator. A field or a second name could carry a user
+- `term` is the loop variable, `*variable`, an integer literal, a **built-in
+  method chain** on the loop variable (`line.split_whitespace().count()` with
+  no arguments), or a **call term** (below). The elements are a built-in
+  integer type, or for the word-count chain a `str` line whose whitespace split
+  is the standard library method, so the update is the primitive operator or
+  the built-in count. A field or a second name could carry a user
   `AddAssign`/`SubAssign` impl (`impl AddAssign<&W> for i32`), and an
   operator inside a plain term has mutants (`w * w` to `w + w`) that a pin of
   the total does not separate;
@@ -187,10 +192,15 @@ exact pin (a smoke call, a relational check) keeps its gap.
 
 ## Known Limits
 
-- A call outside the call term above (`count += line.split_whitespace().count()`,
-  a method, a path, a second argument, an operator on both sides) and a
-  nonzero start keep their `static_unknown` probe. Crediting them is future
-  work.
+- A call outside the call term above (a method other than the whitelisted
+  `split_whitespace().count()` chain, a path, a second argument, an operator on
+  both sides) and a nonzero start keep their `static_unknown` probe. Crediting
+  them is future work.
+- The whitelisted method chain is recognized by spelling only, like plain
+  integer terms: ripr does not resolve whether `split_whitespace` or `count` is
+  the standard-library implementation. A trait on `&&str` or a custom return
+  type with user `AddAssign`/`SubAssign` carries the same ceiling documented
+  for built-in integer elements above.
 - A call term's mutants inside the callee (`x * 2` to `x + 2` in `double`) are
   changes to the callee's own line, not to the update. The update's neighbours
   are the ones listed above; ripr does not model mutants that replace the call
@@ -236,7 +246,8 @@ exact pin (a smoke call, a relational check) keeps its gap.
 4. The same owner reached by a smoke call or a relational check
    (`>= before`) is a gap.
 5. [abstain] An accumulator whose term has an operator (`w * w`, which equals `w + w`
-   at 2) or calls a function keeps its `static_unknown` verdict.
+   at 2) or calls a function outside the call term and the word-count chain
+   keeps its `static_unknown` verdict.
 6. The same owner pinned through a constant-row table loop is `exposed` when
    some row pairs a non-empty literal input with a nonzero integer, even
    beside an empty or zero row. A table whose rows are all empty or zero, or
@@ -258,6 +269,12 @@ exact pin (a smoke call, a relational check) keeps its gap.
 9. [abstain] A call term outside the list above (a method, a path, a second argument, a
    computed argument, a non-literal or hexadecimal operand, a second operator)
    keeps its `static_unknown` probe.
+10. `let mut count = 0; for line in lines { count += line.split_whitespace().count(); } count`
+    over `lines: &[&str]` (or `&mut [&str]`, `Vec<&str>`, `&Vec<&str>`) pinned
+    through a constant-row table with a non-empty line and a nonzero count is
+    `exposed`. A parameter type that only spells like one of those (a user type
+    `mutVec<&str>`, `MyVec<&str>`, `other::Vec<&str>`, `&[String]`) keeps the
+    update's `static_unknown` probe.
 
 ## Test Mapping
 

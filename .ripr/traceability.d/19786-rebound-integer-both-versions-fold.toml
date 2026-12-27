@@ -1,0 +1,15 @@
+# Rebound integer type names refuse the both-versions fold (#19786).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/classify/owner_pin/value_collapse/tests.rs::rebound_integer_name_makes_saturating_collapse_unproven",
+  "crates/ripr/src/analysis/classify/owner_pin/value_collapse/tests.rs::clean_integer_names_still_trust_the_both_versions_comparison",
+  "crates/ripr/src/analysis/classify/owner_pin/value_collapse/tests.rs::a_glob_import_beyond_the_parent_refuses_the_both_versions_comparison",
+  "crates/ripr/tests/invisible_change.rs::a_rebound_integer_name_at_a_saturating_input_reads_weakly_exposed",
+  "crates/ripr/tests/invisible_change.rs::a_clean_integer_name_still_folds_saturating_agreement_at_the_asserted_input",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin/value_collapse.rs",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction.rs",
+  "crates/ripr/src/analysis/classifier/evidence.rs",
+]

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 //! One producer run per existing fixture, inspected through the retained
 //! surface owners. Availability is part of the contract: an annotation is
 //! not a repair packet, and MCP finding readiness is not seam admission.
@@ -82,6 +83,18 @@ const CASES: &[(&str, &str, &str)] = &[
         "typescript",
         "weakly_exposed",
     ),
+];
+
+/// Fixtures whose finding is configured `warning` (JSON `severity`) but whose
+/// reach is unconfirmed, so SARIF, GitHub and the LSP diagnostic render the
+/// effective `note` / `notice` / Information like the human report (#17756).
+/// Stated per fixture, not derived from the production severity helper. Every
+/// other visible case renders its configured JSON severity, including
+/// confirmed-reach `reachable_unrevealed` warnings such as
+/// `typescript_infection_shapes`.
+const RENDERED_NOTE_WHILE_CONFIGURED_WARNING: &[&str] = &[
+    "compile_time_marker_test_no_observation",
+    "python_patched_callee_reachable_unrevealed",
 ];
 
 /// Classes each language must keep covered, stated independently of `CASES`
@@ -177,6 +190,7 @@ fn existing_fixture_surface_conformance() -> Result<(), String> {
                 .find(|row| row["id"] == finding.id)
                 .ok_or_else(|| format!("{name}: JSON lost {}", finding.id))?;
             let diagnostic = super::diagnostics::diagnostic_for_finding(&root, finding);
+            let lsp_severity = diagnostic.severity;
             let lsp = diagnostic.data.ok_or("LSP data missing")?;
             let packet = parse(&crate::output::json::render_context_packet(
                 finding,
@@ -472,18 +486,35 @@ fn existing_fixture_surface_conformance() -> Result<(), String> {
                     same(name, "JSON/SARIF", field, &json[field], &properties[field]);
                 }
                 // Literal contract mapping, independent of SARIF's mapper.
-                let level = if severity == "warning" {
-                    "warning"
-                } else {
-                    "note"
-                };
+                // JSON keeps the configured severity; the rendered level is
+                // the effective one, stated per fixture above.
+                let lowered = RENDERED_NOTE_WHILE_CONFIGURED_WARNING.contains(&name);
+                if lowered {
+                    assert_eq!(severity, "warning", "{name}: configured JSON severity");
+                }
+                let rendered_warning = severity == "warning" && !lowered;
+                let level = if rendered_warning { "warning" } else { "note" };
                 assert_eq!(result["level"], level, "{name}: JSON/SARIF severity");
-                let annotation_level = if severity == "warning" {
+                // The editor diagnostic shows the same effective level, so an
+                // unconfirmed-reach finding is not a Warning in the editor
+                // while CI calls it a notice.
+                let lsp_level = if rendered_warning {
+                    tower_lsp_server::ls_types::DiagnosticSeverity::WARNING
+                } else {
+                    tower_lsp_server::ls_types::DiagnosticSeverity::INFORMATION
+                };
+                assert_eq!(lsp_severity, Some(lsp_level), "{name}: JSON/LSP severity");
+                let annotation_level = if rendered_warning {
                     "warning"
                 } else {
                     "notice"
                 };
-                let title = format!("title=ripr {}::", finding.class.as_str());
+                let title = format!(
+                    "title={}::",
+                    crate::output::workflow_escape::escape_property(
+                        &crate::output::github::finding_annotation_title(&finding.class)
+                    )
+                );
                 let annotations: Vec<_> = github
                     .lines()
                     .filter(|line| line.contains(&title))
@@ -509,6 +540,12 @@ fn existing_fixture_surface_conformance() -> Result<(), String> {
                 "{name}: missing coverage"
             );
         }
+    }
+    for &lowered in RENDERED_NOTE_WHILE_CONFIGURED_WARNING {
+        assert!(
+            CASES.iter().any(|&(name, _, _)| name == lowered),
+            "{lowered}: lowered-severity fixture is not a conformance case"
+        );
     }
     for &(language, classes) in REQUIRED_CLASSES {
         if language_enabled(language) {

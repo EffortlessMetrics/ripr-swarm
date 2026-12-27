@@ -1,0 +1,21 @@
+{
+  "id": "python_method_result_local_exposed",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_method_result_local_exposed",
+  "vector": "exact_equality_on_a_result_local_bound_to_owner_calls_on_a_generic_alias_receiver_keeps_credit",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

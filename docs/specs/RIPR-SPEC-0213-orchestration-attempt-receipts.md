@@ -181,9 +181,9 @@ support.
 
 ## Test Mapping
 
-- `xtask/src/orchestration_attempt.rs::tests` — row validation: counting law,
+- Test module `xtask/src/orchestration_attempt.rs::tests` — row validation: counting law,
   digest binding, verified_fact receipt gate, vocabulary, fixture loader.
-- `xtask/src/reports/orchestration.rs::tests` — scorecard projection: honest
+- Test module `xtask/src/reports/orchestration.rs::tests` — scorecard projection: honest
   empty rate, synthetic separation, deduplication, conflicting-observation
   rejection, corpus identity stability, deterministic JSON/Markdown.
 - `xtask/src/fixture_contracts/general_validators.rs` —

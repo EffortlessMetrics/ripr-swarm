@@ -1,0 +1,11 @@
+diff --git a/src/m.ts b/src/m.ts
+--- a/src/m.ts
++++ b/src/m.ts
+@@ -1,6 +1,6 @@
+ export function check(n: number): number {
+   if (n < 0) {
+-    throw new RangeError("negative value");
++    throw new TypeError("negative value");
+   }
+   return n;
+ }

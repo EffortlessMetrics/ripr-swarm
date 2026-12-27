@@ -158,6 +158,8 @@ impl RepoScopedInventoryCache {
             .get_or_init(|| {
                 cache_dir_not_a_directory_reason(&self.base)
                     .or_else(|| cache_base_untrusted_reason(&self.base))
+                    // #17514: a layer directory linked outside the base.
+                    .or_else(|| super::cache_store_dir_escape_reason(&self.base, &self.dir))
             })
             .as_deref()
     }
@@ -208,7 +210,7 @@ impl RepoScopedInventoryCache {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return CacheLoad::Miss,
             Err(err) => return corrupt_entry(&path, format!("stat failed: {err}")),
         }
-        let bytes = match std::fs::read(&path) {
+        let bytes = match crate::bounded_input::read_cache_file(&path) {
             Ok(bytes) => bytes,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return CacheLoad::Miss,
             Err(err) => return corrupt_entry(&path, format!("read failed: {err}")),

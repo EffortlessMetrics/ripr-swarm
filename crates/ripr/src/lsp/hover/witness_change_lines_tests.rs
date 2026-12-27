@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 //! #17414 finding 4: the hover's "Missing check details" change lines.
 //! TypeScript and Python witnesses carry `after` equal to the changed
 //! expression with no `before`, and sometimes a leading tab.

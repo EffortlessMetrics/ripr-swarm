@@ -1,0 +1,40 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -29,29 +29,29 @@
+ }
+ 
+ pub fn event(sink: &mut Sink, x: i32) {
+-    sink.publish(x);
++    sink.publish(x * 9);
+ }
+ 
+ pub fn write(sink: &mut Sink, x: i32) {
+-    sink.insert(x);
++    sink.insert(x * 9);
+ }
+ 
+ pub fn persist(sink: &mut Sink, x: i32) {
+-    sink.save(x);
++    sink.save(x * 9);
+ }
+ 
+ pub fn log(x: i32) {
+-    log::info!("{}", x);
++    log::info!("{}", x * 9);
+ }
+ 
+ pub fn configure(config: &mut Sink, x: i32) {
+-    config.set_option(x);
++    config.set_option(x * 9);
+ }
+ 
+ pub fn unknown(sink: &mut Sink, x: i32) {
+-    sink.flush(x);
++    sink.flush(x * 9);
+ }
+ 
+ pub fn overlap(sink: &mut Sink, config: &mut Sink, x: i32) {
+-    sink.publish(config.set_option(x));
++    sink.publish(config.set_option(x * 9));
+ }

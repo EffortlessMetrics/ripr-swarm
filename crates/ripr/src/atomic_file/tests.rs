@@ -1,7 +1,9 @@
+#![cfg(not(ripr_lib_test_skip = "atomic_file"))]
 use super::{
     CreateNewError, STALE_TEMP_GRACE, TEMP_FILE_SEQUENCE, create_new, is_stranded_temp_name,
     sweep_stale_temp_files, write, write_cache,
 };
+use super::{ErrorPathPolicy, ReplaceFailure, Stage, map_replace_failure};
 // `ensure_default_output_contained_with` is called by tests on every
 // platform, so its import is unconditional: gating it to unix left the
 // Windows test build without the function (#9339).
@@ -626,6 +628,28 @@ fn path_within_root_refuses_linked_ancestor_and_passes_real_ones() -> Result<(),
     Ok(())
 }
 
+/// A regular file where a directory should be is not a link: the check judges
+/// the file's own location and leaves the obstacle to the caller's create
+/// error, while a link to a file outside still refuses (#17822).
+#[cfg(unix)]
+#[test]
+fn path_within_root_judges_a_file_obstacle_where_it_is() -> Result<(), String> {
+    let base = std::env::temp_dir().join(format!("ripr-file-obstacle-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let ws = base.join("ws");
+    std::fs::create_dir_all(ws.join("cache")).map_err(|e| e.to_string())?;
+    std::fs::write(ws.join("cache/layer"), "not a directory").map_err(|e| e.to_string())?;
+    std::fs::write(base.join("outside-file"), "x").map_err(|e| e.to_string())?;
+    std::os::unix::fs::symlink(base.join("outside-file"), ws.join("cache/linked"))
+        .map_err(|e| e.to_string())?;
+    let obstacle = super::ensure_path_within_root(&ws, &ws.join("cache/layer/0.4"), "x");
+    let linked = super::ensure_path_within_root(&ws, &ws.join("cache/linked/0.4"), "x");
+    let _ = std::fs::remove_dir_all(&base);
+    assert_eq!(obstacle, Ok(()));
+    assert!(linked.is_err_and(|e| e.contains("resolves outside")));
+    Ok(())
+}
+
 /// Containment is judged by where the path resolves, not how it is spelled:
 /// a lexically foreign spelling whose existing ancestor resolves inside the
 /// workspace is accepted, while an absent leaf under an outside ancestor
@@ -756,6 +780,50 @@ fn relative_report_output_refuses_target_link_outside_cwd() -> Result<(), String
         return Err("a relative path under an escaping target link was allowed".to_string());
     }
     absolute_ok
+}
+
+#[cfg(unix)]
+#[test]
+fn relative_output_refuses_a_ripr_dir_link_but_keeps_other_relative_links() -> Result<(), String> {
+    // #17514: `baseline create` writes `.ripr/gate-baseline.json` by default.
+    let root = isolated_dir("relative-dot-ripr-link");
+    let outside = isolated_dir("relative-dot-ripr-outside");
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&outside);
+    std::fs::create_dir_all(&root).map_err(|err| format!("root setup: {err}"))?;
+    std::fs::create_dir_all(&outside).map_err(|err| format!("outside setup: {err}"))?;
+    std::os::unix::fs::symlink(&outside, root.join(".ripr"))
+        .map_err(|err| format!("symlink .ripr: {err}"))?;
+    std::os::unix::fs::symlink(&outside, root.join("share"))
+        .map_err(|err| format!("symlink share: {err}"))?;
+    std::fs::create_dir_all(root.join("target/ripr/reports/deep"))
+        .map_err(|err| format!("deep setup: {err}"))?;
+    std::os::unix::fs::symlink(&outside, root.join("target/ripr/reports/deep/link"))
+        .map_err(|err| format!("symlink deep: {err}"))?;
+    let dot_ripr =
+        ensure_relative_output_contained_in(&root, Path::new(".ripr/gate-baseline.json"));
+    let deep = ensure_relative_output_contained_in(
+        &root,
+        Path::new("target/ripr/reports/deep/link/x.json"),
+    );
+    let chosen = ensure_relative_output_contained_in(&root, Path::new("share/x.json"));
+    let real =
+        ensure_relative_output_contained_in(&root, Path::new("target/ripr/reports/deep/x.json"));
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&outside);
+    assert!(
+        dot_ripr
+            .as_ref()
+            .is_err_and(|e| e.contains("resolves outside the workspace")),
+        "a committed .ripr link must be refused: {dot_ripr:?}"
+    );
+    assert!(
+        deep.is_err(),
+        "a link below target/ripr/<child> must be refused: {deep:?}"
+    );
+    assert_eq!(chosen, Ok(()), "a user's own relative link stays allowed");
+    assert_eq!(real, Ok(()), "a real directory stays allowed");
+    Ok(())
 }
 
 /// A Unix-domain socket stands in for every non-regular node: std can
@@ -893,4 +961,52 @@ fn cache_write_refusal_for_a_special_node_omits_host_paths() -> Result<(), Strin
         "cache error leaked root: {error}"
     );
     Ok(())
+}
+
+#[test]
+fn a_failed_temp_write_on_a_full_disk_names_the_next_step() {
+    let message = map_replace_failure(
+        ReplaceFailure {
+            stage: Stage::Fill,
+            subject: PathBuf::from("out/.ripr-atomic-1.tmp"),
+            error: std::io::Error::from(std::io::ErrorKind::StorageFull),
+        },
+        "check artifact",
+        ErrorPathPolicy::Include,
+    );
+    assert!(
+        message.starts_with("failed to write check artifact temp file"),
+        "{message}"
+    );
+    assert!(
+        message.ends_with(
+            "; the disk is full: free space there or write to another location, then rerun"
+        ),
+        "{message}"
+    );
+    // A refused special destination keeps its own explanation.
+    let message = map_replace_failure(
+        ReplaceFailure {
+            stage: Stage::SpecialDestination,
+            subject: PathBuf::from("out/report.json"),
+            error: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        },
+        "check artifact",
+        ErrorPathPolicy::Include,
+    );
+    assert!(!message.contains("then rerun"), "{message}");
+}
+
+#[test]
+fn a_held_file_refusal_keeps_only_the_holder_hint() {
+    let held = std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        format!(
+            "Access is denied. (os error 5); {}",
+            super::replace_retry::HOLDER_HINT
+        ),
+    );
+    assert_eq!(super::write_destination_next_step(&held), None);
+    let plain = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+    assert!(super::write_destination_next_step(&plain).is_some());
 }

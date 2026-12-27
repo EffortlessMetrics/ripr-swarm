@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: a test wrapper in the test file that ripr cannot read is now disclosed in the common forms. When its helper forwards the test body by name (`vIt(label, body)`, `return vIt(...)`, `vIt(...args)`) or hands the runner to the callback (`fn(vIt)`), the result carries `typescript_test_extraction_partial` with the line, instead of a plain `no_static_path`. The same holds for `t.test(...)` on `const t = require("node:test")` (#20184).

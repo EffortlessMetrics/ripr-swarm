@@ -141,7 +141,12 @@ fn fake_gh_rejects_privileged_rest_and_graphql_requests() -> Result<(), String> 
             "query={repository{branchProtectionRules{totalCount}}}",
         ],
     ] {
-        let result = test_command(&script)
+        // Run the fake through `sh` rather than exec'ing the file just
+        // written: a sibling test's fork can still hold this file's write
+        // descriptor, and exec of a file open for writing fails with
+        // `ETXTBSY` (Text file busy). `sh` only opens it for reading.
+        let result = test_command("sh")
+            .arg(&script)
             .args(args)
             .env("FAKE_DIR", &dir)
             .output()

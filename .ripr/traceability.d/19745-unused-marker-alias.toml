@@ -1,0 +1,10 @@
+# A marker-module alias the file never spells again keeps the constructor
+# boundary rows (#19745).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/verdict_corpus_tests.rs::an_unused_marker_alias_keeps_the_constructor_rows",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/boundary/constructor_rows.rs",
+]

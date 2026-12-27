@@ -293,6 +293,7 @@ fn render_agent_card(
         &options.root,
         &config,
         &classified,
+        options.base.as_deref(),
     )?;
     // #11397: the start gate `ripr repair` applies, asked once here, so the
     // plain brief never says "ready" for a gap the repair command refuses.

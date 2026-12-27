@@ -1,0 +1,2 @@
+crates/ripr/tests/python_plain_case_base.rs|Command::new|1|python-preview|#17880: integration test runs the worktree-built ripr binary (CARGO_BIN_EXE_ripr) against isolated temporary Python fixtures to compare plain and real unittest case bases; fixed argv, no shell, network, or user-repository mutation.
+crates/ripr/tests/python_plain_case_base.rs|use std::process::Command|1|python-preview|#17880: import for the single ripr binary spawn above.

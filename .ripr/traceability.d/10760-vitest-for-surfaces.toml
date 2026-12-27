@@ -1,0 +1,3 @@
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = ["crates/ripr/tests/mcp_stdio.rs::vitest_for_projects_the_boundary_through_check_and_mcp"]

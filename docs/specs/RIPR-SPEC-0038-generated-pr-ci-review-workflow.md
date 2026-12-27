@@ -88,11 +88,16 @@ Its `Pick the ripr check base` step (#14800, #15399) chooses the base and
 the one remote ref that holds it, then the `Run ripr check` step runs with it:
 
 - with no explicit `base`: on `pull_request`, the base branch; on `push` to the
-  default branch, the commit before the push (`github.event.before`; an
-  all-zero value leaves the base to ripr); on `push` to another branch, the
-  default branch; elsewhere, ripr's own detection;
+  default branch with a usable `github.event.before`, the commit before the
+  push; otherwise the default branch by name (`origin/<default branch>`),
+  including a manual, scheduled or first-push run on it, which is then an empty
+  diff whatever the branch is called (#20395). On the default branch a
+  `ripr.toml` that sets `analysis.base_ref` leaves the base to ripr instead,
+  unless `fetch-base` is on. Where the event names no default branch, ripr's
+  own detection;
 - an explicit `origin/<branch>`, bare branch name or full commit SHA is fetched
-  the same way; a bare name with no remote branch reaches ripr unchanged; a
+  the same way (`refs/heads/<branch>` counts as the bare name, #20408); a
+  bare name with no remote branch reaches ripr unchanged; a
   `base` starting with `-` or spanning lines is refused with exit 2 before git
   or ripr runs;
 - fetches that ref and, only in a shallow checkout, deepens both sides in
@@ -100,7 +105,9 @@ the one remote ref that holds it, then the `Run ripr check` step runs with it:
   merge base with it; a full checkout runs no `--depth` or `--deepen`, and a
   failed fetch warns and leaves the repair message to `ripr check`;
 - restores ripr's analysis cache under `runner.temp` (`RIPR_CACHE_DIR`) with a
-  commit-pinned `actions/cache` when the `cache` input is `true` (default);
+  commit-pinned `actions/cache/restore` when the `cache` input is `true`
+  (default), and after a completed check saves it with `actions/cache/save`
+  only when the check wrote a cache file and the restore was not an exact hit;
 - writes the report to a fresh per-invocation file (output `report`) and the job
   log, a text report also to the job summary, and the exit status to output
   `exit-code`; `ripr check` exit codes are unchanged, so findings stay advisory;
@@ -310,6 +317,9 @@ that generated CI can create tests, edit source, or run provider-backed repair.
 - A missing front panel leaves lower-level artifacts visible and shows the
   front-panel regeneration command when the command is known.
 - A missing optional calibration report is a warning, not a workflow failure.
+- A non-regular file or a file over 256 MiB at `GITHUB_EVENT_PATH` makes
+  `ripr reports ci-packet` exit `2` before any step runs. A missing file or
+  malformed event JSON remains advisory during label capture (#19236).
 - A configured blocked gate points to `gate-decision.md` as authority and does
   not treat the job summary as the gate.
 - A configured blocked gate makes `ripr reports ci-packet` exit `3` (the gate's
@@ -329,41 +339,52 @@ that generated CI can create tests, edit source, or run provider-backed repair.
 
 ## Test Mapping
 
+The event input tests in `crates/ripr/tests/cli_smoke/implicit_inputs.rs`
+cover refusal before output (`ci_packet_refuses_unsafe_events_before_starting_a_step`)
+and label capture (`ci_packet_keeps_regular_event_labels_and_advisory_diagnostics`).
+
 Existing generated-workflow tests cover advisory defaults, artifact upload, and
 non-blocking workflow generation:
 
-- `crates/ripr/src/cli/commands.rs::tests::init_generated_github_workflow_is_advisory`;
-- `crates/ripr/src/cli/commands.rs::tests::init_generated_github_workflow_never_auto_refreshes_baseline`;
-- `crates/ripr/src/cli/commands.rs::tests::init_generated_github_workflow_uploads_reports_and_makes_sarif_optional`;
-- `crates/ripr/src/cli/commands.rs::tests::init_generated_github_workflow_matches_smoke_fixture`;
-- `crates/ripr/tests/cli_smoke.rs::init_ci_github_dry_run_prints_config_and_workflow_without_writing`;
+- `crates/ripr/src/cli/commands/tests.rs::init_generated_github_workflow_is_advisory`.
+- `crates/ripr/src/cli/commands/tests.rs::init_generated_github_workflow_never_auto_refreshes_baseline`.
+- `crates/ripr/src/cli/commands/tests.rs::init_generated_github_workflow_uploads_reports_and_makes_sarif_optional`.
+- `crates/ripr/src/cli/commands/tests.rs::init_generated_github_workflow_matches_smoke_fixture`.
+- `crates/ripr/tests/cli_smoke.rs::init_ci_github_dry_run_prints_config_and_workflow_without_writing`.
 - `crates/ripr/tests/cli_smoke.rs::init_ci_github_writes_non_blocking_report_workflow`.
 
-Follow-up implementation should add focused tests for:
+Additional workflow controls cover regeneration commands, preview grouping
+and the summary entry point.
 
-- front-panel and packet-index summary placement;
-- missing-artifact warnings and regeneration commands;
-- gate-decision authority text;
-- Rust-only output staying unchanged;
+- `crates/ripr/src/cli/commands/tests.rs::init_generated_github_workflow_names_cockpit_repair_commands`
+- `crates/ripr/src/cli/commands/tests.rs::init_generated_github_workflow_groups_preview_languages_only_when_configured`
+- `crates/ripr/src/cli/commands/tests.rs::init_generated_github_workflow_renders_the_summary_with_one_command`
+
+Review the generated artifacts for the following behavior.
+
+- front-panel and packet-index summary placement.
+- missing-artifact warnings and regeneration commands.
+- gate-decision authority text.
+- Rust-only output staying unchanged.
 - configured preview-language grouping, including TypeScript-family JavaScript
   grouping and actionability/gate-impact fields.
 
 ## Implementation Mapping
 
-Existing implementation surfaces:
+Three files own the workflow and its verification.
 
-- `crates/ripr/src/cli/commands.rs` generates GitHub workflow YAML;
+- `crates/ripr/src/cli/commands/init_workflow.rs` generates GitHub workflow YAML.
 - `crates/ripr/tests/cli_smoke.rs` exercises public `ripr init --ci github`
-  behavior;
+  behavior.
 - `docs/PR_AUTOMATION.md` documents shape/check/report packet automation.
 
 Follow-up Lane 4 implementation should:
 
-- audit current generated workflow behavior against this spec;
+- audit current generated workflow behavior against this spec.
 - add or adjust generated summary text only where it improves cockpit
-  readability without changing gate defaults;
+  readability without changing gate defaults.
 - wire language-aware grouping only after preview-language evidence is ready
-  and explicitly configured;
+  and explicitly configured.
 - add dogfood receipts for missing-proof, blocked-gate, improved, unchanged,
   and preview-language packet cases.
 

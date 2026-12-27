@@ -1,0 +1,4 @@
+[package]
+name = "literal_row_exit_residuals"
+version = "0.1.0"
+edition = "2024"

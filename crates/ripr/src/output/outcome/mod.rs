@@ -824,9 +824,10 @@ fn build_targeted_test_outcome_report_from_snapshots(
         .union(&after.owner_opt_outs.owners)
         .cloned()
         .collect();
-    // Same-named owners (cfg-gated twins, say) are told apart by a
-    // `#L<start_line>` suffix, and the inserted attribute line moves that
-    // suffix too, so the withheld owner's old key names no seam. Key every
+    // Same-named owners (cfg-gated twins, say) are told apart by a `#<n>`
+    // suffix (`#L<start_line>` before #18075), and an edit that adds or
+    // removes a twin renumbers it, so the withheld owner's old key may name
+    // no seam. Key every
     // withheld owner by its base (suffix stripped when present) and exclude
     // every seam whose owner shares that base on both sides. An unsuffixed
     // withheld owner also reaches suffixed seams on the other side: one edit
@@ -914,10 +915,12 @@ fn build_targeted_test_outcome_report_from_snapshots(
 }
 
 /// The base key of an owner id that `disambiguate_duplicate_symbol_ids`
-/// suffixed with `#L<start_line>`, or `None` when the id carries no suffix.
+/// suffixed with a `#<ordinal>` (or, in artifacts from before #18075, a
+/// `#L<start_line>`), or `None` when the id carries no suffix.
 pub(crate) fn duplicate_owner_base(owner: &str) -> Option<&str> {
-    let (base, line) = owner.rsplit_once("#L")?;
-    (!base.is_empty() && !line.is_empty() && line.bytes().all(|b| b.is_ascii_digit()))
+    let (base, suffix) = owner.rsplit_once('#')?;
+    let digits = suffix.strip_prefix('L').unwrap_or(suffix);
+    (!base.is_empty() && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
         .then_some(base)
 }
 

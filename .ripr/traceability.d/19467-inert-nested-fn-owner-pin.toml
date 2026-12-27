@@ -1,0 +1,11 @@
+# Registers the inert nested-fn reading of the owner pin (#19467 step 1) under RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/inert_nested_fn_owner_pin.rs::an_inert_nested_fn_does_not_cost_a_discriminating_pin_its_credit",
+  "crates/ripr/tests/inert_nested_fn_owner_pin.rs::a_nested_fn_that_binds_runs_or_asserts_lends_no_credit",
+  "crates/ripr/tests/inert_nested_fn_owner_pin.rs::a_nested_fn_outside_the_closed_form_still_refuses",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin.rs",
+]

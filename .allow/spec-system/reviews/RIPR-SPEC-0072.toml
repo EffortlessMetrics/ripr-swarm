@@ -1,0 +1,16 @@
+schema_version = "1"
+producer = "xtask specs close"
+spec_id = "RIPR-SPEC-0072"
+spec_path = "docs/specs/RIPR-SPEC-0072-large-repo-diff-first-use-case.md"
+content_digest = "sha256:b7fed1d990bb0653d4f35d7c80692b803d216504d7c7ad8faaaac911d8c3514f"
+status_observed = "proposed"
+observed_at = "2026-12-09"
+reviewed_by = "OpenAI Codex review for #2708 (verified by landing PR review)"
+disposition = "retain_proposed_named_evidence_gap"
+disposition_detail = "The JSON and human diff-report control preserved diff_complete_full_repo_limited and the scoped downstream-consumable result. #1031 closed after #1102 and #1104 bounded full-repository analysis. Its closeout does not measure time to the first changed seam through the intended large-repository default entry path."
+reasons_inspected = []
+evidence_refs = []
+limitations = []
+receipt_id = "sha256:a0f5197f1cd4c92daf4c0f7c3fe791ffd450613a721a3d771429150cd56e6b87"
+claim_boundary = "An asserted, content-bound record that this exact spec content was observed by the named reviewer and reached the labeled advisory maintenance disposition; the PR review that lands the receipt is the verification act."
+non_claims = ["specification correctness or completeness", "normative document status, requirement lifecycle, implementation, evidence, or support state", "acceptance, deprecation, supersession, migration, merge eligibility, or branch protection"]

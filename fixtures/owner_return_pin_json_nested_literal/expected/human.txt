@@ -49,7 +49,7 @@ Write a test for it:
 
 Hidden:
   All 2 omitted finding(s) are base-side evidence, not candidate edit targets.
-    - ./src/lib.rs (old line 5) (weak); kind: error_path; reason: No exact error variant discriminator was detected
+    - ./src/lib.rs (old line 5) (weak); kind: error_path; reason: No assertion of the exact error variant was detected
     - ./src/lib.rs (old line 5) (weak); kind: return_value; reason: No assertion was tied to the changed value
   Hidden classes:
     weak = linked to a test, with only weak evidence of a check

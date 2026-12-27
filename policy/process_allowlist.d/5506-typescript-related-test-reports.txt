@@ -1,0 +1,1 @@
+crates/ripr/tests/support/typescript_related_rows.rs|Command::new|1|typescript-preview|#5506 runs only the worktree ripr binary with fixed check, context and explain arguments in a disposable fixture to compare CLI evidence with LSP and MCP. No shell or network access.

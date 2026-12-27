@@ -1,0 +1,57 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/python_helper_called_through_local_alias/input
+config: <cwd>/fixtures/python_helper_called_through_local_alias/input/ripr.toml
+
+Summary: 1 changed behavior(s) checked: 0 exposed, 1 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Changed file(s) by language: python = 1
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+
+NOTE pkg/parser.py:3
+  id: probe:pkg_parser.py:python_preview:3c786a99
+
+Changed
+  after:          return pos + 2, "\n"
+
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  python:pkg/parser.py::parse_escape
+  gap id (for scripts): gap:python:pkg/parser.py:parse_escape:return_value:return_value:pos+2_n
+
+Language
+  language: python
+  status: preview
+  owner kind: function
+
+Static exposure
+  weakly_exposed (note, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the related-test link is heuristic only. Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach weak: 1 heuristic Python test link(s) found for owner `parse_escape`; relation is uncertain
+  - infection yes: Changed Python return expression can alter the owner return value: `return pos + 2, "\n"`
+  - propagation yes: Changed Python return value is already at the owner output boundary
+  - observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)
+  - discriminator weak: Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape
+  - local flow reaches returned value: return pos + 2, "\n" (line 3)
+  - related test tests/test_parser.py:4 test_loads_newline uses exact value oracle, not graded against this probe: assert loads("n") == "\n"; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
+
+Weakness
+  - No related Python test calls `parse_escape` directly; the related tests reach it only through helper calls (for example `test_loads_newline`), and ripr does not grade assertions through that chain (unsupported shape), so no related test is named as an observer of the changed value; add a direct pytest or unittest call to `parse_escape` with an exact-value assertion
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_helper_called_through_local_alias/input --diff <cwd>/fixtures/python_helper_called_through_local_alias/diff.patch --mode fast probe:pkg_parser.py:python_preview:3c786a99
+  ripr context --root <cwd>/fixtures/python_helper_called_through_local_alias/input --diff <cwd>/fixtures/python_helper_called_through_local_alias/diff.patch --mode fast --at probe:pkg_parser.py:python_preview:3c786a99
+
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

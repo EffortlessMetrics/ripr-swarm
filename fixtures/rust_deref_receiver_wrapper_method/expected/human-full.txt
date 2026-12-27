@@ -37,7 +37,7 @@ Evidence
   - observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect
   - discriminator no: Related tests contain assertions, but none is established as observing the changed behavior
   - local flow reaches returned value: self.cap * 2 + 1 (line 9)
-  - related test src/lib.rs:34 guard_limit uses strong exact value oracle: assert_eq!(g.limit(), 100); misses: no established call path to the changed code; linked by name only
+  - related test src/lib.rs:34 guard_limit misses: asserts, but not on the changed value; checked `assert_eq!(g.limit(), 100)`
   - source assertion argument value 100 at line 36
 
 Weakness

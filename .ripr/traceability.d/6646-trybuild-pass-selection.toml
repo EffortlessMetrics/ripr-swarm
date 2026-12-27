@@ -1,0 +1,19 @@
+# Literal trybuild pass selections register fn main assertions; compile-fail stays non-oracle (#6646).
+[[extend]]
+id = "RIPR-SPEC-0347"
+tests = [
+  "crates/ripr/tests/trybuild_pass_credit.rs::selected_trybuild_pass_file_credits_the_changed_owner",
+  "crates/ripr/tests/trybuild_pass_credit.rs::compile_fail_fixture_does_not_credit_runtime_behavior",
+  "crates/ripr/src/analysis/facts/trybuild_pass/tests.rs::selected_pass_file_main_assertions_register_as_tests",
+  "crates/ripr/src/analysis/facts/trybuild_pass/tests.rs::unselected_pass_fixture_does_not_register",
+  "crates/ripr/src/analysis/facts/trybuild_pass/tests.rs::dynamic_pass_selection_records_a_named_limitation",
+  "crates/ripr/src/analysis/facts/trybuild_pass/tests.rs::compile_fail_selection_does_not_register_pass_fixtures",
+  "crates/ripr/src/analysis/facts/trybuild_pass/tests.rs::zero_match_pass_glob_projects_a_named_limitation",
+  "crates/ripr/src/analysis/facts/trybuild_pass/tests.rs::workspace_member_trybuild_runner_is_discovered",
+  "crates/ripr/src/analysis/syntax/trybuild/tests.rs::pass_and_compile_fail_literals_are_collected_from_qualified_runner",
+  "crates/ripr/src/analysis/syntax/trybuild/tests.rs::dynamic_paths_and_unqualified_runners_contribute_nothing",
+]
+code = [
+  "crates/ripr/src/analysis/facts/trybuild_pass.rs",
+  "crates/ripr/src/analysis/syntax/trybuild.rs",
+]

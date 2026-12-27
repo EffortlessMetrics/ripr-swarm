@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::unary_tail"))]
 use super::*;
 
 #[test]

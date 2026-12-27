@@ -8,17 +8,17 @@
         "analysis_outcome": {
           "claim_boundary": "Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim.",
           "counts": {
-            "candidate_line_count": 1,
+            "candidate_line_count": 2,
             "changed_file_count": 1,
-            "changed_line_count": 2,
-            "finding_count": 1,
-            "probe_count": 1
+            "changed_line_count": 4,
+            "finding_count": 2,
+            "probe_count": 2
           },
           "identity": {
             "base_revision": null,
             "config_identity": null,
             "git_candidate_subject": null,
-            "input_identity": "sha256:38c6eaf880eefb5f26841614e327792cf2c9cf50ba1c712c2c65196ae785615b",
+            "input_identity": "sha256:1dc3d056f4aa9ed02a9a7fb8249c8a924e4bab5a3b582d419444cd609282afb9",
             "repository_identity": null,
             "root_identity": null,
             "snapshot_identity": null
@@ -86,13 +86,19 @@
             "observed_values": [
               {
                 "context": "function_argument",
-                "line": 24,
+                "line": 28,
                 "text": "slot.claim(7);",
                 "value": "id = 7"
               },
               {
                 "context": "assertion_argument",
-                "line": 25,
+                "line": 29,
+                "text": "assert_eq!(slot.snapshot(), Snapshot { owner: 7 });",
+                "value": "7"
+              },
+              {
+                "context": "assertion_argument",
+                "line": 36,
                 "text": "assert_eq!(slot.snapshot(), Snapshot { owner: 7 });",
                 "value": "7"
               }
@@ -104,14 +110,22 @@
             "related_tests": [
               {
                 "file": "src/lib.rs",
-                "line": 22,
+                "line": 26,
                 "name": "claims_an_empty_slot",
                 "oracle": "assert_eq!(slot.snapshot(), Snapshot { owner: 7 });",
                 "oracle_kind": "whole_object_equality",
                 "oracle_strength": "unknown"
+              },
+              {
+                "file": "src/lib.rs",
+                "line": 33,
+                "name": "try_claims_an_empty_slot",
+                "oracle": "assert!(slot.try_claim(7));",
+                "oracle_kind": "unknown",
+                "oracle_strength": "none"
               }
             ],
-            "related_tests_total": 1,
+            "related_tests_total": 2,
             "ripr": {
               "discriminate": {
                 "confidence": "low",
@@ -137,6 +151,135 @@
                 "confidence": "medium",
                 "state": "yes",
                 "summary": "Related tests appear to reach claim: claims_an_empty_slot"
+              }
+            },
+            "severity": "note",
+            "stop_reasons": [
+              "static_probe_unknown"
+            ],
+            "suggested_next_action": "Inspect the changed behavior and its existing tests; ripr has not established a test gap. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown.",
+            "tool": "ripr"
+          },
+          "ruleId": "ripr.finding.static_unknown"
+        },
+        {
+          "fingerprints": {
+            "riprFingerprintV1": "ripr.finding.static_unknown|probe:src_lib.rs:static_unknown:ac6810bc|probe:src_lib.rs:static_unknown:ac6810bc|fixtures/atomic_ordering_swap_strong_object_oracle/input/src/lib.rs"
+          },
+          "level": "note",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "fixtures/atomic_ordering_swap_strong_object_oracle/input/src/lib.rs"
+                },
+                "region": {
+                  "startColumn": 1,
+                  "startLine": 16
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "Changed code `self.inner.compare_exchange(0, id, Ordering::Release, Ordering::Acquire).is_ok()` could not be judged by static analysis. Next step: Inspect the changed behavior and its existing tests; ripr has not established a test gap. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown."
+          },
+          "partialFingerprints": {
+            "riprFingerprintV1": "ripr.finding.static_unknown|probe:src_lib.rs:static_unknown:ac6810bc|probe:src_lib.rs:static_unknown:ac6810bc|fixtures/atomic_ordering_swap_strong_object_oracle/input/src/lib.rs"
+          },
+          "properties": {
+            "canonical_gap": {
+              "behavior_kind": "static_unknown",
+              "file": "src/lib.rs",
+              "id": "gap:rust:src/lib.rs:impl Slot::try_claim:static_unknown:static_unknown:self.inner.compare_exchange_0_id_ordering_release_ordering_acquire_.is_ok",
+              "language": "rust",
+              "normalized_discriminator": "self.inner.compare_exchange_0_id_ordering_release_ordering_acquire_.is_ok",
+              "owner": "impl Slot::try_claim",
+              "probe_kind": "static_unknown"
+            },
+            "canonical_gap_id": "gap:rust:src/lib.rs:impl Slot::try_claim:static_unknown:static_unknown:self.inner.compare_exchange_0_id_ordering_release_ordering_acquire_.is_ok",
+            "changed_expression": "self.inner.compare_exchange(0, id, Ordering::Release, Ordering::Acquire).is_ok()",
+            "classification": "static_unknown",
+            "confidence": 0.38,
+            "finding_id": "probe:src_lib.rs:static_unknown:ac6810bc",
+            "flow_sinks": [
+              {
+                "kind": "unknown",
+                "line": 16,
+                "owner": "src/lib.rs::impl Slot::try_claim",
+                "text": "unknown sink"
+              }
+            ],
+            "kind": "finding",
+            "language": "rust",
+            "missing_discriminators": [],
+            "observed_values": [
+              {
+                "context": "assertion_argument",
+                "line": 29,
+                "text": "assert_eq!(slot.snapshot(), Snapshot { owner: 7 });",
+                "value": "7"
+              },
+              {
+                "context": "function_argument",
+                "line": 35,
+                "text": "assert!(slot.try_claim(7));",
+                "value": "id = 7"
+              },
+              {
+                "context": "assertion_argument",
+                "line": 36,
+                "text": "assert_eq!(slot.snapshot(), Snapshot { owner: 7 });",
+                "value": "7"
+              }
+            ],
+            "owner": "src/lib.rs::impl Slot::try_claim",
+            "probe_delta": "unknown",
+            "probe_family": "static_unknown",
+            "probe_id": "probe:src_lib.rs:static_unknown:ac6810bc",
+            "related_tests": [
+              {
+                "file": "src/lib.rs",
+                "line": 26,
+                "name": "claims_an_empty_slot",
+                "oracle": "assert_eq!(slot.snapshot(), Snapshot { owner: 7 });",
+                "oracle_kind": "whole_object_equality",
+                "oracle_strength": "unknown"
+              },
+              {
+                "file": "src/lib.rs",
+                "line": 33,
+                "name": "try_claims_an_empty_slot",
+                "oracle": "assert!(slot.try_claim(7));",
+                "oracle_kind": "unknown",
+                "oracle_strength": "none"
+              }
+            ],
+            "related_tests_total": 2,
+            "ripr": {
+              "discriminate": {
+                "confidence": "medium",
+                "state": "no",
+                "summary": "Related tests contain assertions, but none is established as observing the changed behavior"
+              },
+              "infect": {
+                "confidence": "unknown",
+                "state": "unknown",
+                "summary": "Changed syntax is not mapped to a high-confidence probe family"
+              },
+              "observe": {
+                "confidence": "medium",
+                "state": "no",
+                "summary": "Related tests were found, but no assertion appears to observe the changed value, error, field, or effect"
+              },
+              "propagate": {
+                "confidence": "low",
+                "state": "unknown",
+                "summary": "No propagation model is available for this changed syntax"
+              },
+              "reach": {
+                "confidence": "medium",
+                "state": "yes",
+                "summary": "Related tests appear to reach try_claim: try_claims_an_empty_slot"
               }
             },
             "severity": "note",

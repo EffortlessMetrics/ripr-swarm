@@ -31,11 +31,17 @@ pub(crate) struct PilotSummaryContext<'a> {
     pub(crate) root: &'a Path,
     pub(crate) mode: &'a Mode,
     pub(crate) config_path: Option<&'a Path>,
+    /// The configuration this run loaded, read for the agent-result policy that
+    /// the repair start itself enforces (#18941): a class or file the
+    /// configuration turns off for agent results gets no offered repair start.
+    /// `None` when no configuration was loaded; the policy is then not
+    /// consulted.
+    pub(crate) config: Option<&'a crate::config::RiprConfig>,
     pub(crate) max_seams: usize,
     pub(crate) timeout_ms: u64,
     /// Automatic deadline extension granted when `--timeout-ms` was omitted
-    /// (#2424). Zero when the budget was a hard limit or this summary is
-    /// not a timeout path.
+    /// (#2424). Zero when the budget was a hard limit or the run finished
+    /// before the first deadline.
     pub(crate) timeout_extension_ms: u64,
     pub(crate) artifacts: &'a PilotArtifacts,
     pub(crate) python_first_use: Option<&'a PilotPythonFirstUse>,
@@ -57,6 +63,10 @@ pub(crate) struct PilotSummaryContext<'a> {
     /// stand-in. Empty for a healthy run, which keeps the summary
     /// byte-identical. Distinct from `current_change`'s own supplement pass.
     pub(crate) inventory_evidence_limitations: &'a [crate::analysis_outcome::AnalysisLimitation],
+    /// The `--base` the user gave pilot (#17423). Commands pilot prints for
+    /// a rerun or a follow-up check carry it, so they read the same range.
+    /// `None` when pilot chose the base itself.
+    pub(crate) requested_base: Option<&'a str>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

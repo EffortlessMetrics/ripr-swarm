@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::call_identity"))]
 use super::*;
 use crate::analysis::rust_index::summarize_file;
 
@@ -74,17 +75,81 @@ fn a_name_inside_a_longer_non_ascii_identifier_is_not_a_call_of_it() {
 }
 
 #[test]
-fn decomposed_and_raw_identifiers_never_read_as_a_bare_call() {
+fn decomposed_identifiers_never_read_as_a_bare_call() {
     assert!(call_qualifiers("fn t() { assert_eq!(mo\u{301}dulo(), 2); }", "dulo").is_empty());
     assert!(call_qualifiers("fn t() { assert_eq!(x\u{203F}dulo(), 2); }", "dulo").is_empty());
+}
+
+fn settle_raw_named_owner(index: &RustIndex, test_name: &str) -> Option<CallTarget> {
+    let owner = index.functions().iter().find(|function| {
+        function.file == Path::new("src/lib.rs")
+            && crate::analysis::syntax::unraw_identifier(&function.name) == "weight"
+    })?;
+    let test = index.tests().iter().find(|test| test.name == test_name)?;
+    let identity = super::OwnerCallIdentity::new(owner, index.functions().iter(), index)?;
+    Some(identity.resolve_test(test, index))
+}
+
+/// #19605: a raw-declared owner resolves plain bare calls through scope keys.
+#[test]
+fn raw_declared_owner_resolves_plain_bare_calls() {
+    let lib = "\
+pub fn r#weight(x: u32) -> u32 {
+    x + 2
+}
+
+pub mod m {
+    pub fn weight(x: u32) -> u32 {
+        x + 1
+    }
+}
+";
+    // The fixture package is `modules` (see `index`): the owner test imports
+    // the raw-declared root function by its plain name, the rival test the
+    // same-named function of `m`.
+    let owner_only =
+        "use modules::weight;\n#[test]\nfn owner_only() {\n    assert_eq!(weight(4), 6);\n}\n";
+    let with_rival =
+        "use modules::m::weight;\n#[test]\nfn with_rival() {\n    assert_eq!(weight(4), 6);\n}\n";
+    let index_owner = index(&[("src/lib.rs", lib), ("tests/owner.rs", owner_only)]);
+    let index_rival = index(&[("src/lib.rs", lib), ("tests/rival.rs", with_rival)]);
+    assert_eq!(
+        settle_raw_named_owner(&index_owner, "owner_only"),
+        Some(CallTarget::Owner)
+    );
+    assert_eq!(
+        settle_raw_named_owner(&index_rival, "with_rival"),
+        Some(CallTarget::Other)
+    );
+}
+
+/// A raw identifier names the plain one (#14087): `r#render(..)` is a bare
+/// call of `render`, and raw path segments read as their plain names.
+#[test]
+fn raw_identifier_calls_read_as_their_plain_names() {
+    let crate_b = || Some(vec!["crate".to_string(), "b".to_string()]);
     assert_eq!(
         call_qualifiers("fn t() { assert_eq!(crate::b::r#render(2), 4); }", "render"),
-        vec![None]
+        vec![crate_b()]
     );
     assert_eq!(
         call_qualifiers("fn t() { assert_eq!(crate::r#b::render(2), 4); }", "render"),
-        vec![None]
+        vec![crate_b()]
     );
+    assert_eq!(
+        call_qualifiers("fn t() { assert_eq!(r#render(2), 4); }", "render"),
+        vec![Some(Vec::new())]
+    );
+    // A raw owner name matches the plain spelling too.
+    assert_eq!(
+        call_qualifiers("fn t() { assert_eq!(render(2), 4); }", "r#render"),
+        vec![Some(Vec::new())]
+    );
+    // The definition and a method call are still no calls.
+    assert!(call_qualifiers("fn r#render(x: i32) -> i32 { x }", "render").is_empty());
+    assert!(call_qualifiers("fn t() { x.r#render(2); }", "render").is_empty());
+    // A raw identifier that only ends in the name is another identifier.
+    assert!(call_qualifiers("fn t() { r#prerender(2); }", "render").is_empty());
 }
 
 #[test]
@@ -3169,6 +3234,24 @@ fn a_bare_call_bound_by_a_local_value_item_never_names_the_owner() {
             "    use super::*;",
             format!("const render: fn(i32) -> i32 = other; {BARE}"),
         ),
+        (
+            "const in a nested block that holds every call (#14087)",
+            "    use super::*;",
+            format!("{{ const render: fn(i32) -> i32 = other; {BARE} }}"),
+        ),
+        (
+            "static in a block nested twice around the call",
+            "    use super::*;",
+            format!("{{ static render: fn(i32) -> i32 = other; {{ {BARE} }} }}"),
+        ),
+        (
+            "a const in each block that calls the name",
+            "    use super::*;",
+            format!(
+                "{{ const render: fn(i32) -> i32 = other; {BARE} }} \
+                 {{ const render: fn(i32) -> i32 = other; {BARE} }}"
+            ),
+        ),
     ];
     for (label, items, body) in cases {
         let source = value_item_lib(items, &body);
@@ -3210,6 +3293,50 @@ fn a_local_value_item_withholds_only_the_bare_calls_it_binds() {
             "a const inside a nested block binds only there",
             "    use super::*;",
             format!("{{ const render: fn(i32) -> i32 = other; let _ = render; }} {BARE}"),
+        ),
+        (
+            "an inner block's import of the owner beats the outer block's const",
+            "    use super::*;",
+            format!("{{ const render: fn(i32) -> i32 = other; {{ use super::render; {BARE} }} }}"),
+        ),
+        (
+            "a macro in the const's block may emit the name",
+            "    use super::*;",
+            format!("{{ const render: fn(i32) -> i32 = other; mk!(render); {BARE} }}"),
+        ),
+        (
+            "a call in a struct field initializer outside the block",
+            "    use super::*;\n    struct S { f: i32 }",
+            "{ const render: fn(i32) -> i32 = other; let _ = render(1); } \
+             let s = S { f: render(2) }; assert_eq!(s.f, 3);"
+                .to_string(),
+        ),
+        (
+            "an associated const of the name is not in lexical scope",
+            "    use super::*;\n    struct S;",
+            format!("{{ impl S {{ const render: i32 = 1; }} {BARE} }}"),
+        ),
+        (
+            "a trait's associated const of the name is not in lexical scope",
+            "    use super::*;",
+            format!("{{ trait T {{ const render: i32; }} {BARE} }}"),
+        ),
+        (
+            "an inner block's glob may supply the owner",
+            "    use super::*;",
+            format!("{{ const render: fn(i32) -> i32 = other; {{ use super::*; {BARE} }} }}"),
+        ),
+        (
+            "a cfg-gated const may be compiled out",
+            "    use super::*;",
+            format!("{{ #[cfg(feature = \"x\")] const render: fn(i32) -> i32 = other; {BARE} }}"),
+        ),
+        (
+            "a local binding of the name is not read",
+            "    use super::*;",
+            format!(
+                "{{ const render: fn(i32) -> i32 = other; let render = super::render; {BARE} }}"
+            ),
         ),
     ];
     for (label, items, body) in cases {
@@ -3596,4 +3723,251 @@ fn use_item_first_segment_marks_a_leading_separator() {
     assert_eq!(use_item_first_segment(body, at), Some(("pricing", true)));
     let at = body.find("tax").unwrap_or_default();
     assert_eq!(use_item_first_segment(body, at), Some(("pricing", false)));
+}
+
+/// #18913: the raw scan in front of the `include!` parse. A miss means the
+/// file holds no token sequence `include !`, so it is answered without a
+/// parse; every invocation spelling still reaches the parser.
+#[test]
+fn only_a_spelled_include_invocation_is_parsed_for_include() {
+    use crate::analysis::syntax::nesting_parse_calls;
+    for prose in [
+        "// this file includes helpers\nfn f() {}\n",
+        "const A: &str = include_str!(\"a.txt\");\nconst B: &[u8] = include_bytes!(\"b\");\n",
+        "fn includes(include_dirs: usize) -> usize { include_dirs }\n",
+        "fn preinclude() {}\nfn include_all() {}\nstruct S { include: bool }\n",
+        // Does not parse cleanly, and spells no invocation.
+        "// include the rest\nfn broken( {\n",
+    ] {
+        let before = nesting_parse_calls();
+        assert!(!source_includes_a_file(prose), "{prose}");
+        assert_eq!(nesting_parse_calls(), before, "{prose}");
+    }
+    for invocation in [
+        "include!(\"generated.rs\");\n",
+        "include !(\"generated.rs\");\n",
+        "include\n\t!(\"generated.rs\");\n",
+        "include\u{b}!(\"generated.rs\");\n",
+        "r#include!(\"generated.rs\");\n",
+        "include/* why */!(\"generated.rs\");\n",
+        "mod m { include! { \"generated.rs\" } }\n",
+    ] {
+        assert!(spells_include_invocation(invocation), "{invocation}");
+        assert!(source_includes_a_file(invocation), "{invocation}");
+    }
+    // A spelled invocation in a source that does not parse cleanly counts.
+    assert!(source_includes_a_file(
+        "include!(\"generated.rs\");\nfn broken( {\n"
+    ));
+    // A non-ASCII neighbour is left to the parser, which reads another name.
+    assert!(spells_include_invocation("fn f() { \u{e9}include!(); }\n"));
+    assert!(spells_include_invocation("fn f() { include\u{e9}(); }\n"));
+    // The scan only decides whether to parse: an invocation spelled in a
+    // string reaches the parser, which finds no macro call.
+    let quoted = "const HELP: &str = \"use include!(path)\";\n";
+    let before = nesting_parse_calls();
+    assert!(spells_include_invocation(quoted));
+    assert!(!source_includes_a_file(quoted));
+    assert_eq!(nesting_parse_calls(), before + 1);
+}
+
+/// #18222: the per-file reading behind [`scan_call_identity_shapes`] fans
+/// out off the rayon pool and runs in line on a pool worker; the fold keeps
+/// index order, so both produce the same shapes.
+#[test]
+fn call_identity_shapes_agree_fanned_out_and_in_line() -> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(format!(
+        "ripr-call-identity-fanout-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    ));
+    let files: &[(&str, &str)] = &[
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"crates/inc\", \"crates/mount\"]\n",
+        ),
+        (
+            "crates/inc/Cargo.toml",
+            "[package]\nname = \"inc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        (
+            "crates/inc/src/lib.rs",
+            "include!(\"gen.rs\");\npub mod a;\n",
+        ),
+        ("crates/inc/src/main.rs", "fn main() {}\n"),
+        ("crates/inc/src/a.rs", "pub fn f() -> i32 { 1 }\n"),
+        (
+            "crates/mount/Cargo.toml",
+            "[package]\nname = \"mount\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        (
+            "crates/mount/src/lib.rs",
+            "#[path = \"../../inc/src/a.rs\"]\npub mod moved;\n",
+        ),
+        (
+            "crates/mount/tests/t.rs",
+            "#[path = \"t/helper.rs\"]\nmod helper;\n#[test]\nfn t() { assert_eq!(1, 1); }\n",
+        ),
+        ("crates/mount/tests/t/helper.rs", "pub fn h() {}\n"),
+    ];
+    for (path, text) in files {
+        let path = root.join(path);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, text)?;
+    }
+    let sources: Vec<PathBuf> = files
+        .iter()
+        .filter(|(path, _)| path.ends_with(".rs"))
+        .map(|(path, _)| PathBuf::from(path))
+        .collect();
+    let index = crate::analysis::facts::build_index(&root, &sources);
+    let _ = std::fs::remove_dir_all(&root);
+    let index = index?;
+    let project = |shapes: BTreeMap<Option<String>, Arc<PackageCallIdentityShape>>| {
+        shapes
+            .into_iter()
+            .map(|(package, shape)| {
+                (
+                    package,
+                    (
+                        shape.remaps_module_paths,
+                        shape.remaps_test_modules,
+                        shape.includes_source,
+                        shape.mounts_outside_directory,
+                        format!("{:?}", shape.layout),
+                    ),
+                )
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    assert!(crate::analysis::classify::owner_pin::nested_parallelism_allowed());
+    let fanned_out = project(scan_call_identity_shapes(&index));
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build()?;
+    let in_line = pool.install(|| {
+        assert!(!crate::analysis::classify::owner_pin::nested_parallelism_allowed());
+        project(scan_call_identity_shapes(&index))
+    });
+    assert_eq!(fanned_out, in_line);
+    // Priming on a pool worker may fan out, only inside its own scope, and
+    // stores exactly what the lazy first read computes.
+    assert!(index.call_identity_memos.shapes.get().is_none());
+    pool.install(|| {
+        crate::analysis::classify::owner_pin::with_primed_scan_fan_out(|| {
+            assert!(crate::analysis::classify::owner_pin::scan_fans_out());
+        });
+        assert!(!crate::analysis::classify::owner_pin::scan_fans_out());
+        prime_call_identity_shapes(&index);
+    });
+    let primed = index.call_identity_memos.shapes.get().cloned().map(project);
+    assert_eq!(primed.as_ref(), Some(&fanned_out));
+    // Fixture controls: one package includes a file, the other mounts one
+    // outside its directory and remaps a test module.
+    let flags: Vec<_> = fanned_out
+        .values()
+        .map(|shape| (shape.0, shape.1, shape.2, shape.3))
+        .collect();
+    assert!(flags.iter().any(|flags| flags.2), "{fanned_out:?}");
+    assert!(flags.iter().any(|flags| flags.3), "{fanned_out:?}");
+    assert!(flags.iter().any(|flags| flags.1), "{fanned_out:?}");
+    Ok(())
+}
+
+/// #19525: a fanned-out reading runs on pool workers, and the committed-source
+/// overlay is per thread. Each worker must install the caller's overlay, or a
+/// committed-history check reads the working-tree manifest for a file's
+/// package: here the committed manifest moves the library root and the
+/// working tree does not.
+#[test]
+fn fanned_out_call_identity_readings_see_the_callers_overlay()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::analysis::committed_source::{CommittedSourceOverlay, with_overlay};
+    const WORKTREE: &str = "[package]\nname = \"orders\"\nversion = \"0.1.0\"\n";
+    const COMMITTED: &str =
+        "[package]\nname = \"orders\"\nversion = \"0.1.0\"\n[lib]\npath = \"custom/lib.rs\"\n";
+    let files: &[(&str, &str)] = &[
+        ("Cargo.toml", "[workspace]\nmembers = [\"orders\"]\n"),
+        ("orders/Cargo.toml", WORKTREE),
+        ("orders/custom/lib.rs", "pub mod price;\n"),
+        ("orders/custom/price.rs", "pub fn price() -> u32 { 1 }\n"),
+    ];
+    let keys = |overlaid: bool,
+                fan_out: bool|
+     -> Result<Vec<Option<String>>, Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!(
+            "ripr-call-identity-overlay-{}-{overlaid}-{fan_out}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        // Removes the fixture on every exit, including a failed `?` or assert.
+        struct RemoveOnDrop(PathBuf);
+        impl Drop for RemoveOnDrop {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = RemoveOnDrop(root.clone());
+        for (path, text) in files {
+            let path = root.join(path);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(path, text)?;
+        }
+        let sources: Vec<PathBuf> = files
+            .iter()
+            .filter(|(path, _)| path.ends_with(".rs"))
+            .map(|(path, _)| PathBuf::from(path))
+            .collect();
+        let overlay = overlaid.then(|| {
+            std::sync::Arc::new(CommittedSourceOverlay::from_entries(
+                &root,
+                [("orders/Cargo.toml", Some(COMMITTED.as_bytes()))],
+            ))
+        });
+        // A fresh index per reading: the member-crate authority caches roots.
+        let scan = || -> Result<Vec<Option<String>>, String> {
+            let index = crate::analysis::facts::build_index(&root, &sources)?;
+            Ok(scan_call_identity_shapes(&index).into_keys().collect())
+        };
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build()?;
+        let read = if fan_out {
+            // Off the pool: every reading runs on a global-pool worker.
+            assert!(crate::analysis::classify::owner_pin::scan_fans_out());
+            with_overlay(overlay, scan)
+        } else {
+            pool.install(|| {
+                assert!(!crate::analysis::classify::owner_pin::scan_fans_out());
+                with_overlay(overlay, scan)
+            })
+        };
+        Ok(read?)
+    };
+    let committed_in_line = keys(true, false)?;
+    let worktree_in_line = keys(false, false)?;
+    // Fixture control: the two manifests place the files differently.
+    assert_ne!(committed_in_line, worktree_in_line);
+    assert_eq!(keys(true, true)?, committed_in_line);
+    assert_eq!(keys(false, true)?, worktree_in_line);
+    Ok(())
+}
+
+/// #19954: every test of a file asks the spelled-call guard about the same
+/// file, so the file is parsed for the first call only.
+#[test]
+fn the_spelled_call_guard_reads_a_test_file_once() {
+    let index = index(&[(
+        "src/lib.rs",
+        "pub struct C;\nimpl C {\n    pub fn check(qty: u32) -> bool { qty >= 10 }\n}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn one() { assert!(crate::C::check(10)); }\n    #[test]\n    fn two() { assert!(!crate::C::check(9)); }\n}\n",
+    )]);
+    let file = Path::new("src/lib.rs");
+    let first = spelled_inherent_owner::test_file_reading(&index, file);
+    let second = spelled_inherent_owner::test_file_reading(&index, file);
+    assert!(
+        matches!((&first, &second), (Some(first), Some(second)) if std::sync::Arc::ptr_eq(first, second)),
+        "the second call must reuse the first reading"
+    );
 }

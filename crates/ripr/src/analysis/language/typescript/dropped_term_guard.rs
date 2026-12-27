@@ -263,7 +263,16 @@ pub(crate) fn ts_parameter_is_stable(owner_source: &str, name: &str) -> bool {
     for keyword in ["let", "const", "var", "catch", "class"] {
         for at in identifier_offsets(&body, keyword) {
             let declarator = &body[at + keyword.len()..];
-            let end = declarator.find(['=', ';']).unwrap_or(declarator.len());
+            // A `catch` binds only inside its parentheses; a bare `catch {`
+            // binds nothing, and its arm is not a declarator (#17777).
+            let end = if keyword == "catch" {
+                match declarator.trim_start().strip_prefix('(') {
+                    Some(_) => declarator.find(')').unwrap_or(declarator.len()),
+                    None => 0,
+                }
+            } else {
+                declarator.find(['=', ';']).unwrap_or(declarator.len())
+            };
             if !identifier_offsets(&declarator[..end], name).is_empty() {
                 return false;
             }
@@ -676,7 +685,8 @@ fn owner_module_source(
     if let Some(root) = workspace_root
         && let Ok(Some(bytes)) =
             crate::analysis::committed_source::read_source_bytes(root, &owner.file)
-        && let Ok(text) = String::from_utf8(bytes).map(super::bounded_read::normalize_crlf)
+        && let Some(text) =
+            super::decode_source_bytes(bytes).map(super::bounded_read::normalize_crlf)
         && same_module_function_source(&text, callee).is_some()
     {
         return Some(text);

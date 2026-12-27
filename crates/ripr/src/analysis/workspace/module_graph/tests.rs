@@ -1251,3 +1251,239 @@ fn ambiguous_name_only_test_dual_layout_is_not_an_evidence_root() -> Result<(), 
     std::fs::remove_dir_all(root).map_err(|error| error.to_string())?;
     std::fs::remove_dir_all(sole_file).map_err(|error| error.to_string())
 }
+
+/// #17734: the cache-key text names each resolved link, where it lands and
+/// what kind of target it is, and nothing for a workspace without links.
+#[cfg(unix)]
+#[test]
+fn symlink_identity_follows_each_link_and_its_target() -> Result<(), String> {
+    let root = fixture(
+        "symlink-identity",
+        &[
+            ("Cargo.toml", MANIFEST),
+            ("src/lib.rs", ""),
+            ("docs/notes.txt", ""),
+            ("docs/more/notes.txt", ""),
+            ("target/debug/out.txt", ""),
+        ],
+    )?;
+    let link = |name: &str, target: &str| {
+        let path = root.join(name);
+        let _ = std::fs::remove_file(&path);
+        std::os::unix::fs::symlink(root.join(target), &path).map_err(|error| error.to_string())
+    };
+    let none = workspace_symlink_identity(&root);
+    link("alias", "docs")?;
+    let docs = workspace_symlink_identity(&root);
+    link("alias", "docs/more")?;
+    let retargeted = workspace_symlink_identity(&root);
+    link("alias", "docs/notes.txt")?;
+    let file = workspace_symlink_identity(&root);
+    link("alias", "docs")?;
+    let back = workspace_symlink_identity(&root);
+    link("other", "docs")?;
+    let moved_only = {
+        std::fs::remove_file(root.join("alias")).map_err(|error| error.to_string())?;
+        workspace_symlink_identity(&root)
+    };
+    // Build output is listed too: the manifest inventory reads it.
+    link("target/debug/latest", "docs")?;
+    let in_target = workspace_symlink_identity(&root);
+    std::fs::remove_file(root.join("other")).map_err(|error| error.to_string())?;
+    std::fs::remove_file(root.join("target/debug/latest")).map_err(|error| error.to_string())?;
+    link("dangling", "missing")?;
+    let dangling = workspace_symlink_identity(&root);
+    let _ = std::fs::remove_dir_all(&root);
+
+    assert_eq!(none, None);
+    assert_eq!(dangling, None, "a dangling link aliases nothing");
+    assert_eq!(docs.as_deref(), Some("alias\0in\0docs\0dir"));
+    assert_eq!(retargeted.as_deref(), Some("alias\0in\0docs/more\0dir"));
+    assert_eq!(file.as_deref(), Some("alias\0in\0docs/notes.txt\0file"));
+    assert_eq!(back, docs);
+    assert_eq!(moved_only.as_deref(), Some("other\0in\0docs\0dir"));
+    assert_eq!(
+        in_target.as_deref(),
+        Some("other\0in\0docs\0dir\ntarget/debug/latest\0in\0docs\0dir")
+    );
+    Ok(())
+}
+
+/// #17938 review: on Unix `a\b` is one directory name and `a/b` two, so a
+/// link retargeted from one to the other must change the identity. Two
+/// non-UTF-8 names that read alike lossily must not share one either.
+#[cfg(unix)]
+#[test]
+fn symlink_identity_keeps_backslash_and_non_utf8_names_apart() -> Result<(), String> {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let root = fixture(
+        "symlink-identity-spelling",
+        &[
+            ("Cargo.toml", MANIFEST),
+            ("src/lib.rs", ""),
+            ("a/b/notes.txt", ""),
+            ("a\\b/notes.txt", ""),
+        ],
+    )?;
+    let first = root.join(OsStr::from_bytes(b"raw\xff"));
+    let second = root.join(OsStr::from_bytes(b"raw\xfe"));
+    std::fs::create_dir_all(&first).map_err(|error| error.to_string())?;
+    std::fs::create_dir_all(&second).map_err(|error| error.to_string())?;
+    let link = |target: &Path| {
+        let path = root.join("alias");
+        let _ = std::fs::remove_file(&path);
+        std::os::unix::fs::symlink(target, &path).map_err(|error| error.to_string())
+    };
+    link(&root.join("a/b"))?;
+    let two_components = workspace_symlink_identity(&root);
+    link(&root.join("a\\b"))?;
+    let one_component = workspace_symlink_identity(&root);
+    link(&first)?;
+    let first_raw = workspace_symlink_identity(&root);
+    link(&second)?;
+    let second_raw = workspace_symlink_identity(&root);
+    let _ = std::fs::remove_dir_all(&root);
+
+    assert_eq!(two_components.as_deref(), Some("alias\0in\0a/b\0dir"));
+    assert_eq!(one_component.as_deref(), Some("alias\0in\0a%5Cb\0dir"));
+    assert_eq!(first_raw.as_deref(), Some("alias\0in\0raw%FF\0dir"));
+    assert_eq!(second_raw.as_deref(), Some("alias\0in\0raw%FE\0dir"));
+    Ok(())
+}
+
+/// The spelling splits only on real separators and escapes everything a
+/// component could use to imitate one, including the escape itself.
+#[test]
+fn symlink_identity_spelling_is_unambiguous_for_separators_and_escapes() {
+    assert_eq!(symlink_identity_spelling(Path::new("a/b")), "a/b");
+    assert_eq!(symlink_identity_spelling(Path::new("/a/b")), "/a/b");
+    assert_eq!(symlink_identity_spelling(Path::new("a b/c")), "a b/c");
+    assert_eq!(symlink_identity_spelling(Path::new("a%5Cb")), "a%255Cb");
+    assert_ne!(
+        symlink_identity_spelling(Path::new("a%2Fb")),
+        symlink_identity_spelling(Path::new("a/b"))
+    );
+}
+
+const SHADOWING_MANIFEST: &str = "[package]\nname='a'\nversion='0.1.0'\nedition='2021'\n[[test]]\nname='gate'\npath='checks/gate.rs'\n";
+
+#[test]
+fn module_a_built_target_shares_with_a_shadowed_tree_keeps_its_escaping_edges() -> Result<(), String>
+{
+    // #19642 review (Devin): `a/src/bridge/mod.rs` is loaded by `a`'s
+    // library and by the shadowed `a/tests/gate/main.rs`. The library
+    // compiles it, so its `#[path]` into `b` still compiles `b/src/price.rs`
+    // and that file is no orphan.
+    let files = |lib: &'static str| {
+        [
+            ("Cargo.toml", "[workspace]\nmembers=['a','b']\n"),
+            ("a/Cargo.toml", SHADOWING_MANIFEST),
+            ("a/src/lib.rs", lib),
+            (
+                "a/src/bridge/mod.rs",
+                "#[path = \"../../../b/src/price.rs\"]\nmod price;\n",
+            ),
+            (
+                "a/tests/gate/main.rs",
+                "#[path = \"../../src/bridge/mod.rs\"]\nmod bridge;\n",
+            ),
+            ("a/checks/gate.rs", ""),
+            ("b/Cargo.toml", MANIFEST),
+            ("b/src/lib.rs", ""),
+            ("b/src/price.rs", ""),
+            ("b/src/stray.rs", ""),
+        ]
+    };
+    let root = fixture("shadowed-shared-bridge", &files("mod bridge;\n"))?;
+    let context = evidence_for(&root, &["b/src/price.rs", "b/src/stray.rs"]);
+    assert_eq!(
+        context.module_graph_orphans,
+        BTreeSet::from([PathBuf::from("b/src/stray.rs")])
+    );
+    std::fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+    // Control: without the library's `mod bridge;` only the unbuilt root
+    // names the bridge, and nothing compiles the file it loads.
+    let root = fixture("shadowed-only-bridge", &files(""))?;
+    let context = evidence_for(&root, &["b/src/price.rs", "b/src/stray.rs"]);
+    assert_eq!(
+        context.module_graph_orphans,
+        BTreeSet::from([
+            PathBuf::from("b/src/price.rs"),
+            PathBuf::from("b/src/stray.rs")
+        ])
+    );
+    std::fs::remove_dir_all(root).map_err(|error| error.to_string())
+}
+
+#[test]
+fn shadowed_tree_walk_reads_nothing_outside_the_workspace() -> Result<(), String> {
+    // #19642 review (Devin): Cargo never builds the shadowed root, so the
+    // file it names above the workspace is no input of any build. Judging
+    // the tree must not read or probe it (the report bundle's input
+    // boundary refuses a run that does), and the tree is left unjudged.
+    let outer = fixture(
+        "shadowed-outside-path",
+        &[
+            ("ws/Cargo.toml", SHADOWING_MANIFEST),
+            ("ws/src/lib.rs", ""),
+            (
+                "ws/tests/gate/main.rs",
+                "#[path = \"../../../old_fixture.rs\"]\nmod old;\n",
+            ),
+            // The built target names the outside file too. Judging the
+            // shadowed tree is no reason to read it either.
+            (
+                "ws/checks/gate.rs",
+                "#[path = \"../../old_fixture.rs\"]\nmod outside;\n",
+            ),
+            ("old_fixture.rs", "#[test]\nfn t() {}\n"),
+        ],
+    )?;
+    let root = outer.join("ws");
+    let boundary = crate::analysis::input_boundary::Boundary::new(&root)?;
+    let shadowed_root = Path::new("tests/gate/main.rs");
+    assert!(
+        loaded_files_in_shadowed_test_root_trees(&root, [shadowed_root].into_iter()).is_empty(),
+        "a tree that leaves the workspace is not judged"
+    );
+    boundary.verify()?;
+    // Control: the same root with its target inside the workspace has a tree.
+    std::fs::write(
+        root.join("tests/gate/main.rs"),
+        "#[path = \"../sub/old_fixture.rs\"]\nmod old;\n",
+    )
+    .map_err(|error| error.to_string())?;
+    std::fs::create_dir_all(root.join("tests/sub")).map_err(|error| error.to_string())?;
+    std::fs::write(root.join("tests/sub/old_fixture.rs"), "").map_err(|error| error.to_string())?;
+    let inside = Path::new("tests/sub/old_fixture.rs");
+    let trees =
+        loaded_files_in_shadowed_test_root_trees(&root, [shadowed_root, inside].into_iter());
+    assert_eq!(trees, vec![BTreeSet::from([shadowed_root, inside])]);
+    for tree in &trees {
+        assert!(shadowed_tree_files_running_tests_load(&root, tree).is_empty());
+    }
+    boundary.verify()?;
+    // The same tree judged from inside the workspace, as `--root .` does:
+    // the tree holds the walked spellings only, so no manifest above the
+    // root is probed for a canonical alias.
+    {
+        let _cwd = crate::testing::cwd_lock::hold_cwd();
+        let previous = std::env::current_dir().map_err(|error| error.to_string())?;
+        std::env::set_current_dir(&root).map_err(|error| error.to_string())?;
+        let relative_boundary = crate::analysis::input_boundary::Boundary::new(Path::new("."));
+        let relative_trees = loaded_files_in_shadowed_test_root_trees(
+            Path::new("."),
+            [shadowed_root, inside].into_iter(),
+        );
+        let verdict = relative_boundary.and_then(|boundary| boundary.verify());
+        std::env::set_current_dir(previous).map_err(|error| error.to_string())?;
+        assert_eq!(relative_trees, trees);
+        verdict?;
+    }
+    // Control: the boundary does see an outside read when one happens.
+    let _ = read_module(&root, &lexical(&normalize(&outer.join("old_fixture.rs"))));
+    assert!(boundary.verify().is_err());
+    drop(boundary);
+    std::fs::remove_dir_all(outer).map_err(|error| error.to_string())
+}

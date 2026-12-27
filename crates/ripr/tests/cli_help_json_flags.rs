@@ -113,7 +113,11 @@ fn writes_json_artifacts_is_independent_of_the_stdout_json_flag() -> Result<(), 
             .ok_or_else(|| format!("{path} missing from help --json"))
     };
     // Both: stdout JSON mode and artifact files.
-    for (path, spelling) in [("check", "--json"), ("pilot", "--format json")] {
+    for (path, spelling) in [
+        ("check", "--json"),
+        ("pilot", "--format json"),
+        ("agent receipt", "--json"),
+    ] {
         let r = row(path)?;
         assert_eq!(r["accepts_json_flag"], spelling, "{path}");
         assert_eq!(r["writes_json_artifacts"], true, "{path}");
@@ -256,6 +260,12 @@ fn every_leaf_row_flag_is_accepted_by_the_leaf_parser() -> Result<(), String> {
     let document = catalog()?;
     let scratch = std::env::temp_dir().join(format!("ripr-14314-{}", std::process::id()));
     std::fs::create_dir_all(&scratch).map_err(|error| error.to_string())?;
+    // Commands without `--root` resolve the workspace root by walking up from
+    // the current directory (#17768). TMPDIR can sit inside this checkout, so
+    // make the scratch directory its own workspace: a placeholder `--out x`
+    // must land here, never in the enclosing repository.
+    std::fs::write(scratch.join("Cargo.toml"), "[workspace]\nmembers = []\n")
+        .map_err(|error| error.to_string())?;
     let mut checked = 0;
     for row in leaf_rows(&document)? {
         let path = row["path"].as_str().ok_or("path missing")?;
@@ -545,8 +555,9 @@ fn bare_gate_row_covers_help_and_evaluation() -> Result<(), Box<dyn std::error::
 #[test]
 fn every_flag_an_own_body_row_lists_is_accepted_by_the_parser() -> Result<(), String> {
     const SENTINEL: &str = "--zz-not-a-ripr-flag";
-    // `check --all` is the help modifier (`ripr check --help --all`), listed
-    // among check's options but meaningful only next to `--help`.
+    // `check --all` is the help modifier (`ripr check --help --all`). It is
+    // listed among check's help options but left out of the catalog (#17342);
+    // the skip stays so a reappearance is caught by the test below.
     const HELP_ONLY: &[(&str, &str)] = &[("check", "--all")];
     // Listed in the help body as rejected, with the reason.
     const DOCUMENTED_AS_REJECTED: &[(&str, &str)] =
@@ -671,6 +682,70 @@ fn required_names_only_flags_every_usage_form_needs() -> Result<(), String> {
     Ok(())
 }
 
+/// #17342: `Usage:` forms wrap onto indented continuation lines at 80
+/// columns. A line may run longer only when it is one bracketed group that
+/// cannot be split without breaking `usage_lines_parenthesise_flag_choices`
+/// (for example a long `(--a PATH|--b PATH|...)` choice). The wrapped
+/// flags must still reach the catalog: `policy readiness` lists
+/// `--previous-readiness`, which now sits on a continuation line.
+#[test]
+fn usage_lines_wrap_at_80_columns_and_keep_their_flags() -> Result<(), String> {
+    let document = catalog()?;
+    let rows = document["commands"].as_array().ok_or("commands missing")?;
+    let mut offenders = Vec::new();
+    for row in rows {
+        let Some(path) = row["path"].as_str() else {
+            continue;
+        };
+        let mut args: Vec<&str> = path.split(' ').collect();
+        args.push("--help");
+        let output = run_ripr(&args)?;
+        let body = String::from_utf8_lossy(&output.stdout);
+        let mut in_usage = false;
+        for line in body.lines() {
+            if line.starts_with("Usage:") {
+                in_usage = true;
+            } else if line.trim().is_empty() {
+                in_usage = false;
+            }
+            if !in_usage || line.chars().count() <= 80 {
+                continue;
+            }
+            let content = line.trim_start().trim_start_matches("Usage:").trim_start();
+            let mut depth = 0i32;
+            let top_level_space = content.chars().any(|ch| {
+                match ch {
+                    '[' | '(' | '<' => depth += 1,
+                    ']' | ')' | '>' => depth -= 1,
+                    _ => {}
+                }
+                ch == ' ' && depth == 0
+            });
+            if top_level_space {
+                offenders.push(format!("{path}: {line}"));
+            }
+        }
+    }
+    if !offenders.is_empty() {
+        return Err(format!("usage lines over 80 columns: {offenders:#?}"));
+    }
+    let readiness = rows
+        .iter()
+        .find(|row| row["path"] == "policy readiness")
+        .ok_or("policy readiness row missing")?;
+    let listed = readiness["flags"].as_array().is_some_and(|flags| {
+        flags
+            .iter()
+            .any(|flag| flag["name"] == "--previous-readiness")
+    });
+    if !listed {
+        return Err(
+            "policy readiness lost --previous-readiness from its catalog flags".to_string(),
+        );
+    }
+    Ok(())
+}
+
 /// A choice between flags is written `(A | B)`. A bare `--a X | --b Y` in a
 /// usage line reads as two required flags to the catalog (and to a person),
 /// so every own-body usage line keeps its flag alternatives in parentheses.
@@ -716,4 +791,130 @@ fn usage_lines_parenthesise_flag_choices() -> Result<(), String> {
     assert!(usage_lines >= 90, "only {usage_lines} usage lines read");
     assert!(offenders.is_empty(), "{offenders:#?}");
     Ok(())
+}
+
+/// The command lines of `ripr help --all`: everything between the `Setup:`
+/// group and the `What it does:` prose, one entry per `ripr ...` line.
+/// Comment lines (`# ...`) and the task map above `Setup:` are not usage.
+fn help_all_usage_lines() -> Result<Vec<String>, String> {
+    let (ok, stdout, stderr) = run_ripr_text(&["help", "--all"])?;
+    if !ok {
+        return Err(format!("help --all failed: {stderr}"));
+    }
+    let start = stdout
+        .find("\nSetup:\n")
+        .ok_or("help --all lost its Setup: group")?;
+    let end = stdout
+        .find("\nWhat it does:")
+        .ok_or("help --all lost its What it does: prose")?;
+    Ok(stdout[start..end]
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("ripr "))
+        .map(str::to_string)
+        .collect())
+}
+
+/// Whole-token flag spellings on one usage line, so `--out` never matches
+/// `--out-md` and `--from` never matches `--from-check`.
+fn usage_flag_tokens(line: &str) -> Vec<&str> {
+    line.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        .filter(|token| token.starts_with("--"))
+        .collect()
+}
+
+/// #17770: the hand-written `help --all` lines drifted behind per-command
+/// help. For every command row whose own help (or leaf section) lists flags,
+/// the union of its `--all` lines must name each of them, unless a line says
+/// `[options]`. Reverse: a flag a line names must exist in that command's
+/// help, so a removed flag cannot linger. `--help`/`--version` are universal
+/// and `help --all` documents `-v/--verbose` globally.
+#[test]
+fn help_all_lines_name_every_flag_the_leaf_help_lists() -> Result<(), String> {
+    let document = catalog()?;
+    let commands = document["commands"].as_array().ok_or("commands missing")?;
+    let paths: Vec<&str> = commands
+        .iter()
+        .filter_map(|row| row["path"].as_str())
+        .collect();
+    let mut lines_by_path: std::collections::BTreeMap<&str, Vec<String>> =
+        std::collections::BTreeMap::new();
+    for line in help_all_usage_lines()? {
+        let words: Vec<&str> = line.split_whitespace().skip(1).collect();
+        let path = (1..=3)
+            .rev()
+            .filter(|n| *n <= words.len())
+            .map(|n| words[..n].join(" "))
+            .find_map(|candidate| paths.iter().find(|p| **p == candidate).copied())
+            .ok_or_else(|| format!("help --all line names no catalog command: {line}"))?;
+        // One notation: real defaults and example paths live in leaf help.
+        assert!(
+            !line.contains("target/ripr") && !line.contains(".ripr/"),
+            "help --all must use metavars, not example or default paths: {line}"
+        );
+        lines_by_path.entry(path).or_default().push(line);
+    }
+    let mut checked = 0;
+    for row in commands {
+        if !matches!(
+            row["flags_scope"].as_str(),
+            Some("own_help_body" | "leaf_section")
+        ) {
+            continue;
+        }
+        let path = row["path"].as_str().ok_or("row without path")?;
+        let Some(lines) = lines_by_path.get(path) else {
+            return Err(format!("help --all has no line for `{path}`"));
+        };
+        let documented = flag_names(row);
+        let shown: Vec<&str> = lines
+            .iter()
+            .flat_map(|line| usage_flag_tokens(line))
+            .collect();
+        for extra in &shown {
+            assert!(
+                documented.iter().any(|name| name == extra)
+                    || matches!(*extra, "--help" | "--version"),
+                "help --all names `{extra}` for `{path}` but its help does not list it"
+            );
+        }
+        if lines.iter().any(|line| line.contains("[options]")) {
+            continue;
+        }
+        for name in &documented {
+            if matches!(name.as_str(), "--help" | "--version") {
+                continue;
+            }
+            assert!(
+                shown.iter().any(|token| token == name),
+                "help --all omits `{name}` for `{path}`: add it to the line in \
+                 cli/help/overview.rs or end the line with `[options]` ({lines:?})"
+            );
+        }
+        checked += 1;
+    }
+    assert!(checked >= 50, "only {checked} commands were compared");
+    Ok(())
+}
+
+/// #17342: `--all` only widens `ripr check --help`; the parser refuses it
+/// alone, so no catalog row may list it as a flag to pass.
+#[test]
+fn no_catalog_row_lists_the_help_only_all_modifier() -> Result<(), String> {
+    let document = catalog()?;
+    let commands = document["commands"].as_array().ok_or("commands missing")?;
+    let listed: Vec<&str> = commands
+        .iter()
+        .filter(|row| {
+            row["flags"]
+                .as_array()
+                .is_some_and(|flags| flags.iter().any(|flag| flag["name"] == "--all"))
+        })
+        .filter_map(|row| row["path"].as_str())
+        .collect();
+    if listed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("rows list the help-only --all flag: {listed:?}"))
+    }
 }

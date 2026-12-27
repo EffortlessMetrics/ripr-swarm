@@ -1,0 +1,14 @@
+# A builtin protocol entry on the owner class on both sides relates the dunder to itself (#17849), RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/derived_expectation_tests.rs::given_a_protocol_entry_on_the_owner_class_on_both_sides_then_it_is_demoted",
+  "crates/ripr/src/analysis/language/python/derived_expectation_tests.rs::given_a_protocol_entry_off_the_owner_class_on_one_side_then_the_credit_stays",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/derived_expectation.rs",
+]
+fixtures = [
+  "fixtures/python_protocol_entry_both_sides_relational",
+  "fixtures/python_protocol_entry_literal_expectation_control",
+]

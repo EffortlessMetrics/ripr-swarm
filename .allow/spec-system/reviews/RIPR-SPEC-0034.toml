@@ -1,0 +1,16 @@
+schema_version = "1"
+producer = "xtask specs close"
+spec_id = "RIPR-SPEC-0034"
+spec_path = "docs/specs/RIPR-SPEC-0034-evidence-quality-scorecard.md"
+content_digest = "sha256:d375115a0dd61166920c573a599f02069b271c8952f6a3d7d702bd5745573428"
+status_observed = "proposed"
+observed_at = "2026-12-11"
+reviewed_by = "OpenAI Codex review for #2708 (verified by landing PR review)"
+disposition = "acceptance_candidate"
+disposition_detail = "The report implementation in xtask/src/evidence_quality.rs owns scorecard production. The mapped tests cover JSON, Markdown, maturity, unavailable and incomplete evidence and canonical gap priorities. The evidence is sufficient to review the scorecard contract for acceptance without changing policy authority."
+reasons_inspected = []
+evidence_refs = []
+limitations = []
+receipt_id = "sha256:d7fe3ee45ab0946086a3acde07e41264949e5079be08cde8994dfb85d56736d9"
+claim_boundary = "An asserted, content-bound record that this exact spec content was observed by the named reviewer and reached the labeled advisory maintenance disposition; the PR review that lands the receipt is the verification act."
+non_claims = ["specification correctness or completeness", "normative document status, requirement lifecycle, implementation, evidence, or support state", "acceptance, deprecation, supersession, migration, merge eligibility, or branch protection"]

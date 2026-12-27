@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 use std::time::{SystemTime, UNIX_EPOCH};
 

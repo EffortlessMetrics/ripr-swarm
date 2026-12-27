@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 
 fn valid_record(receipt: Option<Value>) -> Result<GapRecord, String> {

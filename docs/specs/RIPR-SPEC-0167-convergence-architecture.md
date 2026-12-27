@@ -120,7 +120,7 @@ which later issues implement and prove those behaviors.
 
 ## Test Mapping
 
-- `xtask/src/convergence/architecture.rs::tests`
+- Test module `xtask/src/convergence/architecture.rs::tests`
 - `cargo xtask check-architecture`
 
 ## Metrics

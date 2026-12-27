@@ -1,0 +1,17 @@
+# #15274: a cfg_attr whose conditional attributes are only lint levels, docs,
+# no_std or code-generation hints is no base-owner gate.
+[[extend]]
+id = "RIPR-SPEC-0001"
+tests = [
+  "crates/ripr/src/analysis/diff/base_owner/tests.rs::a_cfg_attr_of_only_lints_docs_or_no_std_does_not_gate",
+]
+fixtures = [
+  "fixtures/rust_cfg_attr_no_std_constant_tail",
+]
+code = [
+  "crates/ripr/src/analysis/diff/base_owner.rs",
+]
+outputs = [
+  "fixtures/rust_cfg_attr_no_std_constant_tail/expected/check.json",
+  "fixtures/rust_cfg_attr_no_std_constant_tail/expected/human.txt",
+]

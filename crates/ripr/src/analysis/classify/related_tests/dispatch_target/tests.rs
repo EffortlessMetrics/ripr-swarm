@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::related_tests"))]
 use super::super::owner_call_is_direct;
 use super::{ReceiverKind, receiver_kind};
 use crate::analysis::RustIndex;

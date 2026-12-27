@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::*;
 
 fn args(values: &[&str]) -> Vec<String> {
@@ -1292,6 +1293,7 @@ fn agent_card_parses_seam_id_request() {
             root: PathBuf::from("repo"),
             root_explicit: true,
             seam_id: "f3c9e4d21a0b7c88".to_string(),
+            base: None,
             json: true,
         })
     );
@@ -1302,6 +1304,7 @@ fn agent_card_parses_seam_id_request() {
             root: PathBuf::from("."),
             root_explicit: false,
             seam_id: "f3c9e4d21a0b7c88".to_string(),
+            base: None,
             json: false,
         })
     );

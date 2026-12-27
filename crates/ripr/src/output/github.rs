@@ -3,7 +3,7 @@ use crate::config::RiprConfig;
 use crate::domain::{ExposureClass, Finding, LanguageId, LanguageStatus};
 use crate::output::next_step::reconcile_next_step;
 use crate::output::path::CheckoutAnchor;
-use crate::output::perl_preview_card::perl_preview_card;
+use crate::output::perl_gap_record_projection::perl_preview_projection_for;
 use crate::output::preview_actionability::preview_actionability_for;
 use crate::output::python_repair_card::{
     python_finding_is_heuristic_only, python_repair_card, python_repair_route,
@@ -79,10 +79,11 @@ pub(crate) fn render_with_config_anchored(
             not_current += 1;
             continue;
         }
-        let Some(annotation_level) = config
-            .severity_for_file(&finding.probe.location.file)
-            .for_exposure(&finding.class)
-            .github_annotation_level()
+        // The shared effective severity (#17756): an unconfirmed reach claim
+        // is a `notice`, the level the human report prints as `note`.
+        let Some(annotation_level) =
+            crate::output::finding_severity::effective_finding_severity(finding, config)
+                .github_annotation_level()
         else {
             continue;
         };
@@ -96,7 +97,7 @@ pub(crate) fn render_with_config_anchored(
             Some(SameLine::Keeps { count, other_gaps }) => (*count, other_gaps.as_slice()),
             None => (0, &[][..]),
         };
-        let title = format!("ripr {}", finding.class.as_str());
+        let title = finding_annotation_title(&finding.class);
         let reconciled = reconcile_next_step(finding);
         let mut message = if reconciled.is_empty() {
             "Static RIPR exposure finding".to_string()
@@ -223,16 +224,7 @@ pub(crate) fn render_with_config_anchored(
                 }
             }
         }
-        // ADR-0019 §83-86 bespoke path (Campaign 31 item 6 formal scope-down):
-        // this `perl_preview_card` call is a bespoke renderer that violates
-        // ADR-0019's "no bespoke packet renderer" rule. It remains because the
-        // shared path (`perl_gap_record_for` → `validate_agent_gap_record_packet`)
-        // returns `None` for real Perl findings until perl-lsp-swarm Phase B.
-        // It is hard-pinned to advisory-only (`advisory_only_readiness()`); the
-        // regression test `perl_preview_card_advisory_only_readiness_never_flips_authority`
-        // proves no authority flag can flip true. Full decommissioning is the
-        // post-Phase-B PR.
-        if let Some(card) = perl_preview_card(finding) {
+        if let Some((card, _)) = perl_preview_projection_for(finding) {
             message.push_str(" Perl preview card: missing discriminator `");
             message.push_str(&card.missing_discriminator);
             message.push_str("`; add `");
@@ -352,24 +344,16 @@ pub(crate) fn render_with_config_anchored(
             *per_level.entry("notice").or_default() += 1;
             out.push_str(&complete_outcome_limitation_notice(outcome));
         }
-        let no_scope = output.analysis_outcome.as_ref().is_some_and(|outcome| {
-            outcome.kind == crate::analysis_outcome::AnalysisOutcomeKind::NoScope
-        });
-        if output.findings.is_empty() && no_scope && state_warnings.is_empty() {
-            // #13658: nothing was in scope (empty or unparseable --diff);
-            // "No static exposure findings" would read as an all-clear.
-            *per_level.entry("warning").or_default() += 1;
-            out.push_str("::warning title=ripr nothing analyzed::Nothing was in scope, so zero findings is not a clean result. Check that the diff is a valid unified diff or pass --base REV.\n");
-        } else if output.findings.is_empty()
-            && state_warnings.is_empty()
-            && crate::output::human::no_source_examined(output)
+        if let Some(message) = (state_warnings.is_empty())
+            .then(|| nothing_analyzed_message(output))
+            .flatten()
         {
-            // #13658: no analyzable source (for example a docs-only diff)
-            // examined no behavior, the human "Nothing to check" state.
             *per_level.entry("warning").or_default() += 1;
-            out.push_str("::warning title=ripr nothing analyzed::No changed source was analyzed (no analyzable source in scope). This is NOT a clean result; no behavior was examined.\n");
+            out.push_str(&format!(
+                "::warning title=ripr nothing analyzed::{message}\n"
+            ));
         } else if output.findings.is_empty() && state_warnings.is_empty() {
-            out.push_str("::notice title=ripr::No static exposure findings found\n");
+            out.push_str(&no_findings_notice(output));
         }
     }
     for warning in &state_warnings {
@@ -420,6 +404,53 @@ fn complete_outcome_limitation_notice(
         "::notice title=ripr analysis limitations::{}\n",
         escape_data(&complete_outcome_limitation_message(outcome))
     )
+}
+
+/// #13658: the not-clean "nothing analyzed" state of a complete run with no
+/// findings, shared by the `github` warning and the `missed-txt` comment
+/// (#17736) so the two formats cannot disagree on when an empty result is
+/// clean. `None` when the run examined source or produced findings.
+pub(crate) fn nothing_analyzed_message(
+    output: &CheckOutput,
+) -> Option<std::borrow::Cow<'static, str>> {
+    use std::borrow::Cow;
+    if !output.findings.is_empty() {
+        return None;
+    }
+    let no_scope = output.analysis_outcome.as_ref().is_some_and(|outcome| {
+        outcome.kind == crate::analysis_outcome::AnalysisOutcomeKind::NoScope
+    });
+    let deleted = crate::analysis::deleted_files_scope_fact(output.analysis_outcome.as_ref());
+    if no_scope {
+        // #18054: a deletion-only diff is a valid diff with a real change;
+        // "check the diff format" would send the reader to the wrong cause.
+        if let Some(deleted) = deleted {
+            return Some(Cow::Owned(format!(
+                "Nothing was in scope: {deleted} (deleted behavior has no new-side code to analyze), so zero findings is not a clean result. Review the removed behavior and the tests that covered it."
+            )));
+        }
+        // Nothing was in scope (empty or unparseable --diff); "No static
+        // exposure findings" would read as an all-clear.
+        return Some(Cow::Borrowed(
+            "Nothing was in scope, so zero findings is not a clean result. Check that the diff is a valid unified diff or pass --base REV.",
+        ));
+    }
+    // No analyzable source (for example a docs-only diff) examined no
+    // behavior, the human "Nothing to check" state.
+    crate::output::human::no_source_examined(output).then_some(Cow::Borrowed(
+        "No changed source was analyzed (no analyzable source in scope). This is NOT a clean result; no behavior was examined.",
+    ))
+}
+
+/// The all-clear notice for a complete run with no findings. #18054: when the
+/// diff also deleted files, the all-clear covers only the remaining files.
+fn no_findings_notice(output: &CheckOutput) -> String {
+    match crate::analysis::deleted_files_scope_fact(output.analysis_outcome.as_ref()) {
+        Some(deleted) => format!(
+            "::notice title=ripr::No static exposure findings found in the remaining changed files; {deleted}, so their removed behavior was not checked\n"
+        ),
+        None => "::notice title=ripr::No static exposure findings found\n".to_string(),
+    }
 }
 
 /// Raw limitation disclosure for a complete outcome, shared with `missed-txt`.
@@ -496,6 +527,18 @@ fn advisory_packet_suffix(repair_packet_ready: bool) -> &'static str {
     } else {
         " (advisory preview; no repair packet)."
     }
+}
+
+/// The annotation title for a finding: the author-facing class title SARIF
+/// shows, with the class token after it for scripts (#17913). A first-time
+/// reader of the Files tab sees "Static analysis could not judge this
+/// change", not `static_unknown`.
+pub(crate) fn finding_annotation_title(class: &ExposureClass) -> String {
+    format!(
+        "{} (ripr {})",
+        crate::output::sarif::finding_class_title(class),
+        class.as_str()
+    )
 }
 
 /// One unanalyzed-state disclosure: the GitHub annotation title suffix and
@@ -789,7 +832,7 @@ fn carries_own_guidance(finding: &Finding) -> bool {
         || python_repair_card(finding).is_some()
         || python_no_action_annotation(finding).is_some()
         || typescript_preview_card(finding).is_some()
-        || perl_preview_card(finding).is_some()
+        || perl_preview_projection_for(finding).is_some()
 }
 
 /// Denominator for findings the annotation stream deliberately omits (#4393).

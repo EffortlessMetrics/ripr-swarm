@@ -185,3 +185,63 @@ fn other_shapes_keep_the_absence_claim() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn bindings_before_a_standard_assertion_name_only_the_unread_wrapper() -> Result<(), String> {
+    use ripr::domain::RelatedTestMiss;
+
+    let baseline = read("    #[test]\n    fn holds() { let _ = bump(1); }\n")?.2;
+    let live = "let n: u32 = $n; let expected: u32 = $r; assert_eq!(bump(n), expected);";
+    let uncalled = "let n: u32 = $n; let expected: u32 = $r; let _ = (bump(n), expected);";
+    for (local, body, call, marked) in [
+        (false, live, "verify!(1, 3);", true),
+        (true, live, "verify!(1, 3);", true),
+        (false, uncalled, "verify!(1, 3);", false),
+        (
+            false,
+            "async { let n = $n; let expected = $r; assert_eq!(bump(n), expected); }",
+            "verify!(1, 3);",
+            false,
+        ),
+        (true, uncalled, "verify!(1, 3);", false),
+        (false, live, "let _ = stringify!(verify!(1, 3));", false),
+        (true, live, "return;\n        verify!(1, 3);", false),
+        (true, live, "if false { verify!(1, 3); }", false),
+        (
+            false,
+            "let n = $n; let expected = $r; let _ = stringify!(assert_eq!(bump(n), expected));",
+            "verify!(1, 3);",
+            false,
+        ),
+    ] {
+        let def = format!("macro_rules! verify {{ ($n:expr, $r:expr) => {{{{ {body} }}}}; }}");
+        let (module, local) = if local {
+            ("", def.as_str())
+        } else {
+            (def.as_str(), "")
+        };
+        let src = format!(
+            "{module}\n    #[test]\n    fn holds() {{\n        {local}\n        let _ = bump(1);\n        {call}\n    }}\n"
+        );
+        let found = TempRepo::create(&src)?.finding()?;
+        let row = found
+            .related_tests
+            .iter()
+            .find(|row| row.name == "holds")
+            .ok_or("missing holds")?;
+        assert_eq!(found.class.as_str(), baseline, "{src}");
+        assert!(row.oracle.is_none(), "{src}: {row:?}");
+        let miss = if marked {
+            RelatedTestMiss::AssertionAdmissionUnproven
+        } else {
+            RelatedTestMiss::NoAssertion
+        };
+        assert_eq!(row.miss, Some(miss), "{src}");
+        let named = found
+            .evidence
+            .iter()
+            .any(|line| line.contains("`holds` checks through `verify!`"));
+        assert_eq!(named, marked, "{src}");
+    }
+    Ok(())
+}

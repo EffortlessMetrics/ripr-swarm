@@ -1,0 +1,14 @@
+# Golden Output Changes
+
+## Pending — typescript_early_exit_passed_before_change (1)
+
+Reason:
+RIPR-SPEC-0243: #17978 early exit before the changed line
+
+Command:
+`cargo xtask goldens bless typescript_early_exit_passed_before_change --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

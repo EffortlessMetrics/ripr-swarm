@@ -744,6 +744,9 @@ fn zero_status_keeps_the_wall_clock_under_a_pinned_generated_at() -> Result<(), 
     let args = [
         "zero",
         "status",
+        // The scratch directory sits under the checkout; pin it as the root.
+        "--root",
+        ".",
         "--baseline",
         baseline,
         "--delta",

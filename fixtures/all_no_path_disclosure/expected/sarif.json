@@ -52,7 +52,7 @@
             }
           ],
           "message": {
-            "text": "Changed code `if amount >= fee {` has no test path that static analysis could find. Next step: ripr found no static test path to this change — this is not a coverage assessment. A test may already exercise it through macros, helper-call chains, or integration tests that ripr's static model does not yet trace. If none does, add a co-located test that reaches and observes the changed behavior so an assertion can notice if it is wrong."
+            "text": "Changed code `if amount >= fee {` has no test path that static analysis could find. Next step: Add a Rust test with an input that reaches the changed line and assert the result or effect you expect."
           },
           "partialFingerprints": {
             "riprFingerprintV1": "ripr.finding.no_static_path|probe:src_lib.rs:predicate:908b0e30|probe:src_lib.rs:predicate:908b0e30|fixtures/all_no_path_disclosure/input/src/lib.rs"
@@ -119,7 +119,7 @@
             },
             "severity": "warning",
             "stop_reasons": [],
-            "suggested_next_action": "ripr found no static test path to this change — this is not a coverage assessment. A test may already exercise it through macros, helper-call chains, or integration tests that ripr's static model does not yet trace. If none does, add a co-located test that reaches and observes the changed behavior so an assertion can notice if it is wrong.",
+            "suggested_next_action": "Add a Rust test with an input that reaches the changed line and assert the result or effect you expect.",
             "tool": "ripr"
           },
           "ruleId": "ripr.finding.no_static_path"

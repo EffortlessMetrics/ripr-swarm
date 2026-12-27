@@ -33,6 +33,12 @@ const MAX_PARAMETRIZE_CASES: usize = 256;
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct PythonParametrizeCases {
     pub(super) cases: Vec<BTreeMap<String, String>>,
+    /// Some condition-free `xfail` row was left out of `cases` (#17845).
+    /// Under `--runxfail` pytest runs that row as an ordinary case, so the
+    /// collection-config pass drops the whole reading when the project's
+    /// pytest configuration sets or may set that option.
+    #[serde(default)]
+    pub(super) dropped_expected_failures: bool,
 }
 
 impl PythonParametrizeCases {
@@ -73,6 +79,7 @@ pub(super) fn parametrize_cases(
 ) -> Option<PythonParametrizeCases> {
     let mut product: Vec<BTreeMap<String, String>> = vec![BTreeMap::new()];
     let mut any = false;
+    let mut dropped_expected_failures = false;
     for decorator in decorators {
         // The same pytest mark the routing read accepts (#10867): a mark
         // that may be another library's `parametrize` records nothing.
@@ -82,7 +89,15 @@ pub(super) fn parametrize_cases(
             Some((call, MarkKind::Pytest)) => call,
         };
         any = true;
-        let rows = decorator_cases(source, call, scope)?;
+        let decorator = decorator_cases(source, call, scope)?;
+        dropped_expected_failures |= decorator.expected_failures > 0;
+        let rows = decorator.rows;
+        // Every row skipped or expected to fail: keep the unread reading
+        // rather than an empty table (`every_row_skipped` and
+        // `test_activation.rs` own whole-test activation).
+        if rows.is_empty() {
+            return None;
+        }
         let mut next = Vec::with_capacity(product.len().saturating_mul(rows.len()));
         for base in &product {
             for row in &rows {
@@ -102,7 +117,10 @@ pub(super) fn parametrize_cases(
         }
         product = next;
     }
-    (any && !product.is_empty()).then_some(PythonParametrizeCases { cases: product })
+    (any && !product.is_empty()).then_some(PythonParametrizeCases {
+        cases: product,
+        dropped_expected_failures,
+    })
 }
 
 /// How a parametrize argname reaches the test, read from `indirect=`.
@@ -437,12 +455,37 @@ fn indirect_routing(value: &Expr, name: &str) -> Routing {
     }
 }
 
+/// The cases of one `parametrize(argnames, argvalues, ...)` call that may
+/// pass, and how many rows pytest always skips.
+struct DecoratorCases {
+    rows: Vec<Vec<(String, String)>>,
+    skipped: usize,
+    expected_failures: usize,
+}
+
+/// Whether some pytest parametrize decorator of the test reads whole and
+/// every one of its rows is unconditionally skipped: pytest then reports each
+/// case skipped and the body never runs, as under a `pytest.mark.skip` on
+/// the test itself (#17845 follow-up). An expected-failure row still runs.
+pub(super) fn every_row_skipped(
+    source: &str,
+    decorators: &[Expr],
+    scope: ParametrizeScope<'_>,
+) -> bool {
+    decorators.iter().any(|decorator| {
+        matches!(scope.parametrize_call(decorator), Some((call, MarkKind::Pytest))
+        if decorator_cases(source, call, scope).is_some_and(|cases| {
+            cases.rows.is_empty() && cases.expected_failures == 0 && cases.skipped > 0
+        }))
+    })
+}
+
 /// The cases of one `parametrize(argnames, argvalues, ...)` call.
 fn decorator_cases(
     source: &str,
     call: &ast::ExprCall,
     scope: ParametrizeScope<'_>,
-) -> Option<Vec<Vec<(String, String)>>> {
+) -> Option<DecoratorCases> {
     // A third positional argument is `indirect`; a splat may hide one.
     if call.args.len() > 2 || call.args.iter().any(|arg| matches!(arg, Expr::Starred(_))) {
         return None;
@@ -465,22 +508,38 @@ fn decorator_cases(
         Expr::Tuple(tuple) => &tuple.elts,
         _ => return None,
     };
-    rows.iter()
-        .map(|row| {
-            let values = row_values(row, names.len(), bare_single, scope)?;
-            Some(
-                names
-                    .iter()
-                    .cloned()
-                    .zip(
-                        values
-                            .iter()
-                            .map(|value| text_for_range(source, value.range()).trim().to_string()),
-                    )
-                    .collect(),
-            )
-        })
-        .collect()
+    let mut cases = DecoratorCases {
+        rows: Vec::new(),
+        skipped: 0,
+        expected_failures: 0,
+    };
+    for row in rows {
+        // A row pytest always skips or expects to fail is no passing case:
+        // leave it out and read the rows that run (#17845).
+        let values = match row_values(row, names.len(), bare_single, scope)? {
+            RowRead::Values(values) => values,
+            RowRead::Skipped => {
+                cases.skipped += 1;
+                continue;
+            }
+            RowRead::ExpectedFailure => {
+                cases.expected_failures += 1;
+                continue;
+            }
+        };
+        cases.rows.push(
+            names
+                .iter()
+                .cloned()
+                .zip(
+                    values
+                        .iter()
+                        .map(|value| text_for_range(source, value.range()).trim().to_string()),
+                )
+                .collect(),
+        );
+    }
+    Some(cases)
 }
 
 /// The argnames, and whether a single-name row is a bare value. pytest
@@ -599,29 +658,51 @@ fn unread_case_id(row: &ast::ExprCall, scope: ParametrizeScope<'_>) -> bool {
     })
 }
 
-/// The values of one argvalues row, unwrapping `pytest.param(...)`. A
-/// `pytest.param` with any keyword but `id=` (`marks=` skip or xfail) may
-/// never run as a passing case, so it records nothing.
+/// One argvalues row as read: its values, or a row that never passes.
+enum RowRead<'a> {
+    Values(Vec<&'a Expr>),
+    /// An unconditional `pytest.mark.skip`: the body never runs for it.
+    Skipped,
+    /// A condition-free `pytest.mark.xfail`: the body runs, and its failure
+    /// is tolerated.
+    ExpectedFailure,
+}
+
+/// The values of one argvalues row, unwrapping `pytest.param(...)`: None
+/// when the row cannot be read; `Skipped` or `ExpectedFailure` when it is a
+/// `pytest.param` whose `marks=` always skips it or expects it to fail
+/// (#17845), so it never runs as a passing case. Any other `marks=` (a
+/// `skipif` or `xfail` condition, `xfail(raises=...)`, an unrecognized mark)
+/// or keyword but `id=` may or may not run, so the row is unread.
 fn row_values<'a>(
     row: &'a Expr,
     arity: usize,
     bare_single: bool,
     scope: ParametrizeScope<'_>,
-) -> Option<Vec<&'a Expr>> {
+) -> Option<RowRead<'a>> {
     if let Some(call) = param_row_call(row, scope) {
         if unread_case_id(call, scope)
             || call.args.iter().any(|arg| matches!(arg, Expr::Starred(_)))
-            || call
-                .keywords
-                .iter()
-                .any(|keyword| keyword.arg.as_ref().is_none_or(|arg| arg.as_str() != "id"))
         {
             return None;
         }
-        return (call.args.len() == arity).then(|| call.args.iter().collect());
+        let mut fate = None;
+        for keyword in &call.keywords {
+            match keyword.arg.as_ref().map(|arg| arg.as_str()) {
+                Some("id") => {}
+                Some("marks") => fate = Some(marks_fate(&keyword.value, scope)?),
+                _ => return None,
+            }
+        }
+        match fate {
+            Some(RowFate::Skipped) => return Some(RowRead::Skipped),
+            Some(RowFate::ExpectedFailure) => return Some(RowRead::ExpectedFailure),
+            None => {}
+        }
+        return (call.args.len() == arity).then(|| RowRead::Values(call.args.iter().collect()));
     }
     if bare_single {
-        return (!matches!(row, Expr::Starred(_))).then(|| vec![row]);
+        return (!matches!(row, Expr::Starred(_))).then(|| RowRead::Values(vec![row]));
     }
     let elements = match row {
         Expr::Tuple(tuple) => &tuple.elts,
@@ -634,7 +715,82 @@ fn row_values<'a>(
     {
         return None;
     }
-    (elements.len() == arity).then(|| elements.iter().collect())
+    (elements.len() == arity).then(|| RowRead::Values(elements.iter().collect()))
+}
+
+/// How a `pytest.param(..., marks=...)` value always keeps the case from
+/// passing on its assertions: a bare or reason-only `pytest.mark.skip`, or a
+/// condition-free `pytest.mark.xfail` without `raises=` (its failures are
+/// tolerated, or under `strict` only an unexpected pass fails). One such mark
+/// in a list decides the row, and a skip wins over an xfail because the body
+/// never runs. None when no mark is one of them.
+fn marks_fate(value: &Expr, scope: ParametrizeScope<'_>) -> Option<RowFate> {
+    let marks: Vec<&Expr> = match scope.resolve(value) {
+        Expr::List(list) => list.elts.iter().collect(),
+        Expr::Tuple(tuple) => tuple.elts.iter().collect(),
+        mark => vec![mark],
+    };
+    let fates: Vec<RowFate> = marks
+        .into_iter()
+        .filter_map(|mark| mark_fate(mark, scope))
+        .collect();
+    if fates.contains(&RowFate::Skipped) {
+        Some(RowFate::Skipped)
+    } else {
+        fates.first().copied()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowFate {
+    Skipped,
+    ExpectedFailure,
+}
+
+fn mark_fate(mark: &Expr, scope: ParametrizeScope<'_>) -> Option<RowFate> {
+    let is = |func: &Expr, qualified: &str, short: &str| {
+        scope.pytest_kind(func, qualified, short) == Some(MarkKind::Pytest)
+    };
+    let (func, call) = match mark {
+        Expr::Call(call) => (call.func.as_ref(), Some(call)),
+        other => (other, None),
+    };
+    let skip = is(func, "pytest.mark.skip", "mark.skip");
+    let xfail = !skip && is(func, "pytest.mark.xfail", "mark.xfail");
+    if !skip && !xfail {
+        return None;
+    }
+    let fate = if skip {
+        RowFate::Skipped
+    } else {
+        RowFate::ExpectedFailure
+    };
+    let Some(call) = call else {
+        return Some(fate);
+    };
+    let allowed: &[&str] = if skip {
+        &["reason"]
+    } else {
+        &["reason", "strict", "run"]
+    };
+    // `skip("why")` takes its reason positionally; an xfail positional is a
+    // condition.
+    let positional_ok = if skip {
+        call.args.len() <= 1
+            && call.args.iter().all(
+                |arg| matches!(arg, Expr::Constant(c) if matches!(c.value, ast::Constant::Str(_))),
+            )
+    } else {
+        call.args.is_empty()
+    };
+    (positional_ok
+        && call.keywords.iter().all(|keyword| {
+            keyword
+                .arg
+                .as_ref()
+                .is_some_and(|arg| allowed.contains(&arg.as_str()))
+        }))
+    .then_some(fate)
 }
 
 #[cfg(test)]

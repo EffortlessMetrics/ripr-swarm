@@ -1,0 +1,12 @@
+[[extend]]
+id = "RIPR-SPEC-0027"
+code = [
+  "crates/ripr/src/analysis/language/typescript/classifier.rs",
+  "crates/ripr/src/analysis/language/typescript/local_initializer.rs",
+  "crates/ripr/src/analysis/language/typescript/module_entries.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/module_entry_tests.rs::a_replaced_local_result_never_pins_the_owner_boundary",
+  "crates/ripr/src/analysis/language/typescript/tests/module_entry_tests.rs::a_property_write_does_not_replace_the_asserted_local",
+  "crates/ripr/src/analysis/language/typescript/tests/module_entry_tests.rs::an_inner_binding_cannot_borrow_an_outer_result",
+]

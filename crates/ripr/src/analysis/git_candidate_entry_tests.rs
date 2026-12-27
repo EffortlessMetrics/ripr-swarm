@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::git_candidate_entry_tests"))]
 use super::*;
 use crate::domain::{GitCandidateBase, GitCandidateSubject, GitObjectId};
 
@@ -31,6 +32,8 @@ fn default_options_for_entry_test() -> Result<AnalysisOptions, String> {
         open_rust_index_paths: Default::default(),
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     })
 }
 

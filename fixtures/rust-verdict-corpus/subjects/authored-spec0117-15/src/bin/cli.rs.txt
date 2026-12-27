@@ -1,0 +1,14 @@
+mod other;
+mod pricing;
+
+fn main() {
+    println!("{} {}", pricing::owner(100), other::owner(100));
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn other_owner_doubles() {
+        assert_eq!(crate::other::owner(100), 200);
+    }
+}

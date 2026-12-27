@@ -1,0 +1,16 @@
+schema_version = "1"
+producer = "xtask specs close"
+spec_id = "RIPR-SPEC-0080"
+spec_path = "docs/specs/RIPR-SPEC-0080-route-quality-standalone-report.md"
+content_digest = "sha256:e94567998b985c4ef5470e7d77e349bf58bc12686a03e754cd0bba455f726fa9"
+status_observed = "proposed"
+observed_at = "2026-12-11"
+reviewed_by = "OpenAI Codex review for #2708 (verified by landing PR review)"
+disposition = "retain_proposed_named_evidence_gap"
+disposition_detail = "The standalone report producer lives in xtask/src/ripr_swarm.rs. The four mapped tests cover zero attempts, nonzero rates, empty input and agreement with the attempt ledger. They use controlled rows. Promotion still calls for real attempt data flowing through the ledger."
+reasons_inspected = []
+evidence_refs = []
+limitations = []
+receipt_id = "sha256:d712873fbcf2064d426a42c087a259efbc17b43d2ca53fe0030b170fc6cb95c9"
+claim_boundary = "An asserted, content-bound record that this exact spec content was observed by the named reviewer and reached the labeled advisory maintenance disposition; the PR review that lands the receipt is the verification act."
+non_claims = ["specification correctness or completeness", "normative document status, requirement lifecycle, implementation, evidence, or support state", "acceptance, deprecation, supersession, migration, merge eligibility, or branch protection"]

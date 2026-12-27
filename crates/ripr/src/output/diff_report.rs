@@ -167,6 +167,12 @@ pub(crate) struct DiffPreviewLanguageAdvisory {
     pub(crate) category: &'static str,
     /// Human-readable advisory note.
     pub(crate) why: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) nested_packages: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) nested_packages_with_changes: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) suggested_check_root: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -317,19 +323,38 @@ pub(crate) fn build_diff_report(
             .iter()
             .map(|advisory| {
                 let analyzed = advisory.analyzed(&output.language_runs);
-                DiffPreviewLanguageAdvisory {
-                language: advisory.language.clone(),
-                file_count: advisory.file_count,
-                sample_paths: advisory.sample_paths.clone(),
-                enabled: advisory.enabled,
-                analyzed,
-                category: "preview_language_advisory",
-                why: if analyzed {
-                    "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean".to_string()
-                } else {
-                    advisory.unaudited_why(&output.language_runs)
-                },
-            }
+                {
+                    let nested = crate::output::nested_python_preview::disclosure_from_advisory(
+                        advisory,
+                        &output.root,
+                    );
+                    let (nested_packages, nested_packages_with_changes, suggested_check_root) =
+                        if let Some(disclosure) = nested {
+                            (
+                                disclosure.packages,
+                                disclosure.packages_with_changes,
+                                disclosure.suggested_check_root,
+                            )
+                        } else {
+                            (Vec::new(), Vec::new(), None)
+                        };
+                    DiffPreviewLanguageAdvisory {
+                        language: advisory.language.clone(),
+                        file_count: advisory.file_count,
+                        sample_paths: advisory.sample_paths.clone(),
+                        enabled: advisory.enabled,
+                        analyzed,
+                        category: "preview_language_advisory",
+                        why: if analyzed {
+                            "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean".to_string()
+                        } else {
+                            advisory.unaudited_why(&output.language_runs)
+                        },
+                        nested_packages,
+                        nested_packages_with_changes,
+                        suggested_check_root,
+                    }
+                }
             })
             .collect(),
     }

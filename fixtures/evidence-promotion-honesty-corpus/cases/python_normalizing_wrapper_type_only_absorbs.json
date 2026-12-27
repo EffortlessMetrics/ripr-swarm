@@ -1,0 +1,23 @@
+{
+  "id": "python_normalizing_wrapper_type_only_absorbs",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_normalizing_wrapper_type_only_absorbs",
+  "vector": "normalizing_wrapper_hides_a_container_type_only_edit",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

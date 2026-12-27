@@ -264,10 +264,21 @@ pub(super) fn test_dispatches_to_fmt(
     same_name_ids: &[&str],
     context: &FmtContext,
 ) -> bool {
+    body_dispatches_to_fmt(&test.body, owner, same_name_ids, context)
+}
+
+/// [`test_dispatches_to_fmt`] over any function body: the body formats a
+/// value of the owner's self type through the owner's trait.
+fn body_dispatches_to_fmt(
+    body: &str,
+    owner: &FunctionSummary,
+    same_name_ids: &[&str],
+    context: &FmtContext,
+) -> bool {
     let Some((fmt_trait, self_type)) = fmt_owner(owner) else {
         return false;
     };
-    if !context.type_declared_once || !body_may_dispatch_fmt(&test.body) {
+    if !context.type_declared_once || !body_may_dispatch_fmt(body) {
         return false;
     }
     let same_fmt_impls = same_name_ids
@@ -286,13 +297,73 @@ pub(super) fn test_dispatches_to_fmt(
     // Typing evidence still reads the whole body: a dead closure that
     // captures a receiver (`let f = move || e;`) is a use that makes `e`
     // uncertain whether or not `f` ever runs.
-    let live = super::fmt_live::live_body(&test.body);
+    let live = super::fmt_live::live_body(body);
     let scan = mask_comments_and_strings(&live);
-    let masked = mask_comments_and_strings(&test.body);
+    let masked = mask_comments_and_strings(body);
     (fmt_trait == FmtTrait::Display
         && !context.competing_to_string
         && to_string_dispatch(&scan, &masked, &self_type, &context.constructors))
-        || macro_dispatch(&test.body, &scan, &masked, fmt_trait, &self_type, context)
+        || macro_dispatch(body, &scan, &masked, fmt_trait, &self_type, context)
+}
+
+/// #18342: the one production function in the owner's own file that formats
+/// a value of the owner's self type through the owner's trait, such as
+/// heck's `fn to_kebab_case(&self) { AsKebabCase(self).to_string() }` for
+/// `impl Display for AsKebabCase { fn fmt }`. Nothing spells `fmt`, so the
+/// name-based helper chain stops there; this is the reach edge above it.
+///
+/// Fail-closed: the same typing rules as a test's dispatch (one declaration
+/// of the type, one `fmt` for the trait and type, a constructor literal or
+/// typed `let` receiver, matching placeholders, no inherent `to_string`, no
+/// rebound macro, live code only); a caller body that declares or imports
+/// anything (`struct`, `enum`, `union`, `type`, `use`, `as`), which could
+/// rebind the type's name, is not read; and more than one such function, or
+/// one outside the owner's file, yields none.
+pub(super) fn production_dispatch_caller<'i>(
+    index: &'i RustIndex,
+    owner: &FunctionSummary,
+) -> Option<&'i FunctionSummary> {
+    fmt_owner(owner)?;
+    let context = FmtContext::new(index, owner)?;
+    let same_name_ids: Vec<&str> = index
+        .functions()
+        .iter()
+        .filter(|function| function.name == owner.name)
+        .map(|function| function.id.0.as_str())
+        .collect();
+    let mut callers = index.functions().iter().filter(|function| {
+        function.file == owner.file
+            && function.id != owner.id
+            && function.item.has_body
+            && !function.source_role.is_evidence_role()
+            && !body_may_rebind_names(&function.body)
+            && body_dispatches_to_fmt(&function.body, owner, &same_name_ids, &context)
+    });
+    let caller = callers.next()?;
+    callers.next().is_none().then_some(caller)
+}
+
+/// Whether a function body holds an item or import that could rebind a name
+/// or hide uncalled code: `struct`, `enum`, `union`, `type`, `use`, an `as`
+/// rename, an `impl`/`trait`/`mod` item, or a nested `fn` item (a second `fn`
+/// word after the body's own leading `fn`), read as whole words of the masked
+/// body. A nested `fn` body runs only when called, so formatting inside it is
+/// not formatting by the outer function.
+fn body_may_rebind_names(body: &str) -> bool {
+    let masked = mask_comments_and_strings(body);
+    let mut fn_words = 0usize;
+    masked
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .any(|token| {
+            if token == "fn" {
+                fn_words += 1;
+                return fn_words > 1;
+            }
+            matches!(
+                token,
+                "struct" | "enum" | "union" | "type" | "use" | "as" | "impl" | "trait" | "mod"
+            )
+        })
 }
 
 /// `value.to_string()` where `value` is typed as `self_type` by the strict

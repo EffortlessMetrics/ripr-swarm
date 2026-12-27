@@ -29,8 +29,8 @@ pub(crate) const ORACLE_KINDS: [&str; 10] = [
     "unknown",
 ];
 
-/// The strengths a label may name. ripr also reports `unknown` and `none`,
-/// which rank below `smoke` when observed; a spec never adopts them.
+/// Strengths for identified oracles. A spec may also require `unknown / unknown`
+/// when a related test has no recognizable assertion.
 pub(crate) const EXPECTED_STRENGTHS: [&str; 4] = ["strong", "medium", "weak", "smoke"];
 
 /// The oracle a spec adopts for the case's related test.
@@ -291,9 +291,10 @@ pub(crate) fn expected_violations(case: &Case) -> Vec<String> {
             ORACLE_KINDS.join(", ")
         ));
     }
-    if !EXPECTED_STRENGTHS.contains(&expected.strength.as_str()) {
+    let expects_unknown = expected.kind == "unknown" && expected.strength == "unknown";
+    if !expects_unknown && !EXPECTED_STRENGTHS.contains(&expected.strength.as_str()) {
         violations.push(format!(
-            "case `{id}` expected_oracle strength `{}` is not one of {}",
+            "case `{id}` expected_oracle strength `{}` must be one of {}, or unknown for kind unknown",
             expected.strength,
             EXPECTED_STRENGTHS.join(", ")
         ));

@@ -1,0 +1,13 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index bb6d23b..f3430de 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,7 +1,7 @@
+ pub trait Shape {
+     fn sides(&self) -> u32;
+     fn size(&self, n: i32) -> i32 {
+-        if n > 100 {
++        if n >= 100 {
+             2
+         } else {
+             1

@@ -340,9 +340,9 @@ fn disposition_for_candidate(
     )
 }
 
-pub(crate) fn run_repository_orientation_scenario(
-    root: &Path,
+fn scenario_receipt(
     scenario: &RepositoryOrientationScenarioV1,
+    read_inventory: impl FnOnce() -> Result<(Option<String>, Vec<String>), String>,
 ) -> Result<RepositoryOrientationReceiptV1, String> {
     if scenario.expected.requires_goals_machinery {
         return Err("orientation must never require deleted goal machinery".to_string());
@@ -355,7 +355,7 @@ pub(crate) fn run_repository_orientation_scenario(
         ));
     }
     let snapshot = compile_work_portfolio_corpus(&scenario.portfolio_corpus)?;
-    let (inventory_identity, mut limitations) = inventory_identity(root, scenario.inventory)?;
+    let (inventory_identity, mut limitations) = read_inventory()?;
     let (live_identity, live_limits) = live_github_identity(scenario.live_github);
     limitations.extend(live_limits);
     limitations.sort();
@@ -529,8 +529,15 @@ pub(crate) fn run_repository_orientation_corpus(
     root: &Path,
     corpus: &RepositoryOrientationCorpusV1,
 ) -> Result<(), String> {
+    // All available scenarios describe one read-only checkout. Scope its digest
+    // to this invocation. Stale and unavailable scenarios keep their own probes.
+    let available = std::cell::OnceCell::new();
     for scenario in &corpus.scenarios {
-        let receipt = run_repository_orientation_scenario(root, scenario)?;
+        let read = || inventory_identity(root, scenario.inventory);
+        let receipt = scenario_receipt(scenario, || match scenario.inventory {
+            GeneratedInventoryAvailabilityV1::Available => available.get_or_init(read).clone(),
+            _ => read(),
+        })?;
         validate_receipt_against_expect(&receipt, &scenario.expected)?;
     }
     Ok(())
@@ -641,6 +648,13 @@ pub(crate) fn validate_repository_orientation_fixture_corpus(violations: &mut Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn run_repository_orientation_scenario(
+        root: &Path,
+        scenario: &RepositoryOrientationScenarioV1,
+    ) -> Result<RepositoryOrientationReceiptV1, String> {
+        scenario_receipt(scenario, || inventory_identity(root, scenario.inventory))
+    }
 
     fn committed_corpus() -> Result<RepositoryOrientationCorpusV1, String> {
         let body = fs::read_to_string(

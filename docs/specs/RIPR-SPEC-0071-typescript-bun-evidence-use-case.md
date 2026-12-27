@@ -16,7 +16,8 @@ Linked ADRs:
 
 Linked plan:
 
-- plans/use-case-specs/implementation-plan.md (planned)
+- [use-case implementation plan](../../plans/use-case-specs/implementation-plan.md) (historical mapping)
+- [Current execution plan](../../plans/rust-one-shot-evidence-to-repair.md) (RIPR-PLAN-0062)
 
 Linked issues:
 
@@ -28,7 +29,9 @@ Linked PRs:
 
 Support-tier impact:
 
-- None. TypeScript and JavaScript remain opt-in preview, per the
+- None. TypeScript and JavaScript remain preview. Eligible project markers can
+  select the compiled adapter when configuration leaves selection automatic.
+  The advisory boundary follows the
   post-0.8.1 support decision
   (docs/handoffs/2026-06-05-post-081-typescript-bun-support-decision.md).
   Every surface this spec describes keeps `language_status =
@@ -215,18 +218,17 @@ the explicit `gap_state`). It requires every one of:
   `evidence_record_ref`, or `canonical_gap_id`); placeholder refs do
   not satisfy the requirement
 
-Satisfying this field contract is necessary but not sufficient for
-public emission. The post-0.8.1 decision lists public repair packets
-from TypeScript/Bun preview evidence as a Non-Claim: emitting them
-additionally requires a separate accepted promotion contract,
-regardless of field completeness. Anything missing fails closed into
-one of the named limitation categories above, recorded in
-`missing_actionability_fields`, with `repair_packet_ready = false`
-and `public_repair_packet = false`. No current TypeScript/Bun surface
-satisfies this contract; the Bun advisory packet
-(`bun_cross_language_advisory_packet.v1`) exists precisely to carry
-the route, stop condition, and must-not-change constraints while
-staying non-public.
+The configured Bun cross-language route keeps
+`public_repair_packet = false`. Its `bun_cross_language_advisory_packet.v1`
+carries the route, stop condition and must-not-change constraints. A stronger
+claim for this route requires a separate promotion contract.
+
+For a native TypeScript finding, RIPR-SPEC-0087 and RIPR-SPEC-0088 govern
+the validated `typescript_repair_packet` projection. Incomplete required
+fields keep `repair_packet_ready = false`. The
+[`ts_repair_packet_complete` fixture](../../fixtures/ts_repair_packet_complete/SPEC.md)
+shows the complete case with `repair_packet_ready = true` and
+`authority_boundary = "preview_advisory_only"`.
 
 ### Non-claims
 
@@ -356,21 +358,18 @@ bridge evidence before any credit.
 
 ## Test Mapping
 
-- None yet.
-
-This spec is docs-only. Implementation slices add traceability
-entries when adapter behavior lands; mapping names should follow
-`analysis/typescript-adapter-frameworks`,
-`analysis/typescript-adapter-limitations`, and
-`output/typescript-repair-packet-fail-closed`, alongside the existing
-RIPR-SPEC-0027 fixture corpus and the Bun calibration tests in
-`xtask/src/main.rs`.
+- `crates/ripr/src/analysis/language/typescript/tests.rs::bun_bridge_hint_routes_partial_blob_observer_as_missing_external_oracle`
+  covers the observer limitation on the configured Blob route.
+- `crates/ripr/src/analysis/language/typescript/tests.rs::classify_change_projects_trusted_related_bun_array_buffer_facts_as_advisory_evidence`
+  covers the advisory projection of Rust/TypeScript bridge evidence.
+- RIPR-SPEC-0027 owns the native adapter fixture corpus. A stronger Bun
+  claim requires the independent promotion evidence below.
 
 ## Implementation Mapping
 
 - docs/specs/RIPR-SPEC-0071-typescript-bun-evidence-use-case.md —
   this document.
-- plans/use-case-specs/implementation-plan.md (planned) — the
+- [use-case implementation plan](../../plans/use-case-specs/implementation-plan.md) — the
   "TypeScript adapter" slice: framework-hint extension (`bun test`,
   `node:test`, `assert.*`, `t.*`), the six named limitation
   categories, bounded verify-command inference, and the fail-closed
@@ -386,7 +385,8 @@ RIPR-SPEC-0027 fixture corpus and the Bun calibration tests in
 - Verify-command inference coverage: supported-framework findings
   with a bounded command versus `missing_verify_command`.
 - Repair-packet fail-closed rate: packets refused per missing field;
-  the public-packet emission count must remain zero until a separate
+  the configured Bun cross-language public-packet emission count must remain
+  zero until a separate
   promotion contract is accepted (per the post-0.8.1 decision), not
   merely until the full field contract is satisfiable.
 - Bun grip-state distribution

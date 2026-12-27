@@ -1,0 +1,24 @@
+{
+  "id": "python_method_result_other_class_receiver_no_exposed_credit",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_method_result_other_class_receiver_no_exposed_credit",
+  "vector": "same_named_method_on_a_receiver_from_a_classmethod_returning_another_class_cannot_credit",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+--- a/subject.go
++++ b/subject.go
+@@ -4,1 +4,1 @@
+-	switch n { case 1: return 7; default: return 3 }
++	switch n { case 1: return 8; default: return 3 }

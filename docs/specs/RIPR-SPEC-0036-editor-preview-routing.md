@@ -207,7 +207,16 @@ Invalid language config:
 
 ## Test Mapping
 
-Follow-up behavior work must add or preserve tests for:
+The routing proposal below predates the current diagnostic for a changed
+file in a disabled language. The server now explains why it skipped that
+file. The marker carries no finding from the disabled adapter. Reconcile
+that distinction with the proposed silence requirement before acceptance.
+
+- `crates/ripr/src/lsp/tests.rs::changed_file_of_a_disabled_language_gets_a_not_analyzed_diagnostic`
+- `crates/ripr/src/lsp/tests.rs::typescript_preview_finding_publishes_in_both_profiles_despite_incomplete_packet`
+- `crates/ripr/src/lsp/tests.rs::python_preview_finding_delivery_is_byte_stable_across_profiles`
+
+The original routing plan called for the following checks.
 
 - default Rust behavior with `[languages]` absent;
 - Rust-only behavior with `[languages] enabled = ["rust"]`;

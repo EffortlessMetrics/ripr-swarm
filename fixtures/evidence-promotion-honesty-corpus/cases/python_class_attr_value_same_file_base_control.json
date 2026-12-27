@@ -1,0 +1,20 @@
+{
+  "id": "python_class_attr_value_same_file_base_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_class_attr_value_same_file_base_control",
+  "vector": "class_attribute_read_by_the_tested_method_under_a_same_file_base_keeps_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

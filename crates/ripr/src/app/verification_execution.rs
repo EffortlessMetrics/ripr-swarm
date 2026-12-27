@@ -1145,7 +1145,8 @@ fn atomic_write(path: &Path, contents: &[u8]) -> Result<(), String> {
         let _ = fs::remove_file(&temporary);
         return Err("refusing to overwrite an existing result; remove it or pass a new `--result-json` path".into());
     }
-    fs::rename(&temporary, path).map_err(|error| {
+    crate::atomic_file::replace_retry::rename_replacing(&temporary, path).map_err(|error| {
+        let error = crate::atomic_file::replace_retry::with_holder_hint(path, error);
         let _ = fs::remove_file(&temporary);
         format!("commit result failed: {error}")
     })

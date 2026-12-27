@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::*;
 use crate::domain::{ProbeFamily, StaticLimitKind};
 use crate::mcp::gaps::{GapItem, test_finding};
@@ -80,6 +81,25 @@ fn one_limitation_reads_the_same_on_mcp_hover_and_cli() -> Result<(), String> {
             "CLI next step must equal the MCP recovery for {family:?}/{kind:?}\n{cli}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn python_route_specific_static_limit_matches_on_mcp_and_cli() -> Result<(), String> {
+    let mut finding = test_finding()?;
+    finding.language = Some(crate::domain::LanguageId::Python);
+    finding.static_limit_kind = Some(StaticLimitKind::UnsupportedSyntax);
+    finding.missing = vec![format!(
+        "{} {}",
+        crate::domain::PYTHON_CASE_ID_LIMIT.0,
+        crate::domain::PYTHON_CASE_ID_LIMIT.1
+    )];
+    let mcp_reason = limitation_field(&finding, "reason")?;
+    let mcp_recovery = limitation_field(&finding, "recovery")?;
+    assert_eq!(mcp_reason, crate::domain::PYTHON_CASE_ID_LIMIT.0);
+    assert_eq!(mcp_recovery, crate::domain::PYTHON_CASE_ID_LIMIT.1);
+    let cli = crate::output::human::render_finding(&finding);
+    assert!(cli.contains(&format!("  Next: {mcp_recovery}\n")), "{cli}");
     Ok(())
 }
 
@@ -210,4 +230,23 @@ fn a_ledger_limitation_reads_the_same_in_hover_and_the_code_action_note() {
         note.contains("Boundary: static evidence only; advisory action."),
         "the code-action note keeps its advisory boundary:\n{note}"
     );
+}
+
+/// #18014: removed code in the hover list renders through the shared
+/// `output::markdown::code_span` owner, so a span is delimited by a backtick
+/// run longer than any run in the text, padded when the text starts or ends
+/// with a backtick; text without backticks keeps the single-backtick span.
+#[test]
+fn removed_code_span_cannot_be_ended_early_by_inner_backticks() {
+    assert_eq!(code_span("log.push(total);"), "`log.push(total);`");
+    assert_eq!(
+        code_span("log.push(`total ${x}`);"),
+        "``log.push(`total ${x}`);``"
+    );
+    assert_eq!(code_span("`a`"), "`` `a` ``");
+    assert_eq!(code_span("a``b`c"), "```a``b`c```");
+    assert_eq!(code_span("a\nb"), "`a b`");
+    assert_eq!(code_span(" a "), "`  a  `");
+    assert_eq!(code_span(""), "` `");
+    assert_eq!(code_span("   "), "`   `");
 }

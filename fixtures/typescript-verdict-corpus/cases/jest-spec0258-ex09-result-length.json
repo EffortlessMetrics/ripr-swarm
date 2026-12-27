@@ -1,0 +1,47 @@
+{
+  "case_id": "jest-spec0258-ex09-result-length",
+  "subject_id": "authored-ts-jest-snapshot-effect",
+  "diff": "cases/jest-spec0258-ex09-result-length.diff",
+  "anchor": {
+    "file": "src/enqueue.ts",
+    "line": 2
+  },
+  "edit_kind": "behavior_change",
+  "behavior_family": "side_effect",
+  "test_shape": "jest_expect_tomatchsnapshot_result_length",
+  "hard_case": "The committed length snapshot misses a change to the pushed text.",
+  "truth": {
+    "state": "not_discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "node_modules/.bin/jest --ci --runInBand --no-cache",
+    "toolchain": "Node 24.22.1, Jest 30.5.2, ts-jest 29.4.14, TypeScript 5.9.3. Each edit was applied separately and the whole package was tested with the original snapshots.",
+    "mutants": [
+      {
+        "replacement": "queue.push(\"shipped \" + id);",
+        "mutated_line": null,
+        "outcome": "tests_passed",
+        "failing_test": null,
+        "equivalence_review": "The returned array contains \"shipped 7\" in place of \"sent 7\". Its length stays 1."
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "gap",
+    "acceptable_verdicts": [
+      "gap",
+      "limited"
+    ]
+  },
+  "reasoning": "The test snapshots enqueue([], 7).length. Both versions push one message. Its text changes from \"sent 7\" to \"shipped 7\", but the committed length stays 1 and both tests pass. The strong snapshot checks only the count.",
+  "labeling_observation": {
+    "ripr_commit": "c12f82b5",
+    "full_checkout_verdict": "gap",
+    "full_checkout_classifications": [
+      "weakly_exposed"
+    ],
+    "excerpt_parity": "matched"
+  },
+  "spec_examples": [
+    "RIPR-SPEC-0258#9"
+  ]
+}

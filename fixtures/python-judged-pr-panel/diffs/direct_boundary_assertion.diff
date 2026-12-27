@@ -2,7 +2,14 @@
 +++ b/pricing.py
 @@ -1,4 +1,4 @@
  def apply_discount(amount, threshold):
-     if amount >= threshold:
--        return amount * 0.9
-+        return amount * 0.85
+-    if amount >= threshold:
++    if amount > threshold:
+         return amount * 0.9
      return amount
+--- /dev/null
++++ b/tests/test_pricing.py
+@@ -0,0 +1,4 @@
++from pricing import apply_discount
++
++def test_apply_discount_boundary():
++    assert apply_discount(100, 100) == 90

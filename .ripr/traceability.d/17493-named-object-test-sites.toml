@@ -1,0 +1,4 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+code = ["crates/ripr/src/analysis/language/typescript/named_object_calls.rs", "crates/ripr/src/analysis/language/typescript/named_object_calls/reads.rs", "crates/ripr/src/analysis/language/typescript/named_object_calls/jest_mapper.rs"]
+tests = ["crates/ripr/tests/typescript_named_object_calls.rs::named_member_calls_preserve_the_registration_without_oracle_credit", "crates/ripr/tests/typescript_named_object_calls.rs::unrelated_and_replaced_named_bindings_supply_no_test_site"]

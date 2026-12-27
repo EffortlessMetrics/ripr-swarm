@@ -1,0 +1,11 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -2,6 +2,6 @@ pub struct Filler;
+ 
+ impl Filler {
+     pub fn fill(&self, n: u32, out: &mut Vec<u32>) {
+-        out.push(n + 1);
++        out.push(n + 2);
+     }
+ }

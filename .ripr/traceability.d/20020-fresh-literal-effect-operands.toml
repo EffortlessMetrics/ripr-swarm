@@ -1,0 +1,14 @@
+# Registers the owner-independent operand refusal for the whole-object effect observer (#20020) under RIPR-SPEC-0228.
+[[extend]]
+id = "RIPR-SPEC-0228"
+code = [
+  "crates/ripr/src/analysis/classify/reveal.rs",
+  "crates/ripr/src/analysis/classify/reveal/owner_independent_operands.rs",
+]
+fixtures = [
+  "fixtures/rust_effect_observer_fresh_literal_operands",
+]
+tests = [
+  "crates/ripr/src/analysis/classify/reveal/owner_independent_operands/tests.rs::literal_values_and_fresh_literal_locals_are_owner_independent",
+  "crates/ripr/src/analysis/classify/reveal/owner_independent_operands/tests.rs::any_value_that_may_hold_the_owner_state_keeps_the_plain_verdict",
+]

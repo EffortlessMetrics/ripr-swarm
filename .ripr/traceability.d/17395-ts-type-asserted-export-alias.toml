@@ -1,0 +1,16 @@
+# Registers the type-asserted const export alias tests and fixture (#17395) under RIPR-SPEC-0095 and the honesty corpus (RIPR-SPEC-0108).
+[[extend]]
+id = "RIPR-SPEC-0095"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/export_value_alias_tests.rs::a_type_asserted_const_alias_relates_like_an_explicit_rename",
+  "crates/ripr/src/analysis/language/typescript/tests/export_value_alias_tests.rs::an_alias_of_a_let_or_derived_binding_stays_unrelated",
+]
+fixtures = [
+  "fixtures/typescript_type_asserted_export_alias",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_type_asserted_export_alias",
+]

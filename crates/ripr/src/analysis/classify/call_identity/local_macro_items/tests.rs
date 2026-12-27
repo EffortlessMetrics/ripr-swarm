@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::call_identity"))]
 use super::local_macros_cannot_rebind_path_root;
 
 const ITOA_TESTS: &str = r#"

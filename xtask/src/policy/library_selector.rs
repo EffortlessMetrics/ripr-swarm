@@ -111,13 +111,28 @@ fn attribute_text(attr: &ast::Attr) -> String {
 /// The value of one whitespace-free `cfg` predicate in a test build on this
 /// host, or `None` when it is not understood here. Only `test` and the host
 /// family and operating system are understood, alone or under `not(..)`:
-/// selectors are resolved for the host that runs the local build.
+/// selectors are resolved for the host that runs the local build. The
+/// `RIPR_LIB_TEST_AREAS` gate and its `ripr_lib_tests` cfg are read as the
+/// ordinary build sees them.
 fn host_cfg_value(predicate: &str) -> Option<bool> {
     if let Some(inner) = predicate
         .strip_prefix("not(")
         .and_then(|rest| rest.strip_suffix(')'))
     {
         return host_cfg_value(inner).map(|value| !value);
+    }
+    // The ordinary build never sets the partial lib-test cfgs (#17707):
+    // `RIPR_LIB_TEST_AREAS` is a local, opt-in narrowing, so no area is
+    // skipped and the crate's partial-build lint allowance is inactive.
+    if predicate == "ripr_lib_tests" {
+        return Some(false);
+    }
+    if predicate
+        .strip_prefix("ripr_lib_test_skip=\"")
+        .and_then(|rest| rest.strip_suffix('"'))
+        .is_some_and(|area| !area.is_empty() && !area.contains(['"', '(', ')', ',']))
+    {
+        return Some(false);
     }
     match predicate {
         "test" => Some(true),
@@ -504,6 +519,36 @@ mod tests {
             tests == expected,
             format!("punctuated lint cfg_attr: {tests:?}"),
         )
+    }
+
+    /// The `RIPR_LIB_TEST_AREAS` area gate (#17707) is true in the ordinary
+    /// build, and the crate's partial-build lint allowance is lint-only, so
+    /// neither stops a selector from resolving. A module present only in a
+    /// partial build is absent from the ordinary one.
+    #[test]
+    fn a_lib_test_area_gate_reads_as_the_ordinary_build() -> Result<(), String> {
+        let expected = Some(vec![
+            "outer::inner::tests::first".to_string(),
+            "outer::inner::tests::nested::second".to_string(),
+        ]);
+        let gated = format!("#![cfg(not(ripr_lib_test_skip = \"outer\"))]\n{INNER}");
+        let workspace = layout("lib-test-area-gate", &gated)?;
+        workspace.write(
+            "crates/a/src/lib.rs",
+            "#![forbid(unsafe_code)]\n#![cfg_attr(ripr_lib_tests, warn(missing_docs))]\npub mod outer;\n",
+        )?;
+        let tests = resolve_in_source(workspace.root(), SELECTOR);
+        require(tests == expected, format!("area gate: {tests:?}"))?;
+        for absent in [
+            "#![cfg(ripr_lib_tests)]",
+            "#![cfg(ripr_lib_test_skip = \"outer\")]",
+            "#![cfg(not(ripr_lib_test_skip = \"a,b\"))]",
+        ] {
+            let workspace = layout("lib-test-area-absent", &format!("{absent}\n{INNER}"))?;
+            let tests = resolve_in_source(workspace.root(), SELECTOR);
+            require(tests.is_none(), format!("{absent} resolved: {tests:?}"))?;
+        }
+        Ok(())
     }
 
     /// Each of these is a stale or not-understood pointer. None may resolve:

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 #[test]
 fn canonical_identity_divergence_matrix_is_pinned_for_gate_and_delta() {
     use super::canonical_identity_divergence as div;
@@ -14,6 +15,7 @@ fn canonical_identity_divergence_matrix_is_pinned_for_gate_and_delta() {
 use super::{
     BaselineDeltaInput, PreparedAnalysisScope, absence_not_evaluated_reason,
     build_baseline_delta_report, render_baseline_delta_json, render_baseline_delta_markdown,
+    reported_gap_absence_not_evaluated_reason,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1229,6 +1231,35 @@ fn baseline_delta_markdown_renders_document_complete_line_only_when_bounded() {
 }
 
 #[test]
+fn baseline_delta_markdown_discloses_in_tree_only_workspace_inputs() {
+    // #10166: a gate decision admitted on in-tree inputs only carries
+    // `workspace_inputs_compared` in its scope; the delta shows it in the human
+    // surface (the JSON propagates the scope verbatim). The same-machine route
+    // carries no such line.
+    let render = |extra: &str| {
+        let current = format!(
+            r#"{{"schema_version": "0.1", "decisions": [], "analysis_scope": {{"scope": "rust_workspace_complete", "run_status": "complete"{extra}}}}}"#
+        );
+        render_baseline_delta_markdown(&build_baseline_delta_report(BaselineDeltaInput {
+            root: ".".to_string(),
+            baseline_path: "baseline.json".to_string(),
+            current_gate_decision_path: "current.json".to_string(),
+            baseline_json: Ok(r#"{"schema_version": "0.1", "entries": []}"#.to_string()),
+            current_gate_decision_json: Ok(current),
+        }))
+    };
+    let admitted = render(
+        r#", "workspace_inputs_compared": "in_tree_only", "workspace_inputs_note": "Cargo setup outside the checkout was not compared.""#,
+    );
+    assert!(
+        admitted.contains("Workspace inputs compared (propagated from the current run): `in_tree_only`. Cargo setup outside the checkout was not compared."),
+        "{admitted}"
+    );
+    let control = render("");
+    assert!(!control.contains("Workspace inputs compared"), "{control}");
+}
+
+#[test]
 fn zero_status_withholds_achieved_over_self_produced_limited_delta() -> Result<(), String> {
     // Issue #6257: the existing #5251/#6095 guard becomes reachable on
     // self-produced deltas. An all-clear delta built from a limited
@@ -2247,6 +2278,45 @@ fn absence_predicate_covers_scope_edge_cases() {
     assert!(reason(&scope(json!({"unevaluated_seams": 0})), Some("src/a.rs")).is_none());
     assert!(reason(&scope(json!({"unevaluated_seams": "1"})), Some("src/a.rs")).is_some());
     assert!(reason(&scope(json!({"cap_omitted_seams": 1})), Some("src/a.rs")).is_some());
+    // #18050: strongly gripped policy omissions were evaluated, so they
+    // alone do not block resolution; any other policy omission still does,
+    // and a malformed or overstated strong count establishes nothing.
+    assert!(reason(&scope(json!({"omitted_by_policy": 3})), Some("src/a.rs")).is_some());
+    assert!(
+        reason(
+            &scope(json!({"omitted_by_policy": 3, "strongly_gripped_omitted_seams": 3})),
+            Some("src/a.rs")
+        )
+        .is_none()
+    );
+    assert!(
+        reason(
+            &scope(json!({"omitted_by_policy": 3, "strongly_gripped_omitted_seams": 2})),
+            Some("src/a.rs")
+        )
+        .is_some_and(|r| r.contains("`omitted_by_policy` > 0"))
+    );
+    assert!(
+        reason(
+            &scope(json!({"omitted_by_policy": 1, "strongly_gripped_omitted_seams": 2})),
+            Some("src/a.rs")
+        )
+        .is_some_and(|r| r.contains("more `strongly_gripped_omitted_seams`"))
+    );
+    assert!(
+        reason(
+            &scope(json!({"omitted_by_policy": 3, "strongly_gripped_omitted_seams": "3"})),
+            Some("src/a.rs")
+        )
+        .is_some_and(|r| r.contains("malformed `strongly_gripped_omitted_seams`"))
+    );
+    assert!(
+        reason(
+            &scope(json!({"cap_omitted_seams": 1, "omitted_by_policy": 3, "strongly_gripped_omitted_seams": 3})),
+            Some("src/a.rs")
+        )
+        .is_some_and(|r| r.contains("`cap_omitted_seams` > 0"))
+    );
     assert!(
         reason(
             &scope(json!({"absent_changed_files": ["src/a.rs"]})),
@@ -2452,4 +2522,96 @@ fn fixture_path(repo_root: &Path, path: &Path) -> String {
         Ok(relative) => relative.to_string_lossy().replace('\\', "/"),
         Err(_) => path.to_string_lossy().replace('\\', "/"),
     }
+}
+
+#[test]
+fn a_reported_gap_reads_judged_policy_omissions_as_evaluated_and_nothing_else() {
+    // #17596: the two forms of the predicate differ only on policy omissions
+    // ripr judged.
+    let scope = |edit: fn(&mut Value)| {
+        let mut scope = json!({
+            "scope": "diff_scoped_changed_files",
+            "cap_omitted_seams": 0,
+            "omitted_by_policy": 1,
+            "changed_files": ["src/a.rs"],
+            "changed_production_files": ["src/a.rs"]
+        });
+        edit(&mut scope);
+        scope
+    };
+    let baseline = |scope: &Value| {
+        absence_not_evaluated_reason(&PreparedAnalysisScope::new(Some(scope)), Some("src/a.rs"))
+    };
+    let reported = |scope: &Value| {
+        reported_gap_absence_not_evaluated_reason(
+            &PreparedAnalysisScope::new(Some(scope)),
+            "src/a.rs",
+        )
+    };
+    let judged = scope(|_| {});
+    assert!(baseline(&judged).is_some());
+    assert_eq!(reported(&judged), None);
+
+    let refused: [fn(&mut Value); 7] = [
+        |scope| scope["static_limited_omitted_seams"] = json!(1),
+        |scope| scope["static_limited_omitted_seams"] = json!("1"),
+        |scope| scope["omitted_by_policy"] = json!("1"),
+        |scope| scope["cap_omitted_seams"] = json!(1),
+        |scope| scope["unevaluated_seams"] = json!(1),
+        |scope| scope["parser_declined_files"] = json!(["src/a.rs"]),
+        |scope| scope["changed_production_files"] = json!(["src/b.rs"]),
+    ];
+    for (index, edit) in refused.into_iter().enumerate() {
+        let scope = scope(edit);
+        assert!(reported(&scope).is_some(), "case {index}: {scope}");
+    }
+    let mut undisclosed = scope(|_| {});
+    if let Some(object) = undisclosed.as_object_mut() {
+        object.remove("omitted_by_policy");
+    }
+    assert!(reported(&undisclosed).is_some());
+    assert!(
+        reported_gap_absence_not_evaluated_reason(&PreparedAnalysisScope::new(None), "src/a.rs")
+            .is_some()
+    );
+}
+
+/// #18061: `baseline diff` binds the canonical delta to the producer subject
+/// its gate decision recorded, and falls back to the checkout's HEAD (no base
+/// claim) when the decision has none or does not parse.
+#[test]
+fn baseline_causal_subject_reads_the_gate_decision_producer_subject() {
+    use crate::app::causal_projection::CausalDeltaSubject;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let decision = serde_json::json!({
+        "subject": {"inputs": {"pr_guidance": {"producer_subject": {
+            "base_sha": "1111111111111111111111111111111111111111",
+            "head_sha": "2222222222222222222222222222222222222222"
+        }}}}
+    })
+    .to_string();
+    assert_eq!(
+        super::baseline_causal_subject(root, Ok(&decision)),
+        Some(CausalDeltaSubject::new(
+            "2222222222222222222222222222222222222222",
+            Some("1111111111111111111111111111111111111111".to_string()),
+        ))
+    );
+    let fallback = CausalDeltaSubject::checkout_head(root);
+    // Non-vacuous: the fallback is this checkout's real HEAD with no base
+    // claim, so the equalities below cannot pass as `None == None`.
+    let head = crate::git::run_git(root, &["rev-parse", "HEAD"])
+        .map(|out| out.trim().to_string())
+        .unwrap_or_default();
+    assert_eq!(fallback, Some(CausalDeltaSubject::new(head, None)));
+    let no_subject = serde_json::json!({"subject": {"inputs": {}}}).to_string();
+    assert_eq!(
+        super::baseline_causal_subject(root, Ok(&no_subject)),
+        fallback
+    );
+    let unreadable = "read failed".to_string();
+    assert_eq!(
+        super::baseline_causal_subject(root, Err(&unreadable)),
+        fallback
+    );
 }

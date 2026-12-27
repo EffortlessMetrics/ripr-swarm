@@ -1,0 +1,37 @@
+{
+  "schema_version": "0.1",
+  "kind": "python_judged_panel_replay_record",
+  "spec": "RIPR-SPEC-0092",
+  "case_id": "sqlalchemy-getitem-negative-index-boundary",
+  "source_envelope": "fixtures/python-judged-pr-panel/scaled-judged.json",
+  "row_kind": "carryover",
+  "expected_direction": "should_limit",
+  "binary": {
+    "version": "ripr 0.11.0 (9fab5c50dd8fa9a773f56d22dbf80444561a8f08)",
+    "version_token": "0.11.0",
+    "sha256": "5dcb273fecdb0c77699986760877b23c300dbd4a05b8e6854991a7f8c49043ea"
+  },
+  "diff": {
+    "path": "fixtures/python-eval-sweep/diffs/sqlalchemy.diff",
+    "sha256": "cfec0ed0c5817b131769c976b2cc2ebf635c5d8471403f0b0d7b1e9dce0e8bcc"
+  },
+  "anchor": null,
+  "config": {
+    "source": "replay_harness_language_enablement_otherwise_defaults",
+    "sha256": "685c3a273df2e19fe99fe659fbc55fb115457471d3a8b8ae559b1b7eeb4a07c1"
+  },
+  "workspace": null,
+  "command": null,
+  "outcome": {
+    "kind": "not_run",
+    "reason": "row declares no anchor file (carryover/historical row); replaying it would invent a subject"
+  },
+  "comparison": {
+    "kind": "comparison_unavailable",
+    "outcome": "not_run"
+  },
+  "reconstruction": null,
+  "source_only_candidates": true,
+  "authority_boundary": "review_advisory_only",
+  "accepted_judgment_modified": false
+}

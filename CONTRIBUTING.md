@@ -269,6 +269,16 @@ The preflight output identifies its evidence reset; ordinary `setup:check` and
 the standalone report remain read-only and preserve existing receipts. Failure
 to start Node or to invalidate the named files is not a completed setup attempt.
 
+If setup stops at `Resolving version` with `AggregateError`, check
+`editor_host_acquisition` in `npm run setup:check`. The report distinguishes
+general proxy settings (`proxy_configured`) from the npm variables the locked
+VS Code downloader reads (`npm_proxy_configured`). If your network requires
+a proxy, confirm that the npm script receives the approved `npm_config_https_proxy`
+or `npm_config_proxy` setting for the update and download hosts. Check your
+network's bypass rules and certificate requirements before changing settings.
+Keep proxy URLs and credentials out of logs. Rerun `setup:verify-editor`
+to check the connection and host. Setup does not change proxy settings.
+
 ### Explicit full-development validation
 
 On a prepared Linux source checkout, the opt-in coordinator invokes the existing
@@ -391,18 +401,28 @@ blockers when performing that explicit verification.
    `precommit`, or required merge qualification. Other edits still need their
    applicable checks, and hosted required CI remains authoritative for merge.
 
-4. For focused Rust product work, start with the
-   [package, target, and feature selection examples](docs/TESTING.md#focused-local-iteration).
-   For workspace-wide compilation feedback, run:
+4. For focused Rust product work, use the memory-safe route first: select the
+   package, target and features with the
+   [focused local iteration examples](docs/TESTING.md#focused-local-iteration),
+   for example `cargo test -p ripr --test <name> <filter>`. Integration targets
+   like this are the low-memory option. Run the local gate with
+   `cargo xtask check-fast` (see
+   [its scope](docs/TESTING.md#focused-local-iteration)). It is narrower than
+   the workspace commands, but on a `ripr` change its Clippy step still runs
+   `cargo clippy -p ripr --all-targets`, which type-checks `ripr`'s test
+   targets; its peak memory has not been measured.
+
+   Avoid `--lib`, `--all-targets` and `--workspace` builds unless you have
+   enough memory available at build time. The unit-test build of the `ripr`
+   library peaks around 13-14 GB RSS, so a 16 GB machine with other programs
+   open can still fail.
+
+   Run the workspace-wide compilation feedback and then the full test suite when you
+   have well over 14 GB of memory available or are reproducing what CI does. These are
+   slower and compile more of the workspace, including test-only code:
 
    ```bash
    cargo check --workspace --all-targets
-   ```
-
-   Once that passes, run the full test suite — it is slower and compiles
-   more of the workspace, including test-only code:
-
-   ```bash
    cargo test --workspace
    ```
 
@@ -758,6 +778,39 @@ Long-running Codex Goals campaigns should follow
 [Codex Goals](docs/CODEX_GOALS.md), [Implementation campaigns](docs/IMPLEMENTATION_CAMPAIGNS.md),
 and the [Scoped PR contract](docs/SCOPED_PR_CONTRACT.md).
 
+## Getting a PR merged
+
+`main` lands through the merge queue with squash. To merge:
+
+1. Keep both claim lines from the PR template in the body, with real values:
+   `Governing issue or accepted claim: #N` and
+   `Acceptance delta (one sentence): ...`.
+2. Mark the PR Ready. Let the bot reviewers finish and resolve every review
+   thread, bot threads included: an unresolved thread fails the request. Then
+   post a `COMMENT` review on the current head whose first line is exactly
+   `SOURCE_REVIEW_READY` or `REVIEW_READY`, with no later line that states a
+   disposition ([review marker](docs/MERGE_FLOW.md#review-marker-read-by-admission)).
+   Admission counts it only from a repository owner, member or collaborator.
+3. Apply the `merge-ready` label. This requests `Ripr Rust Small Result`;
+   marking Ready does not. After a push, post a new review for the new head,
+   then remove and re-apply the label.
+4. When that check is green and a `REVIEW_READY` review is posted for the same
+   head, add the PR to the merge queue. The queue qualifies the merged result
+   and squashes it.
+
+The PR branch must be in `EffortlessMetrics/ripr-swarm`. You can open a pull
+request from a fork and have it reviewed, but it cannot pass
+`Ripr Rust Small Result`, whoever applies the label. To land that work, ask a
+maintainer to put the commits on a branch in this repository and open the PR
+from there. If your branch is here but you cannot label or enqueue, ask a
+maintainer to do steps 2 to 4.
+
+A PR that is not docs-only may change at most 160 files and 3,700 lines
+(additions plus deletions), not counting declared generated files. Docs-only is
+decided by `routed-rust.yml`; a change to `CHANGELOG.md`, a Cargo manifest or
+`docs/OUTPUT_SCHEMA.md`, for example, is not docs-only. See
+[merge flow](docs/MERGE_FLOW.md) for the full procedure and its exceptions.
+
 ## Required Rust Gates
 
 For one complete local review and package pass, run `cargo xtask ci-full`. It
@@ -785,12 +838,13 @@ cargo xtask goldens check
 cargo xtask test-oracle-report
 cargo xtask dogfood
 cargo xtask metrics # advisory
+# Full-suite builds need well over 14 GB of memory available (the ripr library unit-test build peaks ~13-14 GB RSS), or CI; see step 4.
 cargo check --workspace --all-targets
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo doc --workspace --no-deps
 cargo package -p ripr --list
-cargo publish -p ripr --dry-run
+cargo xtask publish-dry-run
 cargo xtask check-static-language
 cargo xtask check-no-panic-family
 cargo xtask check-file-policy
@@ -814,6 +868,12 @@ cargo xtask check-dependencies
 cargo xtask check-process-policy
 cargo xtask check-network-policy
 ```
+
+On a host with about 15 GB of memory, the whole `ripr` lib test target needs an
+8 GB swap file. Without swap, you can build one area at a time with
+`RIPR_LIB_TEST_AREAS=<module path>`. Start each new `#[cfg(test)]` module file
+with its area gate. `cargo xtask check-architecture` prints the exact line. See
+[lib unit tests on a small host](docs/agent-context/validation.md#lib-unit-tests-on-a-small-host).
 
 When the worktree is intentionally dirty during local review, Cargo packaging
 commands may require `--allow-dirty`. A branch is not ready to merge until the

@@ -1,0 +1,86 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/literal_row_short_circuit_operand/input
+
+Summary: 2 changed behavior(s) checked: 0 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 2 propagation_unknown, 0 static_unknown; 2 of 2 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
+
+Shared evidence and guidance
+  E1 [findings 1, 2]: reach yes: Related tests appear to reach over2: the_other_operand_is_false
+  E2 [findings 1, 2]: observation yes: A related test observes a value or effect near the changed behavior
+  E3 [findings 1, 2]: discriminator not established (propagation_unknown); related oracle: Strong oracle found: exact value or pattern assertion
+  E4 [findings 1, 2]: related test tests/gate.rs:4 the_other_operand_is_false uses strong exact value oracle: assert_eq!(over2(10, 10), false);
+  E5 [findings 1, 2]: source assertion argument value false at line 5
+  E6 [findings 1, 2]: source function argument value a = 10 at line 5
+  E7 [findings 1, 2]: source function argument value b = 10 at line 5
+  N1 [findings 1, 2]: Trace the changed value to its output or effect, and inspect what the related test actually checks. If it has an assertion, inspect exactly what that assertion observes. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
+
+Finding 1: NOTE ./src/lib.rs:2
+  id: probe:src_lib.rs:predicate:612b8b3b
+Changed
+  before: a > 10 && b > 10
+  after:  a >= 10 && b > 10
+Change type
+  a condition or comparison changed
+  family: predicate
+  delta:  control (changes which code path runs)
+  owner:  src/lib.rs::over2
+  gap id (for scripts): gap:rust:src/lib.rs:over2:predicate_boundary:predicate:a==10_b>10
+Static exposure
+  propagation_unknown (note, confidence 0.66)
+Evidence
+  shared evidence: E1
+  - infection yes: Detected test input literal matching changed boundary: 10
+  - propagation unknown: Propagation is not statically obvious from syntax-first analysis
+  shared evidence: E2, E3, E4, E5, E6, E7
+Weakness
+  - ripr could not follow the changed value to something a test can check (a return value or side effect)
+Stop reasons:
+  - ripr could not tell whether the changed value flows to something a test observes (propagation_evidence_unknown)
+    Next: Assert on the value the change flows into (the return value or an observable field), not only on success.
+Next step
+  shared guidance: N1
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/literal_row_short_circuit_operand/input --diff <cwd>/fixtures/literal_row_short_circuit_operand/diff.patch --mode fast probe:src_lib.rs:predicate:612b8b3b
+  ripr context --root <cwd>/fixtures/literal_row_short_circuit_operand/input --diff <cwd>/fixtures/literal_row_short_circuit_operand/diff.patch --mode fast --at probe:src_lib.rs:predicate:612b8b3b
+
+Finding 2: NOTE ./src/lib.rs:2
+  id: probe:src_lib.rs:return_value:0180f829
+Changed
+  before: a > 10 && b > 10
+  after:  a >= 10 && b > 10
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  src/lib.rs::over2
+  gap id (for scripts): gap:rust:src/lib.rs:over2:return_value:return_value:a>=10_b>10
+Static exposure
+  propagation_unknown (note, confidence 0.66)
+Evidence
+  shared evidence: E1
+  - infection yes: Reachable tests can plausibly activate this changed behavior
+  - propagation unknown: Propagation unknown: no observed call establishes a changed return through the Boolean gate `b > 10`
+  shared evidence: E2, E3
+  - local flow reaches returned value: a >= 10 && b > 10 (line 2)
+  shared evidence: E4, E5, E6, E7
+Weakness
+  - ripr could not follow the changed value to something a test can check (a return value or side effect)
+Stop reasons:
+  - ripr could not tell whether the changed value flows to something a test observes (propagation_evidence_unknown)
+    Next: Assert on the value the change flows into (the return value or an observable field), not only on success.
+Next step
+  shared guidance: N1
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/literal_row_short_circuit_operand/input --diff <cwd>/fixtures/literal_row_short_circuit_operand/diff.patch --mode fast probe:src_lib.rs:return_value:0180f829
+  ripr context --root <cwd>/fixtures/literal_row_short_circuit_operand/input --diff <cwd>/fixtures/literal_row_short_circuit_operand/diff.patch --mode fast --at probe:src_lib.rs:return_value:0180f829

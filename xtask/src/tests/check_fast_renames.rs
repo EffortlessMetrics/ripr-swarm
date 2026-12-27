@@ -140,7 +140,13 @@ fn renamed_output_paths_still_select_goldens() -> Result<(), String> {
     for (from, to, selected) in [
         (
             "crates/ripr/src/output/moved.rs",
+            "crates/ripr/src/cli/moved.rs",
+            true,
+        ),
+        // #19956: production analysis source selects goldens too.
+        (
             "crates/ripr/src/analysis/moved.rs",
+            "crates/ripr/src/cli/moved.rs",
             true,
         ),
         (

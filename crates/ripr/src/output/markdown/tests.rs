@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 
 /// #15302: a Python record's project-relative verify command runs from

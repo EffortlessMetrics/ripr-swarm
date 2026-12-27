@@ -1,0 +1,24 @@
+{
+  "id": "rust_whole_value_earlier_let_mixed_pin_cannot_promote",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/whole_value_earlier_let_mixed_pin",
+  "vector": "old_field_line_read_through_the_new_earlier_let_matches_a_pin_neither_version_computes",
+  "probe_family": "field_construction",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

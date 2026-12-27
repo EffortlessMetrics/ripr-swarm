@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_throw_snapshot_boundary.rs|Command::new|1|typescript-preview|#18988 runs the worktree-built ripr CLI on temporary TypeScript fixtures to check throw assertions at the boundary without a shell, network access or edits to user files.

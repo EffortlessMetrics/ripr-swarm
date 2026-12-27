@@ -1,20 +1,11 @@
-//! Regression feedback (RIPR-SPEC-0092, #3680): scans the derived panel
-//! report for **confirmed over-credits** — anchored, current, adjudicated
-//! rows where two independent roles agreed the verdict `exposed` while
-//! deciding `false_exposed` true on a `should_gap` or `should_limit` row —
-//! and stages deterministic proposal documents with full provenance under
-//! `target/ripr/python-judged-panel/feedback/`.
-//!
-//! The staging is deliberately the whole capability: proposals never write
-//! the evidence-promotion corpus and never change analyzer behaviour. Each
-//! proposal carries the promotion recipe — extract a minimal *regular*
-//! fixture (with golden `expected/check.json`; manifest-only fixture dirs are
-//! rejected by the SPEC-0108 meta-gate) reproducing the row's false-promotion
-//! shape, add the corpus case with `must_not_promote` assertions, and run
-//! `cargo xtask check-evidence-promotion-honesty`. A promotion case that
-//! fails that gate means the analyzer genuinely over-promotes, and the
-//! analyzer fix lands in the same PR.
+//! Regression feedback for the Python judged panel (RIPR-SPEC-0092).
+//! A completed current replay and an independent adjudication identify
+//! confirmed over-credits, wrong targets, invalid verification commands and
+//! promoted limitations. Each family produces a review proposal with the
+//! source and judgment provenance and a repair recipe for its authority.
+//! The command writes only the tool-owned feedback directory.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -25,7 +16,7 @@ use crate::python_judged_panel_replay::stable_case_slug;
 use crate::python_judged_panel_report::{RenderedReport, build_report_at};
 
 const SPEC: &str = "RIPR-SPEC-0092";
-const FEEDBACK_SCHEMA_VERSION: &str = "0.1";
+const FEEDBACK_SCHEMA_VERSION: &str = "0.2";
 const FEEDBACK_INDEX_KIND: &str = "python_judged_panel_feedback_index";
 const FEEDBACK_PROPOSAL_KIND: &str = "python_judged_panel_feedback_proposal";
 const FEEDBACK_OUT_DIR: &str = "target/ripr/python-judged-panel/feedback";
@@ -72,17 +63,18 @@ pub(crate) fn run_feedback(args: &[String]) -> Result<(), String> {
     if check {
         verify_staged(out_path, &staged)?;
         println!(
-            "python-judged-panel feedback --check: staged proposals match (confirmed_over_credits={})",
+            "python-judged-panel feedback --check: {} staged proposal(s) match (confirmed_over_credits={})",
+            staged.proposal_files.len(),
             staged.confirmed_over_credits
         );
         return Ok(());
     }
     write_staging(out_path, &staged)?;
     println!(
-        "python-judged-panel feedback: staged {} proposal(s) for {} confirmed over-credit(s) under `{}`\nproposals never write the corpus; promote via the recipe in each proposal (fixture extraction + must_not_promote assertions + cargo xtask check-evidence-promotion-honesty)\nrerun: {RERUN}",
+        "python-judged-panel feedback: staged {} proposal(s) under `{}` ({} confirmed over-credit(s))\nproposals are advisory; each recipe names the authority responsible for its failure family\nrerun: {RERUN}",
         staged.proposal_files.len(),
-        staged.confirmed_over_credits,
-        out_path.display()
+        out_path.display(),
+        staged.confirmed_over_credits
     );
     Ok(())
 }
@@ -115,8 +107,7 @@ pub(crate) fn derive_feedback(
         None,
     )?;
     let value = parse_report(&report)?;
-    let proposals = confirmed_over_credits(&value)?;
-    derive_staging(&proposals)
+    derive_staging(&value)
 }
 
 fn parse_report(report: &RenderedReport) -> Result<Value, String> {
@@ -124,42 +115,94 @@ fn parse_report(report: &RenderedReport) -> Result<Value, String> {
         .map_err(|error| format!("parse derived panel report: {error}"))
 }
 
-/// One proposal per confirmed over-credit, in stable case-id order.
-fn confirmed_over_credits(report: &Value) -> Result<Vec<Value>, String> {
-    let mut proposals = Vec::new();
-    for case in report["cases"].as_array().into_iter().flatten() {
-        let adjudication = &case["adjudication"];
-        let replay = &case["replay"];
-        let direction = case["expected_direction"].as_str().unwrap_or("?");
-        let confirmed = adjudication["state"].as_str() == Some("adjudicated")
-            && adjudication["verdict"].as_str() == Some("exposed")
-            && adjudication["false_exposed"].as_str() == Some("true")
-            && OVER_CREDIT_DIRECTIONS.contains(&direction)
-            && replay["identity_current"].as_bool() == Some(true)
-            // A confirmed over-credit rests on a completed comparison: a
-            // not_run (or partial/failed/timed_out) record carries no
-            // candidate evidence to confirm (round-1 review).
-            && replay["outcome"].as_str() == Some("complete");
-        if !confirmed {
-            continue;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FailureFamily {
+    OverCredit,
+    WrongTarget,
+    InvalidCommand,
+    LimitationPromotion,
+}
+
+impl FailureFamily {
+    const ALL: [Self; 4] = [
+        Self::OverCredit,
+        Self::WrongTarget,
+        Self::InvalidCommand,
+        Self::LimitationPromotion,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::OverCredit => "over_credit",
+            Self::WrongTarget => "wrong_target",
+            Self::InvalidCommand => "invalid_command",
+            Self::LimitationPromotion => "limitation_promotion",
         }
-        let case_id = case["case_id"]
-            .as_str()
-            .ok_or_else(|| format!("derived report case carries no case id: {case}"))?;
-        proposals.push(json!({
-            "schema_version": FEEDBACK_SCHEMA_VERSION,
-            "kind": FEEDBACK_PROPOSAL_KIND,
-            "spec": SPEC,
-            "case_id": case_id,
-            "authority_boundary": AUTHORITY_BOUNDARY,
-            "confirmed_over_credit": {
-                "verdict": adjudication["verdict"].clone(),
-                "false_exposed": adjudication["false_exposed"].clone(),
-                "roles": adjudication["roles"].clone(),
-                "expected_direction": case["expected_direction"].clone(),
-                "row_kind": case["row_kind"].clone(),
-                "behavior_family": case["behavior_family"].clone(),
-            },
+    }
+
+    fn confirmed(self, case: &Value) -> bool {
+        let decision = &case["adjudication"];
+        let direction = case["expected_direction"].as_str().unwrap_or_default();
+        let over_credit = decision["verdict"] == "exposed" && decision["false_exposed"] == "true";
+        match self {
+            Self::OverCredit => OVER_CREDIT_DIRECTIONS.contains(&direction) && over_credit,
+            Self::WrongTarget => decision["wrong_target"] == "true",
+            Self::InvalidCommand => decision["invalid_command"] == "true",
+            Self::LimitationPromotion => {
+                direction == "should_limit"
+                    && (over_credit || decision["false_actionable"] == "true")
+            }
+        }
+    }
+
+    fn recipe(self) -> Value {
+        match self {
+            Self::OverCredit => json!({
+                "step_1": "extract a minimal self-contained REGULAR fixture (with golden expected/check.json) reproducing this row's false-promotion shape; retain origin, available revision, and semantic assumptions, and use the retained diff at provenance diff_path as the extraction source — manifest-only fixture dirs are rejected by the SPEC-0108 meta-gate",
+                "step_2": "add a corpus case as fixtures/evidence-promotion-honesty-corpus/cases/<id>.json with assertions [\"must_not_promote\"] (plus expected_finding_count where the shape pins one)",
+                "step_3": "run cargo xtask check-evidence-promotion-honesty — it must pass; a failing promotion case means the analyzer genuinely over-promotes and the analyzer fix lands in this same PR",
+                "step_4": "re-bless affected goldens in the same PR with zero unexplained drift",
+                "controls": "demonstrate the regression fails before and passes after the repair, with positive and negative controls; add property or metamorphic variants where useful",
+            }),
+            Self::WrongTarget => json!({
+                "step_1": "file or link an owner-identity repair issue with the independently confirmed wrong target and its source anchor",
+                "step_2": "retain a fixture where the wrong owner receives no credit and a matched control that names the correct owner",
+                "controls": "compare the selected target against the adjudicated identity before and after the repair",
+            }),
+            Self::InvalidCommand => json!({
+                "step_1": "route the invalid command to the command-generation or verification owner and preserve the command and confirmed failure",
+                "step_2": "run the repaired printed command in the intended project and demonstrate that it selects the named test",
+                "controls": "retain a valid command and a refusal when no supported command or target can be established",
+            }),
+            Self::LimitationPromotion => json!({
+                "step_1": "record the required limitation and the independently confirmed exposure or actionable claim on this should_limit row",
+                "step_2": "pin the limitation in a regular fixture and add its must_not_promote control under RIPR-SPEC-0108",
+                "controls": "keep a matched supported example and run cargo xtask check-evidence-promotion-honesty",
+            }),
+        }
+    }
+}
+
+fn proposal(report: &Value, case: &Value, family: FailureFamily) -> Value {
+    let adjudication = &case["adjudication"];
+    let replay = &case["replay"];
+    let mut proposal = json!({
+        "schema_version": FEEDBACK_SCHEMA_VERSION,
+        "kind": FEEDBACK_PROPOSAL_KIND,
+        "spec": SPEC,
+        "case_id": case["case_id"],
+        "failure_family": family.name(),
+        "authority_boundary": AUTHORITY_BOUNDARY,
+        "confirmed_judgment": {
+            "verdict": adjudication["verdict"],
+            "roles": adjudication["roles"],
+            "wrong_target": adjudication["wrong_target"],
+            "invalid_command": adjudication["invalid_command"],
+            "false_actionable": adjudication["false_actionable"],
+            "false_exposed": adjudication["false_exposed"],
+            "expected_direction": case["expected_direction"],
+            "limitation_quality": adjudication["limitation_quality"],
+        },
             "provenance": {
                 "panel_digest": report["as_of"]["panel_digest"].clone(),
                 "replay_binary": report["as_of"]["replay_binary"].clone(),
@@ -177,44 +220,84 @@ fn confirmed_over_credits(report: &Value) -> Result<Vec<Value>, String> {
                 "source_limit": "repository and revisions are inventory declarations; replay reconstructs retained diff-derived files and does not verify an upstream checkout or rerun its original tests",
                 "judgment_limit": "replay_binary identifies the current reconstruction; it does not establish which binary either adjudicator assessed",
             },
-            "promotion_recipe": {
-                "step_1": "extract a minimal self-contained REGULAR fixture (with golden expected/check.json) reproducing this row's false-promotion shape; retain origin, available revision, and semantic assumptions, and use the retained diff at provenance diff_path as the extraction source — manifest-only fixture dirs are rejected by the SPEC-0108 meta-gate",
-                "step_2": "add a corpus case as fixtures/evidence-promotion-honesty-corpus/cases/<id>.json with assertions [\"must_not_promote\"] (plus expected_finding_count where the shape pins one)",
-                "step_3": "run cargo xtask check-evidence-promotion-honesty — it must pass; a failing promotion case means the analyzer genuinely over-promotes and the analyzer fix lands in this same PR",
-                "step_4": "re-bless affected goldens in the same PR with zero unexplained drift",
-                "controls": "demonstrate the regression fails before and passes after the repair, with positive and negative controls; add property or metamorphic variants where useful",
-            },
-        }));
+        "fixture_source_disposition": "redistribution rights are outside this report; retain private or license-blocked source as non-public and use a separately authored reproducer for a public fixture",
+        "promotion_recipe": family.recipe(),
+    });
+    if family == FailureFamily::OverCredit {
+        // Existing consumers retain the original over-credit file and fields.
+        proposal["confirmed_over_credit"] = json!({
+            "verdict": adjudication["verdict"],
+            "false_exposed": adjudication["false_exposed"],
+            "roles": adjudication["roles"],
+            "expected_direction": case["expected_direction"],
+            "row_kind": case["row_kind"],
+            "behavior_family": case["behavior_family"],
+        });
     }
-    Ok(proposals)
+    proposal
 }
 
-/// Derives the staging bytes deterministically: `index.json` first, then one
-/// proposal per case in case-id order. `generated_at` is the single
-/// disclosed non-deterministic field.
-pub(crate) fn derive_staging(proposals: &[Value]) -> Result<StagedFeedback, String> {
+fn derive_staging(report: &Value) -> Result<StagedFeedback, String> {
+    let cases = report["cases"]
+        .as_array()
+        .ok_or("derived report carries no cases")?;
+    let mut counts = BTreeMap::from(FailureFamily::ALL.map(|family| (family.name(), 0usize)));
     let mut files = Vec::new();
     let mut proposal_files = Vec::new();
-    for proposal in proposals {
-        let case_id = proposal["case_id"].as_str().ok_or("proposal case id")?;
-        let file_name = format!("{}.proposal.json", stable_case_slug(case_id));
-        files.push((file_name.clone(), pretty_bytes(proposal)?));
-        proposal_files.push(file_name);
+    for case in cases {
+        // The report anchors currentness and requires two independently agreed
+        // roles. A partial reconstruction cannot confirm an operational failure.
+        if case["adjudication"]["state"] != "adjudicated"
+            || case["anchor"]["file"]
+                .as_str()
+                .is_none_or(|file| file.trim().is_empty())
+            || case["anchor"]["line"].as_u64().unwrap_or(0) == 0
+            || case["replay"]["identity_current"] != true
+            || case["replay"]["outcome"] != "complete"
+        {
+            continue;
+        }
+        let case_id = case["case_id"]
+            .as_str()
+            .ok_or("derived report case carries no case id")?;
+        for family in FailureFamily::ALL
+            .into_iter()
+            .filter(|family| family.confirmed(case))
+        {
+            let name = family.name();
+            *counts.entry(name).or_default() += 1;
+            let slug = stable_case_slug(case_id);
+            let file_name = if family == FailureFamily::OverCredit {
+                format!("{slug}.proposal.json")
+            } else {
+                // A case slug may contain dots. The slugger never emits '~',
+                // so a family proposal cannot overwrite another case's legacy file.
+                format!("{slug}~{name}.proposal.json")
+            };
+            files.push((
+                file_name.clone(),
+                pretty_bytes(&proposal(report, case, family))?,
+            ));
+            proposal_files.push(file_name);
+        }
     }
+    let confirmed_over_credits = counts[FailureFamily::OverCredit.name()];
     let index = json!({
         "schema_version": FEEDBACK_SCHEMA_VERSION,
         "kind": FEEDBACK_INDEX_KIND,
         "spec": SPEC,
         "generated_at": generated_at()?,
-        "confirmed_over_credits": proposals.len(),
+        "selected_cases": cases.len(),
+        "confirmed_by_family": counts,
+        "confirmed_over_credits": confirmed_over_credits,
         "proposal_files": proposal_files,
         "authority_boundary": AUTHORITY_BOUNDARY,
-        "note": "staged proposals never write the evidence-promotion corpus; promotion is a human-reviewed PR following each proposal's recipe",
+        "note": "family counts can overlap on the same selected case; staged proposals never write the corpus",
     });
     files.push(("index.json".to_string(), pretty_bytes(&index)?));
     Ok(StagedFeedback {
         proposal_files,
-        confirmed_over_credits: proposals.len(),
+        confirmed_over_credits,
         files,
     })
 }

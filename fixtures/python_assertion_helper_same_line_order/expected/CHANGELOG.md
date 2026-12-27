@@ -1,5 +1,16 @@
 # Golden Output Changes
 
+## Pending — python_assertion_helper_same_line_order (19)
+
+Reason:
+RIPR-SPEC-0311: the generic no-repair-card reason no longer denies a Missing check the finding prints (#19532)
+
+Command:
+`cargo xtask goldens bless python_assertion_helper_same_line_order --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
 ## Pending — python_assertion_helper_same_line_order (1)
 
 Reason:
@@ -222,3 +233,37 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_assertion_helper_same_line_order (19)
+
+Reason:
+RIPR-SPEC-0238: formatting-only re-bless; a Python or TypeScript finding's no-repair-start line names the missing Git base instead of a Rust-only spot list (#17401)
+
+Command:
+`cargo xtask goldens bless python_assertion_helper_same_line_order --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — python_assertion_helper_same_line_order (20)
+
+Reason:
+RIPR-SPEC-0238: a Python finding a base would not start says it has no startable repair packet instead of pointing at --base (#17401, #17605 review)
+
+Command:
+`cargo xtask goldens bless python_assertion_helper_same_line_order --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — python_assertion_helper_same_line_order (21)
+
+Reason:
+RIPR-SPEC-0122: Python verify confidence moves outside the executable Bash command for #17363.
+
+Operation:
+Scoped mechanical transformation of only the retired verify-confidence line; unrelated active wording migrations were not swept.
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

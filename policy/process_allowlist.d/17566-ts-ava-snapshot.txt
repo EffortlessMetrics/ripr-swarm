@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_ava_snapshot.rs|Command::new|1|typescript-preview|#17566: integration test runs the worktree-built ripr binary against isolated temp TypeScript workspaces to prove an AVA t.snapshot call reads as a medium snapshot check and never strong; no shell, network, or user-repository mutation.

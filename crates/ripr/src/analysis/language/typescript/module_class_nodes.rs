@@ -452,7 +452,7 @@ fn word_at_any(text: &str, word: &str) -> bool {
 /// bracket access with the method's name as a literal key can write the
 /// member (`this["write"] = ...`), and masked text cannot tell a read from a
 /// write there, so any such mention refuses the method.
-fn mentions_literal_key(source: &str, name: &str) -> bool {
+pub(super) fn mentions_literal_key(source: &str, name: &str) -> bool {
     ['"', '\'', '`'].iter().any(|quote| {
         source
             .match_indices(&format!("{quote}{name}{quote}"))

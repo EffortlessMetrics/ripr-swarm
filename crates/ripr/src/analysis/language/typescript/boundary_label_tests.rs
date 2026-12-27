@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! The predicate boundary label comes from the changed comparison (#10399).
 //!
 //! On a compound condition the boundary discriminator used to take the first
@@ -957,5 +958,51 @@ fn computed_operands_name_no_truncated_boundary() {
     assert_eq!(
         typescript_boundary_discriminator("  if (n < b && ok) {").as_deref(),
         Some("n == b")
+    );
+}
+
+/// #17365: a quoted literal inside a concatenation is part of a larger
+/// operand, so it names no boundary; a lone literal still does.
+#[test]
+fn quoted_literal_in_concatenation_names_no_boundary() {
+    for line in [
+        "  if (kind === \"a\" + suffix) {",
+        "  if (prefix + \"a\" === kind) {",
+        "  if (kind === 'a' + suffix) {",
+    ] {
+        assert_eq!(typescript_boundary_discriminator(line), None, "{line}");
+    }
+    // Discriminating controls: the same literal alone, on either side.
+    assert_eq!(
+        typescript_boundary_discriminator("  if (kind === \"a\") {").as_deref(),
+        Some("kind == \"a\"")
+    );
+    assert_eq!(
+        typescript_boundary_discriminator("  if (\"a\" === kind) {").as_deref(),
+        Some("\"a\" == kind")
+    );
+    assert_eq!(
+        typescript_boundary_discriminator("  if (kind === \"a\" && ok) {").as_deref(),
+        Some("kind == \"a\"")
+    );
+}
+
+/// A property named like a keyword (`foo.delete`) is an operand, so the `-`
+/// after it is subtraction and the left operand is computed.
+#[test]
+fn keyword_named_property_before_minus_is_subtraction() {
+    assert_eq!(
+        typescript_boundary_discriminator("  if (foo.delete - 1 < n) {"),
+        None
+    );
+    // Controls: the same property alone is a plain operand, and a sign
+    // after a comparison operator is still kept.
+    assert_eq!(
+        typescript_boundary_discriminator("  if (foo.delete < n) {").as_deref(),
+        Some("foo.delete == n")
+    );
+    assert_eq!(
+        typescript_boundary_discriminator("  if (n < -1) {").as_deref(),
+        Some("n == -1")
     );
 }

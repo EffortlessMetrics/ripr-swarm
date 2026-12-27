@@ -1,0 +1,30 @@
+# Fixture: rust_field_collection_helper_literal_argument
+
+Spec: RIPR-SPEC-0228
+
+## Given
+
+`Bag::add` pushes a value onto `items`.
+
+## When
+
+A test adds to a bag and calls a same-file helper
+`check(b: &Bag, want: &[u32])`, which compares `format!("{:?}", b.items)`
+with `format!("{:?}", want)`. The only call passes a literal slice
+(`check(&c, &[20])`) at `want`'s position (#20007).
+
+## Then
+
+The expected side holds only literals, as the in-test form
+`format!("{:?}", vec![20])` does, so the #19658 helper refusal does not apply
+and the field comparison keeps its plain verdict: the push reads `exposed`.
+A helper argument that is not literal-only (`&make_bag(20).items`) stays
+withheld in `rust_field_collection_wrapped_helper`.
+
+## Must Not
+
+- Read a helper argument that is not literal-only (`&make_bag(20).items`, a
+  local) as literals.
+- Credit a helper whose parameter is rebound inside the helper, or a helper
+  name with more than one body.
+- Use mutation-runtime outcome vocabulary.

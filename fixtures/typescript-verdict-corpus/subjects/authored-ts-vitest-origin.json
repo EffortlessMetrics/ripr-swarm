@@ -1,0 +1,25 @@
+{
+  "subject_id": "authored-ts-vitest-origin",
+  "origin": "authored",
+  "version_label": "authored@2026-12-11",
+  "license": "MIT OR Apache-2.0",
+  "shared_corpus": null,
+  "retained_files": [
+    {
+      "path": "package.json",
+      "sha256": "ae0a4afa56b9217d08a675e6e81be12ba7a027869c52fa843f53cf36299eed7a"
+    },
+    {
+      "path": "ripr.toml",
+      "sha256": "27f3758ca9cce54d063a7f0daddc95f0940433563d4869a9e5a7c622ae961381"
+    },
+    {
+      "path": "src/url.ts",
+      "sha256": "a0bde594aeba9787de1543750d7a0f2e698021f372dc9b439d5f7d8da2f2e6b7"
+    },
+    {
+      "path": "test/url.test.ts",
+      "sha256": "6c26e4c501e711ecde277000567635a4e76a09bf83f637be15f2850eb13f1c92"
+    }
+  ]
+}

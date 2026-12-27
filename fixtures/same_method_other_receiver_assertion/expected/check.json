@@ -1,0 +1,137 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/same_method_other_receiver_assertion/input",
+  "summary": {"changed_rust_files":1,"probes":1,"findings":1,"exposed":0,"weakly_exposed":0,"reachable_unrevealed":1,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:326a267594267534a4118af1a5d9b260156b92af2519b4ea7695c57889fc18d0","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_lib.rs:predicate:41124a22",
+      "canonical_gap_id": "gap:rust:src/lib.rs:impl Meta::discount:predicate_boundary:predicate:price==100",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:impl Meta::discount:predicate_boundary:predicate:price==100",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "impl Meta::discount",
+        "behavior_kind": "predicate_boundary",
+        "probe_kind": "predicate",
+        "normalized_discriminator": "price==100"
+
+      },
+      "classification": "reachable_unrevealed",
+      "severity": "warning",
+      "confidence": 0.79,
+      "probe": {
+        "id": "probe:src_lib.rs:predicate:41124a22",
+        "family": "predicate",
+        "delta": "control",
+        "file": "./src/lib.rs",
+        "line": 11,
+        "expression": "price >= 100"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach discount: method_call"},
+        "infect": {"state":"yes","confidence":"medium","summary":"Detected related test input at the changed boundary"},
+        "propagate": {"state":"yes","confidence":"medium","summary":"Changed behavior appears to influence returned value: price - 10"},
+        "observe": {"state":"no","confidence":"medium","summary":"Related tests were found, but no assertion appears to observe the changed value, error, field, or effect"},
+        "discriminate": {"state":"no","confidence":"medium","summary":"Related tests contain assertions, but none is established as observing the changed behavior"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"medium"},
+        {"stage":"observe","state":"no","confidence":"medium"},
+        {"stage":"discriminate","state":"no","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach discount: method_call", "infection yes: Detected related test input at the changed boundary", "propagation yes: Changed behavior appears to influence returned value: price - 10", "observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect", "discriminator no: Related tests contain assertions, but none is established as observing the changed behavior", "local flow reaches returned value: price - 10 (line 12)", "related test tests/it.rs:4 method_call uses no oracle: assert_eq!(f.discount(100), 100);", "source function argument value price = 5 at line 7", "source assertion argument value 100 at line 8", "source function argument value price = 100 at line 8", "source function argument value price == 100 at line 8"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"price - 10","line":12}
+      ],
+      "evidence": ["Changed behavior appears to influence returned value: price - 10", "Detected related test input at the changed boundary", "Related tests appear to reach discount: method_call", "Related tests contain assertions, but none is established as observing the changed behavior", "Related tests were found, but no assertion appears to observe the changed value, error, field, or effect"],
+      "missing": ["No detected assertion observes the changed value, error, field, or effect", "No relevant oracle was detected", "No strong discriminator was detected"],
+      "assertion_texts": {
+        "7": "m.discount(5);",
+        "8": "assert_eq!(f.discount(100), 100);"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 7,
+            "value": "price = 5",
+            "context": "function_argument"
+          },
+          {
+            "line": 8,
+            "value": "100",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 8,
+            "value": "price = 100",
+            "context": "function_argument"
+          },
+          {
+            "line": 8,
+            "value": "price == 100",
+            "context": "function_argument",
+            "provenance": "assert_eq!(f.discount(100), 100); | exact input price = 100; literal operand 100 = 100"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 7,
+          "value": "price = 5",
+          "context": "function_argument"
+        },
+        {
+          "line": 8,
+          "value": "100",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 8,
+          "value": "price = 100",
+          "context": "function_argument"
+        },
+        {
+          "line": 8,
+          "value": "price == 100",
+          "context": "function_argument",
+          "provenance": "assert_eq!(f.discount(100), 100); | exact input price = 100; literal operand 100 = 100"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "method_call",
+          "file": "tests/it.rs",
+          "line": 4,
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "assert_eq!(f.discount(100), 100);",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "assertion_not_observing",
+          "why": "asserts, but not on the changed value"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
+      "recommended_next_step": "Add a meaningful assertion that observes the changed value, branch, error, field, event, or side effect.",
+      "suggested_next_action": "Add a meaningful assertion that observes the changed value, branch, error, field, event, or side effect.",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    }
+  ]
+}

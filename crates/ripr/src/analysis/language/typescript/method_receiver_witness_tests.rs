@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Predicate boundary witness through a method receiver (#16482).
 //!
 //! A test calls a changed method through a receiver the relation resolves: an
@@ -101,6 +102,7 @@ fn evaluate_owner(
         pin_facts: None,
         equality_negation: false,
         reexport_index: Some(&index),
+        witness_literals: None,
     };
     Ok(Some(Row {
         relation: candidate.relation,

@@ -1,0 +1,8 @@
+--- a/rules.py
++++ b/rules.py
+@@ -3,4 +3,4 @@
+         self.at = at
+ 
+     def is_dir(self):
+-        return self.at == "" or self.at == "/"
++        return self.at == "/"

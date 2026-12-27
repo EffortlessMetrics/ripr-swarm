@@ -481,14 +481,14 @@ change.
 - `crates/ripr/tests/outside_target_haystack.rs`.
 - `crates/ripr/src/analysis/facts/stray_files.rs` unit and index tests.
 - `crates/ripr/tests/lib_test_false_credit.rs` (#14962).
-- `crates/ripr/src/analysis/workspace/cargo_targets.rs`:
+- `crates/ripr/src/analysis/workspace/cargo_targets/harness_verdict_tests.rs`:
   `crate_root_unit_test_skip_follows_metadata_test_flags` (#14962).
-- `crates/ripr/src/analysis/facts/role_composition.rs`:
+- `crates/ripr/src/analysis/facts/role_composition/tests.rs`:
   `mount_operand_doubt_needs_a_dynamic_mount_operand` (#14962 review).
-- `crates/ripr/src/analysis/seam_inventory.rs`:
+- `crates/ripr/src/analysis/seam_inventory/tests.rs`:
   `reuse_reviving_cargo_test_skipped_tests_matches_fresh` (#14962).
 - `crates/ripr/tests/workspace_feature_unification.rs` (#15079).
-- `crates/ripr/src/analysis/workspace/cargo_targets.rs`:
+- `crates/ripr/src/analysis/workspace/cargo_targets/harness_verdict_tests.rs`:
   `workspace_features_unify_member_requests_and_record_doubt` (#15079).
 
 ## Implementation Mapping

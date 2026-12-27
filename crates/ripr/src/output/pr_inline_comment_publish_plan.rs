@@ -3,7 +3,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::markdown::{code_span, code_span_content, inline_prose, prose};
+use super::baseline_delta::{PreparedAnalysisScope, reported_gap_absence_not_evaluated_reason};
+use super::markdown::{code_span, code_span_content, inline_prose, inline_prose_literal, prose};
 use super::review_comments::SUMMARY_REASON_INLINE_CAP_REACHED;
 
 const SCHEMA_VERSION: &str = "0.1";
@@ -28,6 +29,13 @@ const SKIP_REASON_COMMENT_BODY_TOO_LARGE: &str = "comment_body_too_large";
 pub(super) const VERIFY_IN_ARTIFACT: &str = "Read the complete Verify command for this gap in the review guidance JSON (repair_card.verify_command).";
 const SKIP_REASON_NOT_PUBLISHABLE: &str = "not_publishable";
 const GAP_STATE_ACTIONABLE: &str = "actionable";
+/// Plan operation for an existing RIPR comment whose gap this run no longer
+/// reports (#17596): its body is rewritten in place to [`resolved_body`].
+const OPERATION_RESOLVE: &str = "resolve";
+/// Placement mode of a `resolve` operation, and of the `keep` planned for a
+/// comment an earlier run already rewrote.
+pub(super) const PLACEMENT_RESOLVED_EXISTING: &str = "resolved_existing";
+const SOURCE_EXISTING_COMMENTS: &str = "existing_comments";
 /// Hard ceiling on the projected published body of one inline comment.
 ///
 /// GitHub rejects a comment body over 65,536 characters, and the generated
@@ -166,6 +174,7 @@ struct PlanSummary {
     planned_update: usize,
     planned_keep: usize,
     planned_delete: usize,
+    planned_resolve: usize,
     skipped: usize,
     blocked: usize,
     safe_to_publish: bool,
@@ -226,6 +235,8 @@ struct ExistingComment {
     body_hash: Option<String>,
     body: Option<String>,
     outdated: bool,
+    /// An earlier run already rewrote this comment to the resolved note.
+    resolved: bool,
 }
 
 pub(crate) fn build_comment_publish_plan_report(
@@ -328,35 +339,179 @@ pub(crate) fn build_comment_publish_plan_report(
                 .to_string(),
         });
     }
+    let stale_scope = StaleScope::from_guidance(&guidance);
+    let resolve_is_safe =
+        input.mode == CommentMode::Inline && permission_blockers(&input).is_empty();
     for existing_comment in existing
         .values()
         .filter(|comment| !matched_existing.contains(&comment.dedupe_key))
     {
-        report.operations.push(PlanOperation {
-            operation: "delete".to_string(),
-            safe_to_publish: false,
-            dry_run: true,
-            source_collection: "existing_comments".to_string(),
-            source_id: existing_comment.comment_id.to_string(),
-            dedupe_key: existing_comment.dedupe_key.clone(),
-            placement: PlanPlacement {
-                mode: "stale_existing".to_string(),
-                ..existing_comment.placement.clone()
-            },
-            body: None,
-            existing_comment_id: Some(existing_comment.comment_id),
-            skip_reason: None,
-            blocked_reason: None,
-        });
-        report.warnings.push(PlanWarning {
-            kind: "stale_existing_comment".to_string(),
-            message: "Existing RIPR comment no longer has a matching publishable recommendation."
-                .to_string(),
-        });
+        let operation = if existing_comment.resolved && !stale_scope.still_listed(existing_comment)
+        {
+            // Already rewritten by an earlier run: nothing to send.
+            resolved_existing_operation("keep", existing_comment, None, false)
+        } else if stale_scope.no_longer_reported(existing_comment) {
+            resolved_existing_operation(
+                OPERATION_RESOLVE,
+                existing_comment,
+                Some(resolved_body(existing_comment)),
+                resolve_is_safe,
+            )
+        } else {
+            report.warnings.push(PlanWarning {
+                kind: "stale_existing_comment".to_string(),
+                message:
+                    "Existing RIPR comment no longer has a matching publishable recommendation."
+                        .to_string(),
+            });
+            PlanOperation {
+                operation: "delete".to_string(),
+                safe_to_publish: false,
+                dry_run: true,
+                source_collection: SOURCE_EXISTING_COMMENTS.to_string(),
+                source_id: existing_comment.comment_id.to_string(),
+                dedupe_key: existing_comment.dedupe_key.clone(),
+                placement: PlanPlacement {
+                    mode: "stale_existing".to_string(),
+                    ..existing_comment.placement.clone()
+                },
+                body: None,
+                existing_comment_id: Some(existing_comment.comment_id),
+                skip_reason: None,
+                blocked_reason: None,
+            }
+        };
+        report.operations.push(operation);
     }
 
     summarize(&mut report);
     report
+}
+
+/// What this run's guidance still says, for deciding whether an unmatched
+/// existing comment can be rewritten as no longer reported (#17596).
+///
+/// Fail closed: the rewrite states that RIPR no longer reports the gap, so it
+/// is planned only when the analysis completed, the guidance names neither
+/// the comment's key nor its line in any collection, and the disclosed
+/// `analysis_scope` covers the comment's file. That last part is the
+/// baseline's own predicate for reading absence as resolved (#9301), in its
+/// form for a reported gap: seams dropped by the cap, seams withheld because
+/// ripr could not judge them, seams the staged scope or review budget
+/// skipped, a file that was not parsed or not analyzed, and a document with
+/// no scope disclosure all keep the comment a review-only `delete`. So does
+/// an outdated comment. A seam the run judged and found not actionable is
+/// the fixed gap itself and does not refuse.
+struct StaleScope<'a> {
+    complete: bool,
+    analysis_scope: PreparedAnalysisScope<'a>,
+    keys: BTreeSet<String>,
+    /// The `file:line` tail of each listed key (`ripr:<seam>:<file>:<line>`).
+    /// An edit can give a seam a new id on the same line, and a summary-only
+    /// item has no placement to compare.
+    key_locations: BTreeSet<String>,
+    lines: BTreeSet<(String, u64, String)>,
+}
+
+/// The part of a dedupe key after its seam id, when the key has one.
+fn key_location(dedupe_key: &str) -> Option<&str> {
+    dedupe_key
+        .splitn(3, ':')
+        .nth(2)
+        .filter(|tail| !tail.is_empty())
+}
+
+impl<'a> StaleScope<'a> {
+    fn from_guidance(guidance: &'a Value) -> Self {
+        let mut keys = BTreeSet::new();
+        let mut key_locations = BTreeSet::new();
+        let mut lines = BTreeSet::new();
+        for collection in ["comments", "summary_only", "suppressed"] {
+            for item in array_items(guidance, collection) {
+                if let Some(key) = string_field(item, "dedupe_key") {
+                    if let Some(location) = key_location(&key) {
+                        key_locations.insert(location.to_string());
+                    }
+                    keys.insert(key);
+                }
+                if let Some(placement) = placement_from_comment(item) {
+                    lines.insert((placement.path, placement.line, placement.side));
+                }
+            }
+        }
+        Self {
+            complete: guidance.get("status").and_then(Value::as_str) != Some("incomplete"),
+            analysis_scope: PreparedAnalysisScope::new(guidance.get("analysis_scope")),
+            keys,
+            key_locations,
+            lines,
+        }
+    }
+
+    /// Whether this run's guidance lists the comment's gap, by key or line.
+    fn still_listed(&self, comment: &ExistingComment) -> bool {
+        self.keys.contains(&comment.dedupe_key)
+            || key_location(&comment.dedupe_key)
+                .is_some_and(|location| self.key_locations.contains(location))
+            || self.lines.contains(&(
+                comment.placement.path.clone(),
+                comment.placement.line,
+                comment.placement.side.clone(),
+            ))
+    }
+
+    fn no_longer_reported(&self, comment: &ExistingComment) -> bool {
+        self.complete
+            && !comment.outdated
+            && !self.still_listed(comment)
+            && reported_gap_absence_not_evaluated_reason(
+                &self.analysis_scope,
+                &comment.placement.path,
+            )
+            .is_none()
+    }
+}
+
+fn resolved_existing_operation(
+    operation: &str,
+    existing_comment: &ExistingComment,
+    body: Option<String>,
+    safe_to_publish: bool,
+) -> PlanOperation {
+    PlanOperation {
+        operation: operation.to_string(),
+        safe_to_publish,
+        dry_run: true,
+        source_collection: SOURCE_EXISTING_COMMENTS.to_string(),
+        source_id: existing_comment.comment_id.to_string(),
+        dedupe_key: existing_comment.dedupe_key.clone(),
+        placement: PlanPlacement {
+            mode: PLACEMENT_RESOLVED_EXISTING.to_string(),
+            ..existing_comment.placement.clone()
+        },
+        body,
+        existing_comment_id: Some(existing_comment.comment_id),
+        skip_reason: None,
+        blocked_reason: None,
+    }
+}
+
+/// The one-line body a comment is rewritten to once its gap is no longer
+/// reported: the earlier lead struck through, so a reviewer sees which
+/// request it was. The publish step adds the head commit and the marker.
+fn resolved_body(existing_comment: &ExistingComment) -> String {
+    let title = existing_comment
+        .body
+        .as_deref()
+        .and_then(gap_title_from_comment_body)
+        .filter(|title| !title.is_empty());
+    match title {
+        Some(title) => format!(
+            "~~**ripr: {}**~~ No longer reported.",
+            inline_prose_literal(&bounded_field(&title, TITLE_FIELD_CHAR_BUDGET))
+        ),
+        None => "~~**ripr gap**~~ No longer reported.".to_string(),
+    }
 }
 
 pub(crate) fn render_comment_publish_plan_json(
@@ -433,10 +588,8 @@ pub(crate) fn render_comment_publish_plan_markdown(report: &CommentPublishPlanRe
             out.push_str("- Advisory inline-comment publish plan only.\n");
             out.push_str("- Missing input is visible and does not change gate authority.\n");
         } else {
-            out.push_str(
-                "- keep job summary and check annotations as the PR surface, or configure safe\n",
-            );
-            out.push_str("  pull-request write permissions before enabling inline mode.\n\n");
+            out.push_str(&blocked_next_steps(&report.blocked));
+            out.push('\n');
             out.push_str("Limits:\n");
             out.push_str("- Advisory inline-comment publish plan only.\n");
             out.push_str("- Default workflows do not post comments.\n");
@@ -465,6 +618,15 @@ pub(crate) fn render_comment_publish_plan_markdown(report: &CommentPublishPlanRe
                     "- delete stale existing RIPR comment {}\n",
                     code_span(&operation.dedupe_key)
                 ));
+                continue;
+            }
+            if operation.source_collection == SOURCE_EXISTING_COMMENTS {
+                let what = if operation.operation == OPERATION_RESOLVE {
+                    "mark as no longer reported: existing RIPR comment"
+                } else {
+                    "keep (already marked as no longer reported): existing RIPR comment"
+                };
+                out.push_str(&format!("- {what} {}\n", code_span(&operation.dedupe_key)));
                 continue;
             }
             out.push_str(&format!(
@@ -526,6 +688,14 @@ pub(crate) fn render_comment_publish_plan_markdown(report: &CommentPublishPlanRe
         .any(|operation| operation.operation == "delete")
     {
         out.push_str("- Stale cleanup is explicit and reviewable.\n");
+    } else if report
+        .operations
+        .iter()
+        .any(|operation| operation.source_collection == SOURCE_EXISTING_COMMENTS)
+    {
+        out.push_str(
+            "- Rewrites only RIPR comments whose gap is no longer reported; deletes nothing.\n",
+        );
     } else if report
         .operations
         .iter()
@@ -658,6 +828,10 @@ fn parse_existing_comments(
                 body: string_field(item, "body"),
                 outdated: item
                     .get("outdated")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                resolved: item
+                    .get("resolved")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
             },
@@ -881,15 +1055,22 @@ fn summarize(report: &mut CommentPublishPlanReport) {
     report.summary.planned_update = count_operations(report, "update");
     report.summary.planned_keep = count_operations(report, "keep");
     report.summary.planned_delete = count_operations(report, "delete");
+    report.summary.planned_resolve = count_operations(report, OPERATION_RESOLVE);
     report.summary.skipped = report.skipped.len();
     report.summary.blocked = report.blocked.len();
+    // A plan with nothing to create or update is still worth publishing when
+    // it rewrites a comment whose gap is gone (#17596).
+    let safe_resolve = report
+        .operations
+        .iter()
+        .any(|operation| operation.operation == OPERATION_RESOLVE && operation.safe_to_publish);
     report.summary.safe_to_publish = report.mode == CommentMode::Inline
-        && report.summary.publishable > 0
+        && (report.summary.publishable > 0 || safe_resolve)
         && report.summary.blocked == 0
         && report
             .operations
             .iter()
-            .filter(|operation| operation.operation != "delete")
+            .filter(|operation| operation.source_collection != SOURCE_EXISTING_COMMENTS)
             .all(|operation| operation.safe_to_publish);
 }
 
@@ -1013,14 +1194,41 @@ fn card_body(item: &Value, include_verify: bool) -> String {
         );
     }
     if let Some(missing) = string_field(item, "missing_discriminator") {
-        let changed = normalize_missing_discriminator(&missing);
-        let why = "A related test reaches this code, but no equality-boundary assertion was found.";
+        let missing = normalize_missing_discriminator(&missing);
+        // The changed behavior is the seam's own expression; the missing
+        // discriminator is what the tests lack and goes on the Repair line
+        // (#18042). With no seam expression the section is omitted rather
+        // than filled with the discriminator.
+        let changed = item
+            .pointer("/seam/expression")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|expression| !expression.is_empty());
+        // Boundary wording only for a boundary seam. An item without a
+        // `kind` comes from guidance older than the field, which carried a
+        // discriminator only for boundary seams, and keeps that wording.
+        let boundary = item
+            .get("kind")
+            .and_then(Value::as_str)
+            .is_none_or(|kind| kind == "predicate_boundary");
         // Bounded here before the code span; `repair_card_body` bounds the
         // Changed behavior copy itself, so `changed` goes there unbounded.
-        let repair = format!(
-            "Add one focused boundary assertion for {}.",
-            code_span(&bounded_field(&changed, CODE_FIELD_CHAR_BUDGET))
-        );
+        let missing_span = code_span(&bounded_field(&missing, CODE_FIELD_CHAR_BUDGET));
+        let (title, why, route, repair) = if boundary {
+            (
+                "missing boundary assertion",
+                "A related test reaches this code, but no equality-boundary assertion was found.",
+                "add boundary assertion",
+                format!("Add one focused boundary assertion for {missing_span}."),
+            )
+        } else {
+            (
+                "missing discriminator",
+                "A related test reaches this code, but no assertion was found that would notice this change.",
+                "add focused test",
+                format!("Add one focused assertion that tells the versions apart: {missing_span}."),
+            )
+        };
         // A seam that passed the repair-packet flip carries the transaction's
         // start (#3906). It replaces the bare verify line: the before phase
         // prints the after-phase command that verifies the new test.
@@ -1030,14 +1238,7 @@ fn card_body(item: &Value, include_verify: bool) -> String {
             .map(str::trim)
             .filter(|command| !command.is_empty())
             .map_or(NextStep::Verify("ripr agent verify"), NextStep::StartRepair);
-        return repair_card_body(
-            "missing boundary assertion",
-            Some(&changed),
-            why,
-            Some("add boundary assertion"),
-            &repair,
-            next,
-        );
+        return repair_card_body(title, changed, why, Some(route), &repair, next);
     }
     let reason = string_field(item, "reason")
         .unwrap_or_else(|| "This changed-line guidance needs a bounded repair route.".to_string());
@@ -1249,24 +1450,39 @@ fn reason_counts<'a>(reasons: impl Iterator<Item = &'a str>) -> Vec<(String, usi
 }
 
 fn skipped_summary(reason: &str, count: usize) -> String {
+    use crate::output::count_noun::count_noun;
     match reason {
-        "summary_only" => format!("{count} recommendation remains in `comments.md`"),
-        SUMMARY_REASON_INLINE_CAP_REACHED => {
-            format!("{count} recommendation was kept out of inline comments")
-        }
-        "suppressed" => format!("{count} suppressed recommendation remains visible"),
-        SKIP_REASON_COMMENT_BODY_TOO_LARGE => format!(
-            "{count} recommendation was too large to post inline and remains in `comments.md`"
+        "summary_only" => count_noun(
+            count,
+            "recommendation remains in `comments.md`",
+            "recommendations remain in `comments.md`",
         ),
-        SKIP_REASON_NOT_PUBLISHABLE => {
-            if count == 1 {
-                "1 recommendation has no test to suggest and stays in `comments.md`".to_string()
-            } else {
-                format!("{count} recommendations have no test to suggest and stay in `comments.md`")
-            }
-        }
+        SUMMARY_REASON_INLINE_CAP_REACHED => count_noun(
+            count,
+            "recommendation was kept out of inline comments",
+            "recommendations were kept out of inline comments",
+        ),
+        "suppressed" => count_noun(
+            count,
+            "suppressed recommendation remains visible",
+            "suppressed recommendations remain visible",
+        ),
+        SKIP_REASON_COMMENT_BODY_TOO_LARGE => count_noun(
+            count,
+            "recommendation was too large to post inline and remains in `comments.md`",
+            "recommendations were too large to post inline and remain in `comments.md`",
+        ),
+        SKIP_REASON_NOT_PUBLISHABLE => count_noun(
+            count,
+            "recommendation has no test to suggest and stays in `comments.md`",
+            "recommendations have no test to suggest and stay in `comments.md`",
+        ),
         "mode_off" => "inline comment planning is disabled".to_string(),
-        _ => format!("{count} recommendation was skipped"),
+        _ => count_noun(
+            count,
+            "recommendation was skipped",
+            "recommendations were skipped",
+        ),
     }
 }
 
@@ -1276,6 +1492,34 @@ fn blocked_message_for_markdown(reason: &str, blocked: &[PlanBlocked]) -> String
         .find(|item| item.blocked_reason == reason)
         .map(|item| lower_first(&trim_period(&item.message)))
         .unwrap_or_else(|| "publishing is not safe".to_string())
+}
+
+/// The `Next:` lines for a blocked plan, one per cause the reader can act on.
+/// A fork pull request is expected to stay blocked: its token cannot write,
+/// and no setting in the base repository changes that, so it must not be
+/// told to configure permissions.
+fn blocked_next_steps(blocked: &[PlanBlocked]) -> String {
+    let has = |reason: &str| blocked.iter().any(|item| item.blocked_reason == reason);
+    let mut out = String::new();
+    if has("fork_untrusted") {
+        out.push_str(
+            "- nothing to configure: a pull request from a fork never gets inline\n  comments. The job summary and check annotations carry the same guidance.\n",
+        );
+    }
+    if has("missing_token") || has("missing_write_permission") {
+        out.push_str(
+            "- this run's token cannot write pull-request comments (Dependabot runs are\n  always read-only). For other pull requests, give the job\n  `pull-requests: write`, as the generated workflow does.\n",
+        );
+    }
+    if has("unsafe_event") || has("missing_pull_request") {
+        out.push_str("- inline comments post only from a `pull_request` run.\n");
+    }
+    if out.is_empty() {
+        out.push_str(
+            "- keep job summary and check annotations as the PR surface, or configure safe\n  pull-request write permissions before enabling inline mode.\n",
+        );
+    }
+    out
 }
 
 fn trim_period(value: &str) -> String {

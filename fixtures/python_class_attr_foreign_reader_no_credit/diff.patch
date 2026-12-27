@@ -1,0 +1,11 @@
+diff --git a/rates.py b/rates.py
+index 1111111..2222222 100644
+--- a/rates.py
++++ b/rates.py
+@@ -1,5 +1,5 @@
+ class Monthly:
+-    RATE = 3
++    RATE = 4
+ 
+     def total(self):
+         return self.RATE * 2

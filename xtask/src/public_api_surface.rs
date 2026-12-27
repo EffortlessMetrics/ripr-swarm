@@ -52,6 +52,97 @@ pub(crate) fn public_api_surface(
     Ok(collector.entries.into_iter().collect())
 }
 
+/// Stability classification carried by every `policy/public_api.txt` entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stability {
+    /// Endorsed compatibility under `docs/SEMVER.md`.
+    Stable,
+    /// Recorded, not endorsed: may be narrowed or removed without a major bump.
+    Unstable,
+}
+
+/// One classified `policy/public_api.txt` entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ClassifiedEntry {
+    pub(crate) surface: String,
+    pub(crate) stability: Stability,
+}
+
+const CLASSIFICATION_HELP: &str = "end the line with ` # stable` (endorsed; needs a maintainer decision recorded in docs/SEMVER.md) or ` # unstable` (recorded, not endorsed; see docs/SEMVER.md)";
+
+/// Parse the allowlist text into classified entries.
+///
+/// Comment (`#`-leading) and blank lines are skipped. Every other line is
+/// `<kind> <path> # <stable|unstable>`; a line with no tag or an unknown tag is
+/// reported by name rather than silently defaulted, so a hand-added line cannot
+/// become a public commitment without an explicit classification.
+pub(crate) fn parse_public_api_allowlist(text: &str) -> Result<Vec<ClassifiedEntry>, Vec<String>> {
+    let mut entries = Vec::new();
+    let mut violations = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let Some((surface, tag)) = trimmed.split_once(" # ") else {
+            violations.push(format!(
+                "public API entry has no stability classification: {trimmed}\n  {CLASSIFICATION_HELP}"
+            ));
+            continue;
+        };
+        let surface = surface.trim().to_string();
+        match tag.trim() {
+            "stable" => entries.push(ClassifiedEntry {
+                surface,
+                stability: Stability::Stable,
+            }),
+            "unstable" => entries.push(ClassifiedEntry {
+                surface,
+                stability: Stability::Unstable,
+            }),
+            other => violations.push(format!(
+                "public API entry has unknown stability tag `{other}`: {trimmed}\n  {CLASSIFICATION_HELP}"
+            )),
+        }
+    }
+    if violations.is_empty() {
+        Ok(entries)
+    } else {
+        Err(violations)
+    }
+}
+
+/// Compare the collected surface with the classified allowlist.
+pub(crate) fn public_api_violations(allowed: &[ClassifiedEntry], actual: &[String]) -> Vec<String> {
+    let allowed_set = allowed
+        .iter()
+        .map(|entry| entry.surface.as_str())
+        .collect::<BTreeSet<_>>();
+    let actual_set = actual.iter().map(String::as_str).collect::<BTreeSet<_>>();
+    let mut violations = Vec::new();
+    for line in actual {
+        if !allowed_set.contains(line.as_str()) {
+            violations.push(format!(
+                "public API item has no stability classification in policy/public_api.txt: {line}\n  add `{line} # unstable` (recorded, not endorsed) or, once docs/SEMVER.md endorses it, `{line} # stable`"
+            ));
+        }
+    }
+    for entry in allowed {
+        if !actual_set.contains(entry.surface.as_str()) {
+            let kind = match entry.stability {
+                Stability::Stable => {
+                    "endorsed-stable public API entry is no longer reachable from the ripr crate root (removal needs the docs/SEMVER.md breaking-change process)"
+                }
+                Stability::Unstable => {
+                    "public API allowlist entry is no longer reachable from the ripr crate root"
+                }
+            };
+            violations.push(format!("{kind}: {}", entry.surface));
+        }
+    }
+    violations
+}
+
 /// What a module contributes to the surface.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scope {

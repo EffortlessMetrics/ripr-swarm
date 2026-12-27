@@ -7,9 +7,7 @@ mod tests {
     #[test]
     fn glob_shadow() {
         let f: fn(u32) -> u32 = super::call_through_pointer;
-        {
-            use super::decoy::*;
-            assert_eq!(f(2), 6);
-        }
+        use super::decoy::*;
+        assert_eq!(f(2), 6);
     }
 }

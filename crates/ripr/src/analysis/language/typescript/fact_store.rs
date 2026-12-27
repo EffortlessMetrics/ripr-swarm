@@ -34,9 +34,25 @@ use crate::analysis::seam_cache::{self, CacheLayer, CacheLoad};
 #[cfg(test)]
 pub(crate) use crate::analysis::language::adapter::render_fact_cache_line;
 
-/// On-disk schema version of a `typescript-file-facts` envelope. Any change
-/// to a serialized fact spelling (field rename, type change, new label) is
-/// a schema change: bump this so stale entries read as misses. `13`: module
+/// On-disk schema version of a `typescript-file-facts` envelope.
+///
+/// **When to bump (#20594).** A new, renamed or retyped fact field needs no
+/// new number. An entry's file name and its envelope both bind
+/// [`crate::build_identity::cache_identity`]: the commit of a clean checkout
+/// or of a packaged crate, a digest of the sources for a dirty or commit-less
+/// release build, and a value unique to the process otherwise. Builds from
+/// different commits or different digested sources therefore never share an
+/// entry, and this build is not served another build's field layout
+/// (`an_entry_from_another_build_is_never_served`). Bump when the part read
+/// across builds changes: the leading envelope fields the retention prune
+/// and the known-path scan read (`typescript_file_fact_schema_version`,
+/// `analyzer_version`, `file_path`) or the directory layout. A known case the
+/// identity does not separate: a packaged crate edited after packaging keeps
+/// its recorded commit, so a patch applied that way which changes a fact
+/// field must change this number too.
+///
+/// History of the earlier rule, which bumped for every serialized fact
+/// spelling; do not add to it. `13`: module
 /// entries carry `closure` (#13592). `14`: test scope bindings carry
 /// `namespace_member_of` (#13592, implementation tables). `15`: module
 /// entries reach built values and module-private class methods (#15928).
@@ -44,8 +60,16 @@ pub(crate) use crate::analysis::language::adapter::render_fact_cache_line;
 /// `commonjs_whole` (#16369). `17`: complete CommonJS export keys and
 /// uniquely bound plain require destructures (#16493). `18`: assertions
 /// retain the original byte offset of their observed argument for repair
-/// binding (#16708).
-pub(crate) const TYPESCRIPT_FILE_FACT_SCHEMA_VERSION: &str = "18";
+/// binding (#16708). `19`: default-object reach records the exported property names (#17493).
+/// `20`: tests carry `require_rebound_in_file` (#6940 review). `21`: tests
+/// carry `testing_module_receivers` (#18085 body form). `22`: module entries
+/// carry `exported_class`, and members of exported classes reach the helpers
+/// they call (#17560). `23`: test-file mocks carry declaring call sites
+/// (`file`, line) for `mocked_module` limitation samples (#17574). `24`:
+/// owners carry rebound export slot names separately from
+/// `commonjs_whole_function` (#19408). `25`: module entries carry
+/// `object_property` (#18333).
+pub(crate) const TYPESCRIPT_FILE_FACT_SCHEMA_VERSION: &str = "25";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. Parsing the
 /// file already happened by store time, so exhausting the budget only skips
@@ -335,6 +359,8 @@ impl TypeScriptFileFactStore {
             .get_or_init(|| {
                 seam_cache::cache_dir_not_a_directory_reason(&self.base)
                     .or_else(|| seam_cache::cache_base_untrusted_reason(&self.base))
+                    // #17514: a layer directory linked outside the base.
+                    .or_else(|| seam_cache::cache_store_dir_escape_reason(&self.base, &self.dir))
             })
             .as_deref()
     }
@@ -349,7 +375,7 @@ impl TypeScriptFileFactStore {
             };
         }
         let path = self.dir.join(key.filename());
-        let bytes = match std::fs::read(&path) {
+        let bytes = match crate::bounded_input::read_cache_file(&path) {
             Ok(bytes) => bytes,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return CacheLoad::Miss,
             // A path component that is a file is a missing entry, not a
@@ -522,7 +548,7 @@ const ENTRY_HEADER_PREFIX_BYTES: u64 = 8 * 1024;
 fn read_entry_header(path: &Path) -> Option<EntryHeader> {
     use std::io::Read as _;
     let mut prefix = Vec::new();
-    std::fs::File::open(path)
+    crate::bounded_input::open_cache_file(path)
         .ok()?
         .take(ENTRY_HEADER_PREFIX_BYTES)
         .read_to_end(&mut prefix)
@@ -530,7 +556,7 @@ fn read_entry_header(path: &Path) -> Option<EntryHeader> {
     if let Some(header) = header_from_prefix(&prefix) {
         return Some(header);
     }
-    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+    serde_json::from_slice(&crate::bounded_input::read_cache_file(path).ok()?).ok()
 }
 
 /// Parses keys from the start of the envelope object until the three header

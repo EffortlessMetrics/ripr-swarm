@@ -1,0 +1,5 @@
+[[extend]]
+id = "RIPR-SPEC-0094"
+code = ["crates/ripr/src/analysis/classify/effect_carrier/handoffs.rs"]
+tests = ["crates/ripr/src/analysis/classify/effect_carrier/tests.rs::helper_handoff_only_reaches_a_later_read_of_the_owner_receiver"]
+fixtures = ["fixtures/rust_effect_receipt_before_handoff"]

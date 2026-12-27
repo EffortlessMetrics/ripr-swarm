@@ -71,6 +71,11 @@ pub(super) fn verified_macro_roots(
         return Vec::new();
     };
     let source = file.source.clone();
+    // A file past the nesting budget keeps its text in the index; parsing it
+    // here overflowed the worker stack (#17514). Unscanned, it trusts no root.
+    if crate::analysis::syntax::rust_nesting_refusal(&source).is_some() {
+        return Vec::new();
+    }
     let parsed = ast::SourceFile::parse(&source, ra_ap_syntax::Edition::CURRENT).tree();
     candidates
         .into_iter()
@@ -84,11 +89,17 @@ pub(super) fn verified_macro_roots(
 /// as root;`. At a crate root such a rename (`extern crate self as tracing;`)
 /// enters the extern prelude, so `tracing::` names it in every file of that
 /// crate, not only the one that declares it. The scan does not work out
-/// which crate a file belongs to: any such rename in the workspace refuses.
+/// which crate a file belongs to: any such rename in the workspace refuses,
+/// and so does a file past the nesting budget that ripr does not parse.
 fn extern_crate_alias_anywhere(index: &RustIndex, root: &str) -> bool {
     index.files().values().any(|file| {
         let source = &file.source;
         source.contains("extern") && source.contains(root) && {
+            // A file past the nesting budget is not parsed (it overflowed the
+            // worker stack, #17514), so it may hold the rename and refuses.
+            if crate::analysis::syntax::rust_nesting_refusal(source).is_some() {
+                return true;
+            }
             let parsed = ast::SourceFile::parse(source, ra_ap_syntax::Edition::CURRENT).tree();
             parsed
                 .syntax()

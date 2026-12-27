@@ -1,0 +1,8 @@
+[package]
+name = "guarded_disjunction_other_operand_fixture"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "guarded_disjunction_other_operand_fixture"
+path = "src/lib.rs"

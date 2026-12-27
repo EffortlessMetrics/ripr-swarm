@@ -1,0 +1,4 @@
+[package]
+name = "rust_float_neither_version_pin_not_credited"
+version = "0.1.0"
+edition = "2024"

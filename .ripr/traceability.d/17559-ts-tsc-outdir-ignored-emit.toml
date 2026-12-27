@@ -1,0 +1,16 @@
+# Registers the gitignored emitted build-output redirect tests (#17559) under RIPR-SPEC-0099.
+[[extend]]
+id = "RIPR-SPEC-0099"
+tests = [
+  "crates/ripr/tests/typescript_tsc_outdir_ignored_emit.rs::an_ignored_emitted_out_dir_file_relates_the_test_to_its_source",
+  "crates/ripr/tests/typescript_tsc_outdir_ignored_emit.rs::a_committed_emitted_file_keeps_the_lexical_module",
+  "crates/ripr/src/analysis/language/typescript/tests/out_dir_specifier_tests.rs::ignored_emitted_build_output_still_relates_to_source_owner",
+  "crates/ripr/src/analysis/language/typescript/tests/out_dir_specifier_tests.rs::tracked_unignored_or_unknown_emitted_file_keeps_the_lexical_module",
+  "crates/ripr/src/analysis/language/typescript/tests/out_dir_specifier_tests.rs::ignored_emitted_package_main_keeps_the_build_entry_relation",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/ignored_emit.rs",
+]
+fixtures = [
+  "fixtures/typescript_tsc_outdir_committed_emit_control",
+]

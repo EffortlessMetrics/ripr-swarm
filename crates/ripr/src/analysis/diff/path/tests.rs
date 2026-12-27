@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::diff"))]
 use super::*;
 use crate::output::path::path_identity_key_with;
 
@@ -156,8 +157,8 @@ fn ripr_artifact_roots_default_is_the_artifact_root() {
 fn ripr_artifact_roots_adds_relocated_bases_inside_the_repo() {
     let root = std::env::temp_dir().join("ripr-artifact-roots-relocated");
     // An in-repo relocation (RIPR_CACHE_DIR=.ripr-cache) joins the roots
-    // at the writer's layer directories: the writer only creates
-    // CACHE_LAYER_NAMES children there, so those are what ripr owns
+    // at recognized layer directories under the relocated base, including
+    // retired families older builds may still have written (#19764).
     // (PR #8901 review, devin #3).
     let mut expected = vec![PathBuf::from("target").join("ripr")];
     expected.extend(
@@ -168,6 +169,12 @@ fn ripr_artifact_roots_adds_relocated_bases_inside_the_repo() {
     assert_eq!(
         ripr_artifact_roots(&root, &root.join(".ripr-cache"), None),
         expected
+    );
+    assert!(
+        expected
+            .iter()
+            .any(|path| path == &PathBuf::from(".ripr-cache").join("repo-compact-classified-seams")),
+        "retired compact layers remain ripr-owned under an in-repo cache dir (#19764)"
     );
     // A configured [perl].cache_dir leaving target/ripr joins too; the
     // Perl writer owns the whole configured directory.
@@ -1018,4 +1025,17 @@ proptest::proptest! {
             proptest::prop_assert!(is_new_path_marker(&marker));
         }
     }
+}
+
+/// A retained leading `..` must survive the next `..` (#19173): `../..` once
+/// folded to an empty path, which the anchoring check then read as the root.
+#[test]
+fn lexical_normalize_keeps_a_leading_parent_chain() {
+    assert_eq!(lexical_normalize(Path::new("../..")), Path::new("../.."));
+    assert_eq!(
+        lexical_normalize(Path::new("../../x")),
+        Path::new("../../x")
+    );
+    assert_eq!(lexical_normalize(Path::new("a/../..")), Path::new(".."));
+    assert_eq!(lexical_normalize(Path::new("a/b/..")), Path::new("a"));
 }

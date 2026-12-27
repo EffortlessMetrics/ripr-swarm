@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 #[test]
 fn gate_mode_is_configured_unless_empty() {
     assert!(!super::gate_configured(""));
@@ -163,5 +164,32 @@ fn configured_languages_come_from_the_config_and_default_to_none()
     // A configuration that fails to load reports no languages rather than
     // the default, as the doctor projection does.
     assert!(broken.is_empty(), "{broken:?}");
+    Ok(())
+}
+
+/// A sink that refuses every write the way a full disk does.
+struct FullDisk;
+
+impl std::io::Write for FullDisk {
+    fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::from(std::io::ErrorKind::StorageFull))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_full_disk_names_the_output_destination_not_a_closed_reader() -> Result<(), String> {
+    let Err(message) = super::write_summary(&mut FullDisk, b"summary") else {
+        return Err("a refused write must fail".to_string());
+    };
+    assert!(message.starts_with("write to stdout failed: "), "{message}");
+    assert!(message.contains("a full disk"), "{message}");
+    assert!(message.contains("the output is incomplete"), "{message}");
+    assert!(!message.contains("reader of ripr's output"), "{message}");
+    // Not a closed pipe, so the error is reported rather than silenced.
+    assert!(!crate::cli::is_closed_stdout_error(&message), "{message}");
     Ok(())
 }

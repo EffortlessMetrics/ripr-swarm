@@ -1,0 +1,24 @@
+{
+  "id": "ts_multiline_object_sibling_field_cannot_promote",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/ts_multiline_object_sibling_field",
+  "vector": "sibling_field_read_credited_for_a_changed_field_of_a_multi_line_returned_literal",
+  "probe_family": "field_construction",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

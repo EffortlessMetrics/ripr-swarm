@@ -1,0 +1,13 @@
+# RIPR-SPEC-0238 rule 24: skip marks behind a module name and class-body pytestmark (#17963).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/unreachable_assertion_tests.rs::a_skip_mark_behind_a_module_name_controls_the_tests_it_decorates",
+  "crates/ripr/src/analysis/language/python/unreachable_assertion_tests.rs::a_named_skip_mark_on_a_class_method_or_pytestmark_controls_its_tests",
+  "crates/ripr/src/analysis/language/python/unreachable_assertion_tests.rs::a_name_that_is_not_one_skip_mark_controls_nothing",
+]
+fixtures = [
+  "fixtures/python_skip_mark_alias_static_unknown",
+  "fixtures/python_non_skip_mark_alias_control",
+  "fixtures/python_class_pytestmark_skip_weakly_exposed",
+]

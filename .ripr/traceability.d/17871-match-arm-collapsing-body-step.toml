@@ -1,0 +1,10 @@
+# A selected match arm does not confirm a body edit inside a value-collapsing step (#17871).
+[[extend]]
+id = "RIPR-SPEC-0229"
+tests = [
+  "crates/ripr/src/analysis/classify/arm_selection/conditional_body/tests.rs::a_change_inside_a_value_collapsing_step_of_the_arm_body_is_unconfirmed",
+]
+fixtures = [
+  "fixtures/match_arm_selected_collapsing_body_step_control",
+]
+code = ["crates/ripr/src/analysis/classify/arm_selection/conditional_body.rs"]

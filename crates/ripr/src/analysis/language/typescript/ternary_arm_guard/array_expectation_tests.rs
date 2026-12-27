@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 use super::*;
 
 fn arm_change(old: ArmConstant, new: ArmConstant) -> TernaryArmChange {

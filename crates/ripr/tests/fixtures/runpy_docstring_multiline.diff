@@ -1,0 +1,13 @@
+--- a/probe/entry.py
++++ b/probe/entry.py
+@@ -1,2 +1,10 @@
++"""Describes main() and import paths.
++
++Not executed at import."""
++
+ def main():
+     print("entry reached")
++
++
++if __name__ == "__main__":
++    main()

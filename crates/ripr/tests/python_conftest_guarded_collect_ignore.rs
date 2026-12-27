@@ -52,8 +52,11 @@ fn check(root: &Path) -> Result<String, String> {
 fn test_outside_the_guarded_ignore_keeps_credit() -> Result<(), String> {
     let root = workspace("other", &[("tests/test_calc.py", TEST_BODY)])?;
     let out = check(&root)?;
-    // Human text spells the `decorator_indirection` limit in plain words.
+    // Human text spells the `test_activation_unresolved` limit in plain
+    // words; `decorator_indirection` is its name before #19342.
     if out.contains("unevaluated conftest")
+        || out.contains("test_activation_unresolved")
+        || out.contains("a skip mark or collection setting")
         || out.contains("decorator_indirection")
         || out.contains("a decorator or framework wrapper in between")
     {
@@ -82,6 +85,11 @@ fn test_in_the_possibly_ignored_file_is_not_credited() -> Result<(), String> {
     }
     if !out.contains("collect_ignore") {
         return Err(format!("limit should name collect_ignore:\n{out}"));
+    }
+    // #19342: the control is on the test, so the limit says so instead of
+    // naming a decorator on the owner.
+    if !out.contains("a skip mark or collection setting on the test") || out.contains("decorator") {
+        return Err(format!("limit should name test activation:\n{out}"));
     }
     let _ = fs::remove_dir_all(&root);
     Ok(())

@@ -67,3 +67,16 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — typescript_boundary_operand_arithmetic (7)
+
+Reason:
+RIPR-SPEC-0122: strong-but-untied TypeScript weak finding shows as note and carries the untied_strong_oracle evidence fact; class unchanged (#19531)
+
+Command:
+`cargo xtask goldens bless typescript_boundary_operand_arithmetic --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

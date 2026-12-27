@@ -1,0 +1,1 @@
+crates/ripr/tests/javascript_owner_double_object_assign.rs|Command::new|1|typescript-preview|#17990: integration test runs the worktree-built ripr binary against isolated temporary CommonJS fixtures to compare Object.assign, module-table and loader substitutes with other-member and other-target controls; no shell, network, or user-repository mutation.

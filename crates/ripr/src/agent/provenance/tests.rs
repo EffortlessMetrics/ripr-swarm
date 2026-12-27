@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "agent"))]
 use super::*;
 
 fn unique_provenance_test_dir(name: &str) -> Result<std::path::PathBuf, String> {

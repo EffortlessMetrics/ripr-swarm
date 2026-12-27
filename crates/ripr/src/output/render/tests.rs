@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 mod json_compact;
 
 use super::{
@@ -865,6 +866,12 @@ fn happy_path_passes() {
 
 use super::REPO_RIPR_BADGE_SOURCE_REPORT;
 use super::attach_repo_badge_projection;
+
+/// A root that does not exist, so the repo badge finds no preview-language
+/// files (#18309) and these projection tests keep their Rust-only meaning.
+fn no_preview_root() -> &'static Path {
+    Path::new("/nonexistent-ripr-badge-root-18309")
+}
 use super::render_native_badge_with_persisted_source_report;
 use crate::output::badge;
 
@@ -888,6 +895,7 @@ fn repo_badge_projects_limited_when_the_seam_cap_truncates_the_scan() -> Result<
         &mut summary,
         Some(&limit),
         Some(REPO_RIPR_BADGE_SOURCE_REPORT),
+        no_preview_root(),
     );
     let projection = summary
         .projection
@@ -942,7 +950,12 @@ fn repo_badge_full_scan_projection_carries_no_seam_limit_warning() -> Result<(),
         &classified,
         badge::BadgePolicy::default(),
     );
-    attach_repo_badge_projection(&mut summary, None, Some(REPO_RIPR_BADGE_SOURCE_REPORT));
+    attach_repo_badge_projection(
+        &mut summary,
+        None,
+        Some(REPO_RIPR_BADGE_SOURCE_REPORT),
+        no_preview_root(),
+    );
     assert!(
         summary.warnings.is_empty(),
         "uncapped badge must not invent a seam-limit repair route: {:?}",
@@ -1063,8 +1076,9 @@ fn repo_badge_seam_cap_warning_stays_singular_on_persist_retry() -> Result<(), S
         &mut summary,
         Some(&limit),
         Some(REPO_RIPR_BADGE_SOURCE_REPORT),
+        no_preview_root(),
     );
-    attach_repo_badge_projection(&mut summary, Some(&limit), None);
+    attach_repo_badge_projection(&mut summary, Some(&limit), None, no_preview_root());
     assert_eq!(summary.warnings.len(), 1, "{:?}", summary.warnings);
     Ok(())
 }
@@ -1123,7 +1137,7 @@ fn persisted_source_report_helper_degrades_on_write_failure() -> Result<(), Stri
         &blocker,
         "reports/repo-ripr-badge.json",
         |summary, source| {
-            attach_repo_badge_projection(summary, None, source);
+            attach_repo_badge_projection(summary, None, source, no_preview_root());
         },
     );
 
@@ -1894,4 +1908,53 @@ fn sample_finding(file: &str, line: usize) -> Finding {
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     }
+}
+
+/// A FIFO or device link at `test-efficiency.json` must be refused without blocking.
+#[cfg(unix)]
+#[test]
+fn badge_plus_refuses_non_regular_test_efficiency_report_without_blocking() -> Result<(), String> {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let output = check_output_with_temp_report_workspace(Vec::new())?;
+    let report = output.root.join("target/ripr/reports/test-efficiency.json");
+    let Some(report_parent) = report.parent() else {
+        return Err(format!(
+            "test-efficiency report path {} has no parent",
+            report.display()
+        ));
+    };
+    std::fs::create_dir_all(report_parent).map_err(|err| err.to_string())?;
+    let _ = std::fs::remove_file(&report);
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&report)
+            .status()
+            .map_err(|err| format!("mkfifo: {err}"))?
+            .success()
+    );
+    let root = output.root.clone();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut probe = check_output_with(Vec::new());
+        probe.root = root;
+        let result =
+            render_check_with_config(&probe, &OutputFormat::BadgePlusJson, &RiprConfig::default());
+        let _ = tx.send(result);
+    });
+    let rendered = rx
+        .recv_timeout(Duration::from_secs(10))
+        .map_err(|err| format!("badge-plus render blocked on fifo report: {err}"))?;
+    assert!(rendered.is_err(), "fifo report must be refused");
+    std::fs::remove_file(&report).map_err(|err| err.to_string())?;
+    write_test_efficiency_report(&output.root)?;
+    let rendered = render_check_with_config(
+        &output,
+        &OutputFormat::BadgePlusJson,
+        &RiprConfig::default(),
+    )?;
+    assert!(rendered.contains("\"kind\": \"ripr_plus\""), "{rendered}");
+    remove_temp_root(&output.root)?;
+    Ok(())
 }

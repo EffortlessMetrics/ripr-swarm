@@ -32,7 +32,7 @@ pub(crate) fn render_workflow_annotations(document: &Value) -> Result<String, (S
     for row in crate::output::review_comments::digest::changed_limitations(document) {
         let notice = serde_json::json!({
             "placement": {"path": row["file"], "line": row["line"]},
-            "reason": row["message"], "gap_state": crate::domain::EvidenceState::StaticLimitation.as_str()
+            "reason": crate::output::review_comments::digest::limitation_message(row), "gap_state": crate::domain::EvidenceState::StaticLimitation.as_str()
         });
         if let Some(line) = annotation(&notice).map_err(|Fail| type_error(&render(&entries)))? {
             entries.push(Entry::new(&notice, line));

@@ -1,0 +1,13 @@
+# Registers the instance-dict, patch-keyword and variable-name setattr replacement forms (#19495 item 3) under RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::replacement_is_read_from_the_test_body",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_method_replaced_on_the_instance_is_not_credited",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard.rs",
+]
+fixtures = [
+  "fixtures/python_bound_receiver_dict_replaced_method_no_exposed_credit",
+]

@@ -1,0 +1,30 @@
+{
+  "id": "javascript_hook_require_binding_linked",
+  "language": "javascript",
+  "tier": "pure",
+  "source_fixture": "fixtures/javascript_hook_require_binding_linked",
+  "vector": "hook_assigned_require_binding_links_member_call",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "expected_related_test",
+      "name": "rejects numbers",
+      "file": "__tests__/check-test.js",
+      "line": 7,
+      "kind": "exact_value",
+      "strength": "strong",
+      "relation_reason": "import_path_affinity"
+    }
+  ]
+}

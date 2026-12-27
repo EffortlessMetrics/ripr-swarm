@@ -1,0 +1,25 @@
+{
+  "id": "rust_vec_index_first_element_zero_input_stays_weak",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/vec_index_first_element_zero_input_control",
+  "vector": "one_element_vec_index_pin_of_a_call_whose_versions_agree_at_its_literal_input",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

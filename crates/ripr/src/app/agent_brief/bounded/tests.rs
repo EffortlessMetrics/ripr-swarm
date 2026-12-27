@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 use super::super::tests::classified;
 use super::*;
 
@@ -148,8 +149,23 @@ fn bounded_counts_every_policy_omission_and_keeps_unmatched_hunk_seam() -> Resul
             SeamGripClass::Ungripped,
         ),
     )?;
+    // #18050: two strongly gripped seams (off by default) are counted
+    // apart from the configured-off weak ones on the streaming path too.
+    for (offset, line) in [(1, 600), (2, 601)] {
+        sink.observe(
+            total + offset,
+            classified(
+                "src/changed.rs",
+                line,
+                &format!("changed::strong_{line}"),
+                &format!("n > {line}"),
+                SeamGripClass::StronglyGripped,
+            ),
+        )?;
+    }
     let selection = sink.selection()?;
-    assert_eq!(selection.omitted_by_policy, total);
+    assert_eq!(selection.omitted_by_policy, total + 2);
+    assert_eq!(selection.omitted_strongly_gripped, 2);
     assert_eq!(selection.omitted_static_limited, 0);
     assert_eq!(selection.returned, 1);
     assert_eq!(

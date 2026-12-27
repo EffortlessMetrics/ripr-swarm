@@ -136,7 +136,7 @@ fn enum_member_tail_is_read_only(rest: &str) -> bool {
     }
     !rest.starts_with('(')
         && !rest.starts_with('`')
-        && !enum_generic_invocation_tail(rest)
+        && !generic_invocation_tail(rest)
         && !["as", "satisfies"].iter().any(|keyword| {
             rest.strip_prefix(keyword).is_some_and(|tail| {
                 !tail.starts_with(|ch: char| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '$'))
@@ -182,7 +182,7 @@ fn enum_after_grouping_wrappers(mut rest: &str) -> &str {
 
 /// A plain less-than comparison remains a scalar read. Only a balanced
 /// type-argument-shaped span followed by invocation creates this uncertainty.
-fn enum_generic_invocation_tail(rest: &str) -> bool {
+pub(super) fn generic_invocation_tail(rest: &str) -> bool {
     let Some(arguments) = rest.strip_prefix('<') else {
         return false;
     };

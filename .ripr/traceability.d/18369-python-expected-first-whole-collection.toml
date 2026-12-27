@@ -1,0 +1,8 @@
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/tests.rs::whole_collection_compare_reads_expected_first_display_too",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/sink_alignment.rs",
+]

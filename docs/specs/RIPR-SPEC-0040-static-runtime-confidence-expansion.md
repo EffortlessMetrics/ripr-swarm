@@ -177,6 +177,8 @@ promote custom assertion helpers globally.
 
 ## Test Mapping
 
+- `xtask/src/tests.rs::mutation_calibration_reports_ambiguous_file_line_without_selecting_first`
+
 Current tests:
 
 - `crates/ripr/tests/cli_smoke.rs::calibration_runtime_fixture_v3_matches_checked_reports`

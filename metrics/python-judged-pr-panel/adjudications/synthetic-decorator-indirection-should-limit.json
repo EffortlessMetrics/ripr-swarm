@@ -1,0 +1,56 @@
+{
+  "schema_version": "0.1",
+  "kind": "python_judged_panel_adjudication_record",
+  "spec": "RIPR-SPEC-0092",
+  "case_id": "synthetic-decorator-indirection-should-limit",
+  "source_envelope": "fixtures/python-judged-pr-panel/manifest.json",
+  "expected_direction": "should_limit",
+  "must_not_claim": [
+    "Do not treat a null label as a passing judgment.",
+    "ripr must fail closed here; crediting exposed past the limit is false_exposed."
+  ],
+  "cited_replay_record": {
+    "binary_sha256": "5dcb273fecdb0c77699986760877b23c300dbd4a05b8e6854991a7f8c49043ea",
+    "binary_version": "ripr 0.11.0 (9fab5c50dd8fa9a773f56d22dbf80444561a8f08)",
+    "candidate_classification": "static_unknown",
+    "diff_sha256": "473e65ade39187ad306ed629b1ccd0591c6fdb4ab6a0723f0214a502667589e1",
+    "file": "synthetic-decorator-indirection-should-limit.json"
+  },
+  "judgments": [
+    {
+      "reviewer_role": "python_domain_adjudicator",
+      "reviewer_identity": "devin-python-lane-bot-c06c0901280f",
+      "recorded_at": "2026-12-06T10:28:42Z",
+      "verdict": "static_unknown",
+      "false_actionable": false,
+      "false_exposed": false,
+      "wrong_target": null,
+      "invalid_command": null,
+      "limitation_quality": "imprecise",
+      "evidence_references": [
+        "fixtures/python-judged-pr-panel/diffs/decorator_indirection_limit.diff:4-7",
+        "fixtures/python-judged-pr-panel/diffs/decorator_indirection_limit.diff:13-15"
+      ],
+      "notes": "The route decorator and test client form a dynamic observer boundary the syntax-first analyzer cannot resolve; fail-closed static_unknown is correct, but the current missing_import_graph naming is less precise than decorator_indirection."
+    },
+    {
+      "reviewer_role": "independent_adjudicator",
+      "reviewer_identity": "devin-independent-adjudication-session-75675dcbe543464095e24af5594dabd0",
+      "recorded_at": "2026-12-06T10:29:55Z",
+      "verdict": "static_unknown",
+      "false_actionable": false,
+      "false_exposed": false,
+      "wrong_target": null,
+      "invalid_command": null,
+      "limitation_quality": "precise",
+      "evidence_references": [
+        "routes.py:1-2 checkout is reached only through the dynamic route decorator registration",
+        "tests/test_routes.py:2 uses an unresolved client fixture and never calls checkout directly",
+        "binding the JSON body to order.subtotal depends on framework dispatch not visible statically"
+      ],
+      "notes": "Reaching checkout from the route string and fixture requires decorator/framework dispatch static evidence cannot resolve, so fail-closed static_unknown with decorator_indirection is correct and precise."
+    }
+  ],
+  "row_revision_sha256": "8415907dc36ac2d162d1c3801158fee4266f4cdfd80e04cb5e818c984ab7aad0",
+  "authority_boundary": "review_advisory_only"
+}

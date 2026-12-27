@@ -1,0 +1,16 @@
+schema_version = "1"
+producer = "xtask specs close"
+spec_id = "RIPR-SPEC-0007"
+spec_path = "docs/specs/RIPR-SPEC-0007-repository-configuration.md"
+content_digest = "sha256:d488b07c89729e844269d624b5703d048350230eb40792c176269d2605522d84"
+status_observed = "proposed"
+observed_at = "2026-12-09"
+reviewed_by = "OpenAI Codex review for #2708 (verified by landing PR review)"
+disposition = "acceptance_candidate"
+disposition_detail = "Current config parser, ancestor discovery, precedence helpers, doctor/config-validate surfaces, traceability mapping, and extensive unit/CLI tests implement and discriminate the repository-configuration contract; the alpha capability row and still-proposed document limit this receipt to an acceptance candidate, not lifecycle acceptance, completeness, or support promotion."
+reasons_inspected = []
+evidence_refs = []
+limitations = []
+receipt_id = "sha256:89e14e33295a3bb7a0d46ecc2f48683f868be3fe4bbc638dd3928c0584ee898f"
+claim_boundary = "An asserted, content-bound record that this exact spec content was observed by the named reviewer and reached the labeled advisory maintenance disposition; the PR review that lands the receipt is the verification act."
+non_claims = ["specification correctness or completeness", "normative document status, requirement lifecycle, implementation, evidence, or support state", "acceptance, deprecation, supersession, migration, merge eligibility, or branch protection"]

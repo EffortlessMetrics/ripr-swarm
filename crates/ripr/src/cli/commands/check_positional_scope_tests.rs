@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 //! Decision table of the positional PATH binder (#17936): which spellings are
 //! rewritten to a repository-relative pattern, which keep their root-relative
 //! meaning, and which are refused. Directories are passed in, so no test

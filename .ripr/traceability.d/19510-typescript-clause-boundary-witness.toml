@@ -1,0 +1,15 @@
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "crates/ripr/tests/typescript_clause_boundary_witness.rs",
+  "crates/ripr/src/analysis/language/typescript/clause_witness_tests.rs",
+  "fixtures/typescript_clause_boundary_other_clause_off",
+  "fixtures/typescript_clause_boundary_other_clause_on",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+tests = [
+  "fixtures/typescript_clause_boundary_other_clause_off",
+  "fixtures/typescript_clause_boundary_other_clause_on",
+]

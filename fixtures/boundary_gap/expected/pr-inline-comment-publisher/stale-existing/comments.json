@@ -2,6 +2,7 @@
   "schema_version": "0.1",
   "tool": "ripr",
   "status": "advisory",
+  "analysis_scope": {"scope": "diff_scoped_changed_files", "cap_omitted_seams": 0, "omitted_by_policy": 0, "changed_files": ["src/pricing.rs"], "changed_production_files": ["src/pricing.rs"]},
   "summary": {"comments": 0, "summary_only": 0, "suppressed": 0, "unchanged_tests": true},
   "comments": [],
   "summary_only": [],

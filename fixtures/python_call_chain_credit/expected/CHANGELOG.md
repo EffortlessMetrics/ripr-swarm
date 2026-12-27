@@ -158,3 +158,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_call_chain_credit (14)
+
+Reason:
+RIPR-SPEC-0201: same-class caller route (#18332) names the Ledger.render_ledger -> _ledger_pad path as a helper_owner_call evidence line; class exposed and relation module_value_call unchanged
+
+Command:
+`cargo xtask goldens bless python_call_chain_credit --reason "..."`
+
+Updated:
+- `expected/check.json`

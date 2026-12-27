@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::*;
 use tower_lsp_server::ls_types::{
     ClientInfo, CodeActionClientCapabilities, CodeActionKindLiteralSupport,

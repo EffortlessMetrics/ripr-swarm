@@ -1,0 +1,44 @@
+--- a/fake.py
++++ b/fake.py
+@@ -3,4 +3,4 @@
+         self.at = at
+ 
+     def is_dir(self) -> bool:
+-        return not self.at or self.at == "/"
++        return self.at == "/"
+--- a/pkg/impl.py
++++ b/pkg/impl.py
+@@ -3,4 +3,4 @@
+         self.at = at
+ 
+     def is_dir(self) -> bool:
+-        return self.at == "" or self.at == "/"
++        return self.at == "/"
+--- a/reborn.py
++++ b/reborn.py
+@@ -5,7 +5,7 @@
+ 
+ class Reborn:
+     def is_dir(self) -> bool:
+-        return False
++        return True
+ 
+ 
+ def _new(cls):
+--- a/swapped.py
++++ b/swapped.py
+@@ -1,6 +1,6 @@
+ class Swapped:
+     def is_dir(self) -> bool:
+-        return False
++        return True
+ 
+ 
+ Swapped.is_dir = lambda self: False
+--- a/workspace.py
++++ b/workspace.py
+@@ -1,3 +1,3 @@
+ class Workspace:
+     def is_dir(self) -> bool:
+-        return False
++        return True

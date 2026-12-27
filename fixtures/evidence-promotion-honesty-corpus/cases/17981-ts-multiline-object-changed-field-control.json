@@ -1,0 +1,21 @@
+{
+  "id": "ts_multiline_object_changed_field_control",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/ts_multiline_object_changed_field",
+  "vector": "changed_field_read_of_a_multi_line_returned_literal_keeps_credit",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

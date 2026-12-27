@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::*;
 use serde_json::json;
 use tower_lsp_server::ls_types::ClientCapabilities;

@@ -1,0 +1,4 @@
+[package]
+name = "rust_owner_return_pin_shadowed_vec_macro_fixture"
+version = "0.0.0"
+edition = "2024"

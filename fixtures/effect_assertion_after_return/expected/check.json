@@ -48,15 +48,14 @@
         {"stage":"observe","state":"no","confidence":"medium"},
         {"stage":"discriminate","state":"no","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach process_order: process_order_sends_exact_order_id", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Changed behavior appears to influence event or outbound call: notifier.send(order_id)", "observation no: No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "discriminator no: No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)", "local flow reaches event or outbound call: notifier.send(order_id) (line 18)", "related test src/lib.rs:27 process_order_sends_exact_order_id uses no oracle", "source function argument value order_id = \"order-42\" at line 29", "source assertion argument value \"order-42\" at line 31"],
+      "evidence_path": ["reach yes: Related tests appear to reach process_order: process_order_sends_exact_order_id", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Changed behavior appears to influence event or outbound call: notifier.send(order_id)", "observation no: No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "discriminator no: No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)", "local flow reaches event or outbound call: notifier.send(order_id) (line 18)", "related test src/lib.rs:27 process_order_sends_exact_order_id uses no oracle", "source function argument value order_id = \"order-42\" at line 29"],
       "flow_sinks": [
         {"kind":"event_call","text":"notifier.send(order_id)","line":18}
       ],
       "evidence": ["Changed behavior appears to influence event or outbound call: notifier.send(order_id)", "No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)", "No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach process_order: process_order_sends_exact_order_id", "assertion not credited: `assert_eq!` in process_order_sends_exact_order_id at src/lib.rs:31: the assertion is inside a block that an earlier `return` can skip"],
       "missing": ["No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "No strong discriminator was detected"],
       "assertion_texts": {
-        "29": "process_order(&notifier, \"order-42\");",
-        "31": "assert_eq!(*notifier.sent.borrow(), vec![\"order-42\".to_string()]);"
+        "29": "process_order(&notifier, \"order-42\");"
       },
       "activation": {
         "observed_values": [
@@ -64,11 +63,6 @@
             "line": 29,
             "value": "order_id = \"order-42\"",
             "context": "function_argument"
-          },
-          {
-            "line": 31,
-            "value": "\"order-42\"",
-            "context": "assertion_argument"
           }
         ],
         "missing_discriminators": [
@@ -79,11 +73,6 @@
           "line": 29,
           "value": "order_id = \"order-42\"",
           "context": "function_argument"
-        },
-        {
-          "line": 31,
-          "value": "\"order-42\"",
-          "context": "assertion_argument"
         }
       ],
       "missing_discriminators": [
@@ -150,15 +139,14 @@
         {"stage":"observe","state":"no","confidence":"medium"},
         {"stage":"discriminate","state":"no","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach process_order: process_order_sends_exact_order_id", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Changed behavior appears to influence event or outbound call: notifier.send(order_id)", "observation no: No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "discriminator no: No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)", "local flow reaches event or outbound call: notifier.send(order_id) (line 18)", "related test src/lib.rs:27 process_order_sends_exact_order_id uses no oracle", "source function argument value order_id = \"order-42\" at line 29", "source assertion argument value \"order-42\" at line 31"],
+      "evidence_path": ["reach yes: Related tests appear to reach process_order: process_order_sends_exact_order_id", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Changed behavior appears to influence event or outbound call: notifier.send(order_id)", "observation no: No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "discriminator no: No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)", "local flow reaches event or outbound call: notifier.send(order_id) (line 18)", "related test src/lib.rs:27 process_order_sends_exact_order_id uses no oracle", "source function argument value order_id = \"order-42\" at line 29"],
       "flow_sinks": [
         {"kind":"event_call","text":"notifier.send(order_id)","line":18}
       ],
       "evidence": ["Changed behavior appears to influence event or outbound call: notifier.send(order_id)", "No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)", "No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach process_order: process_order_sends_exact_order_id", "assertion not credited: `assert_eq!` in process_order_sends_exact_order_id at src/lib.rs:31: the assertion is inside a block that an earlier `return` can skip"],
       "missing": ["No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "No strong discriminator was detected"],
       "assertion_texts": {
-        "29": "process_order(&notifier, \"order-42\");",
-        "31": "assert_eq!(*notifier.sent.borrow(), vec![\"order-42\".to_string()]);"
+        "29": "process_order(&notifier, \"order-42\");"
       },
       "activation": {
         "observed_values": [
@@ -166,11 +154,6 @@
             "line": 29,
             "value": "order_id = \"order-42\"",
             "context": "function_argument"
-          },
-          {
-            "line": 31,
-            "value": "\"order-42\"",
-            "context": "assertion_argument"
           }
         ],
         "missing_discriminators": [
@@ -181,11 +164,6 @@
           "line": 29,
           "value": "order_id = \"order-42\"",
           "context": "function_argument"
-        },
-        {
-          "line": 31,
-          "value": "\"order-42\"",
-          "context": "assertion_argument"
         }
       ],
       "missing_discriminators": [

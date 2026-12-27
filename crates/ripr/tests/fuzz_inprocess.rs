@@ -493,9 +493,13 @@ fn mutate_json(seed: &str, edits: &[Edit]) -> Vec<u8> {
         let mut target = position as usize % count;
         mutate_json_node(&mut value, &mut target, kind, token, repeat);
     }
-    let rendered = serde_json::to_vec_pretty(&value).unwrap_or_default();
+    let mut rendered = serde_json::to_vec_pretty(&value).unwrap_or_default();
+    rendered.truncate(MAX_INPUT_BYTES);
     apply(&rendered, &bytes_edits)
 }
+
+/// Largest array the repetition edit still grows.
+const MAX_JSON_ARRAY_ITEMS: usize = 1_000;
 
 fn json_node_count(value: &serde_json::Value) -> usize {
     1 + match value {
@@ -540,7 +544,9 @@ fn mutate_json_node(
                     map.remove(&key);
                 }
             }
-            (3, Value::Array(items)) if !items.is_empty() => {
+            // Repetition is skipped once the document is large, so stacked
+            // edits cannot multiply it far past the input cap in memory.
+            (3, Value::Array(items)) if !items.is_empty() && items.len() < MAX_JSON_ARRAY_ITEMS => {
                 let item = items[token as usize % items.len()].clone();
                 items.extend(std::iter::repeat_n(item, repeat as usize % 300 + 1));
             }
@@ -760,8 +766,16 @@ fn unmutated_artifact_and_extended_diff_seeds_reach_validation() -> Result<(), S
 /// The structural JSON mutator must change the seed and keep it bounded.
 #[test]
 fn json_mutations_change_the_seed() {
+    // Compare with the seed as the mutator re-renders it, so the check is
+    // not satisfied by serialization alone.
+    let rendered = mutate_json(RECEIPT_SEED, &[]);
+    assert_ne!(
+        rendered,
+        RECEIPT_SEED.as_bytes(),
+        "the raw seed is not the baseline"
+    );
     let changed = (0u8..6)
-        .filter(|&kind| mutate_json(RECEIPT_SEED, &[(kind, 3, 2, 5)]) != RECEIPT_SEED.as_bytes())
+        .filter(|&kind| mutate_json(RECEIPT_SEED, &[(kind, 3, 2, 5)]) != rendered)
         .count();
     assert!(
         changed >= 5,
@@ -769,6 +783,26 @@ fn json_mutations_change_the_seed() {
     );
     let nested = mutate_json(RECEIPT_SEED, &[(5, 0, 0, 199)]);
     assert!(nested.len() < MAX_INPUT_BYTES);
+    // Five stacked repetitions of a guidance array stay under the byte cap
+    // by the item cap alone, so `truncate` (which would break the JSON)
+    // never has to act. The position is found, not assumed, so the edit
+    // really lands on an array.
+    let baseline = mutate_json(GUIDANCE_SEED, &[]);
+    let position = (0..json_node_count(&serde_json::from_str(GUIDANCE_SEED).unwrap_or_default()))
+        .map(|p| u32::try_from(p).unwrap_or(u32::MAX))
+        .find(|&p| mutate_json(GUIDANCE_SEED, &[(3, p, 0, 299)]).len() > baseline.len());
+    assert!(position.is_some(), "no array node in the guidance seed");
+    let position = position.unwrap_or_default();
+    let grown = mutate_json(GUIDANCE_SEED, &[(3, position, 0, 299); 5]);
+    assert!(
+        grown.len() > baseline.len() && grown.len() < MAX_INPUT_BYTES,
+        "repetition must grow the seed and stay under the truncation cap: {} bytes",
+        grown.len()
+    );
+    assert!(
+        serde_json::from_slice::<serde_json::Value>(&grown).is_ok(),
+        "the grown document must still be valid JSON"
+    );
 }
 
 /// Each unmutated seed must reach its language front-end through the same

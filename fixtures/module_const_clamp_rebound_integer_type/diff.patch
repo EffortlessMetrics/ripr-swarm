@@ -1,0 +1,9 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -4,5 +4,5 @@
+ const BASE_MS: u64 = 200;
+ 
+ pub fn delay_ms(n: u64) -> u64 {
+-    BASE_MS.saturating_add(n).max(10)
++    BASE_MS.saturating_add(n + 1).max(10)
+ }

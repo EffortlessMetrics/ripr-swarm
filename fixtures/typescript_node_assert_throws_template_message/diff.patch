@@ -1,0 +1,13 @@
+diff --git a/index.js b/index.js
+index 502f7bd..06249ad 100644
+--- a/index.js
++++ b/index.js
+@@ -2,7 +2,7 @@
+ 
+ function setPriority (ids, id) {
+   if (!ids.includes(id)) {
+-    throw new ReferenceError(`No item with the id "${id}" exists.`)
++    throw new ReferenceError(`No item with the id "${id}" exists here.`)
+   }
+ }
+ 

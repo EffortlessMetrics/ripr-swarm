@@ -13,12 +13,22 @@ from history_sync_live import Refused, fingerprint, snapshot
 REPO = 'EffortlessMetrics/ripr-swarm'
 ROOT = 'repos/' + REPO
 HEAD, BASE, GROUP, TREE, SOURCE_SHA = (char * 40 for char in 'abcde')
+LATER, OTHER = '1' * 40, '2' * 40
 SOURCE = 'EffortlessMetrics/ripr@' + SOURCE_SHA
 PR = ROOT + '/pulls/42'
 REF = ROOT + '/git/ref/heads/main'
 EVENTS = ROOT + '/issues/42/events?per_page=100'
 ROLE = ROOT + '/collaborators/owner/permission'
 COMMIT = ROOT + '/git/commits/' + GROUP
+
+
+def compare(tip):
+    return f'{ROOT}/compare/{BASE}...{tip}?per_page=1'
+
+
+def relation(status, merge_base=BASE):
+    return {'status': status, 'base_commit': {'sha': BASE},
+            'merge_base_commit': {'sha': merge_base}}
 
 
 class Fixture:
@@ -105,9 +115,50 @@ class ContinuityTests(unittest.TestCase):
             with self.subTest(removed=removed):
                 self.refuses('live PR no longer')
 
-    def test_moved_main_refuses(self):
-        self.f.rows[REF]['object']['sha'] = 'f' * 40
-        self.refuses('destination main moved')
+    def test_main_that_advanced_past_the_base_keeps_the_same_witness(self):
+        initial = fingerprint(self.f.observe())
+        self.f = Fixture()
+        self.f.rows[REF]['object']['sha'] = LATER
+        self.f.rows[compare(LATER)] = relation('ahead')
+        advanced = self.f.observe()
+        self.assertEqual(advanced['base'], BASE)
+        self.assertEqual(self.f.reads[compare(LATER)], 2)
+        self.assertEqual(initial, fingerprint(advanced))
+
+    def test_main_that_does_not_contain_the_base_refuses(self):
+        # diverged: main was rewritten off B. behind: main sits before B.
+        # identical/ahead with a foreign merge base or base commit: the reply
+        # does not describe B. None: the comparison was unreadable.
+        rows = [relation('diverged', OTHER), relation('behind', LATER), relation('identical'),
+                relation('ahead', OTHER), dict(relation('ahead'), base_commit={'sha': OTHER}),
+                {'status': 'ahead'}, None]
+        for row in rows:
+            self.f = Fixture()
+            self.f.rows[REF]['object']['sha'] = LATER
+            self.f.rows[compare(LATER)] = row
+            with self.subTest(row=row):
+                self.refuses('admitted base is not an ancestor of live main')
+
+    def test_unreadable_main_refuses(self):
+        for row in (None, {}, {'object': {'sha': 'abc'}}):
+            self.f = Fixture()
+            self.f.rows[REF] = row
+            with self.subTest(row=row):
+                self.refuses('admitted base is not an ancestor of live main')
+
+    def test_pr_base_that_follows_main_refuses(self):
+        # The live PR must still name B itself; an advanced main does not
+        # license a PR base, or a merge, recomposed on the later tip.
+        self.f.rows[REF]['object']['sha'] = LATER
+        self.f.rows[compare(LATER)] = relation('ahead')
+        self.f.rows[PR]['base']['sha'] = LATER
+        self.refuses('live PR no longer')
+
+    def test_parents_on_the_later_main_refuse(self):
+        self.f.rows[REF]['object']['sha'] = LATER
+        self.f.rows[compare(LATER)] = relation('ahead')
+        self.f.rows[COMMIT]['parents'][0]['sha'] = LATER
+        self.refuses('integration parents differ')
 
     def test_canonical_rejection_refuses(self):
         self.f.verdict['status'] = 'rejected'
@@ -170,8 +221,14 @@ class ContinuityTests(unittest.TestCase):
         self.f.after[PR]['body'] = 'other controls'
         self.refuses('subject moved while reading')
 
-    def test_changed_main_during_readback_refuses(self):
-        self.f.after[REF] = {'object': {'sha': 'f' * 40}}
+    def test_main_advancing_during_readback_is_accepted(self):
+        self.f.after[REF] = {'object': {'sha': LATER}}
+        self.f.rows[compare(LATER)] = relation('ahead')
+        self.assertEqual(self.f.observe()['base'], BASE)
+
+    def test_main_leaving_the_base_during_readback_refuses(self):
+        self.f.after[REF] = {'object': {'sha': OTHER}}
+        self.f.rows[compare(OTHER)] = relation('diverged', LATER)
         self.refuses('subject moved while reading')
 
     def test_unreadable_live_pr_refuses(self):

@@ -161,7 +161,7 @@ pub(crate) fn ts_boundary_fact_for_change(
     }
     let root = workspace_root?;
     let source =
-        super::bounded_read::normalize_crlf(std::fs::read_to_string(root.join(&owner.file)).ok()?);
+        super::bounded_read::normalize_crlf(super::read_source_text(&root.join(&owner.file))?);
     ts_boundary_fact_in_source(&source, line, line_text, owner)
 }
 
@@ -351,8 +351,9 @@ const LINE_PUNCTUATORS: &[&str] = &[
 
 /// Split a changed line into identifier/number words and punctuators.
 /// Whitespace is dropped; `.` stays its own punctuator so a member read
-/// (`order.amount`) never passes for the bare parameter.
-fn line_tokens(line: &str) -> Vec<&str> {
+/// (`order.amount`) never passes for the bare parameter. A unary minus before
+/// an unsigned integer (`n < -1`) is kept on the literal token.
+fn line_tokens(line: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut rest = line;
     while let Some(ch) = rest.chars().next() {
@@ -372,19 +373,58 @@ fn line_tokens(line: &str) -> Vec<&str> {
                 .find(|punct| rest.starts_with(**punct))
                 .map_or(ch.len_utf8(), |punct| punct.len())
         };
-        tokens.push(&rest[..len]);
+        tokens.push(rest[..len].to_string());
         rest = &rest[len..];
     }
+    merge_unary_minus_integer_tokens(&mut tokens);
     tokens
 }
 
+fn is_unsigned_decimal_token(token: &str) -> bool {
+    !token.is_empty()
+        && token.starts_with(|ch: char| ch.is_ascii_digit())
+        && token.chars().all(|ch| ch.is_ascii_digit() || ch == '_')
+}
+
+/// Whether `tokens[minus_at] == "-"` is a sign on the following digits, not
+/// subtraction from the previous token (`amount - OFFSET`).
+fn unary_minus_may_prefix(tokens: &[String], minus_at: usize) -> bool {
+    if minus_at == 0 {
+        return true;
+    }
+    const UNARY_MINUS_AFTER: &[&str] = &[
+        "(", ",", "?", ":", ";", "{", "[", "return", "&&", "||", "??", "===", "!==", "==", "!=",
+        ">=", "<=", ">", "<", "+", "*", "/", "%", "=", "=>", "!", "~",
+    ];
+    UNARY_MINUS_AFTER.contains(&tokens[minus_at - 1].as_str())
+}
+
+fn merge_unary_minus_integer_tokens(tokens: &mut Vec<String>) {
+    let mut merged = Vec::with_capacity(tokens.len());
+    let mut index = 0;
+    while index < tokens.len() {
+        if tokens[index] == "-"
+            && index + 1 < tokens.len()
+            && is_unsigned_decimal_token(&tokens[index + 1])
+            && unary_minus_may_prefix(tokens, index)
+        {
+            merged.push(format!("-{}", tokens[index + 1]));
+            index += 2;
+        } else {
+            merged.push(tokens[index].clone());
+            index += 1;
+        }
+    }
+    *tokens = merged;
+}
+
 /// Whether the changed line compares `parameter` and `operand` as the whole
-/// operands of one relational or equality operator. Arithmetic, a sign, a
-/// member access, or a chained comparison on either side
-/// (`OFFSET + amount >= LIMIT`, `amount >= LIMIT + 1`, `amount >= -5`,
-/// `2 * amount > LIMIT`) moves the real boundary away from the operand's
-/// value, so the derivation fails closed. So does a side at the start or end
-/// of the line, since the expression may continue across a line break.
+/// operands of one relational or equality operator. Arithmetic, a member
+/// access, or a chained comparison on either side (`OFFSET + amount >= LIMIT`,
+/// `amount >= LIMIT + 1`, `2 * amount > LIMIT`) moves the real boundary away
+/// from the operand's value, so the derivation fails closed. So does a side at
+/// the start or end of the line, since the expression may continue across a
+/// line break.
 pub(super) fn comparison_has_whole_sides(line: &str, parameter: &str, operand: &str) -> bool {
     const COMPARISONS: &[&str] = &["===", "!==", "==", "!=", ">=", "<=", ">", "<"];
     const BEFORE: &[&str] = &[
@@ -402,7 +442,7 @@ pub(super) fn comparison_has_whole_sides(line: &str, parameter: &str, operand: &
     // the discriminator extraction cannot tell which one it paired.
     if tokens
         .iter()
-        .filter(|token| COMPARISONS.contains(*token))
+        .filter(|token| COMPARISONS.contains(&token.as_str()))
         .count()
         != 1
     {
@@ -410,29 +450,32 @@ pub(super) fn comparison_has_whole_sides(line: &str, parameter: &str, operand: &
     }
     let mut found = 0usize;
     for (at, token) in tokens.iter().enumerate() {
-        if !COMPARISONS.contains(token) || at == 0 {
+        if !COMPARISONS.contains(&token.as_str()) || at == 0 {
             continue;
         }
         let (Some(left), Some(right)) = (tokens.get(at - 1), tokens.get(at + 1)) else {
             continue;
         };
         let pair =
-            (*left == parameter && *right == operand) || (*left == operand && *right == parameter);
+            (left == parameter && right == operand) || (left == operand && right == parameter);
         if !pair {
             continue;
         }
         // Both edges must be visible on the changed line: a side that starts
         // or ends the line may continue on a neighbouring line
         // (`if (amount >= LIMIT` / `+ 1) {`), which this line cannot show.
-        let before_ok = at >= 2 && BEFORE.contains(&tokens[at - 2]);
-        let after_ok = tokens.get(at + 2).is_some_and(|next| AFTER.contains(next));
+        let before_ok = at >= 2 && BEFORE.contains(&tokens[at - 2].as_str());
+        let after_ok = tokens
+            .get(at + 2)
+            .is_some_and(|next| AFTER.contains(&next.as_str()));
         if !(before_ok && after_ok) {
             return false;
         }
         // The comparison must open the line's statement: anything else before
         // it (`ok || `, `c ? x : `, `if (skip) return 0;`, `else if (`, a
         // method or callback body) may skip evaluating it.
-        if !statement_opens_with_comparison(&tokens[..at - 1]) {
+        let prefix: Vec<&str> = tokens[..at - 1].iter().map(String::as_str).collect();
+        if !statement_opens_with_comparison(&prefix) {
             return false;
         }
         found += 1;
@@ -531,16 +574,21 @@ impl Tok {
     }
 }
 
-/// A plain decimal integer literal (`100`, `10_000`) as `i64`. Floats,
-/// exponents, bigints, radix prefixes, and signs are refused.
+/// A plain decimal integer literal (`100`, `10_000`, `-1`, `-0`) as `i64`.
+/// Floats, exponents, bigints, radix prefixes, unary `+`, and spaced signs
+/// (`- 1`) are refused.
 pub(super) fn integer_literal(raw: &str) -> Option<i64> {
     let raw = raw.trim();
-    if raw.is_empty()
-        || !raw.starts_with(|ch: char| ch.is_ascii_digit())
-        || !raw.chars().all(|ch| ch.is_ascii_digit() || ch == '_')
-        || raw.ends_with('_')
-        || raw.contains("__")
-        || (raw.len() > 1 && raw.starts_with('0'))
+    if raw.is_empty() || raw.starts_with('+') {
+        return None;
+    }
+    let unsigned = raw.strip_prefix('-').unwrap_or(raw);
+    if unsigned.is_empty()
+        || !unsigned.starts_with(|ch: char| ch.is_ascii_digit())
+        || !unsigned.chars().all(|ch| ch.is_ascii_digit() || ch == '_')
+        || unsigned.ends_with('_')
+        || unsigned.contains("__")
+        || (unsigned.len() > 1 && unsigned.starts_with('0'))
     {
         return None;
     }
@@ -1132,7 +1180,21 @@ fn is_call_argument(source: &str, tokens: &[Tok], at: usize) -> bool {
         return false;
     };
     let callee_ok = match callee.kind {
-        Kind::RParen | Kind::RBrack => true,
+        // `pick((NAME))`: a group that is itself a whole argument of a call
+        // only groups its name. Nothing binds inside a parenthesized
+        // argument, and the outer group must still pass this same check.
+        Kind::LParen | Kind::Comma => {
+            return matching_close(tokens, open).is_some_and(|close| {
+                matches!(
+                    tokens.get(close + 1).map(|token| token.kind),
+                    Some(Kind::RParen | Kind::Comma)
+                )
+            }) && is_call_argument(source, tokens, open);
+        }
+        // `pick<number>(NAME)` (#18650): the type-argument list closes on
+        // `>` (or `>>` / `>>>` when lists nest). Nothing declares through
+        // `> (`, and in `a > (NAME)` the name is a read either way.
+        Kind::RParen | Kind::RBrack | Kind::RAngle | Kind::ShiftRight | Kind::ShiftRight3 => true,
         Kind::Ident => {
             // `function name(...)`, `get name(...)`, `async name(...)`, and a
             // generator `*name(...)` declare, they do not call.

@@ -1,0 +1,63 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/flow_effect_sink_kinds/input
+
+Summary: 12 changed behaviors checked on 7 candidate lines: 0 appear noticed by tests, 0 partly noticed, 12 reached but not noticed, 0 no test path. 12 found, 0 suppressed by your settings
+
+Analysis outcome: findings below (analysis complete)
+  Counts: 1 changed file(s), 14 changed line(s), 7 candidate line(s), 12 changed behavior(s) checked, 12 finding(s)
+
+Start here:
+  State: a test gap to inspect or repair
+  Safe next action: follow the Next step below; this is static advisory evidence only
+  File: ./src/lib.rs:32
+  Static exposure: unrevealed (severity: warning, confidence 0.79)
+  Why unrevealed: a related test reaches this change, but no assertion observes the changed behavior
+  Gap ID (for scripts): gap:rust:src/lib.rs:event:call_deletion:call_deletion:sink.publish_x*9
+  Changed behavior: sink.publish(x * 9)
+  Missing check (1 of 3): No detected assertion observes the changed value, error, field, or effect
+  Related test: tests/smoke.rs:4 exercises_changed_calls (has no assertion)
+  Next step: Add a meaningful assertion that observes the changed value, branch, error, field, event, or side effect
+  Evidence: reach yes · infection yes · propagation yes · observation no · assertion no
+    Terms: rerun with `--legend` for the stage, state and summary definitions
+    - reach yes: Related tests appear to reach event: exercises_changed_calls
+    - infection yes: Reachable tests can plausibly activate this changed behavior
+    - 6 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/flow_effect_sink_kinds/input --diff <cwd>/fixtures/flow_effect_sink_kinds/diff.patch --mode fast probe:src_lib.rs:call_deletion:2b43e06a
+  ripr context --root <cwd>/fixtures/flow_effect_sink_kinds/input --diff <cwd>/fixtures/flow_effect_sink_kinds/diff.patch --mode fast --at probe:src_lib.rs:call_deletion:2b43e06a
+  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a way to follow the changed value to something a test can check; follow the Next step above, then rerun `ripr check`
+No test stub here: the change shows up as a side effect or call, which needs an observer or mock ripr cannot write
+Write this test by hand: call the function, then assert the visible change the changed call makes (a changed value, state, or output); then rerun `ripr check`.
+  Evidence terms:
+    Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
+      propagation = changed effect reaches output; observation = related test/assertion evidence;
+      assertion = a test assertion tells intended from wrong behavior
+    States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
+      missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
+    Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
+      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;
+      both can rest on a test link ripr could not confirm; the reach stage says which;
+      no test path = no test path found; unclear = analysis limited, not a verdict;
+      found = listed for review; suppressed by your settings = hidden by your suppression policy;
+      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+
+Hidden:
+  11 lower-priority finding(s) omitted from default human output.
+    - ./src/lib.rs:32 (unrevealed); kind: side_effect; reason: No detected assertion observes the changed value, error, field, or effect
+    - ./src/lib.rs:36 (unrevealed); kind: call_deletion; reason: same as above
+    - ./src/lib.rs:36 (unrevealed); kind: side_effect; reason: same as above
+    - ./src/lib.rs:40 (unrevealed); kind: call_deletion; reason: same as above
+    - ./src/lib.rs:40 (unrevealed); kind: side_effect; reason: same as above
+    - ./src/lib.rs:44 (unrevealed); kind: call_deletion; reason: same as above
+    - ./src/lib.rs:44 (unrevealed); kind: side_effect; reason: same as above
+    - ./src/lib.rs:48 (unrevealed); kind: call_deletion; reason: same as above
+    - ./src/lib.rs:52 (unrevealed); kind: call_deletion; reason: same as above
+    - ./src/lib.rs:56 (unrevealed); kind: call_deletion; reason: same as above
+    - ./src/lib.rs:56 (unrevealed); kind: side_effect; reason: same as above
+  Hidden classes:
+    unrevealed = linked to a test, with no apparent check
+  Full evidence: rerun with --format human-full
+  Machine data: rerun with --format json

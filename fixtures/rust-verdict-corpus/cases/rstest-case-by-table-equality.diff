@@ -1,0 +1,13 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index fcf8974..2fc082e 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,7 +1,7 @@
+ //! rstest `#[case]` rows crossed with a constant-row `for` table (#18002).
+ 
+ pub fn eq(left: u32, right: u32) -> bool {
+-    left == right
++    right == left
+ }
+ 
+ pub fn less(left: u32, right: u32) -> bool {

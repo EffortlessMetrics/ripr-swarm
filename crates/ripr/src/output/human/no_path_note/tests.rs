@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::super::render;
 use super::super::tests::{bounded_output_with_findings, sample_finding};
 use crate::app::CheckOutput;

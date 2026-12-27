@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::*;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -103,6 +104,7 @@ fn helper_origin_survives_reported_oracle_fallback_without_tainting_raw_assertio
             false,
             &PythonAssertionFocus::for_family(ProbeFamily::Predicate),
             None,
+            &[],
         );
         assert_eq!(units.len(), 1);
         assert_eq!(units[0].line, None, "control must reach fallback");

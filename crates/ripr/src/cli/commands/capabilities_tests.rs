@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::capabilities;
 
 fn run(args: &[&str]) -> Result<(), String> {

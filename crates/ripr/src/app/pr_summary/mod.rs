@@ -17,8 +17,8 @@ mod util;
 
 use io::load_json;
 pub use json::{build_pr_evidence_summary, render_pr_evidence_summary_json};
-use model::InputState;
 pub use model::PrEvidenceSummaryJson;
+use model::{InputState, JsonInput};
 pub use render::render_evidence_summary_md;
 use render::{SummaryRenderInput, render_pr_evidence_summary};
 use std::fs;
@@ -96,7 +96,19 @@ pub(crate) fn execute_pr_summary(options: SummaryOptions) -> Result<(), String> 
 
 fn write_evidence_summary_pair(repo: &Path, options: &SummaryOptions) -> Result<(), String> {
     let start_here = load_json(repo, START_HERE_JSON);
-    let gap_ledger = load_json(repo, GAP_DECISION_LEDGER_JSON);
+    let mut gap_ledger = load_json(repo, GAP_DECISION_LEDGER_JSON);
+    // #16512: an unsupported stamped ledger schema is invalid input, so its
+    // records and status are never projected into numeric evidence.
+    if let Some(Err(message)) = gap_ledger
+        .value
+        .as_ref()
+        .map(crate::output::gap_decision_ledger::validate_stamped_gap_ledger_schema)
+    {
+        gap_ledger = JsonInput {
+            state: InputState::Invalid(message),
+            value: None,
+        };
+    }
     let repo_exposure = load_json(repo, REPO_EXPOSURE_JSON);
     let diff_report = load_json(repo, DIFF_REPORT_JSON);
     let attempt_ledger = load_json(repo, ATTEMPT_LEDGER_JSON);
@@ -157,9 +169,11 @@ Write the PR evidence summary from existing RIPR artifacts.
 Usage: ripr pr-summary [--root <path>] [--check] [--baseline <before.json>]
 
 Options:
-  --root <path>        Select the artifact repository (default: current directory).
+  --root <path>        Select the artifact repository (default: current
+                       directory).
   --check              Verify the existing summary is up to date.
-  --baseline <path>    Before-snapshot JSON for gap delta counts, relative to the selected root.
+  --baseline <path>    Before-snapshot JSON for gap delta counts, relative to
+                       the selected root.
 
 Relative artifact inputs and all outputs are anchored under --root.
 On Windows, drive-relative and root-relative paths (C:repo or \\repo) are rejected.

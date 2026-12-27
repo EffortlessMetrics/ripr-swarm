@@ -661,3 +661,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — plain_diff_multifile_boundary (40)
+
+Reason:
+RIPR-SPEC-0113: give an ordinary Rust change with an empty test inventory a concrete first-test action.
+
+Command:
+`cargo xtask goldens bless plain_diff_multifile_boundary --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

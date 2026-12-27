@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::owner_pin"))]
 //! #11738: the memoized scalar exits give every changed line the gate answer
 //! the per-call loop gave, and one owner body is read once per scope however
 //! many of its `return`s change.

@@ -3,6 +3,8 @@
   "tool": "ripr",
   "kind": "pr_inline_comment_existing_comments",
   "comments": [
-    {"comment_id": 201, "dedupe_key": "ripr:old:src/pricing.rs:70", "path": "src/pricing.rs", "line": 70, "side": "RIGHT", "body_hash": "sha256:old", "outdated": true}
+    {"comment_id": 201, "dedupe_key": "ripr:old:src/pricing.rs:70", "path": "src/pricing.rs", "line": 70, "side": "RIGHT", "body_hash": "sha256:old", "outdated": true},
+    {"comment_id": 202, "dedupe_key": "ripr:fixed:src/pricing.rs:88", "path": "src/pricing.rs", "line": 88, "side": "RIGHT", "body": "### ripr gap: missing boundary assertion\n\nChanged behavior:\n`amount == discount_threshold`\n\nWhy this matters:\nA related test reaches this code, but no equality-boundary assertion was found.\n\nRepair route:\nadd boundary assertion\n\nRepair:\nAdd one focused boundary assertion for `amount == discount_threshold`.\n\nVerify:\n`ripr agent verify`", "outdated": false},
+    {"comment_id": 203, "dedupe_key": "ripr:marked:src/pricing.rs:95", "path": "src/pricing.rs", "line": 95, "side": "RIGHT", "body": "__ripr_resolved_presentation__", "outdated": false, "resolved": true}
   ]
 }

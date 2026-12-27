@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_prototype_replacement.rs|Command::new|1|cli-tests|#18227: runs the built ripr binary (`check --format json --diff`) against isolated temp TypeScript workspaces the test writes, to pin that a prototype write outside the test body withholds a class-method relation on the production path. No shell, network, git, or user-repository mutation.

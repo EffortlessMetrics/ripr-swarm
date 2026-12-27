@@ -638,7 +638,7 @@ impl RepoSeam {
     ) -> Self {
         let file_normalized = normalize_path(file.as_ref());
         let owner = owner.into();
-        let id = compute_seam_id(&file_normalized, &owner, kind, identity_offset);
+        let id = compute_seam_id(&file_normalized, &owner, kind, &identity_offset.to_string());
         RepoSeam {
             id,
             kind,
@@ -705,6 +705,37 @@ impl RepoSeam {
         &self,
     ) -> Option<crate::analysis::owner_opt_out::OwnerOptOutReason> {
         self.owner_opt_out
+    }
+
+    /// Re-key a seam that shares its origin with a shorter seam of the same
+    /// file, owner and kind (#16996): a one-line `a > 0 && b < 3` condition
+    /// starts at the same byte as its first comparison `a > 0`. The origin
+    /// alone cannot tell them apart, so the shorter, most specific seam keeps
+    /// the origin-only ID and every enclosing one hashes its origin plus its
+    /// [`RepoSeam::origin_extent`]. Seams that share no origin never take this
+    /// path, so their IDs are unchanged (RIPR-SPEC-0005 § "Stable Seam ID
+    /// Rules"). `identity_offset` is the line-ending-normalized origin the
+    /// constructor hashed (#7203).
+    pub(crate) fn with_shared_origin_extent(mut self, identity_offset: usize) -> Self {
+        let coordinate = format!("{identity_offset}+{}", self.origin_extent());
+        self.id = compute_seam_id(
+            &normalize_path(&self.file),
+            &self.owner,
+            self.kind,
+            &coordinate,
+        );
+        self
+    }
+
+    /// How far a seam reaches from its origin, counted in non-whitespace
+    /// characters of its expression so reformatting and line endings cannot
+    /// move it. It orders seams that share an origin (shortest first) and
+    /// keys the enclosing ones (#16996).
+    pub(crate) fn origin_extent(&self) -> usize {
+        self.expression
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .count()
     }
 
     pub(crate) fn id(&self) -> &SeamId {
@@ -801,7 +832,7 @@ impl CrlfPairPositions {
     /// same line break as LF, so text holding a lone CR cannot be read as
     /// the LF spelling of different content. An offset beyond the source's
     /// length clamps to the normalized length instead of underflowing.
-    fn normalized_identity_offset(&self, byte_offset: usize) -> usize {
+    pub(crate) fn normalized_identity_offset(&self, byte_offset: usize) -> usize {
         let bound = byte_offset.min(self.source_len);
         let pairs_before = self.positions.partition_point(|position| *position < bound);
         bound - pairs_before
@@ -822,7 +853,7 @@ impl CrlfPairPositions {
 /// gap ID (`crates/ripr/src/analysis/canonical_gap.rs:128`), and the seam
 /// cache (`crates/ripr/src/analysis/seam_cache.rs:1411`). Deliberate
 /// parity: all gap/seam IDs across languages use one scheme. See #1722.
-fn compute_seam_id(file: &str, owner: &str, kind: SeamKind, identity_offset: usize) -> SeamId {
+fn compute_seam_id(file: &str, owner: &str, kind: SeamKind, coordinate: &str) -> SeamId {
     // FNV-1a constants — deliberate parity with Perl adapter
     // (crates/ripr/src/analysis/language/perl/mod.rs). Both sides must use
     // identical constants so Rust and Perl gap IDs are comparable (#1722).
@@ -832,8 +863,11 @@ fn compute_seam_id(file: &str, owner: &str, kind: SeamKind, identity_offset: usi
     // Null byte separator avoids collisions: `\0` cannot appear in POSIX
     // or Windows file paths, in Rust module/identifier names that make up
     // owner symbols, in our static kind discriminants, or in the decimal
-    // stringification of `identity_offset`.
-    let offset_str = identity_offset.to_string();
+    // stringification of the coordinate. The coordinate is the decimal
+    // origin, or `origin+extent` for a seam enclosing a shorter seam at the
+    // same origin (#16996); `+` never appears in a plain decimal origin, so
+    // the two forms cannot collide.
+    let offset_str = coordinate;
     let parts: [&[u8]; 7] = [
         file.as_bytes(),
         b"\0",

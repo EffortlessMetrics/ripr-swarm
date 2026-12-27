@@ -1,0 +1,25 @@
+{
+  "id": "17875-rust-same-method-other-receiver-inline-constructor",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/same_method_other_receiver_inline_constructor",
+  "vector": "assertion_on_another_types_inline_constructor_is_not_the_owner",
+  "control": "must_stay_reachable_unrevealed",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "reachable_unrevealed"
+    }
+  ]
+}

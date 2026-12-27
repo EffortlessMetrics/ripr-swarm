@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_environment_conditional_assertion.rs|Command::new|1|typescript-preview|#17987: integration test runs the worktree-built ripr binary against isolated temporary TypeScript and JavaScript fixtures to compare assertions gated on the process environment with unconditional and data-conditioned assertions; no shell, network, or user-repository mutation.

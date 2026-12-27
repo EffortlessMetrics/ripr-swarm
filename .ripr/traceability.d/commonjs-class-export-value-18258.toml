@@ -1,0 +1,12 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/unexported_class_import_tests.rs::a_named_commonjs_class_import_follows_the_exported_value",
+  "crates/ripr/src/analysis/language/typescript/tests/unexported_class_import_tests.rs::a_proxy_entry_does_not_establish_a_class_property",
+  "fixtures/javascript_cjs_matching_class_value",
+  "fixtures/javascript_cjs_different_class_value",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/commonjs_reexports.rs",
+  "crates/ripr/src/analysis/language/typescript/related_tests.rs",
+]

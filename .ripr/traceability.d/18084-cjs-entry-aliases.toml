@@ -1,0 +1,18 @@
+# Registers the CommonJS entry aliasing tests and fixtures (#18084) under RIPR-SPEC-0243 and the honesty corpus (RIPR-SPEC-0108).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/commonjs_entry_alias_tests.rs::aliased_entries_forward_the_class_to_its_tests",
+  "crates/ripr/src/analysis/language/typescript/tests/commonjs_entry_alias_tests.rs::entries_that_may_not_export_the_class_stay_unlinked",
+]
+fixtures = [
+  "fixtures/javascript_cjs_entry_rebound_exports",
+  "fixtures/javascript_cjs_entry_orphaned_exports",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/javascript_cjs_entry_rebound_exports",
+  "fixtures/javascript_cjs_entry_orphaned_exports",
+]

@@ -1,6 +1,7 @@
 import * as assert from 'assert';
 import { createHash } from 'crypto';
 import { promises as fs } from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import {
@@ -14,7 +15,7 @@ import {
   validatedAgentLoopCommand
 } from '../../src/client';
 import { explicitSetting, getConfig } from '../../src/config';
-import { configurationChangeRequiresRestart } from '../../src/extension';
+import { configurationChangeRequiresRestart, startServerOnActivationIfAnalyzable } from '../../src/extension';
 import {
   SHOW_WITHHELD_FINDINGS_ACTION_TITLE,
   WITHHELD_FINDINGS_DIAGNOSTIC_CODE,
@@ -348,12 +349,50 @@ suite('Extension Smoke', () => {
     }
   });
 
-  test('defaults-first check mode is draft', () => {
+  test('ripr.toml-decided settings default to inherit, distinct from every concrete value', async () => {
+    // The Settings editor removes a selection equal to the manifest default.
+    // A concrete default (draft, true, actionable) therefore could not be
+    // held against an opposing ripr.toml value (#15930). The default must be
+    // `inherit`, and every concrete value must be a selectable choice.
     const config = vscode.workspace.getConfiguration('ripr');
-    assert.strictEqual(config.inspect('check.mode')?.defaultValue, 'draft');
-    assert.strictEqual(config.inspect('includeUnchangedTests')?.defaultValue, true);
-    assert.strictEqual(config.inspect('seamDiagnostics')?.defaultValue, true);
-    assert.strictEqual(config.inspect('diagnosticProfile')?.defaultValue, 'actionable');
+    const manifest = JSON.parse(
+      await fs.readFile(path.join(__dirname, '..', '..', '..', 'package.json'), 'utf8')
+    ) as { contributes: { configuration: { properties: Record<string, { default: unknown; enum?: unknown[] }> } } };
+    const properties = manifest.contributes.configuration.properties;
+    const concrete: Record<string, unknown[]> = {
+      'check.mode': ['instant', 'draft', 'fast', 'deep', 'ready'],
+      includeUnchangedTests: [true, false],
+      seamDiagnostics: [true, false],
+      diagnosticProfile: ['actionable', 'full']
+    };
+    for (const [key, values] of Object.entries(concrete)) {
+      assert.strictEqual(config.inspect(key)?.defaultValue, 'inherit', key);
+      assert.deepStrictEqual(properties[`ripr.${key}`].enum, ['inherit', ...values], key);
+      for (const value of values) {
+        assert.notStrictEqual(value, config.inspect(key)?.defaultValue, `${key}=${String(value)}`);
+      }
+    }
+  });
+
+  test('inherit at the most specific layer leaves the key to ripr.toml', () => {
+    const layers = (inspected: Record<string, unknown>) =>
+      ({ inspect: () => ({ key: 'ripr.check.mode', defaultValue: 'inherit', ...inspected }) }) as unknown as vscode.WorkspaceConfiguration;
+    // The manifest default alone is not a user choice.
+    assert.strictEqual(explicitSetting<string>(layers({}), 'check.mode'), undefined);
+    // A concrete value equal to ripr's built-in default is still forwarded,
+    // so it holds against an opposing ripr.toml.
+    assert.strictEqual(explicitSetting<string>(layers({ workspaceValue: 'draft' }), 'check.mode'), 'draft');
+    assert.strictEqual(explicitSetting<boolean>(layers({ globalValue: true }), 'seamDiagnostics'), true);
+    // A folder that chooses inherit uses ripr.toml even under a broader value.
+    assert.strictEqual(
+      explicitSetting<string>(layers({ globalValue: 'deep', workspaceFolderValue: 'inherit' }), 'check.mode'),
+      undefined
+    );
+    // A broader inherit does not hide a narrower concrete choice.
+    assert.strictEqual(
+      explicitSetting<boolean>(layers({ globalValue: 'inherit', workspaceValue: false }), 'seamDiagnostics'),
+      false
+    );
   });
 
   test('forwards seam diagnostic settings through LSP initialization options', async () => {
@@ -463,7 +502,7 @@ suite('Extension Smoke', () => {
         .update('includeUnchangedTests', value, vscode.ConfigurationTarget.Workspace);
     try {
       await update(undefined);
-      assert.strictEqual(inspect()?.defaultValue, true);
+      assert.strictEqual(inspect()?.defaultValue, 'inherit');
       assert.strictEqual(getConfig(uri).includeUnchangedTests, inspect()?.globalValue);
       await update(false);
       assert.strictEqual(getConfig(uri).includeUnchangedTests, false);
@@ -476,6 +515,11 @@ suite('Extension Smoke', () => {
       assert.strictEqual(pulled().includeUnchangedTests, false);
       await update(true);
       assert.strictEqual(pulled().includeUnchangedTests, true);
+      // Choosing inherit in the Settings editor resets the key; written
+      // explicitly, it still sends nothing, so ripr.toml decides (#15930).
+      await update('inherit');
+      assert.strictEqual(getConfig(uri).includeUnchangedTests, undefined);
+      assert.strictEqual('includeUnchangedTests' in pulled(), false);
       await update(undefined);
       assert.strictEqual(pulled().includeUnchangedTests, inspect()?.globalValue);
       assert.strictEqual('includeUnchangedTests' in pulled(), inspect()?.globalValue !== undefined);
@@ -1639,6 +1683,7 @@ suite('Extension Smoke', () => {
       const openedRelatedTests: unknown[] = [];
       context.controller.openRelatedTest = async (target) => {
         openedRelatedTests.push(target);
+        return true;
       };
       const relativePath = 'src/start-shared-repair.rs';
       const uri = workspaceFileUri(relativePath);
@@ -1817,7 +1862,7 @@ suite('Extension Smoke', () => {
   ];
   for (const [index, blockedStart] of blockedFindingStarts.entries()) {
     const blocked = blockedStart !== undefined;
-    test(`startCurrentRepair ${blockedStart ? blockedStart.name : 'keeps the no-gap message for a finding the server names no blocker for'}`, async function (this: Mocha.Context) {
+    test(`startCurrentRepair ${blockedStart ? blockedStart.name : 'says the finding has no repair when the server names no blocker (#19689)'}`, async function (this: Mocha.Context) {
       skipUnlessTrustedTestHost(this);
       const reason = blockedStart?.reason ?? '';
       const context = createControllerTestContext({
@@ -1879,16 +1924,110 @@ suite('Extension Smoke', () => {
           );
           assert.ok(!context.infoMessages.some((message) => message.includes('No current ripr repair gap')));
         } else {
+          // #19689: the finding is on the selected line, so the message names
+          // it and points at its hover instead of saying nothing is here.
           assert.ok(
-            context.infoMessages.some((message) => message === 'No current ripr repair gap is available near the active selection.'),
+            context.infoMessages.some((message) => message.startsWith('The ripr finding on this line is not a test gap ripr can turn into a repair, so there is no repair to start.')),
             context.infoMessages.join(' | ')
           );
+          assert.ok(!context.infoMessages.some((message) => message.includes('No current ripr repair gap')), context.infoMessages.join(' | '));
         }
       } finally {
         collection.dispose();
         await context.dispose();
         await vscode.commands.executeCommand('workbench.action.closeAllEditors');
         await removeWorkspacePath(relativePath);
+      }
+    });
+  }
+
+  for (const { mode, title } of [
+    { mode: 'auto', title: 'says why it opened the related test when nothing can be started (#18817)' },
+    { mode: 'packet', title: 'adds no related-test note when it runs a repair packet' },
+    { mode: 'refused', title: 'adds no related-test note when the open is refused (#18817)' },
+  ]) {
+    test(`startCurrentRepair ${title}`, async function (this: Mocha.Context) {
+      skipUnlessTrustedTestHost(this);
+      const packetOnly = mode === 'packet';
+      const relativePath = `src/start-related-only-${mode}.rs`;
+      const testPath = `tests/start-related-only-${mode}.rs`;
+      const uri = workspaceFileUri(relativePath);
+      // A target outside the workspace is one `ripr.openRelatedTest` refuses.
+      const testUri = mode === 'refused'
+        ? vscode.Uri.file(path.join(os.tmpdir(), 'ripr-outside-workspace', 'refused.rs'))
+        : workspaceFileUri(testPath);
+      const context = createControllerTestContext({ lspResult: [] });
+      const collection = vscode.languages.createDiagnosticCollection('ripr-start-related-only');
+      let provider: vscode.Disposable | undefined;
+      try {
+        await writeWorkspaceFile(relativePath, 'pub fn near() {}\n');
+        await writeWorkspaceFile(testPath, '#[test]\nfn test_wildcard() {}\n');
+        const document = await vscode.workspace.openTextDocument(uri);
+        const editor = await vscode.window.showTextDocument(document);
+        editor.selection = new vscode.Selection(new vscode.Position(0, 2), new vscode.Position(0, 2));
+        const diagnostic = new vscode.Diagnostic(
+          new vscode.Range(new vscode.Position(0, 0), new vscode.Position(0, 12)),
+          'ripr cannot tell whether a test runs this with a changed value',
+          vscode.DiagnosticSeverity.Warning
+        );
+        diagnostic.source = 'ripr';
+        diagnostic.code = 'ripr-seam-activation-unknown';
+        (diagnostic as vscode.Diagnostic & { data?: unknown }).data = { seam_id: '3c35d9148e6ed04c' };
+        collection.set(uri, [diagnostic]);
+        provider = vscode.languages.registerCodeActionsProvider(
+          { language: 'rust', scheme: 'file' },
+          {
+            provideCodeActions() {
+              const open = new vscode.CodeAction('Write targeted test: open best related test', vscode.CodeActionKind.QuickFix);
+              open.command = {
+                title: 'Write targeted test: open best related test',
+                command: 'ripr.openRelatedTest',
+                arguments: [{ uri: testUri.toString(), line: 2, test_name: 'test_wildcard' }],
+              };
+              if (!packetOnly) {
+                return [open];
+              }
+              const packet = new vscode.CodeAction('Copy repair instructions for an AI agent', vscode.CodeActionKind.QuickFix);
+              packet.command = {
+                title: 'Copy repair instructions for an AI agent',
+                command: 'ripr.copyContext',
+                arguments: [{ label: 'first_repair_packet', packet: 'related-only repair packet' }],
+              };
+              return [packet];
+            },
+          }
+        );
+
+        await context.controller.start();
+        await waitForCodeAction(uri, diagnostic.range, (action) =>
+          action.title === (packetOnly ? 'Copy repair instructions for an AI agent' : 'Write targeted test: open best related test'));
+        await context.controller.startCurrentRepair();
+
+        const explained = context.infoMessages.filter((message) => message.startsWith('ripr has no repair to start for this spot'));
+        if (packetOnly) {
+          assert.strictEqual(
+            await waitForClipboardText((text) => text === 'related-only repair packet'),
+            'related-only repair packet'
+          );
+          assert.deepStrictEqual(explained, [], context.infoMessages.join(' | '));
+        } else if (mode === 'refused') {
+          const active = vscode.window.activeTextEditor?.document.uri.toString();
+          assert.strictEqual(active, uri.toString(), 'a refused open leaves the source editor active');
+          assert.deepStrictEqual(explained, [], 'the note must not claim a test was opened');
+        } else {
+          const active = vscode.window.activeTextEditor?.document.uri.toString();
+          assert.strictEqual(active, testUri.toString(), 'the related test is still what opens');
+          assert.deepStrictEqual(explained, [
+            'ripr has no repair to start for this spot, so it opened the closest related test, test_wildcard. '
+              + 'Check whether that test runs the changed code before adding a test.',
+          ]);
+        }
+      } finally {
+        provider?.dispose();
+        collection.dispose();
+        await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+        await removeWorkspacePath(relativePath);
+        await removeWorkspacePath(testPath);
       }
     });
   }
@@ -2213,6 +2352,48 @@ suite('Extension Smoke', () => {
     }
   });
 
+  test('typed analysis status keeps the enabled languages the refresh log reported', async () => {
+    const context = createControllerTestContext({});
+    try {
+      await context.controller.start();
+      const completedLog = 'ripr analysis refresh completed in 42 ms: generation=1, diagnostics=0, files=0, findings=0, seam_diagnostics=0, enabled_languages=2, enabled_language_names=rust|python, published_files=0, cleared_files=0';
+      const typed = (state: string, runStatus: string) => ({
+        schema_version: '0.1',
+        tool: 'ripr',
+        kind: 'analysis_status',
+        state,
+        attempt_id: '1',
+        snapshot_id: state === 'succeeded' ? 'snapshot:1' : null,
+        run_status: runStatus
+      });
+
+      // The typed status owns the visible status and suppresses the refresh
+      // log while the attempt runs; the log's language list must survive both
+      // orders of arrival.
+      context.client.emitNotification('ripr/analysisStatus', typed('running', 'no_snapshot'));
+      assert.ok(String(context.status.tooltip).includes('Enabled languages: not reported yet'), String(context.status.tooltip));
+      context.client.emitNotification('window/logMessage', { message: completedLog });
+      context.client.emitNotification('ripr/analysisStatus', typed('succeeded', 'full'));
+      let tooltip = String(context.status.tooltip);
+      assert.ok(tooltip.includes('Enabled languages: rust, python'), tooltip);
+      assert.ok(!tooltip.includes('Enabled languages: not reported yet'), tooltip);
+
+      // A later refresh that reports a different list replaces it.
+      context.client.emitNotification('window/logMessage', {
+        message: completedLog.replace('enabled_languages=2, enabled_language_names=rust|python', 'enabled_languages=1, enabled_language_names=rust')
+      });
+      context.client.emitNotification('ripr/analysisStatus', typed('succeeded', 'full'));
+      tooltip = String(context.status.tooltip);
+      assert.ok(tooltip.includes('Enabled languages: rust\n'), tooltip);
+
+      // A stopped session forgets the list: it described the old server.
+      await context.controller.stop();
+      assert.ok(!String(context.status.tooltip).includes('Enabled languages: rust'), String(context.status.tooltip));
+    } finally {
+      await context.dispose();
+    }
+  });
+
   test('profile-filtered status reports a started server and current evidence (#17214 review)', async () => {
     const context = createControllerTestContext({});
     try {
@@ -2236,7 +2417,7 @@ suite('Extension Smoke', () => {
       assert.ok(tooltip.includes('Evidence freshness: current saved-workspace status'), tooltip);
       // The editor setting wins over ripr.toml, so the TOML route is
       // qualified, and no hover route is promised.
-      assert.ok(tooltip.includes('applies only when the ripr.diagnosticProfile editor setting is not set'), tooltip);
+      assert.ok(tooltip.includes('applies only when the ripr.diagnosticProfile editor setting is inherit or not set'), tooltip);
       assert.ok(!tooltip.includes('hover a changed line'), tooltip);
     } finally {
       await context.dispose();
@@ -2892,6 +3073,83 @@ suite('Extension Smoke', () => {
     }
   });
 
+  test('activation with no project says the folder is open and how to start (#20402)', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'ripr-idle-no-project-'));
+    const folder = { uri: vscode.Uri.file(root), name: 'idle', index: 0 };
+    const context = createControllerTestContext({ workspaceRoot: folder.uri.fsPath });
+    try {
+      await fs.writeFile(path.join(root, 'package.json'), '{}\n');
+      await startServerOnActivationIfAnalyzable(context.controller, fakeOutputChannel(), [folder]);
+
+      assert.strictEqual(context.client.startCalls, 0, 'the idle state must not start a server');
+      assert.strictEqual(context.status.text, '$(debug-start) ripr: no project found');
+      assert.strictEqual(context.status.command, 'ripr.restartServer');
+      assert.strictEqual(context.status.backgroundColor, undefined);
+      const tooltip = String(context.status.tooltip);
+      const reports = [tooltip, await showStatusReport(context), await diagnoseSetupReport(context)];
+      for (const report of reports) {
+        assertReportIncludes(report, [
+          'ripr found no project it recognizes in the open folder, so it has not started analysis.',
+          'Looked for Cargo.toml, ripr.toml, pyproject.toml',
+          'run ripr: Restart Server to start analysis here anyway',
+          `Workspace: ${folder.uri.fsPath}`,
+          'ripr server state: ripr_not_started',
+          'Server started: no; not started because no project was found'
+        ]);
+        for (const untrue of ['not open', 'ripr_missing', 'Open a workspace folder', 'server has not started.']) {
+          assert.ok(!report.includes(untrue), `idle report must not say ${untrue}\n\n${report}`);
+        }
+      }
+      assert.strictEqual(context.client.startCalls, 0);
+
+      // The named recovery starts the session and clears the idle state.
+      await context.controller.restart();
+      assert.strictEqual(context.client.startCalls, 1);
+      assert.strictEqual(context.status.command, 'ripr.showStatus');
+      assert.ok(!context.status.text.includes('no project found'), context.status.text);
+    } finally {
+      await context.dispose();
+      await fs.rm(root, { force: true, recursive: true });
+    }
+  });
+
+  test('incomplete input names the server recovery instead of a refresh retry (#20402)', async () => {
+    const context = createControllerTestContext({});
+    try {
+      await context.controller.start();
+
+      context.client.emitNotification('ripr/analysisStatus', {
+        schema_version: '0.1',
+        tool: 'ripr',
+        kind: 'analysis_status',
+        state: 'succeeded',
+        run_status: 'limited_incomplete_input',
+        attempt_id: 'run-below-cargo-root',
+        snapshot_id: 'snapshot:run-below-cargo-root',
+        analysis_outcome: {
+          kind: 'partial_with_limitations',
+          limitations: [{
+            kind: 'producer_failure',
+            recovery: {
+              kind: 'inspect_failure',
+              detail: 'Run ripr from a Cargo workspace root (or restore the missing Cargo.toml), then re-run the analysis.'
+            }
+          }]
+        }
+      });
+
+      const tooltip = String(context.status.tooltip);
+      assertReportIncludes(tooltip, [
+        'Next safe action: Run ripr from a Cargo workspace root (or restore the missing Cargo.toml), then re-run the analysis.',
+        'Evidence freshness: limited; evidence is incomplete, see the next safe action'
+      ]);
+      assert.ok(!tooltip.includes('retry the analysis'), tooltip);
+      assert.ok(!tooltip.includes('for full evidence'), tooltip);
+    } finally {
+      await context.dispose();
+    }
+  });
+
   test('the withheld-findings hint offers one quick fix that opens ripr.diagnosticProfile (#17414)', () => {
     const range = new vscode.Range(2, 0, 2, 10);
     const hint = new vscode.Diagnostic(range, 'ripr: 1 finding not shown', vscode.DiagnosticSeverity.Hint);
@@ -2973,11 +3231,20 @@ suite('Extension Smoke', () => {
         ]
       });
 
-      assert.ok(context.status.text.includes('$(warning) ripr: limited'), context.status.text);
+      // #19689: a refresh re-derives the same limit, so it is not a degraded
+      // run and does not take the warning presentation.
+      assert.ok(context.status.text.includes('$(info) ripr: static limit'), context.status.text);
+      assert.ok(!context.status.text.includes('$(warning)'), context.status.text);
+      assert.strictEqual(context.status.backgroundColor, undefined);
       const tooltip = String(context.status.tooltip);
       assert.ok(tooltip.includes('beyond what ripr can trace statically'), tooltip);
       assert.ok(tooltip.includes('Running the analysis again gives the same result.'), tooltip);
       assert.ok(tooltip.includes('Next safe action: Run ripr: Show Main Analysis Limit'), tooltip);
+      assert.ok(
+        tooltip.includes('Evidence freshness: current saved-workspace status reported by server refresh; some findings name a static analysis limit, which a refresh does not change'),
+        tooltip
+      );
+      assert.ok(!tooltip.includes('run ripr: Refresh Full Analysis for full evidence'), tooltip);
       // Retrying re-derives the same finding-level limit; the canned retry
       // text and its "findings may be missing" claim must not appear.
       assert.ok(!tooltip.includes('retry the analysis'), tooltip);
@@ -3111,13 +3378,59 @@ suite('Extension Smoke', () => {
         snapshot_id: 'snapshot:save-1'
       });
 
-      assert.ok(context.status.text.includes('$(warning) ripr: limited'), context.status.text);
+      // Interactive saves always defer the spot inventory, so this is the
+      // steady state after a save: disclosed by its own icon and text, but
+      // not in warning colours (#17414 finding 7).
+      assert.strictEqual(context.status.text, '$(history) ripr: spots deferred');
+      assert.strictEqual(
+        (context.status.backgroundColor as { id?: string } | undefined)?.id,
+        undefined,
+        'deferred spot inventory must not use statusBarItem.warningBackground'
+      );
       assert.ok(!context.status.text.includes('ripr: diagnostics'), context.status.text);
       const tooltip = String(context.status.tooltip);
       assert.ok(tooltip.includes('ripr analysis completed; spot and gap evidence is deferred.'), tooltip);
       assert.ok(tooltip.includes('Interactive saves defer the spot inventory'), tooltip);
       assert.ok(
         tooltip.includes('Next safe action: Run ripr: Refresh Full Analysis to compute the full spot inventory.'),
+        tooltip
+      );
+    } finally {
+      await context.dispose();
+    }
+  });
+
+  test('deferred status after a save still names findings the profile hides (#19689)', async () => {
+    const context = createControllerTestContext({});
+    try {
+      await context.controller.start();
+
+      // A save defers spots on every run, so without the count here the
+      // hidden findings only showed after a full refresh (#19689 finding 4).
+      context.client.emitNotification('ripr/analysisStatus', {
+        schema_version: '0.1',
+        tool: 'ripr',
+        kind: 'analysis_status',
+        state: 'succeeded',
+        run_status: 'seams_deferred',
+        attempt_id: 'save-hidden',
+        snapshot_id: 'snapshot:save-hidden',
+        withheld_findings: { count: 2, preview_count: 0, gap_count: 2, classes: [], recovery_route: null }
+      });
+
+      assert.strictEqual(context.status.text, '$(history) ripr: spots deferred');
+      assert.strictEqual(
+        (context.status.backgroundColor as { id?: string } | undefined)?.id,
+        undefined,
+        'the after-save state keeps the default colour'
+      );
+      const tooltip = String(context.status.tooltip);
+      assert.ok(
+        tooltip.includes('ripr analysis completed; spot and gap evidence is deferred, and 2 finding(s) are hidden by the actionable diagnostic profile.'),
+        tooltip
+      );
+      assert.ok(
+        tooltip.includes('Next safe action: Run ripr: Refresh Full Analysis to compute the full spot inventory. To see the hidden findings, set ripr.diagnosticProfile to "full".'),
         tooltip
       );
     } finally {
@@ -3783,10 +4096,23 @@ suite('Extension Smoke', () => {
     await withControllerTestContext({}, async (context) => {
       await context.controller.start();
       const statusOutput = await showStatusReport(context);
-      assert.ok(statusOutput.includes('First PR packet: missing; target/ripr/reports/start-here.json was not found.'));
-      assert.ok(statusOutput.includes('Next safe first-pr action: run ripr first-pr --root .'));
+      assert.ok(statusOutput.includes('First PR packet: missing (not created yet; optional); target/ripr/reports/start-here.json was not found.'));
+      assert.ok(statusOutput.includes('To create one later: after a repair has verify and receipt results, run ripr first-pr --root . for this workspace.'));
+      // #17414: with no saved gap report, Show Status leads with the summary
+      // and one plain repair-queue line; the cockpit internals move to a
+      // labelled details section after the user-facing lines.
+      const plainQueueLine = 'Repair queue: no saved gap report yet (target/ripr/reports/actionable-gaps.json).';
+      const detailsHeader = 'Details - editor repair cockpit (no saved gap report yet):';
+      assert.ok(statusOutput.includes(plainQueueLine), statusOutput);
+      assert.ok(!statusOutput.includes('Editor repair cockpit:'), statusOutput);
+      assert.ok(statusOutput.indexOf(plainQueueLine) < statusOutput.indexOf('Workspace:'), statusOutput);
+      assert.ok(statusOutput.indexOf('First PR packet:') < statusOutput.indexOf(detailsHeader), statusOutput);
+      assert.ok(
+        statusOutput.indexOf(detailsHeader) < statusOutput.indexOf('Workspace actionable state: fail_closed (missing; target/ripr/reports/actionable-gaps.json)'),
+        statusOutput
+      );
       const diagnosis = await diagnoseSetupReport(context);
-      assert.ok(diagnosis.includes('First PR packet: missing; target/ripr/reports/start-here.json was not found.'));
+      assert.ok(diagnosis.includes('First PR packet: missing (not created yet; optional); target/ripr/reports/start-here.json was not found.'));
       assert.strictEqual(context.runRiprCalls.length, 0);
     });
 
@@ -3959,7 +4285,7 @@ suite('Extension Smoke', () => {
           'Related test or target: tests/pricing.rs::premium_customer_gets_discount',
           'Verify command: ripr agent verify --root . --json',
           'Receipt state: missing; command available (ripr agent receipt --root . --json)',
-          'Next safe command: run ripr: Start Current Repair, or ripr: Copy Current Repair Packet.'
+          'Next safe command: run ripr: Start or Continue Repair.'
         ]);
         assertReportIncludes(statusOutput, [
           'Actionable gap queue: top repair ready; target/ripr/reports/actionable-gaps.json is advisory.',
@@ -5095,6 +5421,7 @@ suite('Extension Smoke', () => {
     const expectedVisible: Record<RiprStatusKind, boolean> = {
       disabled: false,
       noWorkspace: true,
+      noProject: true,
       workspaceUntrusted: true,
       workspaceAmbiguous: true,
       resolvingServer: true,
@@ -5108,6 +5435,8 @@ suite('Extension Smoke', () => {
       analysisReady: true,
       analysisFiltered: true,
       analysisLimited: true,
+      analysisDeferred: true,
+      analysisStaticLimit: true,
       languageNotEnabled: true,
       gapActionable: true,
       gapNoAction: true,
@@ -5587,6 +5916,347 @@ suite('Extension Smoke', () => {
     }
   });
 
+  // The Command Palette runs Copy Context with no target. A changed comparison
+  // is usually two findings on one line (predicate and return_value), and the
+  // `file:line` selector the palette fell back to is refused for such a line,
+  // so the copy failed with "ripr context failed" exactly where a user points.
+  async function withCursorFindings(
+    relativePath: string,
+    cursor: vscode.Position,
+    findings: Array<{ id: string; family: string; range: vscode.Range }>,
+    body: () => Promise<void>
+  ): Promise<void> {
+    const uri = workspaceFileUri(relativePath);
+    const collection = vscode.languages.createDiagnosticCollection('ripr-palette-copy-context');
+    try {
+      await writeWorkspaceFile(relativePath, 'pub fn gate(a: u8, b: u8) -> bool {\n    return a >= b;\n}\n');
+      const document = await vscode.workspace.openTextDocument(uri);
+      const editor = await vscode.window.showTextDocument(document);
+      editor.selection = new vscode.Selection(cursor, cursor);
+      collection.set(uri, findings.map((finding) => {
+        const diagnostic = new vscode.Diagnostic(finding.range, `no static path (${finding.family})`, vscode.DiagnosticSeverity.Warning);
+        diagnostic.source = 'ripr';
+        diagnostic.code = 'no_static_path';
+        (diagnostic as vscode.Diagnostic & { data?: unknown }).data = {
+          finding_id: finding.id,
+          probe_id: finding.id,
+          probe_family: finding.family,
+        };
+        return diagnostic;
+      }));
+      await body();
+    } finally {
+      collection.dispose();
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+      await removeWorkspacePath(relativePath);
+    }
+  }
+
+  const predicateId = 'probe:src_palette.rs:predicate:a3120ca3';
+  const returnId = 'probe:src_palette.rs:return_value:12c954c4';
+  const twoFindings = [
+    { id: predicateId, family: 'predicate', range: new vscode.Range(1, 11, 1, 17) },
+    { id: returnId, family: 'return_value', range: new vscode.Range(1, 4, 1, 18) },
+  ];
+
+  test('copyContext from the palette lets the user pick between two findings on the cursor line', async function (this: Mocha.Context) {
+    skipUnlessTrustedTestHost(this);
+    const context = createControllerTestContext({
+      lspResult: { finding: 'return_value packet' },
+      quickPick: (items) => items.find((item) => item.description === returnId),
+    });
+    try {
+      await withCursorFindings('src/palette-two.rs', new vscode.Position(1, 0), twoFindings, async () => {
+        await context.controller.start();
+        await context.controller.copyContext();
+
+        assert.strictEqual(context.quickPickItems.length, 1, 'two findings on the line must be offered as a choice');
+        assert.deepStrictEqual(
+          context.quickPickItems[0].map((item) => item.description).sort(),
+          [predicateId, returnId].sort()
+        );
+        const request = context.client.requests.find((entry) => entry.method === 'workspace/executeCommand');
+        assert.ok(request, JSON.stringify(context.client.requests));
+        const sent = (request.params as { arguments: Array<{ finding_id?: string; line?: number }> }).arguments[0];
+        assert.strictEqual(sent.finding_id, returnId);
+        assert.strictEqual(sent.line, 2);
+        assert.strictEqual(context.runRiprCalls.length, 0);
+        assert.deepStrictEqual(JSON.parse(context.clipboardWrites[0]), { finding: 'return_value packet' });
+        assert.deepStrictEqual(context.warningMessages, []);
+      });
+    } finally {
+      await context.dispose();
+    }
+  });
+
+  test('copyContext from the palette copies the finding under the cursor without asking', async function (this: Mocha.Context) {
+    skipUnlessTrustedTestHost(this);
+    const context = createControllerTestContext({ lspResult: { finding: 'predicate packet' } });
+    try {
+      // Column 12 is inside the predicate range only.
+      await withCursorFindings('src/palette-under.rs', new vscode.Position(1, 12), [
+        { id: predicateId, family: 'predicate', range: new vscode.Range(1, 11, 1, 17) },
+        { id: returnId, family: 'return_value', range: new vscode.Range(1, 4, 1, 10) },
+      ], async () => {
+        await context.controller.start();
+        await context.controller.copyContext();
+
+        assert.strictEqual(context.quickPickItems.length, 0);
+        const request = context.client.requests.find((entry) => entry.method === 'workspace/executeCommand');
+        const sent = (request?.params as { arguments: Array<{ finding_id?: string }> } | undefined)?.arguments[0];
+        assert.strictEqual(sent?.finding_id, predicateId);
+        assert.deepStrictEqual(JSON.parse(context.clipboardWrites[0]), { finding: 'predicate packet' });
+      });
+    } finally {
+      await context.dispose();
+    }
+  });
+
+  test('copyContext from the palette copies nothing when the finding choice is dismissed', async function (this: Mocha.Context) {
+    skipUnlessTrustedTestHost(this);
+    const context = createControllerTestContext({ lspResult: { finding: 'unused' }, cliResult: '{"unused":true}' });
+    try {
+      await withCursorFindings('src/palette-dismiss.rs', new vscode.Position(1, 0), twoFindings, async () => {
+        await context.controller.start();
+        await context.controller.copyContext();
+
+        assert.strictEqual(context.quickPickItems.length, 1);
+        assert.ok(!context.client.requests.some((entry) => entry.method === 'workspace/executeCommand'));
+        assert.strictEqual(context.runRiprCalls.length, 0);
+        assert.deepStrictEqual(context.clipboardWrites, []);
+      });
+    } finally {
+      await context.dispose();
+    }
+  });
+
+  test('copyContext CLI fallback selects a known finding by id, not by its line', async function (this: Mocha.Context) {
+    skipUnlessTrustedTestHost(this);
+    const context = createControllerTestContext({
+      lspResult: null,
+      cliResult: '{"fallback":"by-id"}\n',
+      quickPick: (items) => items.find((item) => item.description === predicateId),
+    });
+    try {
+      await withCursorFindings('src/palette-cli.rs', new vscode.Position(1, 0), twoFindings, async () => {
+        await context.controller.start();
+        await context.controller.copyContext();
+
+        assert.strictEqual(context.runRiprCalls.length, 1);
+        const args = context.runRiprCalls[0].args;
+        assert.strictEqual(args[args.indexOf('--at') + 1], predicateId);
+        assert.deepStrictEqual(JSON.parse(context.clipboardWrites[0]), { fallback: 'by-id' });
+      });
+    } finally {
+      await context.dispose();
+    }
+  });
+
+  for (const profile of ['actionable', 'full'] as const) {
+    test(`copyContext names a line with several hidden findings instead of a bare failure (${profile})`, async function (this: Mocha.Context) {
+      skipUnlessTrustedTestHost(this);
+      const relativePath = `src/palette-hidden-${profile}.rs`;
+      const refusal = `ripr: selector "${relativePath}:2" matched 2 findings; select one explicitly: ${predicateId}, ${returnId}; run \`ripr check --json\` to list available finding ids`;
+      const context = createControllerTestContext({
+        diagnosticProfile: profile,
+        runRiprHandler: () => { throw new Error(refusal); },
+      });
+      try {
+        // No diagnostics: the actionable profile withheld both findings.
+        await withCursorFindings(relativePath, new vscode.Position(1, 0), [], async () => {
+          await context.controller.start();
+          await context.controller.copyContext();
+
+          assert.strictEqual(context.runRiprCalls.length, 1);
+          const args = context.runRiprCalls[0].args;
+          assert.strictEqual(args[args.indexOf('--at') + 1], `${relativePath}:2`);
+          assert.deepStrictEqual(context.clipboardWrites, []);
+          assert.strictEqual(context.warningMessages.length, 1, context.warningMessages.join(' | '));
+          const warning = context.warningMessages[0];
+          assert.ok(warning.startsWith(`${relativePath}:2 has 2 ripr findings`), warning);
+          assert.ok(!warning.includes('ripr context failed'), warning);
+          assert.strictEqual(warning.includes('ripr.diagnosticProfile'), profile === 'actionable', warning);
+          assert.ok(context.outputLines.some((line) => line.includes('matched 2 findings')), context.outputLines.join('\n'));
+        });
+      } finally {
+        await context.dispose();
+      }
+    });
+  }
+
+  test('copyContext keeps the generic failure for a refusal that is not a several-findings line', async function (this: Mocha.Context) {
+    skipUnlessTrustedTestHost(this);
+    const relativePath = 'src/palette-miss.rs';
+    const context = createControllerTestContext({
+      runRiprHandler: () => { throw new Error(`ripr: selector "${relativePath}:2" matched no finding`); },
+    });
+    try {
+      await withCursorFindings(relativePath, new vscode.Position(1, 0), [], async () => {
+        await context.controller.start();
+        await context.controller.copyContext();
+
+        assert.deepStrictEqual(context.warningMessages, [`ripr context failed for ${relativePath}:2.`]);
+      });
+    } finally {
+      await context.dispose();
+    }
+  });
+
+  test('copyContext says which line has a finding when the cursor line has none', async function (this: Mocha.Context) {
+    skipUnlessTrustedTestHost(this);
+    const relativePath = 'src/palette-nofinding.rs';
+    const context = createControllerTestContext({
+      runRiprHandler: () => {
+        throw new Error(`ripr: no finding matched "${relativePath}:1"; run \`ripr check --json\` to list available finding ids. `
+          + `No finding is at line 1, but this run has a finding at another line of that file: it is at ${relativePath}:2. Retry with one of those locations`);
+      },
+    });
+    try {
+      await withCursorFindings(relativePath, new vscode.Position(0, 0), [], async () => {
+        await context.controller.start();
+        await context.controller.copyContext();
+
+        assert.deepStrictEqual(context.warningMessages, []);
+        assert.deepStrictEqual(context.infoMessages, [
+          `No ripr finding on line 1 of ${relativePath}. This file has a finding on line 2.`
+        ]);
+        assert.deepStrictEqual(context.clipboardWrites, []);
+      });
+    } finally {
+      await context.dispose();
+    }
+  });
+
+  // A palette run of a diagnostic-scoped command takes what the cursor line's
+  // Quick Fix or CodeLens carries.
+  async function withCursorLine(
+    relativePath: string,
+    code: string,
+    offers: { actions?: vscode.CodeAction[]; lenses?: vscode.Command[] },
+    body: () => Promise<void>
+  ): Promise<void> {
+    const uri = workspaceFileUri(relativePath);
+    const collection = vscode.languages.createDiagnosticCollection('ripr-cursor-line');
+    const disposables: vscode.Disposable[] = [collection];
+    const selector = { scheme: 'file', pattern: `**/${path.basename(relativePath)}` };
+    try {
+      await writeWorkspaceFile(relativePath, 'pub fn gate(a: u8) -> bool {\n    a >= 1\n}\n');
+      const editor = await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri));
+      editor.selection = new vscode.Selection(1, 4, 1, 4);
+      const diagnostic = new vscode.Diagnostic(new vscode.Range(1, 4, 1, 10), 'gap', vscode.DiagnosticSeverity.Warning);
+      diagnostic.source = 'ripr';
+      diagnostic.code = code;
+      collection.set(uri, [diagnostic]);
+      disposables.push(vscode.languages.registerCodeActionsProvider(selector, {
+        provideCodeActions: () => offers.actions ?? []
+      }));
+      disposables.push(vscode.languages.registerCodeLensProvider(selector, {
+        provideCodeLenses: () => (offers.lenses ?? []).map((command) =>
+          new vscode.CodeLens(new vscode.Range(1, 0, 1, 0), command))
+      }));
+      await body();
+    } finally {
+      for (const disposable of disposables) {
+        disposable.dispose();
+      }
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+      await removeWorkspacePath(relativePath);
+    }
+  }
+
+  function quickFix(title: string, command: string, argument: unknown): vscode.CodeAction {
+    const action = new vscode.CodeAction(title, vscode.CodeActionKind.QuickFix);
+    action.command = { title, command, arguments: [argument] };
+    return action;
+  }
+
+  test('palette targeted-test commands run what the cursor line offers', async function (this: Mocha.Context) {
+    skipUnlessTrustedTestHost(this);
+    const context = createControllerTestContext({});
+    try {
+      await context.controller.start();
+      await withCursorLine('src/cursor-offers.rs', 'ripr-seam-weakly-gripped', {
+        actions: [
+          quickFix('assertion', 'ripr.copySuggestedAssertion', { assertion: 'assert!(gate(1));' }),
+          quickFix('brief', 'ripr.copyTargetedTestBrief', { brief: 'the brief' }),
+        ]
+      }, async () => {
+        await context.controller.copySuggestedAssertion();
+        await context.controller.copyTargetedTestBrief();
+        assert.deepStrictEqual(context.clipboardWrites, ['assert!(gate(1));', 'the brief']);
+      });
+    } finally {
+      await context.dispose();
+    }
+  });
+
+  test('palette Open Best Related Test opens the test the CodeLens names', async function (this: Mocha.Context) {
+    skipUnlessTrustedTestHost(this);
+    const context = createControllerTestContext({});
+    const related = 'tests/cursor-related.rs';
+    try {
+      await writeWorkspaceFile(related, '#[test]\nfn gate_opens() {}\n');
+      await context.controller.start();
+      await withCursorLine('src/cursor-lens.rs', 'weakly_exposed', {
+        lenses: [{
+          title: 'open gate_opens',
+          command: 'ripr.openRelatedTest',
+          arguments: [{ uri: workspaceFileUri(related).toString(), line: 2, test_name: 'gate_opens' }]
+        }]
+      }, async () => {
+        assert.strictEqual(await context.controller.openRelatedTest(), true, context.infoMessages.join(' | '));
+        assert.ok(vscode.window.activeTextEditor?.document.uri.fsPath.endsWith('cursor-related.rs'));
+      });
+    } finally {
+      await context.dispose();
+      await removeWorkspacePath(related);
+    }
+  });
+
+  test('a cursor line that does not offer an action says so instead of pointing at Quick Fix entries', async function (this: Mocha.Context) {
+    skipUnlessTrustedTestHost(this);
+    const context = createControllerTestContext({});
+    try {
+      await context.controller.start();
+      for (const [code, expected] of [
+        ['weakly_exposed', 'for the finding on this line'],
+        ['ripr-diagnostic-preview-withheld', 'The default actionable profile hides the ripr findings on this line'],
+      ]) {
+        context.infoMessages.length = 0;
+        await withCursorLine('src/cursor-absent.rs', code, {}, async () => {
+          await context.controller.copySuggestedAssertion();
+          await context.controller.copyAgentLoopCommand(undefined, 'ripr.copyAgentVerifyCommand');
+          await context.controller.openRelatedTest();
+          assert.strictEqual(context.infoMessages.length, 3);
+          for (const message of context.infoMessages) {
+            assert.ok(message.includes(expected), message);
+            assert.ok(!message.includes('pick the'), message);
+          }
+        });
+      }
+    } finally {
+      await context.dispose();
+    }
+  });
+
+  test('copyRepairPacketAtCursor names the repair start the cursor line offers', async function (this: Mocha.Context) {
+    skipUnlessTrustedTestHost(this);
+    const context = createControllerTestContext({});
+    try {
+      await context.controller.start();
+      await withCursorLine('src/cursor-packet.rs', 'weakly_exposed', {
+        actions: [quickFix('Start repair: copy repair command', 'ripr.copyAgentRepairCommand', { label: 'agent_repair' })]
+      }, async () => {
+        await context.controller.copyRepairPacketAtCursor();
+        assert.deepStrictEqual(context.infoMessages, [
+          'There is no repair packet to copy for this line. Its Quick Fix (Ctrl+. or Cmd+.) offers "Start repair: copy repair command" instead.'
+        ]);
+      });
+    } finally {
+      await context.dispose();
+    }
+  });
+
   test('copyContext falls back to CLI when seam LSP returns null', async () => {
     const context = createControllerTestContext({
       lspResult: null,
@@ -5768,7 +6438,7 @@ suite('Extension Smoke', () => {
       '- src/pricing.rs:88',
       '',
       'Add a targeted test:',
-      '- Suggested name: discounted_total_boundary_discriminator'
+      '- Suggested name: discounted_total_boundary_test'
     ].join('\n');
 
     const context = createControllerTestContext({});
@@ -6311,16 +6981,51 @@ suite('Extension Smoke', () => {
       context.client.emitNotification('window/logMessage', {
         message: 'ripr analysis refresh completed in 42 ms: generation=7, diagnostics=1, files=1, findings=1, seam_diagnostics=1, enabled_languages=1, enabled_language_names=rust'
       });
-      await context.controller.openRelatedTest({
+      assert.strictEqual(await context.controller.openRelatedTest({
         uri: uri.toString(),
         line: 4,
         test_name: 'below_threshold_has_no_discount'
-      });
+      }), true);
 
       assert.strictEqual(vscode.window.activeTextEditor?.document.uri.toString(), uri.toString());
       assert.strictEqual(vscode.window.activeTextEditor?.selection.active.line, 3);
     } finally {
       await context.dispose();
+    }
+  });
+
+  test('openRelatedTest accepts module test files only when TypeScript is enabled', async function () {
+    this.timeout(30000);
+    const directory = await fs.mkdtemp(workspaceFilePath('ripr-module-navigation-'));
+    const files = ['mts', 'cts', 'mjs', 'cjs'].map(ext => vscode.Uri.file(path.join(directory, `pricing.test.${ext}`)));
+    const context = createControllerTestContext({});
+    try {
+      await context.controller.start();
+      context.client.emitNotification('window/logMessage', {
+        message: 'ripr analysis refresh completed in 42 ms: generation=7, diagnostics=1, files=1, findings=1, seam_diagnostics=0, enabled_languages=1, enabled_language_names=typescript'
+      });
+      for (const file of files) {
+        await fs.writeFile(file.fsPath, '// related test\ntest("boundary", () => {});\n');
+        const uri = file.toString();
+        await context.controller.openRelatedTest({ uri, line: 2, test_name: 'boundary' });
+        assert.strictEqual(vscode.window.activeTextEditor?.document.uri.toString(), uri, file.fsPath);
+        assert.strictEqual(vscode.window.activeTextEditor?.selection.active.line, 1, file.fsPath);
+      }
+      await context.controller.openRelatedTest({ uri: workspaceFileUri('tests/other.test.mjsx').toString(), line: 1 });
+      assert.ok(context.infoMessages.at(-1)?.includes('Rust, TypeScript/JavaScript, or Python file'));
+
+      context.client.emitNotification('window/logMessage', {
+        message: 'ripr analysis refresh completed in 42 ms: generation=8, diagnostics=1, files=1, findings=1, seam_diagnostics=0, enabled_languages=1, enabled_language_names=rust'
+      });
+      for (const file of files) {
+        const before = context.infoMessages.length;
+        await context.controller.openRelatedTest({ uri: file.toString(), line: 2 });
+        assert.ok(context.infoMessages[before]?.includes('language is disabled by current analysis status: typescript'), file.fsPath);
+      }
+    } finally {
+      await context.dispose();
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+      await fs.rm(directory, { recursive: true, force: true });
     }
   });
 
@@ -6333,45 +7038,45 @@ suite('Extension Smoke', () => {
       context.client.emitNotification('window/logMessage', {
         message: 'ripr analysis refresh completed in 42 ms: generation=8, diagnostics=0, files=1, findings=0, seam_diagnostics=0, enabled_languages=0, enabled_language_names='
       });
-      await context.controller.openRelatedTest({
+      assert.strictEqual(await context.controller.openRelatedTest({
         uri: workspaceFileUri('tests/pricing.rs').toString(),
         line: 4,
         test_name: 'below_threshold_has_no_discount'
-      });
+      }), false);
       assert.ok(context.infoMessages.at(-1)?.includes('language is disabled'));
 
       context.client.emitNotification('window/logMessage', {
         message: 'ripr analysis refresh completed in 42 ms: generation=9, diagnostics=1, files=1, findings=1, seam_diagnostics=1, enabled_languages=1, enabled_language_names=rust'
       });
-      await context.controller.openRelatedTest({
+      assert.strictEqual(await context.controller.openRelatedTest({
         uri: workspaceFileUri('Cargo.toml').toString(),
         line: 1,
         test_name: 'manifest'
-      });
+      }), false);
       assert.ok(context.infoMessages.at(-1)?.includes('Rust, TypeScript/JavaScript, or Python file'));
 
       const outsideUri = vscode.Uri.file(path.join(folder.uri.fsPath, '..', 'outside.rs'));
-      await context.controller.openRelatedTest({
+      assert.strictEqual(await context.controller.openRelatedTest({
         uri: outsideUri.toString(),
         line: 1,
         test_name: 'outside'
-      });
+      }), false);
       assert.ok(context.infoMessages.at(-1)?.includes('inside the current workspace'));
 
-      await context.controller.openRelatedTest({
+      assert.strictEqual(await context.controller.openRelatedTest({
         uri: 'untitled:preview.py',
         line: 1,
         test_name: 'scratch'
-      });
+      }), false);
       assert.ok(context.infoMessages.at(-1)?.includes('requires a file URI'));
 
       const routedDocument = textDocument('rust', workspaceFileUri('tests/pricing.rs'));
       context.controller.markWorkspaceStale(routedDocument);
-      await context.controller.openRelatedTest({
+      assert.strictEqual(await context.controller.openRelatedTest({
         uri: routedDocument.uri.toString(),
         line: 4,
         test_name: 'below_threshold_has_no_discount'
-      });
+      }), false);
       assert.ok(context.infoMessages.at(-1)?.includes('current saved-workspace analysis'));
     } finally {
       await context.dispose();
@@ -6814,6 +7519,8 @@ interface ControllerTestOptions {
   startupError?: Error;
   cliResult?: string;
   runRiprHandler?: (args: string[]) => string | Promise<string>;
+  quickPick?: (items: readonly vscode.QuickPickItem[]) => vscode.QuickPickItem | undefined;
+  warningChoice?: string;
   afterPhaseResult?: string;
   statusAttemptResult?: string;
   attemptStatusBar?: vscode.StatusBarItem;
@@ -7250,6 +7957,7 @@ function createControllerTestContext(options: ControllerTestOptions) {
   const infoMessages: string[] = [];
   const warningMessages: string[] = [];
   const errorMessages: string[] = [];
+  const quickPickItems: Array<readonly vscode.QuickPickItem[]> = [];
   let clientOptions: unknown;
   let experimentalCapabilities: unknown;
   const configResources: Array<vscode.Uri | undefined> = [];
@@ -7274,7 +7982,11 @@ function createControllerTestContext(options: ControllerTestOptions) {
     },
     workspaceRootState: () => configuredWorkspaceRootState,
     workspaceFolders: () => [],
-    showQuickPick: async () => undefined,
+    showQuickPick: async (items) => {
+      const listed = await items;
+      quickPickItems.push(listed);
+      return options.quickPick?.(listed) as never;
+    },
     resolveServer: async () => options.resolveFailure ?? ({
       command: 'ripr',
       source: 'path',
@@ -7335,9 +8047,11 @@ function createControllerTestContext(options: ControllerTestOptions) {
       infoMessages.push(message);
       return undefined;
     },
-    showWarningMessage: async (message) => {
+    showWarningMessage: async (message, ...items) => {
       warningMessages.push(message);
-      return undefined;
+      return options.warningChoice !== undefined && items.includes(options.warningChoice)
+        ? options.warningChoice
+        : undefined;
     },
     showErrorMessage: async (message) => {
       errorMessages.push(message);
@@ -7362,6 +8076,7 @@ function createControllerTestContext(options: ControllerTestOptions) {
     infoMessages,
     warningMessages,
     errorMessages,
+    quickPickItems,
     outputLines,
     clientOptions: () => clientOptions,
     experimentalCapabilities: () => experimentalCapabilities,

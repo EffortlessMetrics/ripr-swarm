@@ -75,13 +75,18 @@ In a new repository the first `git commit` has no `HEAD` yet: with
 `--worktree --base HEAD` ripr compares the staged content against the empty
 tree, so the first commit is analyzed like any other change instead of the hook
 failing with "base HEAD does not resolve". Only that literal base gets this;
-`--base <other>` on an unborn branch still exits 2. A commit large enough to
-exceed the diff guard (2000 changed Rust lines, for example one generated
-file) still exits 2, because ripr did not analyze it and does not call it
-clean. The refusal names the ways through: `SKIP=ripr git commit ...` skips the
-hook for that one commit, and `args: [--exclude, "src/generated/**"]` (or
-`--path`) on the hook analyzes a subset and reports the left-out files as not
-analyzed.
+`--base <other>` on an unborn branch still exits 2. The diff guard (2000
+changed Rust lines) applies per file. A commit in which every changed file ripr
+analyzes is over it (one large hand-written file, for example) exits 2, because ripr did
+not analyze it and does not call it clean. When another changed file fits, the
+hook exits 0 with a partial result that names the files it left out. Files
+matching the generated-file conventions (a `src/generated/` directory, a
+generator header) are skipped with a note and never trip the guard. The
+refusal names the ways through: `SKIP=ripr git commit ...` skips the hook for
+that one commit, and `args: [--exclude, "src/generated/**"]` (or `--path`) on
+the hook analyzes a subset and reports the left-out files as not analyzed. A
+commit that changes only excluded files then exits 2
+(`scope_filter_matched_nothing`), so use `SKIP=ripr` for those commits.
 Output is the default human rendering. For a much smaller terminal (about 570
 bytes against about 3,400 for the same one-finding run), add arguments, which
 pre-commit appends to the entry:

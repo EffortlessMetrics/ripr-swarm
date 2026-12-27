@@ -194,7 +194,7 @@ fn validation_rejects_unknown_kinds_strengths_and_malformed_labels() -> Result<(
         kind.iter().any(|v| v.contains("kind `exactish`")),
         "{kind:#?}"
     );
-    // `unknown` and `none` are ripr strengths, but no spec adopts them.
+    // An identified oracle cannot adopt unknown strength.
     for strength in ["unknown", "none", "Strong"] {
         let bad = labeled_case(|c| c["expected_oracle"]["strength"] = json!(strength))?;
         assert!(
@@ -215,6 +215,29 @@ fn validation_rejects_unknown_kinds_strengths_and_malformed_labels() -> Result<(
     if extra.is_ok() {
         return Err("an unknown expected_oracle field parsed".to_string());
     }
+    Ok(())
+}
+
+#[test]
+fn an_explicit_unknown_oracle_distinguishes_overclaim_from_absence() -> Result<(), String> {
+    assert!(
+        labeled_case(|c| {
+            c["expected_oracle"]["kind"] = json!("unknown");
+            c["expected_oracle"]["strength"] = json!("unknown");
+        })?
+        .is_empty()
+    );
+    let label = expected("unknown", "unknown", Some("shadowed"));
+    let score = |entries| oracle_row("case", &label, &[&finding(entries)]).map(|row| row.outcome);
+    assert_eq!(
+        score(&[("shadowed", "unknown", "unknown")])?,
+        OracleOutcome::Match
+    );
+    assert_eq!(
+        score(&[("shadowed", "exact_value", "strong")])?,
+        OracleOutcome::Overclaim
+    );
+    assert_eq!(score(&[])?, OracleOutcome::Unobserved);
     Ok(())
 }
 

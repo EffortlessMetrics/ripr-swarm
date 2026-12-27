@@ -7,9 +7,18 @@ tests = [
   "crates/ripr/src/output/human/agent_tests.rs::explain_agent_stop_names_the_old_line_of_removed_code",
   "crates/ripr/src/mcp/gaps/tests.rs::evidence_core_carries_the_old_line_of_a_finding_on_removed_code",
   "crates/ripr/src/mcp/protocol/tests.rs::brief_gap_text_names_the_old_line_of_removed_code",
+  "crates/ripr/src/lsp/backend/delivery_selection_parity_tests.rs::hover_over_removed_template_literal_keeps_a_well_formed_code_span",
+  "crates/ripr/src/lsp/hover/top_limitation_parity_tests.rs::removed_code_span_cannot_be_ended_early_by_inner_backticks",
+  "crates/ripr/src/analysis/probes/diff/source_currentness_tests.rs::identical_removed_lines_are_named_by_position_only_when_it_determines_them",
+  "crates/ripr/tests/cli_smoke/removed_base_line.rs::rust_identical_removed_statements_name_their_own_old_lines",
+  "crates/ripr/tests/cli_smoke/removed_base_line.rs::rust_identical_removed_lines_each_report_their_own_old_line",
+  "crates/ripr/tests/cli_smoke/removed_base_line.rs::rust_context_packet_carries_the_old_line_of_removed_code",
+  "crates/ripr/tests/cli_smoke/removed_base_line.rs::rust_context_packet_of_added_code_has_no_base_line",
 ]
 code = [
   "crates/ripr/src/lsp/backend.rs",
+  "crates/ripr/src/lsp/hover.rs",
   "crates/ripr/src/mcp/gaps.rs",
   "crates/ripr/src/mcp/protocol.rs",
+  "crates/ripr/src/output/json/context_packet.rs",
 ]

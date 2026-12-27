@@ -70,6 +70,14 @@ impl Fixture {
         .map_err(|e| e.to_string())
     }
 
+    fn edit_inner(&self) -> Result<(), String> {
+        std::fs::write(
+            self.top.join("sub/src/lib.rs"),
+            "pub fn g() -> i32 {\n    2\n}\n",
+        )
+        .map_err(|e| e.to_string())
+    }
+
     fn stderr_from(&self, dir: &Path, extra: &[&str]) -> Result<String, String> {
         let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
             .arg("check")
@@ -156,8 +164,8 @@ fn outside_commit_is_named_under_diff_relative_config() -> Result<(), String> {
 
 #[test]
 fn explicit_source_or_base_gets_no_bare_root_advice() -> Result<(), String> {
-    // The advice names a bare `ripr check --root <top>`, which keeps the
-    // default source and base. After --committed --base X (or --path) that
+    // The advice names `ripr check --root <top> --base <base>`, which keeps
+    // the default source. After --committed --base X (or --path) that
     // command would analyze a different file set, so no hint is given.
     let fixture = Fixture::create()?;
     fixture.git(&["branch", "review-base"])?;
@@ -276,5 +284,187 @@ fn edited_renames_are_named_once_under_a_low_rename_limit() -> Result<(), String
     assert!(stderr.contains("2 file(s) changed elsewhere"), "{stderr}");
     assert!(stderr.contains("`moved/xone.rs`"), "{stderr}");
     assert!(!stderr.contains("src/one.rs"), "{stderr}");
+    Ok(())
+}
+
+const PARTIAL_NOTE: &str = "were not analyzed. Run `ripr check --root ";
+
+#[test]
+fn root_with_findings_names_changed_files_outside_it_in_human_output() -> Result<(), String> {
+    // #17537: the root's own file is analyzed and has findings, while an edit
+    // elsewhere in the repository is left out. The result must not read as
+    // complete for the whole diff.
+    let fixture = Fixture::create()?;
+    fixture.edit_outer()?;
+    fixture.edit_inner()?;
+    let stdout = fixture.check_from(&fixture.top.join("sub"), &[])?;
+    assert!(
+        stdout.contains("Analysis outcome: findings below"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("Scope note: 1 file(s) changed elsewhere in this repository (`src/lib.rs`) are outside the analysis root"), "{stdout}");
+    assert!(stdout.contains(PARTIAL_NOTE), "{stdout}");
+    assert!(stdout.contains("to analyze them too"), "{stdout}");
+    assert!(!stdout.contains("has no changes"), "{stdout}");
+    let outcome = stdout.find("Analysis outcome:").unwrap_or(usize::MAX);
+    let note = stdout.find("Scope note: 1 file(s)").unwrap_or(0);
+    assert!(outcome < note, "{stdout}");
+    Ok(())
+}
+
+#[test]
+fn root_with_findings_prints_the_stderr_note_and_keeps_json_stdout_valid() -> Result<(), String> {
+    let fixture = Fixture::create()?;
+    fixture.edit_outer()?;
+    fixture.edit_inner()?;
+    let sub = fixture.top.join("sub");
+    let stderr = fixture.stderr_from(&sub, &["--format", "json"])?;
+    assert!(
+        stderr.contains("1 file(s) changed elsewhere in this repository (`src/lib.rs`) are outside the analysis root"),
+        "{stderr}"
+    );
+    assert!(stderr.contains(PARTIAL_NOTE), "{stderr}");
+    assert!(!stderr.contains("has no changes"), "{stderr}");
+    let stdout = fixture.check_from(&sub, &["--format", "json"])?;
+    assert!(stdout.trim_start().starts_with('{'), "{stdout}");
+    assert!(stdout.trim_end().ends_with('}'), "{stdout}");
+    assert!(!stdout.contains("changed elsewhere"), "{stdout}");
+    assert!(stdout.contains("\"findings\""), "{stdout}");
+    Ok(())
+}
+
+/// #19556: agent stdout carries the fact too, as one `scope=` record, so an
+/// agent that reads stdout alone sees that part of the diff was left out.
+#[test]
+fn agent_stdout_names_the_outside_files_with_a_scope_record() -> Result<(), String> {
+    let fixture = Fixture::create()?;
+    fixture.edit_outer()?;
+    let sub = fixture.top.join("sub");
+    // Unchanged root: the outside files are the only changes.
+    let stdout = fixture.check_from(&sub, &["--format", "agent"])?;
+    assert!(
+        stdout.contains(
+            "\nscope=outside_root_only|outside_root=1|files=src/lib.rs|rerun=ripr check --root "
+        ),
+        "{stdout}"
+    );
+    // A changed root: the result covers part of the diff.
+    fixture.edit_inner()?;
+    let stdout = fixture.check_from(&sub, &["--format", "agent"])?;
+    assert!(
+        stdout.contains("\nscope=partial|outside_root=1|files=src/lib.rs|rerun=ripr check --root "),
+        "{stdout}"
+    );
+    assert_eq!(stdout.matches("\nscope=").count(), 1, "{stdout}");
+    // Run from the top level, nothing is outside the root.
+    let stdout = fixture.check_from(&fixture.top, &["--format", "agent"])?;
+    assert!(!stdout.contains("\nscope="), "{stdout}");
+    Ok(())
+}
+
+#[test]
+fn root_with_findings_and_no_outside_changes_has_no_scope_note() -> Result<(), String> {
+    let fixture = Fixture::create()?;
+    fixture.edit_inner()?;
+    let sub = fixture.top.join("sub");
+    let stdout = fixture.check_from(&sub, &[])?;
+    assert!(stdout.contains("Analysis outcome:"), "{stdout}");
+    assert!(!stdout.contains("changed elsewhere"), "{stdout}");
+    let stderr = fixture.stderr_from(&sub, &["--format", "json"])?;
+    assert!(!stderr.contains("changed elsewhere"), "{stderr}");
+    Ok(())
+}
+
+#[test]
+fn explicit_base_keeps_the_scope_note_off_when_the_root_has_findings() -> Result<(), String> {
+    let fixture = Fixture::create()?;
+    fixture.git(&["branch", "review-base"])?;
+    fixture.edit_outer()?;
+    fixture.edit_inner()?;
+    let sub = fixture.top.join("sub");
+    let stdout = fixture.check_from(&sub, &["--base", "review-base"])?;
+    assert!(stdout.contains("Analysis outcome:"), "{stdout}");
+    assert!(!stdout.contains("changed elsewhere"), "{stdout}");
+    let stderr = fixture.stderr_from(&sub, &["--base", "review-base", "--format", "json"])?;
+    assert!(!stderr.contains("changed elsewhere"), "{stderr}");
+    Ok(())
+}
+
+/// #17537: when every finding in the root reads as noticed by a test, the
+/// all-clear wording is withheld while changed files outside the root were
+/// left out. The same root without the outside edit is the control: it does
+/// print the all-clear.
+#[test]
+fn an_all_clear_root_is_not_an_all_clear_while_outside_files_are_left_out() -> Result<(), String> {
+    let fixture = Fixture::create()?;
+    let inner = |step: i32| {
+        format!(
+            "pub fn g(x: i32) -> i32 {{\n    x + {step}\n}}\n\n#[cfg(test)]\nmod tests {{\n    #[test]\n    fn g_adds_the_step() {{\n        assert_eq!(super::g(1), {});\n    }}\n}}\n",
+            1 + step
+        )
+    };
+    let inner_path = fixture.top.join("sub/src/lib.rs");
+    std::fs::write(&inner_path, inner(1)).map_err(|e| e.to_string())?;
+    fixture.git(&["commit", "-q", "-am", "tested inner"])?;
+    std::fs::write(&inner_path, inner(2)).map_err(|e| e.to_string())?;
+    let sub = fixture.top.join("sub");
+    let alone = fixture.check_from(&sub, &[])?;
+    assert!(alone.contains("Safe next action: none needed"), "{alone}");
+    assert!(!alone.contains("Scope note:"), "{alone}");
+
+    fixture.edit_outer()?;
+    let partial = fixture.check_from(&sub, &[])?;
+    assert!(partial.contains("Scope note: 1 file(s)"), "{partial}");
+    assert!(!partial.contains("none needed"), "{partial}");
+    Ok(())
+}
+
+/// #17537: `human-full` renders the scope note on stdout, so it does not also
+/// get the stderr copy.
+#[test]
+fn human_full_states_the_partial_scope_once() -> Result<(), String> {
+    let fixture = Fixture::create()?;
+    fixture.edit_outer()?;
+    fixture.edit_inner()?;
+    let sub = fixture.top.join("sub");
+    let stdout = fixture.check_from(&sub, &["--format", "human-full"])?;
+    let stderr = fixture.stderr_from(&sub, &["--format", "human-full"])?;
+    assert_eq!(stdout.matches(PARTIAL_NOTE).count(), 1, "{stdout}");
+    assert_eq!(stderr.matches(PARTIAL_NOTE).count(), 0, "{stderr}");
+    Ok(())
+}
+
+/// The nested root's own `ripr.toml` can pick a different comparison base
+/// than the top level would. The outside files are listed against the nested
+/// run's base, so the suggested rerun must carry that base: a bare
+/// `ripr check --root <top>` here compares against `main`, which already holds
+/// the outer change, and would not read the file the note names.
+#[test]
+fn the_suggested_rerun_reads_the_named_file_when_the_nested_base_differs() -> Result<(), String> {
+    let fixture = Fixture::create()?;
+    fixture.git(&["branch", "develop"])?;
+    std::fs::write(
+        fixture.top.join("sub/ripr.toml"),
+        "[analysis]\nbase_ref = \"develop\"\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fixture.edit_outer()?;
+    fixture.git(&["add", "-A"])?;
+    fixture.git(&["commit", "-q", "-m", "outer on main"])?;
+    fixture.git(&["checkout", "-q", "-b", "feature"])?;
+    fixture.edit_inner()?;
+    fixture.git(&["commit", "-q", "-am", "inner on feature"])?;
+
+    let stdout = fixture.check_from(&fixture.top.join("sub"), &[])?;
+    assert!(stdout.contains("Scope note: 1 file(s)"), "{stdout}");
+    assert!(stdout.contains("(`src/lib.rs`)"), "{stdout}");
+    assert!(stdout.contains(" --base develop`"), "{stdout}");
+
+    // The rerun the note names reads the named file; the bare top-level run
+    // (the control) does not.
+    let rerun = fixture.check_from(&fixture.top, &["--base", "develop", "--format", "json"])?;
+    assert!(rerun.contains("\"src/lib.rs\""), "{rerun}");
+    let bare = fixture.check_from(&fixture.top, &["--format", "json"])?;
+    assert!(!bare.contains("\"src/lib.rs\""), "{bare}");
     Ok(())
 }

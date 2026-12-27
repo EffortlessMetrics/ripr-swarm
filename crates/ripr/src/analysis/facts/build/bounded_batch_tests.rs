@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::facts"))]
 //! Bounded cached-index batches (#5029).
 //!
 //! The cached builder must admit, parse, store, and insert one

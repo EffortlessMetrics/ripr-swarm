@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::diff"))]
 //! Differential and byte-level robustness suite for the unified-diff parser
 //! (#12918).
 //!

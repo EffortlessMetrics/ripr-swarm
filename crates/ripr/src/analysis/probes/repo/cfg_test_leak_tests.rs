@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::probes"))]
 use super::probes_for_repo_file;
 use std::path::Path;
 

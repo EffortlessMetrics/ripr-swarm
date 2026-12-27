@@ -12,7 +12,7 @@ An isolated integer truthiness edit and pytest collection configuration changes 
 
 ## Then
 
-The finding stays `static_unknown`; the test is not a valid discriminator.
+The finding stays `static_unknown`; the test is not a valid discriminator. The detailed report directs the reader to check what pytest collects and inspect the naming rule.
 
 ## Must Not
 

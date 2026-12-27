@@ -46,24 +46,35 @@ export function getConfig(resource?: vscode.Uri): RiprConfig {
 }
 
 /**
- * Returns a setting only when some settings layer sets it explicitly.
+ * The manifest default of the settings that `ripr.toml` can decide. It is
+ * distinct from every concrete value, so the Settings editor can save any
+ * concrete choice, including the one `ripr` uses when nothing is configured.
+ * A concrete default made the Settings editor drop that choice as a reset,
+ * leaving an opposing `ripr.toml` value in force (#15930).
+ */
+export const INHERIT_SETTING_VALUE = 'inherit';
+
+/**
+ * Returns a setting only when some settings layer sets it to a concrete value.
  * `WorkspaceConfiguration.get` falls back to the package.json default, which
- * the server cannot tell apart from a user choice.
+ * the server cannot tell apart from a user choice. The most specific layer
+ * that sets the key wins; when that layer says `inherit`, `ripr.toml` decides,
+ * even if a broader layer sets a concrete value.
  */
 export function explicitSetting<T>(
   config: vscode.WorkspaceConfiguration,
   section: string
 ): T | undefined {
-  const inspected = config.inspect<T>(section);
+  const inspected = config.inspect<T | typeof INHERIT_SETTING_VALUE>(section);
   if (!inspected) {
     return undefined;
   }
-  return (
+  const value =
     inspected.workspaceFolderLanguageValue ??
     inspected.workspaceLanguageValue ??
     inspected.globalLanguageValue ??
     inspected.workspaceFolderValue ??
     inspected.workspaceValue ??
-    inspected.globalValue
-  );
+    inspected.globalValue;
+  return value === INHERIT_SETTING_VALUE ? undefined : (value as T | undefined);
 }

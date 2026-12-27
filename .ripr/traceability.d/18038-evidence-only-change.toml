@@ -1,0 +1,21 @@
+# #18038: a run whose changed Rust files in scope are all test, bench, example
+# or non-`src` code
+# carries an advisory `evidence_only_change` disclosure, and the agent format
+# prints complete-run advisory disclosures as `note=` lines.
+[[extend]]
+id = "RIPR-SPEC-0147"
+tests = [
+  "crates/ripr/tests/evidence_only_change.rs::a_test_only_change_names_why_nothing_was_checked_in_every_format",
+  "crates/ripr/tests/evidence_only_change.rs::example_bench_and_loose_files_are_named_by_role",
+  "crates/ripr/tests/evidence_only_change.rs::a_change_that_also_touches_production_code_adds_no_disclosure",
+  "crates/ripr/tests/evidence_only_change.rs::an_orphan_production_file_keeps_its_incomplete_record_instead",
+  "crates/ripr/tests/evidence_only_change.rs::a_generated_file_beside_a_test_edit_adds_no_disclosure",
+  "crates/ripr/tests/evidence_only_change.rs::a_path_filter_scopes_the_claim_to_the_requested_files",
+]
+code = [
+  "crates/ripr/src/analysis/language/rust/mod.rs",
+  "crates/ripr/src/output/human/agent.rs",
+  "crates/ripr/src/output/human.rs",
+  "crates/ripr-contract/src/analysis_outcome.rs",
+]
+outputs = ["docs/specs/RIPR-SPEC-0147-analysis-outcome-projection.md"]

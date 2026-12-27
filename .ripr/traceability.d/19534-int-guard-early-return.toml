@@ -1,0 +1,23 @@
+# Registers the integer comparison guard reading of the closed guard-return pin (#19534) under RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/early_return_int_guard.rs::a_guard_the_integer_arguments_take_is_exposed_in_both_pin_directions",
+  "crates/ripr/tests/early_return_int_guard.rs::every_other_shape_keeps_the_reading_it_had",
+  "crates/ripr/src/analysis/classify/owner_value/int_guard_tests.rs::an_int_guard_return_discriminates_only_where_the_arguments_take_it",
+  "crates/ripr/src/analysis/classify/owner_value/int_guard_tests.rs::each_comparison_operator_takes_its_boundary_exactly",
+  "crates/ripr/src/analysis/classify/owner_value/int_guard_tests.rs::compound_conditions_follow_the_operators_and_the_evaluator",
+  "crates/ripr/src/analysis/classify/owner_value/int_guard_tests.rs::parameter_types_decide_the_ranges",
+  "crates/ripr/src/analysis/classify/owner_value/int_guard_tests.rs::the_return_literal_must_fit_the_declared_return_type",
+  "crates/ripr/src/analysis/classify/owner_value/int_guard_tests.rs::an_owner_outside_the_grammar_is_not_read_as_guards",
+  "crates/ripr/src/analysis/classify/owner_value/int_guard_tests.rs::a_statement_ends_the_guard_sequence_and_the_rest_is_opaque",
+  "crates/ripr/src/analysis/classify/owner_value/int_guard_tests.rs::only_one_changed_guard_return_is_read",
+  "crates/ripr/src/analysis/classify/owner_value/int_guard_tests.rs::the_integer_rule_keeps_the_owners_it_reads",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_value.rs",
+  "crates/ripr/src/analysis/classify/owner_pin.rs",
+]
+fixtures = [
+  "fixtures/rust_int_guard_early_return_exposed",
+]

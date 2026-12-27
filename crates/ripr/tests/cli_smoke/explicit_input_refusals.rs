@@ -19,9 +19,13 @@ fn fixture(label: &str) -> Result<std::path::PathBuf, String> {
     std::fs::create_dir_all(&root).map_err(|error| format!("create fixture: {error}"))?;
     std::fs::write(root.join("bad.json"), "{ not json")
         .map_err(|error| format!("write bad.json: {error}"))?;
+    // Commands without `--root` walk up from the current directory to the
+    // enclosing workspace (#18181), and TMPDIR can sit inside this checkout:
+    // `[workspace]` keeps that walk, and every report written before a
+    // refusal, inside the fixture.
     std::fs::write(
         root.join("Cargo.toml"),
-        "[package]\nname = \"refusal-fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        "[package]\nname = \"refusal-fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
     )
     .map_err(|error| format!("write Cargo.toml: {error}"))?;
     Ok(root)
@@ -92,10 +96,17 @@ fn suppression_health_refuses_named_missing_manifest_but_not_the_default() -> Re
     let root = fixture("suppression-manifest-refusal")?;
     assert_refusal(
         &root,
-        &["policy", "suppression-health", "--manifest", "nope.toml"],
+        &[
+            "policy",
+            "suppression-health",
+            "--root",
+            ".",
+            "--manifest",
+            "nope.toml",
+        ],
         &["--manifest nope.toml", "does not exist", "pass --manifest"],
     )?;
-    let output = run(&root, &["policy", "suppression-health"])?;
+    let output = run(&root, &["policy", "suppression-health", "--root", "."])?;
     if output.status.code() != Some(0) {
         return Err(format!(
             "an absent default manifest stays a quiet skip: {:?}\n{}",
@@ -107,7 +118,14 @@ fn suppression_health_refuses_named_missing_manifest_but_not_the_default() -> Re
         .map_err(|error| error.to_string())?;
     assert_refusal(
         &root,
-        &["policy", "suppression-health", "--manifest", "bad.toml"],
+        &[
+            "policy",
+            "suppression-health",
+            "--root",
+            ".",
+            "--manifest",
+            "bad.toml",
+        ],
         &["could not use --manifest bad.toml", "config_error"],
     )?;
     let absolute = root.join("absent.toml");

@@ -1,0 +1,19 @@
+[[extend]]
+id = "RIPR-SPEC-0067"
+code = [
+  "crates/ripr/src/app/causal_projection.rs",
+  "crates/ripr/src/output/gate/causal.rs",
+  "crates/ripr/src/app/pr_causal_delta/mod.rs",
+  "xtask/src/reports/pr_causal_delta.rs",
+]
+tests = [
+  "crates/ripr/src/output/gate/tests.rs::gate_ignores_a_canonical_delta_recorded_for_another_head",
+  "crates/ripr/src/output/gate/tests.rs::gate_binds_the_canonical_delta_to_the_guidance_receipt",
+  "crates/ripr/src/app/causal_projection/tests.rs::artifact_for_another_head_is_not_applicable",
+  "crates/ripr/src/app/causal_projection/tests.rs::artifact_for_another_base_is_not_applicable_to_a_based_run",
+  "crates/ripr/src/app/causal_projection/tests.rs::artifact_without_recorded_commits_is_not_applicable",
+  "crates/ripr/src/app/causal_projection/tests.rs::run_without_a_resolved_subject_applies_no_artifact",
+  "crates/ripr/src/output/baseline_delta/tests.rs::baseline_causal_subject_reads_the_gate_decision_producer_subject",
+  "crates/ripr/src/app/pr_causal_delta/tests.rs::records_resolved_commits_beside_the_spelled_revisions",
+  "xtask/src/reports/pr_evidence.rs::canonical_delta_records_commits_pinned_before_the_run_moves",
+]

@@ -110,10 +110,18 @@ fn infection_unknown_static_trace_limit_shares_its_action_across_surfaces() -> R
         "{:#?}",
         finding.evidence
     );
+    assert!(
+        finding.evidence.iter().any(|line| line
+            == "limitation_direct_test_route: `is_bulk` is declared in src/lib.rs, where the test `discount_boundary` already lives"),
+        "{:#?}",
+        finding.evidence
+    );
     // The producer's raw recommendation is deliberately more cautious; the
     // shared output owner reconciles the named edge into this human-surface
     // action. Pin the action itself, not the pre-reconciliation field.
-    let action = "Tests cannot close this static-analysis limitation: ripr cannot trace entry `order_discount` -> owner `is_bulk` through a transitive Rust helper path. Inspect the named path and existing assertions through the public API; add a test only for an independently confirmed gap. This limitation does not establish a missing test";
+    // #18998: the reaching test lives in the owner's own file, so the action
+    // names the direct-test route instead of saying tests cannot close it.
+    let action = "ripr cannot trace entry `order_discount` -> owner `is_bulk` through a transitive Rust helper path, so it cannot tell whether the existing tests notice this change. `is_bulk` is declared in src/lib.rs, where the test `discount_boundary` already lives: a test there that calls it directly and asserts its result is one ripr can read. Inspect the existing assertions first; this limitation does not establish a missing test";
 
     let human = render_check(&output, &OutputFormat::Human)?;
     assert!(flowed(&human).contains(action), "{human}");

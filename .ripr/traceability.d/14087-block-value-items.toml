@@ -1,0 +1,10 @@
+# A block's value item of the owner's name binds the bare calls inside it; a raw-identifier call reads as the plain name (#14087).
+[[extend]]
+id = "RIPR-SPEC-0172"
+tests = [
+  "crates/ripr/tests/block_value_item_owner_name.rs::plain_calls_of_the_owner_are_exposed",
+  "crates/ripr/tests/block_value_item_owner_name.rs::a_value_item_in_a_nested_block_reads_like_one_at_the_top_of_the_body",
+  "crates/ripr/tests/block_value_item_owner_name.rs::a_call_outside_the_items_block_still_reaches_the_owner",
+  "crates/ripr/tests/block_value_item_owner_name.rs::a_raw_identifier_call_settles_like_the_plain_spelling",
+  "crates/ripr/src/analysis/classify/call_identity/tests.rs::raw_identifier_calls_read_as_their_plain_names",
+]

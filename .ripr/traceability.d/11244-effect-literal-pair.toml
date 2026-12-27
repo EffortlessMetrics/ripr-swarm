@@ -1,0 +1,7 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = ["crates/ripr/tests/typescript_effect_literal_pair.rs"]
+
+[[extend]]
+id = "RIPR-SPEC-0098"
+tests = ["crates/ripr/tests/typescript_effect_literal_pair.rs"]

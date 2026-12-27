@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::*;
 use crate::domain::{
     CancellationPolicy, CommandAuthorityBoundary, CommandCostClass, CommandPlatform,
@@ -114,7 +115,7 @@ fn schema_0_2_success_fixture_omitting(field_line: &str) -> Result<String, Strin
 fn verify_command_spec_fixture() -> CommandSpec {
     CommandSpec {
         schema_version: "1".to_string(),
-        command_id: "cmd:verify:pricing".to_string(),
+        command_id: crate::testing::fixture_command_id("cmd:verify:pricing"),
         role: CommandRole::Verify,
         execution_mode: CommandExecutionMode::Direct,
         program: "cargo".to_string(),
@@ -139,7 +140,7 @@ fn verify_command_spec_fixture() -> CommandSpec {
 
 fn receipt_command_spec_fixture() -> CommandSpec {
     CommandSpec {
-        command_id: "cmd:receipt:gap-42".to_string(),
+        command_id: crate::testing::fixture_command_id("cmd:receipt:gap-42"),
         role: CommandRole::Receipt,
         execution_mode: CommandExecutionMode::ShellRequired,
         program: "ripr".to_string(),
@@ -354,7 +355,7 @@ fn assert_capability_matches_schema(value: &serde_json::Value) -> Result<(), Str
 fn command_spec_wire_fields_match_the_serde_shape() -> Result<(), String> {
     let fully_populated = crate::domain::CommandSpec {
         schema_version: "1".to_string(),
-        command_id: "ripr:agent:verify".to_string(),
+        command_id: crate::testing::fixture_command_id("ripr:agent:verify"),
         role: crate::domain::CommandRole::Verify,
         execution_mode: crate::domain::CommandExecutionMode::Direct,
         program: "ripr".to_string(),

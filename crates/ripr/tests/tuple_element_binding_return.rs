@@ -162,3 +162,37 @@ fn shapes_the_tuple_reading_does_not_decide_stay_unexposed() -> Result<(), Strin
     }
     Ok(())
 }
+
+/// #18859: the same exact tuple pin, placed where it never runs, cannot
+/// notice the change (real runs pass on both versions), so the tuple reading
+/// does not evaluate it and the finding does not read `exposed`.
+#[test]
+fn a_tuple_pin_that_never_runs_is_not_a_discriminator() -> Result<(), String> {
+    let pin = "assert_eq!(byte2hex(0x6b), (b'6', b'b'));";
+    let cases: [(&str, String); 4] = [
+        (
+            "an uncalled closure",
+            source(TABLE, OWNER, &format!("let _check = || {pin}")),
+        ),
+        (
+            "a literal-false block",
+            source(TABLE, OWNER, &format!("if false {{ {pin} }}")),
+        ),
+        (
+            "after a return",
+            source(TABLE, OWNER, &format!("return;\n        {pin}")),
+        ),
+        (
+            "a should_panic test",
+            source(TABLE, OWNER, &format!("{pin}\n        panic!(\"done\");")).replace(
+                "#[test]\n    fn encodes_both_nibbles",
+                "#[test]\n    #[should_panic]\n    fn encodes_both_nibbles",
+            ),
+        ),
+    ];
+    for (name, old) in cases {
+        let class = class_of(&old, &[CHANGED_LOW])?;
+        assert_ne!(class, ExposureClass::Exposed, "{name}");
+    }
+    Ok(())
+}

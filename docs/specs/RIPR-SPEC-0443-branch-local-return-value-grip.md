@@ -91,6 +91,13 @@ Two more shapes are in the same class:
 
 ## Behavior
 
+For a one-line tail `if` whose condition and exactly one value arm both
+change (#17440), apply the reaching-call requirement to the old and new
+owners. A pin that takes different arms may distinguish the two owners
+without isolating the changed value. Credit for the arm requires the
+same exit in both and unequal results with one equal to the expected
+value, as specified in [owner-return pins](RIPR-SPEC-0197-owner-return-pins.md).
+
 The gate is `seam_branch_reached_by_call` in
 `crates/ripr/src/analysis/test_grip_evidence/value_contradiction.rs`. It
 answers `Some(true)`, `Some(false)` or `None` for one (seam, oracle) pair.
@@ -486,6 +493,53 @@ signed or unsigned integer literal in the parameter's range. A later binding
 shadows the prior value. A mutable, attributed, explicitly typed or computed
 binding and an expression with an inner binding keep the existing fallback.
 This rule does not evaluate expressions, helpers or aliases.
+
+## Amendment (#16197): an unread `include!` beside the owner
+
+The "other branch" readings above (#15770 and #16524) refuse a file with an
+item macro call, because its expansion may run the owner. The owner-value pin
+looks past an unread `include!`, or a macro call that spells `assert_eq`, when
+rustc would refuse a rebound assertion in the related tests (E0659). With both
+rules in force, a test that takes the other branch read `exposed`.
+
+When the pin looks past such a site, `ripr check` asks the readings again
+without the item macro calls. If every related test skips the changed line,
+infection reads `unknown`: the expansion may run the owner with other inputs,
+but the credit would not be these tests'. The readings also follow a
+`#[macro_use]` module to its indexed file, as the same-value reading does
+(#17911), so a module that binds no assertion macro no longer refuses them.
+The agreeing-inputs reading of RIPR-SPEC-0197 (#15272), which compares both
+versions at every asserted input, looks past the same `include!`.
+`crates/ripr/tests/invisible_change.rs::an_unread_include_does_not_credit_inputs_where_both_versions_agree`
+covers these readings.
+
+## Amendment (#18328): a neighbour test that never names the owner does not lift the reading
+
+A related test linked only by sharing a file or a name (`same_test_file`,
+`owner_named_test`) used to make the "every related test takes the other
+branch" readings above (#15770 and #16524) refuse, so an inert neighbour
+such as `#[test] fn zz_unrelated() { assert_eq!(1 + 1, 2); }` turned a
+`weakly_exposed` finding into a false `exposed`.
+
+Such a test is now left out of those readings
+(`classifier/evidence.rs::owner_reaching_related_tests`) only when all of
+these hold:
+
+- the owner is a free, local or inherent function (a trait method runs from
+  calls that never spell it, such as `+` in a generic helper);
+- the owner has no other caller, and every spelling of the owner outside
+  its header and plain `use` paths sits in a kept test
+  (`owner_named_outside_related_tests`), so no alias, `const`/`static`
+  table, struct field or `macro_rules!` body holds it;
+- the test's body and attributes never spell the owner's name (a spelling
+  in a comment or string keeps it), the test is not macro-generated, and it
+  calls no indexed helper that may reach the owner and invokes no macro
+  whose expansion is not read;
+- no indexed source mounts a module with `#[path]` (including through
+  `cfg_attr`), which may sit outside the index.
+
+Otherwise every related test is kept and the prior reading stands. At least
+one kept test must remain.
 
 ## Test Mapping
 

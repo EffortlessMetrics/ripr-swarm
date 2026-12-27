@@ -1,0 +1,8 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+code = ["crates/ripr/src/analysis/language/typescript/infection_shape.rs"]
+tests = [
+  "crates/ripr/src/analysis/language/typescript/infection_shape_tests.rs::only_the_multiplier_inside_the_returned_floor_changes",
+  "crates/ripr/src/analysis/language/typescript/tests/infection_tests.rs::unmodeled_shapes_read_infection_unknown_and_never_a_packet",
+  "crates/ripr/src/analysis/language/typescript/tests/infection_tests.rs::rounded_multiplier_edits_keep_exact_checks_and_ordinary_packets",
+]

@@ -1,0 +1,14 @@
+# Golden Output Changes
+
+## Pending — typescript_import_named_require (1)
+
+Reason:
+RIPR-SPEC-0095: #10724 retain a finding beside an ES import named require
+
+Command:
+`ripr check --root fixtures/typescript_import_named_require/input --diff fixtures/typescript_import_named_require/diff.patch --mode fast` with the JSON, legend and human-full projections
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

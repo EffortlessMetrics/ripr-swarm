@@ -99,41 +99,76 @@ pub(crate) fn ts_typed_loose_number_facts(
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
     {
-        if local_identifier_declared_in_test_body(&candidate.test.body_text, &owner.name) {
+        let Some(view) = ImportedOwnerView::read(candidate, owner, alias_map, workspace_root)
+        else {
             continue;
-        }
-        let receivers =
-            unshadowed_owner_namespace_receivers(candidate.test, owner, alias_map, workspace_root);
-        // A bare `f(...)` is the owner only when this file imports `f` by
-        // name from the owner's module: a namespace import relates the test
-        // without vouching for a bare `f` imported from elsewhere.
-        let bare_is_owner = candidate.test.imports_in_file.iter().any(|import| {
-            !import.namespace
-                && import.local == owner.name
-                && import.imported.as_deref() == Some(owner.name.as_str())
-                && import_source_matches_owner(
-                    import,
-                    &candidate.test.file,
-                    owner,
-                    alias_map,
-                    workspace_root,
-                )
-        });
-        let aliases = import_alias_owner_locals(candidate.test, owner, alias_map, workspace_root);
+        };
         for assertion in candidate.test.assertions.iter().filter(|a| pins(a)) {
-            if observes_imported_owner_result(
-                candidate.test,
-                assertion,
-                owner,
-                &receivers,
-                bare_is_owner,
-                &aliases,
-            ) {
+            if view.observes_whole_result(assertion, owner) {
                 facts.credit(&candidate.test.file, assertion);
             }
         }
     }
     facts
+}
+
+/// The bindings through which one related test names the owner: the test
+/// file's namespace receivers, its renamed imports and whether a bare
+/// `f(...)` is the owner.
+pub(crate) struct ImportedOwnerView<'t> {
+    test: &'t TypeScriptTest,
+    receivers: Vec<String>,
+    bare_is_owner: bool,
+    aliases: Vec<&'t str>,
+}
+
+impl<'t> ImportedOwnerView<'t> {
+    /// `None` when the test body declares a local with the owner's name.
+    pub(crate) fn read(
+        candidate: &TypeScriptRelatedCandidate<'t>,
+        owner: &TypeScriptOwner,
+        alias_map: Option<&TsAliasMap>,
+        workspace_root: Option<&Path>,
+    ) -> Option<Self> {
+        let test = candidate.test;
+        if local_identifier_declared_in_test_body(&test.body_text, &owner.name) {
+            return None;
+        }
+        let receivers =
+            unshadowed_owner_namespace_receivers(test, owner, alias_map, workspace_root);
+        // A bare `f(...)` is the owner only when this file imports `f` by
+        // name from the owner's module: a namespace import relates the test
+        // without vouching for a bare `f` imported from elsewhere.
+        let bare_is_owner = test.imports_in_file.iter().any(|import| {
+            !import.namespace
+                && import.local == owner.name
+                && import.imported.as_deref() == Some(owner.name.as_str())
+                && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+        });
+        let aliases = import_alias_owner_locals(test, owner, alias_map, workspace_root);
+        Some(Self {
+            test,
+            receivers,
+            bare_is_owner,
+            aliases,
+        })
+    }
+
+    /// [`observes_imported_owner_result`] through this test's bindings.
+    pub(crate) fn observes_whole_result(
+        &self,
+        assertion: &TypeScriptAssertion,
+        owner: &TypeScriptOwner,
+    ) -> bool {
+        observes_imported_owner_result(
+            self.test,
+            assertion,
+            owner,
+            &self.receivers,
+            self.bare_is_owner,
+            &self.aliases,
+        )
+    }
 }
 
 /// `true` when `assertion` reads the whole result of one owner call through

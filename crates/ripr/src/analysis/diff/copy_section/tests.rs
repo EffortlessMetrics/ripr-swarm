@@ -1,5 +1,7 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::diff"))]
 use super::{expand_copy_destinations, expand_within, whole_file_as_added};
 use crate::analysis::diff::{ChangedFile, parse_unified_diff_with_metadata};
+use crate::diff_scope_guard::DiffScopeOversized;
 use std::path::PathBuf;
 
 fn unique_temp_dir(label: &str) -> Result<PathBuf, String> {
@@ -194,10 +196,12 @@ fn the_changed_line_ceiling_stops_the_first_copy_past_it() -> Result<(), String>
         &root,
         4,
     );
-    assert!(
+    assert_eq!(
         refusal
             .as_ref()
-            .is_err_and(|message| message.starts_with("diff_scope_oversized: at least 5 ")),
+            .err()
+            .and_then(|error| error.diff_scope_oversized()),
+        Some(&DiffScopeOversized::copied_at_least_changed_lines(4, 5)),
         "{refusal:?}"
     );
     assert_eq!(

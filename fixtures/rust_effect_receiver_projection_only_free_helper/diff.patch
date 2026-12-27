@@ -1,0 +1,7 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -24,2 +24,3 @@
+         self.log.push(Event::Received { qty });
++        util::elsewhere(self);
+     }

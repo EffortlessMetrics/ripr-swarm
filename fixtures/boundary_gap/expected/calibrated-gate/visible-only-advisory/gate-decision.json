@@ -125,7 +125,7 @@
     "analyzer_version": "0.0.0+pinned-golden-analyzer-version",
     "inputs": {
       "pr_guidance": {
-        "content_hash": "sha256:5688f71bcdff98673ae852c2b2a40dcb57f454e8d69a9e1029d8b1288afcdbbf"
+        "content_hash": "sha256:1e87c0c57fc100db4c542083ea3bbd3d264f380653e746bfffbbe532ee6f44fb"
       }
     }
   },

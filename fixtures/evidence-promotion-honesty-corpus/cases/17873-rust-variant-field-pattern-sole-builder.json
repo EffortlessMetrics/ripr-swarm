@@ -1,0 +1,17 @@
+{
+  "id": "rust_variant_field_pattern_sole_builder_promotes",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_variant_field_pattern_sole_builder_credited",
+  "vector": "literal_variant_pattern_on_the_only_production_source_of_the_variant",
+  "probe_family": "field_construction",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_promote"
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+# Deeper identical wrappers and the .len() / [N] / collect readers refuse a helper-fed comparison (#19658).
+[[extend]]
+id = "RIPR-SPEC-0228"
+tests = [
+  "crates/ripr/src/analysis/classify/reveal/tests.rs::identically_wrapped_operands_are_judged_unwrapped",
+  "crates/ripr/src/analysis/classify/reveal/tests.rs::wrapped_equality_unwrapping_reads_only_matching_wrappers",
+]
+code = [
+  "crates/ripr/src/analysis/classify/reveal.rs",
+]

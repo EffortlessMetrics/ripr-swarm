@@ -587,7 +587,12 @@ Follow-up tests and fixtures should cover:
 
 ## Implementation Mapping
 
-Follow-up implementation belongs to Campaign 24:
+The [workflow](../PR_REVIEW_FRONT_PANEL_WORKFLOW.md) documents `ripr pr-review front-panel`.
+The [report producer](../../crates/ripr/src/output/pr_review_front_panel.rs) and
+[fixture corpus](../../fixtures/boundary_gap/expected/pr-review-front-panel/corpus.json)
+are the current implementation and examples.
+
+Campaign 24 work items:
 
 - `fixtures/pr-review-front-panel-corpus` pins the advisory, actionable,
   summary-only, acknowledged, suppressed, baseline-resolved, blocked,

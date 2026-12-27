@@ -1,0 +1,7 @@
+# A crate-root glob delivers a root-level trait to the owner pin's trait-in-scope gate (#17762).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/classify/owner_pin/tests.rs::trait_impl_method_pinned_through_a_crate_root_glob_import",
+  "crates/ripr/src/analysis/classify/owner_pin/tests.rs::crate_root_glob_trait_pin_stays_bound_to_the_owner_receiver_type",
+]

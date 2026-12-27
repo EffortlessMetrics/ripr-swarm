@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::transitive_reach"))]
 use super::*;
 use crate::analysis::facts::WorkspaceRootAuthority;
 use crate::analysis::facts::drop_in::DropInManifests;

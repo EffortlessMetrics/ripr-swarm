@@ -1,0 +1,17 @@
+# Registers the constructor-raise credit limit for a `with` header that lists
+# another item beside the exception assertion (#20167) under RIPR-SPEC-0028
+# and the evidence-promotion honesty corpus (RIPR-SPEC-0108).
+[[extend]]
+id = "RIPR-SPEC-0028"
+fixtures = [
+  "fixtures/python_constructor_raise_with_item_no_credit",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/verdict_corpus_tests.rs::another_with_item_gets_no_constructor_raise_credit",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_constructor_raise_with_item_no_credit",
+]

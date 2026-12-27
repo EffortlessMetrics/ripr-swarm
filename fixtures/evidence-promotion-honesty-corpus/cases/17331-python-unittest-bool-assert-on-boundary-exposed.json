@@ -1,0 +1,24 @@
+{
+  "id": "python_unittest_bool_assert_on_boundary_exposed_stays_exposed",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_unittest_bool_assert_on_boundary_exposed",
+  "vector": "stock_unittest_assert_true_at_changed_boundary",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

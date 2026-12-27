@@ -21,6 +21,128 @@
 
 use super::*;
 
+/// Whether a loop body block holds control flow the row substitution cannot
+/// linearize. Parsed blocks are judged on their syntax tree (#12572); text
+/// that does not parse keeps the raw-word backstop.
+fn loop_block_has_disallowed_control_flow(body: &str) -> bool {
+    match loop_block_disallowed_on_parse(body) {
+        Some(found) => found,
+        None => loop_block_disallowed_raw_fallback(body),
+    }
+}
+
+fn loop_block_disallowed_on_parse(body: &str) -> Option<bool> {
+    // `async` so a loop that awaits inside an async test still parses (#12572).
+    let wrapped = format!("async function __ripr_loop_body() {body}");
+    let allocator = oxc_allocator::Allocator::default();
+    let parsed = oxc_parser::Parser::new(&allocator, &wrapped, oxc_span::SourceType::ts()).parse();
+    if parsed.panicked || !parsed.errors.is_empty() {
+        return None;
+    }
+    let oxc_ast::ast::Statement::FunctionDeclaration(function) = parsed.program.body.first()?
+    else {
+        return None;
+    };
+    let block_body = function.body.as_ref()?;
+    let mut finder = LoopBodyControlFlowFinder(false);
+    for stmt in &block_body.statements {
+        oxc_ast_visit::Visit::visit_statement(&mut finder, stmt);
+    }
+    Some(finder.0)
+}
+
+fn loop_block_disallowed_raw_fallback(body: &str) -> bool {
+    body.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .any(|word| {
+            matches!(
+                word,
+                "break"
+                    | "continue"
+                    | "return"
+                    | "throw"
+                    | "if"
+                    | "else"
+                    | "switch"
+                    | "case"
+                    | "default"
+                    | "while"
+                    | "do"
+                    | "for"
+                    | "try"
+                    | "with"
+            )
+        })
+        || body.contains(['?'])
+        || body.contains("&&")
+        || body.contains("||")
+}
+
+struct LoopBodyControlFlowFinder(bool);
+
+impl<'a> oxc_ast_visit::Visit<'a> for LoopBodyControlFlowFinder {
+    fn visit_break_statement(&mut self, _it: &oxc_ast::ast::BreakStatement) {
+        self.0 = true;
+    }
+    fn visit_continue_statement(&mut self, _it: &oxc_ast::ast::ContinueStatement) {
+        self.0 = true;
+    }
+    fn visit_return_statement(&mut self, _it: &oxc_ast::ast::ReturnStatement) {
+        self.0 = true;
+    }
+    fn visit_throw_statement(&mut self, _it: &oxc_ast::ast::ThrowStatement) {
+        self.0 = true;
+    }
+    fn visit_if_statement(&mut self, _it: &oxc_ast::ast::IfStatement) {
+        self.0 = true;
+    }
+    fn visit_switch_statement(&mut self, _it: &oxc_ast::ast::SwitchStatement) {
+        self.0 = true;
+    }
+    fn visit_while_statement(&mut self, _it: &oxc_ast::ast::WhileStatement) {
+        self.0 = true;
+    }
+    fn visit_do_while_statement(&mut self, _it: &oxc_ast::ast::DoWhileStatement) {
+        self.0 = true;
+    }
+    fn visit_for_statement(&mut self, _it: &oxc_ast::ast::ForStatement) {
+        self.0 = true;
+    }
+    fn visit_for_in_statement(&mut self, _it: &oxc_ast::ast::ForInStatement) {
+        self.0 = true;
+    }
+    fn visit_for_of_statement(&mut self, _it: &oxc_ast::ast::ForOfStatement) {
+        self.0 = true;
+    }
+    fn visit_try_statement(&mut self, _it: &oxc_ast::ast::TryStatement) {
+        self.0 = true;
+    }
+    fn visit_with_statement(&mut self, _it: &oxc_ast::ast::WithStatement) {
+        self.0 = true;
+    }
+    fn visit_conditional_expression(&mut self, _it: &oxc_ast::ast::ConditionalExpression) {
+        self.0 = true;
+    }
+    /// Optional chaining (`a?.b`) can skip the rest of the chain, as the raw
+    /// fallback's `?` check already assumes.
+    fn visit_chain_expression(&mut self, _it: &oxc_ast::ast::ChainExpression<'a>) {
+        self.0 = true;
+    }
+    fn visit_logical_expression(&mut self, it: &oxc_ast::ast::LogicalExpression) {
+        // `??` short-circuits like `&&`/`||`; the raw fallback refuses all
+        // three through its `?`, `&&` and `||` checks.
+        if matches!(
+            it.operator,
+            oxc_ast::ast::LogicalOperator::And
+                | oxc_ast::ast::LogicalOperator::Or
+                | oxc_ast::ast::LogicalOperator::Coalesce
+        ) {
+            self.0 = true;
+        }
+        oxc_ast_visit::Visit::visit_expression(self, &it.left);
+        oxc_ast_visit::Visit::visit_expression(self, &it.right);
+    }
+}
+
 /// A top-level `const` holding an inline literal table.
 #[derive(Clone, Debug)]
 pub(crate) struct TableConst {
@@ -98,13 +220,47 @@ pub(crate) fn table_loop_consts(
     }
     tables.retain(|table| {
         declared.iter().filter(|name| **name == table.name).count() == 1
-            && body_text
-                .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
-                .filter(|word| *word == table.name)
-                .count()
-                == 2
+            && identifier_mentions(statements, &table.name) == 2
     });
     tables
+}
+
+/// Whether `word` occurs in the code of `text` (outside comments and strings)
+/// as a whole identifier.
+fn contains_code_word(text: &str, word: &str) -> bool {
+    let masked = super::tests_extract::mask_comments_and_strings_text(text);
+    let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_' || ch == '$';
+    masked.match_indices(word).any(|(at, _)| {
+        !masked[..at].chars().next_back().is_some_and(is_ident)
+            && !masked[at + word.len()..]
+                .chars()
+                .next()
+                .is_some_and(is_ident)
+    })
+}
+
+/// How many times the statements name `name` as a binding or a reference.
+/// A quoted word (`"no eval with rows"`) or a property key is not the table,
+/// so only syntax-tree identifiers count; a template interpolation
+/// (`${rows.pop()}`) is a reference and still counts (#12572).
+fn identifier_mentions(statements: &oxc_allocator::Vec<'_, Statement<'_>>, name: &str) -> usize {
+    struct Mentions<'n> {
+        name: &'n str,
+        count: usize,
+    }
+    impl<'a> oxc_ast_visit::Visit<'a> for Mentions<'_> {
+        fn visit_identifier_reference(&mut self, it: &oxc_ast::ast::IdentifierReference<'a>) {
+            self.count += usize::from(it.name.as_str() == self.name);
+        }
+        fn visit_binding_identifier(&mut self, it: &oxc_ast::ast::BindingIdentifier<'a>) {
+            self.count += usize::from(it.name.as_str() == self.name);
+        }
+    }
+    let mut mentions = Mentions { name, count: 0 };
+    for stmt in statements {
+        oxc_ast_visit::Visit::visit_statement(&mut mentions, stmt);
+    }
+    mentions.count
 }
 
 /// The assertions of a `for (const [a, b] of <table const>)` loop read once
@@ -162,31 +318,8 @@ pub(crate) fn table_loop_assertions(
     let text: &str = source;
     let body = text.get(block.span.start as usize..block.span.end as usize)?;
     if !body.is_ascii()
-        || !super::table_rows::row_text_is_inert(body)
-        || body
-            .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
-            .any(|word| {
-                matches!(
-                    word,
-                    "break"
-                        | "continue"
-                        | "return"
-                        | "throw"
-                        | "if"
-                        | "else"
-                        | "switch"
-                        | "case"
-                        | "default"
-                        | "while"
-                        | "do"
-                        | "for"
-                        | "try"
-                        | "with"
-                )
-            })
-        || body.contains(['?'])
-        || body.contains("&&")
-        || body.contains("||")
+        || !super::table_rows::block_text_is_inert(body)
+        || loop_block_has_disallowed_control_flow(body)
         || params
             .iter()
             .any(|param| local_identifier_declared_in_test_body(body, param))
@@ -196,10 +329,17 @@ pub(crate) fn table_loop_assertions(
     let mut assertions = Vec::new();
     for row in &table.rows {
         let substituted = substitute_row(body, &params, row)?;
+        // A loop that awaits inside an async test only parses in an async
+        // wrapper; a body with no `await` keeps the plain one (#12572).
+        let wrapper = if contains_code_word(&substituted, "await") {
+            "async () =>"
+        } else {
+            "() =>"
+        };
         assertions.extend(reparse_row_assertions(
             text,
             block.span.start as usize,
-            &format!("() => {substituted}"),
+            &format!("{wrapper} {substituted}"),
             bindings,
             returns_to_runner,
         )?);

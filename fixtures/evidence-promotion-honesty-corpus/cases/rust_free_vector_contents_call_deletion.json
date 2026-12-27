@@ -1,0 +1,25 @@
+{
+  "id": "rust_free_vector_contents_call_deletion",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/collection_argument_free_vector_contents",
+  "vector": "free_vector_out_parameter_contents",
+  "control": "must_stay_exposed",
+  "probe_family": "call_deletion",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "must_promote"
+    }
+  ]
+}

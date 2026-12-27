@@ -1,0 +1,9 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index b95cbe7..baebd22 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -25,3 +25,3 @@ impl<T> Sender<T> {
+     pub fn room(&self) -> usize {
+-        self.cap - self.items.len()
++        self.cap - self.items.len() + 1
+     }

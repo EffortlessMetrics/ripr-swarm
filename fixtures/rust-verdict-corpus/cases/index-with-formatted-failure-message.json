@@ -1,0 +1,45 @@
+{
+  "case_id": "index-with-formatted-failure-message",
+  "subject_id": "authored-projection-with-message",
+  "diff": "cases/index-with-formatted-failure-message.diff",
+  "anchor": {
+    "file": "src/lib.rs",
+    "line": 2
+  },
+  "edit_kind": "behavior_change",
+  "behavior_family": "return_value_arithmetic",
+  "test_shape": "assert_on_container_element",
+  "hard_case": null,
+  "truth": {
+    "state": "discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "cargo test --offline",
+    "toolchain": "rustc 1.100.0 (0ef1bc386 2026-11-09), x86_64-unknown-linux-gnu",
+    "mutants": [
+      {
+        "replacement": "input * 3",
+        "mutated_line": null,
+        "outcome": "tests_failed",
+        "failing_test": "tests::holds_weight",
+        "equivalence_review": "At input 4 the edited owner returns 12. The sole test expects the indexed value 8 and fails."
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "credited",
+    "acceptable_verdicts": [
+      "credited",
+      "limited",
+      "silent"
+    ]
+  },
+  "reasoning": "RIPR-SPEC-0197 credits the first element of a one-element vector holding the owner result. The format! in the failure message cannot change the value compared (#7953).",
+  "labeling_observation": {
+    "ripr_commit": "8f379ea2af",
+    "full_checkout_verdict": "gap",
+    "full_checkout_classifications": [
+      "weakly_exposed"
+    ],
+    "excerpt_parity": "matched"
+  }
+}

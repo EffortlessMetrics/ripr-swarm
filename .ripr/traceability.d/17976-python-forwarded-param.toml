@@ -1,0 +1,17 @@
+# Dropped or nulled forwarded parameter no test binds is not exposed (#17976).
+[[extend]]
+id = "RIPR-SPEC-0028"
+fixtures = [
+  "fixtures/python_forwarded_param_dropped",
+  "fixtures/python_forwarded_param_bound",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/forwarded_param_tests.rs::a_dropped_forward_no_test_binds_reads_weakly_exposed",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_forwarded_param_dropped",
+  "fixtures/python_forwarded_param_bound",
+]

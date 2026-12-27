@@ -1,0 +1,9 @@
+diff --git a/deadctor/retry.py b/deadctor/retry.py
+--- a/deadctor/retry.py
++++ b/deadctor/retry.py
+@@ -2,4 +2,4 @@ class Retry:
+     def __init__(self, count=3):
+         self.count = count
+-        if self.count <= 0:
++        if self.count < 0:
+             raise ValueError("count must be positive")

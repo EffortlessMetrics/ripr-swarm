@@ -1,0 +1,12 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -4,7 +4,7 @@
+ 
+ pub fn normalized(a: &str, b: &str) -> f64 {
+     if a.is_empty() && b.is_empty() {
+-        return 100.0;
++        return 100.5;
+     }
+     1.0 - (dist(a, b) as f64) / (a.len().max(b.len()) as f64)
+ }

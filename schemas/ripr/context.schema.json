@@ -34,6 +34,11 @@
     "source_currentness": {
       "enum": ["candidate_current", "base_deleted", "moved_or_renamed", "unresolved_subject"]
     },
+    "base_line": {
+      "description": "Old-file (base revision) line number of the removed source, on a finding whose source the diff removed. Present only when the producer named exactly one removed line; `probe.line` remains the current-file position. In a renamed file the line counts in the base revision at its old path, which the packet does not carry.",
+      "type": "integer",
+      "minimum": 1
+    },
     "classification": {
       "enum": [
         "exposed",
@@ -46,8 +51,8 @@
       ]
     },
     "severity": {
-      "description": "The finding's configured severity; `off` is refused for findings by the config loader.",
-      "enum": ["info", "warning", "note"]
+      "description": "The finding's configured severity. `off` appears only for an `exposed` finding whose class the repository turned off (`severity.findings.exposed = \"off\"`); the config loader refuses `off` for every other finding class.",
+      "enum": ["info", "warning", "note", "off"]
     },
     "confidence": {"type": "number", "minimum": 0, "maximum": 1},
     "confidence_basis": {

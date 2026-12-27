@@ -1,0 +1,6 @@
+[[extend]]
+id = "RIPR-SPEC-0258"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/committed_snapshot_tests.rs::snapshot_preset_must_be_known_on_the_exported_jest_config",
+  "crates/ripr/src/analysis/language/typescript/tests/committed_snapshot_tests.rs::snapshot_preset_follows_exports_destructured_from_module",
+]

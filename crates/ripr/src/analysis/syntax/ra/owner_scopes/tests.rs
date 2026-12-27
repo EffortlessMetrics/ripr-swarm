@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::syntax"))]
 use super::*;
 
 fn kinds(source: &str, owner: (&str, usize)) -> Option<Vec<(EnclosingScopeKind, String)>> {

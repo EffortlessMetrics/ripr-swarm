@@ -29,6 +29,7 @@ const NON_CLAIMS = [
 // The TypeScript subject: a discount boundary moved from exclusive to
 // inclusive while the tests only probe 9999 and 10001 (the
 // blind_journey_installed_typescript base/head pair). RIPR must report it.
+const SUBJECT_FINDING_ID = "probe:src_pricing.ts:typescript_preview:e1a31a24";
 const SUBJECT_BASE = `/** Discounted total applies only above the discount threshold. */
 export const DISCOUNT_THRESHOLD = 10000;
 
@@ -446,9 +447,10 @@ class Journey {
     return env;
   }
 
-  run(label, program, args, cwd, extraEnv) {
+  run(label, program, args, cwd, extraEnv, input) {
     const result = spawnSync(program, args, {
       cwd,
+      input,
       env: this.env(extraEnv),
       encoding: "utf8",
       timeout: this.options.stepTimeoutMs || STEP_TIMEOUT_MS,
@@ -488,8 +490,8 @@ class Journey {
     return result;
   }
 
-  npmRun(label, args, cwd, extraEnv) {
-    return this.run(label, process.execPath, [this.npm, ...args], cwd, extraEnv);
+  npmRun(label, args, cwd, extraEnv, input) {
+    return this.run(label, process.execPath, [this.npm, ...args], cwd, extraEnv, input);
   }
 
   require(result, label) {
@@ -504,6 +506,37 @@ class Journey {
       "-c", "user.name=ripr journey", "-c", "user.email=journey@invalid", "-c", "core.autocrlf=false",
       "-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false", ...args,
     ], this.project), `git ${args[0]}`);
+  }
+
+  replayFinding(finding, diff) {
+    const argv = splitCommand(finding.continuation);
+    if (argv[0] !== "ripr" || argv[1] !== "explain" || !argv.includes(finding.id)) {
+      fail(`invalid emitted explanation for ${finding.id}: ${JSON.stringify(argv)}`);
+    }
+    if (diff !== undefined && !argv.some((arg, i) => arg === "--diff" && argv[i + 1] === "-")) {
+      fail("stdin check emitted a continuation without --diff -");
+    }
+    const replay = (input) => {
+      const result = this.npmRun("npm exec <emitted continuation>", [
+        "exec", "--offline", "--prefix", this.project, "--", ...argv,
+      ], this.foreign, undefined, input);
+      this.requireDecoyIdle();
+      return result;
+    };
+    const { stdout } = this.require(replay(diff), "npm exec -- <emitted continuation>");
+    if (!stdout.includes("pricing.ts")) fail("ripr explain output does not name the TypeScript subject");
+    const ids = stdout.split(/\r?\n/).filter((line) => /^\s*id:/.test(line));
+    if (ids.length !== 1 || ids[0].trimStart() !== `id: ${finding.id}`) {
+      fail(`expected one id: ${finding.id} line, got ${JSON.stringify(ids)}`);
+    }
+    if (diff === undefined) return { replayed: argv };
+
+    const empty = replay(Buffer.alloc(0));
+    if (empty.error || empty.signal || empty.status !== 2 || empty.stdout !== "" ||
+        !empty.stderr.includes(`no finding matched ${JSON.stringify(finding.id)}`)) {
+      fail(`empty stdin did not refuse ${finding.id}: status ${empty.status}, ${tail(empty.stderr)}`);
+    }
+    return { replayed: argv, id: finding.id, bytes: diff.length, sha256: sha256Bytes(diff), empty_stdin_status: empty.status };
   }
 
   writeDecoy() {
@@ -681,7 +714,7 @@ class Journey {
       });
     }
 
-    await this.checkAsync("registry_teardown", async () => {
+    const teardown = await this.checkAsync("registry_teardown", async () => {
       if (!registry) fail("registry never started");
       const exit = await registry.close();
       if (exit.code !== 0) fail(`isolated registry exited ${exit.code}${exit.signal ? ` (${exit.signal})` : ""} instead of shutting down cleanly`);
@@ -705,8 +738,10 @@ class Journey {
         return this.versionLine(result.stdout);
       });
 
-      const finding = this.check("typescript_check_nonzero_subject", () => {
-        const result = this.require(this.npmRun("npm run ripr:check", ["run", "--silent", "--offline", "ripr:check"], this.project), "npm run ripr:check");
+      const checkSubject = (diff) => {
+        const args = ["run", "--silent", "--offline", "ripr:check"];
+        if (diff !== undefined) args.push("--", "--diff", "-");
+        const result = this.require(this.npmRun("npm run ripr:check", args, this.project, undefined, diff), "npm run ripr:check");
         this.requireDecoyIdle();
         let report;
         try {
@@ -715,8 +750,8 @@ class Journey {
           fail(`ripr check --format json stdout is not one JSON document: ${error.message}`);
         }
         const findings = Array.isArray(report.findings) ? report.findings : [];
-        const subject = findings.find((item) => item.probe && item.probe.file === "src/pricing.ts");
-        if (!subject) fail(`ripr check reported no finding on src/pricing.ts (summary ${JSON.stringify(report.summary)})`);
+        const subject = findings.find((item) => item?.id === SUBJECT_FINDING_ID && item.probe?.file === "src/pricing.ts");
+        if (!subject) fail(`ripr check did not report the expected pricing finding ${SUBJECT_FINDING_ID} (summary ${JSON.stringify(report.summary)})`);
         const languages = report.summary && report.summary.changed_files_by_language;
         if (!Array.isArray(languages) || !languages.some((entry) => entry.language === "typescript" && entry.files > 0)) {
           fail("ripr check did not analyze the changed TypeScript file");
@@ -727,25 +762,22 @@ class Journey {
           fail(`ripr check emitted no explain continuation for ${subject.id}`);
         }
         return { id: subject.id, classification: subject.classification, continuation: route.explain_command };
-      });
+      };
 
+      const finding = this.check("typescript_check_nonzero_subject", () => checkSubject());
       if (finding) {
-        this.check("continuation_new_process_foreign_cwd_offline", () => {
-          // A fresh process tree from an unrelated directory with the registry
-          // gone: npm exec must reuse the installed package, never a network.
-          // Replays the exact continuation ripr printed, argument for argument.
-          const argv = splitCommand(finding.continuation);
-          if (argv[0] !== "ripr" || argv[1] !== "explain") fail(`continuation ${JSON.stringify(finding.continuation)} is not a ripr explain command`);
-          const result = this.require(this.npmRun("npm exec <emitted continuation>", [
-            "exec", "--offline", "--prefix", this.project, "--", ...argv,
-          ], this.foreign), "npm exec -- <emitted continuation>");
-          this.requireDecoyIdle();
-          if (!result.stdout.includes("pricing.ts")) fail("ripr explain output does not name the TypeScript subject");
-          return { replayed: argv };
-        });
+        this.check("continuation_new_process_foreign_cwd_offline", () => this.replayFinding(finding));
       }
 
       if (!isWindows(this.platform)) {
+        this.check("continuation_saved_stdin_foreign_cwd_offline", () => {
+          if (!teardown) fail("registry teardown was not verified");
+          const saved = path.join(this.root, "pricing.diff");
+          this.git(["diff", "--no-ext-diff", "--no-color", `--output=${saved}`, "HEAD", "--", "src/pricing.ts"]);
+          const diff = fs.readFileSync(saved);
+          if (diff.length === 0) fail("saved TypeScript diff is empty");
+          return this.replayFinding(checkSubject(diff), diff);
+        });
         this.check("public_bin_symlink_foreign_cwd", () => {
           const bin = path.join(this.project, "node_modules", ".bin", "ripr");
           const result = this.require(this.run("node_modules/.bin/ripr --version", bin, ["--version"], this.foreign), "node_modules/.bin/ripr");

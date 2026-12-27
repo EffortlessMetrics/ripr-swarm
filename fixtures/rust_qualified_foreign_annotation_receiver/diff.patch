@@ -1,0 +1,13 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 0000000..1111111 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -9,7 +9,7 @@ impl Path {
+ }
+ 
+ fn inner(r: &Path, x: u32) -> bool {
+-    if x > r.v {
++    if x >= r.v {
+         return true;
+     }
+     false

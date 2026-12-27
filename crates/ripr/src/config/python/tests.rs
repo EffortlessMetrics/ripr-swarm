@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "config"))]
 use super::*;
 
 #[test]
@@ -251,6 +252,37 @@ fn vendor_python_does_not_enable_project_detection() -> Result<(), String> {
     Ok(())
 }
 
+/// #17738: a project with no marker file and no root source, whose tests
+/// live in `test/` (singular), is still a Python project.
+#[test]
+fn marker_less_test_directory_enables_project_detection() -> Result<(), String> {
+    let root = unique_test_root("singular-test-dir");
+    std::fs::create_dir_all(&root).map_err(|err| format!("create root: {err}"))?;
+    let write = |rel: &str| -> Result<(), String> {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().ok_or("no parent")?)
+            .map_err(|err| format!("create parent: {err}"))?;
+        std::fs::write(&path, "VALUE = 1\n").map_err(|err| format!("write: {err}"))
+    };
+    // A package directory and a look-alike directory name are not markers.
+    write("mypkg/price.py")?;
+    write("testing/helper.py")?;
+    write("test/.venv/hidden.py")?;
+    assert!(
+        !detect_python_project(&root),
+        "a package directory, `testing/` and an excluded subtree of `test/` are not markers"
+    );
+    write("test/unit/test_price.py")?;
+    assert!(
+        detect_python_project(&root),
+        "detectable Python source below root `test/` enables detection"
+    );
+    assert_eq!(python_source_dir_marker_name("test"), Some("test"));
+    assert_eq!(python_source_dir_marker_name("testing"), None);
+    std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
+    Ok(())
+}
+
 #[test]
 fn excluded_directories_are_pruned_from_project_detection_traversal() -> Result<(), String> {
     let root = unique_test_root("detection-traversal");
@@ -303,4 +335,49 @@ fn nested_python_package_roots_name_monorepo_packages_only() -> Result<(), Strin
     assert!(nested_python_package_roots(&root).is_empty());
     std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
     Ok(())
+}
+
+#[test]
+fn non_product_rule_names_docs_config_type_check_examples_and_build_scripts() {
+    // #17404: attrs' `typing_tests/` and `docs/conf.py` were reported as
+    // production code with no test path and "add a test that calls it".
+    for path in [
+        "docs/conf.py",
+        "docs/source/conf.py",
+        "doc/conf.py",
+        "packages/site/docs/conf.py",
+        "typing_tests/strict_test.py",
+        "tests/typing_tests/check.py",
+        "setup.py",
+        "./setup.py",
+        "noxfile.py",
+    ] {
+        assert!(
+            is_python_non_product_path(Path::new(path)),
+            "{path} is not product code"
+        );
+    }
+    for path in [
+        // Near-misses stay ordinary source.
+        "src/conf.py",
+        "conf.py",
+        "docs/api.py",
+        "docs_conf.py",
+        "typing_tests_helpers/x.py",
+        "src/typing_tests.py",
+        "my_setup.py",
+        "setup_tools.py",
+        "src/pkg/noxfile_helpers.py",
+        // Packages ship runtime modules named like build scripts; only the
+        // repository-root file is a build script.
+        "homeassistant/setup.py",
+        "src/pkg/setup.py",
+        "pkg/setup.py",
+        "packages/tool/noxfile.py",
+    ] {
+        assert!(
+            !is_python_non_product_path(Path::new(path)),
+            "{path} is ordinary source"
+        );
+    }
 }

@@ -249,7 +249,7 @@
       "evidence_class": "self_computed_expected_value",
       "maturity_scope": "fixture_backed",
       "description": "A duplicated equality assertion is not independent exact-value evidence.",
-      "fixture_reference": "crates/ripr/src/analysis/rust_index.rs::tests::classifies_duplicative_equality_as_weak_oracle",
+      "fixture_reference": "crates/ripr/src/analysis/rust_index/tests.rs::classifies_duplicative_equality_as_weak_oracle",
       "expected_repo_exposure": {
         "static_gap_created": true,
         "evidence_record": {
@@ -4441,7 +4441,7 @@
       "evidence_class": "config_or_policy_constant",
       "maturity_scope": "fixture_backed",
       "description": "A report label routed through the selected opaque lookup shape becomes an actionable output-observer gap when no observer is found.",
-      "fixture_reference": "crates/ripr/src/output/json/finding_alignment.rs::tests::fixture_backed_opaque_report_lookup_with_supported_signal_becomes_actionable",
+      "fixture_reference": "crates/ripr/src/output/json/finding_alignment/tests.rs::fixture_backed_opaque_report_lookup_with_supported_signal_becomes_actionable",
       "sample": {
         "file": "src/report_lookup.rs",
         "declaration_line": 62,

@@ -1,0 +1,24 @@
+{
+  "id": "rust_relational_boundary_recursive_earlier_exit",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_relational_boundary_recursive_earlier_exit",
+  "vector": "a_recursive_owner_whose_exit_path_never_names_itself_still_withdraws_the_boundary_row",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "infection_unknown"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

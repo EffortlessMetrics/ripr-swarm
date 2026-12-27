@@ -14,6 +14,7 @@
         "expected_sink": "return_value",
         "grip_class": "weakly_gripped",
         "headline_eligible": true,
+        "line_level": true,
         "owner": "src/lib.rs::discounted_total",
         "schema_version": "0.1",
         "seam_id": "67fc764ba37d77bd",

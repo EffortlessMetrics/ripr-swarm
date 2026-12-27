@@ -160,3 +160,65 @@ fn a_named_owner_keeps_its_static_limit_on_the_human_surface() -> Result<(), Str
     );
     Ok(())
 }
+
+/// #17440: a main function calls the changed owner, so the owner is not
+/// unreferenced. Only the complete workspace index distinguishes a first
+/// Rust test from an unrelated existing test or an omitted test file.
+#[test]
+fn first_test_guidance_requires_an_empty_complete_rust_index() -> Result<(), String> {
+    let workspace = Workspace::new("")?;
+    let source = "fn main() { println!(\"{}\", discount(110)); }\n\nfn discount(amount: u32) -> u32 {\n    if amount > 100 { 10 } else { 0 }\n}\n";
+    let patch = "diff --git a/src/main.rs b/src/main.rs\n--- a/src/main.rs\n+++ b/src/main.rs\n@@ -3,3 +3,3 @@\n fn discount(amount: u32) -> u32 {\n-    if amount > 90 { 10 } else { 0 }\n+    if amount > 100 { 10 } else { 0 }\n }\n";
+    workspace.write("src/lib.rs", "")?;
+    workspace.write("src/main.rs", source)?;
+    workspace.write("diff.patch", patch)?;
+    let run = |include_unchanged_tests| -> Result<_, String> {
+        let output = check_workspace(CheckInput {
+            root: workspace.0.clone(),
+            diff_file: Some(workspace.0.join("diff.patch")),
+            include_unchanged_tests,
+            ..CheckInput::default()
+        })?;
+        if output.findings.is_empty() {
+            return Err("expected a finding for the changed discount boundary".into());
+        }
+        render_check(&output, &OutputFormat::Human)
+    };
+    let first = run(true)?;
+    if !first.contains("State: ripr found no Rust tests in the analyzed workspace")
+        || !first.contains("write a first Rust test for `discount`")
+        || first.contains("existing tests before adding")
+        || first.contains("A test may already exercise")
+    {
+        return Err(format!("unexpected first-test guidance: {first}"));
+    }
+    for disabled_test in [
+        "#[cfg(any())]\n#[test]\nfn hidden() {}\n",
+        "mod helpers { #[cfg(any())] #[test] fn hidden() {} }\n",
+    ] {
+        workspace.write("src/lib.rs", disabled_test)?;
+        let disabled = run(true)?;
+        if disabled.contains("first Rust test") || disabled.contains("found no Rust tests") {
+            return Err(format!("disabled test treated as absent: {disabled}"));
+        }
+    }
+    workspace.write("src/lib.rs", "")?;
+    std::fs::create_dir(workspace.0.join("benches")).map_err(|e| e.to_string())?;
+    workspace.write("benches/price.rs", "fn main() {}\n")?;
+    let bench = run(true)?;
+    if bench.contains("first Rust test") || bench.contains("found no Rust tests") {
+        return Err(format!("bench harness treated as absent: {bench}"));
+    }
+    std::fs::remove_file(workspace.0.join("benches/price.rs")).map_err(|e| e.to_string())?;
+    std::fs::create_dir(workspace.0.join("tests")).map_err(|e| e.to_string())?;
+    workspace.write("tests/unrelated.rs", "#[test]\nfn smoke() {}\n")?;
+    for include_unchanged_tests in [true, false] {
+        let existing = run(include_unchanged_tests)?;
+        if existing.contains("found no Rust tests") || existing.contains("first Rust test") {
+            return Err(format!(
+                "existing or omitted test treated as absent: {existing}"
+            ));
+        }
+    }
+    Ok(())
+}

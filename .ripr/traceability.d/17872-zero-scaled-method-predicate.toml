@@ -1,0 +1,18 @@
+# A zero-scaled predicate operand does not observe the owner's return (#17872).
+[[extend]]
+id = "RIPR-SPEC-0094"
+tests = [
+  "crates/ripr/tests/predicate_owner_value_masked.rs::a_zero_scaled_method_call_does_not_observe_the_owner_value",
+]
+fixtures = [
+  "fixtures/rust_predicate_owner_value_masked_zero_scaled_method",
+]
+outputs = [
+  "fixtures/rust_predicate_owner_value_masked_zero_scaled_method/expected/check.json",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/rust_predicate_owner_value_masked_zero_scaled_method",
+]

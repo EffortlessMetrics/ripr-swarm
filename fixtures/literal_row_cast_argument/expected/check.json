@@ -1,0 +1,191 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/literal_row_cast_argument/input",
+  "summary": {"changed_rust_files":1,"probes":2,"findings":2,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":1,"propagation_unknown":0,"static_unknown":0,"conflicting_expressions":1,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:720024bc7684c9ff793cf8334c99435be44a00fed62548dd63b113cd17b019e4","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":2,"finding_count":2},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_lib.rs:predicate:63b83c61",
+      "canonical_gap_id": "gap:rust:src/lib.rs:over:predicate_boundary:predicate:qty==10",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:over:predicate_boundary:predicate:qty==10",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "over",
+        "behavior_kind": "predicate_boundary",
+        "probe_kind": "predicate",
+        "normalized_discriminator": "qty==10"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.92,
+      "probe": {
+        "id": "probe:src_lib.rs:predicate:63b83c61",
+        "family": "predicate",
+        "delta": "control",
+        "file": "./src/lib.rs",
+        "line": 2,
+        "expression": "qty >= 10"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach over: a_cast_argument_far_above_the_boundary"},
+        "infect": {"state":"weak","confidence":"medium","summary":"Tests have literals [-1], but no detected value matches changed boundary [10]"},
+        "propagate": {"state":"yes","confidence":"medium","summary":"Changed behavior appears to influence returned value: qty >= 10"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"yes","confidence":"medium","summary":"Strong oracle found: exact value or pattern assertion"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"weak","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"medium"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"yes","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach over: a_cast_argument_far_above_the_boundary", "infection weak: Tests have literals [-1], but no detected value matches changed boundary [10]", "propagation yes: Changed behavior appears to influence returned value: qty >= 10", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator not established (weakly_exposed); related oracle: Strong oracle found: exact value or pattern assertion", "local flow reaches returned value: qty >= 10 (line 2)", "related test tests/cast.rs:4 a_cast_argument_far_above_the_boundary uses strong exact value oracle: assert_eq!(over(-1i64 as u32), true);", "source assertion argument value true at line 5"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"qty >= 10","line":2}
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Changed behavior appears to influence returned value: qty >= 10", "Related tests appear to reach over: a_cast_argument_far_above_the_boundary", "Strong oracle found: exact value or pattern assertion", "Tests have literals [-1], but no detected value matches changed boundary [10]"],
+      "missing": ["No detected boundary input for the changed predicate"],
+      "assertion_texts": {
+        "5": "assert_eq!(over(-1i64 as u32), true);"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 5,
+            "value": "true",
+            "context": "assertion_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 5,
+          "value": "true",
+          "context": "assertion_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "a_cast_argument_far_above_the_boundary",
+          "file": "tests/cast.rs",
+          "line": 4,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(over(-1i64 as u32), true);",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Add boundary tests for below, equal, and above the changed threshold with exact assertions.",
+      "suggested_next_action": "Add boundary tests for below, equal, and above the changed threshold with exact assertions.",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    },
+    {
+      "id": "probe:src_lib.rs:return_value:23a22a72",
+      "canonical_gap_id": "gap:rust:src/lib.rs:over:return_value:return_value:qty>=10",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:over:return_value:return_value:qty>=10",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "over",
+        "behavior_kind": "return_value",
+        "probe_kind": "return_value",
+        "normalized_discriminator": "qty>=10"
+
+      },
+      "classification": "infection_unknown",
+      "severity": "warning",
+      "confidence": 0.66,
+      "probe": {
+        "id": "probe:src_lib.rs:return_value:23a22a72",
+        "family": "return_value",
+        "delta": "value",
+        "file": "./src/lib.rs",
+        "line": 2,
+        "expression": "qty >= 10"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach over: a_cast_argument_far_above_the_boundary"},
+        "infect": {"state":"unknown","confidence":"low","summary":"Every call the related tests make to the owner passes a cast argument ripr does not resolve (for example `over(-1i64 as u32)`), so activation/infection is unknown"},
+        "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches returned value: qty >= 10"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"yes","confidence":"medium","summary":"Strong oracle found: exact value or pattern assertion"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"unknown","confidence":"low"},
+        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"yes","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach over: a_cast_argument_far_above_the_boundary", "infection unknown: Every call the related tests make to the owner passes a cast argument ripr does not resolve (for example `over(-1i64 as u32)`), so activation/infection is unknown", "propagation yes: Complete propagation witness reaches returned value: qty >= 10", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator not established (infection_unknown); related oracle: Strong oracle found: exact value or pattern assertion", "local flow reaches returned value: qty >= 10 (line 2)", "related test tests/cast.rs:4 a_cast_argument_far_above_the_boundary uses strong exact value oracle: assert_eq!(over(-1i64 as u32), true);", "source assertion argument value true at line 5"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"qty >= 10","line":2}
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches returned value: qty >= 10", "Every call the related tests make to the owner passes a cast argument ripr does not resolve (for example `over(-1i64 as u32)`), so activation/infection is unknown", "Related tests appear to reach over: a_cast_argument_far_above_the_boundary", "Strong oracle found: exact value or pattern assertion"],
+      "missing": ["Every call the related tests make to the owner passes a cast argument ripr does not resolve (for example `over(-1i64 as u32)`), so activation/infection is unknown"],
+      "assertion_texts": {
+        "5": "assert_eq!(over(-1i64 as u32), true);"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 5,
+            "value": "true",
+            "context": "assertion_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 5,
+          "value": "true",
+          "context": "assertion_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "a_cast_argument_far_above_the_boundary",
+          "file": "tests/cast.rs",
+          "line": 4,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(over(-1i64 as u32), true);",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high"
+        }
+      ],
+      "stop_reasons": ["infection_evidence_unknown"],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see what the changed expression produces for each, then name an input for which the original and changed code would produce different results. ripr.toml does not support fixture/builder value mappings. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown.",
+      "suggested_next_action": "Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see what the changed expression produces for each, then name an input for which the original and changed code would produce different results. ripr.toml does not support fixture/builder value mappings. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown.",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    }
+  ]
+}

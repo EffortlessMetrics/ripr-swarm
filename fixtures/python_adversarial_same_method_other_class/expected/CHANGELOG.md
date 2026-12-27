@@ -765,3 +765,64 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_adversarial_same_method_other_class (46)
+
+Reason:
+RIPR-SPEC-0028: formatting-only re-bless; a Python or TypeScript finding's no-repair-start line names the missing Git base instead of a Rust-only spot list (#17401)
+
+Command:
+`cargo xtask goldens bless python_adversarial_same_method_other_class --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — python_adversarial_same_method_other_class (47)
+
+Reason:
+RIPR-SPEC-0028: a Python finding a base would not start says it has no startable repair packet instead of pointing at --base (#17401, #17605 review)
+
+Command:
+`cargo xtask goldens bless python_adversarial_same_method_other_class --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — python_adversarial_same_method_other_class (48)
+
+Reason:
+RIPR-SPEC-0238: a syntactic method call on a receiver not bound to the changed owner's class keeps its relation row but no longer yields a repair card (#18549)
+
+Command:
+`cargo xtask goldens bless python_adversarial_same_method_other_class --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — python_adversarial_same_method_other_class (49)
+
+Reason:
+RIPR-SPEC-0028: the next step names the changed method when no related test is bound to its class (#19943)
+
+Command:
+`cargo xtask goldens bless python_adversarial_same_method_other_class --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — python_adversarial_same_method_other_class (50)
+
+Reason:
+RIPR-SPEC-0238: neutral next-step wording when the related call cannot be tied to the class (#19943)
+
+Command:
+`cargo xtask goldens bless python_adversarial_same_method_other_class --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

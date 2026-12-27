@@ -1,0 +1,4 @@
+# Source files that no module tree reaches, kept on purpose (#17737).
+# path|reason. Enforced by `cargo xtask check-workspace-shape`
+# (xtask/src/policy/unreached_sources.rs). Prefer declaring or deleting the file;
+# an entry that is reached or no longer tracked fails, so this list only shrinks.

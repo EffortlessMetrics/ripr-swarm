@@ -716,3 +716,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_heuristic_relation (45)
+
+Reason:
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
+
+Command:
+`cargo xtask goldens bless ts_heuristic_relation --reason "..."`
+
+Updated:
+- `expected/human.txt`

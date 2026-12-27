@@ -1,0 +1,22 @@
+# Registers the boolean-projection oracle demotion tests (#18871) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_boolean_projection.rs::a_truthiness_projection_compared_with_a_boolean_is_not_exact",
+  "crates/ripr/tests/typescript_boolean_projection.rs::a_relational_projection_compared_with_a_boolean_is_not_exact",
+  "crates/ripr/tests/typescript_boolean_projection.rs::the_jest_and_other_spellings_follow_the_same_rule",
+  "crates/ripr/tests/typescript_boolean_projection.rs::exact_comparisons_keep_their_credit",
+  "crates/ripr/tests/typescript_boolean_projection.rs::a_bare_assert_of_a_projection_compared_with_a_boolean_is_not_exact",
+  "crates/ripr/tests/typescript_boolean_projection.rs::a_boolean_owner_compared_with_a_boolean_stays_exact",
+  "crates/ripr/tests/typescript_boolean_projection.rs::a_string_argument_with_an_operator_expected_true_stays_exact",
+  "crates/ripr/src/analysis/language/typescript/boolean_projection_guard_tests.rs::truthiness_projections_read_smoke",
+  "crates/ripr/src/analysis/language/typescript/boolean_projection_guard_tests.rs::relational_projections_read_relational",
+  "crates/ripr/src/analysis/language/typescript/boolean_projection_guard_tests.rs::other_actual_sides_keep_the_exact_grade",
+  "crates/ripr/src/analysis/language/typescript/tests.rs::ts_fieldconstruction_boolean_projections_compared_with_a_boolean_are_demoted",
+  "crates/ripr/src/analysis/language/typescript/free_function_whole_call_tests.rs::an_operator_around_the_call_does_not_witness",
+  "crates/ripr/src/analysis/language/typescript/boolean_projection_guard_tests.rs::only_a_boolean_literal_expected_and_an_exact_grade_are_demoted",
+]
+fixtures = [
+  "fixtures/typescript_boolean_projection_strict_equal",
+  "fixtures/typescript_boolean_projection_exact_control",
+]

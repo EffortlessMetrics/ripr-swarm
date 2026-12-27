@@ -150,6 +150,11 @@ impl RiprError {
                     detail,
                 }
             }
+            CoreError::DiffScopeOversized(guard) => Self::CheckFailure {
+                category: RiprErrorCategory::UnsupportedOrLimited,
+                code: crate::diff_scope_guard::DIFF_SCOPE_OVERSIZED_KIND,
+                detail: guard.to_string(),
+            },
             CoreError::Message(message) => Self::Unclassified { detail: message },
             CoreError::Context { context, source } => Self::Context {
                 context,
@@ -195,7 +200,9 @@ impl RiprError {
     pub fn is_supported_limitation(&self) -> bool {
         match self {
             Self::CheckFailure { code, .. } => {
-                check_failure_kind_from_code(code) == Some(CheckFailureKind::SeamNotActionable)
+                *code == crate::diff_scope_guard::DIFF_SCOPE_OVERSIZED_KIND
+                    || check_failure_kind_from_code(code)
+                        == Some(CheckFailureKind::SeamNotActionable)
             }
             Self::Context { source, .. } => source.is_supported_limitation(),
             _ => false,

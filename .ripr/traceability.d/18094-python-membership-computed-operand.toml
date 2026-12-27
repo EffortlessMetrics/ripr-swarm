@@ -1,0 +1,22 @@
+# Computed-operand membership member edit (#18094).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/membership_activation_tests.rs::a_computed_operand_no_input_reaches_does_not_credit",
+  "crates/ripr/src/analysis/language/python/membership_activation_tests.rs::a_computed_operand_evaluates_with_python_floor_semantics",
+  "crates/ripr/src/analysis/language/python/membership_activation_tests.rs::simple_integer_arithmetic_subjects_evaluate_through_the_expression",
+  "crates/ripr/src/analysis/language/python/membership_activation_tests.rs::an_unevaluable_computed_operand_withholds_credit",
+  "crates/ripr/src/analysis/language/python/membership_activation_tests.rs::a_computed_operand_over_two_parameters_withholds_credit",
+]
+fixtures = [
+  "fixtures/python_membership_computed_operand",
+  "fixtures/python-verdict-corpus/subjects/authored-py-pytest-ordinal",
+  "fixtures/python-verdict-corpus/cases/py-membership-computed-operand-unpassed.json",
+  "fixtures/python-verdict-corpus/cases/py-membership-computed-operand-passed.json",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_membership_computed_operand",
+]

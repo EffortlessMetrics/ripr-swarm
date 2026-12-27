@@ -163,7 +163,7 @@ fn an_or_tail_run_to_its_end_by_a_table_is_exposed() -> Result<(), String> {
 fn an_or_tail_whose_changed_operand_never_runs_stays_below_exposed() -> Result<(), String> {
     // Every row has `x == 0`, so `||` returns before the changed `y == 1`
     // runs (#7970), though the rows hit its boundary values: the witness
-    // completes, and the pin's run check refuses.
+    // stays unknown, since `x == 0` decides the `||` (#19523).
     let table = table_test(
         "short_circuit_or_tail",
         "either(x, y)",
@@ -180,7 +180,7 @@ fn an_or_tail_whose_changed_operand_never_runs_stays_below_exposed() -> Result<(
     for test in [table, direct] {
         let (class, propagate) = return_value_class(EITHER_SOURCE, EITHER_OLD, EITHER_TAIL, &test)?;
         assert_ne!(class, ExposureClass::Exposed, "{test}");
-        assert_eq!(propagate, StageState::Yes, "{test}");
+        assert_eq!(propagate, StageState::Unknown, "{test}");
     }
     Ok(())
 }

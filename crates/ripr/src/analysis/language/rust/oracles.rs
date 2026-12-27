@@ -850,7 +850,10 @@ pub(super) fn name_unread_assertion_macro_rows(finding: &mut Finding, index: &Ru
             .find(|test| {
                 test.name == row.name && test.file == row.file && test.start_line == row.line
             })
-            .and_then(|test| first_executed_unread_assertion_macro(&test.body))
+            .and_then(|test| {
+                first_executed_unread_assertion_macro(&test.body)
+                    .or_else(|| crate::analysis::facts::unread_bound_assertion_macro(test, index))
+            })
         else {
             continue;
         };

@@ -1,0 +1,2 @@
+crates/ripr/tests/committed_name_only_test_target.rs|Command::new|2|committed-name-only-test-target|#16054: runs `git` to build a temp repository with a staged or untracked alternate test layout, and the built ripr binary's `check --committed` over it; no network or credential operation.
+crates/ripr/tests/committed_name_only_test_target.rs|use std::process::Command|1|committed-name-only-test-target|#16054: imports Command only for the bounded git and binary invocations described above.

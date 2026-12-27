@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::test_grip_evidence"))]
 use super::{
     BindingReach, assignment_targets, blank_literals_and_comments, statement_binding_verdict,
 };

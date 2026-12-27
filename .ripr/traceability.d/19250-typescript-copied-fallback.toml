@@ -1,0 +1,10 @@
+[[extend]]
+id = "RIPR-SPEC-0246"
+tests = [
+  "crates/ripr/tests/typescript_default_applied.rs::a_copied_literal_property_skips_the_changed_fallback",
+  "crates/ripr/tests/typescript_default_applied.rs::a_fallback_reached_through_a_copy_keeps_its_witness",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/nullish_chain_guard.rs",
+  "crates/ripr/src/analysis/language/typescript/match_object_guard.rs",
+]

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::rust"))]
 //! #11116: a panic while classifying one probe is contained to that probe.
 //! The run keeps every other file's result, the failed probe becomes a
 //! fail-closed `static_unknown` stand-in (never `exposed`, never actionable),
@@ -50,6 +51,8 @@ impl Fixture {
                 git_candidate: None,
                 production_like_targets: Default::default(),
                 test_harnesses: Vec::new(),
+                scip_index_path: None,
+                scip_manifest_path: None,
             },
             &OraclePolicy::default(),
             &diff::parse_unified_diff(DIFF),

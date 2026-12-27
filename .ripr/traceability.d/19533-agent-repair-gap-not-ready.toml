@@ -1,0 +1,12 @@
+# #19533: a gap-bound repair start on a gap whose packet is not ready is a
+# typed not-started refusal (exit 3, `cli_refusal` under `--json`).
+[[extend]]
+id = "RIPR-SPEC-0311"
+tests = [
+  "crates/ripr/tests/task_first_facade.rs::agent_repair_gap_not_ready_is_a_typed_refusal_under_json",
+  "crates/ripr/src/app/gap_bound_repair/tests.rs::a_bare_not_repairable_reason_reads_in_plain_words",
+]
+code = [
+  "crates/ripr/src/cli/commands/agent.rs",
+  "crates/ripr/src/app/gap_bound_repair.rs",
+]

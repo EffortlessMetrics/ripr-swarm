@@ -106,7 +106,7 @@ fn boundary_values(
         crate::analysis::facts::FunctionImplContext::Free
     ) || !context.workspace_complete
         || !super::helper_transfer::callee_is_unique(&owner.name, context.index)
-        || super::helper_transfer::direct_callers(&owner.name, context.index)
+        || super::helper_transfer::direct_callers(&owner.name, Some(&owner.id), context.index)
             .iter()
             .any(|caller| !caller.source_role.registers_executable_test())
     {

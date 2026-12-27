@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "domain"))]
 use super::*;
 
 const DISCRIMINATOR: &str = "self.timeout_value == <expected value>";

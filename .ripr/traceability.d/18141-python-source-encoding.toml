@@ -1,0 +1,13 @@
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/tests.rs::analyze_diff_names_declared_encoding_on_changed_source_and_unchanged_test",
+  "crates/ripr/src/analysis/language/python/bounded_read/tests.rs::python_source_encoding_follows_the_first_two_physical_lines",
+  "crates/ripr/src/analysis/language/python/bounded_read/tests.rs::python_encoding_disclosure_bounds_samples_and_counts_other_skips",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/bounded_read.rs",
+  "crates/ripr/src/analysis/language/python/bounded_read/encoding.rs",
+  "crates/ripr/src/analysis/language/python/bounded_read/disclosure.rs",
+  "crates/ripr/src/analysis/language/python.rs",
+]

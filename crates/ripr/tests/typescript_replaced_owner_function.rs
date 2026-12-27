@@ -175,6 +175,46 @@ fn plain_namespace_call_is_exposed() -> Result<(), String> {
     assert_exposed("export", NAMESPACE_IMPORT, NAMESPACE_CALL, "baseline")
 }
 
+/// #20570: a string literal that spells the namespace local (radash tests
+/// hold `assert.include(id, '_')` beside `import * as _ from '..'`) is text,
+/// so a member call through a barrel namespace keeps its relation. A bare
+/// use of the binding, an interpolation included, still loses it.
+#[test]
+fn namespace_local_spelled_in_a_string_literal_keeps_the_relation() -> Result<(), String> {
+    const BARREL_IMPORT: &str = "import * as pricing from '../src';";
+    let classification = |line: &str| -> Result<Value, String> {
+        let workspace = Workspace::new(
+            "export",
+            BARREL_IMPORT,
+            &format!("{line}\n    {NAMESPACE_CALL}"),
+        )?;
+        write_file(
+            &workspace.0,
+            "src/index.ts",
+            "export { applyDiscount } from './discount';\n",
+        )?;
+        Ok(workspace.finding()?["classification"].clone())
+    };
+    assert_eq!(classification("")?, "exposed", "barrel baseline");
+    for (label, line) in [
+        (
+            "matcher argument",
+            "expect('a-pricing').toContain('pricing');",
+        ),
+        ("double-quoted binding", "const label = \"pricing\";"),
+        ("template text", "const label = `pricing`;"),
+    ] {
+        assert_eq!(classification(line)?, "exposed", "{label}");
+    }
+    for (label, line) in [
+        ("interpolated bare use", "const text = `${pricing}`;"),
+        ("bare argument", "spy(pricing);"),
+    ] {
+        assert_ne!(classification(line)?, "exposed", "{label}");
+    }
+    Ok(())
+}
+
 #[test]
 fn replacement_in_the_test_body_withholds_the_relation() -> Result<(), String> {
     for (label, replacement) in [

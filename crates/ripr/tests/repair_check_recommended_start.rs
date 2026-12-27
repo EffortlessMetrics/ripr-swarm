@@ -400,10 +400,17 @@ fn the_changed_spot_is_listed_before_the_outside_counts() -> Result<(), String> 
         .iter()
         .position(|row| row.contains("outside your changed lines"))
         .ok_or_else(|| format!("the outside spots must still be counted:\n{err}"))?;
-    // The outside counts fold into one row, which ends the capped list.
-    if why.len() != 3
+    // The outside counts fold into one row, which ends the capped list of
+    // spots. The changed line `stock > 0 && blocked` holds three spots: one
+    // per operand and one for the whole condition (#16996). The cap shows
+    // two of them and discloses the third as a changed-line remainder, never
+    // as an outside one.
+    let bullets = why.iter().filter(|row| row.starts_with("  - ")).count();
+    if bullets != 3
         || outside_row != 2
         || !why[outside_row].starts_with("  - outside your changed lines, ")
+        || why.len() != 4
+        || !why[3].starts_with("  (and 1 more on your changed lines; ")
     {
         return Err(format!(
             "the outside counts must fold into the last row:\n{err}"
@@ -412,7 +419,6 @@ fn the_changed_spot_is_listed_before_the_outside_counts() -> Result<(), String> 
     if changed_row > outside_row
         || !err.contains("none is ready for an automatic repair on your changed lines.")
         || !err.contains("Next: each changed spot below says what it still needs")
-        || err.contains("(and 1 more")
     {
         return Err(format!(
             "the changed spot must lead the outside counts:\n{err}"

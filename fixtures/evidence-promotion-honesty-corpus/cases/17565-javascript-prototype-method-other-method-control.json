@@ -1,0 +1,24 @@
+{
+  "id": "javascript_prototype_method_other_method_control",
+  "language": "javascript",
+  "tier": "pure",
+  "source_fixture": "fixtures/javascript_prototype_method_other_method_control",
+  "vector": "call_of_a_sibling_prototype_method_is_not_a_call_of_the_changed_method",
+  "control": "must_stay_no_static_path",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "no_static_path"
+    }
+  ]
+}

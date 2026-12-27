@@ -1,0 +1,23 @@
+{
+  "case_id": "spec0117-ex15-flat-bin-other-module",
+  "subject_id": "authored-spec0117-15",
+  "origin": "authored",
+  "anchor": "src/bin/pricing.rs:2",
+  "behavior_family": "return_value_arithmetic",
+  "test_shape": "flat_bin_sibling_module_same_name",
+  "hard_case": true,
+  "truth": "not_discriminated",
+  "ideal_verdict": "gap",
+  "observed_verdict": "limited",
+  "followed_retarget": false,
+  "changed_since_labeling": false,
+  "observed_classifications": [
+    "no_static_path"
+  ],
+  "stop_reasons": [],
+  "outcome": "abstained",
+  "contradictions": [],
+  "findings_scored": 1,
+  "findings_contradicted": 0,
+  "contradiction_counts": {}
+}

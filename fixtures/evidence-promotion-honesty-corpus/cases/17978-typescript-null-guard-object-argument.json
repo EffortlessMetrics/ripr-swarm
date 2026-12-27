@@ -1,0 +1,24 @@
+{
+  "id": "typescript_null_guard_object_argument",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_null_guard_object_argument",
+  "vector": "object_literal_argument_is_never_null_so_the_null_arm_is_untaken",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "reachable_unrevealed"
+    }
+  ]
+}

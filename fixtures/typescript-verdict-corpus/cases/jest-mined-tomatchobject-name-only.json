@@ -53,7 +53,7 @@
       "limited"
     ]
   },
-  "reasoning": "RIPR-SPEC-0250's problem change with the only assertion `expect(buildProfileName(\"bo\", 18)).toMatchObject({ name: \"bo\" })`, which leaves `adult` out, so no mutant of the changed field fails it. RIPR-SPEC-0250 example 3: not `exposed`. ripr reports `weakly_exposed` with relational_check / weak, matching the spec and the truth.",
+  "reasoning": "RIPR-SPEC-0250's problem change with the only assertion `expect(buildProfileName(\"bo\", 18)).toMatchObject({ name: \"bo\" })`, which leaves `adult` out, so no mutant of the changed field fails it. RIPR-SPEC-0250 example 3: not `exposed`. ripr reports `weakly_exposed` with relational_check / weak, matching the spec and the truth. This is also the valid object control in example 7. Its scalar alternative raises a Jest matcher error before the edit, so only the object control can serve as a passing baseline.",
   "labeling_observation": {
     "ripr_commit": "9073928",
     "full_checkout_verdict": "gap",
@@ -63,6 +63,13 @@
     "excerpt_parity": "matched"
   },
   "spec_examples": [
-    "RIPR-SPEC-0250#3"
-  ]
+    "RIPR-SPEC-0250#3",
+    "RIPR-SPEC-0250#7"
+  ],
+  "expected_oracle": {
+    "kind": "relational_check",
+    "strength": "weak",
+    "test": "profile keeps the name",
+    "spec": "RIPR-SPEC-0250#7"
+  }
 }

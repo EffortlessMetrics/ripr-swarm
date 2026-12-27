@@ -1,0 +1,6 @@
+# A nested function inside a method is not reached by a same-named module function's test (#19074).
+[[extend]]
+id = "RIPR-SPEC-0028"
+fixtures = [
+  "fixtures/python_nested_in_method_not_module_function_test",
+]

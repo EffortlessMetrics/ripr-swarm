@@ -2,7 +2,8 @@
 //!
 //! A test whose only `return` is `if weight(2) <op> k { return; }` before
 //! `assert_eq!(weight(2), e)` reads as `static_unknown` when the guard spares
-//! `e` and some wrong value. A guard that holds at `e`, a `!=` guard, a
+//! `e` and some wrong value, or when it is `== e` and so returns for no wrong
+//! value (#7044). Another guard that holds at `e`, a `!=` guard, a
 //! compared value that is not the owner call's own return, and a guard over
 //! another function keep the certain gap.
 
@@ -112,6 +113,9 @@ fn a_guard_that_spares_the_expected_value_reads_as_static_unknown() -> Result<()
     for body in [
         "if weight(2) > 1000 { return; }\n        assert_eq!(weight(2), 18);",
         "if 1000 < weight(2) { return; }\n        assert_eq!(18, weight(2));",
+        // #7044: returns only at the expected value; every wrong value
+        // reaches the assertion, so no missed check is established.
+        "if weight(2) == 18 { return; }\n        assert_eq!(weight(2), 18);",
     ] {
         assert_eq!(
             line_two_class(body)?,
@@ -185,6 +189,22 @@ fn trap_tally_twin_not_credited_note_names_value_guard_not_standard_macro() -> R
     Ok(())
 }
 
+/// #7044: a guard that returns only at the expected value names that, and
+/// does not claim to spare the expected value.
+#[test]
+fn equal_expected_guard_note_says_it_returns_only_at_the_expected_value() -> Result<(), String> {
+    let body = "if weight(2) == 18 { return; }\n        assert_eq!(weight(2), 18);";
+    let finding = finding_on_line_two(body)?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{body}");
+    let reason = not_credited_reason(&finding)?;
+    assert!(
+        reason.contains("returns only at the value the assertion expects")
+            && !reason.contains("spares"),
+        "{reason}"
+    );
+    Ok(())
+}
+
 /// trap-steps-early-return twin (#6541, #6687).
 #[test]
 fn trap_steps_twin_not_credited_note_names_guarded_return_not_standard_macro() -> Result<(), String>
@@ -209,6 +229,7 @@ fn trap_twins_human_why_line_does_not_blame_standard_macro() -> Result<(), Strin
     for body in [
         "if weight(2) > 1000 { return; }\n        assert_eq!(weight(2), 18);",
         "if weight(2) < 1000 { return; }\n        assert_eq!(weight(2), 18);",
+        "if weight(2) == 18 { return; }\n        assert_eq!(weight(2), 18);",
     ] {
         let repo = TempRepo::create(&source(body))?;
         let output = check_workspace(CheckInput {

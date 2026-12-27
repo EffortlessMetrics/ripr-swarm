@@ -1,0 +1,2 @@
+crates/ripr/tests/python_closure_argument.rs|Command::new|1|ripr-cli-fixture-test|#18096: runs the built `ripr check` binary on a throwaway two-commit fixture repository to pin the closure-argument verdict and its controls.
+crates/ripr/tests/python_closure_argument.rs|use std::process::Command|1|ripr-cli-fixture-test|#18096: imports Command for the throwaway-fixture `ripr check` run.

@@ -18,6 +18,12 @@ binary and runs the gate at a 512 KiB base, so the largest step is 2 MiB; the
 report is kept as the `size-scaling` artifact, which is the trend. It is not
 part of the required PR workflow.
 
+The gate runs on any host: it measures one binary, so the host only changes the
+absolute times, and the report records the host it ran on as `host`
+(`<os>-<arch>`). A Windows run of the same binary and the same sizes reaches the
+same verdicts as the nightly's Linux run (#18780); the numbers are not
+comparable with the trend artifact, because the trend is the nightly's.
+
 Outputs: `target/ripr/reports/size-scaling.{json,md}`. The workspaces are owned
 and disposable under `target/ripr/size-scaling/<pid>`; a run refuses to reuse an
 existing root and fails if it cannot remove its own.
@@ -118,6 +124,12 @@ crossed the limit only on the slow-baseline pins (5 s on a 1.9 s warm check is
 4x; on a 57 s one it is 1.09x). The packet records `control_slowdown`, so a
 control receipt cannot be mistaken for a measurement (the Markdown report says
 so too), and no product code is touched. Never pass it in the nightly measurement.
+
+The `warm-ab` gate runs on any host: it measures two binaries, so the host only
+changes the absolute times, and the report names the host it ran on. A Windows
+run of the same pair reaches the same verdict as the nightly's Linux run
+(#18794); the numbers are not comparable with the nightly's, because the
+nightly's are the trend.
 
 The nightly `warm-ab` job in `size-scaling.yml` runs
 `cargo xtask warm-ab --baseline-ref <ref> --candidate-ref <ref> --pins <id=commit,...> --external-pins <corpus ids>`,

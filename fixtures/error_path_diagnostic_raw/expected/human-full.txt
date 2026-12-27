@@ -39,8 +39,6 @@ Evidence
   - local flow reaches error variant: let n = rdr.read(&mut buf)? (line 5)
   - related test src/lib.rs:14 reads_successfully uses strong exact value oracle: assert_eq!(rdr.len(), 10, r#"read "error", (Err(_))"#); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
   - source assertion argument value 10 at line 17
-  - source assertion argument value ", (Err(_))" at line 18
-  - source assertion argument value "read " at line 18
   - source assertion argument value 10 at line 18
 
 Weakness

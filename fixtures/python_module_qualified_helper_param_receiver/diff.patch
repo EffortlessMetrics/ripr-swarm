@@ -1,0 +1,7 @@
+--- a/pkg/matrix.py
++++ b/pkg/matrix.py
+@@ -1,3 +1,3 @@
+ def delta(a, b, k=1):
+-    scale = 1 + k
++    scale = 2 + k
+     return (a - b) / scale

@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_boolean_projection.rs|Command::new|1|typescript-preview|#18871: integration tests run the worktree-built ripr binary against isolated temporary TypeScript workspaces, checking that a boolean projection compared with true or false is not an exact check; no shell, network, or user-repository mutation.

@@ -1,0 +1,2 @@
+crates/ripr/tests/baseline_update_config_error.rs|Command::new|1|cli-tests|#17842: runs the worktree-built binary (CARGO_BIN_EXE_ripr) with `baseline update` against files in an isolated temporary directory; no shell, network or mutation outside that directory.
+crates/ripr/tests/baseline_update_config_error.rs|use std::process::Command|1|cli-tests|#17842: import for the exact-binary `baseline update` invocation described above.

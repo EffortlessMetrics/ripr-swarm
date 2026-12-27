@@ -1,0 +1,9 @@
+# RIPR-SPEC-0238 sink alignment: a same-named attribute read on a receiver not bound to the owner class is not the owner method (#19180).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/tests.rs::assertion_on_a_receiver_not_bound_to_the_owner_class_is_not_owner_identity",
+]
+fixtures = [
+  "fixtures/python_owner_name_foreign_attribute",
+]

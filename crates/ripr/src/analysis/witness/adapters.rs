@@ -14,6 +14,9 @@ use crate::domain::{
 };
 use std::sync::Arc;
 
+#[cfg(all(test, feature = "lang-typescript"))]
+pub(super) mod preview_parity_tests;
+
 /// Declared adapter input identity. Completeness is never inferred from
 /// producer facts that do not carry it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +66,14 @@ pub(crate) fn retain_finding_projection(finding: &Finding) {
     let _ = valid;
 }
 
+/// [`retain_finding_projection`] for a finished run. Each projection is
+/// independent and only asserted, so the pass runs on the rayon pool: a
+/// finding with thousands of related tests hashes megabytes (#19968).
+pub(crate) fn retain_finding_projections(findings: &[Finding]) {
+    use rayon::prelude::*;
+    findings.par_iter().for_each(retain_finding_projection);
+}
+
 /// Keep the classified-seam adapter on the production inventory path without
 /// changing public class or cache bytes.
 pub(crate) fn retain_classified_seams(seams: &[ClassifiedSeam], input: AdapterInput) {
@@ -80,7 +91,7 @@ pub(crate) fn retain_classified_seams(seams: &[ClassifiedSeam], input: AdapterIn
             valid,
             "behavior evidence witness digest must match canonical bytes"
         );
-        retain_test_grip_summary(&seam.evidence);
+        retain_test_grip_summary(&seam.seam, &seam.evidence, input.subject_set);
         let _ = valid;
     });
 }

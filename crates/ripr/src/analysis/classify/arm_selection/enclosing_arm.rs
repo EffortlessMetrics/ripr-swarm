@@ -92,7 +92,7 @@ impl EmptinessTupleArm {
                     return false;
                 }
                 let line = &test.body[line_start..line_end];
-                let calls = owner_calls_in(line, &owner.name, method, local_roots);
+                let calls = owner_calls_in(line, &owner.name, method, local_roots, None);
                 let line_mentions = mentions
                     .iter()
                     .filter(|offset| (line_start..line_end).contains(*offset))

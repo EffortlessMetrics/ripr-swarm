@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 use super::VerificationRefusal::{
     AnalysisIncomplete, NoBehaviorInScope, NoScope, OutcomeMissing, UnanalyzedWorkingTree,
     UnexposedFindingsRemain, UntrackedSourceExcluded,
@@ -332,6 +333,37 @@ fn a_removed_lines_static_unknown_twin_beside_its_exposed_replacement_is_a_limit
     twin_of(&mut unvouched);
     unvouched[1].related_tests[0].name = "test_z".to_string();
     refuses(unvouched)?;
+    Ok(())
+}
+
+/// #15320: a computed-arm-input limit is a `weakly_exposed` finding with a
+/// named limit, and a `weakly_exposed` class is never an analyzer limit no
+/// test can close: it keeps the refusal and never reads `complete_with_limits`.
+#[test]
+fn a_computed_arm_input_limit_never_completes_with_limits() -> Result<(), String> {
+    let mut findings = limits_only();
+    findings.push(finding(
+        "arm",
+        ExposureClass::WeaklyExposed,
+        OracleStrength::Strong,
+    ));
+    let arm = findings.len() - 1;
+    findings[arm].static_limit_kind = Some(crate::domain::StaticLimitKind::RustComputedArmInput);
+    let verdict = complete_with(findings)?.verification();
+    assert!(!verdict.is_complete());
+    assert_eq!(verdict.refusals, vec![UnexposedFindingsRemain]);
+    assert_eq!(verdict.closable_limits, None, "{verdict:?}");
+
+    // Alone, with nothing else to complete beside it, the result is the same.
+    let mut alone = vec![finding(
+        "arm",
+        ExposureClass::WeaklyExposed,
+        OracleStrength::Strong,
+    )];
+    alone[0].static_limit_kind = Some(crate::domain::StaticLimitKind::RustComputedArmInput);
+    let verdict = complete_with(alone)?.verification();
+    assert_eq!(verdict.refusals, vec![UnexposedFindingsRemain]);
+    assert_eq!(verdict.closable_limits, None, "{verdict:?}");
     Ok(())
 }
 

@@ -485,14 +485,16 @@ fn refresh_commands(
     // The source artifact is anchored to the same bound root as `--root`, so
     // the generated source path stays absolute and names the selected
     // repository from any working directory (#3999). The ledger output path
-    // is the caller's own path and is rendered unchanged.
+    // is the caller's own path, read relative to the working directory, so it
+    // is bound the same way: `reports gap-ledger` anchors a relative `--out`
+    // under `--root` (#18181), which would refresh a different file.
     let command_root = bound_root_path(root);
     let default_source = DEFAULT_REPO_EXPOSURE_PATH;
     let source_path = source_path
         .and_then(|path| contained_source_path(&command_root, path))
         .unwrap_or_else(|| command_root.join(default_source));
     let source_display = crate::output::outcome::display_path(&source_path);
-    let ledger_display = crate::output::outcome::display_path(gap_ledger_path);
+    let ledger_display = crate::output::outcome::display_path(&bound_root_path(gap_ledger_path));
     vec![
         check_repo_exposure_command(&root_display, "draft", &source_display),
         format!(

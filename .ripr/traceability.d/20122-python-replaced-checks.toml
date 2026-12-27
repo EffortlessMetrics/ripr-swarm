@@ -1,0 +1,15 @@
+# Registers the uncollected-module and replaced-check controls (#20122) under
+# the Python oracle and reach rules that document test activation.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/replaced_checks_tests.rs::a_test_in_a_module_no_runner_selects_earns_no_credit",
+  "crates/ripr/src/analysis/language/python/replaced_checks_tests.rs::a_module_a_runner_selects_or_another_file_loads_keeps_its_credit",
+  "crates/ripr/src/analysis/language/python/replaced_checks_tests.rs::a_replaced_check_or_run_method_earns_no_credit",
+  "crates/ripr/src/analysis/language/python/replaced_checks_tests.rs::a_replacement_that_hands_the_values_on_keeps_the_credit",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/replaced_checks.rs",
+  "crates/ripr/src/analysis/language/python/collection_config.rs",
+  "crates/ripr/src/analysis/language/python/owners_tests.rs",
+]

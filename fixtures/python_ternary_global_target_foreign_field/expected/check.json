@@ -1,0 +1,122 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_ternary_global_target_foreign_field/input",
+  "config_path": "<cwd>/fixtures/python_ternary_global_target_foreign_field/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:96b8f02d6f1275a85bf2b1ca528cbd91bbb88120c2f13be13f14ad3dc8eba7bf","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:app_status.py:python_preview:7e140940",
+      "canonical_gap_id": "gap:python:app/status.py:refresh:predicate_boundary:predicate:code=200_if_ok_else_503",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:app/status.py:refresh:predicate_boundary:predicate:code=200_if_ok_else_503",
+        "language": "python",
+        "file": "app/status.py",
+        "owner": "refresh",
+        "behavior_kind": "predicate_boundary",
+        "probe_kind": "predicate",
+        "normalized_discriminator": "code=200_if_ok_else_503"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "observation_not_confirmed", "summary": "the assertion is not confirmed to observe the changed value"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:app_status.py:python_preview:7e140940",
+        "family": "predicate",
+        "delta": "control",
+        "file": "app/status.py",
+        "line": 6,
+        "expression": "    code = 200 if ok else 503",
+        "owner": "python:app/status.py::refresh"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `refresh`"},
+        "infect": {"state":"yes","confidence":"low","summary":"Changed Python predicate can alter branch selection: `code = 200 if ok else 503`"},
+        "propagate": {"state":"weak","confidence":"low","summary":"Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink."},
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"yes","confidence":"low"},
+        {"stage":"propagate","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `refresh`", "infection yes: Changed Python predicate can alter branch selection: `code = 200 if ok else 503`", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: code = 200 if ok else 503 (line 6)", "related test tests/test_status.py:5 test_refresh_failure uses strong exact value oracle: assert response.code == 500"],
+      "flow_sinks": [
+        {"kind":"unknown","text":"code = 200 if ok else 503","line":6}
+      ],
+      "evidence": ["owner: refresh", "owner_kind: function", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_status.py", "suggested_test_name: test_refresh_failure", "suggested_test_node_id: tests/test_status.py::test_refresh_failure", "suggested_verify_command: python -m pytest tests/test_status.py::test_refresh_failure", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_refresh_failure)", "test_verify_command: python -m pytest tests/test_status.py::test_refresh_failure (test_refresh_failure)", "related_test_relation: syntactic_call (test_refresh_failure)", "test_oracle: exact_value strong (test_refresh_failure)", "test_oracle_shape: field_assertion (test_refresh_failure)"],
+      "missing": ["A strong Python oracle reaches `refresh`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "test_refresh_failure",
+          "file": "tests/test_status.py",
+          "line": 5,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert response.code == 500"
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_status.py",
+        "suggested_test_name": "test_refresh_failure",
+        "suggested_test_node_id": "tests/test_status.py::test_refresh_failure",
+        "verify_command": "python -m pytest tests/test_status.py::test_refresh_failure",
+        "verify_command_confidence": "high"
+       },
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "",
+      "suggested_next_action": "",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "changed_sink": "code",
+      "observed_sink": "assert response.code == 500",
+      "oracle_alignment": "orthogonal",
+      "alignment_reason": "strong_oracle_observes_different_sink",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["app/status.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"app/status.py","digest":"sha256:15fd1123c3166e16ab299277ceecc501b005acf5f6b47791031d26295b4f0083"}]}
+}

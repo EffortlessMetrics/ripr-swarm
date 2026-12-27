@@ -1044,7 +1044,9 @@ const WINDOW_RATE: &str = "pub struct Window {\n    pub tier: u32,\n}\n\nimpl Wi
 /// #15359 CI: a same-named method on another type leaves the name
 /// ambiguous, but a call whose receiver the test built as the owner's impl
 /// type reaches the owner, so its selecting input shows the arm runs. A
-/// selecting input passed to the other type's method does not.
+/// selecting input passed to the other type's method does not. #18029: the
+/// UFCS spelling `Window::rate(&window, ..)` passes the same typed receiver,
+/// so it selects the arm too, while `Other::rate(&other, ..)` does not.
 #[test]
 fn a_typed_receiver_selects_a_method_arm_beside_a_same_named_method() -> Result<(), String> {
     for (body, selected) in [
@@ -1058,6 +1060,10 @@ fn a_typed_receiver_selects_a_method_arm_beside_a_same_named_method() -> Result<
         ),
         (
             "    let window = Window { tier: 1 };\n    assert_eq!(Window::rate(&window, \"silver\"), 5);",
+            true,
+        ),
+        (
+            "    let window = Window { tier: 1 };\n    let other = Other;\n    let _o = Other::rate(&other, \"silver\");\n    assert_eq!(window.rate(\"gold\"), 10);",
             false,
         ),
     ] {

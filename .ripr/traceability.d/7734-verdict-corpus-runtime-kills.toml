@@ -1,0 +1,10 @@
+[[extend]]
+id = "RIPR-SPEC-0219"
+tests = [
+  "xtask/src/reports/verdict_corpus_tests.rs::process_kill_requires_a_failed_command_without_a_failing_test",
+  "xtask/src/reports/verdict_corpus_relabel_tests.rs::process_kill_drift_distinguishes_named_and_unnamed_failures",
+]
+code = [
+  "xtask/src/reports/verdict_corpus.rs",
+  "xtask/src/reports/verdict_corpus_relabel.rs",
+]

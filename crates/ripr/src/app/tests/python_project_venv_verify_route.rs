@@ -224,7 +224,9 @@ fn assert_surfaces_agree(fixture: &Fixture, command: &str, confidence: &str) -> 
         assert!(human.contains(command), "{human}");
     } else {
         assert!(
-            human.contains(&format!(" && {command}) ({confidence})")),
+            human.contains(&format!(
+                " && {command})\n  Verify confidence: {confidence}\n"
+            )),
             "{human}"
         );
     }
@@ -247,6 +249,7 @@ fn assert_surfaces_agree(fixture: &Fixture, command: &str, confidence: &str) -> 
     let pilot = render_pilot_summary_json(
         &[],
         PilotSummaryContext {
+            config: None,
             root,
             mode: &Mode::Draft,
             config_path: None,
@@ -260,6 +263,7 @@ fn assert_surfaces_agree(fixture: &Fixture, command: &str, confidence: &str) -> 
             seam_limit: None,
             repo_exposure_byte_bound: None,
             inventory_evidence_limitations: &[],
+            requested_base: None,
         },
     );
     let pilot: serde_json::Value =

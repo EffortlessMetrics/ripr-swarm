@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::probes"))]
 //! The memoized relation equals the scan for every question, including
 //! when long bodies alternate on one thread, and every seam of a long
 //! owner shares one scan of its body (#15189).

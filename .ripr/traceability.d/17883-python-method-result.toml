@@ -1,0 +1,37 @@
+# Registers the Python owner-method-result credit (#17883) under the Python
+# oracle and reach rules spec that documents the sink-alignment branches.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/owner_method_result_tests.rs::alternate_constructors_are_recorded_per_class",
+  "crates/ripr/src/analysis/language/python/owner_method_result_tests.rs::an_exact_assertion_on_a_result_local_is_credited",
+  "crates/ripr/src/analysis/language/python/owner_method_result_tests.rs::a_receiver_from_a_generic_alias_or_alternate_constructor_is_bound",
+  "crates/ripr/src/analysis/language/python/owner_method_result_tests.rs::an_unidentified_receiver_is_not_credited",
+  "crates/ripr/src/analysis/language/python/owner_method_result_tests.rs::a_comparison_that_is_not_the_owners_result_is_not_credited",
+  "crates/ripr/src/analysis/language/python/owner_method_result_tests.rs::a_changed_field_write_is_not_credited_through_the_result",
+  "crates/ripr/src/analysis/language/python/owner_method_result_tests.rs::a_change_the_result_does_not_depend_on_is_not_credited",
+  "crates/ripr/src/analysis/language/python/owner_method_result_tests.rs::only_a_line_that_decides_the_returned_value_feeds_the_result",
+]
+fixtures = [
+  "fixtures/python_method_result_local_exposed",
+  "fixtures/python_method_result_alternate_constructor_exposed",
+  "fixtures/python_method_result_other_class_receiver_no_exposed_credit",
+  "fixtures/python_method_result_self_comparison_no_exposed_credit",
+  "fixtures/python_method_result_side_effect_only_no_exposed_credit",
+  "fixtures/python_method_result_set_wrapper_reorder_no_exposed_credit",
+  "fixtures/python_method_result_dead_local_no_exposed_credit",
+  "fixtures/python_method_result_value_insensitive_input_no_exposed_credit",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/owner_method_result.rs",
+]
+outputs = [
+  "fixtures/python_method_result_local_exposed/expected/check.json",
+  "fixtures/python_method_result_alternate_constructor_exposed/expected/check.json",
+  "fixtures/python_method_result_other_class_receiver_no_exposed_credit/expected/check.json",
+  "fixtures/python_method_result_self_comparison_no_exposed_credit/expected/check.json",
+  "fixtures/python_method_result_side_effect_only_no_exposed_credit/expected/check.json",
+  "fixtures/python_method_result_set_wrapper_reorder_no_exposed_credit/expected/check.json",
+  "fixtures/python_method_result_dead_local_no_exposed_credit/expected/check.json",
+  "fixtures/python_method_result_value_insensitive_input_no_exposed_credit/expected/check.json",
+]

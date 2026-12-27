@@ -175,18 +175,29 @@ pub(crate) struct PackageRoot {
 }
 
 pub(super) fn run() -> Result<(), String> {
-    run_composition(false)
+    run_composition(false, None)
 }
 
 pub(super) fn run_policy() -> Result<(), String> {
-    run_composition(true)
+    run_composition(true, None)
 }
 
-fn run_composition(ci_policy: bool) -> Result<(), String> {
+pub(super) fn run_native_gate(coverage: CoverageEnumeration) -> Result<(), String> {
+    if !matches!(coverage, CoverageEnumeration::HostedGate(_)) {
+        return Err("packed policy requires a pending native inventory".to_string());
+    }
+    run_composition(true, Some(coverage))
+}
+
+fn run_composition(
+    ci_policy: bool,
+    native_gate: Option<CoverageEnumeration>,
+) -> Result<(), String> {
     let root = repository_root().map_err(|error| error.message)?;
     run_composition_in(
         root,
         ci_policy,
+        native_gate,
         &mut |ci_policy, coverage| {
             if ci_policy {
                 crate::precommit_policy(true, coverage)
@@ -214,12 +225,15 @@ type StatusRunner<'a> =
 fn run_composition_in(
     root: PathBuf,
     ci_policy: bool,
+    native_gate: Option<CoverageEnumeration>,
     policy: &mut dyn FnMut(bool, CoverageEnumeration) -> Result<(), String>,
     status: &mut StatusRunner<'_>,
 ) -> Result<(), String> {
     let mut report = PrecommitReport {
         schema_version: "0.2",
-        composition: if ci_policy {
+        composition: if native_gate.is_some() {
+            "ci_policy_native_gate"
+        } else if ci_policy {
             "ci_policy"
         } else {
             "local_precommit"
@@ -364,7 +378,11 @@ fn run_composition_in(
     };
     report.impact_plan = build_impact_plan(&report.change_set, &package_roots);
 
-    let mut coverage = coverage_enumeration(ci_policy, &report.change_set, &report.impact_plan);
+    let mut coverage = keep_skip_only_for_utf8_text(
+        coverage_enumeration(ci_policy, &report.change_set, &report.impact_plan),
+        &report.change_set,
+        |path| std::fs::read(root.join(path)).ok(),
+    );
     if coverage == CoverageEnumeration::SkipUnaffectedChangeSet {
         report
             .skipped
@@ -384,6 +402,19 @@ fn run_composition_in(
                 .push(coverage_packages_unreached_disclosure(&unreached));
             coverage = CoverageEnumeration::EnumerateReachedPackages { unreached };
         }
+    }
+    if let Some(gate) = native_gate {
+        if !ci_policy
+            || coverage != CoverageEnumeration::Enumerate
+            || !matches!(gate, CoverageEnumeration::HostedGate(_))
+        {
+            return Err("packed policy requires full hosted qualification".to_string());
+        }
+        report.skipped.push(
+            "full_proof_pending; the packed producer must provide the remaining RIPR declarations."
+                .to_string(),
+        );
+        coverage = gate;
     }
     let policy_result = policy(ci_policy, coverage);
     // #8793: a file-policy instrument failure (cargo lock wait or timeout)
@@ -466,6 +497,15 @@ fn run_composition_in(
             )?;
         }
     }
+    if !ci_policy && plan_lints_rust_only_ripr(&report.impact_plan) {
+        run_clippy(
+            &root,
+            &mut report,
+            status,
+            rust_only_ripr_lib_clippy_args(&root),
+            &[],
+        )?;
+    }
 
     if let Some(error) = deferred_instrument {
         report.status = PrecommitFailureKind::Infrastructure.status().to_string();
@@ -477,7 +517,11 @@ fn run_composition_in(
             )),
         };
     }
-    report.status = "pass".to_string();
+    report.status = if report.composition == "ci_policy_native_gate" {
+        "full_proof_pending".to_string()
+    } else {
+        "pass".to_string()
+    };
     write_report(&root, &report)
 }
 
@@ -514,6 +558,13 @@ fn fail_with_diagnostic_report(
                 .skipped
                 .push(format!("Clippy for {package} was not run"));
         }
+    }
+    // #19956: the Rust-only ripr library Clippy runs last, so any earlier
+    // failure, including a default-feature Clippy failure, leaves it unrun.
+    if plan_lints_rust_only_ripr(&report.impact_plan) && !is_rust_only_ripr_clippy(&command) {
+        report
+            .skipped
+            .push(RUST_ONLY_RIPR_CLIPPY_SKIPPED.to_string());
     }
     record_failure(report, &command, &detail);
     if let Some(entry) = report.commands.last_mut() {
@@ -1034,14 +1085,16 @@ pub(crate) fn impact_plan_disclosure(plan: &ImpactPlan) -> String {
 }
 
 /// Skipped-row text for a local run that built no `covered_by` test binary.
-const COVERAGE_ENUMERATION_SKIPPED: &str = "check-file-policy did not build or list test-valued covered_by selectors: no Rust source, manifest, workspace-wide Rust control file or policy/ path changed. Hosted qualification enumerates them.";
+const COVERAGE_ENUMERATION_SKIPPED: &str = "check-file-policy did not build or list test-valued covered_by selectors: only readable UTF-8 text changed, no Rust source, manifest, workspace-wide Rust control file or policy/ path changed, and no path was deleted or renamed. This run supplies no fresh listing.";
 
 /// Whether this run must build test binaries to enumerate the test-valued
 /// `covered_by` selectors (#13705).
 ///
 /// A selector's listing depends on Rust sources, manifests, the workspace-wide
-/// Rust control files and the policy declarations. When the complete local
-/// change set touches none of them, the listing equals the merge base's, which
+/// Rust control files, the policy declarations and the existence of every
+/// tracked file a Rust source names with `include_str!`. When the complete
+/// local change set touches none of them and deletes or renames no path, the
+/// listing equals the merge base's, which
 /// hosted qualification already enumerated, so the build is skipped. This is
 /// the same premise that skips local Clippy. Any other local run enumerates,
 /// resolving library unit-test selectors in source where it can, because the
@@ -1062,12 +1115,57 @@ fn coverage_enumeration(
         || plan.workspace_clippy
         || !plan.impacted_packages.is_empty()
         || rust_or_policy_changed
+        || removes_a_tracked_path(change_set)
     {
         // Local runs do not build a library test target for a selector that
         // resolves in source; hosted qualification lists it.
         CoverageEnumeration::EnumerateResolvingLibrarySelectorsInSource
     } else {
         CoverageEnumeration::SkipUnaffectedChangeSet
+    }
+}
+
+/// Whether the change set deletes or renames away any path.
+///
+/// Rust sources read tracked non-Rust files at compile time
+/// (`include_str!("../../docs/PR_AUTOMATION.md")` and many more), so deleting
+/// or renaming a document can break a test binary's compilation and therefore
+/// its listing without touching any Rust path (#17698 review). Editing,
+/// adding or copying a file keeps every path a build could name, so only a
+/// removal forfeits the unaffected-change-set skip. Merge-queue cohorts list
+/// changes with `--no-renames`, so a queued rename arrives as a deletion.
+fn removes_a_tracked_path(change_set: &ChangeSet) -> bool {
+    change_set
+        .changes
+        .iter()
+        .any(|change| matches!(change.kind.as_str(), "deleted" | "renamed"))
+}
+
+/// Keeps an unaffected-change-set skip only when every changed path that still
+/// exists is valid UTF-8.
+///
+/// `include_str!` compiles only valid UTF-8, so an edit that leaves a tracked
+/// document's path in place but adds an invalid byte can still break a test
+/// binary that embeds it (#17698 review). `check-text-encoding` rejects only a
+/// BOM, so the decision reads the changed files itself. A file it cannot read
+/// counts as not valid. Any other decision passes through unchanged.
+fn keep_skip_only_for_utf8_text(
+    decided: CoverageEnumeration,
+    change_set: &ChangeSet,
+    read: impl Fn(&str) -> Option<Vec<u8>>,
+) -> CoverageEnumeration {
+    if decided != CoverageEnumeration::SkipUnaffectedChangeSet {
+        return decided;
+    }
+    let all_text = change_set
+        .changes
+        .iter()
+        .filter(|change| change.kind != "deleted")
+        .all(|change| read(&change.path).is_some_and(|bytes| std::str::from_utf8(&bytes).is_ok()));
+    if all_text {
+        decided
+    } else {
+        CoverageEnumeration::EnumerateResolvingLibrarySelectorsInSource
     }
 }
 
@@ -1232,6 +1330,47 @@ pub(crate) fn package_clippy_args(root: &Path, package: &str) -> Vec<String> {
         "-p".to_string(),
         package.to_string(),
         "--all-targets".to_string(),
+        "--".to_string(),
+        "-D".to_string(),
+        "warnings".to_string(),
+    ]
+}
+
+/// The merge queue's test shard lints the Rust-only build of the `ripr`
+/// library (`--no-default-features --features lang-rust`, #14263), where
+/// preview-only items warn as dead code. The default-feature `--all-targets`
+/// pass above cannot see that, so a plan that lints `ripr` runs it too
+/// (#19956).
+pub(crate) fn plan_lints_rust_only_ripr(plan: &ImpactPlan) -> bool {
+    plan.workspace_clippy
+        || plan
+            .impacted_packages
+            .iter()
+            .any(|package| package == "ripr")
+}
+
+/// Skipped-row text when an earlier failure stopped the run before the
+/// Rust-only ripr library Clippy.
+const RUST_ONLY_RIPR_CLIPPY_SKIPPED: &str =
+    "Rust-only ripr library Clippy (--no-default-features --features lang-rust) was not run";
+
+fn is_rust_only_ripr_clippy(command: &str) -> bool {
+    command.contains("clippy") && command.contains("--no-default-features")
+}
+
+/// The queue shard's exact Rust-only library Clippy command.
+pub(crate) fn rust_only_ripr_lib_clippy_args(root: &Path) -> Vec<String> {
+    vec![
+        "clippy".to_string(),
+        "--manifest-path".to_string(),
+        root.join("Cargo.toml").display().to_string(),
+        "-p".to_string(),
+        "ripr".to_string(),
+        "--lib".to_string(),
+        "--locked".to_string(),
+        "--no-default-features".to_string(),
+        "--features".to_string(),
+        "lang-rust".to_string(),
         "--".to_string(),
         "-D".to_string(),
         "warnings".to_string(),
@@ -1422,7 +1561,12 @@ fn write_report(root: &Path, report: &PrecommitReport) -> Result<(), String> {
         .map_err(|error| format!("serialize precommit JSON: {error}"))?
         + "\n";
     let markdown = report_markdown(&canonical);
-    let (json_path, markdown_path) = if report.composition == "ci_policy" {
+    let (json_path, markdown_path) = if report.composition == "ci_policy_native_gate" {
+        (
+            "target/ripr/reports/ci-policy-native-gate.json",
+            "target/ripr/reports/ci-policy-native-gate.md",
+        )
+    } else if report.composition == "ci_policy" {
         (
             "target/ripr/reports/ci-policy.json",
             "target/ripr/reports/ci-policy.md",
@@ -2224,6 +2368,33 @@ mod tests {
             CoverageEnumeration::SkipUnaffectedChangeSet,
             "tip-only selection would incorrectly omit the provisional prefix"
         );
+        let renamed_doc = Scope {
+            protected_main: "a".repeat(40),
+            accepted_base: "a".repeat(40),
+            event_base: "a".repeat(40),
+            head: "b".repeat(40),
+            entries: vec![Entry {
+                base: "a".repeat(40),
+                head: "b".repeat(40),
+                changes: vec![
+                    Change {
+                        status: "D".to_owned(),
+                        path: "docs/PR_AUTOMATION.md".to_owned(),
+                    },
+                    Change {
+                        status: "A".to_owned(),
+                        path: "docs/PR_AUTOMATION_RENAMED.md".to_owned(),
+                    },
+                ],
+            }],
+        };
+        let changed = cohort_change_set(&renamed_doc);
+        let plan = build_impact_plan(&changed, &roots);
+        assert_eq!(
+            coverage_enumeration(false, &changed, &plan),
+            CoverageEnumeration::EnumerateResolvingLibrarySelectorsInSource,
+            "a queued docs rename arrives as a deletion and must enumerate"
+        );
     }
 
     /// #13705: the test-binary builds behind `covered_by` enumeration are
@@ -2298,6 +2469,55 @@ mod tests {
                 format!("a rename from {old_path} must enumerate"),
             )?;
         }
+        // A document that Rust reads with `include_str!` can be deleted or
+        // renamed without any Rust or policy path changing; the removal alone
+        // can break a test binary's compilation, so it must enumerate.
+        for (kind, path, old_path) in [
+            ("deleted", "docs/PR_AUTOMATION.md", None),
+            (
+                "renamed",
+                "docs/PR_AUTOMATION_RENAMED.md",
+                Some("docs/PR_AUTOMATION.md"),
+            ),
+        ] {
+            let mut change_set = single_path_change_set(path, old_path, true);
+            change_set.changes[0].kind = kind.to_string();
+            require(
+                decide(false, &change_set)
+                    == CoverageEnumeration::EnumerateResolvingLibrarySelectorsInSource,
+                format!("a {kind} document can break an include_str! build and must enumerate"),
+            )?;
+        }
+        // Edits, additions and copies keep every path a build could name.
+        for kind in ["modified", "added", "copied"] {
+            let mut change_set = single_path_change_set("docs/PR_AUTOMATION.md", None, true);
+            change_set.changes[0].kind = kind.to_string();
+            require(
+                decide(false, &change_set) == CoverageEnumeration::SkipUnaffectedChangeSet,
+                format!("a {kind} document removes no path and keeps the skip"),
+            )?;
+        }
+        // An edit that keeps the path but adds an invalid UTF-8 byte can break
+        // `include_str!`, so the skip survives only for valid UTF-8 text.
+        let edited = single_path_change_set("docs/PR_AUTOMATION.md", None, true);
+        let skip = decide(false, &edited);
+        require(
+            keep_skip_only_for_utf8_text(skip.clone(), &edited, |_| Some(b"prose\n".to_vec()))
+                == CoverageEnumeration::SkipUnaffectedChangeSet,
+            "a valid UTF-8 edit keeps the skip",
+        )?;
+        for bytes in [Some(b"prose\xff\n".to_vec()), None] {
+            require(
+                keep_skip_only_for_utf8_text(skip.clone(), &edited, |_| bytes.clone())
+                    == CoverageEnumeration::EnumerateResolvingLibrarySelectorsInSource,
+                format!("{bytes:?} is not provably UTF-8 text and must enumerate"),
+            )?;
+        }
+        require(
+            keep_skip_only_for_utf8_text(CoverageEnumeration::Enumerate, &edited, |_| None)
+                == CoverageEnumeration::Enumerate,
+            "a decision other than the skip passes through",
+        )?;
         // The decision does not rest on the impact plan alone.
         require(
             coverage_enumeration(
@@ -2318,6 +2538,61 @@ mod tests {
                 ) == CoverageEnumeration::EnumerateResolvingLibrarySelectorsInSource,
             "an impacted package or workspace widening must enumerate",
         )
+    }
+
+    /// A stale #17438 H environment must never suppress G's native listing.
+    #[test]
+    fn ci_policy_ignores_the_retired_h_listing_switch() -> Result<(), String> {
+        const CHILD: &str = "RIPR_TEST_RETIRED_H_LISTING_SWITCH";
+        const OBSERVED: &str = "ci-policy requested a complete native inventory";
+        if std::env::var_os(CHILD).is_some() {
+            assert_eq!(
+                std::env::var("RIPR_CI_POLICY_COVERAGE").as_deref(),
+                Ok("deferred-to-merge-queue")
+            );
+            let fixture = composition_fixture()?;
+            let root = fs::canonicalize(&fixture.path).map_err(|error| error.to_string())?;
+            let mut observed = Vec::new();
+            run_composition_in(
+                root,
+                true,
+                None,
+                &mut |_, coverage| {
+                    observed.push(coverage);
+                    Ok(())
+                },
+                &mut run_status,
+            )?;
+            assert_eq!(observed, [CoverageEnumeration::Enumerate]);
+            println!("{OBSERVED}");
+            return Ok(());
+        }
+        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+        let output = crate::run::capture_bytes_in_dir_with_timeout(
+            &executable,
+            &[
+                "ci_policy_ignores_the_retired_h_listing_switch",
+                "--nocapture",
+            ]
+            .map(str::to_string),
+            std::path::Path::new("."),
+            &[
+                (CHILD, "1"),
+                ("RIPR_CI_POLICY_COVERAGE", "deferred-to-merge-queue"),
+            ],
+            &[repo_policy::qualification_scope::FILE_ENV],
+            std::time::Duration::from_secs(60),
+            "precommit coverage override control",
+        )?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            !output.timed_out && output.status.is_some_and(|s| s.success()),
+            "{}\n{}",
+            stdout,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(stdout.contains(OBSERVED), "{stdout}");
+        Ok(())
     }
 
     /// The composition hands the decision to the policy leg and discloses a
@@ -2356,6 +2631,7 @@ mod tests {
             run_composition_in(
                 root,
                 false,
+                None,
                 &mut |_, coverage| {
                     observed.push(coverage);
                     Ok(())
@@ -2385,6 +2661,139 @@ mod tests {
             require(
                 disclosed == (expected == CoverageEnumeration::SkipUnaffectedChangeSet),
                 format!("{changed}: wrong skipped-enumeration disclosure: {report}"),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// #19956: a plan that lints `ripr` also runs the queue shard's Rust-only
+    /// library Clippy; a plan that does not lint `ripr` does not pay for it.
+    #[test]
+    fn composition_lints_the_rust_only_ripr_library_only_when_ripr_is_linted() -> Result<(), String>
+    {
+        for (changed, expect_rust_only) in [
+            ("crates/ripr/src/lib.rs", true),
+            ("crates/a/src/lib.rs", false),
+            // A workspace-wide control file widens to workspace Clippy.
+            ("clippy.toml", true),
+        ] {
+            let fixture = TestRepo::new()?;
+            fixture.write(
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"crates/a\", \"crates/ripr\"]\nresolver = \"2\"\n",
+            )?;
+            for name in ["a", "ripr"] {
+                fixture.write(
+                    &format!("crates/{name}/Cargo.toml"),
+                    &format!(
+                        "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"
+                    ),
+                )?;
+                fixture.write(&format!("crates/{name}/src/lib.rs"), "pub fn f() {}\n")?;
+            }
+            fixture.git(&["add", "."])?;
+            fixture.git(&["commit", "-q", "-m", "base"])?;
+            fixture.write(changed, "pub fn f_changed() {}\n")?;
+            let root = fs::canonicalize(&fixture.path).map_err(|error| error.to_string())?;
+            let rust_only = rust_only_ripr_lib_clippy_args(&root);
+            let mut clippy_calls = Vec::new();
+            run_composition_in(
+                root,
+                false,
+                None,
+                &mut |_, _| Ok(()),
+                &mut |program, args| {
+                    if program == "cargo" && args.first().map(String::as_str) == Some("clippy") {
+                        clippy_calls.push(args.to_vec());
+                        // Stand in for Clippy without compiling the fixture.
+                        return run_status("git", &["--version".to_string()]);
+                    }
+                    run_status(program, args)
+                },
+            )?;
+            require(
+                clippy_calls.contains(&rust_only) == expect_rust_only,
+                format!("{changed}: Clippy calls {clippy_calls:?}"),
+            )?;
+            require(
+                !clippy_calls.is_empty(),
+                format!("{changed}: the default package Clippy did not run"),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// #19956: when an earlier Clippy fails, the report discloses that the
+    /// Rust-only ripr library Clippy did not run; when that step itself
+    /// fails, it is not listed as skipped; ci-policy never runs it.
+    #[test]
+    fn rust_only_ripr_clippy_is_disclosed_when_unrun_and_never_runs_in_ci_policy()
+    -> Result<(), String> {
+        // (ci_policy, fail the default Clippy, fail the Rust-only Clippy,
+        //  expect a Rust-only call, expect the skipped row)
+        for (ci_policy, fail_default, fail_rust_only, expect_call, expect_skipped) in [
+            (false, true, false, false, true),
+            (false, false, true, true, false),
+            (true, false, false, false, false),
+        ] {
+            let fixture = TestRepo::new()?;
+            fixture.write(
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"crates/ripr\"]\nresolver = \"2\"\n",
+            )?;
+            fixture.write(
+                "crates/ripr/Cargo.toml",
+                "[package]\nname = \"ripr\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            )?;
+            fixture.write("crates/ripr/src/lib.rs", "pub fn f() {}\n")?;
+            fixture.git(&["add", "."])?;
+            fixture.git(&["commit", "-q", "-m", "base"])?;
+            fixture.write("crates/ripr/src/lib.rs", "pub fn f_changed() {}\n")?;
+            let root = fs::canonicalize(&fixture.path).map_err(|error| error.to_string())?;
+            let rust_only = rust_only_ripr_lib_clippy_args(&root);
+            let mut clippy_calls = Vec::new();
+            let result = run_composition_in(
+                root.clone(),
+                ci_policy,
+                None,
+                &mut |_, _| Ok(()),
+                &mut |program, args| {
+                    if program == "cargo" && args.first().map(String::as_str) == Some("clippy") {
+                        clippy_calls.push(args.to_vec());
+                        let is_rust_only = args == rust_only.as_slice();
+                        if (is_rust_only && fail_rust_only) || (!is_rust_only && fail_default) {
+                            return run_status("git", &["no-such-subcommand".to_string()]);
+                        }
+                        // Stand in for Clippy without compiling the fixture.
+                        return run_status("git", &["--version".to_string()]);
+                    }
+                    run_status(program, args)
+                },
+            );
+            let case = format!(
+                "ci_policy={ci_policy} fail_default={fail_default} fail_rust_only={fail_rust_only}"
+            );
+            require(
+                result.is_err() == (fail_default || fail_rust_only),
+                format!("{case}: result {result:?}"),
+            )?;
+            require(
+                clippy_calls.contains(&rust_only) == expect_call,
+                format!("{case}: Clippy calls {clippy_calls:?}"),
+            )?;
+            if ci_policy {
+                // ci-policy writes no local report on success.
+                require(
+                    clippy_calls.is_empty(),
+                    format!("{case}: ci-policy ran Clippy {clippy_calls:?}"),
+                )?;
+                continue;
+            }
+            let report = fs::read_to_string(root.join(REPORT_JSON))
+                .map_err(|error| format!("{case}: read report: {error}"))?;
+            require(
+                report.contains(RUST_ONLY_RIPR_CLIPPY_SKIPPED) == expect_skipped,
+                format!("{case}: report {report}"),
             )?;
         }
         Ok(())
@@ -2574,6 +2983,7 @@ mod tests {
             run_composition_in(
                 root,
                 false,
+                None,
                 &mut |_, coverage| {
                     observed.push(coverage);
                     Ok(())
@@ -3016,6 +3426,7 @@ mod tests {
         let result = run_composition_in(
             root,
             ci_policy,
+            None,
             &mut |observed_mode, _coverage| {
                 require(observed_mode == ci_policy, "policy received the wrong mode")?;
                 policy_result.clone()

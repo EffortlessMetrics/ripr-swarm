@@ -49,3 +49,16 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — typescript_nested_private_method_partial (5)
+
+Reason:
+RIPR-SPEC-0243: owner-extraction partial recovery tells the user to run the covering tests (#17565)
+
+Command:
+`cargo xtask goldens bless typescript_nested_private_method_partial --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

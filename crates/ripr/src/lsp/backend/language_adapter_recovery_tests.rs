@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::language_adapter_not_enabled_recovery;
 use crate::domain::LanguageId;
 

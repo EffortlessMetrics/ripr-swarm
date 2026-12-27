@@ -11,7 +11,7 @@ Start here:
   State: ripr cannot tell from reading the code whether tests would notice this
   Safe next action: look at the reason below before adding a test
   File: ./src/lib.rs:7
-  Static exposure: unknown (severity: warning, confidence 0.43)
+  Static exposure: unknown (severity: note, confidence 0.43)
   Why unknown: the change reaches something a test can check, but ripr could not tell which inputs would trigger it
   Gap ID (for scripts): gap:rust:src/lib.rs:impl From<Celsius> for Fahrenheit::from:return_value:return_value:fahrenheit_c.0*9/5+32
   Changed behavior: Fahrenheit(c.0 * 9 / 5 + 32)

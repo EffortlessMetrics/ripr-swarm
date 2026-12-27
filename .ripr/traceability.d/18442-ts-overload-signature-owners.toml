@@ -1,0 +1,12 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/overloaded_method_factory_tests.rs::overload_signatures_are_no_owners",
+  "crates/ripr/src/analysis/language/typescript/tests/overloaded_method_factory_tests.rs::a_factory_receiver_relates_the_overloaded_implementation",
+  "crates/ripr/src/analysis/language/typescript/tests/overloaded_method_factory_tests.rs::a_test_that_never_calls_the_method_relates_nothing",
+  "crates/ripr/src/analysis/language/typescript/tests/overloaded_method_factory_tests.rs::only_the_live_one_of_two_bodied_members_gets_the_factory",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/owners.rs",
+  "crates/ripr/src/analysis/language/typescript/instance_factories.rs",
+]

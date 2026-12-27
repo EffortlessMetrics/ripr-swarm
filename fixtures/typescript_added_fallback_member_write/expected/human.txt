@@ -26,7 +26,7 @@ Start here:
     not established to tell the versions apart
   Related test: tests/title.test.ts:6 titles an empty options object
   Next step — TypeScript preview advisory: add or strengthen a focused assertion for the missing
-    check `return value == opts.name || 'untitled'`; no actionable repair packet is emitted until
+    check `return value == (opts.name || 'untitled')`; no actionable repair packet is emitted until
     verify, receipt, and edit-boundary fields are available
   Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::diff"))]
 use super::*;
 
 fn paths(output: &[u8]) -> Result<Vec<PathBuf>, String> {

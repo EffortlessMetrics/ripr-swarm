@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::git_candidate_execution"))]
 use super::*;
 use crate::domain::{GitCandidateDiffSemantics, GitObjectId, GitTreeish};
 
@@ -282,6 +283,8 @@ fn worktree_and_repo_modes_reject_a_bound_subject() -> Result<(), String> {
         git_candidate: Some(s.clone()),
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -348,6 +351,8 @@ fn pipeline_executes_the_subject_against_candidate_bytes() -> Result<(), String>
         git_candidate: Some(subject),
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 //! RIPR-SPEC-0122 / #8139: Hidden rows share finding-location presentation.
 
 use super::render;
@@ -134,9 +135,8 @@ fn outside_parent_escape_and_unrooted_paths_keep_their_spelling() -> std::io::Re
     output.root = root;
     let rendered = render(&output);
     assert!(
-        rendered.contains(
-            "State: every finding left is on removed code, which is never an edit target"
-        ),
+        rendered
+            .contains("State: every finding left is on removed code, so ripr suggests no new test"),
         "{rendered}"
     );
     for file in files {

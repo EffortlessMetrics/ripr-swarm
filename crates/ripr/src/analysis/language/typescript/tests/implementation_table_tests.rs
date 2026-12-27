@@ -12,13 +12,12 @@ use super::*;
 
 type Files<'a> = Vec<(&'a str, String)>;
 
-const JS: &str = "function pad(s: string): string {\n  return s + \"=\";\n}\n\nexport function digest(message: string): string {\n  return pad(message);\n}\n";
-const NODE: &str =
-    "export function digest(message: string): string {\n  return message + \"=\";\n}\n";
+const JS: &str = "function pad(s: string): string {\n  return s + \"=\";\n}\n\nexport function digest(message: string): string {\n  return pad(message);\n}\nexport const enabled = false;\n";
+const NODE: &str = "export function digest(message: string): string {\n  return message + \"=\";\n}\nexport const enabled = true;\n";
 const PAD_LINE: &str = "  return s + \"=\";";
 const DIGEST_LINE: &str = "  return pad(message);";
 
-const HEADER: &str = "import { describe, expect, it } from \"vitest\";\nimport * as cryptoJS from \"../src/crypto/js\";\nimport * as cryptoNode from \"../src/crypto/node\";\n\n";
+const HEADER: &str = "import { beforeEach, describe, expect, it } from \"vitest\";\nimport * as cryptoJS from \"../src/crypto/js\";\nimport * as cryptoNode from \"../src/crypto/node\";\n\n";
 
 /// ohash's shape: an object table, `Object.entries`, `[name, { digest }]`.
 fn entries_test(table: &str, body: &str) -> String {
@@ -36,8 +35,18 @@ fn finding(
     changed_line: &str,
     owner: &str,
 ) -> Result<Finding, String> {
+    finding_in_module(label, JS, test_source, changed_line, owner)
+}
+
+fn finding_in_module(
+    label: &str,
+    module: &str,
+    test_source: &str,
+    changed_line: &str,
+    owner: &str,
+) -> Result<Finding, String> {
     let files: Files<'_> = vec![
-        ("src/crypto/js.ts", JS.to_string()),
+        ("src/crypto/js.ts", module.to_string()),
         ("src/crypto/node.ts", NODE.to_string()),
         ("test/crypto.test.ts", test_source.to_string()),
     ];
@@ -45,7 +54,7 @@ fn finding(
     for (path, source) in &files {
         ts_write_file(&root.join(path), source)?;
     }
-    let line = JS
+    let line = module
         .lines()
         .position(|line| line == changed_line)
         .map(|index| index + 1)
@@ -391,4 +400,269 @@ fn an_exported_table_or_a_local_object_lends_no_reach() -> Result<(), String> {
     );
     assert_unreached("bound-object", &pad_finding("bound-object", &local)?);
     Ok(())
+}
+
+#[test]
+fn namespace_picks_follow_a_stable_import_or_both_literal_tags() -> Result<(), String> {
+    let registration = "it('digest', () => { expect(digest('a')).toBe('a='); });";
+    for (label, suite) in [
+        (
+            "let",
+            format!("let {{ digest }} = cryptoJS; {registration}"),
+        ),
+        (
+            "const",
+            format!("const {{ digest }} = cryptoJS; {registration}"),
+        ),
+        (
+            "tagged",
+            "for (let type of ['js', 'node']) { let { digest } = type === 'js' ? cryptoJS : cryptoNode; it(type + ' digest', () => { expect(digest('a')).toBe('a='); }); }".to_string(),
+        ),
+        (
+            "tagged-with-value",
+            "for (let type of ['js', 'node']) { let { digest, enabled } = type === 'js' ? cryptoJS : cryptoNode; it(type + ' digest', () => { expect(digest('a')).toBe('a='); expect(typeof enabled).toBe('boolean'); }); }".to_string(),
+        ),
+        (
+            "tagged-suite",
+            format!(
+                "for (const type of ['node', 'js']) {{ const {{ digest }} = type === 'node' ? cryptoNode : cryptoJS; describe(type, () => {{ if (type === 'node') {{ beforeEach(() => {{}}); }} {registration} }}); }}"
+            ),
+        ),
+    ] {
+        let source = format!("{HEADER}{suite}");
+        let direct = finding(label, &source, DIGEST_LINE, "digest")?;
+        assert!(
+            direct.related_tests.iter().any(|test| {
+                test.relation_reason == Some(crate::domain::RelationReason::ImportPathAffinity)
+                    && test.oracle_strength == OracleStrength::Strong
+            }),
+            "{label}: {:?}",
+            direct.related_tests
+        );
+        assert_reached(label, &pad_finding(label, &source)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn namespace_picks_check_loop_conditions_before_crediting_calls() -> Result<(), String> {
+    for (label, guard, reaches) in [
+        ("for-false", "for (; false;) { return; }", true),
+        ("for-member", "for (; !enabled;) { return; }", false),
+        ("for-unbraced", "for (; !enabled;) return;", false),
+        ("for-break", "for (; !enabled;) { break; }", true),
+        (
+            "for-counted",
+            "for (let i = 0; i < String(enabled).length; i++) {}",
+            true,
+        ),
+        ("for-no-test", "for (;;) { break; }", true),
+        ("while-false", "while (false) { return; }", true),
+        ("while-member", "while (!enabled) { return; }", false),
+        ("do-once", "do {} while (false);", true),
+        (
+            "do-member",
+            "let first = true; do { if (!first) return; first = false; } while (!enabled);",
+            false,
+        ),
+    ] {
+        let source = format!(
+            "{HEADER}for (const type of ['js', 'node']) {{\n  const {{ digest, enabled }} = type === 'js' ? cryptoJS : cryptoNode;\n  it(type, () => {{\n    {guard}\n    expect(digest('a')).toBe('a=');\n  }});\n}}"
+        );
+        let direct = finding(label, &source, DIGEST_LINE, "digest")?;
+        assert_eq!(
+            relation(&direct, crate::domain::RelationReason::ImportPathAffinity),
+            reaches,
+            "{label}: {:?}",
+            direct.related_tests
+        );
+        let helper = pad_finding(label, &source)?;
+        assert_eq!(
+            relation(&helper, crate::domain::RelationReason::HelperOwnerCall),
+            reaches,
+            "{label}: {:?}",
+            helper.related_tests
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn namespace_picks_require_the_called_declaration_to_be_exported() -> Result<(), String> {
+    let private = JS.replace("export function digest", "function digest");
+    let test = format!(
+        "{HEADER}const {{ digest }} = cryptoJS;\nit('digest', () => {{ expect(digest('a')).toBe('a='); }});"
+    );
+    for (label, export, reaches) in [
+        ("local", "export { digest };", true),
+        (
+            "renamed",
+            "function replacement(s: string) { return s + '='; }\nexport { replacement as digest };",
+            false,
+        ),
+        ("forwarded", "export { digest } from './node';", false),
+    ] {
+        let module = format!("{private}{export}\n");
+        let direct = finding_in_module(label, &module, &test, DIGEST_LINE, "digest")?;
+        assert_eq!(
+            relation(&direct, crate::domain::RelationReason::ImportPathAffinity),
+            reaches,
+            "{label}: {:?}",
+            direct.related_tests
+        );
+        let helper = finding_in_module(label, &module, &test, PAD_LINE, "pad")?;
+        assert_eq!(
+            relation(&helper, crate::domain::RelationReason::HelperOwnerCall),
+            reaches,
+            "{label}: {:?}",
+            helper.related_tests
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn namespace_picks_refuse_a_replaced_or_unselected_implementation() -> Result<(), String> {
+    let call = "expect(digest('a')).toBe('a=');";
+    let test = format!("it('x', () => {{ {call} }});");
+    let pick = "let { digest } = cryptoJS;";
+    let tagged = "for (let type of ['js', 'node']) { let { digest } = type === 'js' ? cryptoJS : cryptoNode;";
+    for (label, suite) in [
+        ("other", format!("let {{ digest }} = cryptoNode; {test}")),
+        (
+            "assignment",
+            format!("{pick} digest = cryptoNode.digest; {test}"),
+        ),
+        (
+            "write",
+            format!("{pick} ({{ digest }} = cryptoNode); {test}"),
+        ),
+        (
+            "shadow",
+            format!("{pick} it('x', () => {{ const {{ digest }} = cryptoNode; {call} }});"),
+        ),
+        (
+            "parameter",
+            format!("{pick} it('x', (digest) => {{ {call} }});"),
+        ),
+        (
+            "nested-parameter",
+            format!(
+                "{pick} it('x', () => {{ expect((digest=>digest('a'))(cryptoNode.digest)).toBe('a='); }});"
+            ),
+        ),
+        (
+            "absent",
+            format!("{} {test} }}", tagged.replace("'js', ", "")),
+        ),
+        (
+            "skip",
+            format!("{tagged} if (type === 'js') continue; {test} }}"),
+        ),
+        (
+            "body",
+            format!("{tagged} it('x', () => {{ if (type === 'js') return; {call} }}); }}"),
+        ),
+        (
+            "guarded-registration",
+            format!("{tagged} if (type === 'node') {{ {test} }} }}"),
+        ),
+        (
+            "guarded-member",
+            format!(
+                "{} it('x', () => {{ if (!enabled) return; {call} }}); }}",
+                tagged.replace("{ digest }", "{ digest, enabled }")
+            ),
+        ),
+        (
+            "conditional-member",
+            format!(
+                "{} it('x', () => {{ expect(enabled ? digest('a') : 'a=').toBe('a='); }}); }}",
+                tagged.replace("{ digest }", "{ digest, enabled }")
+            ),
+        ),
+        (
+            "ambiguous",
+            format!("let {{ digest }} = globalThis.flag ? cryptoJS : cryptoNode; {test}"),
+        ),
+        (
+            "default",
+            format!("let {{ missing: digest = cryptoNode.digest }} = cryptoJS; {test}"),
+        ),
+    ] {
+        let source = format!("{HEADER}{suite}");
+        let direct = finding(label, &source, DIGEST_LINE, "digest")?;
+        assert!(
+            !relation(&direct, crate::domain::RelationReason::ImportPathAffinity),
+            "{label}: {:?}",
+            direct.related_tests
+        );
+        assert!(
+            !relation(
+                &pad_finding(label, &source)?,
+                crate::domain::RelationReason::HelperOwnerCall
+            ),
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn namespace_picks_relate_forwarded_values_without_oracle_credit() {
+    let owner = module_value_owner("alphabet");
+    let sources = std::collections::HashMap::from([
+        (
+            owner.file.clone(),
+            "export let alphabet = 'abc';".to_string(),
+        ),
+        (
+            PathBuf::from("src/node.ts"),
+            "import { alphabet } from './owners'; export { alphabet };".to_string(),
+        ),
+        (
+            PathBuf::from("src/other.ts"),
+            "export let alphabet = 'xyz';".to_string(),
+        ),
+    ]);
+    let files: Vec<_> = sources.keys().cloned().collect();
+    let index = ReExportIndex::build(&files, &sources, Path::new(""), None, |_| false);
+    for (label, module, body, expected) in [
+        ("direct", "owners", "expect(alphabet.length).toBe(3)", true),
+        ("forwarded", "node", "expect(alphabet.length).toBe(3)", true),
+        ("other", "other", "expect(alphabet.length).toBe(3)", false),
+        (
+            "shadow",
+            "node",
+            "let alphabet = 'xyz'; expect(alphabet.length).toBe(3)",
+            false,
+        ),
+        (
+            "property",
+            "node",
+            "expect(obj.alphabet.length).toBe(3)",
+            false,
+        ),
+        ("text", "node", "expect('alphabet').toContain('a')", false),
+    ] {
+        let tests = extract_tests(
+            Path::new("tests/values.test.ts"),
+            &format!(
+                "import * as impl from '../src/{module}'; let {{ alphabet }} = impl; test('length', () => {{ {body} }});"
+            ),
+        );
+        assert_eq!(tests.len(), 1, "{label}");
+        let relation_index = RelationIndex::build(&tests, &index);
+        let candidates =
+            related_test_candidates(&owner, &tests, None, &index, None, &relation_index);
+        assert_eq!(candidates.len(), usize::from(expected), "{label}");
+        for candidate in candidates {
+            assert_eq!(
+                candidate.relation,
+                TypeScriptRelationKind::ModuleValueUse,
+                "{label}"
+            );
+            assert!(!candidate.relation.uses_oracle(), "{label}");
+        }
+    }
 }

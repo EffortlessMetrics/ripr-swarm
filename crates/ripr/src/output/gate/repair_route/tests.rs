@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 use crate::output::gap_decision_ledger::{GapAnchor, GapRepairRoute};
 use crate::output::gate::model::{GateCandidate, GatePlacement};

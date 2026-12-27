@@ -50,9 +50,27 @@ fn predicate_finding(source: &str, diff: &str) -> Result<Value, String> {
 }
 
 fn family_finding(source: &str, diff: &str, family: &str) -> Result<Value, String> {
+    family_finding_with_files(source, diff, family, &[])
+}
+
+/// [`family_finding`] with `files` (relative path, contents) written beside
+/// `src/lib.rs`.
+fn family_finding_with_files(
+    source: &str,
+    diff: &str,
+    family: &str,
+    files: &[(&str, &str)],
+) -> Result<Value, String> {
     let scratch = Scratch::create()?;
     std::fs::write(scratch.0.join("Cargo.toml"), MANIFEST).map_err(|error| error.to_string())?;
     std::fs::write(scratch.0.join("src/lib.rs"), source).map_err(|error| error.to_string())?;
+    for (path, contents) in files {
+        let path = scratch.0.join(path);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        std::fs::write(path, contents).map_err(|error| error.to_string())?;
+    }
     let diff_file = scratch.0.join("change.diff");
     std::fs::write(&diff_file, diff).map_err(|error| error.to_string())?;
     let report = check_workspace(CheckInput {
@@ -286,12 +304,7 @@ fn boolean_return_twin_keeps_unobserved_wrapper_results_unconfirmed() -> Result<
             "    let _ = is_bulk(qty);\n    if qty >= 10 { 5 } else { 0 }",
             BOUNDARY_TESTS,
         ),
-        // #10284: a wrapper-local binding shadows the helper, and a macro
-        // statement may return before the forwarded call.
-        (
-            "    let is_bulk = |_q: u32| true;\n    if is_bulk(qty) { 5 } else { 0 }",
-            BOUNDARY_TESTS,
-        ),
+        // #10284: macro may return before the forwarded call.
         (
             "    early!(qty);\n    if is_bulk(qty) { 5 } else { 0 }",
             BOUNDARY_TESTS,
@@ -314,6 +327,29 @@ fn boolean_return_twin_keeps_unobserved_wrapper_results_unconfirmed() -> Result<
         );
         assert_ne!(finding["ripr"]["discriminate"]["state"], "yes", "{finding}");
     }
+    // #19913 / #10284: a wrapper-local `let` shadows the helper name, so helper-chain
+    // credit to `is_bulk` is withdrawn; same-file proximity remains for the entry call.
+    let shadowed_let_wrapper =
+        "    let is_bulk = |_q: u32| true;\n    if is_bulk(qty) { 5 } else { 0 }";
+    let finding = family_finding(
+        &bulk_source(shadowed_let_wrapper, BOUNDARY_TESTS),
+        BULK_DIFF,
+        "return_value",
+    )?;
+    assert_eq!(
+        relation_of(&finding, "ten_items_earn_the_bulk_discount"),
+        Some("same_test_file"),
+        "{finding}"
+    );
+    assert_ne!(finding["classification"], "exposed", "{finding}");
+    assert_ne!(finding["ripr"]["discriminate"]["state"], "yes", "{finding}");
+    assert_eq!(finding["ripr"]["reach"]["state"], "weak", "{finding}");
+    assert!(
+        finding["stop_reasons"]
+            .as_array()
+            .is_some_and(|reasons| reasons.iter().any(|r| r == "transitive_reach_unresolved")),
+        "{finding}"
+    );
     Ok(())
 }
 
@@ -709,6 +745,17 @@ fn audited_qualified_value_macro_wrapper_forwards_the_helper_result() -> Result<
             ("serde_json", "1.0.150"),
             "let _ = serde_json::json!([qty, null]);",
         ),
+        (
+            SERDE_JSON,
+            ("serde_json", "1.0.157"),
+            "let _ = serde_json::json!({ \"qty\": qty });",
+        ),
+        // #16334 control: an exact requirement the locked release satisfies.
+        (
+            "serde_json = \"=1.0.154\"",
+            ("serde_json", "1.0.154"),
+            "let _ = serde_json::json!({ \"qty\": qty });",
+        ),
     ] {
         let source = bulk_source(&wrapper(call), BOUNDARY_TESTS);
         for family in ["predicate", "return_value"] {
@@ -736,6 +783,33 @@ fn audited_qualified_value_macro_wrapper_forwards_the_helper_result() -> Result<
         ),
         ("unlocked", SERDE_JSON, &[][..], json),
         ("undeclared", "", &[("serde_json", "1.0.154")][..], json),
+        // #16334: a lock not refreshed after a manifest edit still names an
+        // audited release the manifest no longer allows.
+        (
+            "stale lock under an exact requirement",
+            "serde_json = \"=1.0.149\"",
+            &[("serde_json", "1.0.154")][..],
+            json,
+        ),
+        (
+            "stale lock under a raised floor",
+            "serde_json = { version = \"1.0.155\", features = [\"std\"] }",
+            &[("serde_json", "1.0.154")][..],
+            json,
+        ),
+        // #17169: an empty pre-release suffix is not the bare release.
+        (
+            "empty pre-release requirement",
+            "serde_json = \"=1.0.154-\"",
+            &[("serde_json", "1.0.154")][..],
+            json,
+        ),
+        (
+            "unparsable requirement",
+            "serde_json = \"latest\"",
+            &[("serde_json", "1.0.154")][..],
+            json,
+        ),
         // anyhow's bail! and ensure! return, so they were never audited.
         (
             "bail",
@@ -2372,6 +2446,166 @@ fn user_type_between_owner_and_caller_abstains() -> Result<(), String> {
     Ok(())
 }
 
+/// The `user_type_between_owner_and_caller_abstains` shape with the callee's
+/// return type and body parameterized (#7666). `extras` follow the tests so
+/// the changed `mode` body stays on line 10; `banner` names std `String` by
+/// its full path so a shadow of `String` touches only the callee. `head`
+/// shares line 1 with the first item, so a leading `use` keeps every line.
+fn shadowed_std_return_finding(
+    return_type: &str,
+    body: &str,
+    old_body: &str,
+    extras: &str,
+    head: &str,
+) -> Result<Value, String> {
+    shadowed_std_return_finding_with(return_type, "", body, old_body, extras, head)
+}
+
+/// [`shadowed_std_return_finding`] with `generics` (`<String: From<Mode>>`)
+/// declared on the callee `mode`.
+fn shadowed_std_return_finding_with(
+    return_type: &str,
+    generics: &str,
+    body: &str,
+    old_body: &str,
+    extras: &str,
+    head: &str,
+) -> Result<Value, String> {
+    shadowed_std_return_finding_in(return_type, generics, body, old_body, extras, head, &[])
+}
+
+/// [`shadowed_std_return_finding_with`] with other workspace `files`.
+fn shadowed_std_return_finding_in(
+    return_type: &str,
+    generics: &str,
+    body: &str,
+    old_body: &str,
+    extras: &str,
+    head: &str,
+    files: &[(&str, &str)],
+) -> Result<Value, String> {
+    let source = format!(
+        "{head}#[derive(Clone, PartialEq, Debug)]\npub struct Mode(u8);\n\nimpl std::fmt::Display for Mode {{\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{\n        if self.0 == 1 {{ write!(f, \"fast\") }} else {{ write!(f, \"\") }}\n    }}\n}}\n\nfn mode{generics}() -> {return_type} {{\n    {body}\n}}\n\npub fn banner() -> std::string::String {{\n    format!(\"{{}}\", mode())\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn banner_check() {{\n        assert!(!banner().is_empty());\n    }}\n}}\n{extras}"
+    );
+    let diff = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -10,3 +10,3 @@ impl std::fmt::Display for Mode {{\n fn mode{generics}() -> {return_type} {{\n-    {old_body}\n+    {body}\n }}\n"
+    );
+    family_finding_with_files(&source, &diff, "return_value", files)
+}
+
+#[test]
+fn shadowed_std_return_type_in_a_weak_oracle_hop_abstains() -> Result<(), String> {
+    // #7666: the callee's return type is compared as text, so a name that
+    // resolves to a user type with a deciding `Display` must not pass as std.
+    for (label, return_type, extras, head) in [
+        ("type alias", "String", "\ntype String = Mode;\n", ""),
+        (
+            "renaming import of a user type",
+            "String",
+            "\nmod m {\n    pub use super::Mode;\n}\n",
+            "use self::m::Mode as String; ",
+        ),
+        (
+            "same-named workspace struct",
+            "String",
+            "\nmod other {\n    pub struct String;\n}\n",
+            "",
+        ),
+        (
+            "macro-generated alias",
+            "String",
+            "\nmacro_rules! alias {\n    ($n:ident) => {\n        type $n = Mode;\n    };\n}\nalias!(String);\n",
+            "",
+        ),
+    ] {
+        let finding =
+            shadowed_std_return_finding(return_type, "Mode(2 - 1)", "Mode(1)", extras, head)?;
+        assert_abstains_through_hop(&finding, label);
+    }
+    Ok(())
+}
+
+#[test]
+fn generic_parameter_named_like_std_in_a_weak_oracle_hop_abstains() -> Result<(), String> {
+    // #7666: `fn mode<String: From<Mode>>() -> String` returns the generic
+    // parameter, a user type, not std `String`.
+    let finding = shadowed_std_return_finding_with(
+        "String",
+        "<String: From<Mode>>",
+        "Mode(2 - 1).into()",
+        "Mode(1).into()",
+        "",
+        "",
+    )?;
+    assert_abstains_through_hop(&finding, "generic parameter");
+    Ok(())
+}
+
+#[test]
+fn unshadowed_std_return_type_in_a_weak_oracle_hop_keeps_its_gap() -> Result<(), String> {
+    // Controls for #7666: a real std `String`, spelled bare or with an
+    // explicit std/alloc path, still keeps the weak oracle's gap.
+    for (label, return_type, head, extras) in [
+        ("bare String", "String", "", ""),
+        ("std path", "std::string::String", "", ""),
+        ("rooted std path", "::std::string::String", "", ""),
+        ("alloc path", "alloc::string::String", "", ""),
+        (
+            "use of the real std item",
+            "String",
+            "use std::string::String; ",
+            "",
+        ),
+        ("std glob import", "String", "use std::collections::*; ", ""),
+    ] {
+        let finding = shadowed_std_return_finding(
+            return_type,
+            "format!(\"{}\", 2 - 1)",
+            "format!(\"{}\", 1)",
+            &format!("\nextern crate alloc;\n{extras}"),
+            head,
+        )?;
+        assert_eq!(
+            relation_of(&finding, "banner_check"),
+            Some("helper_owner_call"),
+            "{label}: {finding}"
+        );
+        assert_eq!(
+            finding["classification"], "weakly_exposed",
+            "{label}: {finding}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn unrelated_external_glob_elsewhere_keeps_the_std_return_gap() -> Result<(), String> {
+    // #7666 review: the test module's `use super::*` names this file's own
+    // root, so an external prelude glob in another workspace file cannot bind
+    // `String` for the callee and the real std return keeps its gap.
+    for other in ["use proptest::prelude::*;\n", "use rstest::*;\n"] {
+        let finding = shadowed_std_return_finding_in(
+            "String",
+            "",
+            "format!(\"{}\", 2 - 1)",
+            "format!(\"{}\", 1)",
+            "",
+            "",
+            &[("tests/other.rs", other)],
+        )?;
+        assert_eq!(
+            relation_of(&finding, "banner_check"),
+            Some("helper_owner_call"),
+            "{other}: {finding}"
+        );
+        assert_eq!(
+            finding["classification"], "weakly_exposed",
+            "{other}: {finding}"
+        );
+    }
+    Ok(())
+}
+
 // #6926: a helper called inside an `Arc<Mutex<T>>::lock().await` closure is
 // not a forwarding tail, so the wrapper's pin must not credit the owner.
 #[test]
@@ -2780,15 +3014,52 @@ fn forwarder_method_that_drops_or_transforms_the_result_is_not_credited() -> Res
     Ok(())
 }
 
+const FIN_ITEM: &str = "pub struct Fin;\nimpl Fin {\n    pub fn grow(&mut self, wanted: usize) -> Result<bool, Overflow> {\n        Ok(wanted > 1)\n    }\n}";
+
+/// #18017: a method name another type shares is not identity, but a receiver
+/// the test built as the forwarder's own type still reaches it.
 #[test]
-fn forwarder_method_name_shared_with_another_type_is_not_related() -> Result<(), String> {
-    let other = "pub struct Fin;\nimpl Fin {\n    pub fn grow(&mut self, wanted: usize) -> Result<bool, Overflow> {\n        Ok(wanted > 1)\n    }\n}";
-    let finding = forwarder_finding(other, FORWARDING_METHOD, GROW_TESTS)?;
+fn forwarder_method_name_shared_with_another_type_relates_by_receiver_type() -> Result<(), String> {
+    let finding = forwarder_finding(FIN_ITEM, FORWARDING_METHOD, GROW_TESTS)?;
+    assert_eq!(
+        relation_of(&finding, "grow_pins_the_boundary"),
+        Some("helper_owner_call"),
+        "{finding}"
+    );
+    assert_eq!(finding["ripr"]["reach"]["state"], "yes", "{finding}");
+    Ok(())
+}
+
+/// #19010: an unresolved receiver keeps a shared method name a refusal.
+#[test]
+fn forwarder_method_name_shared_with_another_type_unresolved_receiver_is_not_related()
+-> Result<(), String> {
+    let unresolved = forwarder_source(FIN_ITEM, FORWARDING_METHOD, GROW_TESTS).replace(
+        "let mut pool = Pool { spilled: false };",
+        "let mut pool = build_pool();",
+    );
+    let finding = predicate_finding(&unresolved, FORWARDER_DIFF)?;
     assert_ne!(
         relation_of(&finding, "grow_pins_the_boundary"),
         Some("helper_owner_call"),
         "{finding}"
     );
+    assert_ne!(finding["ripr"]["reach"]["state"], "yes", "{finding}");
+    assert_ne!(finding["classification"], "exposed", "{finding}");
+    Ok(())
+}
+
+#[test]
+fn forwarder_method_name_shared_with_another_type_is_not_related_through_that_type()
+-> Result<(), String> {
+    let tests = "        let mut fin = Fin;\n        assert_eq!(fin.grow(3), Ok(true));\n        assert_eq!(fin.grow(4), Ok(true));";
+    let finding = forwarder_finding(FIN_ITEM, FORWARDING_METHOD, tests)?;
+    assert_ne!(
+        relation_of(&finding, "grow_pins_the_boundary"),
+        Some("helper_owner_call"),
+        "{finding}"
+    );
+    assert_ne!(finding["ripr"]["reach"]["state"], "yes", "{finding}");
     assert_ne!(finding["classification"], "exposed", "{finding}");
     Ok(())
 }
@@ -3721,5 +3992,58 @@ fn unwrap_tail_handler_reached_through_a_local_alias_is_not_credited() -> Result
     ] {
         assert_unwrap_tail_not_credited(&extra, tail)?;
     }
+    Ok(())
+}
+
+/// A free `kb` beside `ByteSize::kb`, with one test. `test_call` is the
+/// expression the test asserts on.
+fn shared_name_source(free_body: &str, assoc_body: &str, test_call: &str) -> String {
+    format!(
+        "pub const KB: u64 = 1000;\n\npub struct ByteSize(pub u64);\n\npub fn kb(size: u64) -> u64 {{\n    {free_body}\n}}\n\nimpl ByteSize {{\n    pub const fn kb(size: u64) -> ByteSize {{\n        ByteSize({assoc_body})\n    }}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn two_kilobytes() {{\n        assert_eq!({test_call}, 2000);\n    }}\n}}\n"
+    )
+}
+
+const SHARED_NAME_FREE_DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -6 +6 @@ pub fn kb(size: u64) -> u64 {\n-    size * KB\n+    size + KB\n";
+const SHARED_NAME_ASSOC_DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -11 +11 @@ impl ByteSize {\n-        ByteSize(size * KB)\n+        ByteSize(size + KB)\n";
+
+// #18921: the tests call only `ByteSize::kb(..)`, which can never be the free
+// `fn kb`, so a change to the free function has no test path. It used to read
+// `static_unknown` ("ripr cannot tell which `kb` a test calls"), which hid 46
+// cargo-mutants survivors in bytesize.
+#[test]
+fn free_owner_sharing_its_name_with_an_associated_fn_is_not_entered_by_a_type_qualified_call()
+-> Result<(), String> {
+    let finding = family_finding(
+        &shared_name_source("size + KB", "size * KB", "ByteSize::kb(2).0"),
+        SHARED_NAME_FREE_DIFF,
+        "return_value",
+    )?;
+    assert_eq!(finding["classification"], "no_static_path", "{finding}");
+    assert_eq!(finding["ripr"]["reach"]["state"], "no", "{finding}");
+    let text = finding.to_string();
+    assert!(
+        !text.contains("not unique") && !text.contains("helper_identity_unresolved"),
+        "no identity abstention for a call that cannot target the owner: {finding}"
+    );
+    Ok(())
+}
+
+// #18921 controls: a call that does target the changed owner keeps its reach,
+// whichever of the two same-named functions changed.
+#[test]
+fn shared_name_owner_keeps_its_reach_when_the_test_call_targets_it() -> Result<(), String> {
+    let free = family_finding(
+        &shared_name_source("size + KB", "size * KB", "kb(2)"),
+        SHARED_NAME_FREE_DIFF,
+        "return_value",
+    )?;
+    assert_eq!(free["classification"], "exposed", "{free}");
+
+    let assoc = family_finding(
+        &shared_name_source("size * KB", "size + KB", "ByteSize::kb(2).0"),
+        SHARED_NAME_ASSOC_DIFF,
+        "return_value",
+    )?;
+    assert_eq!(assoc["classification"], "exposed", "{assoc}");
     Ok(())
 }

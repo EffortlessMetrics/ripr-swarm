@@ -1,0 +1,122 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_method_result_local_continued_store_replaced_weak/input",
+  "config_path": "<cwd>/fixtures/python_method_result_local_continued_store_replaced_weak/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:a4d79e1f05087772","base_revision":null,"input_identity":"sha256:3d1da4aa9e37e77e8689f97d2fffdb4a4584cf509dbaf97925f2e39ccc71030d","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:app_view.py:python_preview:2f181d33",
+      "canonical_gap_id": "gap:python:app/view.py:View.build:return_value:return_value:mode=loose",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:app/view.py:View.build:return_value:return_value:mode=loose",
+        "language": "python",
+        "file": "app/view.py",
+        "owner": "View.build",
+        "behavior_kind": "return_value",
+        "probe_kind": "return_value",
+        "normalized_discriminator": "mode=loose"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "observation_not_confirmed", "summary": "the assertion is not confirmed to observe the changed value"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:app_view.py:python_preview:2f181d33",
+        "family": "return_value",
+        "delta": "value",
+        "file": "app/view.py",
+        "line": 3,
+        "expression": "        mode = \"loose\"",
+        "owner": "python:app/view.py::View.build"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `build`"},
+        "infect": {"state":"yes","confidence":"low","summary":"Changed Python expression can alter preview-classified predicate behavior: `mode = \"loose\"`"},
+        "propagate": {"state":"weak","confidence":"low","summary":"Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink."},
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"yes","confidence":"low"},
+        {"stage":"propagate","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `build`", "infection yes: Changed Python expression can alter preview-classified predicate behavior: `mode = \"loose\"`", "propagation weak: Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink.", "observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: mode = \"loose\" (line 3)", "related test tests/test_view.py:4 test_build uses strong exact value oracle: assert response[\"policy\"] == \"fixed\""],
+      "flow_sinks": [
+        {"kind":"unknown","text":"mode = \"loose\"","line":3}
+      ],
+      "evidence": ["owner: View.build", "owner_kind: method", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_view.py", "suggested_test_name: test_build", "suggested_test_node_id: tests/test_view.py::test_build", "suggested_verify_command: python -m pytest tests/test_view.py::test_build", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_build)", "test_verify_command: python -m pytest tests/test_view.py::test_build (test_build)", "related_test_relation: syntactic_call (test_build)", "test_oracle: exact_value strong (test_build)", "test_oracle_shape: field_assertion (test_build)"],
+      "missing": ["A strong Python oracle reaches `build`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "test_build",
+          "file": "tests/test_view.py",
+          "line": 4,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert response[\"policy\"] == \"fixed\""
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_view.py",
+        "suggested_test_name": "test_build",
+        "suggested_test_node_id": "tests/test_view.py::test_build",
+        "verify_command": "python -m pytest tests/test_view.py::test_build",
+        "verify_command_confidence": "high"
+       },
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "",
+      "suggested_next_action": "",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "method",
+      "changed_sink": "mode, loose",
+      "observed_sink": "assert response[\"policy\"] == \"fixed\"",
+      "oracle_alignment": "orthogonal",
+      "alignment_reason": "strong_oracle_observes_different_sink",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["app/view.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"app/view.py","digest":"sha256:287c42b924b681beffc917ead09be5c9dbc6bfdf1938eb8616efd70eef1c1e07"}]}
+}

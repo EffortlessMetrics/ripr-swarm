@@ -1,0 +1,8 @@
+[package]
+name = "int_guard_early_return_exposed_fixture"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "int_guard_early_return_exposed_fixture"
+path = "src/lib.rs"

@@ -1,0 +1,4 @@
+[package]
+name = "literal_row_short_circuit_operand"
+version = "0.1.0"
+edition = "2024"

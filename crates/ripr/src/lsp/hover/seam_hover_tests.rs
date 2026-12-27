@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::*;
 use crate::analysis::seams::{
     ExpectedSink, RepoSeam, RequiredDiscriminator, SeamGripClass, SeamKind,
@@ -76,6 +77,7 @@ fn weakly_gripped_classified() -> ClassifiedSeam {
             drafted_boundary: None,
         }],
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
         statically_contradicted_related_tests: 0,
     };
     ClassifiedSeam {
@@ -158,6 +160,7 @@ fn localized_collection_push_side_effect_hover_names_contents_check_not_mock() {
         observed_values: Vec::new(),
         missing_discriminators: Vec::new(),
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
         statically_contradicted_related_tests: 0,
         unresolved_reach_limit: None,
     };
@@ -294,6 +297,7 @@ fn sample_snapshot(mode: Mode) -> AnalysisSnapshot {
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: super::super::state::UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
     }
@@ -535,6 +539,20 @@ fn unique_hover_root(label: &str) -> Result<PathBuf, String> {
 }
 
 fn write_first_action_report(root: &Path, report_root: &str, seam_id: &str) -> Result<(), String> {
+    write_first_action_report_titled(
+        root,
+        report_root,
+        seam_id,
+        "Add equality-boundary discriminator test",
+    )
+}
+
+fn write_first_action_report_titled(
+    root: &Path,
+    report_root: &str,
+    seam_id: &str,
+    title: &str,
+) -> Result<(), String> {
     let report_path = root.join(DEFAULT_FIRST_USEFUL_ACTION_OUT);
     let parent = report_path
         .parent()
@@ -548,7 +566,7 @@ fn write_first_action_report(root: &Path, report_root: &str, seam_id: &str) -> R
         "status": "actionable",
         "audience": "developer",
         "action_kind": "write_focused_test",
-        "title": "Add equality-boundary discriminator test",
+        "title": title,
         "selected": {
             "seam_id": seam_id,
             "path": "src/pricing.rs",
@@ -778,10 +796,10 @@ fn given_seam_hover_when_rendered_then_suggested_test_shape_is_visible() -> Resu
     for needle in [
         "## Suggested test shape",
         "- file: `tests/pricing.rs`",
-        "- name: `discounted_total_boundary_discriminator`",
+        "- name: `discounted_total_boundary_test`",
         "- candidate value: `discount_threshold (equality boundary)`",
         "- assertion shape: assert_eq!(discounted_total",
-        "  (replace each /* ... */ comment with a real value from your test before using it; the expected value is what the changed code produces now)",
+        "  (replace each /* ... */ comment with a real value from your test before using it; the expected value is what the change is meant to produce; if the code produces something else, report it instead of asserting it)",
     ] {
         if !md.contains(needle) {
             return Err(format!("missing {needle:?} in:\n{md}"));
@@ -1076,6 +1094,88 @@ fn ordinary_seam_hover_still_offers_brief_handoff() -> Result<(), String> {
         return Err(format!(
             "ordinary gap-class hover must keep the packet handoff:\n{md}"
         ));
+    }
+    Ok(())
+}
+
+/// #17514: the first-useful-action title is free text from a report file in
+/// the analyzed repository. It must read as prose in the hover without
+/// rendering a live link or image, and an ordinary title must not change.
+#[test]
+fn first_action_title_with_link_syntax_renders_no_live_link() -> Result<(), String> {
+    use pulldown_cmark::{Event, Parser, Tag};
+
+    let title = "Add test [docs](https://evil.example) ![i](https://evil.example/i.png) <https://evil.example/a>";
+    let root = unique_hover_root("hostile-action-title")?;
+    let seam = weakly_gripped_classified();
+    let seam_id = seam.seam.id().as_str().to_string();
+    write_first_action_report_titled(&root, ".", &seam_id, title)?;
+    let mut snapshot = sample_snapshot(Mode::Ready);
+    snapshot.root = root.clone();
+    let hover = classified_seam_hover_response(&seam, &sample_diagnostic(), Some(&snapshot));
+    let md = extract_markup(&hover)?;
+    fs::remove_dir_all(&root).map_err(|err| format!("remove temp hover root: {err}"))?;
+    let title_line = md
+        .lines()
+        .find(|line| line.starts_with("- title: "))
+        .ok_or_else(|| format!("hover has no title line:\n{md}"))?;
+    if !title_line.contains("Add test") || !title_line.contains("evil.example") {
+        return Err(format!(
+            "the title text must stay readable, got {title_line:?}"
+        ));
+    }
+    for event in Parser::new(md) {
+        if let Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) = event {
+            return Err(format!("hover renders a live link to {dest_url}:\n{md}"));
+        }
+    }
+    Ok(())
+}
+
+/// #17514: the changed expression, observed values, missing values and
+/// related test names come from the analyzed repository's source text. A
+/// backtick in one of them must not close its code span and render the rest
+/// of the value as a live link in the editor hover.
+#[test]
+fn repository_text_with_backticks_stays_inside_one_hover_code_span() -> Result<(), String> {
+    use pulldown_cmark::{Event, Parser, Tag};
+
+    let expression = "name == \"a`[x](https://evil.example)`\"";
+    let value = "b``![i](https://evil.example/i.png)``";
+    let mut entry = weakly_gripped_classified();
+    entry.seam = RepoSeam::new(
+        "src/pricing.rs",
+        "pricing::discounted_total",
+        SeamKind::PredicateBoundary,
+        42,
+        88,
+        expression,
+        RequiredDiscriminator::BoundaryValue {
+            description: expression.to_string(),
+        },
+        ExpectedSink::ReturnValue,
+    );
+    entry.evidence.missing_discriminators[0].value = value.to_string();
+    if let Some(fact) = entry.evidence.observed_values.first_mut() {
+        fact.value = value.to_string();
+    }
+    let md = classified_seam_hover_markdown(&entry, None);
+    let mut code = Vec::new();
+    for event in Parser::new(&md) {
+        match event {
+            Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) => {
+                return Err(format!("hover renders a live link to {dest_url}:\n{md}"));
+            }
+            Event::Code(text) => code.push(text.to_string()),
+            _ => {}
+        }
+    }
+    for wanted in [expression, value] {
+        if !code.iter().any(|span| span == wanted) {
+            return Err(format!(
+                "{wanted:?} is not one code span in {code:?}:\n{md}"
+            ));
+        }
     }
     Ok(())
 }

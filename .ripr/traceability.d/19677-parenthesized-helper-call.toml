@@ -1,0 +1,4 @@
+# Registers the parenthesized helper-call reading (#19677) under RIPR-SPEC-0228.
+[[extend]]
+id = "RIPR-SPEC-0228"
+tests = ["crates/ripr/src/analysis/classify/reveal/tests.rs::a_parenthesized_helper_call_in_a_twin_argument_is_judged"]

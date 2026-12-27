@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 use crate::analysis_outcome::{
     AnalysisIdentity, AnalysisLimitation, AnalysisLimitationKind, AnalysisOutcome,
@@ -603,6 +604,7 @@ fn diff_report_includes_preview_languages_when_ts_files_in_scope() -> Result<(),
                 language: "typescript".to_string(),
                 file_count: 2,
                 sample_paths: vec!["src/discount.ts".to_string()],
+                changed_paths: Vec::new(),
                 javascript_file_count: 0,
                 enabled: true,
                 nested_packages: Vec::new(),

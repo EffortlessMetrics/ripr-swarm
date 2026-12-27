@@ -1,0 +1,33 @@
+{
+  "subject_id": "authored-py-pytest-route-factory-exact",
+  "origin": "authored",
+  "version_label": "authored@2b7f2112",
+  "license": "MIT OR Apache-2.0",
+  "shared_corpus": null,
+  "retained_files": [
+    {
+      "path": "pyproject.toml",
+      "sha256": "26cc93f23cf22f840d2063b8679f213866e48184027af747d1509b6e17e309de"
+    },
+    {
+      "path": "routeapps/__init__.py",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "routeapps/ledgers.py",
+      "sha256": "ba6a8454bb5deba3a97cf64da8e874186cb648b101dbb1c42af064e169f28cb4"
+    },
+    {
+      "path": "routeapps/mini.py",
+      "sha256": "e09de5eb8db2d7bbdd7b38fb8b84d1732b82ae1cca7f7af8f74983f3d4bc2866"
+    },
+    {
+      "path": "tests/ledgers/conftest.py",
+      "sha256": "0ac0de8a26c900e89066c6ee148359088cd8e6b7cfe4cd2a415199fd41ee6f01"
+    },
+    {
+      "path": "tests/ledgers/test_ledgers.py",
+      "sha256": "41a252fbe8b74dba0287c2c800442d5d5ec5ad21cc7982b237aa5812eb4739ae"
+    }
+  ]
+}

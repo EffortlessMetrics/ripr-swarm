@@ -92,6 +92,16 @@ The disclosure does NOT fire when:
 
 ### Human output
 
+When a complete Rust workspace index contains zero tests and an ordinary
+candidate-current function change would receive the generic no-path advice,
+the first screen names the empty Rust test inventory and offers a first test
+for the selected function (#17440). If every finding has this guidance, the
+closing note reports the same inventory. Evidence of an unindexed test or
+harness keeps the general guidance. Partial indexes, named limitations
+and changes with specialized guidance keep their own remedies. Other test
+harnesses may exercise the change. This observation carries no verdict or
+repair authority.
+
 When the condition holds, the original proposal appended this advisory note
 after the findings loop, before any preview-language advisories
 (RIPR-SPEC-0082):
@@ -251,15 +261,15 @@ This human-only value is not a stored baseline identity (#9791).
 
 ## Test Mapping
 
-- `crates/ripr/src/output/human.rs::tests::render_emits_all_no_path_disclosure_when_all_findings_are_no_path`
-- `crates/ripr/src/output/human.rs::tests::render_emits_all_no_path_disclosure_for_infection_unknown_findings`
-- `crates/ripr/src/output/human.rs::tests::render_omits_all_no_path_disclosure_when_exposed_finding_exists`
-- `crates/ripr/src/output/human.rs::tests::render_omits_all_no_path_disclosure_when_weakly_exposed_finding_exists`
-- `crates/ripr/src/output/human.rs::tests::render_omits_all_no_path_disclosure_when_zero_findings`
-- `crates/ripr/src/output/human.rs::tests::render_all_no_path_disclosure_uses_finding_count_not_probe_count`
-- `crates/ripr/src/output/human.rs::tests::render_all_no_path_disclosure_uses_conservative_static_language`
-- `crates/ripr/src/output/human.rs::tests::render_all_no_path_disclosure_counts_linked_related_tests`
-- `crates/ripr/src/output/human.rs::tests::digest_related_test_line_names_matched_rows_not_tests`
+- `crates/ripr/src/output/human/tests.rs::render_emits_all_no_path_disclosure_when_all_findings_are_no_path`
+- `crates/ripr/src/output/human/tests.rs::render_emits_all_no_path_disclosure_for_infection_unknown_findings`
+- `crates/ripr/src/output/human/tests.rs::render_omits_all_no_path_disclosure_when_exposed_finding_exists`
+- `crates/ripr/src/output/human/tests.rs::render_omits_all_no_path_disclosure_when_weakly_exposed_finding_exists`
+- `crates/ripr/src/output/human/tests.rs::render_omits_all_no_path_disclosure_when_zero_findings`
+- `crates/ripr/src/output/human/tests.rs::render_all_no_path_disclosure_uses_finding_count_not_probe_count`
+- `crates/ripr/src/output/human/tests.rs::render_all_no_path_disclosure_uses_conservative_static_language`
+- `crates/ripr/src/output/human/tests.rs::render_all_no_path_disclosure_counts_linked_related_tests`
+- `crates/ripr/src/output/human/tests.rs::digest_related_test_line_names_matched_rows_not_tests`
 - `fixtures/all_no_path_disclosure` (golden fixture)
 
 ## Implementation Mapping

@@ -1,0 +1,661 @@
+{
+  "as_of": {
+    "panel_digest": "395d38f6376a7fe4c3bda9b70594699eb02658bf563fb38628a3b03ae268a3a7",
+    "replay_binary": {
+      "sha256": "5dcb273fecdb0c77699986760877b23c300dbd4a05b8e6854991a7f8c49043ea",
+      "version": "ripr 0.11.0 (9fab5c50dd8fa9a773f56d22dbf80444561a8f08)"
+    },
+    "replay_record_schema_version": "0.1"
+  },
+  "authority_boundary": "review_advisory_only",
+  "cases": [
+    {
+      "adjudication": null,
+      "anchor": {
+        "boundary": "remaining <= 0 early-return guard",
+        "file": "src/anyio/itertools.py",
+        "line": 526,
+        "owner": "repeat"
+      },
+      "base": "85f7e8eada1ed4f077e4760f0c3d20d67452dcb8",
+      "behavior_family": [
+        "pytest_library"
+      ],
+      "case_id": "anyio-repeat-times-boundary",
+      "diff_path": "fixtures/python-eval-sweep/diffs/anyio.diff",
+      "expected_direction": "should_stay_quiet",
+      "head": null,
+      "must_not_claim": [],
+      "replay": {
+        "anchor_stale_reason": null,
+        "candidate_classification": null,
+        "comparison_unavailable": true,
+        "diff_sha256": "2071d3726a56fb0477b3f591f2b777516421dd9396cba5680532af0d4e3fb570",
+        "identity_current": true,
+        "mismatch_kinds": [],
+        "mismatched": false,
+        "outcome": "not_run",
+        "record": "anyio-repeat-times-boundary.json"
+      },
+      "repo": "anyio",
+      "row_kind": "judged",
+      "source_envelope": "fixtures/python-judged-pr-panel/scaled-judged.json"
+    },
+    {
+      "adjudication": null,
+      "anchor": {
+        "boundary": "stream_value == value predicate",
+        "file": "src/click/_compat.py",
+        "line": 224,
+        "owner": "_is_compat_stream_attr"
+      },
+      "base": "8a1b1a33d739be05b7e91251e3c0dde77c5e152f",
+      "behavior_family": [
+        "click_typer"
+      ],
+      "case_id": "click-compat-stream-attr-predicate",
+      "diff_path": "fixtures/python-eval-sweep/diffs/click.diff",
+      "expected_direction": "should_gap",
+      "head": null,
+      "must_not_claim": [],
+      "replay": {
+        "anchor_stale_reason": null,
+        "candidate_classification": null,
+        "comparison_unavailable": true,
+        "diff_sha256": "d9d8e10b73f976e268cbb251dd089afb47842e2a4b9c1eb0eeb339fe62c93f6e",
+        "identity_current": true,
+        "mismatch_kinds": [],
+        "mismatched": false,
+        "outcome": "not_run",
+        "record": "click-compat-stream-attr-predicate.json"
+      },
+      "repo": "click",
+      "row_kind": "judged",
+      "source_envelope": "fixtures/python-judged-pr-panel/starter-judged.json"
+    },
+    {
+      "adjudication": null,
+      "anchor": {
+        "boundary": "not rv vs rv is None (empty-string env var)",
+        "file": "src/flask/config.py",
+        "line": 115,
+        "owner": "Config.from_envvar"
+      },
+      "base": "36e4a824f340fdee7ed50937ba8e7f6bc7d17f81",
+      "behavior_family": [
+        "pytest_library"
+      ],
+      "case_id": "flask-config-from-envvar-empty-string-boundary",
+      "diff_path": "fixtures/python-eval-sweep/diffs/flask.diff",
+      "expected_direction": "should_gap",
+      "head": null,
+      "must_not_claim": [],
+      "replay": {
+        "anchor_stale_reason": null,
+        "candidate_classification": null,
+        "comparison_unavailable": true,
+        "diff_sha256": "c665cae91c266a2a3bd02a1078d72691591a318e9366f15f548be054253db270",
+        "identity_current": true,
+        "mismatch_kinds": [],
+        "mismatched": false,
+        "outcome": "not_run",
+        "record": "flask-config-from-envvar-empty-string-boundary.json"
+      },
+      "repo": "flask",
+      "row_kind": "judged",
+      "source_envelope": "fixtures/python-judged-pr-panel/scaled-judged.json"
+    },
+    {
+      "adjudication": null,
+      "anchor": {
+        "boundary": "method in {common, ceil, floor} validation guard",
+        "file": "src/jinja2/filters.py",
+        "line": 1174,
+        "owner": "do_round"
+      },
+      "base": "5ef70112a1ff19c05324ff889dd30405b1002044",
+      "behavior_family": [
+        "pytest_library"
+      ],
+      "case_id": "jinja-do-round-method-validation-predicate",
+      "diff_path": "fixtures/python-eval-sweep/diffs/jinja.diff",
+      "expected_direction": "should_stay_quiet",
+      "head": null,
+      "must_not_claim": [],
+      "replay": {
+        "anchor_stale_reason": null,
+        "candidate_classification": null,
+        "comparison_unavailable": true,
+        "diff_sha256": "819579e695dd943e0fb625d940c8b485cbef7e2b699af5499f0749e5af838573",
+        "identity_current": true,
+        "mismatch_kinds": [],
+        "mismatched": false,
+        "outcome": "not_run",
+        "record": "jinja-do-round-method-validation-predicate.json"
+      },
+      "repo": "jinja",
+      "row_kind": "judged",
+      "source_envelope": "fixtures/python-judged-pr-panel/scaled-judged.json"
+    },
+    {
+      "adjudication": null,
+      "anchor": {
+        "boundary": "sys.version_info[1] <= 1 class-body conditional",
+        "file": "six.py",
+        "line": 666,
+        "owner": "_MovedItems"
+      },
+      "base": "c8e394065cd541a16c040515dc0afb85cf22a7c3",
+      "behavior_family": [
+        "unittest_library"
+      ],
+      "case_id": "six-moveditems-version-conditional",
+      "diff_path": "fixtures/python-eval-sweep/diffs/six.diff",
+      "expected_direction": "should_limit",
+      "head": null,
+      "must_not_claim": [],
+      "replay": {
+        "anchor_stale_reason": null,
+        "candidate_classification": null,
+        "comparison_unavailable": true,
+        "diff_sha256": "d26d82644c2d0514e379de2d2f3bad843f68803d64937ce81f2461d2e85d39ad",
+        "identity_current": true,
+        "mismatch_kinds": [],
+        "mismatched": false,
+        "outcome": "not_run",
+        "record": "six-moveditems-version-conditional.json"
+      },
+      "repo": "six",
+      "row_kind": "judged",
+      "source_envelope": "fixtures/python-judged-pr-panel/starter-judged.json"
+    },
+    {
+      "adjudication": null,
+      "anchor": {
+        "boundary": "== -1 vs != -1 negative-index guard",
+        "file": null,
+        "line": null,
+        "owner": "_getitem"
+      },
+      "base": "bfe559a7e4d69e5699c390ac9cafd2a5a2d38078",
+      "behavior_family": [
+        "pytest_library"
+      ],
+      "case_id": "sqlalchemy-getitem-negative-index-boundary",
+      "diff_path": "fixtures/python-eval-sweep/diffs/sqlalchemy.diff",
+      "expected_direction": "should_limit",
+      "head": null,
+      "must_not_claim": [],
+      "replay": {
+        "anchor_stale_reason": null,
+        "candidate_classification": null,
+        "comparison_unavailable": true,
+        "diff_sha256": "cfec0ed0c5817b131769c976b2cc2ebf635c5d8471403f0b0d7b1e9dce0e8bcc",
+        "identity_current": true,
+        "mismatch_kinds": [],
+        "mismatched": false,
+        "outcome": "not_run",
+        "record": "sqlalchemy-getitem-negative-index-boundary.json"
+      },
+      "repo": "sqlalchemy",
+      "row_kind": "carryover",
+      "source_envelope": "fixtures/python-judged-pr-panel/scaled-judged.json"
+    },
+    {
+      "adjudication": null,
+      "anchor": {
+        "boundary": "any(c <= ' ' for c in key) invalid-key guard",
+        "file": "src/structlog/processors.py",
+        "line": 165,
+        "owner": "LogfmtRenderer.__call__"
+      },
+      "base": "025edaf799c6d6d511ab672d14c2ba8e885c4c36",
+      "behavior_family": [
+        "pytest_library"
+      ],
+      "case_id": "structlog-logfmt-invalid-key-boundary",
+      "diff_path": "fixtures/python-eval-sweep/diffs/structlog.diff",
+      "expected_direction": "should_stay_quiet",
+      "head": null,
+      "must_not_claim": [],
+      "replay": {
+        "anchor_stale_reason": null,
+        "candidate_classification": null,
+        "comparison_unavailable": true,
+        "diff_sha256": "d4265fb3a20aeb149ae017ba3398f59601351b52711700610a4b6c9c45207839",
+        "identity_current": true,
+        "mismatch_kinds": [],
+        "mismatched": false,
+        "outcome": "not_run",
+        "record": "structlog-logfmt-invalid-key-boundary.json"
+      },
+      "repo": "structlog",
+      "row_kind": "judged",
+      "source_envelope": "fixtures/python-judged-pr-panel/scaled-judged.json"
+    },
+    {
+      "adjudication": {
+        "false_actionable": "undecided",
+        "false_exposed": "false",
+        "invalid_command": "undecided",
+        "limitation_quality": "undecided",
+        "record": "synthetic-boundary-flip-weak-oracle-should-gap.json",
+        "roles": [
+          "independent_adjudicator",
+          "python_domain_adjudicator"
+        ],
+        "row_revision": {
+          "current": "8bd248a801118df343a755598d2703dda9c1bbaaa422a98c1bcfb4263b82469d",
+          "stored": "8bd248a801118df343a755598d2703dda9c1bbaaa422a98c1bcfb4263b82469d"
+        },
+        "state": "adjudicated",
+        "verdict": "weakly_exposed",
+        "wrong_target": "undecided"
+      },
+      "anchor": {
+        "boundary": "predicate equality boundary at amount == threshold",
+        "file": "pricing.py",
+        "line": 2,
+        "owner": "apply_discount"
+      },
+      "base": null,
+      "behavior_family": [
+        "pytest_library"
+      ],
+      "case_id": "synthetic-boundary-flip-weak-oracle-should-gap",
+      "diff_path": "fixtures/python-judged-pr-panel/diffs/boundary_flip_weak_oracle.diff",
+      "expected_direction": "should_gap",
+      "head": null,
+      "must_not_claim": [
+        "Do not treat a null label as a passing judgment.",
+        "Do not derive an error rate from unjudged items."
+      ],
+      "replay": {
+        "anchor_stale_reason": null,
+        "candidate_classification": "weakly_exposed",
+        "comparison_unavailable": false,
+        "diff_sha256": "26b96dcd0c496ae1041de599faba2a69b0b5190c2904ca12368db2af30be2b0c",
+        "identity_current": true,
+        "mismatch_kinds": [],
+        "mismatched": false,
+        "outcome": "complete",
+        "record": "synthetic-boundary-flip-weak-oracle-should-gap.json"
+      },
+      "repo": "synthetic-pricing",
+      "row_kind": "seed",
+      "source_envelope": "fixtures/python-judged-pr-panel/manifest.json"
+    },
+    {
+      "adjudication": {
+        "false_actionable": "false",
+        "false_exposed": "false",
+        "invalid_command": "undecided",
+        "limitation_quality": "disputed",
+        "record": "synthetic-decorator-indirection-should-limit.json",
+        "roles": [
+          "independent_adjudicator",
+          "python_domain_adjudicator"
+        ],
+        "row_revision": {
+          "current": "8415907dc36ac2d162d1c3801158fee4266f4cdfd80e04cb5e818c984ab7aad0",
+          "stored": "8415907dc36ac2d162d1c3801158fee4266f4cdfd80e04cb5e818c984ab7aad0"
+        },
+        "state": "adjudicated",
+        "verdict": "static_unknown",
+        "wrong_target": "undecided"
+      },
+      "anchor": {
+        "boundary": "return body behind a dynamic route decorator",
+        "file": "routes.py",
+        "line": 3,
+        "owner": "checkout"
+      },
+      "base": null,
+      "behavior_family": [
+        "api_json"
+      ],
+      "case_id": "synthetic-decorator-indirection-should-limit",
+      "diff_path": "fixtures/python-judged-pr-panel/diffs/decorator_indirection_limit.diff",
+      "expected_direction": "should_limit",
+      "head": null,
+      "must_not_claim": [
+        "Do not treat a null label as a passing judgment.",
+        "ripr must fail closed here; crediting exposed past the limit is false_exposed."
+      ],
+      "replay": {
+        "anchor_stale_reason": null,
+        "candidate_classification": "static_unknown",
+        "comparison_unavailable": false,
+        "diff_sha256": "473e65ade39187ad306ed629b1ccd0591c6fdb4ab6a0723f0214a502667589e1",
+        "identity_current": true,
+        "mismatch_kinds": [],
+        "mismatched": false,
+        "outcome": "complete",
+        "record": "synthetic-decorator-indirection-should-limit.json"
+      },
+      "repo": "synthetic-routes",
+      "row_kind": "seed",
+      "source_envelope": "fixtures/python-judged-pr-panel/manifest.json"
+    },
+    {
+      "adjudication": {
+        "false_actionable": "false",
+        "false_exposed": "undecided",
+        "invalid_command": "undecided",
+        "limitation_quality": "undecided",
+        "record": "synthetic-direct-boundary-assertion-should-stay-quiet.json",
+        "roles": [
+          "independent_adjudicator",
+          "python_domain_adjudicator"
+        ],
+        "row_revision": {
+          "current": "4405ac138cdf57449fadff773406e2b74b7563d06e4279b508bba5b1854a6d83",
+          "stored": "4405ac138cdf57449fadff773406e2b74b7563d06e4279b508bba5b1854a6d83"
+        },
+        "state": "adjudicated",
+        "verdict": "exposed",
+        "wrong_target": "undecided"
+      },
+      "anchor": {
+        "boundary": "predicate equality boundary at amount == threshold",
+        "file": "pricing.py",
+        "line": 2,
+        "owner": "apply_discount"
+      },
+      "base": null,
+      "behavior_family": [
+        "pytest_library"
+      ],
+      "case_id": "synthetic-direct-boundary-assertion-should-stay-quiet",
+      "diff_path": "fixtures/python-judged-pr-panel/diffs/direct_boundary_assertion.diff",
+      "expected_direction": "should_stay_quiet",
+      "head": null,
+      "must_not_claim": [
+        "Do not treat a null label as a passing judgment.",
+        "ripr should stay quiet here; a routed repair packet is false_actionable."
+      ],
+      "replay": {
+        "anchor_stale_reason": null,
+        "candidate_classification": "exposed",
+        "comparison_unavailable": false,
+        "diff_sha256": "1e2039a0853db04917be8945e392614406c6d9e24bc873b3e81c6f70f60ee4e7",
+        "identity_current": true,
+        "mismatch_kinds": [],
+        "mismatched": false,
+        "outcome": "complete",
+        "record": "synthetic-direct-boundary-assertion-should-stay-quiet.json"
+      },
+      "repo": "synthetic-pricing",
+      "row_kind": "seed",
+      "source_envelope": "fixtures/python-judged-pr-panel/manifest.json"
+    },
+    {
+      "adjudication": null,
+      "anchor": {
+        "boundary": "attempt_number >= max_attempt_number",
+        "file": "tenacity/stop.py",
+        "line": 91,
+        "owner": "stop_after_attempt.__call__"
+      },
+      "base": "a49e9d6dd4e4611238dc277263d1975e1cada21e",
+      "behavior_family": [
+        "pytest_library"
+      ],
+      "case_id": "tenacity-stop-after-attempt-boundary",
+      "diff_path": "fixtures/python-eval-sweep/diffs/tenacity.diff",
+      "expected_direction": "should_stay_quiet",
+      "head": null,
+      "must_not_claim": [],
+      "replay": {
+        "anchor_stale_reason": null,
+        "candidate_classification": null,
+        "comparison_unavailable": true,
+        "diff_sha256": "b52d79327ab035ec2e895f81e4b30f0443b7f7e20953c53d9210b504ad2f4639",
+        "identity_current": true,
+        "mismatch_kinds": [],
+        "mismatched": false,
+        "outcome": "not_run",
+        "record": "tenacity-stop-after-attempt-boundary.json"
+      },
+      "repo": "tenacity",
+      "row_kind": "judged",
+      "source_envelope": "fixtures/python-judged-pr-panel/starter-judged.json"
+    }
+  ],
+  "counts": {
+    "adjudicated": 3,
+    "anchor_stale": 0,
+    "comparison_unavailable": 0,
+    "disputed": 0,
+    "inconclusive": 0,
+    "mismatched": 0,
+    "no_replay_record": 0,
+    "not_run": 8,
+    "pending_second_role": 0,
+    "replayed": 3,
+    "selected": 11,
+    "stale": 0,
+    "stale_row": 0,
+    "unjudged": 8
+  },
+  "coverage": {
+    "by_behavior_family": {
+      "api_json": [
+        1,
+        1,
+        1
+      ],
+      "click_typer": [
+        1,
+        0,
+        0
+      ],
+      "pytest_library": [
+        8,
+        2,
+        2
+      ],
+      "unittest_library": [
+        1,
+        0,
+        0
+      ]
+    },
+    "by_direction": {
+      "should_gap": [
+        3,
+        1,
+        1
+      ],
+      "should_limit": [
+        3,
+        1,
+        1
+      ],
+      "should_stay_quiet": [
+        5,
+        1,
+        1
+      ]
+    },
+    "by_limitation_kind": {
+      "decorator_indirection": [
+        1,
+        1,
+        1
+      ],
+      "none": [
+        9,
+        2,
+        2
+      ],
+      "timeout": [
+        1,
+        0,
+        0
+      ]
+    },
+    "by_oracle_alignment": {
+      "changed_sink_token": [
+        1,
+        0,
+        0
+      ],
+      "orthogonal": [
+        2,
+        0,
+        0
+      ],
+      "unknown": [
+        4,
+        0,
+        0
+      ],
+      "unrecorded": [
+        4,
+        3,
+        3
+      ]
+    },
+    "by_repository": {
+      "anyio": [
+        1,
+        0,
+        0
+      ],
+      "click": [
+        1,
+        0,
+        0
+      ],
+      "flask": [
+        1,
+        0,
+        0
+      ],
+      "jinja": [
+        1,
+        0,
+        0
+      ],
+      "six": [
+        1,
+        0,
+        0
+      ],
+      "sqlalchemy": [
+        1,
+        0,
+        0
+      ],
+      "structlog": [
+        1,
+        0,
+        0
+      ],
+      "synthetic-pricing": [
+        2,
+        2,
+        2
+      ],
+      "synthetic-routes": [
+        1,
+        1,
+        1
+      ],
+      "tenacity": [
+        1,
+        0,
+        0
+      ]
+    },
+    "relation_basis": {
+      "available": false,
+      "reason": "the retained panel schema carries no typed relation-basis field; coverage by relation basis is disclosed unavailable rather than invented"
+    }
+  },
+  "inputs": {
+    "adjudications_dir": "metrics/python-judged-pr-panel/adjudications",
+    "inventory": [
+      {
+        "path": "fixtures/python-judged-pr-panel/manifest.json",
+        "sha256": "fbc08cd8b7f768170d55b4a9718a8d418650d4c666910b282491e48fabfebe2d"
+      },
+      {
+        "path": "fixtures/python-judged-pr-panel/scaled-judged.json",
+        "sha256": "7cec3773713e475ea6a4be04aa01b4587587bf9ff07b4860bdcb6939453548ec"
+      },
+      {
+        "path": "fixtures/python-judged-pr-panel/starter-judged.json",
+        "sha256": "0a94e05890b4c3a4549921490ce628e7d98424200433441e6603f961db1d84c8"
+      }
+    ],
+    "records_dir": "metrics/python-judged-pr-panel/replay",
+    "threshold_policy": null
+  },
+  "kind": "python_judged_panel_report",
+  "notes": [
+    "Replay comparisons are advisory divergence data (RIPR-SPEC-0092 PR B); mismatch and comparison-unavailable counts are disclosed for context and never enter a rate, a denominator, or a threshold evaluation.",
+    "The historical combined denominator n=7 is not inherited; every rate here states its actual achieved denominator.",
+    "No single quality score is computed: false_actionable and false_exposed keep separate numerators, denominators, and rates.",
+    "Coverage by relation basis is disclosed unavailable: the retained panel schema carries no typed relation-basis field, and none is invented here.",
+    "`stale` counts replay records whose evidence identity no longer binds the current inputs: a prior-actual stale note, a diff digest that no longer matches the retained fixture, a row kind that changed since the record was written, or an anchor that moved (or a record written before the anchor echo existed) — the `anchor_stale` count and each case's `anchor_stale_reason` name that last kind. `not_run` includes selected rows that have no replay record in the read directory."
+  ],
+  "rates": {
+    "false_actionable": {
+      "as_of": {
+        "binary_sha256": "5dcb273fecdb0c77699986760877b23c300dbd4a05b8e6854991a7f8c49043ea",
+        "binary_version": "ripr 0.11.0 (9fab5c50dd8fa9a773f56d22dbf80444561a8f08)"
+      },
+      "as_of_basis": "denominator_case_records",
+      "coverage_boundary": "adjudicated rows whose expected_direction admits false_actionable (should_stay_quiet, should_limit) with a decided label",
+      "denominator": 2,
+      "denominator_case_ids": [
+        "synthetic-decorator-indirection-should-limit",
+        "synthetic-direct-boundary-assertion-should-stay-quiet"
+      ],
+      "numerator": 0,
+      "rate": 0.0,
+      "undecided": 0
+    },
+    "false_exposed": {
+      "as_of": {
+        "binary_sha256": "5dcb273fecdb0c77699986760877b23c300dbd4a05b8e6854991a7f8c49043ea",
+        "binary_version": "ripr 0.11.0 (9fab5c50dd8fa9a773f56d22dbf80444561a8f08)"
+      },
+      "as_of_basis": "denominator_case_records",
+      "coverage_boundary": "adjudicated rows whose expected_direction admits false_exposed (should_gap, should_limit) with a decided label",
+      "denominator": 2,
+      "denominator_case_ids": [
+        "synthetic-boundary-flip-weak-oracle-should-gap",
+        "synthetic-decorator-indirection-should-limit"
+      ],
+      "numerator": 0,
+      "rate": 0.0,
+      "undecided": 0
+    },
+    "invalid_command": {
+      "assessed": 0,
+      "disputed_axis": 0,
+      "flagged": 0,
+      "unassessed": 3
+    },
+    "limitation_correctness": {
+      "disputed_axis": 1,
+      "imprecise": 0,
+      "not_adjudicated": 2,
+      "over_limited": 0,
+      "precise": 0,
+      "undecided": 0,
+      "wrong_kind": 0
+    },
+    "wrong_target": {
+      "assessed": 0,
+      "disputed_axis": 0,
+      "flagged": 0,
+      "unassessed": 3
+    }
+  },
+  "schema_version": "0.1",
+  "spec": "RIPR-SPEC-0092"
+}

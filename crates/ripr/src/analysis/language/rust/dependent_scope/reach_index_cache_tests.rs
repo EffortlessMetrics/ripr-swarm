@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::rust"))]
 use super::most_recent_or_build;
 use std::cell::Cell;
 

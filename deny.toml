@@ -1,8 +1,8 @@
 # cargo-deny policy for ripr.
 #
 # This is intentionally narrow: advisories, licenses, bans, and sources are
-# enforced; duplicate dependency findings start as warnings until the graph has
-# a stable baseline.
+# enforced; a duplicate crate version fails unless it is in the `[bans] skip`
+# baseline (#17933).
 
 [graph]
 all-features = true
@@ -109,12 +109,37 @@ allow = [
 ignore = false
 
 [bans]
-multiple-versions = "warn"
+# A crate built at two versions fails the check unless it is in the baseline
+# below (#17933). Each entry names the older copy and what holds it. Remove an
+# entry once its holder moves; add one only with a reason, never to pass a PR
+# that introduces a new duplicate by choice.
+multiple-versions = "deny"
 wildcards = "allow"
 highlight = "all"
 allow = []
 deny = []
-skip = []
+skip = [
+    # sha2 0.10 is ripr's own pin; rmcp 3.12 pulls 0.11. The bump is deferred
+    # until after the 0.11 cut (docs/releases/0.11.0-dependency-graphs.md,
+    # #5084, #17933); these five entries go with it.
+    { crate = "sha2@0.10", reason = "ripr/ripr-contract/xtask/repo-policy pin 0.10; rmcp 3.12 uses 0.11; post-0.11 bump (#17933)" },
+    { crate = "digest@0.10", reason = "held by sha2 0.10 (#17933)" },
+    { crate = "block-buffer@0.10", reason = "held by digest 0.10 (#17933)" },
+    { crate = "crypto-common@0.1", reason = "held by digest 0.10 (#17933)" },
+    { crate = "cpufeatures@0.2", reason = "held by sha2 0.10 (#17933)" },
+    { crate = "getrandom@0.2", reason = "held by rand_core 0.6 (rand 0.8) (#17933)" },
+    { crate = "rand_core@0.6", reason = "held by rand 0.8 / rand_chacha 0.3 (#17933)" },
+    { crate = "hashbrown@0.14", reason = "held by rowan 0.17 and dashmap 6 (rust-analyzer stack) (#17933)" },
+    { crate = "itertools@0.11", reason = "held by rustpython-parser 0.4 and prost-derive 0.13 (#17933)" },
+    { crate = "phf@0.11", reason = "held by rustpython-parser 0.4 and unicode_names2 1.3 (#17933)" },
+    { crate = "phf_generator@0.11", reason = "held by phf_codegen 0.11 (rustpython-parser build) (#17933)" },
+    { crate = "phf_shared@0.11", reason = "held by phf 0.11 (#17933)" },
+    { crate = "rustc-hash@1", reason = "held by rowan 0.17 and rustpython-parser 0.4 (#17933)" },
+    { crate = "syn@2", reason = "proc-macro crates not yet on syn 3 (oxc, prost, schemars, thiserror 1, tracing, windows, zerocopy) (#17933)" },
+    { crate = "thiserror@1", reason = "held by win32job 2.1 (#17933)" },
+    { crate = "thiserror-impl@1", reason = "held by thiserror 1 (#17933)" },
+    { crate = "winnow@0.7", reason = "held by ra_ap_parser 0.0.349; toml uses winnow 1 (#17933)" },
+]
 skip-tree = []
 
 [sources]

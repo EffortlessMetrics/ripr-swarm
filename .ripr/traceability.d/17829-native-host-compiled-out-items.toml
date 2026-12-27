@@ -1,0 +1,9 @@
+# Items only a WebAssembly build compiles do not exist in a native host test build (#17829).
+[[extend]]
+id = "RIPR-SPEC-0240"
+tests = [
+  "crates/ripr/tests/native_host_compiled_out_items.rs::a_wasm_only_test_rebinding_import_does_not_rebind_test_on_a_native_host",
+  "crates/ripr/tests/native_host_compiled_out_items.rs::a_test_rebinding_import_a_native_host_may_compile_keeps_the_refusal",
+  "crates/ripr/tests/native_host_compiled_out_items.rs::a_wasm_only_item_macro_splices_nothing_into_a_native_host_test_file",
+  "crates/ripr/tests/native_host_compiled_out_items.rs::an_item_macro_a_native_host_may_expand_keeps_the_receiver_untyped",
+]

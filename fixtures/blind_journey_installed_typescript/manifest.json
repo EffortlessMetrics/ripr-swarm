@@ -111,13 +111,13 @@
     }
    },
    "variant-reach-barrier": {
-    "commit": "a0745bdfc3f87536810247f0067d7c998fe6833b",
-    "tree": "5133ceae4bfa22b834f11604b9adf22175014673",
+    "commit": "d5960b9d184c3360e6fea9c382e1fac433d6cefb",
+    "tree": "596b682944d4780560a1da7b2003c18146a2bf8d",
     "files": {
      "package-lock.json": "64f6702f73acf5e9046ffbd120245abb7bf96a0ba579757677e1f10b531d2dae",
      "package.json": "ccad69cc671962f45ee1a2953ae73d01c31220e142abb57676a8cf75e140bdd1",
      "src/pricing.ts": "3670a98b9c8210f9fa522758786e6613591f13d4e2e7e8ee1f3add7314ffcc05",
-     "test/pricing.test.ts": "57e14e54b5ce8302d8457fa1b9ff947571cabf4d6448ef9c3e2fc293e85250da"
+     "test/pricing.test.ts": "5946bed558b4609d4116ba41a27ac126b2c87d6e71c284eaacd1578375a4e1db"
     }
    }
   },

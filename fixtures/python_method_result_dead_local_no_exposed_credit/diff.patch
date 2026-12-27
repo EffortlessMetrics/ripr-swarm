@@ -1,0 +1,10 @@
+diff --git a/src/counter.py b/src/counter.py
+--- a/src/counter.py
++++ b/src/counter.py
+@@ -7,5 +7,5 @@ class Counter:
+         return cls(int(text))
+ 
+     def bump(self):
+-        tmp = self.v * 3
++        tmp = self.v * 4
+         return self.v

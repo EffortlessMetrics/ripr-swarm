@@ -3,6 +3,10 @@ import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { runTests } from '@vscode/test-electron';
+import { runFixtureProducer } from '../actionableQueueFixture';
+import { observeEditorLaunch, recordEditorSuitePhase } from '../hostDiagnostics';
+import { editorDownloadFailure } from '../hostPrerequisites';
 import { main, runGit, type TestHostRuntime } from '../runTest';
 import { assertResolvedRepairStartServer, inspectRepairStartCard, REPAIR_START_ADMISSION, REPAIR_START_EVIDENCE,
   REPAIR_START_GAP, REPAIR_START_OBSERVATION, REPAIR_START_TARGET, type RepairStartRun } from '../repairStartObservation';
@@ -74,14 +78,17 @@ suite('VS Code test host setup', () => {
         return queueRoot;
       },
       runTests: async (options) => {
+        recordEditorSuitePhase('suite-passed', options.extensionTestsEnv);
         events.push('host');
         hostCalls.push({ executable: options.vscodeExecutablePath,
           queue: process.env.RIPR_TEST_ACTIONABLE_QUEUE_ROOT });
         return 0;
       },
-      runUntrustedTests: async (executable) => {
+      runUntrustedTests: async (executable, _extension, _suite, _args, env) => {
+        recordEditorSuitePhase('suite-passed', env);
         events.push('untrusted-host');
         hostCalls.push({ executable, queue: process.env.RIPR_TEST_ACTIONABLE_QUEUE_ROOT });
+        return 0;
       },
       exit: (code) => { exits.push(code); },
     };
@@ -238,6 +245,7 @@ suite('VS Code test host setup', () => {
       const { fixture } = configureRepairStartRun();
       runtime.downloadVSCode = async () => vscodeExecutablePath;
       runtime.runTests = async (options) => {
+        recordEditorSuitePhase('suite-passed', options.extensionTestsEnv);
         events.push('host');
         const rawRun = options.extensionTestsEnv?.RIPR_TEST_REPAIR_START_RUN;
         assert.ok(rawRun);
@@ -311,6 +319,7 @@ suite('VS Code test host setup', () => {
       return vscodeExecutablePath;
     };
     runtime.runTests = async (options) => {
+      recordEditorSuitePhase('suite-passed', options.extensionTestsEnv);
       events.push('host');
       assert.strictEqual(options.extensionDevelopmentPath, fs.realpathSync(extension));
       assert.strictEqual(options.launchArgs?.[1], fs.realpathSync(fixture));
@@ -360,6 +369,81 @@ suite('VS Code test host setup', () => {
     assert.strictEqual(process.env.RIPR_TEST_ACTIONABLE_QUEUE_ROOT, undefined);
     assert.strictEqual(fs.existsSync(path.join(artifactRoot, 'setup-editor-host.json')), false);
     assertFailure('host download blocked by test network policy');
+  });
+
+  test('aggregate download errors retain the cause and appropriate proxy help within the report budget', () => {
+    const secret = 'https://user:secret@proxy.invalid/';
+    const failure = new AggregateError([new Error('private nested address')], 'download failed');
+    const hint = editorDownloadFailure(failure, { https_proxy: secret });
+    assert.match(hint, /^AggregateError: download failed/);
+    assert.strictEqual(editorDownloadFailure(failure), 'AggregateError: download failed');
+    assert.ok(!editorDownloadFailure(new Error(secret)).includes('user:secret'));
+    assert.ok(hint.includes('npm_config_https_proxy'));
+    assert.ok(!hint.includes('proxy.invalid') && !hint.includes('private nested address'));
+    for (const env of [{}, { HTTPS_PROXY: secret, npm_config_proxy: secret }]) {
+      assert.strictEqual(editorDownloadFailure(failure, env), 'AggregateError: download failed');
+    }
+    const unrelated = editorDownloadFailure(new Error('bad archive'), { HTTPS_PROXY: secret });
+    assert.strictEqual(unrelated, 'Error: bad archive');
+    const huge = editorDownloadFailure(new AggregateError([], secret + 'é'.repeat(4096)), { HTTP_PROXY: secret });
+    assert.ok(Buffer.byteLength(huge) <= 2048 && huge.includes('npm_config_proxy'));
+    assert.ok(!huge.includes('user:secret') && !huge.includes('�'));
+  });
+
+  test('verification reports downloader help and rethrows the original acquisition error', async function () {
+    this.timeout(30_000);
+    // Isolate the proxy settings from the test host. Nothing contacts the network.
+    const env = { ...process.env };
+    // Windows passes only the first spelling of case-insensitive duplicates.
+    for (const key of Object.keys(env)) {
+      if (/^(https?_proxy|npm_config_(https_)?proxy)$/i.test(key)) { delete env[key]; }
+    }
+    const script = [
+      "const { verifyEditorSetup } = require(process.argv[1]);",
+      "const failure = new AggregateError([new Error('inner address')]);",
+      "verifyEditorSetup({",
+      "  requireEditorDisplay() {},",
+      "  async downloadVSCode() { throw failure; },",
+      "  report(record, failed) { console.log(JSON.stringify({record, failed})); }",
+      "}).catch(error => { if (error !== failure) throw error; console.log('same failure'); });"
+    ].join('\n');
+    const output = await runFixtureProducer(process.execPath, ['-e', script, require.resolve('../verifySetup')], {
+      cwd: root, timeoutMs: process.platform === 'win32' ? 25_000 : 5_000,
+      env: { ...env, ELECTRON_RUN_AS_NODE: '1', RIPR_TEST_ARTIFACT_ROOT: root,
+        HTTPS_PROXY: 'https://secret@proxy.invalid/', npm_config_proxy: '', npm_config_https_proxy: '' }
+    });
+    const [line, cause] = output.trim().split(/\r?\n/);
+    assert.strictEqual(cause, 'same failure');
+    const { record, failed } = JSON.parse(line);
+    assert.strictEqual(failed, true);
+    assert.strictEqual(record.phases.acquisition, 'fail');
+    assert.strictEqual(record.phases.native_host, 'not_run');
+    assert.match(record.error, /^AggregateError\n.*npm_config_https_proxy/);
+    assert.ok(!output.includes('inner address') && !output.includes('proxy.invalid'));
+    assert.strictEqual(fs.existsSync(path.join(root, 'setup-editor-host.json')), false);
+  });
+
+  test('final host logging does not expand nested download errors or proxy credentials', async () => {
+    const failure = new AggregateError([new Error('private connection details')],
+      'failed via https://user:secret@proxy.invalid');
+    runtime.downloadVSCode = async () => { throw failure; };
+    const logged: unknown[][] = [];
+    const descriptor = Object.getOwnPropertyDescriptor(console, 'error');
+    assert.ok(descriptor);
+    Object.defineProperty(console, 'error', { configurable: true, value: (...args: unknown[]) => logged.push(args) });
+    try { await main(runtime); }
+    finally { Object.defineProperty(console, 'error', descriptor); }
+
+    assert.deepStrictEqual(exits, [1]);
+    const detail = logged.find(args => args[0] === 'Failed to run tests:')?.[1];
+    assert.ok(typeof detail === 'string' && detail.includes('AggregateError'));
+    const retained = fs.readFileSync(path.join(artifactRoot, 'vscode-test-host-diagnostics', 'retention.json'), 'utf8');
+    for (const text of [detail, retained]) {
+      assert.ok(text.includes('proxy.invalid') && text.includes('[redacted-userinfo]'));
+      assert.ok(!text.includes('user:secret') && !text.includes('private connection details'));
+    }
+    assert.deepStrictEqual(producerCalls, []);
+    assert.deepStrictEqual(hostCalls, []);
   });
 
   test('a native host prerequisite failure invokes zero producers and editor suites', async () => {
@@ -484,6 +568,72 @@ suite('VS Code test host setup', () => {
     assert.strictEqual(hostCalls.length, 0);
     assert.strictEqual(process.env.RIPR_TEST_ACTIONABLE_QUEUE_ROOT, undefined);
     assertFailure('genuine producer failed its receipt validation');
+  });
+
+  test('a trusted launcher exiting zero before the suite runs fails and prevents the matrix launch', async () => {
+    const empty = path.join(root, 'early-exit.cjs');
+    fs.writeFileSync(empty, 'process.exitCode = 0;');
+    runtime.runTests = async options => {
+      events.push('empty-host');
+      return runTests({ ...options, vscodeExecutablePath: process.execPath,
+        launchArgs: [process.platform === 'win32' ? `"${empty}"` : empty],
+        extensionTestsEnv: { ...options.extensionTestsEnv, ELECTRON_RUN_AS_NODE: '1' } });
+    };
+    await main(runtime);
+    assert.deepStrictEqual(exits, [1], 'a native zero alone cannot establish that Mocha completed');
+    assert.deepStrictEqual(events, ['download', 'producer', 'empty-host']);
+    const logDir = path.join(artifactRoot, 'vscode-test-user-data', 'logs');
+    const filename = fs.readdirSync(logDir).find(file => file.startsWith('0000-ripr-trusted-'));
+    assert.ok(filename);
+    const log = fs.readFileSync(path.join(logDir, filename), 'utf8');
+    assert.match(log, /launch-requested/);
+    assert.match(log, /launcher-exit code=0 signal=null/);
+    assert.match(log, /launcher-returned code=0/);
+    assert.doesNotMatch(log, /suite-entered|suite-passed/);
+  });
+
+  test('the real launcher preserves suite phases and a nonzero child outcome across launches', async function () {
+    this.timeout(30_000);
+    // Node stands in for the editor executable, while test-electron launches
+    // it normally and the copied canonical suite driver runs a real Mocha case.
+    const suiteDir = path.join(root, 'suite');
+    fs.mkdirSync(suiteDir);
+    fs.copyFileSync(require.resolve('./index'), path.join(suiteDir, 'index.js'));
+    for (const name of ['hostDiagnostics', 'requiredJourneys']) {
+      fs.copyFileSync(require.resolve(`../${name}`), path.join(root, `${name}.js`));
+    }
+    fs.writeFileSync(path.join(suiteDir, 'witness.test.js'),
+      "suite('witness', () => test('observed', () => {}));");
+    const driver = path.join(root, 'launcher.cjs');
+    fs.writeFileSync(driver, [
+      "require('./suite/index').run().then(",
+      "  () => { process.exitCode = Number(process.env.CONTROL_EXIT); },",
+      "  () => { process.exitCode = 8; });",
+    ].join('\n'));
+    const profile = path.join(root, 'profile');
+    const launch = (exitCode: number, required: string) => observeEditorLaunch(profile, 'trusted', env => runTests({
+      vscodeExecutablePath: process.execPath,
+      extensionDevelopmentPath: '.', extensionTestsPath: '.', reuseMachineInstall: true,
+      launchArgs: [process.platform === 'win32' ? `"${driver}"` : driver],
+      extensionTestsEnv: { ...env, ELECTRON_RUN_AS_NODE: '1', CONTROL_EXIT: String(exitCode),
+        NODE_PATH: path.resolve(path.dirname(require.resolve('mocha/package.json')), '..'),
+        RIPR_TEST_GREP: '', RIPR_TEST_REQUIRE_RAN: required },
+    }));
+    await launch(0, 'witness observed');
+    await assert.rejects(launch(7, 'witness observed'), { code: 7 });
+    await assert.rejects(launch(0, 'missing witness'), { code: 8 });
+
+    const logDir = path.join(profile, 'logs');
+    const logs = fs.readdirSync(logDir).map(name => fs.readFileSync(path.join(logDir, name), 'utf8'));
+    assert.strictEqual(logs.length, 3);
+    for (const log of logs) {
+      assert.match(log, /launch-requested[\s\S]+launcher-spawned pid=\d+[\s\S]+suite-entered[\s\S]+mocha-started/);
+      assert.ok(Buffer.byteLength(log) < 4096);
+    }
+    assert.ok(logs.some(log => /suite-passed[\s\S]+launcher-exit code=0[\s\S]+launcher-returned code=0/.test(log)));
+    assert.ok(logs.some(log => /launcher-close code=0 signal=null/.test(log)));
+    assert.ok(logs.some(log => /suite-passed[\s\S]+launcher-exit code=7[\s\S]+launcher-rejected code=7/.test(log)));
+    assert.ok(logs.some(log => /suite-failed[\s\S]+launcher-exit code=8[\s\S]+launcher-rejected code=8/.test(log)));
   });
 
   test('the untrusted path acquires its host without invoking the producer', async () => {

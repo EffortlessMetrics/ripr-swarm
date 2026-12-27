@@ -159,11 +159,13 @@ should precede blocking CI promotion.
 
 ### Local Rust gate selection roots
 
-Public `check-fast`, `ci-fast`, `precommit` and `shape` calls require the
-RIPR workspace root. They resolve the caller's Cargo workspace, verify its
-`ripr` and `xtask` members and compare canonical directories. From a member or
-documentation directory they report both paths before formatting, sorting
-allowlists or writing gate reports. The caller's working directory stays intact.
+Public `check-fast`, `ci-fast`, `precommit`, `shape`, `fix-pr`, `check-pr` and
+`ci-full` calls require the RIPR workspace root. They resolve the caller's
+Cargo workspace, verify its `ripr` and `xtask` members and compare canonical
+directories. A missing or misplaced member fails the check. From a member
+or documentation directory they report both paths. Refusal precedes
+formatting, allowlist edits, gate reports and creation of the `check-pr`
+temporary directory. The caller's working directory stays intact.
 
 The existing local fast gate is discoverable through `cargo xtask help --all`,
 `cargo xtask help check-fast`, and the command catalog. Detailed help names its
@@ -372,8 +374,9 @@ Focused tests for `cargo xtask check-goals` source-of-truth coverage include:
 
 The subprocess test
 `xtask/tests/workspace_gate_root.rs::public_gates_refuse_nested_calls_before_touching_the_workspace`
-checks the four public dispatch arms against a second workspace and a foreign
-workspace with the same directory layout.
+checks the seven public dispatch arms against a second workspace and a foreign
+workspace with the same directory layout. It also verifies that calls from a
+valid root reach the formatter through `fix-pr`, `check-pr` and `ci-full`.
 
 Local routing controls in `xtask/tests/support_tier_fast_route.rs` and
 `xtask/src/check_fast_strict.rs` include:

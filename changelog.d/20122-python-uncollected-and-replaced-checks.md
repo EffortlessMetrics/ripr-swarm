@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a change no longer reads `exposed` because of a test that never runs or whose class discards the check. A test in a module neither pytest nor unittest selects by name (`tests/size_cases.py`) earns no credit unless the project's configuration or another file loads it, and neither does a test whose class, or a base before `TestCase`, replaces `assertEqual`, `fail` or `run` without handing the values on (#20122).

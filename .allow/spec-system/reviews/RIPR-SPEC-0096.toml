@@ -1,0 +1,16 @@
+schema_version = "1"
+producer = "xtask specs close"
+spec_id = "RIPR-SPEC-0096"
+spec_path = "docs/specs/RIPR-SPEC-0096-infect-propagate-fail-closed.md"
+content_digest = "sha256:8530b402c8817c07c435ee665a60a5b91bdaad2a26d59e612f8754512199bba4"
+status_observed = "proposed"
+observed_at = "2026-12-11"
+reviewed_by = "OpenAI Codex review for #2708 (verified by landing PR review)"
+disposition = "acceptance_candidate"
+disposition_detail = "Infection and flow use the same wildcard predicate. The lexical whitespace, named binding and non-binding controls passed with the discard, swallowed-value and effect-sink cases. This review concerns those static stage decisions and leaves confidence aggregation separate."
+reasons_inspected = []
+evidence_refs = []
+limitations = []
+receipt_id = "sha256:08888fc81e85a5a52e3b35217c53d7089c346de8781c2bf21b5e3154c0134115"
+claim_boundary = "An asserted, content-bound record that this exact spec content was observed by the named reviewer and reached the labeled advisory maintenance disposition; the PR review that lands the receipt is the verification act."
+non_claims = ["specification correctness or completeness", "normative document status, requirement lifecycle, implementation, evidence, or support state", "acceptance, deprecation, supersession, migration, merge eligibility, or branch protection"]

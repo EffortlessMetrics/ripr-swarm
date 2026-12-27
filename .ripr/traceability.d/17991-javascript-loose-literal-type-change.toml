@@ -1,0 +1,29 @@
+# Registers the loose-literal type-change guard (#17991) under RIPR-SPEC-0247 rule 2.
+[[extend]]
+id = "RIPR-SPEC-0247"
+tests = [
+  "crates/ripr/tests/javascript_loose_literal_type_change.rs::a_loose_number_literal_does_not_pin_a_type_changing_edit",
+  "crates/ripr/tests/javascript_loose_literal_type_change.rs::a_strict_assertion_still_pins_a_type_changing_edit",
+  "crates/ripr/tests/javascript_loose_literal_type_change.rs::a_loose_string_or_deep_literal_does_not_pin_a_type_changing_edit",
+  "crates/ripr/tests/javascript_loose_literal_type_change.rs::a_loose_literal_still_pins_an_edit_that_keeps_the_type",
+  "crates/ripr/tests/javascript_loose_literal_type_change.rs::a_loose_number_literal_still_pins_a_count",
+  "crates/ripr/tests/javascript_loose_literal_type_change.rs::an_edit_outside_the_type_keeping_forms_reads_weak",
+  "crates/ripr/tests/javascript_loose_literal_type_change.rs::a_declared_return_type_keeps_the_loose_literal_exact",
+]
+fixtures = [
+  "fixtures/javascript_loose_equal_type_changing_edit",
+  "fixtures/javascript_strict_equal_type_changing_edit",
+  "fixtures/javascript_loose_equal_number_edit",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/loose_literal_guard.rs::ts_loose_literal_demotions",
+  "crates/ripr/src/analysis/language/typescript/loose_literal_guard.rs::ts_edit_keeps_value_types",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/javascript_loose_equal_type_changing_edit",
+  "fixtures/javascript_strict_equal_type_changing_edit",
+  "fixtures/javascript_loose_equal_number_edit",
+]

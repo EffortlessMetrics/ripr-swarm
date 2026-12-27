@@ -1,0 +1,9 @@
+diff --git a/routeapps/routes.py b/routeapps/routes.py
+--- a/routeapps/routes.py
++++ b/routeapps/routes.py
+@@ -10,4 +10,4 @@
+ 
+ @router.get("/stock")
+ def stock():
+-    return {"units": 7}
++    return {"units": 8}

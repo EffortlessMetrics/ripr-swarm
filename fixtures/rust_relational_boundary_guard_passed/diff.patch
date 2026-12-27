@@ -1,0 +1,13 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 6fc7afb..ba85cbd 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -2,7 +2,7 @@ pub fn fee(a: u32, on: bool) -> u32 {
+     if !on {
+         return 0;
+     }
+-    if a > 18 {
++    if a >= 18 {
+         2
+     } else {
+         1

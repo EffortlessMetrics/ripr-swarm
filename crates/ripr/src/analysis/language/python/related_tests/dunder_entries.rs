@@ -55,6 +55,27 @@ pub(in crate::analysis::language::python) struct PythonClassFacts {
     /// every other return shape, which keeps factory discovery fail-closed.
     #[serde(default)]
     pub(in crate::analysis::language::python) direct_class_return: Option<String>,
+    /// For a class-body function: it is a plain `@classmethod` whose every
+    /// `return` is `cls(...)`, so calling it on the class hands back an
+    /// instance of that class (#17883). Set at extraction; `false` when
+    /// unknown.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) constructs_own_class: bool,
+    /// [`Self::constructs_own_class`] and the body's last statement is a
+    /// `return`, so no path runs off the end and hands back `None`. Only the
+    /// repair-placement receiver reader asks for it (#18811); the exposure
+    /// credit of #17883 keeps the weaker fact. Set at extraction.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) constructs_own_class_on_every_path: bool,
+    /// The [`Self::constructs_own_class`] methods of the owner's class,
+    /// shared by every method of the class. Empty when unknown.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) instance_factories: std::sync::Arc<Vec<String>>,
+    /// The [`Self::instance_factories`] whose every path returns `cls(...)`
+    /// ([`Self::constructs_own_class_on_every_path`]), defined once. Read only
+    /// by the repair-placement receiver reader (#18811). Empty when unknown.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) total_instance_factories: std::sync::Arc<Vec<String>>,
     /// For a module-level function owner: the module-scope names bound once to
     /// a call result and never rebound, objects the function can mutate
     /// through an attribute write. Filled after extraction; empty when unknown.
@@ -66,6 +87,18 @@ pub(in crate::analysis::language::python) struct PythonClassFacts {
     /// extraction like [`Self::module_objects`]; empty when unknown.
     #[serde(default)]
     pub(in crate::analysis::language::python) module_rebound_names: Vec<String>,
+    /// For a top-level function owner: a statement written directly in its
+    /// module body, after the `def`, calls it by bare name, so importing the
+    /// module runs it (#18964). `false` when unknown, which withholds the
+    /// import-time caller relation.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) import_time_called: bool,
+    /// For a function or method of a top-level class: the methods of its own
+    /// module's classes (`Flags.is_`) it calls through an attribute of a
+    /// typed receiver (`out.flags.is_(...)`, #19633). Reach only; empty when
+    /// unknown.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) receiver_method_callees: Vec<String>,
     /// For a function owner: the names its own body binds (parameters, locals,
     /// walrus targets). None when unknown, which keeps every consumer closed.
     pub(in crate::analysis::language::python) bound_names: Option<Vec<String>>,
@@ -77,6 +110,21 @@ pub(in crate::analysis::language::python) struct PythonClassFacts {
     /// unknown, which keeps every consumer closed.
     #[serde(default)]
     pub(in crate::analysis::language::python) dunder_entries: Vec<String>,
+    /// A workspace module in this owner's import closure replaces the
+    /// method under a run-time name or through a class alias, so a test
+    /// that constructs the class cannot observe the changed method
+    /// (`bool_oracle::method`, #19982). Filled after extraction; `false`
+    /// when unknown, which keeps the repair card.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) repair_blocked_by_runtime_rewrite: bool,
+    /// For a method owner in a changed file: its method, its class export or
+    /// a dunder is replaced by an attribute write, or may be by a dynamic
+    /// writer, in its own module or a package `__init__.py` above it
+    /// (`bool_oracle::mark_replaced_method_owners`, #19942). Filled per run
+    /// and never stored; `false` when unknown, and read only to withhold a
+    /// repair target.
+    #[serde(skip)]
+    pub(in crate::analysis::language::python) replaced_at_import: bool,
 }
 
 /// Most `self.` hops followed from a dunder method to a helper.
@@ -171,16 +219,24 @@ fn dunder_entries_by_method(
     reached
 }
 
-/// One class's method names, shared by its methods, and whether `__enter__`
-/// returns `self`.
-type SharedClassMethods = (std::sync::Arc<Vec<String>>, bool);
+/// One class's method names, shared by its methods, whether `__enter__`
+/// returns `self`, and its alternate constructors.
+type SharedClassMethods = (
+    std::sync::Arc<Vec<String>>,
+    bool,
+    std::sync::Arc<Vec<String>>,
+    std::sync::Arc<Vec<String>>,
+);
+
+/// [`SharedClassMethods`] while a class's methods are still being collected.
+type ClassMethodFacts = (Vec<String>, bool, Vec<String>, Vec<String>);
 
 /// Fills [`PythonClassFacts`] on each method owner from the owners that share
 /// its file and class.
 pub(in crate::analysis::language::python) fn apply_class_facts(owners: &mut [PythonOwner]) {
     // Keyed by (file, class): a linear search per owner made this pass
     // methods x classes on large workspaces (#10735).
-    let mut grouped: HashMap<(&std::path::Path, &str), (Vec<String>, bool)> = HashMap::new();
+    let mut grouped: HashMap<(&std::path::Path, &str), ClassMethodFacts> = HashMap::new();
     for owner in owners.iter() {
         if owner.class_path.is_empty()
             || !matches!(
@@ -190,11 +246,22 @@ pub(in crate::analysis::language::python) fn apply_class_facts(owners: &mut [Pyt
         {
             continue;
         }
-        let (methods, enter_returns_self) = grouped
+        let (methods, enter_returns_self, factories, totals) = grouped
             .entry((owner.file.as_path(), owner.class_path.as_str()))
             .or_default();
-        if !methods.contains(&owner.name) {
+        // A name the class body defines twice keeps only its last
+        // definition, which this pass cannot order: no factory then.
+        if methods.contains(&owner.name) {
+            factories.retain(|factory| factory != &owner.name);
+            totals.retain(|factory| factory != &owner.name);
+        } else {
             methods.push(owner.name.clone());
+            if owner.class_facts.constructs_own_class {
+                factories.push(owner.name.clone());
+            }
+            if owner.class_facts.constructs_own_class_on_every_path {
+                totals.push(owner.name.clone());
+            }
         }
         if owner.name == "__enter__"
             && owner.decorators.is_empty()
@@ -208,20 +275,29 @@ pub(in crate::analysis::language::python) fn apply_class_facts(owners: &mut [Pyt
     }
     let grouped: HashMap<(std::path::PathBuf, String), SharedClassMethods> = grouped
         .into_iter()
-        .map(|((file, class), (methods, enter_returns_self))| {
-            (
-                (file.to_path_buf(), class.to_string()),
-                (std::sync::Arc::new(methods), enter_returns_self),
-            )
-        })
+        .map(
+            |((file, class), (methods, enter_returns_self, factories, totals))| {
+                (
+                    (file.to_path_buf(), class.to_string()),
+                    (
+                        std::sync::Arc::new(methods),
+                        enter_returns_self,
+                        std::sync::Arc::new(factories),
+                        std::sync::Arc::new(totals),
+                    ),
+                )
+            },
+        )
         .collect();
     let reached = dunder_entries_by_method(owners);
     for owner in owners.iter_mut() {
-        if let Some((methods, enter_returns_self)) =
+        if let Some((methods, enter_returns_self, factories, totals)) =
             grouped.get(&(owner.file.clone(), owner.class_path.clone()))
         {
             owner.class_facts.methods = std::sync::Arc::clone(methods);
             owner.class_facts.enter_returns_self = *enter_returns_self;
+            owner.class_facts.instance_factories = std::sync::Arc::clone(factories);
+            owner.class_facts.total_instance_factories = std::sync::Arc::clone(totals);
         }
         if !owner.class_path.is_empty()
             && let Some(entries) = reached

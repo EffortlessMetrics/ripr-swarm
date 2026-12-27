@@ -39,6 +39,8 @@ fn policy_history(
         &[
             "policy",
             "history",
+            "--root",
+            ".",
             "--current",
             "current.json",
             "--out",

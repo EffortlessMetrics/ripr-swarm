@@ -1,0 +1,9 @@
+# RIPR-SPEC-0028: enclosing-scope shadowing for the opaque-decorated caller walk (#19678).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/helper_owner_call_tests.rs::given_a_shadowed_local_leaf_behind_an_opaque_decorated_caller_then_no_limit_is_attributed",
+  "crates/ripr/src/analysis/language/python/helper_owner_call_tests.rs::given_an_unshadowed_module_leaf_behind_an_opaque_decorated_caller_then_the_limit_is_named",
+  "crates/ripr/src/analysis/language/python/helper_owner_call_tests.rs::given_global_leaf_then_enclosing_shadow_check_allows_the_module_name",
+  "crates/ripr/src/analysis/language/python/helper_owner_call_tests.rs::given_a_shadow_only_in_an_unrelated_function_then_enclosing_shadow_check_is_false",
+]

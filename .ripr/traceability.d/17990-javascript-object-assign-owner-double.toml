@@ -1,0 +1,23 @@
+# Registers the Object.assign / module-table owner double reading (#17990) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/function_replacement_tests.rs::object_assign_and_module_table_writes_are_replacements",
+  "crates/ripr/tests/javascript_owner_double_object_assign.rs::object_assign_onto_the_required_module_withholds_the_relation",
+  "crates/ripr/tests/javascript_owner_double_object_assign.rs::a_module_table_or_loader_write_withholds_the_relation",
+  "crates/ripr/tests/javascript_owner_double_object_assign.rs::other_members_targets_and_table_deletes_stay_exposed",
+]
+fixtures = [
+  "fixtures/javascript_object_assign_replaces_owner",
+  "fixtures/javascript_object_assign_other_member",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/function_replacement.rs::replaced_function_member_names",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/javascript_object_assign_replaces_owner",
+  "fixtures/javascript_object_assign_other_member",
+]

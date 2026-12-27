@@ -1,0 +1,159 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/typescript_tothrow_template_substitution/input",
+  "config_path": "<cwd>/fixtures/typescript_tothrow_template_substitution/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":0},{"language":"typescript","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:cb036cb754e82534","base_revision":null,"input_identity":"sha256:2b56f5f89d3ee70a911769adfca70ccb8851457f49f9923533b5b0c0d26b61e8","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":1,"candidate_line_count":0,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_trimEnd.ts:typescript_preview:46aeaab8",
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (TypeScript)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "oracle_below_strong", "summary": "related tests hold no exact-value oracle (weak or smoke assertion)"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:src_trimEnd.ts:typescript_preview:46aeaab8",
+        "family": "error_path",
+        "delta": "control",
+        "file": "src/trimEnd.ts",
+        "line": 3,
+        "expression": "    throw new Error(`The 'chars' parameter should be a single character string.`);",
+        "owner": "typescript:src/trimEnd.ts::trimEnd"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"2 related test(s) found for owner `trimEnd`"},
+        "infect": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model infection."},
+        "propagate": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model propagation."},
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted oracle kind: `broad_error` (rank 3)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; missing proof: `throws Error matching `The 'chars' parameter should be a single character string.``."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"unknown","confidence":"low"},
+        {"stage":"propagate","state":"unknown","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low"},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 2 related test(s) found for owner `trimEnd`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `broad_error` (rank 3)", "discriminator weak: TypeScript preview adapter found no strong discriminator; missing proof: `throws Error matching `The 'chars' parameter should be a single character string.``.", "local flow reaches error variant: throw new Error(`The 'chars' parameter should be a single character string.`); (line 3)", "related test tests/trimEnd.test.ts:4 trims uses no oracle", "related test tests/trimEnd.test.ts:8 throws on multi-char uses weak broad error oracle: expect(...).toThrow(...)", "missing discriminator throws Error matching `The 'chars' parameter should be a single character string.`: changed TypeScript thrown or rejected error at line 3 lacks a concrete preview discriminator"],
+      "flow_sinks": [
+        {"kind":"error_variant","text":"throw new Error(`The 'chars' parameter should be a single character string.`);","line":3}
+      ],
+      "evidence": ["owner: trimEnd", "missing_discriminator: throws Error matching `The 'chars' parameter should be a single character string.`", "typescript_limitation: typescript_dynamic_assertion_unresolved", "typescript_limitation_sample: typescript_dynamic_assertion_unresolved at tests/trimEnd.test.ts:9", "typescript_limitation_why: typescript_dynamic_assertion_unresolved — the matcher `.toThrow(...)` receives a non-literal dynamic argument; the adapter cannot statically resolve the expected value and cannot confirm the discriminator pins the changed behavior", "typescript_limitation_repair_route: typescript_dynamic_assertion_unresolved → analysis/typescript-dynamic-assertion-resolution", "typescript_oracle_observed: () => trimEnd('hello', 'ab')", "typescript_oracle_confidence: low", "typescript_oracle_evidence_ref: tests/trimEnd.test.ts:9", "gap_state: unknown", "actionability_category: incomplete_repair_packet", "why_not_actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract", "repair_route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available", "missing_actionability_fields: canonical_gap_id, repair_kind, target_test_shape, related_test_or_observer, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints", "raw_evidence_ref: file=src/trimEnd.ts;line=3;kind=typescript_preview_probe;source_id=probe:src_trimEnd.ts:typescript_preview:46aeaab8;owner=trimEnd", "typescript_assertion_selection: no_error_path_relevant_assertion (trims)", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved"],
+      "missing": ["Related test reaches `trimEnd` with broad error evidence; keep it weak until TypeScript preview can establish the thrown or rejected payload and emit a bounded error-path repair packet.", "TypeScript preview actionability `unknown` / `incomplete_repair_packet`: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract. Repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available"],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+          {
+            "value": "throws Error matching `The 'chars' parameter should be a single character string.`",
+            "reason": "changed TypeScript thrown or rejected error at line 3 lacks a concrete preview discriminator",
+            "flow_sink": {"kind":"error_variant","text":"throw new Error(`The 'chars' parameter should be a single character string.`);","line":3}
+          }
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+        {
+          "value": "throws Error matching `The 'chars' parameter should be a single character string.`",
+          "reason": "changed TypeScript thrown or rejected error at line 3 lacks a concrete preview discriminator",
+          "flow_sink": {"kind":"error_variant","text":"throw new Error(`The 'chars' parameter should be a single character string.`);","line":3}
+        }
+      ],
+      "related_tests_total": 2,
+      "related_tests": [
+        {
+          "name": "trims",
+          "file": "tests/trimEnd.test.ts",
+          "line": 4,
+          "oracle_strength": "unknown",
+          "oracle_kind": "unknown",
+          "oracle": "",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "observation_unconfirmed",
+          "why": "the preview adapter could not confirm that this assertion observes the changed behavior"
+        },
+        {
+          "name": "throws on multi-char",
+          "file": "tests/trimEnd.test.ts",
+          "line": 8,
+          "oracle_strength": "weak",
+          "oracle_kind": "broad_error",
+          "oracle": "expect(...).toThrow(...)",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "weak_assertion",
+          "why": "assertion too weak to tell the old behavior from the new"
+        }
+      ],
+      "preview_actionability": {
+        "actionability_category": "incomplete_repair_packet",
+        "authority_boundary": "preview_advisory_only",
+        "evidence_needed_to_promote": "canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints",
+        "gap_state": "unknown",
+        "missing_actionability_fields": [
+          "canonical_gap_id",
+          "repair_kind",
+          "target_test_shape",
+          "related_test_or_observer",
+          "verify_command",
+          "receipt_command",
+          "must_not_change",
+          "allowed_edit_surface",
+          "raw_evidence_refs"
+        ],
+        "missing_graph_legs": [],
+        "raw_evidence_refs": [
+          {
+            "file": "src/trimEnd.ts",
+            "kind": "typescript_preview_probe",
+            "leg": null,
+            "line": 3,
+            "owner": "trimEnd",
+            "raw": "file=src/trimEnd.ts;line=3;kind=typescript_preview_probe;source_id=probe:src_trimEnd.ts:typescript_preview:46aeaab8;owner=trimEnd",
+            "sample": null,
+            "source_id": "probe:src_trimEnd.ts:typescript_preview:46aeaab8"
+          }
+        ],
+        "repair_packet_ready": false,
+        "repair_route": "project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available",
+        "unlock_condition": null,
+        "why_not_actionable": "TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract"
+      },
+      "stop_reasons": [],
+      "oracle_kind": "broad_error",
+      "oracle_strength": "weak",
+      "recommended_next_step": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
+      "suggested_next_action": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
+      "language": "typescript",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "base_line": 3,
+      "source_currentness": "base_deleted"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "typescript",
+      "file_count": 1,
+      "sample_paths": ["src/trimEnd.ts"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ]
+}

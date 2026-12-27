@@ -1,0 +1,23 @@
+{
+  "id": "rust_cross_package_shared_method_typed_receiver",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_cross_package_shared_method_typed_receiver",
+  "vector": "a_dependent_members_exact_pin_on_a_receiver_typed_as_the_owner_keeps_credit_when_the_method_name_is_shared",
+  "control": "must_stay_exposed",
+  "probe_family": "predicate",
+  "assertions": [
+    { "type": "must_promote" },
+    { "type": "expected_finding_count", "count": 1 },
+    { "type": "expected_class", "class": "exposed" },
+    {
+      "type": "expected_related_test",
+      "name": "boundary_price_keeps_full_price",
+      "file": "crates/app/tests/it.rs",
+      "line": 2,
+      "kind": "exact_value",
+      "strength": "strong",
+      "relation_reason": "direct_owner_call"
+    }
+  ]
+}

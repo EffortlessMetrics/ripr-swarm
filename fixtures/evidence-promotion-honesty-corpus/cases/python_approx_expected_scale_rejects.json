@@ -1,0 +1,21 @@
+{
+  "id": "python_approx_expected_scale_rejects",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_approx_expected_scale_rejects",
+  "vector": "bare_approx_band_of_a_large_expected_value_keeps_crediting_a_move_outside_it",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

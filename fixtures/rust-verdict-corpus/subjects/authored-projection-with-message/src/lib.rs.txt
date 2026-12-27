@@ -1,0 +1,11 @@
+pub fn weight(input: i32) -> i32 {
+    input * 2
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn holds_weight() {
+        assert_eq!(vec![crate::weight(4)][0], 8, "{}", format!("detail"));
+    }
+}

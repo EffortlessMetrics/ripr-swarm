@@ -367,3 +367,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — same_name_qualified_other_module (30)
+
+Reason:
+RIPR-SPEC-0122: without confirmed reach the hand-written test step checks existing tests first (#2379)
+
+Command:
+`cargo xtask goldens bless same_name_qualified_other_module --reason "..."`
+
+Updated:
+- `expected/human.txt`

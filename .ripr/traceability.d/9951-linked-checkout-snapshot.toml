@@ -1,0 +1,7 @@
+[[extend]]
+id = "RIPR-SPEC-0258"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/committed_snapshot_tests.rs::only_a_submodule_pointer_is_not_a_boundary",
+  "crates/ripr/src/analysis/language/typescript/tests/committed_snapshot_tests.rs::separate_git_directory_requires_both_worktree_records",
+  "crates/ripr/src/analysis/language/typescript/tests/committed_snapshot_tests.rs::registered_worktree_reads_the_superproject_config_after_becoming_a_gitlink",
+]

@@ -128,7 +128,7 @@ fn ripr_config_dependents(root: &Path) -> Vec<String> {
     RIPR_LAUNCH_CONFIGS
         .iter()
         .filter(|(name, servers_key)| {
-            std::fs::read_to_string(root.join(name))
+            crate::bounded_input::read_repository_artifact(root.join(name))
                 .ok()
                 .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
                 .is_some_and(|value| launches_ripr_by_name(&value, servers_key))

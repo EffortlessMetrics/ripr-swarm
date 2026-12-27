@@ -153,9 +153,14 @@ rerun: {RERUN_COMMAND}"
 /// One validated receipt, reduced to what the report renders.
 #[derive(Debug)]
 pub(crate) struct VerificationReceipt {
+    pub(crate) sha256: String,
     pub(crate) display: String,
     pub(crate) trust_attempt_id: String,
     pub(crate) execution_state: String,
+    pub(crate) execution_currentness: Option<String>,
+    pub(crate) patch_digest: String,
+    pub(crate) analyzer_digest: String,
+    pub(crate) config_profile: String,
     pub(crate) movement_state: String,
     pub(crate) rollback_state: String,
     pub(crate) unrelated_regressed: bool,

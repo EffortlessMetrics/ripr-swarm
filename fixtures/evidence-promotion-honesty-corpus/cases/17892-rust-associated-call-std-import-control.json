@@ -1,0 +1,25 @@
+{
+  "id": "rust_associated_call_type_name_imported_from_std_stays_weak",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/associated_call_beside_owner_std_import_control",
+  "vector": "associated_call_type_name_bound_by_an_import_outside_the_declaring_module",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

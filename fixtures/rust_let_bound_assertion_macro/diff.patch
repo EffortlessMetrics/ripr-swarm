@@ -1,0 +1,8 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,4 +1,4 @@
+ pub fn choose(n: u32, k: u32) -> u32 {
+-    if k > n { return 0; }
++    if k >= n { return 0; }
+     (0..k).fold(1, |acc, i| acc * (n - i) / (i + 1))
+ }

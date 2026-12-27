@@ -1,0 +1,4 @@
+[[extend]]
+id = "RIPR-SPEC-0351"
+fixtures = ["fixtures/collection_argument_free_vector_contents", "fixtures/collection_argument_free_vector_rebound"]
+tests = ["crates/ripr/tests/owner_pin_execution/field_projected_collection.rs::field_projected_collection_public_check_pins_exact_observation", "crates/ripr/tests/owner_pin_execution/field_projected_collection.rs::field_projected_collection_compiling_behavioral_mutants", "crates/ripr/tests/owner_pin_execution/field_projected_collection.rs::field_projected_collection_distinguishes_payload_infection_from_deletion"]

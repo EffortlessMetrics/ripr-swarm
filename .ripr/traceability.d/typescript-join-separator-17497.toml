@@ -1,0 +1,12 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_added_fallback.rs::join_separator_must_appear_in_the_asserted_call_result",
+  "crates/ripr/tests/typescript_added_fallback.rs::join_separator_undefined_only_selects_the_fallback_when_unshadowed",
+  "crates/ripr/tests/typescript_added_fallback.rs::join_separator_tuple_rows_supply_the_array_separator_and_expected_value_together",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/classifier.rs",
+  "crates/ripr/src/analysis/language/typescript/join_separator.rs",
+  "crates/ripr/src/analysis/language/typescript/table_rows.rs",
+]

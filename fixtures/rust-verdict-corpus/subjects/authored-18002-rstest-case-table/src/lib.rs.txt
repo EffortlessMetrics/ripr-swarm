@@ -1,0 +1,31 @@
+//! rstest `#[case]` rows crossed with a constant-row `for` table (#18002).
+
+pub fn eq(left: u32, right: u32) -> bool {
+    left == right
+}
+
+pub fn less(left: u32, right: u32) -> bool {
+    left < right
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rstest::rstest;
+
+    #[rstest]
+    #[case(100)]
+    #[case(99)]
+    fn eq_case_by_table(#[case] left: u32) {
+        for right in [99, 100] {
+            assert_eq!(eq(left, right), left == right);
+        }
+    }
+
+    #[rstest]
+    #[case(1, 2, true)]
+    #[case(2, 1, false)]
+    fn less_correlated_cases(#[case] left: u32, #[case] right: u32, #[case] expected: bool) {
+        assert_eq!(less(left, right), expected);
+    }
+}

@@ -1,0 +1,16 @@
+# A changed plain local rebound before any read earns no result credit (#18742), RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/dead_local_store/tests.rs::a_store_rebound_before_any_read_is_unread",
+  "crates/ripr/src/analysis/language/python/dead_local_store/tests.rs::any_read_or_unsure_shape_keeps_the_credit",
+  "crates/ripr/src/analysis/language/python/dead_local_store/tests.rs::repo_mode_without_an_old_line_keeps_the_credit",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/dead_local_store.rs",
+  "crates/ripr/src/analysis/language/python/sink_alignment.rs",
+]
+fixtures = [
+  "fixtures/python_changed_local_rebound_before_read",
+  "fixtures/python_changed_local_read_before_rebind",
+]

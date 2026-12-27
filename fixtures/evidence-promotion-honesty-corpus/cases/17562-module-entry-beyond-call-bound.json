@@ -1,0 +1,26 @@
+{
+  "id": "typescript_module_entry_beyond_call_bound",
+  "language": "javascript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_module_entry_beyond_call_bound",
+  "vector": "a_call_chain_past_the_hop_bound_reads_unknown_not_no_path",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "static_unknown"
+    },
+    {
+      "type": "must_not_claim_no_tests_found"
+    }
+  ]
+}

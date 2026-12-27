@@ -314,3 +314,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_bound_receiver_assertion (26)
+
+Reason:
+RIPR-SPEC-0224: among tied exact assertions the cited row is the one observing the changed owner call (#6910 item 5); class, stages and counts unchanged
+
+Command:
+`cargo xtask goldens bless python_bound_receiver_assertion --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`

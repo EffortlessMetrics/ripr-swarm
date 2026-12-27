@@ -101,7 +101,7 @@ impl Open for Bag {{}}
         skipped: ("src/lib.rs", 7),
         sibling: ("src/lib.rs", 13),
         scope: "trait",
-        owner: "src/lib.rs::capped#L6",
+        owner: "src/lib.rs::capped#1",
     }
 }
 

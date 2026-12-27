@@ -1,0 +1,8 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,4 +1,4 @@
+ /// True when an order is large enough for the bulk rate.
+ pub fn is_bulk(qty: u32) -> bool {
+-    qty >= 10
++    qty > 10
+ }

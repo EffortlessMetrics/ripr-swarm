@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Per-package resolution (#12754): an importer whose nearest
 //! `tsconfig.json` / `jsconfig.json` declares its own `paths` resolves
 //! through that config, never the workspace-root map, with or without a

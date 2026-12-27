@@ -1,0 +1,20 @@
+{
+  "id": "python_or_guard_entered_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_or_guard_entered_control",
+  "vector": "input_satisfies_the_second_side_of_an_or_guard_keeps_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

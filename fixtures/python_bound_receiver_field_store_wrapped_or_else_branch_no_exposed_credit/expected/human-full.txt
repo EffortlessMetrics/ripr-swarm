@@ -1,0 +1,109 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/python_bound_receiver_field_store_wrapped_or_else_branch_no_exposed_credit/input
+config: <cwd>/fixtures/python_bound_receiver_field_store_wrapped_or_else_branch_no_exposed_credit/input/ripr.toml
+
+Summary: 2 changed behavior(s) checked: 0 exposed, 2 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 2 of 2 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Changed file(s) by language: python = 1
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 4 changed line(s), 2 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
+
+WARNING app/ledger.py:7
+  id: probe:app_ledger.py:python_preview:f8c2bd46
+
+Changed
+  after:              amount * 3
+
+Change type
+  a condition or comparison changed
+  family: predicate
+  delta:  control (changes which code path runs)
+  owner:  python:app/ledger.py::Ledger.add
+  gap id (for scripts): gap:python:app/ledger.py:Ledger.add:predicate_boundary:predicate:amount*3
+
+Language
+  language: python
+  status: preview
+  owner kind: method
+
+Static exposure
+  weakly_exposed (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 1 related Python test(s) found for owner `add`
+  - infection yes: Changed Python expression can alter preview-classified predicate behavior: `amount * 3`
+  - propagation weak: Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink
+  - observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)
+  - discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior
+  - local flow reaches unknown sink: amount * 3 (line 7) — ripr could not classify where the changed value ends up; propagation confidence is limited
+  - related test tests/test_ledger.py:4 test_add_returns_the_amount uses strong exact value oracle: assert added == 3
+
+Weakness
+  - A strong Python oracle reaches `add`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output
+
+Repair placement
+  suggested file: tests/test_ledger.py
+  suggested test: test_add_returns_the_amount
+  pytest node: tests/test_ledger.py::test_add_returns_the_amount
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_bound_receiver_field_store_wrapped_or_else_branch_no_exposed_credit/input && python -m pytest tests/test_ledger.py::test_add_returns_the_amount)
+  verify confidence: high
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_bound_receiver_field_store_wrapped_or_else_branch_no_exposed_credit/input --diff <cwd>/fixtures/python_bound_receiver_field_store_wrapped_or_else_branch_no_exposed_credit/diff.patch --mode fast probe:app_ledger.py:python_preview:f8c2bd46
+  ripr context --root <cwd>/fixtures/python_bound_receiver_field_store_wrapped_or_else_branch_no_exposed_credit/input --diff <cwd>/fixtures/python_bound_receiver_field_store_wrapped_or_else_branch_no_exposed_credit/diff.patch --mode fast --at probe:app_ledger.py:python_preview:f8c2bd46
+
+WARNING app/ledger.py:13
+  id: probe:app_ledger.py:python_preview:293922d0
+
+Changed
+  after:              self.total -= amount * 3
+
+Change type
+  a condition or comparison changed
+  family: predicate
+  delta:  control (changes which code path runs)
+  owner:  python:app/ledger.py::Ledger.take
+  gap id (for scripts): gap:python:app/ledger.py:Ledger.take:predicate_boundary:predicate:self.total-=amount*3
+
+Language
+  language: python
+  status: preview
+  owner kind: method
+
+Static exposure
+  weakly_exposed (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 1 related Python test(s) found for owner `take`
+  - infection yes: Changed Python expression can alter preview-classified predicate behavior: `self.total -= amount * 3`
+  - propagation weak: Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink
+  - observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)
+  - discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior
+  - local flow reaches unknown sink: self.total -= amount * 3 (line 13) — ripr could not classify where the changed value ends up; propagation confidence is limited
+  - related test tests/test_ledger.py:10 test_take_returns_the_amount uses strong exact value oracle: assert ledger.take(3) == 3; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
+
+Weakness
+  - A strong Python oracle reaches `take`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output
+
+Repair placement
+  suggested file: tests/test_ledger.py
+  suggested test: test_take_returns_the_amount
+  pytest node: tests/test_ledger.py::test_take_returns_the_amount
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_bound_receiver_field_store_wrapped_or_else_branch_no_exposed_credit/input && python -m pytest tests/test_ledger.py::test_take_returns_the_amount)
+  verify confidence: high
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_bound_receiver_field_store_wrapped_or_else_branch_no_exposed_credit/input --diff <cwd>/fixtures/python_bound_receiver_field_store_wrapped_or_else_branch_no_exposed_credit/diff.patch --mode fast probe:app_ledger.py:python_preview:293922d0
+  ripr context --root <cwd>/fixtures/python_bound_receiver_field_store_wrapped_or_else_branch_no_exposed_credit/input --diff <cwd>/fixtures/python_bound_receiver_field_store_wrapped_or_else_branch_no_exposed_credit/diff.patch --mode fast --at probe:app_ledger.py:python_preview:293922d0
+
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

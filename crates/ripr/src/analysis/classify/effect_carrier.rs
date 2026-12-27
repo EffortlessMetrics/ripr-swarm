@@ -12,8 +12,8 @@
 //! The carrier is established once per probe and only for the narrow shape
 //! where the written state is statically bounded:
 //!
-//! 1. The changed expression is exactly `self.callee(args)` or `callee(self)`
-//!    (a single `self` argument to a free function), with no `?` and no
+//! 1. The changed expression is exactly `self.callee(args)`, `callee(self, ..)`,
+//!    `callee(&mut *self, ..)` or `module::callee(self, ..)` (#6753), with no `?` and no
 //!    `&mut` argument, inside a method of an inherent or trait impl in a
 //!    parser-backed file.
 //! 2. `callee` resolves to exactly one `&mut self` method of the same self
@@ -46,9 +46,10 @@
 //! asserts, so every whole-object equality in it is admitted. Mock
 //! expectations and snapshots are never refused.
 
+mod handoffs;
 mod initializers;
 
-use self::initializers::TestBody;
+use self::initializers::{TestBody, VisibleLet};
 use super::super::rust_index::{FunctionSummary, OracleFact, RustIndex, TestSummary};
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::FunctionContainer;
@@ -248,8 +249,15 @@ enum Tok {
 }
 
 fn tokenize(text: &str) -> Vec<Tok> {
+    tokenize_with_lines(text).0
+}
+
+/// [`tokenize`], with the zero-based line each token ends on.
+fn tokenize_with_lines(text: &str) -> (Vec<Tok>, Vec<usize>) {
     let masked = mask_comments_and_strings(text);
     let mut tokens = Vec::new();
+    let mut lines = Vec::new();
+    let mut line = 0;
     let mut current = String::new();
     for ch in masked.chars() {
         if ch.is_alphanumeric() || ch == '_' {
@@ -258,15 +266,20 @@ fn tokenize(text: &str) -> Vec<Tok> {
         }
         if !current.is_empty() {
             tokens.push(Tok::Ident(std::mem::take(&mut current)));
+            lines.push(line);
         }
-        if !ch.is_whitespace() {
+        if ch == '\n' {
+            line += 1;
+        } else if !ch.is_whitespace() {
             tokens.push(Tok::Punct(ch));
+            lines.push(line);
         }
     }
     if !current.is_empty() {
         tokens.push(Tok::Ident(current));
+        lines.push(line);
     }
-    tokens
+    (tokens, lines)
 }
 
 fn ident(tokens: &[Tok], index: usize) -> Option<&str> {
@@ -368,6 +381,90 @@ fn free_fn_field_use(body: &[Tok], param: &str) -> FieldUse {
         }
     }
     scan_field_use(&aliased, "self")
+}
+
+/// The `&Self` parameter of a free `fn` whose body is only a member chain on
+/// it (`s.history().to_vec()`), so a call returns a projection of the receiver
+/// it borrows. A body with a statement, a second binding, a copy of the whole
+/// parameter, or a return type that names the self type is not one.
+fn projecting_borrow_param(signature: &[Tok], body: &[Tok], self_ty: &str) -> Option<String> {
+    let base = base_type_name(self_ty)?;
+    let open = signature
+        .iter()
+        .position(|token| *token == Tok::Punct('('))?;
+    let close = matching_close(signature, open)?;
+    // An opaque or generic return may be the receiver itself.
+    if signature[close..]
+        .iter()
+        .any(|token| matches!(token, Tok::Ident(name) if name == base || name == "impl" || name == "dyn"))
+    {
+        return None;
+    }
+    let (Some(Tok::Punct('{')), Some(Tok::Punct('}'))) = (body.first(), body.last()) else {
+        return None;
+    };
+    let mut expression = &body[1..body.len() - 1];
+    while punct(expression, 0, '&') {
+        expression = &expression[1..];
+    }
+    let param = ident(expression, 0)?;
+    let borrows_self = top_level_elements(&signature[open + 1..close])
+        .into_iter()
+        .any(|element| {
+            let element = element
+                .strip_prefix(&[Tok::Ident("mut".into())])
+                .unwrap_or(element);
+            ident(element, 0) == Some(param)
+                && punct(element, 1, ':')
+                && punct(element, 2, '&')
+                && ident(element, element.len() - 1) == Some(base)
+                && !element.contains(&Tok::Ident("mut".into()))
+        });
+    if !borrows_self
+        || !punct(expression, 1, '.')
+        || ident(expression, 2).is_none_or(|member| {
+            matches!(
+                member,
+                "clone" | "to_owned" | "borrow" | "as_ref" | "into" | "deref"
+            )
+        })
+    {
+        return None;
+    }
+    let only_a_chain = expression
+        .iter()
+        .enumerate()
+        .skip(1)
+        .all(|(index, token)| match token {
+            Tok::Ident(name) => {
+                punct(expression, index - 1, '.') || name.starts_with(|c: char| c.is_ascii_digit())
+            }
+            Tok::Punct(ch) => matches!(ch, '.' | '(' | ')' | '[' | ']' | ','),
+        });
+    only_a_chain.then(|| param.to_owned())
+}
+
+/// `tokens` split at the commas outside brackets, without a trailing empty
+/// element.
+fn top_level_elements(tokens: &[Tok]) -> Vec<&[Tok]> {
+    let mut elements = Vec::new();
+    let mut depth = 0isize;
+    let mut start = 0;
+    for (index, token) in tokens.iter().enumerate() {
+        match token {
+            Tok::Punct('(' | '[' | '{') => depth += 1,
+            Tok::Punct(')' | ']' | '}') => depth -= 1,
+            Tok::Punct(',') if depth == 0 => {
+                elements.push(&tokens[start..index]);
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    if start < tokens.len() {
+        elements.push(&tokens[start..]);
+    }
+    elements
 }
 
 /// The identifier of the first `&mut` parameter whose type names the self type.
@@ -672,11 +769,84 @@ fn parse_struct_fields(body: &str) -> Option<BTreeMap<String, String>> {
 }
 
 /// Whether every type name in `ty` is a std collection, wrapper or
-/// primitive, so field methods and operators run no user code.
-fn std_only_type(ty: &str) -> bool {
+/// primitive, so field methods and operators run no user code. A name the
+/// workspace also defines or imports from a non-std path (`type Vec<T> = ..`,
+/// `use my::HashMap`, `struct Vec`) is not the std item (#18001).
+fn std_only_type(ty: &str, shadowed: &BTreeSet<String>) -> bool {
     ty.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
         .filter(|segment| !segment.is_empty())
-        .all(|segment| STD_FIELD_TYPES.contains(&segment) || STD_ROOTS.contains(&segment))
+        .all(|segment| {
+            (STD_FIELD_TYPES.contains(&segment) || STD_ROOTS.contains(&segment))
+                && !shadowed.contains(segment)
+        })
+}
+
+/// The std-looking names some workspace file declares (`type`, `struct`,
+/// `enum`, `union`, `trait`, `mod`) or imports through a non-std `use` path.
+/// Workspace-wide and unscoped on purpose: a same-named item anywhere may be
+/// the one the field type resolves to. `None` when a file is read by the
+/// lexical fallback, since its declarations cannot be trusted (fail closed).
+fn shadowed_std_names(index: &RustIndex) -> Option<BTreeSet<String>> {
+    let mut shadowed = BTreeSet::new();
+    for facts in index.files().values() {
+        if facts.used_lexical_fallback {
+            return None;
+        }
+        let tokens = tokenize(&facts.data().source);
+        let is_std_like = |name: &str| STD_FIELD_TYPES.contains(&name) || STD_ROOTS.contains(&name);
+        let mut at = 0;
+        while at < tokens.len() {
+            match ident(&tokens, at) {
+                Some("type" | "struct" | "enum" | "union" | "trait" | "mod") => {
+                    if let Some(name) = ident(&tokens, at + 1).filter(|name| is_std_like(name)) {
+                        shadowed.insert(name.to_string());
+                    }
+                }
+                Some("use") => {
+                    let end = tokens[at..]
+                        .iter()
+                        .position(|token| *token == Tok::Punct(';'))
+                        .map_or(tokens.len(), |offset| at + offset);
+                    let statement = &tokens[at + 1..end];
+                    // Each imported path is judged by its own root, so a
+                    // root-level group (`use {std::x::Vec, my::HashMap};`)
+                    // cannot hide a non-std name behind a std first path.
+                    let grouped_root = statement.first() == Some(&Tok::Punct('{'));
+                    let mut root: Option<&str> = None;
+                    let mut depth = 0usize;
+                    let mut path_start = true;
+                    for token in statement {
+                        match token {
+                            Tok::Punct('{') => {
+                                depth += 1;
+                                if grouped_root && depth == 1 {
+                                    path_start = true;
+                                }
+                            }
+                            Tok::Punct('}') => depth = depth.saturating_sub(1),
+                            Tok::Punct(',') if grouped_root && depth == 1 => path_start = true,
+                            Tok::Punct(_) => {}
+                            Tok::Ident(name) => {
+                                if path_start {
+                                    root = Some(name.as_str());
+                                    path_start = false;
+                                }
+                                if is_std_like(name)
+                                    && !matches!(root, Some("std" | "core" | "alloc"))
+                                {
+                                    shadowed.insert(name.clone());
+                                }
+                            }
+                        }
+                    }
+                    at = end;
+                }
+                _ => {}
+            }
+            at += 1;
+        }
+    }
+    Some(shadowed)
 }
 
 /// Run-local method lookups. Each table is built on first use.
@@ -684,6 +854,7 @@ pub(in crate::analysis) struct EffectMethods<'a> {
     index: &'a RustIndex,
     names: OnceLock<Arc<BTreeSet<String>>>,
     census: OnceLock<MethodCensus<'a>>,
+    shadowed: OnceLock<Option<Arc<BTreeSet<String>>>>,
     #[cfg(test)]
     visits: std::sync::atomic::AtomicUsize,
 }
@@ -694,6 +865,7 @@ impl<'a> EffectMethods<'a> {
             index,
             names: OnceLock::new(),
             census: OnceLock::new(),
+            shadowed: OnceLock::new(),
             #[cfg(test)]
             visits: std::sync::atomic::AtomicUsize::new(0),
         }
@@ -704,6 +876,16 @@ impl<'a> EffectMethods<'a> {
             return self.collect_names(index);
         }
         Arc::clone(self.names.get_or_init(|| self.collect_names(self.index)))
+    }
+
+    /// `None` when shadowing cannot be resolved for `index`.
+    fn shadowed_std_names(&self, index: &RustIndex) -> Option<Arc<BTreeSet<String>>> {
+        if !std::ptr::eq(self.index, index) {
+            return shadowed_std_names(index).map(Arc::new);
+        }
+        self.shadowed
+            .get_or_init(|| shadowed_std_names(self.index).map(Arc::new))
+            .clone()
     }
 
     fn for_type(&self, self_ty: &str) -> SelfTypeMethods<'_> {
@@ -729,12 +911,22 @@ impl<'a> EffectMethods<'a> {
     }
 }
 
+/// A constant receipt has neither operand connected to the changed state.
+/// Other carrier refusals still allow independent token evidence on the row.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::analysis) enum EffectObservation {
+    Possible,
+    Unconfirmed,
+    ConstantReceipt,
+}
+
 type TestBodyCacheKey = (PathBuf, usize, u64);
 type TestBodyCache = RefCell<BTreeMap<TestBodyCacheKey, Arc<TestBody>>>;
 
 /// The owner-side half: the fields the deleted call may write and the
 /// self-type methods that read one of them.
-pub(in crate::analysis) struct EffectStateCarrier {
+pub(in crate::analysis) struct EffectStateCarrier<'a> {
+    index: &'a RustIndex,
     self_ty: String,
     written_fields: BTreeSet<String>,
     reader_methods: BTreeSet<String>,
@@ -754,11 +946,20 @@ pub(in crate::analysis) struct EffectStateCarrier {
     /// (`receive`, `add`, ...). Used with `binding_untouched_after_owner_call`
     /// (#6579 / #7688 review).
     owner_name: String,
+    /// The probe hands the receiver to a call whose writes were not bounded
+    /// (RIPR-SPEC-0094 Part D, unbounded receiver effect): a whole-object
+    /// equality that only compares projections of a binding refuses.
+    unbounded: bool,
+    /// The resolved callee the owner hands the receiver to; empty when the
+    /// carrier was not established from a strictly resolved callee, which
+    /// keeps the cloned-receipt handoff (#18000) closed for it.
+    callee_name: String,
+    derived_scalar_clone: OnceLock<bool>,
     /// Tokenized test bodies and their lazy initializer indexes, keyed by `(file, start_line, body hash)`.
     test_body_cache: TestBodyCache,
 }
 
-impl EffectStateCarrier {
+impl<'a> EffectStateCarrier<'a> {
     /// #9766: read the trait double that retains a changed call's argument.
     pub(in crate::analysis) fn recording_double(
         probe: &Probe,
@@ -774,7 +975,7 @@ impl EffectStateCarrier {
     fn establish(
         probe: &Probe,
         owner: &FunctionSummary,
-        index: &RustIndex,
+        index: &'a RustIndex,
         workspace_complete: bool,
     ) -> Option<Self> {
         Self::establish_with_methods(
@@ -789,9 +990,31 @@ impl EffectStateCarrier {
     pub(in crate::analysis) fn establish_with_methods(
         probe: &Probe,
         owner: &FunctionSummary,
-        index: &RustIndex,
+        index: &'a RustIndex,
         workspace_complete: bool,
         effect_methods: &EffectMethods<'_>,
+    ) -> Option<Self> {
+        Self::establish_inner(
+            probe,
+            owner,
+            index,
+            workspace_complete,
+            effect_methods,
+            false,
+        )
+    }
+
+    /// `relaxed` skips the gates whose failure only means "the state this
+    /// callee writes is not provably confined to the object" (field types,
+    /// owner reads): the carrier then only decides which compared
+    /// projections read a written field, never that a projection is safe.
+    fn establish_inner(
+        probe: &Probe,
+        owner: &FunctionSummary,
+        index: &'a RustIndex,
+        workspace_complete: bool,
+        effect_methods: &EffectMethods<'_>,
+        relaxed: bool,
     ) -> Option<Self> {
         // An omitted file may hold a same-name method, a `Drop` impl or the
         // self type's definition, so a partial index proves nothing bounded
@@ -823,7 +1046,7 @@ impl EffectStateCarrier {
             local.for_type(self_ty)
         };
         let (callee, callee_name) =
-            resolve_effect_callee(&probe.expression, self_ty, index, &methods)?;
+            resolve_effect_callee(&probe.expression, owner, self_ty, index, &methods)?;
         let (signature, _) = split_signature(callee)?;
         if callee.item.has_self_param {
             if !mut_self_without_return(&signature) {
@@ -837,14 +1060,16 @@ impl EffectStateCarrier {
         // A user `Drop` impl runs on values a collection mutator removes or
         // replaces, so an in-object store may still reach outside the object
         // (#7046 review).
-        if index.functions().iter().any(|function| {
-            function.name == "drop"
-                && matches!(
-                    &function.item.container,
-                    FunctionContainer::TraitImpl { trait_path, .. }
-                        if trait_path.rsplit("::").next() == Some("Drop")
-                )
-        }) {
+        if !relaxed
+            && index.functions().iter().any(|function| {
+                function.name == "drop"
+                    && matches!(
+                        &function.item.container,
+                        FunctionContainer::TraitImpl { trait_path, .. }
+                            if trait_path.rsplit("::").next() == Some("Drop")
+                    )
+            })
+        {
             return None;
         }
         let written_fields = transitive_writes(callee, &methods)?;
@@ -855,36 +1080,73 @@ impl EffectStateCarrier {
         // user type's `push` or `AddAssign` may publish state, so every
         // written field must be declared with std and primitive types only
         // (#7046 review).
-        let field_types = self_type_field_types(self_ty, index)?;
-        if !written_fields.iter().all(|field| {
-            field_types
-                .get(field.as_str())
-                .is_some_and(|ty| std_only_type(ty))
-        }) {
-            return None;
+        if !relaxed {
+            let field_types = self_type_field_types(self_ty, index)?;
+            let shadowed = effect_methods.shadowed_std_names(index)?;
+            if !written_fields.iter().all(|field| {
+                field_types
+                    .get(field.as_str())
+                    .is_some_and(|ty| std_only_type(ty, &shadowed))
+            }) {
+                return None;
+            }
         }
         let reader_methods = reader_methods(&methods, &written_fields);
         // The owner itself may read the written state after the call and
         // move it into a field a whole-object equality does compare
         // (`if self.low_stock.contains(..) { self.log.push(..) }`).
         let owner_uses = function_field_use(owner)?;
-        if owner_uses.whole_self
+        if !relaxed
+            && owner_uses.whole_self
             && (callee.item.has_self_param
                 || !owner_bare_self_only_hands_to_callee(owner, &callee_name))
         {
             return None;
         }
-        if owner_uses
-            .reads
-            .iter()
-            .any(|field| written_fields.contains(field))
-            || owner_uses
-                .self_calls
+        if !relaxed
+            && (owner_uses
+                .reads
                 .iter()
-                .any(|call| *call != callee_name && reader_methods.contains(call))
+                .any(|field| written_fields.contains(field))
+                || owner_uses
+                    .self_calls
+                    .iter()
+                    .any(|call| *call != callee_name && reader_methods.contains(call)))
         {
             return None;
         }
+        let carrier = Self::from_written_fields(
+            owner,
+            self_ty,
+            &methods,
+            written_fields,
+            reader_methods,
+            effect_methods,
+            index,
+        );
+        // The cloned-receipt handoff reads the callee's body under the
+        // strict owner checks above, so a relaxed carrier does not lend it.
+        Some(if relaxed {
+            carrier
+        } else {
+            Self {
+                callee_name,
+                ..carrier
+            }
+        })
+    }
+
+    /// A bounded carrier for `written_fields` of `self_ty`: which methods
+    /// read them, which never do, and the fields its methods touch.
+    fn from_written_fields(
+        owner: &FunctionSummary,
+        self_ty: &str,
+        methods: &SelfTypeMethods<'_>,
+        written_fields: BTreeSet<String>,
+        reader_methods: BTreeSet<String>,
+        effect_methods: &EffectMethods<'_>,
+        index: &'a RustIndex,
+    ) -> Self {
         let self_fields = methods
             .by_name
             .values()
@@ -920,7 +1182,8 @@ impl EffectStateCarrier {
             .cloned()
             .collect();
         let any_method = effect_methods.names(index);
-        Some(Self {
+        Self {
+            index,
             self_ty: self_ty.to_owned(),
             written_fields,
             reader_methods,
@@ -929,8 +1192,251 @@ impl EffectStateCarrier {
             any_method,
             mutating_readers,
             owner_name: owner.name.clone(),
+            unbounded: false,
+            callee_name: String::new(),
+            derived_scalar_clone: OnceLock::new(),
+            test_body_cache: RefCell::new(BTreeMap::new()),
+        }
+    }
+
+    /// The fail-closed reading when `establish_with_methods` could not bound a
+    /// call that hands the receiver to a free or path-qualified function
+    /// (`callee(self)`, `callee(&mut *self)`, `callee(&mut self.field)`,
+    /// `module::callee(self)`): the written fields are unknown, so a
+    /// whole-object equality that compares only projections of a binding
+    /// (`s.history()`, `s.log`) cannot be shown to read what the call wrote.
+    pub(in crate::analysis) fn unbounded_receiver_effect(
+        probe: &Probe,
+        owner: &FunctionSummary,
+        index: &'a RustIndex,
+        workspace_complete: bool,
+        effect_methods: &EffectMethods<'_>,
+    ) -> Option<Self> {
+        if !matches!(
+            probe.family,
+            ProbeFamily::CallDeletion | ProbeFamily::SideEffect
+        ) || !owner.item.has_self_param
+            || !hands_receiver_mutably(&probe.expression)
+        {
+            return None;
+        }
+        // What the owner itself reads of the receiver outside the lending
+        // call: it may carry the written state into a field a projection
+        // does compare (`set_low(&mut self.low, ..); if self.low {
+        // self.log.push(..) }`), so the refusal would withhold true credit
+        // and the Part C reading is kept instead (#6753 review).
+        let owner_uses = owner_field_use_outside(owner, &probe.expression)?;
+        // A resolved callee whose writes are known keeps the field-level
+        // reading (a projection that reads a written field still confirms);
+        // only the unknown-writes case refuses every projection.
+        if let Some(carrier) = Self::establish_inner(
+            probe,
+            owner,
+            index,
+            workspace_complete,
+            effect_methods,
+            true,
+        ) {
+            return (!carrier.owner_reads_written(&owner_uses)).then_some(carrier);
+        }
+        let self_ty = container_self_type(&owner.item.container)?;
+        // A call that lends only fields (`std::mem::take(&mut self.log)`,
+        // `set_low(&mut self.low, ..)`) can write nothing else of the
+        // receiver, so its written state is bounded by those fields whatever
+        // the callee is (#6753 review).
+        if workspace_complete && let Some(fields) = lent_receiver_fields(&probe.expression) {
+            let local;
+            let methods = if std::ptr::eq(effect_methods.index, index) {
+                effect_methods.for_type(self_ty)
+            } else {
+                local = MethodCensus::collect(index);
+                local.for_type(self_ty)
+            };
+            let readers = reader_methods(&methods, &fields);
+            let carrier = Self::from_written_fields(
+                owner,
+                self_ty,
+                &methods,
+                fields,
+                readers,
+                effect_methods,
+                index,
+            );
+            return (!carrier.owner_reads_written(&owner_uses)).then_some(carrier);
+        }
+        // Unknown writes: any receiver state the owner reads may carry them.
+        if owner_uses.whole_self
+            || !owner_uses.reads.is_empty()
+            || !owner_uses.self_calls.is_empty()
+        {
+            return None;
+        }
+        Some(Self {
+            index,
+            self_ty: self_ty.to_owned(),
+            written_fields: BTreeSet::new(),
+            reader_methods: BTreeSet::new(),
+            non_reader_methods: BTreeSet::new(),
+            self_fields: BTreeSet::new(),
+            any_method: Arc::new(BTreeSet::new()),
+            mutating_readers: BTreeSet::new(),
+            owner_name: owner.name.clone(),
+            unbounded: true,
+            callee_name: String::new(),
+            derived_scalar_clone: OnceLock::new(),
             test_body_cache: RefCell::new(BTreeMap::new()),
         })
+    }
+
+    /// Whether the owner, outside the probe call, reads a written field or
+    /// calls a reader of one.
+    fn owner_reads_written(&self, owner_uses: &FieldUse) -> bool {
+        owner_uses.whole_self
+            || owner_uses
+                .reads
+                .iter()
+                .any(|field| self.written_fields.contains(field))
+            || owner_uses
+                .self_calls
+                .iter()
+                .any(|call| self.reader_methods.contains(call))
+    }
+
+    /// Whether every compared operand is a projection of a binding with no
+    /// whole receiver anywhere (`None` when a whole receiver or an unknown
+    /// value may carry the unbounded write).
+    ///
+    /// `at` is the token of `body` whose scope the operand is read in.
+    fn projection_only(
+        &self,
+        tokens: &[Tok],
+        body: &TestBody,
+        depth: usize,
+        at: usize,
+    ) -> Option<bool> {
+        let mut projected = false;
+        let mut resume_at = 0;
+        for (index, token) in tokens.iter().enumerate() {
+            if index < resume_at {
+                continue;
+            }
+            let Tok::Ident(name) = token else { continue };
+            let name = name.as_str();
+            if index > 0 && punct(tokens, index - 1, '.') {
+                continue;
+            }
+            if name == self.self_ty || name == "Self" || name == "self" {
+                return None;
+            }
+            if SHARED_HANDLES.contains(&name) {
+                return None;
+            }
+            if index > 0 && punct(tokens, index - 1, ':') {
+                continue;
+            }
+            if punct(tokens, index + 1, '!') || punct(tokens, index + 1, ':') {
+                continue;
+            }
+            if punct(tokens, index + 1, '(') {
+                let std_call = path_root(tokens, index).is_some_and(|root| {
+                    STD_ROOTS.contains(&root) || STD_VALUE_TYPES.contains(&root)
+                });
+                if KEYWORDS.contains(&name)
+                    || name.starts_with(|c: char| c.is_uppercase())
+                    || std_call
+                {
+                    continue;
+                }
+                if path_root(tokens, index).is_none()
+                    && !(index > 0 && punct(tokens, index - 1, ':'))
+                    && matches!(body.visible_let(name, at), VisibleLet::Unbound)
+                    && self.is_projecting_free_helper(name)
+                {
+                    projected = true;
+                    resume_at = matching_close(tokens, index + 1)?;
+                    continue;
+                }
+                // A free function result may be the receiver itself.
+                return None;
+            }
+            if KEYWORDS.contains(&name)
+                || name.starts_with(|c: char| c.is_uppercase() || c.is_ascii_digit())
+            {
+                continue;
+            }
+            if is_screaming_case(name) {
+                return None;
+            }
+            if punct(tokens, index + 1, '.') {
+                projected = true;
+                continue;
+            }
+            // A bare binding: resolved through the `let` in scope at `at`,
+            // or its single `let` where none is.
+            if depth >= MAX_BINDING_DEPTH {
+                return None;
+            }
+            let (annotation, initializer, bound_at) = match body.visible_let(name, at) {
+                VisibleLet::Bound {
+                    annotation,
+                    initializer,
+                    at,
+                } => (annotation, initializer, at),
+                VisibleLet::Opaque => return None,
+                VisibleLet::Unbound => {
+                    let (annotation, initializer) = body.single_let_initializer(name)?;
+                    (annotation, initializer, at)
+                }
+            };
+            if annotation
+                .iter()
+                .any(|token| matches!(token, Tok::Ident(ty) if *ty == self.self_ty || ty == "Self"))
+            {
+                return None;
+            }
+            if initializer.iter().enumerate().any(|(at, token)| {
+                matches!(token, Tok::Ident(_)) && punct(initializer, at + 1, '!')
+            }) {
+                return None;
+            }
+            projected |= self.projection_only(initializer, body, depth + 1, bound_at)?;
+        }
+        Some(projected)
+    }
+
+    /// Whether `name` is the workspace's one free `fn` of that name and only
+    /// projects the receiver it borrows, away from every field the callee is
+    /// known to write (`fn history_of(s: &Store) -> Vec<Event>
+    /// { s.history().to_vec() }`).
+    fn is_projecting_free_helper(&self, name: &str) -> bool {
+        let mut named = self
+            .index
+            .functions()
+            .iter()
+            .filter(|function| function.name == name);
+        let (Some(helper), None) = (named.next(), named.next()) else {
+            return false;
+        };
+        if helper.item.has_self_param
+            || !matches!(
+                helper.item.container,
+                FunctionContainer::Free | FunctionContainer::Unknown
+            )
+        {
+            return false;
+        }
+        let Some((signature, body)) = split_signature(helper) else {
+            return false;
+        };
+        let Some(param) = projecting_borrow_param(&signature, &body, &self.self_ty) else {
+            return false;
+        };
+        let uses = free_fn_field_use(&body, &param);
+        uses.writes.is_empty()
+            && !uses.whole_self
+            && !uses.opaque
+            && uses.reads.is_disjoint(&self.written_fields)
+            && uses.self_calls.is_disjoint(&self.reader_methods)
     }
 
     fn test_body_cache_key(test: &TestSummary) -> TestBodyCacheKey {
@@ -950,11 +1456,33 @@ impl EffectStateCarrier {
         }
         #[cfg(test)]
         TEST_BODY_TOKENIZE_COUNT.with(|count| count.set(count.get() + 1));
-        let cached = Arc::new(TestBody::new(tokenize(body)));
+        let cached = Arc::new(TestBody::from_source(body));
         self.test_body_cache
             .borrow_mut()
             .insert(key, Arc::clone(&cached));
         cached
+    }
+
+    pub(in crate::analysis) fn observation(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        index: &RustIndex,
+        syntax: &super::owner_pin::OwnerPinSyntax,
+    ) -> EffectObservation {
+        if super::literal_assertion::compares_constant_helper_receipt(
+            test,
+            assertion,
+            &self.self_ty,
+            index,
+            syntax,
+        ) {
+            EffectObservation::ConstantReceipt
+        } else if self.admits(test, assertion) {
+            EffectObservation::Possible
+        } else {
+            EffectObservation::Unconfirmed
+        }
     }
 
     /// Whether `assertion` may observe the written state. Only a whole-object
@@ -963,22 +1491,46 @@ impl EffectStateCarrier {
         if !matches!(assertion.kind, OracleKind::WholeObjectEquality) {
             return true;
         }
-        if !self.owner_binding_untouched_for_assertion(test, assertion) {
-            return false;
-        }
         let body = self.cached_test_body(test);
-        if self.calls_mutating_reader(&body.tokens) {
-            return true;
+        if self.unbounded {
+            return self.owner_binding_untouched_for_assertion(test, assertion)
+                && !self.refuses_unbounded(test, assertion, &body);
         }
-        // An inline format capture (`format!("{inv:?}")`) names its value only
-        // inside the string literal the tokenizer masks.
-        if inline_format_captures(&assertion.text)
-            .into_iter()
-            .any(|name| self.may_carry(&[Tok::Ident(name)], &body, 0))
-        {
-            return true;
+        if self.owner_binding_untouched_for_assertion(test, assertion) {
+            // An inline format capture names its value inside the string
+            // literal masked by the tokenizer.
+            if self.calls_mutating_reader(&body.tokens)
+                || inline_format_captures(&assertion.text)
+                    .into_iter()
+                    .any(|name| self.may_carry(&[Tok::Ident(name)], &body, 0))
+                || self.may_carry(&tokenize(&assertion.text), &body, 0)
+            {
+                return true;
+            }
         }
-        self.may_carry(&tokenize(&assertion.text), &body, 0)
+        body.handoff_observers
+            .get_or_init(|| handoffs::observers(test, self))
+            .get(&assertion.line)
+            .is_some_and(|texts| texts.contains(assertion.text.trim().trim_end_matches(';')))
+    }
+
+    /// An unbounded receiver effect refuses a whole-object equality whose
+    /// operands are all projections of bindings; a whole receiver, an unknown
+    /// binding, a free call or an inline format capture keeps Part C.
+    fn refuses_unbounded(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        body: &TestBody,
+    ) -> bool {
+        let mut tokens = tokenize(&assertion.text);
+        let at = body.position_of(assertion.line.saturating_sub(test.start_line), &tokens);
+        for name in inline_format_captures(&assertion.text) {
+            // `{s:?}` compares the whole value.
+            tokens.push(Tok::Punct(','));
+            tokens.push(Tok::Ident(name));
+        }
+        self.projection_only(&tokens, body, 0, at) == Some(true)
     }
 
     /// #6579 / #7688 review: refuse a whole-object equality when the test
@@ -1108,84 +1660,12 @@ impl EffectStateCarrier {
     /// `Inventory::reorder(&mut inv)`). The owner may be reached indirectly,
     /// so call order is not established and any such call admits.
     fn calls_mutating_reader(&self, test_body: &[Tok]) -> bool {
-        // A `&mut binding` argument hands the receiver to code this scan
-        // does not follow (`restock(&mut inv)` calling `inv.reorder()`),
-        // unless the call is a resolved non-reader of the self type.
-        // A `&mut` borrow anywhere (`let r = &mut inv;`, `vec![&mut inv]`)
-        // or a reassigned binding (`inv = restocked(inv);`) hands the
-        // receiver on the same way (#7046 review).
-        let lends_mut = test_body.iter().enumerate().any(|(index, token)| {
-            *token == Tok::Punct('&')
-                && ident(test_body, index + 1) == Some("mut")
-                && ident(test_body, index + 2).is_some()
-                && !self.lent_to_non_reader(test_body, index)
-        });
-        let reassigns = test_body.iter().enumerate().any(|(index, token)| {
-            matches!(token, Tok::Ident(name) if !KEYWORDS.contains(&name.as_str()))
-                && statement_start(test_body, index)
-                && punct(test_body, index + 1, '=')
-                && !punct(test_body, index + 2, '=')
-        });
-        // A binding passed by value or shared reference to a call
-        // (`publish(&inv)`, `audit.record(inv)`) may reach code that reads
-        // the written field and publishes it (#7046 review); only a resolved
-        // non-reader of the self type is known not to.
-        let passes_binding = test_body.iter().enumerate().any(|(index, token)| {
-            let Tok::Ident(name) = token else {
-                return false;
-            };
-            if KEYWORDS.contains(&name.as_str())
-                || name == "self"
-                || !name.starts_with(|ch: char| ch.is_lowercase() || ch == '_')
-            {
-                return false;
-            }
-            let start = if index > 0 && punct(test_body, index - 1, '&') {
-                index - 1
-            } else {
-                index
-            };
-            start > 0
-                && (punct(test_body, start - 1, '(') || punct(test_body, start - 1, ','))
-                && (punct(test_body, index + 1, ')') || punct(test_body, index + 1, ','))
-                && enclosing_call_open(test_body, index).is_some_and(|open| {
-                    open > 0
-                        && ident(test_body, open - 1).is_some()
-                        && !self.lent_to_non_reader(test_body, index)
-                })
-        });
-        lends_mut
-            || reassigns
-            || passes_binding
-            || test_body.iter().enumerate().any(|(index, token)| {
-                matches!(token, Tok::Ident(name) if self.mutating_readers.contains(name))
-                    && index > 0
-                    && (punct(test_body, index - 1, '.') || punct(test_body, index - 1, ':'))
-                    && punct(test_body, index + 1, '(')
-            })
-    }
-
-    /// Whether the call whose argument list holds `index` is a resolved
-    /// non-reader of the self type (`Inventory::ship(&mut inv, ..)`).
-    fn lent_to_non_reader(&self, tokens: &[Tok], index: usize) -> bool {
-        let mut depth = 0usize;
-        let mut cursor = index;
-        while cursor > 0 {
-            cursor -= 1;
-            match tokens.get(cursor) {
-                Some(Tok::Punct(')')) => depth += 1,
-                Some(Tok::Punct('(')) if depth == 0 => {
-                    return cursor > 0
-                        && ident(tokens, cursor - 1)
-                            .is_some_and(|name| self.non_reader_methods.contains(name))
-                        && path_root(tokens, cursor - 1)
-                            .is_some_and(|root| root == self.self_ty || root == "Self");
-                }
-                Some(Tok::Punct('(')) => depth -= 1,
-                _ => {}
-            }
-        }
-        false
+        test_body.iter().enumerate().any(|(index, token)| {
+            matches!(token, Tok::Ident(name) if self.mutating_readers.contains(name))
+                && index > 0
+                && (punct(test_body, index - 1, '.') || punct(test_body, index - 1, ':'))
+                && punct(test_body, index + 1, '(')
+        })
     }
 
     fn may_carry(&self, tokens: &[Tok], test_body: &TestBody, depth: usize) -> bool {
@@ -1203,7 +1683,9 @@ impl EffectStateCarrier {
                     {
                         return true;
                     }
-                } else if self.written_fields.contains(name) {
+                } else if self.written_fields.contains(name)
+                    && self.field_receiver_may_carry(tokens, index, test_body, depth)
+                {
                     return true;
                 }
                 continue;
@@ -1303,6 +1785,57 @@ impl EffectStateCarrier {
         }
         false
     }
+
+    /// Whether the receiver of a written-field read `root.field` (the field
+    /// token at `index`) may hold the callee's receiver. A field name is no
+    /// identity: `o.log` on `let o = Other { .. }` reads another value's
+    /// field of the same name (#19159). Only a plain let-bound root is
+    /// resolved, through the same initializer reading as a binding root; a
+    /// chained, path, `self` or unresolved receiver may carry.
+    fn field_receiver_may_carry(
+        &self,
+        tokens: &[Tok],
+        index: usize,
+        test_body: &TestBody,
+        depth: usize,
+    ) -> bool {
+        let Some(root_at) = index.checked_sub(2) else {
+            return true;
+        };
+        let Some(root) = ident(tokens, root_at) else {
+            return true;
+        };
+        if root_at > 0 && (punct(tokens, root_at - 1, '.') || punct(tokens, root_at - 1, ':')) {
+            return true;
+        }
+        if root == self.self_ty
+            || root == "Self"
+            || root == "self"
+            || KEYWORDS.contains(&root)
+            || !root.starts_with(|c: char| c.is_lowercase() || c == '_')
+            || depth >= MAX_BINDING_DEPTH
+        {
+            return true;
+        }
+        let Some((annotation, initializer)) = test_body.single_let_initializer(root) else {
+            return true;
+        };
+        if annotation
+            .iter()
+            .any(|token| matches!(token, Tok::Ident(ty) if *ty == self.self_ty || ty == "Self"))
+        {
+            return true;
+        }
+        // A macro may capture the receiver inside a string the tokenizer
+        // masks (`format!("{s:?}")`); `vec!` arguments are ordinary tokens
+        // that the initializer reading below scans.
+        if initializer.iter().enumerate().any(|(at, token)| {
+            matches!(token, Tok::Ident(name) if name != "vec") && punct(initializer, at + 1, '!')
+        }) {
+            return true;
+        }
+        self.may_carry(initializer, test_body, depth + 1)
+    }
 }
 
 /// All-uppercase ASCII identifier with at least one letter (`LOG`, `TABLE`).
@@ -1317,6 +1850,7 @@ fn is_screaming_case(name: &str) -> bool {
 /// Resolve the callee whose effect state the carrier bounds.
 fn resolve_effect_callee<'a>(
     expression: &str,
+    owner: &FunctionSummary,
     self_ty: &str,
     index: &'a RustIndex,
     methods: &SelfTypeMethods<'a>,
@@ -1325,26 +1859,238 @@ fn resolve_effect_callee<'a>(
         let callee = methods.resolve(&name)?;
         return Some((callee, name));
     }
-    let name = free_self_argument_call_name(expression)?;
+    let (name, module_path) = free_self_argument_call(expression)?;
+    // A local binding cannot shadow a path-qualified call (#6753 review).
+    if module_path.is_empty() && owner_shadows_name(owner, &name) {
+        return None;
+    }
+    // A `use .. as name` alias may name another function than the only
+    // definition called `name`, so the name is no identity (#6753 review).
+    // A plain text search: a comment or a longer name only refuses more.
+    let alias = format!("as {name}");
+    if index
+        .files()
+        .values()
+        .any(|facts| facts.data().source.contains(&alias))
+    {
+        return None;
+    }
     let callee = resolve_free_mut_self_callee(&name, self_ty, index, methods)?;
+    if !module_path.is_empty() && !path_names_callee_module(&module_path, callee, &name, index) {
+        return None;
+    }
     Some((callee, name))
 }
 
-/// `callee` for an expression that is exactly `callee(self)` or
-/// `callee(self, ..)`.
-fn free_self_argument_call_name(expression: &str) -> Option<String> {
+/// Whether the owner declares a local `name` (a `let` binding, closure
+/// parameter or nested `fn`) that a bare call could mean instead of the
+/// workspace function.
+fn owner_shadows_name(owner: &FunctionSummary, name: &str) -> bool {
+    let Some((signature, body)) = split_signature(owner) else {
+        return true;
+    };
+    let declares = |tokens: &[Tok]| {
+        tokens.iter().enumerate().any(|(at, token)| {
+            matches!(token, Tok::Ident(found) if found == name)
+                && (at > 0
+                    && matches!(
+                        tokens.get(at - 1),
+                        Some(Tok::Ident(prev)) if prev == "let" || prev == "mut" || prev == "fn"
+                    )
+                    || punct(tokens, at + 1, '|')
+                    || (at > 0 && punct(tokens, at - 1, '|')))
+        })
+    };
+    declares(&body) || declares(&signature)
+}
+
+/// Whether the qualifying path of `module::callee(..)` names the module that
+/// defines the resolved callee, so a same-named function in another crate or
+/// module is not credited (no function of any kind may share the name).
+fn path_names_callee_module(
+    module_path: &[String],
+    callee: &FunctionSummary,
+    name: &str,
+    index: &RustIndex,
+) -> bool {
+    let Some(root) = module_path.first() else {
+        return false;
+    };
+    // `Self::`, `Type::` and trait paths are associated functions.
+    if root.starts_with(|c: char| c.is_uppercase()) || STD_ROOTS.contains(&root.as_str()) {
+        return false;
+    }
+    if index
+        .functions()
+        .iter()
+        .any(|function| function.name == name && function.id.0 != callee.id.0)
+    {
+        return false;
+    }
+    let Some(module) = module_path.last() else {
+        return false;
+    };
+    if matches!(module.as_str(), "crate" | "self" | "super") {
+        return module_path.len() == 1;
+    }
+    let stem = callee.file.file_stem().and_then(|stem| stem.to_str());
+    let dir = callee
+        .file
+        .parent()
+        .and_then(|parent| parent.file_name())
+        .and_then(|dir| dir.to_str());
+    let file_module = match stem {
+        Some("mod" | "lib" | "main") => dir,
+        other => other,
+    };
+    if file_module == Some(module.as_str()) {
+        return true;
+    }
+    // An inline `mod module { .. }` in the callee's own file.
+    index.files().get(&callee.file).is_some_and(|facts| {
+        let tokens = tokenize(&facts.source);
+        tokens.windows(3).any(|window| {
+            window[0] == Tok::Ident("mod".to_string())
+                && window[1] == Tok::Ident(module.clone())
+                && window[2] == Tok::Punct('{')
+        })
+    })
+}
+
+/// `(callee, module path)` for an expression that is exactly
+/// `callee(self)`, `callee(&mut *self, ..)` or `module::callee(self, ..)`.
+fn free_self_argument_call(expression: &str) -> Option<(String, Vec<String>)> {
     let trimmed = expression.trim().trim_end_matches(';').trim_end();
     let tokens = tokenize(trimmed);
-    if ident(&tokens, 0) == Some("self") || !punct(&tokens, 1, '(') {
+    let mut index = 0;
+    let mut path = Vec::new();
+    loop {
+        let segment = ident(&tokens, index)?;
+        // `self.callee(..)` is a method call; `self::callee(..)` is a path.
+        if segment == "self" && index == 0 && !punct(&tokens, index + 1, ':') {
+            return None;
+        }
+        if punct(&tokens, index + 1, ':') && punct(&tokens, index + 2, ':') {
+            path.push(segment.to_string());
+            index += 3;
+            continue;
+        }
+        if !punct(&tokens, index + 1, '(') {
+            return None;
+        }
+        let close = matching_close(&tokens, index + 1)?;
+        if close + 1 != tokens.len() {
+            return None;
+        }
+        let args = &tokens[index + 2..close];
+        return first_arg_is_receiver(args).then(|| (segment.to_string(), path));
+    }
+}
+
+/// The owner's receiver use after the probe call (the call's own tokens,
+/// such as `&mut self.low`, are not counted): only a later read can carry
+/// the call's write into another field within one invocation. In an owner
+/// with a loop an earlier read may run after the call too, so the whole body
+/// apart from the call counts. `None` when the owner has no parsable body or
+/// the call is not found in it.
+fn owner_field_use_outside(owner: &FunctionSummary, expression: &str) -> Option<FieldUse> {
+    let (_, body) = split_signature(owner)?;
+    let call = tokenize(expression.trim().trim_end_matches(';').trim_end());
+    if call.is_empty() {
         return None;
     }
-    let name = ident(&tokens, 0)?;
-    let close = matching_close(&tokens, 1)?;
-    if close + 1 != tokens.len() {
+    let at = body
+        .windows(call.len())
+        .position(|window| window == call.as_slice())?;
+    let loops = body.iter().any(|token| {
+        matches!(token, Tok::Ident(word) if matches!(word.as_str(), "loop" | "while" | "for"))
+    });
+    let mut rest = if loops {
+        body[..at].to_vec()
+    } else {
+        Vec::new()
+    };
+    rest.extend_from_slice(&body[at + call.len()..]);
+    Some(scan_field_use(&rest, "self"))
+}
+
+/// Whether the expression is a non-method call that lends the receiver for
+/// mutation: a bare `self` argument, `&mut self`, `&mut *self` or
+/// `&mut self.field`, anywhere in its argument list.
+fn hands_receiver_mutably(expression: &str) -> bool {
+    receiver_lends(expression).is_some_and(|lends| !lends.is_empty())
+}
+
+/// The fields a call lends when every receiver lend is `&mut self.field`
+/// (`None` when it lends the whole receiver or is no lending call).
+fn lent_receiver_fields(expression: &str) -> Option<BTreeSet<String>> {
+    let lends = receiver_lends(expression)?;
+    if lends.is_empty() {
         return None;
     }
-    let args = &tokens[2..close];
-    (args.first() == Some(&Tok::Ident("self".to_string()))).then(|| name.to_string())
+    lends.into_iter().collect()
+}
+
+/// Every receiver lend of a non-method call: `Some(field)` for
+/// `&mut self.field` and `None` for the whole receiver (`self`, `&mut self`,
+/// `&mut *self`, `&mut self.method()`). `None` overall for no call.
+fn receiver_lends(expression: &str) -> Option<Vec<Option<String>>> {
+    let trimmed = expression.trim().trim_end_matches(';').trim_end();
+    let tokens = tokenize(trimmed);
+    let method_on_self = ident(&tokens, 0) == Some("self") && !punct(&tokens, 1, ':');
+    if method_on_self || tokens.contains(&Tok::Punct('?')) {
+        return None;
+    }
+    let open = tokens.iter().position(|token| *token == Tok::Punct('('))?;
+    if open == 0 || !matches!(tokens.first(), Some(Tok::Ident(_))) {
+        return None;
+    }
+    // A method on another binding (`sink.record(self)`) is not a free
+    // function and its receiver's own state may record the effect; a
+    // turbofish (`f::<T>(self)`) or macro wrapper (`dbg!(f(self))`) still is
+    // a free call (#6753 review).
+    if tokens[..open].contains(&Tok::Punct('.')) {
+        return None;
+    }
+    let mut lends = Vec::new();
+    for (at, token) in tokens.iter().enumerate().skip(open + 1) {
+        if *token != Tok::Ident("self".to_string()) {
+            continue;
+        }
+        let mut before = at;
+        while before > 0 && punct(&tokens, before - 1, '*') {
+            before -= 1;
+        }
+        let borrowed_mut = before >= 2
+            && ident(&tokens, before - 1) == Some("mut")
+            && punct(&tokens, before - 2, '&');
+        let bare = before > 0
+            && (punct(&tokens, before - 1, '(') || punct(&tokens, before - 1, ','))
+            && (punct(&tokens, at + 1, ',') || punct(&tokens, at + 1, ')'));
+        if bare {
+            lends.push(None);
+        } else if borrowed_mut {
+            let field = (punct(&tokens, at + 1, '.') && !punct(&tokens, at + 3, '('))
+                .then(|| ident(&tokens, at + 2))
+                .flatten()
+                .map(str::to_string);
+            lends.push(field);
+        }
+    }
+    Some(lends)
+}
+
+/// Whether the first argument is the receiver itself: `self`, `&mut self` or
+/// `&mut *self`, followed by `,` or the end of the arguments.
+fn first_arg_is_receiver(args: &[Tok]) -> bool {
+    let mut at = 0;
+    if punct(args, at, '&') && ident(args, at + 1) == Some("mut") {
+        at += 2;
+        if punct(args, at, '*') {
+            at += 1;
+        }
+    }
+    ident(args, at) == Some("self") && (at + 1 == args.len() || punct(args, at + 1, ','))
 }
 
 fn resolve_free_mut_self_callee<'a>(
@@ -1475,7 +2221,10 @@ fn owner_bare_self_only_hands_to_callee(owner: &FunctionSummary, callee_name: &s
         None => return false,
     };
     for (index, token) in body.iter().enumerate() {
-        if !matches!(token, Tok::Ident(name) if name == "self") || punct(&body, index + 1, '.') {
+        if !matches!(token, Tok::Ident(name) if name == "self")
+            || punct(&body, index + 1, '.')
+            || (punct(&body, index + 1, ':') && punct(&body, index + 2, ':'))
+        {
             continue;
         }
         if !self_argument_hands_to_callee(&body, index, callee_name) {
@@ -1496,8 +2245,7 @@ fn self_argument_hands_to_callee(body: &[Tok], index: usize, callee_name: &str) 
     let Some(close) = matching_close(body, open) else {
         return false;
     };
-    let args = &body[open + 1..close];
-    args.first() == Some(&Tok::Ident("self".to_string()))
+    first_arg_is_receiver(&body[open + 1..close])
 }
 
 fn transitive_writes(

@@ -1023,15 +1023,20 @@ pub(crate) fn source_may_hold_rust_tests(source: &str) -> bool {
         let Some(attribute) = line.strip_prefix("#[").or_else(|| line.strip_prefix("#![")) else {
             return false;
         };
-        attribute
-            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-            .any(|token| {
-                token == "test"
-                    || token.starts_with("test_")
-                    || token == "rstest"
-                    || token == "quickcheck"
-            })
+        mentions_rust_test_marker(attribute)
     })
+}
+
+/// Conservative token check. A mention may withhold first-test guidance,
+/// but never establishes a runnable test or credits a test with reach.
+pub(crate) fn mentions_rust_test_marker(text: &str) -> bool {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .any(|token| {
+            token == "test"
+                || token.starts_with("test_")
+                || token == "rstest"
+                || token == "quickcheck"
+        })
 }
 
 #[cfg(test)]

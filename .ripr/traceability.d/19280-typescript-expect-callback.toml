@@ -1,0 +1,10 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_uninvoked_expect.rs::value_matchers_do_not_invoke_inline_functions",
+  "crates/ripr/tests/typescript_uninvoked_expect.rs::only_executed_calls_can_supply_an_observation",
+  "crates/ripr/tests/typescript_uninvoked_expect.rs::throwing_and_unknown_matchers_keep_their_call_paths",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/oracle/unused_callback.rs::mask_unused_callbacks",
+]

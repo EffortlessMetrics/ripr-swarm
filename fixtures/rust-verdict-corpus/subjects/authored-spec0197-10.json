@@ -1,0 +1,17 @@
+{
+  "subject_id": "authored-spec0197-10",
+  "origin": "authored",
+  "version_label": "authored 2026-12-21 for RIPR-SPEC-0197 example 10, a literal-row for_each table (#14215, #20011)",
+  "license": "MIT OR Apache-2.0",
+  "shared_corpus": null,
+  "retained_files": [
+    {
+      "path": "Cargo.toml",
+      "sha256": "4b19644aa557707dab9594003412400cba229d80160ba78d25e837c91c7905a3"
+    },
+    {
+      "path": "src/lib.rs",
+      "sha256": "727499f47a3717ead45fc43fdc4bb95137fd57970ecadbb6723edea1c9a66247"
+    }
+  ]
+}

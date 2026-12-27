@@ -1,0 +1,22 @@
+# Registers CommonJS prototype-assigned instance methods (#17565) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/prototype_methods_tests.rs::prototype_method_is_an_instance_method_of_the_whole_export_constructor",
+  "crates/ripr/src/analysis/language/typescript/prototype_methods_tests.rs::named_commonjs_export_of_the_constructor_keeps_its_prototype_methods",
+  "crates/ripr/src/analysis/language/typescript/prototype_methods_tests.rs::prototype_method_that_may_not_reach_the_instance_stays_a_disclosed_gap",
+  "fixtures/javascript_prototype_method_exposed",
+  "fixtures/javascript_prototype_method_other_method_control",
+  "fixtures/javascript_prototype_method_typeof_control",
+  "fixtures/javascript_prototype_method_instance_shadow_partial",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/prototype_methods.rs",
+  "crates/ripr/src/analysis/language/typescript/owners.rs",
+]
+fixtures = [
+  "fixtures/javascript_prototype_method_exposed",
+  "fixtures/javascript_prototype_method_other_method_control",
+  "fixtures/javascript_prototype_method_typeof_control",
+  "fixtures/javascript_prototype_method_instance_shadow_partial",
+]

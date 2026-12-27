@@ -79,6 +79,37 @@ pub(super) fn a_standard_trait_method_may_take_the_call(
         && !every_method_call_borrows_its_receiver(&masked, name, kind)
 }
 
+/// Whether an inherent method of a primitive self type takes the test's
+/// method calls of the owner's name (#17944 review). `impl Magnitude for i32
+/// { fn abs(&self) }` can be the only indexed `abs`, yet `7i32.abs()` runs
+/// `i32::abs`: method probing finds an inherent method before any trait
+/// method at the same step, and `i32::abs(self)` sits at the first. Only a
+/// call through the owner's trait path (`Magnitude::abs(&7i32)`) keeps the
+/// relation.
+pub(super) fn a_primitive_inherent_method_may_take_the_call(
+    test: &TestSummary,
+    owner: &FunctionSummary,
+    owner_name: &str,
+) -> bool {
+    let crate::analysis::facts::FunctionContainer::TraitImpl { self_ty, .. } =
+        &owner.item.container
+    else {
+        return false;
+    };
+    if !owner.item.has_self_param
+        || !super::compact_impl_type_name(self_ty)
+            .is_some_and(|ty| super::is_primitive_type_qualifier(&ty))
+        || !super::trait_receiver::a_primitive_inherent_method_names_the_method(owner_name)
+    {
+        return false;
+    }
+    let Some(owner_trait) = owner_trait_name(&owner.id.0) else {
+        return true;
+    };
+    let masked = crate::analysis::extract::mask_comments_and_strings(&test.body);
+    !calls_through_the_trait_path(&masked, owner_name, &owner_trait)
+}
+
 /// Standard trait methods taking `self` by value, by the trait's last path
 /// segment. A workspace type reaches several through blanket impls (`Into`,
 /// `TryInto`, `IntoIterator` for an `Iterator`), which the index never sees.

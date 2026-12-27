@@ -1,0 +1,12 @@
+# Registers the twin history restart at an unconditional full rewrite (#19220) under RIPR-SPEC-0228.
+[[extend]]
+id = "RIPR-SPEC-0228"
+tests = [
+  "crates/ripr/tests/collection_read_non_discriminating.rs::twin_history_edges_getter_chain_guard_and_same_line",
+]
+fixtures = [
+  "fixtures/rust_twin_collection_read_cleared_rerun",
+]
+code = [
+  "crates/ripr/src/analysis/classify/reveal.rs",
+]

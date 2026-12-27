@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! A conftest fixture that returns a fresh literal-built instance of the
 //! method owner's class resolves the `unresolved_pytest_fixture` limit
 //! (#9619, `py-fixtures-deposit`). Every other fixture shape, and any way the
@@ -480,9 +481,17 @@ fn a_partly_parsed_or_unread_conftest_keeps_the_limit() -> Result<(), String> {
         }
     }
     attach_fixture_defs(&mut tests, &defs);
-    mark_isolated_fixture_defs(&mut tests, &defs, &side, |conftest| {
-        conftest == Path::new("conftest.py")
-    });
+    mark_isolated_fixture_defs(
+        &mut tests,
+        &defs,
+        &side,
+        |conftest| conftest == Path::new("conftest.py"),
+        |file| {
+            files
+                .iter()
+                .find_map(|(path, source)| (Path::new(path) == file).then_some(*source))
+        },
+    );
     let finding = classify_change(
         Path::new("shop/__init__.py"),
         6,

@@ -27,9 +27,10 @@ const BY_VALUE_TYPES: &[&str] = &[
 /// `skip`th of the test's eager calls of it whose readable arguments `pins`
 /// accepts (an unrelated earlier call such as `check(0, 0)` does not hide a
 /// later one, and the caller moves past a call a later gate refuses), or `None` when the helper does not compare two distinct
-/// plain parameters of one by-value type, or no call qualifies. An argument that is a plain identifier is
-/// read through its one `let` ([`bound_owner_initializer`]): bound once,
-/// immutable, in the test's own block, and used only by this call.
+/// plain parameters of one by-value type, or no call qualifies. Boolean
+/// literals stay literals; another plain identifier is read through its one
+/// `let` ([`bound_owner_initializer`]): bound once, immutable, in the test's
+/// own block, and used only by this call.
 pub(super) fn substituted_operands(
     test: &TestSummary,
     loan: &HelperLoan,
@@ -65,7 +66,9 @@ pub(super) fn substituted_operands(
             }
             let read = |at: usize| -> Option<String> {
                 let argument = arguments.get(at)?.trim();
-                if is_plain_identifier(argument) {
+                if matches!(argument, "true" | "false") {
+                    Some(argument.to_string())
+                } else if is_plain_identifier(argument) {
                     bound_owner_initializer(test, argument, owner)
                         .map(|init| init.trim().to_string())
                 } else {
@@ -107,7 +110,7 @@ fn parameter_types(helper: &str, name: &str) -> Option<Vec<String>> {
 }
 
 /// The argument texts of the one call statement `text` holds when that
-/// statement is exactly `name(..);`.
+/// statement is exactly `name(..);` or the propagated form `name(..)?;`.
 fn call_arguments(text: &str, name: &str) -> Option<Vec<String>> {
     let parse = parse_clean_source_file(&format!("fn ripr_call() {{ {} }}", text.trim()))?;
     let function = parse
@@ -121,8 +124,13 @@ fn call_arguments(text: &str, name: &str) -> Option<Vec<String>> {
     else {
         return None;
     };
-    let ast::Expr::CallExpr(call) = statement.expr()? else {
-        return None;
+    let call = match statement.expr()? {
+        ast::Expr::CallExpr(call) => call,
+        ast::Expr::TryExpr(try_expr) => match try_expr.expr()? {
+            ast::Expr::CallExpr(call) => call,
+            _ => return None,
+        },
+        _ => return None,
     };
     let ast::Expr::PathExpr(callee) = call.expr()? else {
         return None;

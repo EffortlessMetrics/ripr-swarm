@@ -18,10 +18,9 @@ pub(crate) fn corpus_path() -> PathBuf {
     workspace_root().join(CORPUS_RELATIVE)
 }
 
-pub(crate) const REQUIRED_FAMILY_IDS: [&str; 6] = [
+pub(crate) const REQUIRED_FAMILY_IDS: [&str; 5] = [
     "repository_file_facts",
     "full_classified_seam_records",
-    "compact_classified_seam_records",
     "sharded_classified_records_and_shard_set_metadata",
     "file_fact_inventory_admission_metadata",
     "corpus_fingerprint_mapping_envelope",

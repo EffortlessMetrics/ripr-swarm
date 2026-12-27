@@ -1,0 +1,1 @@
+crates/ripr/src/lsp/watched_source_drift/tests.rs|Command::new|1|lsp-committed-source-fifo-19221|#19221: unit test runs `mkfifo` (Unix-only) in a unique temp dir to prove the committed-source drift read refuses a FIFO without opening it. No shell or network.

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! A one-`return` owner read through a chain of one-`return` callers that a
 //! test pins (#9226): credited only when the pinned assertion holds with the
 //! old body and fails with the new one, through model callables only.
@@ -28,11 +29,11 @@ pub(super) fn classify(
     old: &str,
     new: &str,
 ) -> Result<Finding, String> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|err| format!("system time: {err}"))?
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!("ripr-call-chain-{}-{nanos}", std::process::id()));
+    let dir = tempfile::Builder::new()
+        .prefix("ripr-call-chain-")
+        .tempdir()
+        .map_err(|err| format!("create temp dir: {err}"))?;
+    let root = dir.path().to_path_buf();
     for (path, text) in files {
         write_file(&root.join(path), text)?;
     }
@@ -49,6 +50,8 @@ pub(super) fn classify(
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -66,9 +69,9 @@ pub(super) fn classify(
         }],
     }];
     let result = PythonAdapter.analyze_diff(&options, &OraclePolicy::default(), &changed);
-    let cleanup = std::fs::remove_dir_all(&root);
+    let cleanup = dir.close();
     let result = result?;
-    cleanup.map_err(|err| format!("remove_dir_all({}): {err}", root.display()))?;
+    cleanup.map_err(|err| format!("remove temp dir({}): {err}", root.display()))?;
     let [finding] = result.findings.as_slice() else {
         return Err(format!(
             "expected one finding, got {}",

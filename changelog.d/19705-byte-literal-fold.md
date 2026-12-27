@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- A Rust test that calls the changed function with a byte literal, such as `digit(b'3')`, no longer reads `exposed` when old and new return the same value at every asserted input; it stays `weakly_exposed` like the same test written with `digit(51)`. A function that uses a byte literal itself, such as `b - b'0'`, now reads `exposed` when a test asserts an input that separates the versions (#19705).

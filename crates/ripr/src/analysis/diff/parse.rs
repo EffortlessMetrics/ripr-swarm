@@ -31,7 +31,7 @@ mod hunk_kani;
 /// Raised to 10,000 with the adapter's memory guard once its time bound moved
 /// to the separate narrowing threshold (`RIPR_DIFF_NARROW_INDEX_FILES`).
 const DEFAULT_DIFF_FILE_LIMIT: usize = 10_000;
-const DIFF_FILE_LIMIT_ENV: &str = "RIPR_MAX_DIFF_INDEX_FILES";
+use crate::diff_scope_guard::DIFF_INDEX_FILE_LIMIT_ENV as DIFF_FILE_LIMIT_ENV;
 
 /// Default language-neutral ceiling on the added plus removed source lines the
 /// parser retains as `ChangedLine` payloads (#2398). The file-count bound
@@ -41,7 +41,7 @@ const DIFF_FILE_LIMIT_ENV: &str = "RIPR_MAX_DIFF_INDEX_FILES";
 /// (`RIPR_MAX_DIFF_CHANGED_{RUST,PYTHON,TYPESCRIPT}_LINES`, 2,000 by default),
 /// which stay independently in force.
 pub(crate) const DEFAULT_DIFF_CHANGED_LINE_LIMIT: usize = 100_000;
-pub(crate) const DIFF_CHANGED_LINE_LIMIT_ENV: &str = "RIPR_MAX_DIFF_CHANGED_LINES";
+pub(crate) use crate::diff_scope_guard::DIFF_CHANGED_LINE_LIMIT_ENV;
 
 /// The effective changed-line ceiling. An invalid value (non-numeric, zero,
 /// non-UTF-8) is an error through the shared positive-limit policy, never an
@@ -102,6 +102,7 @@ pub(crate) fn parse_unified_diff_bounded_scoped_core(
 }
 
 /// String compatibility wrapper around [`parse_unified_diff_bounded_scoped_core`].
+#[cfg(test)]
 pub(crate) fn parse_unified_diff_bounded_scoped(
     input: &str,
     keep: impl Fn(&Path) -> bool,

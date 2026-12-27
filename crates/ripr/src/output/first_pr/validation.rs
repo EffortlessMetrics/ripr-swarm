@@ -3,7 +3,6 @@ use super::{
     start_here_output_state_is_known, string_path,
 };
 use serde_json::Value;
-use std::fs;
 use std::path::Path;
 
 /// Carried display commands may name a physical root that no longer belongs
@@ -84,7 +83,7 @@ pub(super) fn validate_start_here_packet(
     markdown_path: &Path,
     command: &str,
 ) -> Result<Value, String> {
-    let text = fs::read_to_string(json_path)
+    let text = crate::bounded_input::read_repository_artifact(json_path)
         .map_err(|err| format!("missing or unreadable {}: {err}; regenerate the input with the command that wrote it, then rerun", json_path.display()))?;
     let packet: Value = serde_json::from_str(&text)
         .map_err(|err| format!("{} is not valid JSON: {err}; regenerate the input with the command that wrote it, then rerun", json_path.display()))?;
