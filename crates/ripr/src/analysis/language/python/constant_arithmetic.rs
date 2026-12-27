@@ -535,7 +535,8 @@ fn runs_unread_code(test: &PythonTest, read: bool) -> bool {
 
 /// Whether the test's file wrote every call of a helper into its tests and no
 /// import of another test file names this file or a `*test*` folder it is in:
-/// such a file may call the helper with an input of its own.
+/// such a file may call the helper with an input of its own. A file without a
+/// read test has no entry here and is not seen (RIPR-SPEC-0028).
 fn reads_its_helpers_whole(test: &PythonTest, all_tests: &[PythonTest]) -> bool {
     if test.constant_rebinding.names_outside_read_helpers.is_none() {
         return false;
@@ -549,7 +550,7 @@ fn reads_its_helpers_whole(test: &PythonTest, all_tests: &[PythonTest]) -> bool 
         .filter(|part| part.contains("test"))
         .collect();
     own.extend(test.file.file_stem().and_then(|stem| stem.to_str()));
-    // The tests of a file stand together and share one list.
+    // The tests of a file share one list, and most stand together.
     all_tests
         .chunk_by(|one, next| one.file == next.file)
         .filter_map(|tests| tests.first())

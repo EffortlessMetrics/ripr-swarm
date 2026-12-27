@@ -3322,7 +3322,10 @@ file did, or when another test file may call it: an import statement of that
 file, at any depth, names this file or a folder of its path that has `test` in
 its name. A helper handed on another way, by a support module elsewhere, a
 `conftest.py` of a sibling folder or a module imported by a string, is not seen,
-and an input passed there is missed.
+and neither is a test file in which RIPR reads no test of its own (its only test
+stands under `if`, is made by a call, or is inherited). An input passed there is
+missed, so the change reads `weakly_exposed`: chosen over an `exposed` for every
+helper whose inputs cannot tell the versions apart.
 
 A helper in another file (#9419), a helper with control flow, and a helper that
 returns a value (related through #15350) are not inlined.
