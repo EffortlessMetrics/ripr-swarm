@@ -49,6 +49,9 @@ pub(super) struct GuardedArmGap {
     /// The changed line sits in a clause no input can run (an `else` behind
     /// a `try` body that always returns), so no test input is missing.
     pub(super) no_input_runs: bool,
+    /// A related call was set aside because it raises before the changed line
+    /// (`raising_calls.rs`, #21846).
+    pub(super) some_call_raises: bool,
 }
 
 /// Evidence that a changed line sits inside guarding arm(s) no strong
@@ -585,6 +588,7 @@ fn guarded_arm_gap(
         reason,
         chained_receiver: false,
         no_input_runs: false,
+        some_call_raises: !raising_lines.is_empty(),
     })
 }
 

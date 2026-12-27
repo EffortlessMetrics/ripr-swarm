@@ -3635,6 +3635,12 @@ fn classify_change_for_owner_inner<'a>(
                 .is_some_and(|gap| gap.no_input_runs)
         {
             "Related tests reach the changed owner, but the changed line sits in a clause that runs under no input.".to_string()
+        } else if guarded_arm_downgraded
+            && guarded_arm_gap
+                .as_ref()
+                .is_some_and(|gap| gap.some_call_raises)
+        {
+            "Related tests reach the changed owner, but every strong related test call provably fails the guarding arm or raises above it, so the changed line never executes under an observed input.".to_string()
         } else if guarded_arm_downgraded {
             "Related tests reach the changed owner, but every strong related test call provably fails the guarding arm, so the changed line never executes under an observed input.".to_string()
         } else if term_downgraded {

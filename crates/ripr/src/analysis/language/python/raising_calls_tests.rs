@@ -137,7 +137,7 @@ fn a_raising_call_beside_an_unread_path_keeps_credit() -> Result<(), String> {
         "\n\ndef test_larger():\n    assert size_of(9, 5)\n",
         "\n\ndef test_larger():\n    pytest.raises(ValueError, size_of, 9, 5)\n",
         "\n\ndef test_larger():\n    [pytest.raises(ValueError, size_of, 9, 5)]\n",
-        "\n\ndef test_larger():\n    pytest.raises(TypeError, other, 9)\n    [pytest.raises(ValueError, size_of, 9, 5)]\n",
+        "\n\ndef test_larger():\n    pytest.raises(TypeError, other, 'size_of')\n    [pytest.raises(ValueError, size_of, 9, 5)]\n",
         "    assert size_of(4, 5) == 4\n\n\ndef larger(size):\n    return size_of(size, 5)\n\n\ndef test_larger():\n    assert larger(9) == 7\n",
     ] {
         assert_class(
@@ -180,6 +180,18 @@ fn a_test_of_another_function_is_read_when_it_stays_apart() -> Result<(), String
         ),
         (
             "def other(size):\n    return other.__globals__['size_of'](size, 5)\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "def other(size):\n    from service import run\n    return run(size)\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "def other(size):\n    import math\n    return math.floor(size) - 2\n",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "def other(size):\n    return pkgutil.resolve_name('m.size_of')(size, 5)\n",
             ExposureClass::Exposed,
         ),
         (

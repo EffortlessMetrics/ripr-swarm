@@ -102,7 +102,8 @@ bind:
   reads as it does without the raising call, as every reading of this rule does
   (#22016).
   A test of another function of the module is accepted when nothing that
-  function names leads back to the owner. A decorated owner (other than
+  function names leads back to the owner and nothing on the way imports from
+  outside the standard library. A decorated owner (other than
   `staticmethod` and `classmethod`), a `raises` block nested in the test's own
   `try` or `with`, a bare `raises`, and a call that raises for any other reason
   (`int("a")` above the line) keep the existing verdict.

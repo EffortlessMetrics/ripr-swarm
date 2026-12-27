@@ -40,7 +40,7 @@ Static exposure
 
 Evidence
   - reach yes: 1 related Python test(s) found for owner `clamp`
-  - infection weak: Related tests reach the changed owner, but every strong related test call provably fails the guarding arm, so the changed line never executes under an observed input
+  - infection weak: Related tests reach the changed owner, but every strong related test call provably fails the guarding arm or raises above it, so the changed line never executes under an observed input
   - propagation yes: Changed Python return value is already at the owner output boundary
   - observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)
   - discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior

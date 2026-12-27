@@ -45,7 +45,7 @@ Start here:
   Next step — Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `n > top`
   Evidence: reach yes · infection weak · propagation yes · observation yes · assertion weak
     - reach yes: 1 related Python test(s) found for owner `clamp`
-    - infection weak: Related tests reach the changed owner, but every strong related test call provably fails the guarding arm, so the changed line never executes under an observed…
+    - infection weak: Related tests reach the changed owner, but every strong related test call provably fails the guarding arm or raises above it, so the changed line never executes…
     - 7 more detail line(s) in --format human-full
 
 Next: drill into the top finding:

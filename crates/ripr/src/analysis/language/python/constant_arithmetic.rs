@@ -513,7 +513,9 @@ fn paths_enumerated(
                                 assertion
                                     .callable_call
                                     .as_deref()
-                                    .is_some_and(|call| names_word(call, &owner.name))
+                                    .and_then(|call| call.split_once('('))
+                                    .and_then(|(callee, _)| callee.rsplit('.').next())
+                                    .is_some_and(|callee| callee.trim() == owner.name)
                             })
                             .count()
                     } else {
@@ -935,8 +937,10 @@ fn import_bound_names(tokens: &[Tok]) -> Vec<&str> {
 
 /// The top-level functions of a module that cannot lead back to `owner`: no
 /// statement they name, directly or through others, names it. A statement that
-/// uses `global` or looks names up at run time may reach anything, and a string
-/// that spells a name counts as the name (`__globals__["months"]`).
+/// uses `global`, looks names up at run time or imports from outside the
+/// standard library may reach anything (`from service import run`, where `run`
+/// calls the owner). A word of a string counts as a name
+/// (`resolve_name("m.months")`).
 fn functions_apart_from(source: &str, owner: &str) -> Vec<String> {
     const BY_NAME: [&str; 7] = [
         "eval", "exec", "getattr", "globals", "locals", "setattr", "vars",
@@ -948,6 +952,7 @@ fn functions_apart_from(source: &str, owner: &str) -> Vec<String> {
     let mut spelled: Vec<HashSet<String>> = vec![HashSet::new(); module.body.len()];
     // Tokens and statements both come in source order.
     let mut at = 0;
+    let mut line: Vec<Tok> = Vec::new();
     for result in lex(source, Mode::Module) {
         let Ok((tok, range)) = result else {
             return Vec::new();
@@ -962,6 +967,14 @@ fn functions_apart_from(source: &str, owner: &str) -> Vec<String> {
         let Some(names) = spelled.get_mut(at) else {
             break;
         };
+        if matches!(tok, Tok::Newline | Tok::Semi | Tok::Colon) {
+            line.clear();
+        } else if !matches!(tok, Tok::Indent | Tok::Dedent) {
+            line.push(tok.clone());
+            if imports_beyond_stdlib(&line) {
+                names.insert(owner.to_string());
+            }
+        }
         match tok {
             Tok::Name { name } => {
                 if BY_NAME.contains(&name.as_str()) {
@@ -972,16 +985,12 @@ fn functions_apart_from(source: &str, owner: &str) -> Vec<String> {
             Tok::Global => {
                 names.insert(owner.to_string());
             }
-            // An f-string is one token; its fields hold code.
-            Tok::String { value, kind, .. } if kind.is_any_fstring() => {
+            Tok::String { value, .. } => {
                 names.extend(
                     value
                         .split(|c: char| !(c.is_alphanumeric() || c == '_'))
                         .map(str::to_string),
                 );
-            }
-            Tok::String { value, .. } => {
-                names.insert(value);
             }
             _ => {}
         }
@@ -1029,10 +1038,18 @@ fn functions_apart_from(source: &str, owner: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether `text` spells `word` as a whole identifier.
-fn names_word(text: &str, word: &str) -> bool {
-    text.split(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .any(|part| part == word)
+/// Whether the last token of `line`, the tokens of a statement so far, names a
+/// module outside the standard library that the statement imports: `service` in
+/// `import os, service`, `from service import` or `from .service import`.
+fn imports_beyond_stdlib(line: &[Tok]) -> bool {
+    match line {
+        [Tok::From, Tok::Dot | Tok::Ellipsis] => true,
+        [Tok::From, Tok::Name { name }] => !names_stdlib_module(name),
+        [Tok::Import, .., Tok::Comma, Tok::Name { name }] | [Tok::Import, Tok::Name { name }] => {
+            !names_stdlib_module(name)
+        }
+        _ => false,
+    }
 }
 
 /// What a test may do besides calling the owner, for [`owner_calls_all_read`].
