@@ -401,12 +401,15 @@ impl Walk {
     fn element_at(&self, (parameter, view): Origin, index: &ast::Expr) -> Option<Origin> {
         let whole = matches!(view, View::Text | View::Chars | View::Bytes);
         let element = match index {
-            // A slice may leave the very character out. Only `[..]` keeps
-            // all of it, and `rest = &rest[1..]` is a cursor that moves on.
+            // A slice may leave the very character out. Only `[..]` keeps all
+            // of it, and `rest = &rest[1..]` in a loop is a cursor that
+            // moves on.
             ast::Expr::RangeExpr(range)
                 if (whole || view == View::Part)
-                    && (parameter.is_none()
-                        || (range.start().is_none() && range.end().is_none())) =>
+                    && range.end().is_none()
+                    && (range.start().is_none()
+                        || (parameter.is_none()
+                            && loops_around(range.syntax()).next().is_some())) =>
             {
                 View::Part
             }
@@ -732,7 +735,7 @@ fn only_read(path: &ast::PathExpr) -> bool {
                 return true;
             }
         } else if let Some(call) = ast::MethodCallExpr::cast(parent.clone()) {
-            if is_place && !call.name_ref().is_some_and(|name| reads(&name.text())) {
+            if is_place && !call.name_ref().is_some_and(|name| reads(name.text())) {
                 return false;
             }
             is_place = false;

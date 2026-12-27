@@ -1,4 +1,5 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::classify::text_boundary"))]
+use super::checked::checked_arguments;
 use super::origin::{Position, text_origin};
 use super::{changed_characters, character, holding_text};
 use crate::analysis::rust_index::summarize_file;
@@ -278,6 +279,21 @@ fn an_operand_from_elsewhere_has_no_text_origin() {
         ("s: &str", "for c in s.bytes().skip(1) { ? }", "c"),
         // A slice or an index range that may leave the character out.
         ("s: &str", "for c in s[2..].bytes() { ? }", "c"),
+        (
+            "s: &str",
+            "let mut t = s; if t.len() > 1 { t = &t[1..t.len() - 1]; } for c in t.bytes() { ? }",
+            "c",
+        ),
+        (
+            "s: &str",
+            "let mut t = s; if t.len() > 1 { t = &t[1..]; } for c in t.bytes() { ? }",
+            "c",
+        ),
+        (
+            "s: &str",
+            "let mut t = s; loop { t = &t[..n]; for c in t.bytes() { ? } }",
+            "c",
+        ),
         ("s: &str", "for c in s[..1].bytes() { ? }", "c"),
         (
             "s: &str",
@@ -330,4 +346,51 @@ fn a_walk_over_many_rebindings_ends() {
         origin("s: &str", "let v = s.as_bytes();", "v[0]"),
         Some(Position::Byte(0))
     );
+}
+
+/// What the checked calls of `owner` in `test` pass to its parameter `s`.
+fn checked(owner: &str, test: &str) -> Option<Vec<String>> {
+    let source = format!("{owner}\n#[test]\n{test}\n");
+    let file = summarize_file(PathBuf::from("src/lib.rs"), source);
+    let owner = file
+        .functions
+        .iter()
+        .find(|function| function.name == "f")?;
+    checked_arguments(file.tests.first()?, owner, "s")
+}
+
+#[test]
+fn only_a_checked_call_gives_its_text() {
+    let free = "fn f(s: &str) -> usize { s.len() }";
+    let labelled = "fn f(s: &str, label: &str) -> usize { s.len() }";
+    let method = "impl P { fn f(&self, s: &str) -> usize { s.len() } }";
+    for (owner, body, expected) in [
+        (free, r#"assert_eq!(f("9"), 1);"#, &[r#""9""#][..]),
+        (free, r#"assert_eq!(1, f("9",), "why {}", 2);"#, &[r#""9""#]),
+        (free, r#"let n = f("9"); assert_eq!(n, 1);"#, &[r#""9""#]),
+        (free, r#"assert!(matches!(f("9"), 1));"#, &[r#""9""#]),
+        (labelled, r#"assert_eq!(f("9", "a"), 1);"#, &[r#""9""#]),
+        (method, r#"assert_eq!(P.f("9"), 1);"#, &[r#""9""#]),
+        // Nothing checks the call.
+        (free, r#"f("9"); assert_eq!(1 + 1, 2);"#, &[]),
+        (free, r#"let n = f("9"); assert_eq!(1 + 1, 2);"#, &[]),
+        (free, r#"assert_eq!(1 + 1, 2, "{}", f("9"));"#, &[]),
+        (free, r#"assert_eq!(1, show!(f("9")));"#, &[]),
+        // The assertion reads another value of that name.
+        (free, r#"let n = f("9"); assert_eq!(r.n, 1);"#, &[]),
+        (free, r#"let n = f("9"); assert_eq!(R { n: 1 }, r);"#, &[]),
+        (free, r#"let n = f("9"); let n = 1; assert_eq!(n, 1);"#, &[]),
+        (free, r#"let mut n = f("9"); n = 1; assert_eq!(n, 1);"#, &[]),
+        // Another function of that name.
+        (free, r#"assert_eq!(p.f("9"), 1);"#, &[]),
+        (method, r#"assert_eq!(f("9"), 1);"#, &[]),
+        (labelled, r#"assert_eq!(f("9"), 1);"#, &[]),
+        (free, r#"assert_eq!(f("9", "a"), 1);"#, &[]),
+    ] {
+        let test = format!("fn t() {{ {body} }}");
+        let expected = expected.iter().map(|text| (*text).to_string()).collect();
+        assert_eq!(checked(owner, &test), Some(expected), "{body}");
+    }
+    let skipped = "#[ignore]\nfn t() { assert_eq!(f(\"9\"), 1); }";
+    assert_eq!(checked(free, skipped), None);
 }

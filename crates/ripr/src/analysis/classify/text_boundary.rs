@@ -286,7 +286,7 @@ fn text_literal(expr: ast::Expr) -> Option<ast::Literal> {
         ast::Expr::RefExpr(reference) => text_literal(reference.expr()?),
         ast::Expr::MethodCallExpr(call) => {
             let keeps_text = matches!(
-                &*call.name_ref()?.text(),
+                call.name_ref()?.text(),
                 "as_bytes" | "as_ref" | "as_str" | "into" | "to_owned" | "to_string" | "to_vec"
             );
             let bare = call.arg_list()?.args().next().is_none();

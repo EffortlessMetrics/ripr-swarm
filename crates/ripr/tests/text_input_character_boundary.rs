@@ -128,6 +128,12 @@ fn a_text_holding_the_changed_character_is_not_a_missing_input() -> Result<(), S
             infect.summary
         );
         assert!(!asks_for_boundary(&finding), "{:?}", finding.missing);
+        // The operand is a character of the text, so it is not called unknown.
+        assert!(
+            !infect.summary.contains("boundary operand"),
+            "{}",
+            infect.summary
+        );
         // The text shows no more than that: the loop may stop before it.
         assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
     }
