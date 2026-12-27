@@ -43,7 +43,7 @@ fn assertion_form(
         // equality (`expect(...).rejects.toBe("x")`).
         (matcher, None) if matcher.starts_with("to") => ThrowsAdviceForm::Jest,
         (matcher, Some(rendered))
-            if matcher.starts_with("to") && rendered.starts_with("expect(...).rejects.") =>
+            if matcher.starts_with("to") && rendered_call_is_jest_rejection(rendered) =>
         {
             ThrowsAdviceForm::Jest
         }

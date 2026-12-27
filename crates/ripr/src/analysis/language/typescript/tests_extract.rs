@@ -7,6 +7,15 @@ use super::registration_tables::{
 };
 use super::*;
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "policy:6453-activation-projection: shared witness integration follows in #6391"
+    )
+)]
+pub(super) mod activation;
+
 #[path = "tests_extract_inline_loader.rs"]
 mod inline_loader;
 
@@ -1933,8 +1942,9 @@ fn identifier_in_text(text: &str, word: &str) -> bool {
     text.match_indices(word).any(|(idx, _)| {
         let before = text[..idx].chars().next_back();
         let after = text[idx + word.len()..].chars().next();
-        !before.is_some_and(|ch| ch.is_alphanumeric() || ch == '_' || ch == '$')
-            && !after.is_some_and(|ch| ch.is_alphanumeric() || ch == '_' || ch == '$')
+        !before.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$')
+            && !after
+                .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$')
     })
 }
 
@@ -1944,7 +1954,9 @@ fn member_use_in_text(text: &str, name: &str) -> bool {
     text.match_indices(name).any(|(idx, _)| {
         let before = text[..idx].chars().next_back();
         text[idx + name.len()..].starts_with('.')
-            && !before.is_some_and(|ch| ch.is_alphanumeric() || ch == '_' || ch == '$' || ch == '.')
+            && !before.is_some_and(|ch| {
+                crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$' || ch == '.'
+            })
     })
 }
 
@@ -2775,7 +2787,7 @@ fn default_member_only_locals(imports: &[TypeScriptImport], code: &str) -> Vec<(
     if file_is_opaque(code) {
         return Vec::new();
     }
-    let ident = |ch: char| ch == '_' || ch == '$' || ch.is_alphanumeric();
+    let ident = |ch: char| ch == '_' || ch == '$' || crate::analysis::is_name_letter(ch);
     let mut pairs = Vec::new();
     for import in imports
         .iter()
@@ -2859,7 +2871,7 @@ fn namespace_member_call_locals(
         "++", "--", "+=", "-=", "*=", "/=", "%=", "**=", "<<=", ">>=", ">>>=", "&=", "|=", "^=",
         "&&=", "||=", "??=",
     ];
-    let ident = |ch: char| ch == '_' || ch == '$' || ch.is_alphanumeric();
+    let ident = |ch: char| ch == '_' || ch == '$' || crate::analysis::is_name_letter(ch);
     let mut pairs = Vec::new();
     for import in imports
         .iter()
@@ -3097,7 +3109,7 @@ fn mock_spread_sources(statements: &[Statement<'_>], code: &str) -> Vec<(String,
         .chars()
         .flat_map(|c| std::iter::repeat_n(if c.is_ascii() { c } else { '_' }, c.len_utf8()))
         .collect();
-    let masked = ts_mask_literals_and_comments(&widened);
+    let masked = super::classifier::ts_mask_keeping_byte_offsets(&widened);
     if file_is_opaque(code) || masked.len() != code.len() {
         return Vec::new();
     }
@@ -3359,8 +3371,9 @@ pub(super) fn word_occurrences<'a>(
     code: &'a str,
     identifier: &'a str,
 ) -> impl Iterator<Item = usize> + 'a {
-    let word =
-        |ch: Option<char>| ch.is_some_and(|ch| ch == '_' || ch == '$' || ch.is_alphanumeric());
+    let word = |ch: Option<char>| {
+        ch.is_some_and(|ch| ch == '_' || ch == '$' || crate::analysis::is_name_letter(ch))
+    };
     code.match_indices(identifier).filter_map(move |(at, _)| {
         let before = code[..at].chars().next_back();
         let after = code[at + identifier.len()..].chars().next();
@@ -3374,7 +3387,7 @@ pub(super) fn word_occurrences<'a>(
 fn is_direct_call(code: &str, at: usize, name: &str) -> bool {
     let before = code[..at].trim_end();
     let declares = before.strip_suffix("function").is_some_and(|rest| {
-        !rest.ends_with(|ch: char| ch == '_' || ch == '$' || ch.is_alphanumeric())
+        !rest.ends_with(|ch: char| ch == '_' || ch == '$' || crate::analysis::is_name_letter(ch))
     });
     !before.ends_with(['.', '#', '*']) && !declares && code[at + name.len()..].starts_with('(')
 }
@@ -3388,7 +3401,7 @@ pub(super) fn identifier_occurrences<'a>(
         let before = code[..at].chars().next_back();
         let after = code[at + identifier.len()..].chars().next();
         let word = |ch: Option<char>| {
-            ch.is_some_and(|ch| ch == '_' || ch == '$' || ch.is_ascii_alphanumeric())
+            ch.is_some_and(|ch| ch == '_' || ch == '$' || crate::analysis::is_name_letter(ch))
         };
         let member =
             code[..at].trim_end().ends_with('.') && !code[..at].trim_end().ends_with("...");
@@ -3411,7 +3424,7 @@ fn is_plain_read(code: &str, at: usize, identifier: &str) -> bool {
         // replaces a method as surely as `cart.total = ...`.
         loop {
             let end = member
-                .find(|ch: char| !(ch == '_' || ch == '$' || ch.is_ascii_alphanumeric()))
+                .find(|ch: char| !(ch == '_' || ch == '$' || crate::analysis::is_name_letter(ch)))
                 .unwrap_or(member.len());
             let rest = member[end..].trim_start();
             match rest.strip_prefix("?.").or_else(|| rest.strip_prefix('.')) {
@@ -3455,7 +3468,9 @@ fn declared_names(code: &str) -> Vec<String> {
             identifier_occurrences(code, keyword).filter_map(move |at| {
                 let rest = code[at + keyword.len()..].trim_start();
                 let end = rest
-                    .find(|ch: char| !(ch == '_' || ch == '$' || ch.is_ascii_alphanumeric()))
+                    .find(|ch: char| {
+                        !(ch == '_' || ch == '$' || crate::analysis::is_name_letter(ch))
+                    })
                     .unwrap_or(rest.len());
                 (end > 0).then(|| rest[..end].to_string())
             })
@@ -3524,7 +3539,7 @@ fn global_object_member(before: &str) -> bool {
         .any(|name| {
             receiver.strip_suffix(name).is_some_and(|head| {
                 !head.ends_with(|ch: char| {
-                    ch.is_alphanumeric() || ch == '_' || ch == '$' || ch == '.'
+                    crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$' || ch == '.'
                 })
             })
         })
@@ -3603,7 +3618,9 @@ fn wrapped_write(before: &str, rest: &str) -> bool {
     }
     ["of", "in"].iter().any(|keyword| {
         rest.strip_prefix(keyword).is_some_and(|tail| {
-            !tail.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_' || ch == '$')
+            !tail.starts_with(|ch: char| {
+                crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$'
+            })
         })
     })
 }
@@ -3630,17 +3647,16 @@ pub(crate) fn function_declaration_names(text: &str) -> Vec<(String, usize)> {
     while let Some(found) = text[from..].find("function") {
         let start = from + found;
         from = start + "function".len();
-        let boundary_before = text[..start]
-            .chars()
-            .next_back()
-            .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_' || ch == '$' || ch == '.'));
+        let boundary_before = text[..start].chars().next_back().is_none_or(|ch| {
+            !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$' || ch == '.')
+        });
         if !boundary_before {
             continue;
         }
         let rest = text[from..].trim_start_matches(|ch: char| ch.is_whitespace() || ch == '*');
         let name_start = text.len() - rest.len();
         let length = rest
-            .find(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$'))
+            .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$'))
             .unwrap_or(rest.len());
         if length > 0 && name_start > from {
             names.push((rest[..length].to_string(), name_start));
@@ -3658,10 +3674,56 @@ pub(crate) fn identifier_written_in(text: &str, identifier: &str) -> bool {
 
 /// `true` when the strict scan ([`strict_identifier_writes`]) may write
 /// `identifier`.
+///
+/// A file is asked once for each class, base class and method it declares, so
+/// the names it writes are kept for the last few texts this thread asked about
+/// (#11613).
 pub(crate) fn identifier_written_strictly(text: &str, identifier: &str) -> bool {
-    strict_identifier_writes(text)
-        .iter()
-        .any(|(name, _)| name == identifier)
+    if text.len() < WRITTEN_NAMES_MEMO_MIN_BYTES {
+        return strict_identifier_writes(text)
+            .iter()
+            .any(|(name, _)| name == identifier);
+    }
+    WRITTEN_NAMES_MEMO.with(|memo| {
+        let mut memo = memo.borrow_mut();
+        let entry = match memo.iter().position(|(known, _)| **known == *text) {
+            Some(at) => memo.remove(at),
+            None => {
+                let names = strict_identifier_writes(text)
+                    .into_iter()
+                    .map(|(name, _)| name)
+                    .collect();
+                if memo.len() >= WRITTEN_NAMES_MEMO_TEXTS {
+                    memo.remove(0);
+                }
+                (Box::from(text), names)
+            }
+        };
+        let written = entry.1.contains(identifier);
+        memo.push(entry);
+        written
+    })
+}
+
+/// Below this size a scan is as cheap as finding the text in the memo.
+const WRITTEN_NAMES_MEMO_MIN_BYTES: usize = 256;
+/// One file is asked about as written and with its comments or strings blanked.
+const WRITTEN_NAMES_MEMO_TEXTS: usize = 4;
+
+type WrittenNames = (Box<str>, std::collections::HashSet<String>);
+
+thread_local! {
+    /// The strictly written names of recent texts, least recently asked first.
+    static WRITTEN_NAMES_MEMO: std::cell::RefCell<Vec<WrittenNames>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    #[cfg(test)]
+    static WRITE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Test witness: whole-text write scans this thread ran since the last call.
+#[cfg(test)]
+pub(crate) fn take_write_scans() -> usize {
+    WRITE_SCANS.with(|scans| scans.replace(0))
 }
 
 /// Every identifier `text` may write, with its byte offset: an assignment
@@ -3685,6 +3747,8 @@ pub(crate) fn strict_identifier_writes(text: &str) -> Vec<(String, usize)> {
 }
 
 fn scan_writes(text: &str, strict: bool) -> Vec<(String, usize)> {
+    #[cfg(test)]
+    WRITE_SCANS.with(|scans| scans.set(scans.get() + 1));
     let text = blank_byte_order_marks(text);
     let text = text.as_ref();
     let destructured = destructuring_ranges(text);
@@ -3700,7 +3764,7 @@ fn scan_writes(text: &str, strict: bool) -> Vec<(String, usize)> {
         }
         let start = index;
         while let Some(ch) = text[index..].chars().next() {
-            if !(ch == '_' || ch == '$' || ch.is_alphanumeric()) {
+            if !(ch == '_' || ch == '$' || crate::analysis::is_name_letter(ch)) {
                 break;
             }
             index += ch.len_utf8();
@@ -4326,7 +4390,7 @@ fn function_used_only_as_test_callback(source: &str, name: &str) -> bool {
     if source.contains("\\u") {
         return false;
     }
-    let word = |ch: char| ch == '_' || ch == '$' || ch.is_alphanumeric();
+    let word = |ch: char| ch == '_' || ch == '$' || crate::analysis::is_name_letter(ch);
     let mut declarations = 0;
     for at in word_occurrences(source, name) {
         let before = source[..at].trim_end();
@@ -4351,7 +4415,7 @@ fn function_used_only_as_test_callback(source: &str, name: &str) -> bool {
 /// `.only`, `.concurrent`, `.sequential`), the position of a registration
 /// callback. A title with an escape or a template substitution is not read.
 fn follows_test_title(before: &str) -> bool {
-    let word = |ch: char| ch == '_' || ch == '$' || ch.is_alphanumeric();
+    let word = |ch: char| ch == '_' || ch == '$' || crate::analysis::is_name_letter(ch);
     let trailing_word = |text: &str| -> (usize, bool) {
         let start = text
             .char_indices()
@@ -5173,7 +5237,9 @@ fn body_calls_context_skip(text: &str, context: &str) -> bool {
             let before_ok = masked
                 .get(..at)
                 .and_then(|head| head.chars().next_back())
-                .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_' || ch == '$' || ch == '.'));
+                .is_none_or(|ch| {
+                    !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$' || ch == '.')
+                });
             let after = masked.get(at + needle.len()..).unwrap_or_default();
             before_ok
                 && after.trim_start().starts_with('(')
@@ -5234,7 +5300,7 @@ pub(super) fn mask_comments_and_strings_text(text: &str) -> String {
 /// parameter list rebinds `context`.
 fn nested_rebinding_bodies(masked: &str, context: &str) -> Vec<std::ops::Range<usize>> {
     let bytes = masked.as_bytes();
-    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
+    let is_ident = |b: u8| (b.is_ascii_alphanumeric() || !b.is_ascii()) || b == b'_' || b == b'$';
     let mut ranges = Vec::new();
     let mut first = true;
     for (at, _) in masked.match_indices(context) {
@@ -5256,7 +5322,7 @@ fn nested_rebinding_bodies(masked: &str, context: &str) -> Vec<std::ops::Range<u
             && !masked[..head - 5]
                 .chars()
                 .next_back()
-                .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$')
+                .is_some_and(|c| crate::analysis::is_name_letter(c) || c == '_' || c == '$')
         {
             head -= 5;
             while head > 0 && bytes[head - 1].is_ascii_whitespace() {

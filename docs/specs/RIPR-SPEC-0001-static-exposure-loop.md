@@ -960,7 +960,11 @@ branches, short-circuit operands, message arguments, bound or computed inputs,
 early returns and any extra owner reference leave the input set unresolved. The
 literal's length is its element count, the call's source and line are the
 witness, and the table gates above (unique free owner, eager path, admitted
-assertion context) still apply.
+assertion context) still apply. In this direct-call form the argument
+may also be exactly `&Vec::new()` or `&vec![]`, length zero (#6501). No indexed
+file may then declare a name `Vec`, or a macro named `vec`, respectively.
+Capacity, repeat or non-empty constructors, qualified or generic paths, `&mut`
+borrows and bound values are not read as empty.
 
 One bounded cardinality family reads a direct immutable slice parameter's
 `.len()` compared with a plain decimal integer. Every reach-bearing related
@@ -1217,7 +1221,13 @@ below. Then:
   index does not reach. Any other shape, a single call it cannot read, or a
   call that does hold every guard on the boundary leaves the reading as it
   was, so the rule never adds credit and never touches a call it has not
-  read. Like every reading, it sees only indexed files: a test target in a
+  read. The whole-repo seam reading that `ripr repair` and the repo
+  views use applies the same rule to the comparison's own seam (#20231): a
+  seam has no old operator, so either direction of the boundary is read,
+  and a boundary row that another operand decides no longer counts as a
+  test that notices the boundary there either. It acts only when a related
+  test call passes the boundary value; a suite with no such call keeps its
+  missing boundary value. Like every reading, it sees only indexed files: a test target in a
   file the workspace walk leaves out (a generated file, a configured
   exclusion, an ignored directory such as `tests/fixtures/`, a symlink, a
   path outside the packages) is not seen, nor is a macro defined in another

@@ -41,6 +41,7 @@ import {
   topLimitationNextStep,
   topLimitationReportLines
 } from './statusPlainLanguage';
+import { isFileNotFound, readReportFile } from './reportFile';
 import {
   validateFirstPrPacket,
   firstPrSummaryPacket,
@@ -465,6 +466,7 @@ interface StartRepairAction {
 export interface RiprLanguageClient {
   onNotification(method: string, handler: (params: unknown) => void): vscode.Disposable;
   sendRequest(method: string, params: unknown): Promise<unknown>;
+  sendNotification?(method: string, params: unknown): Promise<void>;
   setTrace(trace: Trace): void;
   start(): Promise<void>;
   stop(): Promise<void>;
@@ -559,7 +561,7 @@ const defaultRuntime: RiprClientRuntime = {
         )
       : new LanguageClient('ripr', 'ripr', serverOptions, clientOptions),
   createFileSystemWatcher: (pattern) => vscode.workspace.createFileSystemWatcher(pattern),
-  readFile: readOptionalFile,
+  readFile: readReportFile,
   fileExists: fileExistsOnDisk,
   openFileInEditor: openFileInVsCodeEditor,
   runRipr,
@@ -1021,7 +1023,11 @@ export class RiprClientController {
     const fileWatcher = this.runtime.createFileSystemWatcher(
       new vscode.RelativePattern(workspaceRoot, '**/{Cargo.toml,ripr.toml}')
     );
-    clientOptions.synchronize = { configurationSection: 'ripr', fileEvents: fileWatcher };
+    // No `configurationSection`: the library's own listener would send
+    // didChangeConfiguration to a client a restart-triggering change is
+    // about to stop, and report the failed send as an error popup.
+    // notifyConfigurationChanged() owns that notification.
+    clientOptions.synchronize = { fileEvents: fileWatcher };
     const registrations: vscode.Disposable[] = [fileWatcher];
     let client: RiprLanguageClient;
     try {
@@ -1108,6 +1114,9 @@ export class RiprClientController {
       this.output.appendLine('ripr server start completed but stop() ran during startup; aborting setup.');
       return;
     }
+    // A settings change that landed during start() may have missed the
+    // server's first configuration pull; ask it to pull again.
+    void this.notifyConfigurationChanged();
     await this.refreshSetupStatusFiles();
     if (this.startGeneration !== startGeneration) {
       return;
@@ -1137,6 +1146,32 @@ export class RiprClientController {
     this.resetCrashRecoveryForExplicitRestart();
     await this.stop();
     await this.start();
+  }
+
+  /**
+   * Tell the running server that `ripr.*` settings changed, so it pulls them
+   * again. Callers must not call this for a change that restarts the server:
+   * the replacement session reads the settings when it starts.
+   */
+  async notifyConfigurationChanged(): Promise<void> {
+    const client = this.client;
+    if (!client?.sendNotification || this.stoppingClient
+      || (client.state !== undefined && client.state !== State.Running)) {
+      return;
+    }
+    const resource = this.workspaceRoot ? vscode.Uri.file(this.workspaceRoot) : undefined;
+    try {
+      await client.sendNotification('workspace/didChangeConfiguration', {
+        settings: { ripr: vscode.workspace.getConfiguration(undefined, resource).get('ripr') }
+      });
+    } catch (error) {
+      // A stop or restart that overtook the send makes it moot.
+      if (this.client !== client || this.stoppingClient) {
+        return;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      this.output.appendLine(`ripr could not send the changed settings to the server: ${message}`);
+    }
   }
 
   /**
@@ -2286,6 +2321,14 @@ export class RiprClientController {
       this.runtime.showInformationMessage('ripr diagnostics refresh requires a running server.');
       return;
     }
+    // A stopped client can stay bound after the crash circuit opens (#15303);
+    // a request to it can only fail, so name the command that helps (#21109).
+    if (!this.clientIsActivelyRunning(client)) {
+      this.warnWithOutput(
+        'ripr could not refresh diagnostics: the server is not running. Run ripr: Restart Server, then try again.'
+      );
+      return;
+    }
     // #8733: the server answers `ripr.refresh` only after the accepted
     // refresh finishes, which can sit pending for the rest of a long
     // analysis; tie immediate feedback to the gesture so the recovery
@@ -2565,11 +2608,12 @@ export class RiprClientController {
       case 'failed':
         this.updateStatus({
           kind: 'analysisFailed',
-          summary: 'ripr analysis failed; last-known-good evidence is retained.',
+          // #21109: before the first completed analysis there is nothing to retain.
+          summary: status.snapshot_id
+            ? 'ripr analysis failed; last-known-good evidence is retained.'
+            : 'ripr analysis failed; no analysis of this workspace has completed yet.',
           detail: `${analysisStatusDetail(status)}\n${failureMessage}${retained}`,
-          nextStep: isBaseUnresolvableFailure(failure?.kind, failureMessage)
-            ? 'Set ripr.baseRef to a ref this repository has (for example main), then run ripr: Refresh Full Analysis.'
-            : `Run ${retry} to retry the saved-workspace analysis.`
+          nextStep: failedAnalysisNextStep(failure, failureMessage, retry)
         });
         return;
       case 'cancelled':
@@ -4134,6 +4178,26 @@ function isBaseUnresolvableFailure(kind: unknown, message: string): boolean {
 }
 
 /**
+ * The next step after a failed analysis (#21109). The server names one that
+ * can work in this repository, because it has the Git facts. Without it (an
+ * older server, or facts that name none) the client names no branch: `main`
+ * may not exist here.
+ */
+function failedAnalysisNextStep(
+  failure: Record<string, unknown> | undefined,
+  failureMessage: string,
+  retry: string
+): string {
+  const step = typeof failure?.next_step === 'string' ? failure.next_step.trim() : '';
+  if (step) {
+    return `${step} Then run ${retry}.`;
+  }
+  return isBaseUnresolvableFailure(failure?.kind, failureMessage)
+    ? `Set ripr.baseRef to a ref this repository has (git branch --all lists them), then run ${retry}.`
+    : `Run ${retry} to retry the saved-workspace analysis.`;
+}
+
+/**
  * One typed per-component outcome record from the server's
  * `ripr/analysisStatus` payload (#5004). The shape is the server's authority
  * (`crates/ripr/src/lsp/component_outcome.rs::status_payload`); the client
@@ -5205,22 +5269,6 @@ async function fileExistsOnDisk(filePath: string): Promise<boolean> {
     }
     throw error;
   }
-}
-
-async function readOptionalFile(filePath: string): Promise<string | undefined> {
-  try {
-    return await fs.readFile(filePath, 'utf8');
-  } catch (error) {
-    if (isFileNotFound(error)) {
-      return undefined;
-    }
-    throw error;
-  }
-}
-
-function isFileNotFound(error: unknown): boolean {
-  return typeof error === 'object' && error !== null && 'code' in error
-    && (error as { code?: unknown }).code === 'ENOENT';
 }
 
 function parseFirstUsefulAction(

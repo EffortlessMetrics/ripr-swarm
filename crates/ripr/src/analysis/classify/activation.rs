@@ -1039,7 +1039,7 @@ fn observed_discriminator_values(
     // #17955: a call whose literal arguments take an earlier return never
     // evaluates the changed comparison, so it is no boundary row.
     let call_values =
-        earlier_exit::reaching_rows(owner, owner_source, probe.location.line, call_values);
+        earlier_exit::reaching_rows(owner, owner_source, probe.location.line, call_values, index);
     let closed_form = admits_closed_form(
         owner,
         probe,
@@ -6387,6 +6387,28 @@ fn unresolved_boundary_input(
             );
         }
         return Some(match unknown_operands {
+            // #20297: a loop makes this value anew on each pass, so no
+            // literal test input sits on either side of the boundary.
+            [unmapped] if loop_operand::operand_is_loop_bound(&owner.body, unmapped) => format!(
+                "boundary operand `{unmapped}` is {} in `{}` and changes on each pass, which ripr does not follow, so it cannot tell which side of the boundary a test reaches",
+                loop_operand::LOOP_BOUND_MARK,
+                owner.name
+            ),
+            _ if unknown_operands
+                .iter()
+                .any(|operand| loop_operand::operand_is_loop_bound(&owner.body, operand)) =>
+            {
+                format!(
+                    "boundary operands {} read a value {} in `{}` that changes on each pass, which ripr does not follow, so it cannot tell which side of the boundary a test reaches",
+                    unknown_operands
+                        .iter()
+                        .map(|operand| format!("`{operand}`"))
+                        .collect::<Vec<_>>()
+                        .join(" and "),
+                    loop_operand::LOOP_BOUND_MARK,
+                    owner.name
+                )
+            }
             [unmapped] => format!(
                 "boundary operand `{unmapped}` is a local or computed value ripr cannot map to the related tests' inputs, so it cannot tell which side of the boundary a test reaches"
             ),
@@ -8025,6 +8047,9 @@ pub(super) fn rebound_scan(
     module_resolved: &dyn Fn(&std::path::Path, usize, &str) -> bool,
 ) -> ReboundSites {
     let mut found = ReboundSites::default();
+    // #11613: a file whose text a stored scan holds is not parsed again, so
+    // a repeat check after an edit reads the edited files.
+    let reuse = super::owner_pin::stored_macro_scans(index);
     for (path, file) in index.files().iter() {
         if file
             .macro_candidates
@@ -8033,7 +8058,8 @@ pub(super) fn rebound_scan(
         {
             continue;
         }
-        for (_, site) in crate::analysis::syntax::trusted_macro_binding_sites(
+        for (_, site) in super::owner_pin::stored_macro_binding_sites(
+            reuse.as_deref(),
             &file.source,
             index.macro_scope_crates(),
             names,
@@ -12334,9 +12360,9 @@ fn top_level_pattern(argument: &str) -> &str {
 /// `self` or path roots.
 fn pattern_bindings(pattern: &str) -> Vec<String> {
     pattern
-        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
         .filter(|word| {
-            word.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+            word.starts_with(|c: char| crate::analysis::starts_value_name(c) || c == '_')
                 && !matches!(*word, "_" | "ref" | "mut" | "self" | "crate" | "super")
         })
         .map(str::to_string)
@@ -15083,6 +15109,7 @@ fn looks_like_builder_method(line: &str) -> bool {
 }
 
 mod earlier_exit;
+pub(in crate::analysis::classify) mod loop_operand;
 mod unread_argument;
 pub(in crate::analysis) use unread_argument::definite_unread_argument_reason;
 

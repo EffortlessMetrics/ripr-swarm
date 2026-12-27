@@ -717,6 +717,112 @@ pub(super) fn is_generated_state_machine_limit(limit: &PythonStaticLimit) -> boo
         && limit.evidence.contains(GENERATED_MACHINE_EVIDENCE_MARKER)
 }
 
+/// A method that a later statement of its class body always replaces (#21803).
+/// The caller asks only for a finding an assertion would credit: that call ran
+/// the later version.
+pub(super) fn replaced_method_limit(owner: &PythonOwner) -> Option<PythonStaticLimit> {
+    owner
+        .class_facts
+        .replaced_in_class
+        .then(|| PythonStaticLimit {
+            kind: StaticLimitKind::UnsupportedSyntax,
+            evidence: format!(
+                "static_limit unsupported_syntax: a later statement of the class body replaces `{}`",
+                owner.qualified_name
+            ),
+            missing: format!(
+                "Static limit `unsupported_syntax`: a later statement of the class body binds the name of `{}` again, so a call by that name runs the later version. Check that a test runs the changed one.",
+                owner.qualified_name
+            ),
+        })
+}
+
+/// A method that another branch of the class body also defines (#21803). A
+/// related test reaches the name, not necessarily the changed definition.
+pub(super) fn other_branch_method_limit(owner: &PythonOwner) -> Option<PythonStaticLimit> {
+    owner
+        .class_facts
+        .other_branch_defines
+        .then(|| PythonStaticLimit {
+            kind: StaticLimitKind::UnsupportedSyntax,
+            evidence: format!(
+                "static_limit unsupported_syntax: another branch of the class body also defines `{}`",
+                owner.qualified_name
+            ),
+            missing: format!(
+                "Static limit `unsupported_syntax`: another branch of the class body also defines `{}`, and the preview adapter does not decide which definition the tests run. Check that a test runs the changed one.",
+                owner.qualified_name
+            ),
+        })
+}
+
+/// A method whose `def` the class body may skip, credited by an assertion that
+/// a missing method or a fallback that raises would not fail (#21803): the
+/// call sits in a `try`, the test asks `hasattr` first, or something outside
+/// the class body may supply the name.
+pub(super) fn skipped_method_limit(
+    owner: &PythonOwner,
+    credited: Option<&CreditedAssertion>,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+) -> Option<PythonStaticLimit> {
+    let credited = credited.filter(|_| owner.class_facts.definition_may_be_skipped)?;
+    if owner.class_facts.another_source_may_supply {
+        return Some(PythonStaticLimit {
+            kind: StaticLimitKind::UnsupportedSyntax,
+            evidence: format!(
+                "static_limit unsupported_syntax: the class body may skip `{}`, and a base class or an outside assignment may supply it",
+                owner.qualified_name
+            ),
+            missing: format!(
+                "Static limit `unsupported_syntax`: `{}` is defined in one branch of the class body, and when that branch does not run a base class, `__getattr__`, a class decorator or a later assignment may supply the method. Check that the test runs the changed one.",
+                owner.qualified_name
+            ),
+        });
+    }
+    related_candidates
+        .iter()
+        .map(|candidate| candidate.test)
+        .find(|test| test.name == credited.test_name && test.file == credited.test_file)
+        .filter(|test| tolerates_a_failed_call(&test.body_text, &credited.text))
+        .map(|test| PythonStaticLimit {
+            kind: StaticLimitKind::UnsupportedSyntax,
+            evidence: format!(
+                "static_limit unsupported_syntax: the class body may skip `{}`, and test `{}` may pass without it",
+                owner.qualified_name, test.name
+            ),
+            missing: format!(
+                "Static limit `unsupported_syntax`: `{}` is defined in one branch of the class body, and test `{}` may also pass when that branch does not run. Check that the test runs the changed method.",
+                owner.qualified_name, test.name
+            ),
+        })
+}
+
+/// Whether the lines up to `assertion` can absorb an exception or skip the
+/// call: a `try`, `suppress(...)` or `hasattr(...)`, or a `raises(...)` block
+/// around the assertion.
+fn tolerates_a_failed_call(body: &str, assertion: &str) -> bool {
+    let first = assertion.lines().next().unwrap_or_default().trim();
+    let lines: Vec<&str> = body.lines().collect();
+    let end = lines
+        .iter()
+        .position(|line| !first.is_empty() && line.contains(first))
+        .unwrap_or(lines.len());
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let mut enclosing = lines.get(end).map_or(usize::MAX, |line| indent(line));
+    lines.iter().take(end).rev().any(|line| {
+        let text = line.trim();
+        if text.is_empty() {
+            return false;
+        }
+        let opens = indent(line) < enclosing;
+        enclosing = enclosing.min(indent(line));
+        text.starts_with("try:")
+            || text.contains("suppress(")
+            || text.contains("hasattr(")
+            || (opens && (text.contains("raises(") || text.contains("assertRaises")))
+    })
+}
+
 /// An owner with no related test that a registered Hypothesis state machine's
 /// class calls (`TestCounter = CounterMachine.TestCase`, #10761). pytest
 /// collects that generated test and it runs the machine's rules, which ripr
@@ -1474,8 +1580,8 @@ pub(super) fn is_simple_python_identifier(value: &str) -> bool {
     let Some(first) = chars.next() else {
         return false;
     };
-    (first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+    (first.is_alphabetic() || first == '_')
+        && chars.all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
 }
 
 /// `patch.object` and `patch.multiple` substitute attributes the same way as
@@ -2240,6 +2346,7 @@ pub(super) fn line_uses_imported_symbol(text: &str, imports: &[PythonImport]) ->
     imports.iter().any(|import| {
         !is_known_mock_constructor_import(import)
             && !line_uses_known_static_cli_symbol(text, import)
+            && !calls_only_a_pure_standard_function(text, import)
             && (names_imported_alias(text, &import.alias, '(')
                 || names_imported_alias(text, &import.alias, '.'))
     })
@@ -2259,6 +2366,21 @@ fn names_imported_alias(text: &str, alias: &str, next: char) -> bool {
 pub(super) fn is_known_mock_constructor_import(import: &PythonImport) -> bool {
     matches!(import.imported.as_str(), "Mock" | "MagicMock")
         || matches!(import.alias.as_str(), "Mock" | "MagicMock")
+}
+
+/// `from keyword import iskeyword` and `from typing import cast` bind
+/// standard-library functions whose result depends only on their arguments
+/// (#21212 cause 11). A changed line that calls one, and uses the name in no
+/// other way, needs no import graph: the arguments are read on the line itself,
+/// like any other call. Environment readers (`os`, `sys`, `platform`) and
+/// project imports keep the limit.
+fn calls_only_a_pure_standard_function(text: &str, import: &PythonImport) -> bool {
+    let pure = match import.source_module.as_str() {
+        "keyword" => matches!(import.imported.as_str(), "iskeyword" | "issoftkeyword"),
+        "typing" | "typing_extensions" => import.imported == "cast",
+        _ => false,
+    };
+    pure && !names_imported_alias(text, &import.alias, '.')
 }
 
 fn line_uses_known_static_cli_symbol(text: &str, import: &PythonImport) -> bool {

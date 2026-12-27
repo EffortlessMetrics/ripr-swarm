@@ -235,7 +235,7 @@ Its stable fields are:
   "last_success_input_identity": "input:<snapshot-input-fingerprint>",
   "last_success_age_ms": 1234,
   "run_status": "stale",
-  "failure": { "kind": "analysis_error", "message": "bounded detail" },
+  "failure": { "kind": "base_unresolvable", "message": "bounded detail", "next_step": "bounded step" },
   "pending": false,
   "retry_command": "ripr.refresh",
   "repair_actions_available": false,
@@ -281,6 +281,13 @@ gap artifacts and enabled languages for clients that project those details. A
 completion log must not override a typed failed, cancelled, or superseded
 state. Timing and queue fields belong only in this health surface, never in
 diagnostic or semantic gap identities.
+
+`failure.message` is cut at 240 characters, so a remedy at its end can be lost.
+`failure.next_step` is one bounded step that can work in this repository, which
+the server chooses from its Git facts: commit once, clear or set
+`ripr.baseRef`, correct `analysis.base_ref`, or open a folder inside a
+repository. It is null when those facts name none. A client shows it in place
+of its own advice, and claims retained evidence only when `snapshot_id` is set.
 
 `current_input_identity` identifies the effective root, saved-workspace
 revision, repository and session configuration, requested/resolved base,
@@ -449,7 +456,7 @@ the only word about a live finding:
   typed rows, never the limitation's detail text.
 - `ripr/analysisStatus` carries `resolved_findings` (#13636): `count`, at
   most 20 `rows` (`path`, `line`, `expression`, `previous_class`, `class`
-  = `exposed`, the witness-selected related `test` or `null`, and a static
+  = `exposed`, the related `test` or `null`, and a static
   `text` such as `src/pricing.rs:88: now exposed: a test appears to observe
   the changed behavior`), `omitted`, and `evidence` = `static`. A row names
   a finding that the previous committed snapshot of the same root listed as
@@ -460,7 +467,20 @@ the only word about a live finding:
   the changed line moved): the match fails quiet. The set is computed once,
   at snapshot commit, cleared with the snapshot, and read under the same
   guard as the snapshot, so a later commit with nothing moved reports
-  `count` 0. It is static evidence, not a runtime mutation outcome. The VS
+  `count` 0. `test` is set only when the two snapshots show that test is
+  new for the finding (#21624): it has no row (same file and name) in the
+  previous snapshot, and a row in the new one that is not proximity-only,
+  carries an oracle and records no miss. A name is given when there is
+  exactly one such test, or when there are several and the witness-selected
+  test is one of them. No name is given when either snapshot lists fewer
+  rows than its matched total. A test that was already related is never
+  named, also when its assertion was strengthened, because row contents can
+  follow the finding's class; a renamed test reads as new. The text states
+  the name as "(new related test: `name`)", a fact of the two snapshots,
+  not a claim that this test closed the gap: a save that strengthens an
+  existing test and adds another cannot be told apart. A doctest is
+  matched without the ` (line N)` suffix of its name, so text added above
+  the example does not make it new. It is static evidence, not a runtime mutation outcome. The VS
   Code client shows one information message per row set and adds the rows to the status
   detail, so a diagnostic that stops after a saved test reads as progress,
   not a silent failure.

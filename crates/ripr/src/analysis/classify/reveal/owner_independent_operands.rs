@@ -16,6 +16,9 @@
 //! credit but never raise it.
 
 use super::{assertion_comparison_operands, mask_comments_and_strings};
+use crate::analysis::body_memo::BodyMemo;
+use std::collections::HashMap;
+use std::rc::Rc;
 
 /// Bound on how many `let` initializers one operand reading follows.
 const MAX_BINDING_DEPTH: usize = 3;
@@ -176,7 +179,7 @@ impl Body<'_> {
         {
             return *independent;
         }
-        if word_count(&self.masked, name) != 1 + word_count(reading, name) {
+        if body_word_count(&self.masked, name) != 1 + word_count(reading, name) {
             return false;
         }
         // The raw initializer keeps its strings, so an inline capture
@@ -196,13 +199,13 @@ impl Body<'_> {
 /// masked `body`.
 fn single_let_initializer(body: &str, name: &str) -> Option<std::ops::Range<usize>> {
     let mut found = None;
-    let mut at = 0usize;
-    while let Some((start, word)) = next_word(body, at) {
-        at = start + word.len();
-        if word != "let" {
+    for (start, word) in body.match_indices("let") {
+        let word_char = |ch: char| ch.is_alphanumeric() || ch == '_';
+        let after = &body[start + word.len()..];
+        if body[..start].ends_with(word_char) || after.starts_with(word_char) {
             continue;
         }
-        let rest = body[at..].trim_start();
+        let rest = after.trim_start();
         let Some(rest) = rest.strip_prefix(name) else {
             continue;
         };
@@ -274,6 +277,26 @@ fn word_count(text: &str, name: &str) -> usize {
         count += usize::from(word == name);
     }
     count
+}
+
+/// [`word_count`] in a masked test body, whose words are counted once: every
+/// assertion of the test asks about the names it reads.
+fn body_word_count(masked: &str, name: &str) -> usize {
+    thread_local! {
+        static COUNTS: BodyMemo<Rc<HashMap<String, usize>>> = const { BodyMemo::new() };
+    }
+    let counts = COUNTS.with(|memo| {
+        memo.get_or_read(masked, "", || {
+            let mut counts = HashMap::new();
+            let mut at = 0usize;
+            while let Some((start, word)) = next_word(masked, at) {
+                at = start + word.len();
+                *counts.entry(word.to_string()).or_default() += 1;
+            }
+            Rc::new(counts)
+        })
+    });
+    counts.get(name).copied().unwrap_or(0)
 }
 
 fn is_screaming_case(name: &str) -> bool {

@@ -1,0 +1,8 @@
+# The gate warns, and calibrated-gate blocks, when the review cap left
+# changed-line seams out of the gate input (#21204).
+[[extend]]
+id = "RIPR-SPEC-0012"
+tests = [
+  "crates/ripr/src/output/gate/tests.rs::cap_omitted_scope_warning_follows_the_disclosed_count",
+  "crates/ripr/tests/parser_declined_baseline_native.rs::seams_cut_by_the_review_cap_never_leave_the_gate_silent",
+]

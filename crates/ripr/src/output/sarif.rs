@@ -1815,7 +1815,9 @@ fn finding_message(finding: &Finding) -> String {
         let missing = bounded_single_line(missing, MAX_ROUTE_GUIDANCE_CHARS);
         parts.push(sentence(&format!("Missing check: {missing}")));
     }
-    let expression = bounded_single_line(&finding.probe.expression, MAX_EXPRESSION_CHARS);
+    let source =
+        super::flow_sink_line::wrapped_python_preview(finding).unwrap_or(&finding.probe.expression);
+    let expression = bounded_single_line(source, MAX_EXPRESSION_CHARS);
     let subject = if expression.is_empty() {
         "The changed code".to_string()
     } else {
