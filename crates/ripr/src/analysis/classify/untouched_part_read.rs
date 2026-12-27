@@ -13,12 +13,17 @@
 //! owner's result, and every read of it must pick a part that the changed text
 //! does not feed. The same must hold for everything else the related tests do
 //! with the result: a check that ripr cannot credit by itself may still be the
-//! one that notices the change. No test may run the owner through another
-//! function. The changed text must be plain
+//! one that notices the change. Nothing but those tests may name the owner, and
+//! it may not be a trait's method: another function, impl, table or alias would
+//! let a test run it unseen. The changed text must be plain
 //! ([`is_plain`]): code that may panic or write shows in more than its own
 //! part. Anything this module cannot read keeps the previous answer.
 //! It narrows credit and never adds any.
 
+use super::activation::{
+    UnreadItems, mounts_path_module, owner_named_outside_related_tests,
+    tests_may_reach_owner_unread,
+};
 use super::reveal::{assertion_comparison_operands, contains_as_whole_word};
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionContainer, FunctionImplContext};
@@ -36,9 +41,6 @@ use std::rc::Rc;
 
 /// Constructors that call each other are followed this far.
 const MAX_CONSTRUCTOR_HOPS: usize = 3;
-
-/// Functions read to rule out that a test runs the owner through another one.
-const MAX_WALKED_FUNCTIONS: usize = 64;
 
 /// Methods that hand on the value they are called on, or a view of it.
 const SAME_VALUE_METHODS: [&str; 7] = [
@@ -91,15 +93,6 @@ const PLAIN_MACROS: [&str; 12] = [
     "vec",
 ];
 
-/// Standard types whose own `new` or `from` is not a workspace function.
-const STANDARD_TYPES: [&str; 14] = [
-    "Arc", "BTreeMap", "BTreeSet", "Box", "Cell", "Duration", "HashMap", "HashSet", "PathBuf",
-    "Rc", "RefCell", "String", "Vec", "VecDeque",
-];
-
-/// A name as written, with the type before it in `Type::name`.
-type Mention = (Option<String>, String);
-
 /// The parts of a value the changed owner returns, and whether the changed
 /// text feeds each one.
 pub(in crate::analysis) struct ReturnedParts<'a> {
@@ -111,9 +104,9 @@ pub(in crate::analysis) struct ReturnedParts<'a> {
     /// For each test seen, the locals that hold the owner's result, or `None`
     /// when the test takes more from it than untouched parts.
     tests: RefCell<HashMap<(PathBuf, usize), Option<Rc<BTreeSet<String>>>>>,
-    /// Whether every related test takes only untouched parts.
+    /// Whether the related tests are all that runs the owner, and each takes
+    /// only untouched parts.
     related_are_blind: OnceCell<bool>,
-    runs_in_trait: OnceCell<bool>,
 }
 
 impl<'a> ReturnedParts<'a> {
@@ -155,22 +148,40 @@ impl<'a> ReturnedParts<'a> {
             fed_by_change,
             tests: RefCell::default(),
             related_are_blind: OnceCell::new(),
-            runs_in_trait: OnceCell::new(),
         })
     }
 
     /// Whether `assertion` compares the owner's result only through parts the
     /// changed text does not feed, and no `related` test takes more from it.
-    pub(in crate::analysis) fn only_untouched_read_by<'t>(
+    pub(in crate::analysis) fn only_untouched_read_by(
         &self,
         test: &TestSummary,
         assertion: &OracleFact,
-        mut related: impl Iterator<Item = &'t TestSummary>,
+        related: impl FnOnce() -> Vec<&'a TestSummary>,
     ) -> bool {
         self.reads_untouched(test, assertion).unwrap_or(false)
-            && *self
-                .related_are_blind
-                .get_or_init(|| related.all(|test| self.results_in(test).is_some()))
+            && *self.related_are_blind.get_or_init(|| {
+                let related = related();
+                related.iter().all(|test| self.results_in(test).is_some())
+                    && !self.runs_outside(&related)
+            })
+    }
+
+    /// Whether anything but the bodies of the `related` tests may run the
+    /// owner: a trait's method runs without its name, and every other route
+    /// has to spell it somewhere.
+    fn runs_outside(&self, related: &[&TestSummary]) -> bool {
+        !matches!(
+            self.owner.item.container,
+            FunctionContainer::Free | FunctionContainer::Inherent { .. }
+        ) || mounts_path_module(self.index)
+            || tests_may_reach_owner_unread(related.iter().copied(), &self.owner.name, self.index)
+            || owner_named_outside_related_tests(
+                self.index,
+                &self.owner.name,
+                related,
+                UnreadItems::Refuse,
+            )
     }
 
     fn reads_untouched(&self, test: &TestSummary, assertion: &OracleFact) -> Option<bool> {
@@ -204,26 +215,16 @@ impl<'a> ReturnedParts<'a> {
     /// part, stores the whole in an immutable `let`, or drops it.
     fn untouched_reads(&self, test: &TestSummary) -> Option<BTreeSet<String>> {
         let function = parsed_function(test.body.as_str())?;
-        let mentions = mentioned_names(&mask_comments_and_strings(test.body.as_str()));
-        // `#[case(Angle::new(5, 2).twice())]` runs code as well.
-        let in_attributes = test
+        // `#[case(Angle::new(5, 2).twice())]` runs code as well. An input such
+        // as `i64::MAX` can make plain arithmetic panic.
+        if test
             .attrs
             .iter()
-            .flat_map(|attribute| mentioned_names(&mask_comments_and_strings(attribute)))
-            .collect::<Vec<_>>();
-        if in_attributes.iter().any(|name| self.is_owner(name, None)) {
-            return None;
-        }
-        let spelled = mentions
-            .iter()
-            .filter(|name| self.is_owner(name, None))
-            .count();
-        let named_by_test = mentions
-            .into_iter()
-            .chain(in_attributes)
-            .filter(|name| !self.is_owner(name, None) && name.1 != test.name)
-            .collect();
-        if self.may_run_owner(named_by_test) {
+            .any(|attribute| contains_as_whole_word(attribute, &self.owner.name))
+            || ["MAX", "MIN"]
+                .iter()
+                .any(|limit| contains_as_whole_word(test.body.as_str(), limit))
+        {
             return None;
         }
         let roots = with_macro_arguments(&function)?;
@@ -261,85 +262,17 @@ impl<'a> ReturnedParts<'a> {
         // `Angle::twice` as a function value is no call; `{end:?}` prints a
         // local that only a format string names.
         let unspaced = test.body.as_str().replace(' ', "");
+        let spelled = mask_comments_and_strings(test.body.as_str())
+            .split(|letter: char| !letter.is_alphanumeric() && letter != '_')
+            .filter(|word| *word == self.owner.name)
+            .count();
         (spelled == owner_calls
-            && results
-                .iter()
-                .all(|name| bound_once(name) && !unspaced.contains(&format!("{{{name}"))))
+            && results.iter().all(|name| {
+                // `r#type` is printed as `{type}`.
+                let printed = name.strip_prefix("r#").unwrap_or(name);
+                bound_once(name) && !unspaced.contains(&format!("{{{printed}"))
+            }))
         .then_some(results)
-    }
-
-    /// Whether `name` may stand for the owner: it is spelled the same, and the
-    /// type before it, if any, is not known to have a function of its own by
-    /// that name. `inside` is the function that spells it, for `Self`.
-    fn is_owner(&self, (ty, name): &Mention, inside: Option<&FunctionSummary>) -> bool {
-        if *name != self.owner.name {
-            return false;
-        }
-        let ty = match ty.as_deref() {
-            Some("Self") => inside.and_then(own_type_of),
-            other => other.map(str::to_string),
-        };
-        ty.is_none()
-            || ty == own_type_of(self.owner)
-            || !(ty.as_deref().is_some_and(|ty| STANDARD_TYPES.contains(&ty))
-                || named(self.index, name).any(|function| own_type_of(function) == ty))
-    }
-
-    fn mentions_owner(&self, function: &FunctionSummary) -> bool {
-        let body = function.body.as_str();
-        // Its own name in its signature is not a mention.
-        let own = usize::from(function.name == self.owner.name);
-        contains_as_whole_word(body, &self.owner.name)
-            && mentioned_names(&mask_comments_and_strings(body))
-                .iter()
-                .filter(|name| self.is_owner(name, Some(function)))
-                .count()
-                > own
-    }
-
-    /// Whether a trait impl calls the owner, or one of the owner's type may:
-    /// `==`, `{}` or a conversion runs such a method without its name.
-    fn runs_in_trait(&self) -> bool {
-        *self.runs_in_trait.get_or_init(|| {
-            let own_type = own_type_of(self.owner);
-            self.index.functions().iter().any(|function| {
-                matches!(function.item.container, FunctionContainer::TraitImpl { .. })
-                    && function.id != self.owner.id
-                    && (self.mentions_owner(function)
-                        || own_type.is_some()
-                            && own_type_of(function) == own_type
-                            && function.calls.iter().any(|call| {
-                                named(self.index, &call.name)
-                                    .any(|called| self.mentions_owner(called))
-                            }))
-            })
-        })
-    }
-
-    /// Whether a function the test names may run the owner, itself or
-    /// through others. Names alone decide, and a walk that grows too long
-    /// counts as a yes: both keep the credit.
-    fn may_run_owner(&self, named_by_test: BTreeSet<Mention>) -> bool {
-        if self.runs_in_trait() {
-            return true;
-        }
-        let mut queue = named_by_test.into_iter().collect::<Vec<_>>();
-        let mut visited = BTreeSet::new();
-        while let Some((ty, name)) = queue.pop() {
-            let of_type = |function: &&FunctionSummary| ty.is_some() && own_type_of(function) == ty;
-            let typed = named(self.index, &name).any(|function| of_type(&function));
-            for function in named(self.index, &name).filter(|function| !typed || of_type(function))
-            {
-                if !visited.insert(&function.id) {
-                    continue;
-                }
-                if visited.len() > MAX_WALKED_FUNCTIONS || self.mentions_owner(function) {
-                    return true;
-                }
-                queue.extend(function.calls.iter().map(|call| (None, call.name.clone())));
-            }
-        }
-        false
     }
 
     fn is_owner_call(&self, node: &SyntaxNode) -> bool {
@@ -349,14 +282,8 @@ impl<'a> ReturnedParts<'a> {
         }
         ast::CallExpr::cast(node.clone())
             .and_then(|call| call_path(&call))
-            .and_then(|path| {
-                let ty = path
-                    .qualifier()
-                    .and_then(|qualifier| last_name(&qualifier))
-                    .filter(|name| is_constant_name(name));
-                Some((ty, last_name(&path)?))
-            })
-            .is_some_and(|called| self.is_owner(&called, None))
+            .and_then(|path| last_name(&path))
+            .is_some_and(|called| called == name)
     }
 
     /// `Some` when what `operand` takes from the result at `node` is one
@@ -543,36 +470,9 @@ fn macro_arguments(call: &ast::MacroCall) -> Option<ast::Fn> {
         .or_else(|| parsed_function(&format!("fn probe() {{ [{inside}\n] }}")))
 }
 
-fn is_word_letter(letter: char) -> bool {
-    letter.is_alphanumeric() || letter == '_'
-}
-
-/// Every name in `masked`, with the type before it in `Type::name`.
-fn mentioned_names(masked: &str) -> Vec<Mention> {
-    let mut names = Vec::new();
-    // The end and text of the word before.
-    let mut previous = (0, "");
-    let mut at = 0;
-    for piece in masked.split_inclusive(|letter: char| !is_word_letter(letter)) {
-        let word = piece.trim_end_matches(|letter: char| !is_word_letter(letter));
-        if word.starts_with(|first: char| !first.is_ascii_digit()) {
-            let follows_type =
-                masked.get(previous.0..at) == Some("::") && is_constant_name(previous.1);
-            names.push((
-                follows_type.then(|| previous.1.to_string()),
-                word.to_string(),
-            ));
-        }
-        if !word.is_empty() {
-            previous = (at + word.len(), word);
-        }
-        at += piece.len();
-    }
-    names
-}
-
 /// Whether `code` neither panics nor writes: names, fields, literals,
-/// arithmetic but division, and [`PLAIN_METHODS`] no workspace type declares.
+/// arithmetic but division, shifts and subtraction (`1 - 2` of an unsigned
+/// type), and [`PLAIN_METHODS`] no workspace type declares.
 fn is_plain(index: &RustIndex, code: &SyntaxNode) -> bool {
     code.descendants().all(|node| match node.kind() {
         SyntaxKind::METHOD_CALL_EXPR => ast::MethodCallExpr::cast(node)
@@ -594,7 +494,13 @@ fn is_plain(index: &RustIndex, code: &SyntaxNode) -> bool {
                 !matches!(
                     operator,
                     ast::BinaryOp::Assignment { .. }
-                        | ast::BinaryOp::ArithOp(ast::ArithOp::Div | ast::ArithOp::Rem)
+                        | ast::BinaryOp::ArithOp(
+                            ast::ArithOp::Div
+                                | ast::ArithOp::Rem
+                                | ast::ArithOp::Shl
+                                | ast::ArithOp::Shr
+                                | ast::ArithOp::Sub
+                        )
                 )
             }),
         // `Some(x)`, `Pair(x)`, a variant.

@@ -831,20 +831,25 @@ through parts the change does not feed, or by `map` with a closure that does
 the same, also through one immutable `let`. In every related test, in its code
 and in what its macros are given, each use of the result must pick such a part,
 store the whole in an immutable `let` or drop it. A write, another call, a
-closure, a destructuring `let`, the owner as a function value, or a function or
-trait impl that may run the owner keeps the earlier reading: ripr may be unable
-to credit the check that does notice the change, and the withdrawn credit would
-have been the only one. So does changed text that may
-panic or write (an index, a division, a call that is not a plain standard
-method), because a test of any part sees that. A constructor with statements, a
+closure, a destructuring `let` or the owner as a function value keeps the
+earlier reading: ripr may be unable to credit the check that does notice the
+change, and the withdrawn credit would have been the only one. For the same
+reason the owner must be a free function or an inherent method that nothing but
+the bodies of the related tests names: production code, a helper, an impl, a
+table, an alias or a macro that spells it could let a test run it unseen, and a
+trait's method runs without its name. Changed text that may panic or write (an
+index, a division, a shift, a subtraction, a call that is not a plain standard
+method) keeps it too, because a test of any part sees that. A constructor with statements, a
 macro, a type or function declared twice and a trait getter also keep the
 earlier reading. Known limits: a type whose own `PartialEq` leaves the changed
-field out still reads `exposed`, and arithmetic overflow or an operator the
-workspace defines is not treated as a panic. Proof:
+field out still reads `exposed`, and overflow of an addition or a
+multiplication is only expected of a test that names `MAX` or `MIN`; an operator
+the workspace defines is not treated as a panic. Proof:
 `a_read_of_an_unchanged_part_does_not_confirm_the_change`,
 `a_read_of_the_changed_part_keeps_the_credit`,
 `a_result_the_test_carries_elsewhere_keeps_the_credit`,
 `a_check_ripr_cannot_credit_keeps_the_credit_of_another`,
+`an_owner_that_anything_else_runs_keeps_the_credit`,
 `a_finding_on_a_comment_line_is_read_without_a_crash` and
 `a_changed_part_that_may_panic_or_write_keeps_the_credit`.
 

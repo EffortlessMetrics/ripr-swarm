@@ -141,7 +141,7 @@ fn is_exposed(lib: &str, statements: &str) -> Result<bool, String> {
         .any(|finding| finding.class == ExposureClass::Exposed))
 }
 
-fn expect(exposed: bool, rows: &[(String, &str)]) -> Result<(), String> {
+fn all_read(exposed: bool, rows: &[(String, &str)]) -> Result<(), String> {
     for (lib, statements) in rows {
         if is_exposed(lib, statements)? != exposed {
             return Err(format!(
@@ -169,7 +169,7 @@ fn a_read_of_an_unchanged_part_does_not_confirm_the_change() -> Result<(), Strin
             return Shape::new(0, 0);
         }
         Shape::new(self.width * 2, self.height)";
-    expect(
+    all_read(
         false,
         &[
             (shape(CONSTRUCTOR), "assert_eq!(Shape::new(5, 2).grown().height, 2);"),
@@ -238,7 +238,7 @@ fn a_read_of_an_unchanged_part_does_not_confirm_the_change() -> Result<(), Strin
 
 #[test]
 fn a_read_of_the_changed_part_keeps_the_credit() -> Result<(), String> {
-    expect(
+    all_read(
         true,
         &[
             (
@@ -318,7 +318,7 @@ fn a_result_the_test_carries_elsewhere_keeps_the_credit() -> Result<(), String> 
         ]
         .map(|statements| (plain.clone(), statements)),
     );
-    expect(true, &rows)
+    all_read(true, &rows)
 }
 
 /// ripr cannot credit the second check of each row by itself, so the credit
@@ -346,11 +346,53 @@ fn a_check_ripr_cannot_credit_keeps_the_credit_of_another() -> Result<(), String
         (&display, "assert_eq!(start.to_string(), \"10\");"),
     ]
     .map(|(lib, check)| (lib.clone(), format!("{blind}{check}")));
-    expect(
+    all_read(
         true,
         &rows
             .iter()
             .map(|(lib, statements)| (lib.clone(), statements.as_str()))
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// Another test runs the owner without naming it.
+#[test]
+fn an_owner_that_anything_else_runs_keeps_the_credit() -> Result<(), String> {
+    let plain = shape(CONSTRUCTOR);
+    let blind = "assert_eq!(Shape::new(5, 2).grown().height, 2);";
+    let wrapped = format!(
+        "{plain}\npub fn width_after(shape: &Shape) -> i64 {{\n    shape.grown().width\n}}\n"
+    );
+    let stored = format!(
+        "{plain}\npub static GROWN: std::sync::LazyLock<Shape> =\n    std::sync::LazyLock::new(|| Shape::new(5, 2).grown());\n"
+    );
+    let through_trait = format!(
+        "{wrapped}\npub struct Card(pub Shape);\n\nimpl std::fmt::Display for Card {{\n    fn fmt(&self, out: &mut std::fmt::Formatter) -> std::fmt::Result {{\n        let wide = width_after(&self.0);\n        write!(out, \"{{}}\", wide)\n    }}\n}}\n"
+    );
+    let converted = format!(
+        "{}\npub struct Seed(pub i64, pub i64);\n\nimpl From<Seed> for Shape {{\n    fn from(seed: Seed) -> Shape {{\n        Shape::new(seed.0 * 2, seed.1)\n    }}\n}}\n",
+        shape("self.clone()")
+    );
+    let rows = [
+        (
+            &wrapped,
+            format!("{blind}\n}}\n\n#[test]\nfn widens() {{\n    assert_eq!(width_after(&Shape::new(5, 2)), 10);"),
+        ),
+        (&stored, format!("{blind}\n    assert_eq!(GROWN.width, 10);")),
+        (
+            &through_trait,
+            format!("{blind}\n    assert_eq!(Card(Shape::new(5, 2)).to_string(), \"10\");"),
+        ),
+        (
+            &converted,
+            "assert_eq!(Shape::from(Seed(5, 2)).height, Shape::new(5, 2).height);\n    let made: Shape = Seed(5, 2).into();\n    assert_eq!(made.width, 10);".to_string(),
+        ),
+    ];
+    all_read(
+        true,
+        &rows
+            .iter()
+            .map(|(lib, statements)| ((*lib).clone(), statements.as_str()))
             .collect::<Vec<_>>(),
     )
 }
@@ -395,12 +437,22 @@ index 1111111..2222222 100644
 /// The old line of each row panics or writes, so a test of another part fails.
 #[test]
 fn a_changed_part_that_may_panic_or_write_keeps_the_credit() -> Result<(), String> {
-    expect(
+    all_read(
         true,
         &[
             (
                 shape("Shape::new([4, 6][self.width as usize * 2 - 1], self.height)"),
                 "assert_eq!(Shape::new(1, 2).grown().height, 2);",
+            ),
+            // Three times the input overflows.
+            (
+                shape(CONSTRUCTOR),
+                "assert_eq!(Shape::new(i64::MAX / 2, 2).grown().height, 2);",
+            ),
+            // `3 - 4` of an unsigned type.
+            (
+                shape("Shape::new(self.width - 2 * 2, self.height)").replace("i64", "u64"),
+                "assert_eq!(Shape::new(5, 2).grown().height, 2);",
             ),
             (
                 shape("Shape::new(self.width / (self.height * 2 - 6), self.height)"),

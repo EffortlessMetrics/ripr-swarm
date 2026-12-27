@@ -4,5 +4,6 @@
   beside a changed width in `Shape::new(self.width * 2, self.height)`. The
   constructor name in the test's own input was taken as a sight of the changed
   line. Struct literals, tuples, tuple structs and plain setters are read the
-  same way. The finding now reads `weakly_exposed`; a check of the changed part
-  or of the whole value keeps `exposed` (#22068).
+  same way. The finding now reads `weakly_exposed`. The earlier reading stays
+  when any related test takes more than unchanged parts, or when other code
+  uses the changed function (#22068).
