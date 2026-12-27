@@ -457,7 +457,7 @@ const DELIVERY_QUARANTINE: CatalogMeta = CatalogMeta {
     unavailable_reason: None,
     default_visibility: CatalogProfileVisibility::Always,
     severity_source: CatalogSeveritySource::DeliveryLimitation,
-    default_severity: CatalogDefaultSeverity::Information,
+    default_severity: CatalogDefaultSeverity::Hint,
     preconditions: PRECOND_NONE,
     non_claims: NON_CLAIMS_DELIVERY,
 };
@@ -479,7 +479,7 @@ const DELIVERY_EMPTY_SCOPE: CatalogMeta = CatalogMeta {
     unavailable_reason: None,
     default_visibility: CatalogProfileVisibility::Always,
     severity_source: CatalogSeveritySource::DeliveryLimitation,
-    default_severity: CatalogDefaultSeverity::Information,
+    default_severity: CatalogDefaultSeverity::Hint,
     preconditions: PRECOND_COMPLETED,
     non_claims: NON_CLAIMS_DELIVERY,
 };
@@ -596,7 +596,7 @@ pub(crate) const DIAGNOSTIC_ANALYSIS_FAILED_CODE: &str = "ripr-diagnostic-analys
 pub(crate) const DIAGNOSTIC_LANGUAGE_NOT_ANALYZED_CODE: &str =
     "ripr-diagnostic-language-not-analyzed";
 
-/// The Information marker served on every in-root document of a snapshot
+/// The Hint marker served on every in-root document of a snapshot
 /// whose analysis scope was empty (#13441) and that holds no row: Rust was
 /// analyzed, but the diff against the base held no behavior change to read, so
 /// an empty list is not an all-clear. It had shared the not-analyzed code,

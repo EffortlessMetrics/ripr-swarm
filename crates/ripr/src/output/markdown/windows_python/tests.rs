@@ -3,7 +3,7 @@ use std::{
     error::Error,
     fs,
     path::Path,
-    process::Command,
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -53,18 +53,28 @@ fn windows_pytest_forms_quote_raw_values_and_omit_unrepresentable_routes()
     Ok(())
 }
 
-fn run_from(root: &Path, mut command: Command) -> Result<i32, Box<dyn Error>> {
+/// Runs `command` in `root` and returns its exit code and stderr. PowerShell
+/// writes its error stream as CLIXML with no final newline; on the harness's
+/// own stderr that text swallows the start of another test's result row, and
+/// the Windows Advisory then refuses the whole log as incomplete evidence.
+fn run_from(root: &Path, mut command: Command) -> Result<(i32, String), Box<dyn Error>> {
+    let stderr_path = root.join("shell-stderr.txt");
     command
         .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(fs::File::create(&stderr_path)?)
         .env("PYTHONNOUSERSITE", "1")
         .env_remove("PYTHONPATH");
     let mut child = crate::process_owner::OwnedProcess::spawn(command)?;
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         if let Some(status) = child.try_wait()? {
-            return status
+            let code = status
                 .code()
-                .ok_or_else(|| "shell terminated without an exit code".into());
+                .ok_or("shell terminated without an exit code")?;
+            let stderr = String::from_utf8_lossy(&fs::read(&stderr_path)?).into_owned();
+            return Ok((code, stderr));
         }
         if Instant::now() >= deadline {
             child.terminate_tree().map_err(std::io::Error::other)?;
@@ -120,17 +130,17 @@ fn exercise_shell(shell: &Path, powershell: bool) -> Result<(), Box<dyn Error>> 
                 "before=$PWD; {form}; code=$?; [[ $before == \"$PWD\" ]] || exit 92; exit \"$code\""
             ));
         }
-        let code = run_from(root.path(), command)?;
+        let (code, stderr) = run_from(root.path(), command)?;
         let observed = project.join("observed.json");
         if let Some(expected) = wanted {
-            assert_eq!(code, expected);
+            assert_eq!(code, expected, "{stderr}");
             assert_eq!(
                 serde_json::from_slice::<Vec<String>>(&fs::read(&observed)?)?,
                 [selector]
             );
             fs::remove_file(observed)?;
         } else {
-            assert_eq!(code, 1, "unavailable project verification route");
+            assert_eq!(code, 1, "unavailable project verification route: {stderr}");
             assert!(!observed.exists());
         }
     }

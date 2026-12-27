@@ -829,6 +829,21 @@ fn external_rewrite_of_a_declared_handwritten_source_refreshes() -> Result<(), S
 /// `.git/HEAD` was watched and the old finding stayed on screen.
 #[test]
 fn a_commit_on_the_current_branch_refreshes_through_the_ref_watch() -> Result<(), String> {
+    a_git_write_alone_refreshes(&["commit", "-q", "-am", "wip"], "refs/heads/main")
+}
+
+/// #20490: which files the diff covers follows the Git index. Untracking the
+/// changed file writes only `.git/index`, and the index event alone must drop
+/// the finding, as staging a new file must be able to bring one in.
+#[test]
+fn untracking_a_changed_file_refreshes_through_the_index_watch() -> Result<(), String> {
+    a_git_write_alone_refreshes(&["rm", "-q", "--cached", "src/lib.rs"], "index")
+}
+
+/// Runs `git` on a workspace whose session shows a finding, delivers only the
+/// watched-file event for `written` (below `.git`), and requires the session
+/// to refresh to what a fresh session serves.
+fn a_git_write_alone_refreshes(git: &[&str], written: &str) -> Result<(), String> {
     fn findings(served: Vec<(String, Vec<Value>)>) -> Vec<Value> {
         served
             .into_iter()
@@ -876,22 +891,22 @@ fn a_commit_on_the_current_branch_refreshes_through_the_ref_watch() -> Result<()
         return Err("fixture: moving `>=` to `>` must report a boundary finding".to_string());
     }
 
-    run_compat_git(&root, &["commit", "-q", "-am", "wip"])?;
-    let branch_ref = root.join(".git").join("refs").join("heads").join("main");
-    if !branch_ref.is_file() {
+    run_compat_git(&root, git)?;
+    let written = root.join(".git").join(written);
+    if !written.is_file() {
         return Err(format!(
-            "fixture: the commit must write the loose ref {}",
-            branch_ref.display()
+            "fixture: git {git:?} must write {}",
+            written.display()
         ));
     }
     let before = status_text(&gap, "/analysis_status/attempt_id").to_string();
-    // No refresh request follows: the ref event alone must schedule one.
+    // No refresh request follows: the event alone must schedule one.
     session.notify(
         "workspace/didChangeWatchedFiles",
-        Some(json!({"changes": [{"uri": editor_file_uri(&branch_ref)?, "type": 2}]})),
+        Some(json!({"changes": [{"uri": editor_file_uri(&written)?, "type": 2}]})),
     )?;
     await_refresh(&mut session, &before, "watched_input")
-        .map_err(|err| format!("committing scheduled no refresh: {err}"))?;
+        .map_err(|err| format!("git {git:?} scheduled no refresh: {err}"))?;
     let after_event = findings(served(&mut session)?);
 
     let fresh_cache = workspace.fresh_cache()?;
@@ -905,16 +920,16 @@ fn a_commit_on_the_current_branch_refreshes_through_the_ref_watch() -> Result<()
     let fresh_findings = findings(served(&mut fresh)?);
     shutdown_exit_and_wait(&mut fresh)?;
 
-    // The commit must change what a fresh session says (nothing left to
-    // analyze against `HEAD`), or this case proves nothing about staleness.
+    // Git must change what a fresh session says (nothing left to analyze
+    // against `HEAD`), or this case proves nothing about staleness.
     if fresh_findings == with_gap {
         return Err(format!(
-            "fixture: the commit must change the fresh findings, both serve {with_gap:?}"
+            "fixture: git {git:?} must change the fresh findings, both serve {with_gap:?}"
         ));
     }
     if after_event != fresh_findings {
         return Err(format!(
-            "after the ref event the session serves {after_event:?}, a fresh session serves {fresh_findings:?}"
+            "after git {git:?} the session serves {after_event:?}, a fresh session serves {fresh_findings:?}"
         ));
     }
     shutdown_exit_and_wait(&mut session)?;

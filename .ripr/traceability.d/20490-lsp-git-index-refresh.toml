@@ -1,0 +1,7 @@
+[[extend]]
+id = "RIPR-SPEC-0143"
+tests = [
+  "crates/ripr/src/lsp/backend/git_ref_watch_tests.rs::staging_a_new_file_refreshes_through_the_index",
+  "crates/ripr/src/lsp/backend/git_ref_watch_tests.rs::an_unreadable_index_tracks_no_file_count",
+  "crates/ripr/tests/lsp_lifecycle/incremental_differential.rs::untracking_a_changed_file_refreshes_through_the_index_watch",
+]
