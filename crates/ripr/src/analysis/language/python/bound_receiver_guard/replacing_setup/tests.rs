@@ -18,7 +18,7 @@ fn replaced(rest: &str) -> Result<bool, String> {
         .find(|owner| owner.qualified_name == "Stats.record")
         .ok_or("expected the record owner")?;
     let source = format!(
-        "import pytest\nfrom src.stats import Stats\nfrom tests.other import install, swap\n\nfake = lambda self, value: 4\n\n\n{rest}"
+        "import pytest\nfrom src.stats import Stats\nfrom tests.other import install, swap, swapped\nimport tests.other as other\n\nfake = lambda self, value: 4\n\n\n{rest}"
     );
     let tests: Vec<_> = extract_tests(Path::new("tests/test_stats.py"), &source)
         .into_iter()
@@ -91,7 +91,19 @@ fn code_that_replaces_the_method_before_the_test_withholds() -> Result<(), Strin
         format!("swap(\"Stats fake\")\n\n{TEST}"),
         format!("target = Stats\ninstall(target)\n\n{TEST}"),
         format!("def hand_on(each):\n    install(each)\n\nhand_on(Stats)\n\n{TEST}"),
-        format!("def setup_module():\n    install(\"src.stats\", record=fake)\n\n{TEST}"),
+        format!("def hand_on(cls):\n    install(cls)\n\nhand_on(Stats)\n\n{TEST}"),
+        format!("def hand_on(*classes):\n    for each in classes:\n        install(each)\n\nhand_on(Stats)\n\n{TEST}"),
+        format!("for each in (Stats,):\n    install(each)\n\n{TEST}"),
+        format!("target: type = Stats\ninstall([target])\n\n{TEST}"),
+        // A method of the file under the same name is not the one called.
+        format!("class Kit:\n    def install(self):\n        pass\n\nother.install(Stats)\n\n{TEST}"),
+        format!(
+            "@pytest.fixture(autouse=True)\ndef ready():\n    with swapped(Stats):\n        yield\n\n{TEST}"
+        ),
+        format!(
+            "@pytest.fixture\ndef changed():\n    {alias}\n@pytest.fixture(autouse=True)\ndef ready(request):\n    request.getfixturevalue(\"changed\")\n\n{TEST}"
+        ),
+        format!("for Stats.record in [fake]:\n    pass\n\n{TEST}"),
     ] {
         assert!(replaced(&rest)?, "{rest}");
     }
@@ -106,6 +118,12 @@ fn setup_that_leaves_the_method_alone_keeps_the_credit() -> Result<(), String> {
         format!("CLIENT = Client(Stats)\n\n{TEST}"),
         format!("TEXT = dedent(\"Stats of record\")\n\n{TEST}"),
         format!("install(Other, limit=3)\n\n{TEST}"),
+        // Built-in and library functions read or wrap the class.
+        format!("NAMES = dir(Stats)\n\n{TEST}"),
+        format!("from functools import partial\n\nMAKE = partial(Stats, 2)\n\n{TEST}"),
+        // So does the package that defines it.
+        format!("from src.registry import register\n\nregister(Stats)\n\n{TEST}"),
+        in_class("    def setup_method(self):\n        self.record = 3\n"),
         in_class(
             "    def setup_method(self):\n        self.kit = Stats(5)\n        for name in (\"a\", \"b\"):\n            setattr(self, name, 1)\n",
         ),
@@ -113,6 +131,12 @@ fn setup_that_leaves_the_method_alone_keeps_the_credit() -> Result<(), String> {
         // A fixture and a setup hook the test does not run under.
         format!(
             "@pytest.fixture\ndef swapped():\n    target = Stats\n    target.record = fake\n\n{TEST}"
+        ),
+        format!(
+            "@pytest.fixture\ndef changed():\n    target = Stats\n    target.record = fake\n\n@pytest.mark.usefixtures(\"changed\")\ndef test_other():\n    pass\n\n{TEST}"
+        ),
+        format!(
+            "if True:\n    class TestOther:\n        def test_other(self):\n            target = Stats\n            target.record = fake\n\n{TEST}"
         ),
         format!(
             "class TestOther:\n    def setup_method(self):\n        target = Stats\n        target.record = fake\n\n    def test_other(self):\n        pass\n\n{TEST}"

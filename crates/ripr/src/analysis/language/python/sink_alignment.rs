@@ -2066,7 +2066,10 @@ pub(super) fn sink_alignment_and_rows(
         is_method_owner
             && unit
                 .test
-                .is_some_and(|test| oracle_operand_protocol_entry(&unit.text, test, owner))
+                .is_some_and(|test| {
+                    oracle_operand_protocol_entry(&unit.text, test, owner)
+                        && !super::bound_receiver_guard::setup_replaces_method(test, owner)
+                })
     };
     // Receiver/value identity for an attribute-assignment changed sink. The bare
     // attribute token (`status`) is collision-prone: a same-named field on an

@@ -1174,6 +1174,10 @@ pub(super) fn test_replaces_method(test: &PythonTest, method: &str) -> bool {
 /// object (`s.__class__ = Fake`, `Stats.record.__code__ = ..`).
 const REDIRECTING_NAMES: [&str; 3] = ["__class__", "__code__", "__getattribute__"];
 
+fn is_self_or_class(expr: &Expr) -> bool {
+    matches!(expr, Expr::Name(name) if matches!(name.id.as_str(), "self" | "cls"))
+}
+
 /// The attribute names a piece of code writes on some object.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Replaced {
@@ -1196,17 +1200,27 @@ impl Replaced {
         self.unreadable |= other.unreadable;
     }
 
-    /// Read `body`. In a method (`in_method`), an unreadable `setattr` on
-    /// `self` or `cls` writes the test class and not the owner's.
+    /// Read `body`. In a method (`in_method`), a write on `self` or `cls`
+    /// itself changes the test class and not the owner's.
     fn read(&mut self, body: &[Stmt], in_method: bool) {
         super::module_constants::visit_statements(body, &mut |statement| match statement {
             Stmt::Assign(stmt) => {
                 for target in &stmt.targets {
-                    self.read_target(target);
+                    self.read_target(target, in_method);
                 }
             }
-            Stmt::AugAssign(stmt) => self.read_target(&stmt.target),
-            Stmt::AnnAssign(stmt) => self.read_target(&stmt.target),
+            Stmt::AugAssign(stmt) => self.read_target(&stmt.target, in_method),
+            Stmt::AnnAssign(stmt) => self.read_target(&stmt.target, in_method),
+            Stmt::For(stmt) => self.read_target(&stmt.target, in_method),
+            Stmt::With(stmt) => {
+                for target in stmt
+                    .items
+                    .iter()
+                    .filter_map(|item| item.optional_vars.as_ref())
+                {
+                    self.read_target(target, in_method);
+                }
+            }
             _ => {}
         });
         super::module_constants::visit_exprs_in_statements(body, &mut |expr| {
@@ -1230,10 +1244,10 @@ impl Replaced {
                         .map(ToString::to_string),
                 );
             }
-            let on_test_class = in_method
-                && matches!(call.args.first(), Some(Expr::Name(name)) if matches!(name.id.as_str(), "self" | "cls"));
-            self.unreadable |=
-                !on_test_class && unreadable_setattr_name(&callee, &call.args, &call.keywords);
+            if in_method && call.args.first().is_some_and(is_self_or_class) {
+                return;
+            }
+            self.unreadable |= unreadable_setattr_name(&callee, &call.args, &call.keywords);
             for argument in call
                 .args
                 .iter()
@@ -1254,17 +1268,24 @@ impl Replaced {
     /// Read a target tree: `<anything>.<name>` as an assigned name, or a write
     /// of an instance dict (`c.__dict__[..]`, `vars(c)[..]`) under a key
     /// (#19495 item 3).
-    fn read_target(&mut self, target: &Expr) {
+    fn read_target(&mut self, target: &Expr, in_method: bool) {
         match target {
+            Expr::Attribute(attribute) if in_method && is_self_or_class(&attribute.value) => {}
             Expr::Attribute(attribute) => {
                 self.names.insert(attribute.attr.to_string());
             }
             Expr::Subscript(subscript) if is_instance_dict(&subscript.value) => {
                 self.read_key(&subscript.slice);
             }
-            Expr::Tuple(tuple) => tuple.elts.iter().for_each(|elt| self.read_target(elt)),
-            Expr::List(list) => list.elts.iter().for_each(|elt| self.read_target(elt)),
-            Expr::Starred(starred) => self.read_target(&starred.value),
+            Expr::Tuple(tuple) => tuple
+                .elts
+                .iter()
+                .for_each(|elt| self.read_target(elt, in_method)),
+            Expr::List(list) => list
+                .elts
+                .iter()
+                .for_each(|elt| self.read_target(elt, in_method)),
+            Expr::Starred(starred) => self.read_target(&starred.value, in_method),
             _ => {}
         }
     }

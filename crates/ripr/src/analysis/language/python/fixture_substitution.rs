@@ -504,7 +504,7 @@ pub(super) fn renamed_to(decorator: &Expr) -> Option<String> {
 
 /// Names the `usefixtures` marks among `decorators` request; a non-literal
 /// argument requests [`ANY_FIXTURE`].
-fn usefixtures_names(decorators: &[Expr], source: &str) -> Vec<String> {
+pub(super) fn usefixtures_names(decorators: &[Expr], source: &str) -> Vec<String> {
     let mut names = Vec::new();
     for decorator in decorators {
         names.extend(usefixtures_names_in_text(&text_for_range(

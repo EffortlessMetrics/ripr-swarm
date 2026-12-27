@@ -1767,7 +1767,8 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    such a write, except that when every writer the module names spells its
    target as a plain literal (`setattr(x, "name", v)`,
    `setattr("path", v)`, the same `delattr` forms, `patch("path")`,
-   `patch.object(x, "name")`) or only reads `sys.modules[key].attribute`, a
+   `patch.object(x, "name")`; a `patch=` keyword label and a compared `.patch`
+   field are no writers) or only reads `sys.modules[key].attribute`, a
    string that merely mentions the name does not: the name, or a dotted
    path holding it, is called (`"Cls(total=1)"`), follows `<` without closing it
    (`"<Cls []>"`, not `"<Cls>"`), is hyphenated to another word, or stands beside an
@@ -1855,23 +1856,28 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    not followed. A write under `__class__`, `__code__` or `__getattribute__`
    counts as a write of every method.
    Code of the test's own file that runs before the test is read by the same
-   rules, for both credits (#22176): module-level statements and the statements
-   of every class body, module setup hooks, the setup hooks of the test's class
-   and of its bases in that file, autouse fixtures and those the test, a
-   `usefixtures` mark or another such fixture requests, and the same-file
-   functions and same-class methods these call. There, a call of a function of
-   another file may write what it is handed. As a whole statement
-   (`install(Stats, record=fake)`) it withholds when it receives the owner's
-   class, bare, under an alias or named in a string, or spells the method as a
-   keyword or a string. As the whole value of an assignment
-   (`ORIGINAL = install(Stats)`) it withholds only for the class handed bare or
-   under an alias, and not when the callee is named like a class
-   (`Client(Stats)`). `assert...` calls, `print` and `importorskip` write
-   nothing, and an unreadable `setattr` on `self` or `cls` inside a method writes
-   the test class. Not read: a call inside another expression, a function of
-   another file that receives neither the class nor its name, a fixture of a
-   `conftest.py` that replaces the method through a local alias, and what
-   another class's setup leaves behind. Other fixture replacements are decided
+   rules, for both credits and for the operator and built-in calls that run a
+   dunder method (#22176): module-level statements and the statements of every
+   class body, module setup hooks, the setup hooks of the test's class and of
+   its bases in that file, autouse fixtures, the fixtures that the test, such a
+   fixture or a `usefixtures` mark on the test, its class or its module
+   requests, and the functions and methods of the file that these call. A write
+   on `self` or `cls` itself in a method changes the test object and does not
+   count. A function of another test file is not followed; handing it the
+   owner's class withholds: bare, under an alias, in a literal container,
+   through a parameter of a helper in the file or, in a call made only for its
+   effect, named in a string. Such a call counts as a whole statement
+   (`install(Stats, record=fake)`), a `with` item, or the whole value of an
+   assignment, `return` or `yield`, unless its name starts with a capital
+   (`Client(Stats)`) or with `assert`. A function of another test file is one
+   imported from a module that is neither on the list of known libraries
+   (`functools`, `pytest`, `django`, ...) nor in the top-level package that the
+   class is imported from; a module of that package with `test` in its path
+   still counts. Not read: a call inside another expression, a function of
+   another file that is not handed the class (`install("src.stats",
+   record=fake)`), a function handed over to be called later (`map(swap, xs)`),
+   a fixture of a `conftest.py` that replaces the method through a local alias,
+   and what another class's setup leaves behind. Other fixture replacements are decided
    by the fixture rules. A test body that cannot
    be parsed withholds; an owner that cannot be parsed withholds when the
    changed line's own text is a field store (credit removed only). A store
