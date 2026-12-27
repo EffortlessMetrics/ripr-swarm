@@ -586,9 +586,25 @@ fn a_changed_constant_names_the_old_limit() -> Result<(), String> {
         ..change
     };
     let alias = old_side(change, &seam(&renamed, "v >= CAP")?, &renamed);
+    // The other file declares it under another name.
+    std::fs::write(
+        &limits,
+        "pub const TOP: i64 =\n    11;\npub use self::TOP as MAX;\n",
+    )
+    .map_err(|error| error.to_string())?;
+    let source = format!("use crate::limits::MAX;\n{imported}");
+    let mut index = diff("src/lib.rs", &source.replace(">=", ">"), &source);
+    index.record("src/limits.rs".to_string(), [2]);
+    index.record_removed_lines("src/limits.rs".to_string(), [(2, "    10;".to_string())]);
+    let change = ConditionChange {
+        diff: Some(&index),
+        ..change
+    };
+    let exported = old_side(change, &seam(&source, "v >= MAX")?, &source);
     std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
     assert_eq!(side, OldSide::Unknown);
     assert_eq!(alias, OldSide::Unknown);
+    assert_eq!(exported, OldSide::Unknown);
     Ok(())
 }
 
@@ -818,6 +834,73 @@ fn an_input_that_another_operand_decides_or_reads_is_not_suggested() -> Result<(
         let stub = stub(&source(ty, condition), changed, was)?;
         assert_eq!(stub.derived_inputs.join(", "), input, "{condition}");
     }
+    // Each operand counts by itself: an open one hides no other.
+    let compound = [
+        (
+            "&str",
+            "f && v.starts_with('0') && v.len() > 1",
+            "v.len() > 1",
+            "v.len() > 2",
+            "",
+        ),
+        (
+            "i64",
+            "v.count_ones() > 2 && f && v >= 11",
+            "v >= 11",
+            "v >= 10",
+            "",
+        ),
+        (
+            "i64",
+            "f || v == 10 || v >= 11",
+            "v >= 11",
+            "v >= 9",
+            "v = 9",
+        ),
+        (
+            "i64",
+            "v >= 11 && !(f || v == 9)",
+            "v >= 11",
+            "v >= 9",
+            "v = 10",
+        ),
+        (
+            "i64",
+            "v >= 11 && (f || v != 10)",
+            "v >= 11",
+            "v >= 10",
+            "v = 10",
+        ),
+        (
+            "&str",
+            "v.len() >= 5 && v.len() <= 20",
+            "v.len() >= 5",
+            "v.len() >= 3",
+            "v = \"xxxx\"",
+        ),
+        (
+            "&str",
+            "v.len() >= 5 && !v.is_empty()",
+            "v.len() >= 5",
+            "v.len() >= 3",
+            "v = \"xxxx\"",
+        ),
+        (
+            "&str",
+            "v.len() >= 5 && v.chars().count() < 4",
+            "v.len() >= 5",
+            "v.len() >= 3",
+            "v = \"xxx\"",
+        ),
+    ];
+    for (ty, condition, changed, was, input) in compound {
+        let source = source(ty, condition).replace("a: i64", "f: bool");
+        let stub = stub(&source, changed, was)?;
+        assert_eq!(stub.derived_inputs.join(", "), input, "{condition}");
+    }
+    // `a = b = 1` separates these, though 100 and 100 do not.
+    let pair = stub(&source("i64", "a > v && a < 50"), "a > v", "a >= v")?;
+    assert!(pair.derived_inputs.is_empty(), "{:?}", pair.derived_inputs);
     // Every value where the operand differs, the other one already decides.
     assert_eq!(
         stub(&source("i64", "v >= 11 && v > 50"), "v >= 11", "v >= 10")

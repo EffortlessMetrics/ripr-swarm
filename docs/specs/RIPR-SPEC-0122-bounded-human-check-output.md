@@ -959,8 +959,10 @@ new limit keeps the text described above. Otherwise:
   (a helper call, a `let`, an input the stub leaves open) is not checked;
 - an input at which another operand of the same `&&`/`||` already decides the
   condition is skipped too, and one that such an operand reads in a way ripr
-  cannot evaluate (`s.len() > 1 && s.starts_with('0')`) is stated, not written;
-- `x.is_empty()` is read as `x.len() == 0`, unless the file defines either;
+  cannot evaluate (`s.len() > 1 && s.starts_with('0')`) is stated, not written, unless that
+  operand also reads an input the test's author still has to choose;
+- `x.is_empty()` is read as `x.len() == 0` for a parameter of a standard
+  string, slice or collection type;
 - two conditions that agree for every value are refused as `same_condition`;
 - an input that cannot be written as a value states the condition in its
   fill-in label, and two conditions that cannot be compared are named

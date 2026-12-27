@@ -268,13 +268,9 @@ impl Constants<'_> {
                 return false;
             }
             // `use limits::CAP as MAX` reads what `CAP` stands for.
-            let aliases = self
-                .new
-                .imports(&name)
-                .filter(|text| text.contains(&format!(" as {name}")));
             let read = here
                 .iter()
-                .chain(aliases)
+                .chain(self.new.aliases(&name))
                 .flat_map(|text| identifiers(text))
                 .map(str::to_string)
                 .collect::<Vec<_>>();
@@ -311,12 +307,16 @@ impl Constants<'_> {
                 continue;
             }
             let new = Names::of(&parse_clean_source_file(new.text.as_ref())?.tree());
-            let new = new.declarations(name);
-            if new != Names::of(&parse_clean_source_file(&old)?.tree()).declarations(name) {
+            let old = Names::of(&parse_clean_source_file(&old)?.tree());
+            if new.declarations(name) != old.declarations(name)
+                || !new.aliases(name).eq(old.aliases(name))
+            {
                 return None;
             }
             read.extend(
-                new.iter()
+                new.declarations(name)
+                    .iter()
+                    .chain(new.aliases(name))
                     .flat_map(|text| identifiers(text))
                     .map(str::to_string),
             );
@@ -357,6 +357,16 @@ impl Names {
 
     fn declarations(&self, name: &str) -> &[String] {
         self.declared.get(name).map_or(&[], Vec::as_slice)
+    }
+
+    /// The imports that give another item the name `name`.
+    fn aliases<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a String> {
+        self.imports.iter().filter(move |text| {
+            identifiers(text)
+                .collect::<Vec<_>>()
+                .windows(2)
+                .any(|pair| pair == ["as", name])
+        })
     }
 
     /// The imports that name `name` or may bring in any name.

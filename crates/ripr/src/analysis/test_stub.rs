@@ -542,6 +542,9 @@ fn rust_test_stub_for_target(
             } else {
                 TestStubRefusal::SameOldOutput
             });
+            // Two inputs are tried at a few values only, so none of them
+            // passing the other operands proves nothing.
+            let mut pair_decided = false;
             for choice in &choices {
                 let chosen_inputs = match choice {
                     Some(separation) => separation.inputs.clone(),
@@ -551,7 +554,10 @@ fn rust_test_stub_for_target(
                 };
                 let stated;
                 let inputs = match siblings(seam, &signature, source, &chosen_inputs) {
-                    Siblings::Decide => continue,
+                    Siblings::Decide => {
+                        pair_decided |= chosen_inputs.len() > 1;
+                        continue;
+                    }
                     Siblings::Unread => {
                         stated = separating::stated(seam, was);
                         SeamInputs::Separate(&stated)
@@ -570,6 +576,11 @@ fn rust_test_stub_for_target(
                         break;
                     }
                 }
+            }
+            if chosen.is_err() && pair_decided {
+                let stated = separating::stated(seam, was);
+                chosen = body_for(SeamInputs::Separate(&stated));
+                replaced_condition = Some(was.to_string());
             }
             chosen?
         }

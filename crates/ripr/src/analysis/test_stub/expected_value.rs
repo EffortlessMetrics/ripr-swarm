@@ -38,7 +38,7 @@ use super::is_integer_type;
 use super::length_inputs::root_constant;
 use super::match_inputs::{full_use_path, mentions, parse_integer, unit_variants, unraw};
 use super::separating::type_range;
-use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasName};
+use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasGenericArgs, HasName};
 use ra_ap_syntax::{AstNode, SourceFile, SyntaxKind, TextRange, TextSize};
 
 /// A value an input or a pattern names.
@@ -426,14 +426,14 @@ pub(super) fn expected_value(
 
 /// What the other operands of the changed comparison's `&&`/`||` do with the
 /// inputs chosen for the comparison alone (#21814).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum Siblings {
     /// They leave the answer to the comparison, or to an input that is open.
     Leave,
-    /// One of them decides the whole condition, whatever the comparison says.
-    Decide,
     /// One of them reads a chosen input in a way ripr cannot evaluate.
     Unread,
+    /// One of them decides the whole condition, whatever the comparison says.
+    Decide,
 }
 
 /// How the operands beside the seam's comparison read `inputs`.
@@ -484,7 +484,6 @@ fn read_siblings(
         negate: None,
         compares: Some(own.syntax().text_range()),
     };
-    let written = |name: &str| inputs.iter().any(|(input, _)| unraw(input) == unraw(name));
     let mut effect = Siblings::Leave;
     let mut child = own.syntax().clone();
     while let Some(parent) = child.parent() {
@@ -495,19 +494,9 @@ fn read_siblings(
             let sibling = [bin.lhs()?, bin.rhs()?]
                 .into_iter()
                 .find(|side| *side.syntax() != child)?;
-            let open = signature
-                .params
-                .iter()
-                .filter_map(|param| param.name.as_deref())
-                .any(|name| !written(name) && mentions(sibling.syntax(), name));
-            let reads = inputs
-                .iter()
-                .any(|(name, _)| mentions(sibling.syntax(), name));
-            match context.condition(&sibling) {
-                Some(value) if value == (op == ast::LogicOp::Or) => return Some(Siblings::Decide),
-                None if reads && !open => effect = Siblings::Unread,
-                _ => {}
-            }
+            // The comparison counts only where `&& sibling` holds, or where
+            // `|| sibling` does not.
+            effect = effect.max(context.reaches(&sibling, op == ast::LogicOp::And));
         } else if !ast::ParenExpr::can_cast(parent.kind())
             && !ast::PrefixExpr::can_cast(parent.kind())
         {
@@ -666,6 +655,96 @@ impl Context<'_> {
         }
     }
 
+    /// Whether `expr` can be `wanted` with the written inputs: `Decide` when it
+    /// cannot. Each operand is read by itself, so an open one hides no other.
+    fn reaches(&self, expr: &ast::Expr, wanted: bool) -> Siblings {
+        let parts = || match expr {
+            ast::Expr::ParenExpr(paren) => Some(self.reaches(&paren.expr()?, wanted)),
+            ast::Expr::PrefixExpr(prefix) if prefix.op_kind()? == ast::UnaryOp::Not => {
+                Some(self.reaches(&prefix.expr()?, !wanted))
+            }
+            ast::Expr::BinExpr(bin) => {
+                let ast::BinaryOp::LogicOp(op) = bin.op_kind()? else {
+                    return None;
+                };
+                let left = self.reaches(&bin.lhs()?, wanted);
+                let right = self.reaches(&bin.rhs()?, wanted);
+                // `a && b` is true only with both, and false with either.
+                Some(if (op == ast::LogicOp::And) == wanted {
+                    left.max(right)
+                } else {
+                    left.min(right)
+                })
+            }
+            _ => None,
+        };
+        parts().unwrap_or_else(|| match self.condition(expr) {
+            Some(value) if value == wanted => Siblings::Leave,
+            Some(_) => Siblings::Decide,
+            None => self.unread(expr),
+        })
+    }
+
+    /// An operand ripr cannot evaluate: an input still open may satisfy it.
+    fn unread(&self, expr: &ast::Expr) -> Siblings {
+        let written = |name: &str| {
+            self.inputs
+                .iter()
+                .any(|(input, _, _)| unraw(input) == unraw(name))
+        };
+        let open = self.owner.is_some_and(|(_, signature)| {
+            signature
+                .params
+                .iter()
+                .filter_map(|param| param.name.as_deref())
+                .any(|name| !written(name) && mentions(expr.syntax(), name))
+        });
+        let reads = self
+            .inputs
+            .iter()
+            .any(|(name, _, _)| mentions(expr.syntax(), name));
+        if reads && !open {
+            Siblings::Unread
+        } else {
+            Siblings::Leave
+        }
+    }
+
+    /// The length of a string the stub writes: its bytes, or its characters
+    /// for `chars().count()`.
+    fn written_length(&self, call: &ast::MethodCallExpr) -> Option<i128> {
+        self.compares?;
+        let plain = |call: &ast::MethodCallExpr| {
+            let no_arguments = call.arg_list()?.args().next().is_none();
+            (no_arguments && call.generic_arg_list().is_none())
+                .then(|| Some((call.receiver()?, call.name_ref()?.text().to_string())))?
+        };
+        let (mut receiver, method) = plain(call)?;
+        let chars = method == "count";
+        if chars {
+            let ast::Expr::MethodCallExpr(inner) = receiver else {
+                return None;
+            };
+            let (inner, view) = plain(&inner)?;
+            if view != "chars" {
+                return None;
+            }
+            receiver = inner;
+        } else if !matches!(method.as_str(), "len" | "is_empty") {
+            return None;
+        }
+        let Val::Text(text) = self.param_value(&receiver)? else {
+            return None;
+        };
+        let text = text.strip_prefix('"')?.strip_suffix('"')?;
+        let length = if chars {
+            text.chars().count()
+        } else {
+            text.len()
+        };
+        i128::try_from(length).ok()
+    }
+
     fn condition(&self, expr: &ast::Expr) -> Option<bool> {
         match expr {
             ast::Expr::ParenExpr(paren) => self.condition(&paren.expr()?),
@@ -679,6 +758,9 @@ impl Context<'_> {
                 Val::Bool(value) => Some(value),
                 _ => None,
             },
+            ast::Expr::MethodCallExpr(call) if call.name_ref()?.text() == "is_empty" => {
+                self.written_length(call).map(|length| length == 0)
+            }
             ast::Expr::BinExpr(bin) => {
                 let (lhs, rhs) = (bin.lhs()?, bin.rhs()?);
                 match bin.op_kind()? {
@@ -716,6 +798,9 @@ impl Context<'_> {
             ast::Expr::ParenExpr(paren) => self.operand(&paren.expr()?),
             ast::Expr::Literal(_) => literal_value(&expr.syntax().text().to_string(), expr),
             ast::Expr::PathExpr(_) => self.param_value(expr),
+            ast::Expr::MethodCallExpr(call) if call.name_ref()?.text() != "is_empty" => {
+                self.written_length(call).map(Val::Int)
+            }
             ast::Expr::PrefixExpr(prefix) if prefix.op_kind()? == ast::UnaryOp::Neg => {
                 let ast::Expr::Literal(_) = prefix.expr()? else {
                     return None;
