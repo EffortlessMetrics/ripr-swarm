@@ -177,13 +177,14 @@ fn apply(root: &Path, diff: &str, file: &str) -> Result<Vec<(usize, String)>, St
         let mut at = 0;
         for line in lines {
             if let Some(header) = line.strip_prefix("@@ -") {
-                let start: usize = header
+                let start = header
                     .split([',', ' '])
                     .next()
-                    .and_then(|start| start.parse().ok())
+                    .and_then(|start| start.parse::<usize>().ok())
+                    .and_then(|start| start.checked_sub(1))
                     .ok_or_else(|| format!("bad hunk header `{line}`"))?;
-                new.extend(old.get(at..start - 1).ok_or("hunk is out of range")?);
-                at = start - 1;
+                new.extend(old.get(at..start).ok_or("hunk is out of range")?);
+                at = start;
             } else if let Some(text) = line.strip_prefix('+') {
                 new.push(text);
                 if path == file {
