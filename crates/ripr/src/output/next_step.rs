@@ -18,6 +18,40 @@ use crate::output::preview_actionability::preview_actionability_for;
 const ADD_ASSERTION_STEP: &str =
     "TypeScript preview advisory: add or strengthen a focused assertion for the missing check";
 
+/// Sentence embedded in producer next steps when the human report carries the
+/// typed `Not credited:` line separately (#21856).
+const NOT_CREDITED_NOTE_REFERRER: &str = r#"the "not credited" note says why"#;
+
+/// Reconciled next step for machine-only surfaces (GitHub annotations, SARIF)
+/// that do not print the human `Not credited:` field.
+///
+/// Inlines the typed refusal reason from evidence instead of pointing at the
+/// human-only note.
+pub(crate) fn self_contained_next_step(finding: &Finding) -> String {
+    inline_not_credited_note_reference(reconcile_next_step(finding), finding)
+}
+
+fn inline_not_credited_note_reference(step: String, finding: &Finding) -> String {
+    if !step.contains(NOT_CREDITED_NOTE_REFERRER) {
+        return step;
+    }
+    let referrer_with_period = format!("; {NOT_CREDITED_NOTE_REFERRER}.");
+    let referrer_without_period = format!("; {NOT_CREDITED_NOTE_REFERRER}");
+    let Some(reason) = crate::domain::assertion_not_credited_reason(&finding.evidence) else {
+        return step
+            .replace(&referrer_with_period, ".")
+            .replace(&referrer_without_period, "");
+    };
+    let collapsed = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return step
+            .replace(&referrer_with_period, ".")
+            .replace(&referrer_without_period, "");
+    }
+    step.replace(&referrer_with_period, &format!("; {collapsed}."))
+        .replace(&referrer_without_period, &format!("; {collapsed}"))
+}
+
 /// Return the reconciled next-step string for `finding`.
 ///
 /// For a finding with `repair_packet_ready: true` the blocked-case tail

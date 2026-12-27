@@ -593,3 +593,66 @@ fn unread_expected_value_step_checks_the_existing_test_first() {
         "{step}"
     );
 }
+
+/// #21856: machine surfaces must carry the typed refusal reason; human keeps the
+/// separate `Not credited:` line and the referrer sentence in the next step.
+const GUARDED_SKIP_REASON: &str = "the assertion is inside a block that an earlier `if std::env::var(\"SKIP_FEES\").is_ok() { return; }` can skip";
+const NOT_CREDITED_REFERRER_STEP: &str = "ripr did not credit the `assert_eq!` in fees at src/lib.rs:10; the \"not credited\" note says why. That shape can keep the assertion from checking the change: move the check before the conditional return or onto a path that always runs.";
+
+fn not_credited_refusal_finding() -> Finding {
+    let mut finding = complete_ts_finding();
+    finding.class = ExposureClass::ReachableUnrevealed;
+    finding.ripr.reveal.observe = StageEvidence::new(
+        StageState::No,
+        Confidence::Medium,
+        crate::domain::ASSERTION_CONTEXT_UNESTABLISHED,
+    );
+    finding.recommended_next_step = Some(NOT_CREDITED_REFERRER_STEP.to_string());
+    finding.evidence = vec![format!(
+        "{}{}",
+        crate::domain::ASSERTION_NOT_CREDITED_PREFIX,
+        format!("`assert_eq!` in fees at src/lib.rs:10: {GUARDED_SKIP_REASON}")
+    )];
+    finding
+}
+
+#[test]
+fn self_contained_next_step_inlines_not_credited_reason() {
+    let finding = not_credited_refusal_finding();
+    let step = self_contained_next_step(&finding);
+    assert!(step.contains("SKIP_FEES"), "{step}");
+    assert!(step.contains(GUARDED_SKIP_REASON), "{step}");
+    assert!(
+        !step.contains("\"not credited\" note says why"),
+        "{step}"
+    );
+    let human = reconcile_next_step(&finding);
+    assert!(
+        human.contains("\"not credited\" note says why"),
+        "{human}"
+    );
+}
+
+#[test]
+fn self_contained_next_step_without_evidence_reason_drops_referrer() {
+    let mut finding = not_credited_refusal_finding();
+    finding.evidence.clear();
+    let step = self_contained_next_step(&finding);
+    assert!(
+        !step.contains("\"not credited\" note says why"),
+        "{step}"
+    );
+    assert!(
+        step.starts_with("ripr did not credit the `assert_eq!` in fees at src/lib.rs:10."),
+        "{step}"
+    );
+}
+
+#[test]
+fn self_contained_next_step_leaves_unrelated_findings_unchanged() {
+    let finding = complete_ts_finding();
+    assert_eq!(
+        self_contained_next_step(&finding),
+        reconcile_next_step(&finding)
+    );
+}
