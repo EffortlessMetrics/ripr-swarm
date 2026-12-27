@@ -3225,6 +3225,18 @@ is neutral. Operands are read as the connective-swap rule reads
 them, plus `<parameter>.startswith("lit")` and `<parameter>.endswith("lit")`
 on a plain string argument. Under `return`, equal truth counts as an equal
 result only when every operand is a comparison, a `not` or such an affix test.
+The chain is read the same inside `bool(...)`, `not (...)` or plain parentheses
+that hold the whole expression on both sides of the edit (#21863), as in
+`return bool(a or b == 2)`. Under `bool` and `not` only the chain's truth leaves
+the owner, so equal truth is an equal result whatever the operands are. An edit
+that adds, drops or changes the wrapper is not read, nor is a `bool` the file
+rebinds. Because a plain `assert` pins a bool, a related call beside a weaker
+assertion counts for a wrapped chain too, and any path to the owner whose inputs
+are not shown (a helper, an alias, `map`) leaves the reading alone. So does a
+test in another file that imports the owner's module as a whole, or any module
+whose imports lead to it, since a method or a table there may call the owner. Where only
+truth matters and an operand is not a bool, the advice asks for inputs where
+exactly one of the two operands is true.
 The rule only withholds: a mixed chain, a conditional expression, an operand
 it cannot read on the way, or no resolved call at all, leaves the reading to
 the other rules.
@@ -3239,6 +3251,9 @@ this rule words the finding, because it names the operand and the input that
 reaches it; the class is the same under both.
 
 Tests: `crates/ripr/tests/python_operand_activation.rs::an_operand_edit_is_noticed_only_by_a_call_that_activates_it`,
+`crates/ripr/tests/python_operand_activation.rs::an_operand_inside_a_wrapped_chain_is_read_like_a_plain_one`,
+`crates/ripr/tests/python_operand_activation.rs::a_wrapped_operand_asks_for_a_different_truth`,
+`crates/ripr/tests/python_operand_activation.rs::a_wrapped_operand_reached_through_another_module_keeps_credit`,
 `crates/ripr/tests/python_operand_activation.rs::a_skipped_operand_on_receiver_state_offers_no_repair_card`
 and
 `crates/ripr/tests/python_operand_activation.rs::a_skipped_operand_beside_another_comparison_keeps_the_repair_refusal`.

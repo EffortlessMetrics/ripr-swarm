@@ -1799,15 +1799,28 @@ fn classify_change_for_owner_inner<'a>(
     // An `and`/`or` operand the strong related calls never activate
     // (#18855, #18856): an operand to its left decides the chain, or an
     // added operand takes the chain's neutral value.
-    let operand_gap = old_line_text.and_then(|old| {
-        super::operand_activation::python_operand_evidence(
-            old,
-            line_text,
-            owner,
-            &related_candidates,
-            &focus,
-        )
-    });
+    let operand_gap = old_line_text
+        .and_then(|old| {
+            super::operand_activation::python_operand_evidence(
+                old,
+                line_text,
+                owner,
+                owner_source,
+                &related_candidates,
+                &focus,
+            )
+        })
+        // A wrapped chain (#21863) is read only when no other path to the owner
+        // may pass an input the rows do not show.
+        .filter(|evidence| {
+            !evidence.wrapped
+                || super::constant_arithmetic::owner_calls_all_read(
+                    owner,
+                    owner_source,
+                    &related_candidates,
+                    (owners, all_tests),
+                )
+        });
     // A strip side, `round` digit count, sort direction or `get` fallback
     // edit (#16203) differs only for an argument with whitespace on the
     // dropped side, more decimal places, two different elements, or no such

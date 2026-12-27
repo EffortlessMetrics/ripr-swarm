@@ -17,7 +17,8 @@
 //!
 //! The rule reads one line: `return`, `if`, `elif` or `while` over one chain
 //! of a single top-level connective, where the edit rewrites exactly one
-//! operand or adds or drops exactly one. Operand values come from the strong
+//! operand or adds or drops exactly one. The chain may sit in `bool(...)`,
+//! `not (...)` or plain parentheses, the same on both sides (#21863). Operand values come from the strong
 //! related calls the boundary rule reads (`boundary.rs`), through the forms
 //! the connective-swap gate evaluates (`connective_swap.rs`) plus
 //! `NAME.startswith("lit")` and `NAME.endswith("lit")` on a plain string.
@@ -26,8 +27,11 @@
 //! row binds, or no call at all, leaves the verdict to the other rules.
 
 use super::PythonOwner;
+use super::arm_activation::builtin_names_intact;
 use super::assertion_selection::PythonAssertionFocus;
-use super::boundary::{PythonOwnerCallValues, strong_owner_call_values, unrebound_constants};
+use super::boundary::{
+    PythonOwnerCallValues, other_owner_call_values, strong_owner_call_values, unrebound_constants,
+};
 use super::connective_swap::{Token, operand_truth, plain_string, spellings};
 use super::module_constants::PythonModuleConstant;
 use super::related_tests::PythonRelatedCandidate;
@@ -55,6 +59,12 @@ pub(super) struct PythonOperandEvidence {
     /// `and` or `or`.
     pub(super) connective: &'static str,
     pub(super) inactivity: PythonOperandInactivity,
+    /// Only the truth of the chain matters, and an edited operand is not a
+    /// bool: two values that differ may still read the same.
+    by_truth: bool,
+    /// The chain sits in `bool(...)`, `not (...)` or parentheses. The caller
+    /// then also checks that every path to the owner is a direct call.
+    pub(super) wrapped: bool,
 }
 
 impl PythonOperandEvidence {
@@ -81,8 +91,12 @@ impl PythonOperandEvidence {
     pub(super) fn discriminator(&self, owner: &str) -> String {
         match &self.replaced {
             Some(replaced) => format!(
-                "call `{owner}` with inputs where `{replaced}` and `{}` differ and every other operand is {}",
-                self.operand,
+                "call `{owner}` with inputs where {} and every other operand is {}",
+                if self.by_truth {
+                    format!("exactly one of `{replaced}` and `{}` is true", self.operand)
+                } else {
+                    format!("`{replaced}` and `{}` differ", self.operand)
+                },
                 self.neutral(),
             ),
             None => format!(
@@ -128,6 +142,22 @@ struct Edit {
     rewritten: bool,
     /// The edited operand sits on the new line (a rewrite or an addition).
     on_new: bool,
+    /// The chain sits in `bool(...)` or `not (...)`, so only its truth leaves
+    /// the statement (#21863).
+    truth_only: bool,
+    /// The chain sits in a wrapper of any kind.
+    wrapped: bool,
+}
+
+/// What encloses a whole chain (#21863).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wrapper {
+    /// `(a or b)`
+    Group,
+    /// `not (a or b)`
+    Not,
+    /// `bool(a or b)`
+    Bool,
 }
 
 /// Evidence that no strong related call activates the one edited operand,
@@ -136,6 +166,7 @@ pub(super) fn python_operand_evidence(
     old_line: &str,
     new_line: &str,
     owner: &PythonOwner,
+    owner_source: Option<&str>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
 ) -> Option<PythonOperandEvidence> {
@@ -145,7 +176,9 @@ pub(super) fn python_operand_evidence(
     ) {
         return None;
     }
-    let edit = edited_operand(old_line, new_line)?;
+    let edit = edited_operand(old_line, new_line, || {
+        owner_source.is_some_and(|source| builtin_names_intact(owner, source, &["bool"]))
+    })?;
     let connective = edit.new.connective.or(edit.old.connective)?;
     // The value that ends the chain early: truthy under `or`, falsy under
     // `and`.
@@ -153,15 +186,21 @@ pub(super) fn python_operand_evidence(
     // `return a and b` hands back an operand, not its truth: equal truth is
     // an equal result only when every operand is a bool.
     let truth_is_value = !edit.new.returns
+        || edit.truth_only
         || edit
             .old
             .operands
             .iter()
             .chain(&edit.new.operands)
             .all(|operand| is_bool(operand));
-    let rows = strong_owner_call_values(owner, related_candidates, focus)?;
+    let mut rows = strong_owner_call_values(owner, related_candidates, focus)?;
     if rows.is_empty() {
         return None;
+    }
+    if edit.wrapped {
+        // `assert not check(0, 5)` pins a `bool(...)` as well as an exact
+        // check does, so a call beside a weaker assertion counts too.
+        rows.extend(other_owner_call_values(owner, related_candidates, focus)?);
     }
     let constants = unrebound_constants(owner, related_candidates);
     let mut evaluated = false;
@@ -182,17 +221,23 @@ pub(super) fn python_operand_evidence(
     } else {
         (&edit.old, &edit.new)
     };
-    Some(PythonOperandEvidence {
-        operand: spelled(holder.operands.get(edit.index)?),
-        replaced: edit
-            .rewritten
-            .then(|| {
-                other
+    let replaced = edit
+        .rewritten
+        .then(|| other.operands.get(edit.index))
+        .flatten();
+    let by_truth = (edit.truth_only || !edit.new.returns)
+        && replaced.is_some_and(|replaced| {
+            !is_bool(replaced)
+                || !holder
                     .operands
                     .get(edit.index)
-                    .map(|operand| spelled(operand))
-            })
-            .flatten(),
+                    .is_some_and(|new| is_bool(new))
+        });
+    Some(PythonOperandEvidence {
+        operand: spelled(holder.operands.get(edit.index)?),
+        replaced: replaced.map(|operand| spelled(operand)),
+        by_truth,
+        wrapped: edit.wrapped,
         connective,
         inactivity: if evaluated {
             PythonOperandInactivity::SameValue
@@ -224,7 +269,11 @@ fn decided(
 
 /// The old and the new chain and the one operand the edit touches; None
 /// when the lines differ in any other way.
-fn edited_operand(old_line: &str, new_line: &str) -> Option<Edit> {
+fn edited_operand(
+    old_line: &str,
+    new_line: &str,
+    bool_is_builtin: impl Fn() -> bool,
+) -> Option<Edit> {
     let indent = |line: &str| line.len() - line.trim_start().len();
     if old_line.get(..indent(old_line)) != new_line.get(..indent(new_line)) {
         return None;
@@ -234,8 +283,26 @@ fn edited_operand(old_line: &str, new_line: &str) -> Option<Edit> {
     if old_tokens.first().map(|(tok, _)| tok) != new_tokens.first().map(|(tok, _)| tok) {
         return None;
     }
-    let old = chain(&old_tokens)?;
-    let new = chain(&new_tokens)?;
+    let (old_returns, old_body) = statement_body(&old_tokens)?;
+    let (new_returns, new_body) = statement_body(&new_tokens)?;
+    // `bool(a or b)` holds the chain `a or b`. The two lines must be wrapped
+    // alike: an edit of the wrapper itself is not an edit of one operand.
+    let (old_wrappers, old_inner) = unwrapped(old_body);
+    let (new_wrappers, new_inner) = unwrapped(new_body);
+    let wrapped_alike = old_wrappers == new_wrappers
+        && (!new_wrappers.contains(&Wrapper::Bool) || bool_is_builtin());
+    let wrapped = wrapped_alike && !new_wrappers.is_empty();
+    let truth_only = wrapped_alike
+        && new_wrappers
+            .iter()
+            .any(|wrapper| *wrapper != Wrapper::Group);
+    let (old_body, new_body) = if wrapped_alike {
+        (old_inner, new_inner)
+    } else {
+        (old_body, new_body)
+    };
+    let old = chain(old_returns, old_body)?;
+    let new = chain(new_returns, new_body)?;
     let same = |a: &[Token], b: &[Token]| {
         a.len() == b.len() && a.iter().zip(b).all(|(left, right)| left.1 == right.1)
     };
@@ -255,6 +322,8 @@ fn edited_operand(old_line: &str, new_line: &str) -> Option<Edit> {
             index: *index,
             rewritten: true,
             on_new: true,
+            truth_only,
+            wrapped,
         });
     }
     let on_new = new.operands.len() == old.operands.len() + 1;
@@ -280,20 +349,73 @@ fn edited_operand(old_line: &str, new_line: &str) -> Option<Edit> {
         index,
         rewritten: false,
         on_new,
+        truth_only,
+        wrapped,
     })
 }
 
-/// One statement line as a chain of operands joined by one top-level
-/// connective; a line with no connective is a chain of one.
-fn chain(tokens: &[Token]) -> Option<Chain> {
-    let (returns, body) = match tokens.split_first()? {
-        ((Tok::Return, _), rest) => (true, rest),
+/// The expression tokens of a `return`, `if`, `elif` or `while` line, and
+/// whether the statement is a `return`.
+fn statement_body(tokens: &[Token]) -> Option<(bool, &[Token])> {
+    match tokens.split_first()? {
+        ((Tok::Return, _), rest) => Some((true, rest)),
         ((Tok::If | Tok::Elif | Tok::While, _), rest) => match rest.split_last()? {
-            ((Tok::Colon, _), body) => (false, body),
-            _ => return None,
+            ((Tok::Colon, _), body) => Some((false, body)),
+            _ => None,
         },
-        _ => return None,
+        _ => None,
+    }
+}
+
+/// The wrappers around the whole expression, outermost first, and the
+/// expression inside them.
+fn unwrapped(body: &[Token]) -> (Vec<Wrapper>, &[Token]) {
+    let plain = (Vec::new(), body);
+    let (wrapper, (mut wrappers, inner)) = match body {
+        // `not` holds the chain only when what follows is one whole wrapper:
+        // `not (a) or b` negates `a` alone.
+        [(Tok::Not, _), rest @ ..] => match unwrapped(rest) {
+            (wrappers, _) if wrappers.is_empty() => return plain,
+            inside => (Wrapper::Not, inside),
+        },
+        [(Tok::Name { name }, _), rest @ ..] if name == "bool" => match whole_group(rest) {
+            Some(inner) => (Wrapper::Bool, unwrapped(inner)),
+            None => return plain,
+        },
+        _ => match whole_group(body) {
+            Some(inner) => (Wrapper::Group, unwrapped(inner)),
+            None => return plain,
+        },
     };
+    wrappers.insert(0, wrapper);
+    (wrappers, inner)
+}
+
+/// The tokens inside the parenthesis that opens `tokens`, when it closes at
+/// their end (`(a or b)`, and not `(a) or (b)`).
+fn whole_group(tokens: &[Token]) -> Option<&[Token]> {
+    if !matches!(tokens.first(), Some((Tok::Lpar, _))) {
+        return None;
+    }
+    let mut depth = 0usize;
+    for (index, (tok, _)) in tokens.iter().enumerate() {
+        match tok {
+            Tok::Lpar | Tok::Lsqb | Tok::Lbrace => depth += 1,
+            Tok::Rpar | Tok::Rsqb | Tok::Rbrace => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return (index + 1 == tokens.len()).then(|| tokens.get(1..index))?;
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// An expression as a chain of operands joined by one top-level connective;
+/// an expression with no connective is a chain of one.
+fn chain(returns: bool, body: &[Token]) -> Option<Chain> {
     let mut depth = 0usize;
     let mut connective = None;
     let mut operands = vec![Vec::new()];
@@ -301,9 +423,15 @@ fn chain(tokens: &[Token]) -> Option<Chain> {
         match &token.0 {
             Tok::Lpar | Tok::Lsqb | Tok::Lbrace => depth += 1,
             Tok::Rpar | Tok::Rsqb | Tok::Rbrace => depth = depth.checked_sub(1)?,
-            // A conditional expression, lambda, tuple or walrus at the top
-            // level is not a plain chain.
-            Tok::If | Tok::Else | Tok::Lambda | Tok::Comma | Tok::ColonEqual | Tok::Colon
+            // A conditional expression, lambda, tuple, generator or walrus at
+            // the top level is not a plain chain.
+            Tok::For
+            | Tok::If
+            | Tok::Else
+            | Tok::Lambda
+            | Tok::Comma
+            | Tok::ColonEqual
+            | Tok::Colon
                 if depth == 0 =>
             {
                 return None;

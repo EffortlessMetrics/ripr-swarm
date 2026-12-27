@@ -27,6 +27,21 @@ type Row = (
 );
 
 fn classes_for(row: &Row) -> Result<Vec<String>, String> {
+    Ok(findings_for(row)?
+        .iter()
+        .filter_map(|finding| finding.get("classification"))
+        .filter_map(serde_json::Value::as_str)
+        .map(str::to_string)
+        .collect())
+}
+
+/// Every finding of the row's project.
+fn findings_for(row: &Row) -> Result<Vec<serde_json::Value>, String> {
+    findings_with(row, &[])
+}
+
+/// Every finding of the row's project with `extra` files beside it.
+fn findings_with(row: &Row, extra: &[(&str, &str)]) -> Result<Vec<serde_json::Value>, String> {
     let (label, old, new, arm, assertion, _) = *row;
     let root: PathBuf = std::env::temp_dir().join(format!(
         "ripr-py-operand-{label}-{}-{}",
@@ -62,17 +77,12 @@ fn classes_for(row: &Row) -> Result<Vec<String>, String> {
         ("tests/test_rules.py", test.as_str()),
         ("change.diff", diff.as_str()),
     ];
-    for (path, text) in files {
+    for (path, text) in files.into_iter().chain(extra.iter().copied()) {
         fs::write(root.join(path), text).map_err(|error| format!("write {path}: {error}"))?;
     }
     let findings = check_findings(&root);
     let _ = fs::remove_dir_all(&root);
-    Ok(findings?
-        .iter()
-        .filter_map(|finding| finding.get("classification"))
-        .filter_map(serde_json::Value::as_str)
-        .map(str::to_string)
-        .collect())
+    findings
 }
 
 /// Every finding of the JSON report.
@@ -179,6 +189,156 @@ fn a_skipped_operand_beside_another_comparison_keeps_the_repair_refusal() -> Res
         let missing = finding["missing"].to_string();
         if !missing.contains("holds 2 relational comparisons") {
             return Err(format!("`{new}` with ({call}) lost its reason: {finding}"));
+        }
+    }
+    Ok(())
+}
+
+/// `bool(...)`, `not (...)` and plain parentheses around the whole chain hide
+/// no operand (#21863). Each `weakly_exposed` row's test passes on both lines,
+/// and each `exposed` row's test fails on the old one.
+#[test]
+fn an_operand_inside_a_wrapped_chain_is_read_like_a_plain_one() -> Result<(), String> {
+    const OR: (&str, &str) = ("return bool(a or b)", "return bool(a or b == 2)");
+    const NOT: (&str, &str) = ("return not (a and b)", "return not (a and b == 2)");
+    const GROUP: (&str, &str) = ("if (a or b):", "if (a or b == 2):");
+    const WRAPPED: (&str, &str) = ("return a or b", "return bool(a or b)");
+    const NOT_BOOL: (&str, &str) = ("return not bool(a and b)", "return not bool(a and b == 2)");
+    let rows = [
+        (
+            "bool-skipped",
+            OR,
+            "",
+            "check(1, 0) is True",
+            "weakly_exposed",
+        ),
+        ("bool-same", OR, "", "check(0, 2) is True", "weakly_exposed"),
+        ("bool-differs", OR, "", "check(0, 1) is False", "exposed"),
+        (
+            "not-skipped",
+            NOT,
+            "",
+            "check(0, 5) is True",
+            "weakly_exposed",
+        ),
+        ("not-differs", NOT, "", "check(1, 5) is True", "exposed"),
+        (
+            "group-skipped",
+            GROUP,
+            "return \"yes\"",
+            "check(1, 0) == \"yes\"",
+            "weakly_exposed",
+        ),
+        (
+            "group-differs",
+            GROUP,
+            "return \"yes\"",
+            "check(0, 1) == \"no\"",
+            "exposed",
+        ),
+        (
+            "not-bool-skipped",
+            NOT_BOOL,
+            "",
+            "check(0, 5) is True",
+            "weakly_exposed",
+        ),
+        // A weaker assertion pins a bool too, so its call counts: here it is
+        // the one that tells the versions apart.
+        (
+            "second-test-differs",
+            OR,
+            "",
+            "check(1, 0) is True\n\n\ndef test_other():\n    assert not check(0, 5)",
+            "exposed",
+        ),
+        (
+            "second-test-skipped",
+            OR,
+            "",
+            "check(1, 0) is True\n\n\ndef test_other():\n    assert check(1, 3)",
+            "weakly_exposed",
+        ),
+        // A path whose inputs are not shown may activate the operand.
+        (
+            "second-test-unread",
+            OR,
+            "",
+            "check(1, 0) is True\n\n\ndef test_other():\n    assert not any(map(check, [0], [5]))",
+            "exposed",
+        ),
+        // The edit adds the wrapper, which is not an edit of one operand.
+        (
+            "wrapper-added",
+            WRAPPED,
+            "",
+            "check(1, 0) is True",
+            "exposed",
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (label, (old, new), arm, assertion, expected) in rows {
+        let classes = classes_for(&(label, old, new, arm, assertion, expected))?;
+        if classes != [expected] {
+            failures.push(format!("{label}: expected {expected}, got {classes:?}"));
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
+}
+
+/// Under `bool(...)` two different operands can still read the same, so the
+/// advice asks for inputs where their truth differs, not their value.
+#[test]
+fn a_wrapped_operand_asks_for_a_different_truth() -> Result<(), String> {
+    let findings = findings_for(&(
+        "truth-advice",
+        "return bool(a or b)",
+        "return bool(a or b == 2)",
+        "",
+        "check(1, 0) is True",
+        "weakly_exposed",
+    ))?;
+    let text = serde_json::to_string(&findings).map_err(|error| error.to_string())?;
+    if text.contains("exactly one of `b` and `b == 2` is true") {
+        Ok(())
+    } else {
+        Err(format!("the advice does not name the truth: {text}"))
+    }
+}
+
+/// The noticing test sits in another file and reaches the owner through a
+/// method of another module, so no direct call shows its input (#21863).
+#[test]
+fn a_wrapped_operand_reached_through_another_module_keeps_credit() -> Result<(), String> {
+    let row = |assertion| {
+        (
+            "other-module",
+            "return bool(a or b)",
+            "return bool(a or b == 2)",
+            "",
+            assertion,
+            "",
+        )
+    };
+    let service = "from rules import check\n\n\nclass Service:\n    def run(self, size):\n        return check(0, size)\n";
+    let noticing =
+        "from service import Service\n\n\ndef test_run():\n    assert Service().run(5) is True\n";
+    let unrelated = "def test_other():\n    assert 1 + 1 == 2\n";
+    for (test, expected) in [(noticing, "exposed"), (unrelated, "weakly_exposed")] {
+        let findings = findings_with(
+            &row("check(1, 0) is True"),
+            &[("src/service.py", service), ("tests/test_service.py", test)],
+        )?;
+        let classes: Vec<_> = findings
+            .iter()
+            .filter_map(|finding| finding.get("classification")?.as_str())
+            .collect();
+        if classes != [expected] {
+            return Err(format!("expected {expected}, got {classes:?} for\n{test}"));
         }
     }
     Ok(())
