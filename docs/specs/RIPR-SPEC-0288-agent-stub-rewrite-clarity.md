@@ -150,6 +150,13 @@ module files, benches, examples and build scripts, a registered target ripr
 cannot name, a non-Rust file, a non-identifier test name, or a file outside
 any package. JSON output is unchanged.
 
+`ripr continue` prints the same command again under its `Next:` line when the
+attempt improved and the caller reported no test run (#21836). It is worked out
+from the attempt's packet by the same rule, so a start that printed no command
+is followed by a finish that prints none. The packet's bare `cargo test NAME`
+is not printed: from the repository root it reaches no test of a member crate
+and exits 0.
+
 ### Fill-in guidance names the discriminating input (#15281)
 
 A fill-in label for a predicate seam names the inputs where the changed

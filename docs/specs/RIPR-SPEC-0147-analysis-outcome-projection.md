@@ -282,6 +282,16 @@ file was deleted; otherwise it drops them, so a mixed-language diff with any
 unvouched change reads as before. Human output names "every changed source
 file in scope is test code" in place of the Rust-only wording.
 
+### Amendment (#21609): deleted source beside other changes
+
+When the diff deleted in-scope source files and the outcome is not `no_scope`,
+the pipeline attaches one advisory `deleted_source_files` limitation (stage
+`diff_parse`, recovery `verify_separately`) with the file count and a bounded
+file list. Like `evidence_only_change` it leaves the outcome kind, the counts
+and every finding unchanged. `check --format agent` prints it as a `note=` line
+beside findings and on an incomplete run too. Deleted files that are not source,
+and deletions outside the requested scope, never carry it.
+
 ## PR boundary
 
 PR A of #2829 owns parser-to-pipeline, human, JSON, and status projection plus

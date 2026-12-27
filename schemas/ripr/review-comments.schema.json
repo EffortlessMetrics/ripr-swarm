@@ -530,7 +530,8 @@
             "verification_only_change",
             "unevaluated_condition",
             "requested_scope_excluded",
-            "evidence_only_change"
+            "evidence_only_change",
+            "deleted_source_files"
           ]
         },
         "producer_stage": {

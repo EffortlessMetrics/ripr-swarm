@@ -1,7 +1,7 @@
 use super::{
     ProofPathLabels, RECEIPT_BOUNDARY_LABEL, RECEIPT_BOUNDARY_STEP, RECEIPT_STATUS_LABEL,
     REPAIR_AFTER_PHASE_LABEL, REPAIR_AFTER_PHASE_STEP, STATIC_EVIDENCE_BOUNDARY,
-    STATIC_RECHECK_LABEL, receipt_status_step, string_path,
+    STATIC_RECHECK_LABEL, needs_manual_review, receipt_status_step, string_path,
 };
 use crate::agent::loop_commands::display_path;
 use crate::output::markdown::{
@@ -85,10 +85,7 @@ pub(super) fn start_here_cli_summary(
     let state = string_path(selected, &["state"]).unwrap_or_else(|| "unknown".to_string());
     let mut out = String::new();
     out.push_str(&format!("Start here: {}\n", display_path(markdown_path)));
-    let manual_review = matches!(
-        selected["reason_code"].as_str(),
-        Some("changed_gaps_without_repair_start" | "source_currentness_unavailable")
-    );
+    let manual_review = needs_manual_review(selected);
     let label = if manual_review {
         "manual review needed"
     } else {

@@ -106,8 +106,10 @@ still refused (#14307).
 5. A scoped run cannot be combined with `--write-artifact`, `--gap-ledger` or
    `--output-dir`: those outputs are reusable as a whole-diff result. Per-file
    parser limitations (conflict markers, combined hunks) on a scoped-out file
-   are dropped; diff-wide counters (renames, deletions, truncated sections)
-   stay whole-diff and conservative.
+   are dropped; diff-wide counters (renames, truncated sections) stay
+   whole-diff and conservative. A deleted file outside the scope counts as a
+   file the filter removed (items 2 and 3), and one inside it counts as a
+   match (#21609).
 6. Rust files with a generator header, `cargo vendor` crates and a repository
    root `target/` directory are skipped with a named limitation before the
    caps, as before; a nested `target` directory is ordinary source.

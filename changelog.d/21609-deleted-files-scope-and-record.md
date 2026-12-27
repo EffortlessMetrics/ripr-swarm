@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr check` no longer describes a deleted README, or a file deleted outside `--path`/`--exclude`, as unanalyzed removed behavior: the first is reported like a modified non-source file, the second takes the same scope note or `scope_filter_matched_nothing` refusal as a modified file. Source deleted beside other changes is now carried by an advisory `deleted_source_files` limitation in JSON and SARIF and by a `note=` line in `--format agent`, with findings or without (#21609).

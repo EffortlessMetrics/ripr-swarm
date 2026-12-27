@@ -1,0 +1,2 @@
+crates/ripr/tests/committed_include_fragment.rs|Command::new|2|cli-test|#21828: runs the built ripr binary and git on a temporary fixture repository; no network
+crates/ripr/tests/committed_include_fragment.rs|use std::process::Command|1|cli-test|#21828: runs the built ripr binary and git on a temporary fixture repository; no network

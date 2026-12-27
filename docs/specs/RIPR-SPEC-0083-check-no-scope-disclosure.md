@@ -348,6 +348,13 @@ range does carry a change. For a deletion-only range, the `github` (and
 review of the removed behavior instead of telling the reader to check the
 diff format.
 
+Only in-scope deleted source is named this way (#21609): a file an adapter
+reads, or source in a language ripr does not analyze. Any other deleted file (a
+README, a lockfile) joins the non-source count on stderr, like a modified one,
+and the human next action says the diff deleted non-source files rather than
+that nothing changed. A deletion outside `--path`/`--exclude` belongs to the
+scope note or the `scope_filter_matched_nothing` refusal (RIPR-SPEC-0309).
+
 Git prints `Binary files a/<path> and b/<path> differ` instead of hunks for a
 file it treats as binary, which for a source file means a `-diff` or `binary`
 attribute, or a NUL byte in the file. A patch ripr loads from Git reads

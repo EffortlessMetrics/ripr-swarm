@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Repair: after a Rust attempt improves, `ripr continue` repeats the exact test command `ripr repair` printed, with the crate's `--manifest-path` and `--test` target. Until now it printed a bare `cargo test NAME`, which runs no test of a member crate from the repository root and still exits 0. It prints no command for a test inside a source file, as `ripr repair` does (#21836).

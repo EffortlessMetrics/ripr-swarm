@@ -78,6 +78,8 @@ mod check_to_gate_chain;
 mod checkout_anchored_locations;
 #[path = "ci_summary_code_span_breakout.rs"]
 mod ci_summary_code_span_breakout;
+#[path = "ci_summary_manual_review.rs"]
+mod ci_summary_manual_review;
 #[path = "cli_error_message_snapshots.rs"]
 mod cli_error_message_snapshots;
 #[path = "cli_exit_code_contract.rs"]
@@ -104,6 +106,8 @@ mod collapsed_owner_operand;
 mod collection_out_parameter_repair;
 #[path = "collection_read_non_discriminating.rs"]
 mod collection_read_non_discriminating;
+#[path = "committed_include_fragment.rs"]
+mod committed_include_fragment;
 #[path = "committed_name_only_test_target.rs"]
 mod committed_name_only_test_target;
 #[path = "compile_error_probe_family.rs"]

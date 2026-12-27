@@ -128,6 +128,8 @@ mod rstest_string_case_columns;
 mod rust_assertion_provider_macro_inventory;
 #[path = "rust_discovery_comments.rs"]
 mod rust_discovery_comments;
+#[path = "rust_finish_run_command.rs"]
+mod rust_finish_run_command;
 #[path = "rust_generic_instantiation_receiver.rs"]
 mod rust_generic_instantiation_receiver;
 #[path = "rust_include_compilation_unit.rs"]
