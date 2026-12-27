@@ -1,5 +1,8 @@
+use crate::analysis::language::route;
 use crate::output::gate::GATE_STATUS_CONFIG_ERROR;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use std::path::Path;
 
 const SCHEMA_VERSION: &str = "0.1";
 const BASELINE_KIND: &str = "gate_baseline";
@@ -182,6 +185,9 @@ fn check_findings_as_decisions(check: &Value) -> Result<Vec<Value>, String> {
             kind.unwrap_or("unknown")
         ) + &limitation_recoveries(outcome));
     }
+    if let Some(message) = requested_scope_omits_source_files_error(outcome) {
+        return Err(message);
+    }
     // A findings-budget-bounded document is a prefix, not the whole set (#5203,
     // #9010): the omitted lowest-priority gaps would later read as new debt.
     if crate::output::gate::discloses_limited_findings_bound(check)
@@ -217,6 +223,83 @@ fn check_findings_as_decisions(check: &Value) -> Result<Vec<Value>, String> {
 
 /// Limitations the partial-run refusal spells out before it counts the rest.
 const MAX_NAMED_LIMITATIONS: usize = 5;
+const REQUESTED_SCOPE_EXCLUDED_KIND: &str = "requested_scope_excluded";
+const MAX_NAMED_EXCLUDED_SOURCE_FILES: usize = 5;
+
+/// #21853: a complete outcome can carry `requested_scope_excluded` when the
+/// operator narrowed `--path`/`--exclude`. That is not `limited_partial_scope`,
+/// but baselining would still checkpoint only part of the tree when source
+/// files were left out.
+fn requested_scope_omits_source_files_error(outcome: &Value) -> Option<String> {
+    let limitations = outcome
+        .pointer("/outcome/limitations")
+        .and_then(Value::as_array)?;
+    let mut omitted = BTreeSet::new();
+    for limitation in limitations {
+        if limitation.get("kind").and_then(Value::as_str) != Some(REQUESTED_SCOPE_EXCLUDED_KIND) {
+            continue;
+        }
+        let detail = limitation
+            .get("bounded_detail")
+            .and_then(Value::as_str)
+            .or_else(|| limitation.get("detail").and_then(Value::as_str))?;
+        for path in paths_from_requested_scope_detail(detail) {
+            if route(Path::new(&path)).is_some() {
+                omitted.insert(path);
+            }
+        }
+    }
+    if omitted.is_empty() {
+        return None;
+    }
+    let listed = omitted
+        .iter()
+        .take(MAX_NAMED_EXCLUDED_SOURCE_FILES)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    let rest = omitted
+        .len()
+        .saturating_sub(MAX_NAMED_EXCLUDED_SOURCE_FILES);
+    let listed = if rest > 0 {
+        format!("{listed} and {rest} more")
+    } else {
+        listed
+    };
+    Some(format!(
+        "check artifact discloses `requested_scope_excluded` source file(s) left out of analysis ({listed}); a baseline from it would cover only part of the repository; run `ripr check --candidate-tree HEAD --format json > check.json` (the candidate tree is compared with the empty tree) and pass that file"
+    ))
+}
+
+/// Paths named after the `: ` suffix of a `requested_scope_excluded` detail line.
+fn paths_from_requested_scope_detail(detail: &str) -> Vec<String> {
+    let Some((_, listed)) = detail.rsplit_once(": ") else {
+        return Vec::new();
+    };
+    let listed = listed.trim_end_matches('…').trim_end();
+    let mut parts = listed
+        .split(", ")
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(ToOwned::to_owned)
+        .collect::<Vec<_>>();
+    if let Some(last) = parts.last_mut()
+        && let Some(idx) = last.rfind(" and ")
+    {
+        let suffix = last[idx.saturating_add(5)..].trim();
+        if let Some(digits) = suffix.strip_suffix(" more")
+            && !digits.is_empty()
+            && digits.chars().all(|ch| ch.is_ascii_digit())
+        {
+            *last = last[..idx].trim().to_string();
+        }
+    }
+    parts
+        .into_iter()
+        .filter(|path| !path.is_empty())
+        .map(|path| normalize_fallback_path(&path))
+        .collect()
+}
 
 /// What made the run partial, from the artifact's own limitations (#20368).
 /// Each entry quotes the producer's recovery, because the producer command
