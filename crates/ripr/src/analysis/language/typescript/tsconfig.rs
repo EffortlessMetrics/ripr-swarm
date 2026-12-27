@@ -903,7 +903,7 @@ impl TsAliasMap {
         if target_extension.is_empty()
             && self.directory_index
             && names.spells(stem)?
-            && self.root.join(&candidate).is_dir()
+            && crate::analysis::committed_source::is_dir_at(&self.root.join(&candidate))
         {
             let inner = names_in(&self.root.join(&candidate))?;
             if !inner.lists_folded("package.json") {
@@ -930,7 +930,9 @@ impl TsAliasMap {
     ) -> Option<()> {
         for extension in extensions {
             let name = format!("{stem}{extension}");
-            if names.spells(&name)? && self.root.join(dir).join(&name).is_file() {
+            if names.spells(&name)?
+                && crate::analysis::committed_source::is_file_at(&self.root.join(dir).join(&name))
+            {
                 found.push(dir.join(name));
             }
         }
@@ -1427,9 +1429,11 @@ fn extends_target_path(root: &Path, config_dir: &Path, target: &str) -> Option<P
     // The first spelling that exists in any form decides: a symlinked or
     // otherwise unsafe `<target>.json` refuses the chain rather than letting
     // a second spelling stand in for the file `tsc` would read.
-    let chosen = candidates
-        .into_iter()
-        .find(|candidate| std::fs::symlink_metadata(root.join(candidate)).is_ok())?;
+    let chosen = candidates.into_iter().find(|candidate| {
+        let path = root.join(candidate);
+        crate::analysis::committed_source::file_presence_at(&path)
+            .unwrap_or_else(|| std::fs::symlink_metadata(&path).is_ok())
+    })?;
     regular_file_without_symlinks(root, &chosen).then(|| root.join(chosen))
 }
 
@@ -1451,6 +1455,10 @@ fn root_relative(root: &Path, path: &Path) -> Option<PathBuf> {
 /// (directories included) is not a symlink under `root`, and the last one is
 /// a regular file, so the read cannot leave the workspace.
 fn regular_file_without_symlinks(root: &Path, below: &Path) -> bool {
+    // A file `HEAD` holds sits in real directories there.
+    if let Some(present) = crate::analysis::committed_source::file_presence_at(&root.join(below)) {
+        return present;
+    }
     let mut current = root.to_path_buf();
     let mut components = below.components().peekable();
     while let Some(part) = components.next() {
@@ -1799,8 +1807,11 @@ impl TsOutDirMap {
             format!("{}/{stem}", self.root_dir)
         };
         let mut found = extensions.iter().filter(|extension| {
-            std::fs::symlink_metadata(root.join(format!("{module}.{extension}")))
-                .is_ok_and(|metadata| metadata.file_type().is_file())
+            let path = root.join(format!("{module}.{extension}"));
+            crate::analysis::committed_source::file_presence_at(&path).unwrap_or_else(|| {
+                std::fs::symlink_metadata(&path)
+                    .is_ok_and(|metadata| metadata.file_type().is_file())
+            })
         });
         // Exactly one source file: `x.ts` and `x.tsx` both present is
         // ambiguous and fails closed.

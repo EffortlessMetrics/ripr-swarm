@@ -788,9 +788,9 @@ const MOUNT_SCAN_FILE_LIMIT: usize = 20_000;
 /// Every Rust source and `Cargo.toml` of the workspace on disk (#14962
 /// review), read once per composition pass that has a skip candidate. The
 /// walk covers the workspace root and every metadata member directory,
-/// skipping `target` and hidden directories. In a committed-history check a
-/// dirty file contributes both its working-tree and its `HEAD` text, so a
-/// mention in either keeps the file.
+/// skipping `target` and hidden directories. A committed-history check reads
+/// what `HEAD` holds: an uncommitted file is not in the scan, an edited one
+/// contributes its committed text, and a deleted one still counts.
 struct WorkspaceMountScan {
     /// Workspace-relative path (when the file sits under the root), its
     /// lowercased text, and the module names it declares.
@@ -840,14 +840,12 @@ impl WorkspaceMountScan {
             if !visited.insert(dir.clone()) {
                 continue;
             }
-            let entries = std::fs::read_dir(&dir).ok()?;
+            let entries = crate::analysis::committed_source::read_dir_at(&dir).ok()?;
             for entry in entries {
                 let entry = entry.ok()?;
                 let path = entry.path();
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                let kind = entry.file_type().ok()?;
-                if kind.is_symlink() {
+                let name = entry.file_name().to_string_lossy();
+                if entry.is_symlink() {
                     // A symlinked source or directory can alias the file
                     // under another name (`src/alias.rs -> ../../a/src/
                     // shared.rs`) that no text scan ties back to it: doubt.
@@ -859,7 +857,7 @@ impl WorkspaceMountScan {
                     {
                         return None;
                     }
-                } else if kind.is_dir() {
+                } else if entry.is_dir() {
                     if name != ".git" && !build_dirs.contains(&path) {
                         pending.push(path);
                     }
@@ -876,28 +874,13 @@ impl WorkspaceMountScan {
             // The walk keeps any non-directory named `*.rs` or `Cargo.toml`,
             // a FIFO or device included: read regular files only, bounded
             // (#17514).
-            let bytes = crate::bounded_input::read_repository_file_bytes(&path).ok()?;
+            let bytes = match crate::analysis::committed_source::committed_bytes_at(&path) {
+                Some(bytes) => bytes.ok()?,
+                None => crate::bounded_input::read_repository_file_bytes(&path).ok()?,
+            };
             let text = String::from_utf8(bytes).ok()?;
             let manifest = path.ends_with("Cargo.toml");
             sources.push((relative(&path), text, manifest));
-        }
-        if let Some(overlay) = crate::analysis::committed_source::current_overlay() {
-            for dirty in overlay.dirty_paths() {
-                let dirty = PathBuf::from(dirty);
-                // The overlay also holds configuration no mount can name.
-                if !dirty.ends_with("Cargo.toml")
-                    && dirty.extension().is_none_or(|extension| extension != "rs")
-                {
-                    continue;
-                }
-                if let Ok(Some(bytes)) =
-                    crate::analysis::committed_source::read_source_bytes(workspace_root, &dirty)
-                {
-                    let manifest = dirty.ends_with("Cargo.toml");
-                    let text = String::from_utf8_lossy(&bytes).into_owned();
-                    sources.push((Some(dirty), text, manifest));
-                }
-            }
         }
         let mut lowered = Vec::with_capacity(sources.len());
         let mut forwarding_sources = Vec::new();

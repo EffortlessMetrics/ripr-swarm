@@ -580,9 +580,10 @@ pub(super) fn resolve_module_file(
     sources: &HashMap<String, &String>,
     path: &str,
 ) -> Option<String> {
-    module_file_candidates(path)
-        .into_iter()
-        .find(|candidate| sources.contains_key(candidate) || root.join(candidate).is_file())
+    module_file_candidates(path).into_iter().find(|candidate| {
+        sources.contains_key(candidate)
+            || crate::analysis::committed_source::is_file_at(&root.join(candidate))
+    })
 }
 
 /// The workspace paths a module path can name, in resolution order: itself,

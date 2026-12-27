@@ -58,7 +58,7 @@ impl DirNames {
     /// part of the listing fails.
     pub(crate) fn read(dir: &Path) -> Option<Self> {
         let mut names = Self::default();
-        for entry in std::fs::read_dir(dir).ok()? {
+        for entry in crate::analysis::committed_source::read_dir_at(dir).ok()? {
             let name = entry.ok()?.file_name().to_string_lossy().into_owned();
             *names.lowered.entry(name.to_lowercase()).or_default() += 1;
             names.exact.insert(name);

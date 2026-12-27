@@ -182,68 +182,50 @@ const SCAN_MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 /// ([`symlink_carries_no_rust`]; `file_type` does not follow links), on an
 /// unreadable or non-UTF-8 Rust file, or past the bounds.
 pub(super) fn read_workspace_rust(root: &Path) -> Option<Vec<(PathBuf, String)>> {
-    // The walk reads the disk, so it cannot list a committed file missing there.
-    if !crate::analysis::committed_source::committed_workspace_paths_missing_on_disk(root)
-        .is_empty()
-    {
-        return None;
-    }
     let mut pending = vec![PathBuf::new()];
     let mut files = Vec::new();
     let mut manifests = Vec::new();
     let mut entries = 0usize;
     while let Some(relative) = pending.pop() {
         let at_root = relative.as_os_str().is_empty();
-        for entry in std::fs::read_dir(root.join(&relative)).ok()? {
+        for entry in crate::analysis::committed_source::read_dir_at(&root.join(&relative)).ok()? {
             let entry = entry.ok()?;
             entries += 1;
             if entries > SCAN_MAX_ENTRIES {
                 return None;
             }
-            let kind = entry.file_type().ok()?;
             let name = entry.file_name();
-            let child = relative.join(&name);
+            let child = relative.join(name);
             if name.eq_ignore_ascii_case("Cargo.toml") {
-                if !kind.is_file() || entry.metadata().ok()?.len() > SCAN_MAX_FILE_BYTES {
+                if !entry.is_file() || over_size(&root.join(&child)) {
                     return None;
                 }
                 manifests.push(root.join(&child));
             }
-            if kind.is_dir() {
+            if entry.is_dir() {
                 if !(at_root && (name == ".git" || name == "target")) {
                     pending.push(child);
                 }
-            } else if kind.is_file() {
+            } else if entry.is_file() {
                 if child
                     .extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
                 {
-                    if files.len() >= SCAN_MAX_RUST_FILES
-                        || entry.metadata().ok()?.len() > SCAN_MAX_FILE_BYTES
-                    {
+                    if files.len() >= SCAN_MAX_RUST_FILES || over_size(&root.join(&child)) {
                         return None;
                     }
                     let text =
-                        match crate::analysis::committed_source::read_text_at(&root.join(&child)) {
-                            Ok(text) => text,
-                            // A file the analysed commit does not hold.
-                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                            Err(_) => return None,
-                        };
+                        crate::analysis::committed_source::read_text_at(&root.join(&child)).ok()?;
                     files.push((child, text));
                 }
-            } else if !(kind.is_symlink() && symlink_carries_no_rust(root, &child)) {
+            } else if !(entry.is_symlink() && symlink_carries_no_rust(root, &child)) {
                 return None;
             }
         }
     }
     let scanned = files.iter().map(|(path, _)| root.join(path)).collect();
     for manifest in manifests {
-        let text = match crate::analysis::committed_source::read_metadata_toml_at(&manifest) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(_) => return None,
-        };
+        let text = crate::analysis::committed_source::read_metadata_toml_at(&manifest).ok()?;
         if !crate::analysis::workspace::manifest_targets_scanned(
             &text,
             manifest.parent()?,
@@ -253,6 +235,16 @@ pub(super) fn read_workspace_rust(root: &Path) -> Option<Vec<(PathBuf, String)>>
         }
     }
     Some(files)
+}
+
+/// Whether the listed file at `path` is past the scan's size bound, or its
+/// size cannot be read.
+fn over_size(path: &Path) -> bool {
+    let size = match crate::analysis::committed_source::committed_bytes_at(path) {
+        Some(bytes) => bytes.map(|bytes| bytes.len() as u64),
+        None => std::fs::symlink_metadata(path).map(|metadata| metadata.len()),
+    };
+    size.map_or(true, |size| size > SCAN_MAX_FILE_BYTES)
 }
 
 /// Whether the symlink at `child` (relative to `root`) can be skipped by the

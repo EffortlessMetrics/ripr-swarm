@@ -334,7 +334,7 @@ where
         // can reach a file no layout or owning manifest attributes to it:
         // below the root's directory, or anywhere through `#[path]` and
         // `include!`. Such packages are rare, so each one is asked.
-        let listing = listing.get_or_insert_with(|| list_workspace_at_head(workspace_root));
+        let listing = listing.get_or_insert_with(|| list_workspace(workspace_root));
         let (declarers, declarers_listed) = external_declarers
             .get_or_insert_with(|| external_root_declarers(workspace_root, listing.as_ref()))
             .clone();
@@ -681,7 +681,7 @@ pub(crate) fn standalone_packages_have_no_source_aliases(
         })
         .map(|package| root.join(package))
         .collect();
-    list_workspace_from(analysis_root, false, directories)
+    list_workspace_from(false, directories)
         .is_some_and(|listing| listing.symlink_targets.is_empty())
 }
 
@@ -693,75 +693,16 @@ fn list_workspace(workspace_root: &Path) -> Option<WorkspaceListing> {
     list_workspace_including_targets(workspace_root, false)
 }
 
-/// [`list_workspace`] for the orphan verdict, which reads every listed file
-/// through the committed-source view: under a committed-source overlay, a
-/// Rust file or manifest that exists at `HEAD` but was deleted from the
-/// working tree is listed from `HEAD` instead of leaving the listing
-/// incomplete (#20777). An uncommitted delete in an unrelated package then no
-/// longer decides whether a file is compiled. A path inside a directory the
-/// walk skips stays out, as it would on disk.
-fn list_workspace_at_head(workspace_root: &Path) -> Option<WorkspaceListing> {
-    let missing = crate::analysis::committed_source::committed_workspace_paths_missing_on_disk(
-        workspace_root,
-    );
-    if missing.is_empty() {
-        return list_workspace(workspace_root);
-    }
-    let root = lexical(&normalize(workspace_root));
-    let mut listing = list_workspace_walk(false, vec![root.clone()])?;
-    for relative in missing {
-        let relative = Path::new(&relative);
-        let skipped = relative
-            .ancestors()
-            .skip(1)
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .any(|dir| escaping_scan_skips(&root.join(dir)));
-        if skipped {
-            continue;
-        }
-        let path = lexical(&normalize(&root.join(relative)));
-        if relative
-            .file_name()
-            .is_some_and(|name| name == "Cargo.toml")
-        {
-            let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
-            if !listing.manifest_dirs.contains(&dir) {
-                listing.manifest_dirs.push(dir);
-            }
-        } else if !listing.rust_files.contains(&path) {
-            listing.rust_files.push(path);
-        }
-    }
-    Some(listing)
-}
-
 fn list_workspace_including_targets(
     workspace_root: &Path,
     include_targets: bool,
 ) -> Option<WorkspaceListing> {
-    list_workspace_from(
-        workspace_root,
-        include_targets,
-        vec![lexical(&normalize(workspace_root))],
-    )
+    list_workspace_from(include_targets, vec![lexical(&normalize(workspace_root))])
 }
 
+/// Under a committed-source overlay the walk lists `HEAD`: a file deleted from
+/// the working tree is listed, and an uncommitted one is not (#20777, #21936).
 fn list_workspace_from(
-    workspace_root: &Path,
-    include_targets: bool,
-    pending: Vec<PathBuf>,
-) -> Option<WorkspaceListing> {
-    if !crate::analysis::committed_source::committed_workspace_paths_missing_on_disk(workspace_root)
-        .is_empty()
-    {
-        return None;
-    }
-    list_workspace_walk(include_targets, pending)
-}
-
-/// The working-tree walk behind [`list_workspace_from`], without its
-/// committed-source guard.
-fn list_workspace_walk(
     include_targets: bool,
     mut pending: Vec<PathBuf>,
 ) -> Option<WorkspaceListing> {
@@ -781,7 +722,7 @@ fn list_workspace_walk(
         } else {
             dir.as_path()
         };
-        for entry in std::fs::read_dir(read_from).ok()? {
+        for entry in crate::analysis::committed_source::read_dir_at(read_from).ok()? {
             crate::analysis::cancellation::checkpoint().ok()?;
             visited_entries += 1;
             if visited_entries > MAX_ESCAPING_SCAN_ENTRIES {
@@ -789,18 +730,17 @@ fn list_workspace_walk(
             }
             let entry = entry.ok()?;
             let path = dir.join(entry.file_name());
-            let file_type = entry.file_type().ok()?;
-            if file_type.is_symlink() {
+            if entry.is_symlink() {
                 // A dangling link aliases nothing.
                 if let Ok(target) = std::fs::canonicalize(&path) {
                     listing.symlink_targets.push(target);
                     listing.symlink_paths.push(lexical(&normalize(&path)));
                 }
-            } else if file_type.is_dir() {
+            } else if entry.is_dir() {
                 if !escaping_scan_skips(&path) || (include_targets && entry.file_name() != ".git") {
                     pending.push(path);
                 }
-            } else if !file_type.is_file() {
+            } else if !entry.is_file() {
                 // A FIFO, socket or device is never read: opening a FIFO
                 // blocks forever (#17443). One named like a source file or
                 // manifest leaves the listing incomplete, because its

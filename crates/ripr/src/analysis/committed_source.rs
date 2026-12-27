@@ -25,6 +25,7 @@
 use crate::core_error::CoreError;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -82,6 +83,12 @@ pub(crate) struct CommittedSourceOverlay {
 struct IgnoredPaths {
     files: BTreeSet<String>,
     directories: Vec<String>,
+    /// Untracked repositories and linked worktrees inside this one. Git
+    /// reports each as a single `dir/` record and names nothing in it.
+    nested_repositories: Vec<String>,
+    /// Untracked or ignored symbolic links under any name. A link can bring a
+    /// source in under a name no adapter routes.
+    links: BTreeSet<String>,
     /// Tracked files inside an ignored directory (force-added); these keep
     /// their working-tree reads. Git reports a directory as one ignored
     /// record only when it holds no tracked file, so this set is normally
@@ -91,12 +98,14 @@ struct IgnoredPaths {
 
 impl IgnoredPaths {
     fn contains(&self, key: &str) -> bool {
+        let inside = |directory: &String| {
+            key.strip_prefix(directory.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
+        };
         self.files.contains(key)
-            || (!self.tracked_within.contains(key)
-                && self.directories.iter().any(|directory| {
-                    key.strip_prefix(directory.as_str())
-                        .is_some_and(|rest| rest.starts_with('/'))
-                }))
+            || self.links.contains(key)
+            || self.nested_repositories.iter().any(inside)
+            || (!self.tracked_within.contains(key) && self.directories.iter().any(inside))
     }
 }
 
@@ -170,31 +179,6 @@ impl CommittedSourceOverlay {
         out.into_iter()
             .filter(|path| !declares_generated_output(&self.root, path))
             .filter(|path| !undeclared_rust_module::is_undeclared_rust_module(&self.root, path))
-            .collect()
-    }
-
-    /// Dirty paths that exist at `HEAD` but are missing from the working
-    /// tree. Discovery walks the working tree, so these cannot be found and
-    /// are disclosed instead of silently dropped.
-    pub(crate) fn committed_paths_missing_on_disk(&self) -> Vec<String> {
-        self.entries
-            .iter()
-            .filter(|(path, _)| super::language::route(Path::new(path)).is_some())
-            .filter(|(_, bytes)| bytes.is_some())
-            .filter(|(path, _)| !self.root.join(path.as_str()).exists())
-            .map(|(path, _)| path.clone())
-            .collect()
-    }
-
-    /// Missing HEAD inputs needed to make the Rust workspace listing complete.
-    /// Cargo manifests are authority inputs, but are not source-disclosure paths.
-    fn committed_workspace_paths_missing_on_disk(&self) -> Vec<String> {
-        self.entries
-            .iter()
-            .filter(|(path, _)| path.ends_with(".rs") || path.ends_with("Cargo.toml"))
-            .filter(|(_, bytes)| bytes.is_some())
-            .filter(|(path, _)| !self.root.join(path.as_str()).exists())
-            .map(|(path, _)| path.clone())
             .collect()
     }
 
@@ -412,16 +396,151 @@ pub(crate) fn committed_files_missing_on_disk(
     })
 }
 
-/// Missing committed Rust files and manifests that make a working-tree
-/// workspace listing incomplete; empty without an overlay for `root`.
-pub(crate) fn committed_workspace_paths_missing_on_disk(root: &Path) -> Vec<String> {
+/// Committed source files a walk of the working tree under `root` cannot
+/// find, because they are deleted there or something else took their name.
+/// Root-relative, in order; empty without an overlay for `root`.
+pub(crate) fn committed_sources_missing_on_disk(root: &Path) -> Vec<PathBuf> {
     CURRENT_OVERLAY.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .filter(|overlay| overlay.serves(root))
-            .map(|overlay| overlay.committed_workspace_paths_missing_on_disk())
-            .unwrap_or_default()
+        let borrowed = slot.borrow();
+        let Some(overlay) = borrowed.as_ref().filter(|overlay| overlay.serves(root)) else {
+            return Vec::new();
+        };
+        overlay
+            .entries
+            .iter()
+            .filter(|(path, content)| content.is_some() && routed(path.as_bytes()))
+            .filter(|(path, _)| {
+                !std::fs::symlink_metadata(overlay.root.join(path))
+                    .is_ok_and(|metadata| metadata.is_file())
+            })
+            .map(|(path, _)| PathBuf::from(path))
+            .collect()
     })
+}
+
+/// One entry of a directory at the analysed snapshot.
+#[derive(Debug)]
+pub(crate) struct SnapshotEntry {
+    name: OsString,
+    path: PathBuf,
+    kind: EntryKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntryKind {
+    File,
+    Directory,
+    Symlink,
+    /// A FIFO, socket or device.
+    Other,
+}
+
+impl SnapshotEntry {
+    pub(crate) fn file_name(&self) -> &OsStr {
+        &self.name
+    }
+
+    /// The listed directory joined with the name, as `DirEntry::path` gives.
+    pub(crate) fn path(&self) -> PathBuf {
+        self.path.clone()
+    }
+
+    pub(crate) fn is_file(&self) -> bool {
+        self.kind == EntryKind::File
+    }
+
+    pub(crate) fn is_dir(&self) -> bool {
+        self.kind == EntryKind::Directory
+    }
+
+    pub(crate) fn is_symlink(&self) -> bool {
+        self.kind == EntryKind::Symlink
+    }
+
+    fn on_disk(entry: std::io::Result<std::fs::DirEntry>) -> std::io::Result<Self> {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        Ok(Self {
+            name: entry.file_name(),
+            path: entry.path(),
+            kind: if kind.is_symlink() {
+                EntryKind::Symlink
+            } else if kind.is_dir() {
+                EntryKind::Directory
+            } else if kind.is_file() {
+                EntryKind::File
+            } else {
+                EntryKind::Other
+            },
+        })
+    }
+}
+
+/// [`std::fs::read_dir`] of a joined `directory` at the analysed snapshot. A
+/// committed-history run lists what `HEAD` holds: uncommitted files and
+/// directories drop out, and a committed file the disk has lost comes back,
+/// with the directories that lead to it. An entry the disk refuses to
+/// describe stays an error in the list. Kinds do not follow links.
+pub(crate) fn read_dir_at(
+    directory: &Path,
+) -> std::io::Result<Vec<std::io::Result<SnapshotEntry>>> {
+    let disk = std::fs::read_dir(directory).map(|entries| entries.map(SnapshotEntry::on_disk));
+    let Some(overlay) = current_overlay() else {
+        return Ok(disk?.collect());
+    };
+    let prefix = if overlay.serves(directory) {
+        String::new()
+    } else if let Some(key) = overlay.joined_key(directory) {
+        format!("{key}/")
+    } else {
+        return Ok(disk?.collect());
+    };
+    let mut committed = BTreeMap::new();
+    for (path, content) in &overlay.entries {
+        if content.is_none() {
+            continue;
+        }
+        if let Some(below) = path.strip_prefix(prefix.as_str()) {
+            match below.split_once('/') {
+                Some((name, _)) => committed.insert(name, EntryKind::Directory),
+                None => committed.insert(below, EntryKind::File),
+            };
+        }
+    }
+    let mut entries = Vec::new();
+    match disk {
+        Ok(disk) => entries.extend(disk.filter(|entry| {
+            entry.as_ref().map_or(true, |entry| {
+                !absent_at_head(&entry.path)
+                    && !(entry.is_dir() && directory_absent_at_head(&entry.path))
+                    && entry
+                        .name
+                        .to_str()
+                        .and_then(|name| committed.get(name))
+                        .is_none_or(|kind| *kind == entry.kind)
+            })
+        })),
+        Err(error) if committed.is_empty() => return Err(error),
+        Err(_) => {}
+    }
+    let listed = entries
+        .iter()
+        .flatten()
+        .filter_map(|entry| entry.name.to_str().map(str::to_string))
+        .collect::<HashSet<_>>();
+    entries.extend(
+        committed
+            .into_iter()
+            .filter(|(name, _)| !listed.contains(*name))
+            .map(|(name, kind)| {
+                Ok(SnapshotEntry {
+                    name: OsString::from(name),
+                    path: directory.join(name),
+                    kind,
+                })
+            }),
+    );
+    Ok(entries)
 }
 
 /// What a read of `root.join(relative)` should observe under the installed
@@ -696,6 +815,24 @@ pub(crate) fn exists_at(path: &Path) -> bool {
     file_presence_at(path).unwrap_or_else(|| path.exists() && !directory_absent_at_head(path))
 }
 
+/// [`Path::is_dir`] of a joined path at the analysed snapshot.
+pub(crate) fn is_dir_at(path: &Path) -> bool {
+    match file_presence_at(path) {
+        Some(true) => false,
+        _ if path.is_dir() => !directory_absent_at_head(path),
+        _ => lookup_joined(path, |found| {
+            found.is_some_and(|(overlay, key)| {
+                overlay.entries.iter().any(|(file, content)| {
+                    content.is_some()
+                        && file
+                            .strip_prefix(key)
+                            .is_some_and(|rest| rest.starts_with('/'))
+                })
+            })
+        }),
+    }
+}
+
 /// Whether a file found on disk at a joined `path` is not part of the
 /// analysed snapshot. A walk of the working tree skips these.
 pub(crate) fn absent_at_head(path: &Path) -> bool {
@@ -717,6 +854,12 @@ pub(crate) fn directory_absent_at_head(path: &Path) -> bool {
         let suspect = overlay.ignored.contains(key)
             || overlay.ignored.contains(&format!("{key}/_"))
             || overlay.ignored.files.iter().any(|file| inside(file))
+            || overlay.ignored.links.iter().any(|file| inside(file))
+            || overlay
+                .ignored
+                .nested_repositories
+                .iter()
+                .any(|dir| inside(dir))
             || overlay
                 .entries
                 .iter()
@@ -732,7 +875,7 @@ pub(crate) fn directory_absent_at_head(path: &Path) -> bool {
 
 /// Whether `HEAD` holds a file at a joined `path`, or `None` when the working
 /// tree answers for it.
-fn file_presence_at(path: &Path) -> Option<bool> {
+pub(crate) fn file_presence_at(path: &Path) -> Option<bool> {
     lookup_joined(path, |found| {
         let (overlay, key) = found?;
         match overlay.entries.get(key) {
@@ -900,6 +1043,8 @@ pub(crate) fn probe(
         && records.ignored_files.is_empty()
         && records.ignored_directories.is_empty()
         && records.snapshot_inputs.is_empty()
+        && records.nested_repositories.is_empty()
+        && records.unread_names.is_empty()
     {
         return Ok(None);
     }
@@ -927,6 +1072,16 @@ pub(crate) fn probe(
         directories: below_root(records.ignored_directories)
             .into_iter()
             .collect(),
+        nested_repositories: below_root(records.nested_repositories)
+            .into_iter()
+            .collect(),
+        links: below_root(records.unread_names)
+            .into_iter()
+            .filter(|path| {
+                std::fs::symlink_metadata(root.join(path))
+                    .is_ok_and(|metadata| metadata.file_type().is_symlink())
+            })
+            .collect(),
         tracked_within: BTreeSet::new(),
     };
     // #5258: untracked routed paths stay in the dirty set (they have no
@@ -949,6 +1104,8 @@ pub(crate) fn probe(
     if dirty.is_empty()
         && ignored.files.is_empty()
         && ignored.directories.is_empty()
+        && ignored.nested_repositories.is_empty()
+        && ignored.links.is_empty()
         && snapshot_inputs.is_empty()
         && !parent_snapshot_config_changed
     {
@@ -1431,6 +1588,10 @@ struct StatusRecords {
     /// Snapshot inputs (RIPR-SPEC-0258) that differ from `HEAD`, routed or
     /// not.
     snapshot_inputs: Vec<String>,
+    /// Untracked repositories and worktrees, without the trailing `/`.
+    nested_repositories: Vec<String>,
+    /// Untracked and ignored files no reading takes by name.
+    unread_names: Vec<String>,
 }
 
 fn routed(path: &[u8]) -> bool {
@@ -1471,8 +1632,17 @@ fn pytest_config_input(path: &[u8]) -> bool {
 
 /// A `Cargo.lock`, which pins the dependency versions some readings audit.
 fn cargo_lock_input(path: &[u8]) -> bool {
-    path.strip_suffix(b"Cargo.lock")
-        .is_some_and(|parent| parent.is_empty() || parent.ends_with(b"/"))
+    std::str::from_utf8(path).is_ok_and(|path| {
+        Path::new(path)
+            .file_name()
+            .is_some_and(|name| name == "Cargo.lock")
+    })
+}
+
+/// A JSON file. A `tsconfig.json` decides which module an import names, and
+/// the configuration it extends can have any name.
+fn json_input(path: &[u8]) -> bool {
+    std::str::from_utf8(path).is_ok_and(|path| path.ends_with(".json"))
 }
 
 /// A path whose `HEAD` content the overlay holds when it is dirty.
@@ -1481,6 +1651,7 @@ fn overlay_input(path: &[u8]) -> bool {
         || cargo_authority_input(path)
         || cargo_lock_input(path)
         || pytest_config_input(path)
+        || json_input(path)
 }
 
 /// A file the TypeScript committed-snapshot reading reads (a `.ts` or `.js`
@@ -1555,8 +1726,27 @@ fn parse_porcelain_z(bytes: &[u8]) -> Result<StatusRecords, String> {
                 if snapshot_input(path) {
                     out.snapshot_inputs.push(utf8_path(path)?);
                 }
+                if !overlay_input(path)
+                    && let Ok(path) = utf8_path(path)
+                {
+                    out.unread_names.push(path);
+                }
             }
             continue;
+        }
+        if *index_status == b'?' {
+            // A name that is not UTF-8 keys no overlay lookup.
+            if let Some(directory) = path.strip_suffix(b"/") {
+                if let Ok(directory) = utf8_path(directory) {
+                    out.nested_repositories.push(directory);
+                }
+                continue;
+            }
+            if !overlay_input(path)
+                && let Ok(path) = utf8_path(path)
+            {
+                out.unread_names.push(path);
+            }
         }
         if snapshot_input(path) {
             out.snapshot_inputs.push(utf8_path(path)?);

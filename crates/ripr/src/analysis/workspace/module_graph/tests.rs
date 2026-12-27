@@ -442,9 +442,8 @@ fn a_head_file_deleted_from_the_worktree_is_scanned_from_head() -> Result<(), St
             &root,
             [("b/src/lib.rs", Some(head_lib))],
         );
-        assert_eq!(
-            overlay.committed_paths_missing_on_disk(),
-            vec!["b/src/lib.rs".to_owned()],
+        assert!(
+            !root.join("b/src/lib.rs").exists(),
             "fixture control: `b/src/lib.rs` exists only at `HEAD`"
         );
         crate::analysis::committed_source::with_overlay(Some(std::sync::Arc::new(overlay)), || {

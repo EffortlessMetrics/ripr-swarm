@@ -426,9 +426,9 @@ fn relative_import_resolves_to_workspace_file(workspace_root: &Path, base: &Path
             candidates.push(parent.join(format!("{stem}.{target}")));
         }
     }
-    candidates
-        .iter()
-        .any(|candidate| workspace_root.join(candidate).is_file())
+    candidates.iter().any(|candidate| {
+        crate::analysis::committed_source::is_file_at(&workspace_root.join(candidate))
+    })
 }
 
 /// Collect `typescript_target_unresolved` limitations from tests that reference

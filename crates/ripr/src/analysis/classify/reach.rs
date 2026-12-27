@@ -738,15 +738,12 @@ fn implements_trait_in(
 /// walk must not read bytes the key does not cover (#14068).
 fn member_trait_names(directories: &[PathBuf]) -> HashSet<String> {
     fn walk(directory: &Path, names: &mut HashSet<String>) {
-        let Ok(entries) = std::fs::read_dir(directory) else {
+        let Ok(entries) = crate::analysis::committed_source::read_dir_at(directory) else {
             return;
         };
-        for entry in entries.flatten() {
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
+        for entry in entries.into_iter().flatten() {
             let path = entry.path();
-            if kind.is_dir() {
+            if entry.is_dir() {
                 let skipped = path
                     .file_name()
                     .and_then(|name| name.to_str())
@@ -757,9 +754,9 @@ fn member_trait_names(directories: &[PathBuf]) -> HashSet<String> {
                 if !skipped {
                     walk(&path, names);
                 }
-            } else if kind.is_file()
+            } else if entry.is_file()
                 && path.extension().and_then(|extension| extension.to_str()) == Some("rs")
-                && let Ok(text) = std::fs::read_to_string(&path)
+                && let Ok(text) = crate::analysis::committed_source::read_text_at(&path)
             {
                 let masked = mask_comments_and_strings(&text);
                 let mut tokens = masked

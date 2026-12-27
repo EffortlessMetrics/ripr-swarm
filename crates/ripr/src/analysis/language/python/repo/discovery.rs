@@ -280,6 +280,15 @@ struct BoundedWalkState {
 }
 
 impl BoundedWalkState {
+    fn admit(&mut self, relative: PathBuf) {
+        let role = classify_python_file_role(&relative);
+        if role_is_excluded_from_analysis(role) {
+            self.excluded_by_role += 1;
+        } else {
+            self.retain_eligible(relative, role);
+        }
+    }
+
     fn retain_eligible(&mut self, relative: PathBuf, role: PythonFileRole) {
         if role == PythonFileRole::Production {
             self.production_seen_total += 1;
@@ -302,7 +311,7 @@ impl BoundedWalkState {
 }
 
 fn visit_repo_workspace(root: &Path, dir: &Path, state: &mut BoundedWalkState) {
-    let entries = match std::fs::read_dir(dir) {
+    let entries = match crate::analysis::committed_source::read_dir_at(dir) {
         Ok(entries) => entries,
         Err(_) => {
             state.unreadable_subtrees += 1;
@@ -324,29 +333,11 @@ fn visit_repo_workspace(root: &Path, dir: &Path, state: &mut BoundedWalkState) {
         if is_python_dir_pruned_from_repo_discovery(name_text) {
             continue;
         }
-        let file_type = match entry.file_type() {
-            Ok(file_type) => file_type,
-            Err(_) => {
-                state.unreadable_subtrees += 1;
-                continue;
-            }
-        };
         let path = entry.path();
-        if file_type.is_dir() {
+        if entry.is_dir() {
             visit_repo_workspace(root, &path, state);
-        } else if file_type.is_file() {
-            let adapter = PythonAdapter;
-            if adapter.accepts_path(&path)
-                && !crate::analysis::committed_source::absent_at_head(&path)
-            {
-                let relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
-                let role = classify_python_file_role(&relative);
-                if role_is_excluded_from_analysis(role) {
-                    state.excluded_by_role += 1;
-                } else {
-                    state.retain_eligible(relative, role);
-                }
-            }
+        } else if entry.is_file() && PythonAdapter.accepts_path(&path) {
+            state.admit(path.strip_prefix(root).unwrap_or(&path).to_path_buf());
         }
     }
 }

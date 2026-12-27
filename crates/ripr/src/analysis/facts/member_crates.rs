@@ -1358,28 +1358,23 @@ fn rust_files_indexed(directory: &Path, indexed: &std::collections::BTreeSet<Pat
         } else {
             current.as_path()
         };
-        let Ok(entries) = std::fs::read_dir(readable) else {
+        let Ok(entries) = crate::analysis::committed_source::read_dir_at(readable) else {
             return false;
         };
         for entry in entries {
             let Ok(entry) = entry else {
                 return false;
             };
-            let Ok(kind) = entry.file_type() else {
-                return false;
-            };
             let path = lexical(&entry.path());
-            if kind.is_symlink() {
+            if entry.is_symlink() {
                 return false;
             }
-            if kind.is_dir() {
+            if entry.is_dir() {
                 if !(current == directory && entry.file_name() == "target") {
                     pending.push(path);
                 }
             } else if path.extension().is_some_and(|extension| extension == "rs")
                 && !indexed.contains(&path)
-                // A file the analysed commit does not hold compiles nothing in it.
-                && crate::analysis::committed_source::exists_at(&path)
             {
                 return false;
             }
@@ -1644,13 +1639,6 @@ impl MemberCrates {
                     _ => return None,
                 }
             }
-        }
-        if [root.as_path(), read_root.as_path()].iter().any(|root| {
-            crate::analysis::committed_source::committed_workspace_paths_missing_on_disk(root)
-                .iter()
-                .any(|path| path.ends_with("Cargo.toml"))
-        }) {
-            return None;
         }
         let manifests = self
             .tree_manifests

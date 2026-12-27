@@ -17,6 +17,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// More files than this leaves the committed layout unknown.
 const MAX_FILES: usize = 20_000;
 
+/// Each committed link costs one read of its target; more than this leaves
+/// the committed layout unknown.
+const MAX_LINKS: usize = 64;
+
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// Where a `cargo metadata` probe for one analysis root runs.
@@ -138,13 +142,13 @@ fn discoverable_source(path: &str) -> bool {
 fn build(overlay: &CommittedSourceOverlay) -> Option<HeadCargoRoot> {
     let root = overlay.canonical_root.as_deref()?;
     let mut files = BTreeSet::new();
+    let mut links = Vec::new();
     let listing = git_bytes(&overlay.root, &["ls-tree", "-r", "-z", "HEAD"], None).ok()?;
     for record in listing.split(|byte| *byte == 0).filter(|r| !r.is_empty()) {
         let tab = record.iter().position(|byte| *byte == b'\t')?;
-        let mode = std::str::from_utf8(&record[..tab])
-            .ok()?
-            .split(' ')
-            .next()?;
+        let mut meta = std::str::from_utf8(&record[..tab]).ok()?.split(' ');
+        let mode = meta.next()?;
+        let object = meta.nth(1)?;
         let Ok(path) = std::str::from_utf8(&record[tab + 1..]) else {
             continue;
         };
@@ -152,21 +156,30 @@ fn build(overlay: &CommittedSourceOverlay) -> Option<HeadCargoRoot> {
             if cargo_reads(path) || discoverable_source(path) {
                 files.insert(path.to_string());
             }
-        } else if cargo_reads(path)
-            || path.ends_with(".rs")
-            || std::fs::metadata(root.join(path)).is_ok_and(|target| target.is_dir())
-        {
-            // A link or a submodule can bring in manifests or sources this
-            // copy would silently lack.
+        } else if cargo_reads(path) || path.ends_with(".rs") {
+            // Neither Cargo nor this copy knows what such a link resolves to.
+            return None;
+        } else if mode == LINK_MODE {
+            links.push((path.to_string(), object.to_string()));
+        } else if std::fs::metadata(root.join(path)).is_ok_and(|target| target.is_dir()) {
+            // A submodule can bring in manifests or sources this copy would
+            // silently lack.
             return None;
         }
         if files.len() > MAX_FILES {
             return None;
         }
     }
-    if !files.contains("Cargo.toml") {
+    if !files.contains("Cargo.toml") || links.len() > MAX_LINKS {
         return None;
     }
+    let links = links
+        .into_iter()
+        .map(|(path, object)| {
+            let target = git_bytes(&overlay.root, &["cat-file", "blob", &object], None).ok()?;
+            Some((path, String::from_utf8(target).ok()?))
+        })
+        .collect::<Option<Vec<_>>>()?;
     let mut contents = files
         .into_iter()
         .map(|path| {
@@ -217,11 +230,53 @@ fn build(overlay: &CommittedSourceOverlay) -> Option<HeadCargoRoot> {
         std::fs::create_dir_all(target.parent()?).ok()?;
         std::fs::write(target, bytes).ok()?;
     }
+    for (relative, target) in links {
+        if !stays_inside(&relative, &target) {
+            // A link out of the tree matters only when it leads to a directory
+            // a member or target path could go through.
+            if std::fs::metadata(root.join(&relative)).is_ok_and(|target| target.is_dir()) {
+                return None;
+            }
+            continue;
+        }
+        let link = copy.path.join(normalized_key(Path::new(&relative))?);
+        std::fs::create_dir_all(link.parent()?).ok()?;
+        make_link(&target, &link)?;
+    }
     // The committed toolchain file may point Cargo at a binary of its own.
     if crate::config::repository_toolchain_path_pin(&copy.path).is_some() {
         return None;
     }
     Some(copy)
+}
+
+/// The tree mode of a symbolic link.
+const LINK_MODE: &str = "120000";
+
+/// Whether the link at `path` names something below the root without leaving
+/// it on the way.
+fn stays_inside(path: &str, target: &str) -> bool {
+    let mut depth = path.matches('/').count();
+    for part in target.split('/') {
+        match part {
+            ".." if depth == 0 => return false,
+            ".." => depth -= 1,
+            "" | "." => {}
+            _ => depth += 1,
+        }
+    }
+    !target.starts_with('/')
+}
+
+#[cfg(unix)]
+fn make_link(target: &str, link: &Path) -> Option<()> {
+    std::os::unix::fs::symlink(target, link).ok()
+}
+
+/// Creating a link needs a privilege here, so a tree with one stays unknown.
+#[cfg(not(unix))]
+fn make_link(_target: &str, _link: &Path) -> Option<()> {
+    None
 }
 
 fn committed_bytes(overlay: &CommittedSourceOverlay, root: &Path, path: &str) -> Option<Vec<u8>> {

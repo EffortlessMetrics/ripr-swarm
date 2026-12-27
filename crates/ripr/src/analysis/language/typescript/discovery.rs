@@ -317,6 +317,11 @@ pub(crate) fn visit_workspace_with_changed_paths(
         .iter()
         .flat_map(|parent| parent.ancestors())
         .collect();
+    let admits = |relative: &Path| {
+        !crate::config::path_matches_preview_excluded_patterns(excluded_file_patterns, relative)
+            && (!crate::config::is_detectable_excluded_typescript_path(relative)
+                || crate::config::is_declared_handwritten_typescript_path(handwritten, relative))
+    };
     let max_total_entries = ts_workspace_entry_backstop(max_entries);
     let mut out = Vec::new();
     let mut candidates = 0usize;
@@ -443,20 +448,8 @@ pub(crate) fn visit_workspace_with_changed_paths(
                     stop = true;
                     break;
                 }
-                let relative = relative.to_path_buf();
-                if crate::config::path_matches_preview_excluded_patterns(
-                    excluded_file_patterns,
-                    &relative,
-                ) {
-                    continue;
-                }
-                if !crate::config::is_detectable_excluded_typescript_path(&relative)
-                    || crate::config::is_declared_handwritten_typescript_path(
-                        handwritten,
-                        &relative,
-                    )
-                {
-                    out.push(relative);
+                if admits(relative) {
+                    out.push(relative.to_path_buf());
                 }
             } else if file_type.is_file() {
                 // A regular file the filters above refused (a `*.generated.*`
@@ -482,6 +475,27 @@ pub(crate) fn visit_workspace_with_changed_paths(
         if stop {
             break;
         }
+    }
+    for relative in crate::analysis::committed_source::committed_sources_missing_on_disk(root) {
+        let pruned = relative.ancestors().skip(1).any(|directory| {
+            directory
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    is_typescript_dir_pruned_from_discovery(name)
+                        || crate::config::is_detectable_excluded_typescript_path(directory)
+                })
+                && !crate::config::declared_typescript_handwritten_under(handwritten, directory)
+        });
+        if pruned || !is_candidate_workspace_source(&relative) || !admits(&relative) {
+            continue;
+        }
+        candidates += 1;
+        if candidates > max_entries {
+            truncated = true;
+            break;
+        }
+        out.push(relative);
     }
     #[cfg(test)]
     LAST_WALK_TOTAL_ENTRIES.set(total_entries);

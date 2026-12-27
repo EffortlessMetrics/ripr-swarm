@@ -75,10 +75,20 @@ pub(super) fn visit_workspace_with_handwritten(
     excluded_file_patterns: &[String],
     sink: &mut dyn FnMut(PathBuf),
 ) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = crate::analysis::committed_source::read_dir_at(dir) else {
         return;
     };
-    for entry in entries.flatten() {
+    let admits = |relative: &Path| {
+        PythonAdapter.accepts_path(relative)
+            && !is_detectable_generated_python_path(relative)
+            && !crate::config::path_matches_preview_excluded_patterns(
+                excluded_file_patterns,
+                relative,
+            )
+            && (!crate::config::is_detectable_excluded_python_path(relative)
+                || crate::config::is_declared_handwritten_python_path(handwritten, relative))
+    };
+    for entry in entries.into_iter().flatten() {
         let path = entry.path();
         let name = path
             .file_name()
@@ -95,11 +105,7 @@ pub(super) fn visit_workspace_with_handwritten(
         {
             continue;
         }
-        let file_type = match entry.file_type() {
-            Ok(file_type) => file_type,
-            Err(_) => continue,
-        };
-        if file_type.is_dir() {
+        if entry.is_dir() {
             visit_workspace_with_handwritten(
                 root,
                 &path,
@@ -107,22 +113,8 @@ pub(super) fn visit_workspace_with_handwritten(
                 excluded_file_patterns,
                 sink,
             );
-        } else if file_type.is_file() {
-            let adapter = PythonAdapter;
-            if adapter.accepts_path(&path)
-                // An uncommitted file is no source of a committed-history run
-                // (#21936).
-                && !crate::analysis::committed_source::absent_at_head(&path)
-                && !is_detectable_generated_python_path(&path)
-                && !crate::config::path_matches_preview_excluded_patterns(
-                    excluded_file_patterns,
-                    &relative,
-                )
-                && (!crate::config::is_detectable_excluded_python_path(&relative)
-                    || crate::config::is_declared_handwritten_python_path(handwritten, &relative))
-            {
-                sink(relative);
-            }
+        } else if entry.is_file() && admits(&relative) {
+            sink(relative);
         }
     }
 }

@@ -204,13 +204,6 @@ impl<'index> InvisibleOwners<'index> {
     fn package_owners(&mut self, package: &Path) -> Option<PackageOwners> {
         let index = self.index;
         let root = self.workspace_root;
-        let missing = committed_source::committed_workspace_paths_missing_on_disk(root);
-        if missing
-            .iter()
-            .any(|path| Path::new(path).starts_with(package))
-        {
-            return None;
-        }
         if self.indexed_by_package.is_none() {
             let mut grouped: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
             for file in index.files.keys() {
@@ -370,12 +363,11 @@ fn hidden_entries(workspace_root: &Path, package: &Path) -> Option<Vec<(PathBuf,
     let mut hidden = Vec::new();
     let mut stack = vec![(package.to_path_buf(), 0usize)];
     while let Some((directory, depth)) = stack.pop() {
-        for entry in std::fs::read_dir(workspace_root.join(&directory)).ok()? {
+        for entry in committed_source::read_dir_at(&workspace_root.join(&directory)).ok()? {
             let entry = entry.ok()?;
-            let name = entry.file_name().into_string().ok()?;
-            let kind = entry.file_type().ok()?;
+            let name = entry.file_name().to_str()?.to_string();
             let relative = directory.join(&name);
-            if kind.is_dir() && !kind.is_symlink() {
+            if entry.is_dir() {
                 if crate::analysis::workspace::is_ignored_dir_name(&name)
                     || manifest_present(workspace_root, &relative)
                 {
@@ -385,7 +377,7 @@ fn hidden_entries(workspace_root: &Path, package: &Path) -> Option<Vec<(PathBuf,
                 } else {
                     return None;
                 }
-            } else if !kind.is_file() {
+            } else if !entry.is_file() {
                 let stem = name.strip_suffix(".rs").unwrap_or(&name).to_string();
                 hidden.push((directory.clone(), stem));
             }

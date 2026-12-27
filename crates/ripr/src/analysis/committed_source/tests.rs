@@ -162,11 +162,13 @@ fn cargo_authority_uses_real_committed_overlay() -> Result<(), String> {
     )?;
     let overlay =
         probe(&repo.0, DEADLINE)?.ok_or("deleted/untracked manifests must produce an overlay")?;
-    assert!(overlay.committed_paths_missing_on_disk().is_empty());
     with_overlay(Some(Arc::new(overlay)), || {
         assert_eq!(
-            committed_workspace_paths_missing_on_disk(&repo.0),
-            ["app/Cargo.toml"]
+            committed_files_missing_on_disk(&repo.0, "Cargo.toml")
+                .into_iter()
+                .map(|(path, _)| path)
+                .collect::<Vec<_>>(),
+            [PathBuf::from("app/Cargo.toml")]
         );
         assert!(members.is_default_binary_root(bin));
         assert!(members.binary_imports_macro(bin, macro_file, "my_macros"));
@@ -184,8 +186,8 @@ fn cargo_authority_uses_real_committed_overlay() -> Result<(), String> {
         assert!(members.binary_imports_macro(bin, macro_file, "my_macros"));
     });
 
-    // A changed Cargo config is not safe to interpret through the raw
-    // configuration scanner, so dependency admission remains closed.
+    // `HEAD` holds no Cargo config, so an uncommitted one says nothing about
+    // the commit. Committed, it closes dependency admission again.
     write(
         &repo.0,
         ".cargo/config.toml",
@@ -664,33 +666,6 @@ fn snapshot_inputs_differ_only_in_their_own_directory() {
     with_overlay(Some(Arc::new(clean)), || {
         assert!(!snapshot_inputs_differ_in(&root, Path::new("")));
     });
-}
-
-#[test]
-fn missing_on_disk_disclosure_names_bounded_paths() {
-    // The disclosure lives with the pipeline wiring; keep the key contract
-    // here: only committed (Some) entries missing on disk are named.
-    let root = std::env::temp_dir().join("ripr-committed-source-missing-none");
-    let overlay = CommittedSourceOverlay {
-        absolute_root: root.clone(),
-        root,
-        canonical_root: None,
-        head_cargo_root: OnceLock::new(),
-        unsupported_head: BTreeSet::new(),
-        ignored: IgnoredPaths::default(),
-        untracked: BTreeSet::new(),
-        snapshot_inputs: BTreeSet::new(),
-        parent_snapshot_config_changed: false,
-        head_regular_files: OnceLock::new(),
-        entries: BTreeMap::from([
-            ("gone.rs".to_string(), Some(b"x".to_vec())),
-            ("never.rs".to_string(), None),
-        ]),
-    };
-    assert_eq!(
-        overlay.committed_paths_missing_on_disk(),
-        vec!["gone.rs".to_string()]
-    );
 }
 
 /// The committed-range diff binds line numbers to HEAD content. A dirty,
