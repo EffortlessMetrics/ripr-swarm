@@ -248,11 +248,11 @@ impl PushArgumentFacts {
         mut self,
         old: Option<&str>,
         new: &str,
-        only_call: bool,
+        before: &super::OldOwner,
         owner: &TypeScriptOwner,
         candidates: &[TypeScriptRelatedCandidate<'_>],
     ) -> Self {
-        if let Some(change) = CallbackChange::read(old, new, only_call, owner) {
+        if let Some(change) = CallbackChange::read(old, new, before, owner) {
             self.callback_blind = candidates
                 .iter()
                 .filter_map(|candidate| {

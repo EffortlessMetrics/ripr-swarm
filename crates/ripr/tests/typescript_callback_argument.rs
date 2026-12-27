@@ -459,6 +459,13 @@ fn other_removed_lines_of_the_function_leave_the_old_call_unknown() -> Result<()
         ),
         // The call was there in another form, or on another input.
         (
+            format!("{head}  send(n * 2);\n  console.log(n);\n"),
+            format!(
+                "function log(n: number) {{\n  console.log(n);\n}}\n\n{typed}  send(n + 3);\n  log(n);\n"
+            ),
+            "weakly_exposed",
+        ),
+        (
             format!("{head}  send(\n    n * 2,\n  );\n"),
             format!("{typed}  send(n * 2);\n"),
             "weakly_exposed",

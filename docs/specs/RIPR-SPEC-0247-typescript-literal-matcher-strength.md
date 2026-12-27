@@ -124,12 +124,16 @@ the mock may have another name (`const send = vi.fn()` passed to a parameter
 is credited only when the test is shown to tell the two calls apart:
 
 - the test calls the owner once, with literals or test-local `const` literals
-  for the parameters the changed argument reads, the diff takes no other line
-  out of the owner, nothing in the owner writes those parameters, and the old
-  and new argument have different values for them, or the old call had no such
-  argument; or
-- the diff adds the call and takes no code out of the owner but the old head
-  of its body.
+  for the parameters the changed argument reads; the old and the new owner have
+  the same parameters, call `p` once and do not write what the argument reads;
+  and the old and new argument have different values for those literals, or the
+  old call had no such argument; or
+- the old owner did nothing with that parameter, or the old file did not have
+  the owner.
+
+The old owner is read from the old file, not from the removed lines: git keeps
+a line that both versions have, so the old lines of a function can stand in
+another function of the new file.
 
 Any other input (`f(Number("0"), send)`, an imported constant, a table row)
 earns nothing; that costs a false gap, never false credit. A mock under the

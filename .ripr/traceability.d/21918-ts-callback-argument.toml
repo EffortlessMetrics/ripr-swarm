@@ -18,5 +18,5 @@ tests = [
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/callback_argument.rs::CallbackChange::is_separated_by",
-  "crates/ripr/src/analysis/language/typescript/mock_payload_guard.rs::OwnerRemoval::read",
+  "crates/ripr/src/analysis/language/typescript/old_owner.rs::OldOwner::never_used",
 ]

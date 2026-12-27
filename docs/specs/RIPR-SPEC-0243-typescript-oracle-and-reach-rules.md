@@ -1400,7 +1400,7 @@ and `typescript/assert_strict_equality.rs`.
   its arguments change. An exact check of the test is withheld in two cases.
   First, every owner call of the test gives each changed argument the same
   value on both versions, as `f(0, cb)` does for `n * 2` and `n * 3`, and the
-  diff takes no other line out of the function. Second,
+  change does nothing else to the function but add lines. Second,
   the check reads nothing that can hold the argument:
   `cb.mock.calls[0][1]` when the first argument changed, a captured second
   argument, a call count, or an expression that has nothing to do with the
@@ -6585,7 +6585,7 @@ keys); do not take the next number.
 - #21920, #21921: `CallbackChange` in
   `crates/ripr/src/analysis/language/typescript/callback_argument.rs`,
   asked by `push_argument_guard.rs`, and by `mock_payload_guard.rs` for
-  #21918 (RIPR-SPEC-0247 rule 1).
+  #21918 (RIPR-SPEC-0247 rule 1). `old_owner.rs` reads the old function.
 - #17137: `identifier_tokens` in `classifier.rs` skips `VALUE_KEYWORD_TOKENS`.
 - #17417: `crates/ripr/src/analysis/language/typescript/added_alternative_guard.rs`
   reads the added alternative (`ts_added_alternative`) and its witness

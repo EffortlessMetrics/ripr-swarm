@@ -36,6 +36,7 @@ use oxc_parser::Parser;
 use oxc_span::GetSpan;
 use oxc_syntax::scope::ScopeFlags;
 
+use super::OldOwner;
 use super::classifier::ts_mask_literals_and_comments;
 use super::mock_payload_guard::{
     identifier_offsets, is_identifier_part, runs_changed_line_once, trailing_identifier,
@@ -117,17 +118,18 @@ pub(super) struct CallbackChange {
     /// Neither version can have given the parameters another value before the
     /// call, so a literal input decides the arguments.
     inputs_decide: bool,
+    /// The change does nothing else to the function but add lines, so the old
+    /// version makes its call wherever the new one does.
+    same_path: bool,
     /// How often the function calls `p`, when it does nothing else with it.
     calls: Option<usize>,
 }
 
 impl CallbackChange {
-    /// `only_call`: the diff takes nothing out of the function but `old`. With
-    /// that, whatever could write a parameter before is still in `owner`.
     pub(super) fn read(
         old: Option<&str>,
         new: &str,
-        only_call: bool,
+        before_change: &OldOwner,
         owner: &TypeScriptOwner,
     ) -> Option<Self> {
         let source = owner.source_text.as_deref()?;
@@ -137,7 +139,8 @@ impl CallbackChange {
             arguments: after,
             members,
         } = plain_call(&owner.file, new)?;
-        let old = plain_call(&owner.file, old?)?;
+        let old_line = old?;
+        let old = plain_call(&owner.file, old_line)?;
         let before = old.arguments;
         // Reading a member of `undefined` throws. The new line did not, so
         // the old one throws only on a value the new line does not read.
@@ -170,21 +173,31 @@ impl CallbackChange {
             .imports
             .iter()
             .any(|import| VALUE_GLOBALS.contains(&import.local.as_str()));
-        let inputs_decide = only_call
-            && !shadowed_global
+        // Both versions take the same arguments, reach the call once, and
+        // write none of the parameters it reads.
+        let inputs_decide = !shadowed_global
             && runs_changed_line_once(source, &owner.name, new)
-            && owner
-                .params
-                .iter()
-                .filter(|name| {
-                    changed.iter().any(|(_, before, after)| {
-                        before
+            && before_change
+                .known()
+                .is_some_and(|(old_owner, old_source)| {
+                    old_owner.params == owner.params
+                        && runs_changed_line_once(old_source, &owner.name, old_line)
+                        && calls_of_parameter(old_source, &callee, method.is_some()) == calls
+                        && owner
+                            .params
                             .iter()
-                            .chain([after])
-                            .any(|text| !identifier_offsets(text, name).is_empty())
-                    })
-                })
-                .all(|name| keeps_its_input(source, name));
+                            .filter(|name| {
+                                changed.iter().any(|(_, before, after)| {
+                                    before
+                                        .iter()
+                                        .chain([after])
+                                        .any(|text| !identifier_offsets(text, name).is_empty())
+                                })
+                            })
+                            .all(|name| {
+                                keeps_its_input(source, name) && keeps_its_input(old_source, name)
+                            })
+                });
         Some(Self {
             owner: owner.name.clone(),
             position,
@@ -192,6 +205,7 @@ impl CallbackChange {
             params: owner.params.clone(),
             changed,
             inputs_decide,
+            same_path: before_change.differs_only_in(owner, old_line, new),
             calls,
         })
     }
@@ -242,6 +256,9 @@ impl CallbackChange {
     /// Whether the one call of the function in `test` is shown to hand the
     /// callback another value than before.
     pub(super) fn is_separated_by(&self, test: &TypeScriptTest) -> bool {
+        if self.calls != Some(1) {
+            return false;
+        }
         let change = self.clone();
         parse_on_worker(&test.file, &test.body_text, move |file, source, arena| {
             let registration = Parser::new(arena, source, source_type_for(file))
@@ -267,9 +284,11 @@ impl CallbackChange {
     /// Whether these literal arguments of the function give every changed
     /// argument the same value on both versions.
     fn is_same_value(&self, file: &Path, arguments: &[Option<String>]) -> bool {
-        self.agreement(file, arguments)
-            .iter()
-            .all(|same| *same == Some(true))
+        self.same_path
+            && self
+                .agreement(file, arguments)
+                .iter()
+                .all(|same| *same == Some(true))
     }
 
     /// For each changed argument, whether both versions give it the same value

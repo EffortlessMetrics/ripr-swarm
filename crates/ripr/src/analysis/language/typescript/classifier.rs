@@ -11052,7 +11052,7 @@ pub(crate) struct OwnerLineContext<'a> {
     /// One aligned replacement in the owner. Other owners can have their
     /// own aligned edits. Only a proof confined to this owner can use it.
     pub(crate) single_owner_replacement: bool,
-    pub(crate) removed_in_owner: OwnerRemoval,
+    pub(crate) old_owner: OldOwner,
     /// Trimmed removed lines of the changed file that could have thrown the
     /// old side's error (#13827, [`removed_line_may_throw`]). The message pin
     /// needs every one of them to be the changed throw's own paired old line:
@@ -11125,7 +11125,7 @@ pub(crate) fn owner_line_context<'a>(
         named_limitations_from_spy,
         single_line_replacement: false,
         single_owner_replacement: false,
-        removed_in_owner: OwnerRemoval::More,
+        old_owner: OldOwner::Unknown,
         removed_throw_candidates: Vec::new(),
         cross_module_fan_in_limited: false,
         collection_member_scan: CollectionMemberScan::default(),
@@ -11982,7 +11982,7 @@ fn classify_resolved_owner_once(
     mock_facts.prove_separation(
         old_line_text,
         line_text,
-        context.removed_in_owner,
+        &context.old_owner,
         owner,
         related_candidates,
     );
@@ -12114,7 +12114,7 @@ fn classify_resolved_owner_once(
         .with_callback_argument(
             old_line_text,
             line_text,
-            context.removed_in_owner == OwnerRemoval::OneLine,
+            &context.old_owner,
             owner,
             related_candidates,
         )

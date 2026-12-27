@@ -30,82 +30,13 @@ pub(crate) struct MockCallFacts {
     separated: SeparatedTests,
 }
 
-/// What the diff takes out of an owner. Blank lines and comments do not count.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum OwnerRemoval {
-    /// Nothing but the old head of its body.
-    Nothing,
-    /// One line, the counterpart of a changed one.
-    OneLine,
-    #[default]
-    More,
-}
-
-impl OwnerRemoval {
-    pub(crate) fn read(owner: &TypeScriptOwner, changed: &ChangedFile) -> Self {
-        // A removed line carries the place where the added lines of its block
-        // start, and a new comment above the owner can start the block.
-        let added = |at: usize| changed.added_lines.iter().any(|line| line.line == at);
-        let mut start = owner.start_line;
-        if added(start) {
-            while start > 1 && added(start - 1) {
-                start -= 1;
-            }
-        }
-        let taken: Vec<_> = changed
-            .removed_lines
-            .iter()
-            .filter(|line| {
-                let text = line.text.trim();
-                let comment = text.starts_with("//")
-                    || text.starts_with("/*") && text.find("*/") == Some(text.len() - 2);
-                (start..=owner.end_line + 1).contains(&line.new_side_line)
-                    && !text.is_empty()
-                    && !comment
-            })
-            .collect();
-        match taken.as_slice() {
-            [] if owner.start_line < owner.end_line => Self::Nothing,
-            [line]
-                if owner.start_line < owner.end_line
-                    && line.new_side_line <= owner.start_line
-                    && is_old_head(owner, &line.text) =>
-            {
-                Self::Nothing
-            }
-            [_] => Self::OneLine,
-            _ => Self::More,
-        }
-    }
-}
-
-/// `function f(n) {`, and no more than that: a call could follow on the same
-/// line. The parameters it names are the first ones of the new head, so a
-/// callback that is new there does not take the place of another one.
-fn is_old_head(owner: &TypeScriptOwner, text: &str) -> bool {
-    let Some((_, params)) = text.split_once(owner.name.as_str()) else {
-        return false;
-    };
-    let places: Vec<_> = owner
-        .params
-        .iter()
-        .map_while(|name| identifier_offsets(params, name).first().copied())
-        .collect();
-    text.trim_end().ends_with('{')
-        && text.matches('{').count() == text.matches('}').count() + 1
-        && places.is_sorted()
-        && owner.params[places.len()..]
-            .iter()
-            .all(|name| identifier_offsets(params, name).is_empty())
-}
-
 /// The tests whose call of the owner is shown to hand the parameter another
 /// call than before the change.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 enum SeparatedTests {
     #[default]
     None,
-    /// The change adds the owner's only call of the parameter.
+    /// The old version did nothing with the parameter.
     All,
     These(Vec<*const TypeScriptTest>),
 }
@@ -134,36 +65,22 @@ impl MockCallFacts {
         &mut self,
         old: Option<&str>,
         new: &str,
-        removed: OwnerRemoval,
+        before: &OldOwner,
         owner: &TypeScriptOwner,
         candidates: &[TypeScriptRelatedCandidate<'_>],
     ) {
         if self.calls.is_empty() {
             return;
         }
-        // `// send(n);` can be the old call.
-        let commented_out = |call: &ParameterCall| {
-            let source = owner.source_text.as_deref().unwrap_or_default();
-            let uses = |code: &str| {
-                identifier_offsets(code, &call.parameter)
-                    .into_iter()
-                    .filter(|at| code[at + call.parameter.len()..].starts_with(['(', '.', '?']))
-                    .count()
-            };
-            uses(source) != uses(&ts_mask_literals_and_comments(source))
-        };
-        if removed == OwnerRemoval::Nothing
-            && old.is_none()
-            && !self.calls.iter().any(commented_out)
+        if self
+            .calls
+            .iter()
+            .all(|call| before.never_used(owner, &call.parameter))
         {
-            // The old version never called the parameter.
             self.separated = SeparatedTests::All;
-        } else if let Some(change) = callback_argument::CallbackChange::read(
-            old,
-            new,
-            removed == OwnerRemoval::OneLine,
-            owner,
-        ) {
+        } else if let Some(change) =
+            callback_argument::CallbackChange::read(old, new, before, owner)
+        {
             self.separated = SeparatedTests::These(
                 candidates
                     .iter()

@@ -226,6 +226,7 @@ mod nullish_chain_guard;
 mod object_member_replacement;
 mod object_rows;
 mod offpath_mocks;
+mod old_owner;
 mod omitted_default_flow;
 #[cfg(test)]
 #[path = "tests/omitted_default_flow_tests.rs"]
@@ -416,6 +417,7 @@ pub(crate) use mock_payload_guard::*;
 pub(crate) use module_entries::*;
 pub(crate) use nullish_chain_guard::*;
 pub(crate) use object_rows::*;
+pub(crate) use old_owner::OldOwner;
 pub(crate) use oracle::*;
 pub(crate) use owners::*;
 pub(crate) use package::*;
@@ -1869,6 +1871,7 @@ impl TypeScriptAdapter {
                 && counterparts
                     .iter()
                     .all(|(&line, removed)| line == removed.line);
+            let mut old_file: Option<Option<old_owner::OldFile>> = None;
             let mut multiline_lines: Option<Option<MultilineRanges>> = None;
             // #11250: one facts lookup and one line-table build per
             // changed file, not per added line. `file_facts_cached`
@@ -2045,7 +2048,14 @@ impl TypeScriptAdapter {
                                     .take(2)
                                     .count()
                                     == 1;
-                            context.removed_in_owner = OwnerRemoval::read(owner, changed);
+                            context.old_owner = old_file
+                                .get_or_insert_with(|| {
+                                    let source = source_by_normalized.get(&changed_norm)?;
+                                    old_owner::OldFile::read(changed, source)
+                                })
+                                .as_ref()
+                                .map(|file| file.owner(owner))
+                                .unwrap_or_default();
                             context.named_object_sites = named_object_calls::sites_for(
                                 &named_object_sites,
                                 owner,
