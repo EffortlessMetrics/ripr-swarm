@@ -1500,23 +1500,26 @@ gets no finding for its opening text (#22053, #22051). There are two:
   when every line of the block is added;
 - the opening line of a `match` that is a statement or the last value of a
   block, whose scrutinee only names a value (a path or a field read, behind `&`,
-  `*` or parentheses), when every line of the enclosing function is added and the
+  `*` or parentheses, with no type or const argument), when every line of the enclosing function is added and the
   old file neither declares a function of that name nor spells the same arms. Git
   can match an edited function's old text with a copy beside it, so an added
   function is not new when either was there.
 
 In both, the opening must fill its line or lines. No two items or arms may share
-a line, each item must hold a probe of added code that stays, and each arm must
-hold one on the lines of its pattern. A blank line or a lone closer may read as
-unchanged. Both sides of the file must parse.
+a line, each item must hold a probe of added code, and each arm must hold a
+`match_arm` probe on the lines of its pattern, since a probe in its body says
+nothing about choosing it. A blank line or a lone closer may read as unchanged.
+Both sides of the file must parse. The later lines of a header wrapped over
+several lines keep their own probes.
 
 An `impl Trait for V {` header, a scrutinee that computes something and an
 opening line with an old text keep their probes. So does a `match` that something
 around it uses (`total += match k {`, `let x = match k {`, `0 => match k {`,
 `match k { .. }?`), because that probe can be the only one the rest of the line
 has. Limits: a function moved from another file with its scrutinee edited on the
-way reads as new here, and so does one in this file whose name, scrutinee and
-arms all changed beside a copy of the old one.
+way reads as new here, and so does one in this file that was renamed, with its
+scrutinee edited and any difference in the text of its arms, beside a copy of
+the old one.
 
 A changed line that opens with the `impl` keyword (optionally `unsafe`) and holds
 no body brace, `;` or `fn ` is the first line of a rustfmt-wrapped `impl` header

@@ -10,8 +10,9 @@
 //!
 //! Both are read from a clean parse of the new source, after every probe is
 //! seeded, because the rule depends on the contents being reported: each item
-//! must hold an added-side probe that stays, and each arm one on the lines of
-//! its pattern. No two may share a line, or one would speak for the other.
+//! must hold an added-side probe, and each arm one about that arm: a probe in
+//! its body (`4 => return x,`) says nothing about choosing it. No two may share
+//! a line, or one would speak for the other.
 //! These keep their probe:
 //!
 //! - `impl Trait for V {`, which can change which code an unchanged call runs;
@@ -43,6 +44,8 @@ struct Opener {
     /// The opening text without its brace or any whitespace.
     text: String,
     contents: Vec<RangeInclusive<usize>>,
+    /// Only a probe about a match arm speaks for these contents.
+    arms: bool,
 }
 
 /// Drops the probes of opening lines whose contents all keep a probe.
@@ -101,20 +104,25 @@ pub(super) fn drop_container_line_probes(
     };
     // An arm that holds nothing but the probe of another opening line
     // (`0 => match b {`) has none about itself.
-    let staying = probes
-        .iter()
-        .filter(|seeded| seeded.probe.after.is_some() && !opens_container(seeded))
-        .map(|seeded| seeded.probe.location.line)
-        .collect::<BTreeSet<_>>();
+    let lines_with = |arms_only: bool| {
+        probes
+            .iter()
+            .filter(|seeded| seeded.probe.after.is_some() && !opens_container(seeded))
+            .filter(|seeded| !arms_only || seeded.probe.family == ProbeFamily::MatchArm)
+            .map(|seeded| seeded.probe.location.line)
+            .collect::<BTreeSet<_>>()
+    };
+    let (probed, probed_arms) = (lines_with(false), lines_with(true));
     let keep = probes
         .iter()
         .map(|seeded| {
             opened_by(seeded).is_none_or(|opener| {
+                let speaking = if opener.arms { &probed_arms } else { &probed };
                 opener.contents.is_empty()
                     || opener
                         .contents
                         .iter()
-                        .any(|lines| staying.range(lines.clone()).next().is_none())
+                        .any(|lines| speaking.range(lines.clone()).next().is_none())
             })
         })
         .collect::<Vec<_>>();
@@ -266,6 +274,7 @@ impl<'a> Source<'a> {
             lines: first..=last,
             text: without_whitespace(opening),
             contents: contents.into_iter().map(|(_, probed)| probed).collect(),
+            arms: body.kind() == SyntaxKind::MATCH_ARM_LIST,
         })
     }
 
@@ -285,6 +294,14 @@ impl<'a> Source<'a> {
             .start()
             .into();
         let items = item.assoc_item_list()?;
+        // `#![cfg(..)]` inside the braces is on the block too.
+        if items
+            .syntax()
+            .children()
+            .any(|child| ast::Attr::can_cast(child.kind()))
+        {
+            return None;
+        }
         let contents = items
             .assoc_items()
             .map(|item| (self.lines(item.syntax()), self.lines(item.syntax())))
@@ -319,10 +336,13 @@ impl<'a> Source<'a> {
     }
 }
 
-/// `self`, `kind`, `self.kind.0`, and those behind `&`, `*` or parentheses.
+/// `self`, `kind`, `self.kind.0`, and those behind `&`, `*` or parentheses. A
+/// path with a type or const argument (`N::<{ 2 + 1 }>::V`) can compute.
 fn only_names_a_value(expression: &ast::Expr) -> bool {
     match expression {
-        ast::Expr::PathExpr(_) => true,
+        ast::Expr::PathExpr(path) => !path.syntax().descendants().any(|node| {
+            ast::GenericArgList::can_cast(node.kind()) || ast::TypeAnchor::can_cast(node.kind())
+        }),
         ast::Expr::FieldExpr(field) => field.expr().is_some_and(|base| only_names_a_value(&base)),
         ast::Expr::ParenExpr(inner) => inner.expr().is_some_and(|inner| only_names_a_value(&inner)),
         ast::Expr::RefExpr(inner) => inner.expr().is_some_and(|inner| only_names_a_value(&inner)),

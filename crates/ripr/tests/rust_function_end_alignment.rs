@@ -299,6 +299,11 @@ fn an_opening_line_that_holds_more_is_still_reported() -> Result<(), String> {
         "pub fn f(a: u8, b: u8) -> u8 {\n    match a {\n        4 => match b {\n            0 => 11,\n            _ => 12,\n        },\n        _ => 30,\n    }\n}\n",
         "pub fn f(t: &mut u8, k: u8) {\n    *t += match k {\n        0 => 3,\n        _ => 4,\n    };\n}\n",
         "pub fn f(k: u8) -> u8 {\n    let x = match k {\n        0 => 3,\n        _ => 4,\n    };\n    x\n}\n",
+        // The arm `4` holds only a finding about what its body does.
+        "pub fn f(a: u8, b: u8) -> u8 {\n    match a {\n        #[cfg(not(feature = \"z\"))]\n        4 => if b == 0 { 11 } else { 12 },\n        _ => 30,\n    }\n}\n",
+        "pub fn f(a: u8, b: u8) -> u8 {\n    match a {\n        4 => return match b {\n            0 => 11,\n            _ => 12,\n        },\n        _ => 30,\n    }\n}\n",
+        // The scrutinee computes inside its path.
+        "pub fn f() -> usize {\n    match <[u8; 2 * 3]>::LEN {\n        6 => 1,\n        _ => 2,\n    }\n}\n",
         // Two arms on one line: one finding cannot speak for both.
         "pub fn f(k: u8) -> u8 {\n    match k {\n        0 => 10, 1 => 11,\n        _ => 12,\n    }\n}\n",
     ] {
@@ -306,6 +311,8 @@ fn an_opening_line_that_holds_more_is_still_reported() -> Result<(), String> {
     }
     let nested = "pub fn f(a: u8, b: u8) -> u8 {\n    match a {\n        4 => match b {\n            0 => 11,\n            _ => 12,\n        },\n        _ => 30,\n    }\n}\n";
     assert_reports(KIND, &format!("{KIND}{nested}"), 8)?;
+    let gated = "impl V {\n    #![cfg(feature = \"z\")]\n    pub fn a(&self) -> u32 {\n        11\n    }\n}\n";
+    assert_reports(KIND, &format!("{KIND}{gated}"), 6)?;
     let items = "impl V {\n    pub fn a(&self) -> u32 { 11 } pub fn b(&self) -> u32 { 22 }\n}\n";
     assert_reports(KIND, &format!("{KIND}{items}"), 6)
 }
