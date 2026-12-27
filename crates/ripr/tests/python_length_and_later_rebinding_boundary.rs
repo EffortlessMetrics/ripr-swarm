@@ -538,9 +538,11 @@ fn a_condition_put_around_old_code_needs_a_length_on_each_side() -> Result<(), S
 }
 
 /// A test that expects an exception from the call with six items.
-fn raising(check: &str) -> String {
+fn raising(body: &str) -> String {
     format!(
-        "def test_six():\n    with pytest.raises({check}):\n        pick([1, 2, 3, 4, 5, 6])\n\n\n"
+        "def test_six():\n    {}\n\n\n",
+        body.replace("CALL", "pick([1, 2, 3, 4, 5, 6])")
+            .replace('\n', "\n    ")
     )
 }
 
@@ -560,7 +562,16 @@ fn a_length_that_stays_out_and_raises_is_not_asked_for_again() -> Result<(), Str
             "{step}: {}",
             missing(&found)
         );
-        for check in ["ValueError, match=\"too many\"", "ValueError"] {
+        for check in [
+            "with pytest.raises(ValueError, match=\"too many\"):\n    CALL",
+            "with pytest.raises(ValueError):\n    CALL",
+            "with pytest.raises(ValueError):\n    # too many\n    CALL",
+            "with pytest.raises(\n    ValueError\n):\n    CALL",
+            "with pytest.raises(ValueError): CALL",
+            "try:\n    CALL\n    assert False\nexcept ValueError:\n    pass",
+            "pytest.raises(ValueError, pick, [1, 2, 3, 4, 5, 6])",
+            "unittest.TestCase().assertRaises(ValueError, pick, [1, 2, 3, 4, 5, 6])",
+        ] {
             let found = read(&(five.clone() + &raising(check)))?;
             assert_eq!(
                 class(&found),
@@ -570,6 +581,19 @@ fn a_length_that_stays_out_and_raises_is_not_asked_for_again() -> Result<(), Str
             );
         }
     }
+    // The bound of `<` stays out, and raises here.
+    let strict = format!("def pick(xs):\n{RAISES}").replace("<= 5", "< 6");
+    let bare = "with pytest.raises(ValueError):\n    CALL";
+    let found = finding(
+        &strict,
+        "",
+        "    if len(xs) < 6:",
+        &(five.clone() + &raising(bare)),
+    )?;
+    assert_eq!(class(&found), "exposed", "{}", missing(&found));
+    let seven = raising(&bare.replace("CALL", "pick([1, 2, 3, 4, 5, 6, 7])"));
+    let found = finding(&strict, "", "    if len(xs) < 6:", &(five.clone() + &seven))?;
+    assert_eq!(class(&found), "weakly_exposed");
     // The exception expected here is another call's.
     let source = format!("def pick(xs):\n{RAISES}");
     let other = "def test_other():\n    with pytest.raises(ValueError):\n        int(\"x\")\n\n\n";

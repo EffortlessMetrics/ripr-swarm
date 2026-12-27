@@ -2213,8 +2213,10 @@ length whose new and old result are not computed to be equal (#21929). Any other
 condition may stand in front of old code, which a call that enters it runs as
 before, so it also needs a length that reaches the condition and does not enter
 (the bound of `<` and `>` is one). That last length is not asked for in a new
-function, when no length stays out, or when a test already expects an exception
-from a call that passes one: what that test pins is not read. A condition is
+function, when no length stays out, or when a call already passes one in a test
+that may expect an exception (a `with` or `try` block, or a `raises` check):
+what that test pins is not read. The bound itself is waived that way only when
+the call passes the bound and nothing above the condition can raise. A condition is
 added when its line is new or replaces `else:` or a line with no comparison,
 colon, conditional expression, `len` or boolean operator (`return total`). Every length still
 missing is named at once, so a test that supplies what the finding names closes

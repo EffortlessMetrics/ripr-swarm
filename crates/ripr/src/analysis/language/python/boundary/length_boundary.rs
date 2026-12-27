@@ -24,10 +24,11 @@
 //! give its length different results. An added condition has no old result:
 //! the tests must then pass both the length at the bound and one for which
 //! the condition holds, because the bound alone may leave the new arm unrun.
-//! Unless the diff inserts the whole arm, its body may be old code, so a length
-//! that gets to the condition and stays out is needed too: it alone may read
-//! differently. The bound of `<` and `>` is one. Every missing length is named
-//! at once (#21998).
+//! Unless the diff inserts the whole arm or function, the body may be old code,
+//! so a length that gets to the condition and stays out is needed too: it alone
+//! may read differently. The bound of `<` and `>` is one. A call passing one in
+//! a test that may expect an exception settles it. Every missing length is
+//! named at once (#21998).
 //! When the diff inserts the whole arm and the comparison is strict, the length
 //! at the bound runs the old code, so only one that enters is needed (#21929).
 //!
@@ -220,10 +221,10 @@ struct LengthGuard {
     /// The diff adds the arm or its whole function, so no old code is behind
     /// the condition.
     arm_is_new: bool,
-    /// A test expects an exception from a call whose length stays out, so that
-    /// side is not asked for: what the test pins is not read, and a length
-    /// that raises has no other test.
-    stays_out_raises: bool,
+    /// The lengths calls pass in tests that may expect an exception, when old
+    /// code may be behind the condition. What such a test pins is not read, and
+    /// a length that raises has no other test, so it is not asked for again.
+    raising: Vec<usize>,
 }
 
 /// The condition text of a line that is exactly one `if` / `elif` header.
@@ -364,7 +365,7 @@ impl LengthGuard {
             may_raise_first,
             entering_is_enough: false,
             arm_is_new: false,
-            stays_out_raises: false,
+            raising: Vec::new(),
         })
     }
 
@@ -434,6 +435,9 @@ impl LengthGuard {
                 if !self.entering_is_enough
                     && self.reached(self.new.bound)
                     && !seen.contains(&self.new.bound)
+                    && !(self.stays_out(self.new.bound)
+                        && !self.may_raise_first
+                        && self.raising.contains(&self.new.bound))
                 {
                     lacking.push(self.new.bound);
                 }
@@ -441,8 +445,11 @@ impl LengthGuard {
                     lacking.push(enters);
                 }
                 if !self.arm_is_new
-                    && !self.stays_out_raises
-                    && !seen.iter().chain(&lacking).any(stays_out)
+                    && !seen
+                        .iter()
+                        .chain(&lacking)
+                        .chain(&self.raising)
+                        .any(stays_out)
                 {
                     lacking.extend(self.candidates().into_iter().find(stays_out));
                 }
@@ -621,16 +628,6 @@ pub(super) fn expects_an_exception(
                     }) && !line.starts_with("async def")
                 })
         })
-}
-
-/// Whether the line above the call opens a `raises` check
-/// (`with pytest.raises(ValueError):`).
-fn under_a_raises_check(row: &CallRow, candidate: &PythonRelatedCandidate<'_>) -> bool {
-    row.line
-        .checked_sub(candidate.test.line + 1)
-        .and_then(|above| candidate.test.body_text.lines().nth(above))
-        .map(str::trim)
-        .is_some_and(|line| line.starts_with("with ") && line.contains("aises"))
 }
 
 /// Whether a statement at any depth can end the call.
@@ -816,20 +813,16 @@ pub(super) fn evidence(
             (row, length)
         })
         .collect();
-    guard.stays_out_raises = !guard.arm_is_new
-        && (rows.iter().any(|(row, length)| {
-            length.is_none()
-                && row_length(row, &guard.parameter).is_some_and(|length| guard.stays_out(length))
-        }) || related_candidates.iter().any(|candidate| {
-            candidate_call_rows(owner, &constants, candidate, false, 0, false)
-                .0
-                .iter()
-                .any(|row| {
-                    under_a_raises_check(row, candidate)
-                        && row_length(row, &guard.parameter)
-                            .is_some_and(|length| guard.stays_out(length))
-                })
-        }));
+    if !guard.arm_is_new {
+        guard.raising = related_candidates
+            .iter()
+            .flat_map(|candidate| {
+                candidate_call_rows(owner, &constants, candidate, false, 0, false).0
+            })
+            .filter(|row| expects_an_exception(row, related_candidates))
+            .filter_map(|row| row_length(&row, &guard.parameter))
+            .collect();
+    }
     // A call that enters the added arm and gets the old value, or whose test
     // cannot see the body, tells nothing.
     let same = |row: &CallRow, length: usize| {
