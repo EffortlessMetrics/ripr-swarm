@@ -1,0 +1,32 @@
+# RIPR-SPEC-0260: a call that raises before the changed line runs no input there (#21846).
+[[extend]]
+id = "RIPR-SPEC-0260"
+tests = [
+  "crates/ripr/src/analysis/language/python/raising_calls_tests.rs::a_call_whose_guard_comparison_raises_does_not_run_the_arm",
+  "crates/ripr/src/analysis/language/python/raising_calls_tests.rs::a_decorator_that_only_borrows_the_name_staticmethod_keeps_credit",
+  "crates/ripr/src/analysis/language/python/raising_calls_tests.rs::a_changed_line_that_can_raise_is_still_behind_a_raising_guard",
+  "crates/ripr/src/analysis/language/python/raising_calls_tests.rs::a_call_that_raises_at_an_exit_or_chain_does_not_run_the_line_below",
+  "crates/ripr/src/analysis/language/python/raising_calls_tests.rs::a_raising_call_beside_a_loop_or_match_exit",
+  "crates/ripr/src/analysis/language/python/raising_calls_tests.rs::an_exit_whose_first_operand_is_false_raises_nothing",
+  "crates/ripr/src/analysis/language/python/raising_calls_tests.rs::a_raise_no_comparison_shows_keeps_credit",
+  "crates/ripr/src/analysis/language/python/raising_calls_tests.rs::a_raising_call_beside_an_unread_path_keeps_credit",
+  "crates/ripr/src/analysis/language/python/raising_calls_tests.rs::a_test_of_another_function_is_read_when_it_stays_apart",
+  "crates/ripr/src/analysis/language/python/raising_calls_tests.rs::an_unorderable_argument_that_is_not_expected_to_raise_keeps_credit",
+  "crates/ripr/src/analysis/language/python/raising_calls_tests.rs::only_mixed_kinds_raise_when_ordered",
+  "crates/ripr/tests/python_raising_call_api.rs::a_call_that_raises_at_the_guard_gives_no_credit",
+  "crates/ripr/tests/python_raising_call_api.rs::a_function_also_handed_to_other_code_keeps_credit",
+  "crates/ripr/tests/python_raising_call_api.rs::a_raises_call_in_a_file_no_rule_reads_keeps_credit",
+  "crates/ripr/tests/python_raising_call_api.rs::a_caller_of_the_function_in_another_test_file_keeps_credit",
+  "crates/ripr/src/analysis/language/python/raising_calls_tests.rs::a_function_that_leads_to_the_owner_keeps_credit_as_a_value",
+]
+fixtures = [
+  "fixtures/python_expected_raise_beside_value_weakly_exposed",
+  "fixtures/python_expected_raise_beside_entered_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_expected_raise_beside_value_weakly_exposed",
+  "fixtures/python_expected_raise_beside_entered_control",
+]

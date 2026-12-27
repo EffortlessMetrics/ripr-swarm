@@ -2634,6 +2634,33 @@ pub(super) fn owner_call_rows_for_candidate(
     (!gaps && !rows.is_empty()).then_some(rows)
 }
 
+/// The owner calls of the related tests whose assertion is weaker than strong,
+/// for a rule that must know every input a test gives the owner (#21846). None
+/// when such a test names the owner and some call of it goes unbound.
+pub(super) fn weaker_owner_call_rows(
+    owner: &PythonOwner,
+    constants: &[PythonModuleConstant],
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> Option<Vec<CallRow>> {
+    let strong = strong_candidates(related_candidates, focus);
+    let mut rows = Vec::new();
+    for candidate in related_candidates {
+        let test = candidate.test;
+        // A test related by its file or name alone may not call the owner.
+        let names_owner = owner_module_callees(test, owner)
+            .iter()
+            .filter_map(|callee| callee.rsplit('.').next())
+            .chain([owner.name.as_str()])
+            .any(|name| test.body_text.contains(name));
+        if !names_owner || strong.iter().any(|other| std::ptr::eq(*other, candidate)) {
+            continue;
+        }
+        rows.extend(owner_call_rows_for_candidate(owner, constants, candidate)?);
+    }
+    Some(rows)
+}
+
 /// One related test's owner-call rows, whether some call went unbound or
 /// none was recognized, and whether some recognized call went unbound or
 /// passed a bare name the reader could not bind.

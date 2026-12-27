@@ -81,6 +81,15 @@ impl EarlierExit {
         }
     }
 
+    /// The line and text of an `if` / `while` condition, which runs whenever
+    /// the owner gets this far, so a comparison in it can raise (#21846).
+    pub(super) fn tested_condition(&self) -> Option<(usize, String)> {
+        match &self.kind {
+            ExitKind::Condition(condition) => Some((self.line, condition.clone())),
+            ExitKind::Loop { .. } | ExitKind::Match { .. } => None,
+        }
+    }
+
     /// The statement header, for an exit no input is shown to get past.
     pub(super) fn header(&self) -> String {
         match &self.kind {

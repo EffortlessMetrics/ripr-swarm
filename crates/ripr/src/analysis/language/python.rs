@@ -764,6 +764,11 @@ struct PythonOwner {
     /// Only filled for the functions of a changed file.
     #[serde(default)]
     used_otherwise: bool,
+    /// [`Self::used_otherwise`], except that a call `raises(Error, f, ...)` of
+    /// a test is no such use. Only for a rule that also refuses every test
+    /// file it does not read (`owner_calls_all_read`, #21846).
+    #[serde(default)]
+    used_beyond_raises: bool,
     /// Module-scope literal constants visible in a function/method owner
     /// (not shadowed locally). Empty for class and module owners. Used only
     /// to resolve named predicate boundary operands (`boundary.rs`, #4227).
@@ -3429,6 +3434,10 @@ mod parse_budget_limitation_tests;
 
 #[cfg(test)]
 mod property_assertion_tests;
+
+mod raising_calls;
+#[cfg(test)]
+mod raising_calls_tests;
 
 #[cfg(test)]
 mod unreachable_assertion_tests;

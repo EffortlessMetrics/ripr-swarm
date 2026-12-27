@@ -1,0 +1,20 @@
+{
+  "id": "python_expected_raise_beside_entered_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_expected_raise_beside_entered_control",
+  "vector": "expected_raise_beside_entering_call_control",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}
