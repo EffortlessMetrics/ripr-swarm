@@ -1,0 +1,11 @@
+diff --git a/src/plain.ts b/src/plain.ts
+--- a/src/plain.ts
++++ b/src/plain.ts
+@@ -1,6 +1,6 @@
+ export function isPlain(value: unknown): boolean {
+-  if (value === "a" || value === undefined) {
++  if (value === "a" || value === null) {
+     return true;
+   }
+   return false;
+ }
