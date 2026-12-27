@@ -5,6 +5,10 @@
 //! function the test calls, so a test written for the new value counts.
 //! Where the name may belong to something else, the constant stays
 //! undecided.
+//!
+//! `mod rates; pub use rates::scale;` in the crate root is also followed by
+//! the older rules (#21161), which refuse less. A refusal row therefore uses
+//! a glob, a re-export inside a module or a module path.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -244,7 +248,7 @@ fn a_test_file_that_may_rebind_the_name_stays_undecided() -> Result<(), String> 
         )?,
     )?;
     // The build drops the import and the glob supplies the name.
-    let beside = format!("mod rates;\npub use rates::scale;\npub mod twin {{ {TWIN} }}\n");
+    let beside = format!("mod rates;\npub use rates::*;\npub mod twin {{ {TWIN} }}\n");
     confirm(
         "conditional import beside a glob",
         false,
@@ -310,7 +314,7 @@ fn a_crate_name_bound_in_another_file_of_the_test_crate_stays_undecided() -> Res
     let helper_manifest = "[package]\nname = \"helper\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
     let repo = Repo::create(&[
         ("Cargo.toml", manifest.as_str()),
-        ("src/lib.rs", "mod rates;\npub use rates::scale;\n"),
+        ("src/lib.rs", "mod rates;\npub use rates::*;\n"),
         ("helper/Cargo.toml", helper_manifest),
         ("helper/src/lib.rs", TWIN),
         ("tests/t/main.rs", "extern crate helper as fx;\nmod h;\n"),
@@ -326,7 +330,7 @@ fn a_crate_name_bound_in_another_file_of_the_test_crate_stays_undecided() -> Res
     )?;
     // The same layout without the alias is credited.
     let plain = Repo::create(&[
-        ("src/lib.rs", "mod rates;\npub use rates::scale;\n"),
+        ("src/lib.rs", "mod rates;\npub use rates::*;\n"),
         ("tests/t/main.rs", "mod h;\n"),
         (
             "tests/t/h.rs",
@@ -366,9 +370,9 @@ fn a_module_another_file_or_build_may_replace_stays_undecided() -> Result<(), St
         "conditional re-export beside a glob",
         false,
         reading(
-            "mod rates;\n#[cfg(any())]\npub use rates::scale;\npub use tw::*;\npub mod tw;\n",
-            "use fx::scale;\n",
-            "scale(2)",
+            "mod rates;\npub mod tw;\npub mod api {\n    #[cfg(any())]\n    pub use crate::rates::scale;\n    pub use crate::tw::*;\n}\n",
+            "",
+            "fx::api::scale(2)",
             &twin,
         )?,
     )?;
@@ -423,7 +427,7 @@ pub fn imp(_: TokenStream, item: TokenStream) -> TokenStream {
 }
 #[proc_macro_attribute]
 pub fn swap(_: TokenStream, _: TokenStream) -> TokenStream {
-    "pub use tw::scale;".parse().unwrap_or_default()
+    "pub use crate::tw::scale;".parse().unwrap_or_default()
 }
 #[proc_macro_derive(Twin)]
 pub fn derive_twin(_: TokenStream) -> TokenStream {
@@ -499,9 +503,9 @@ fn an_attribute_or_derive_that_may_write_the_name_stays_undecided() -> Result<()
         ),
         (
             "attribute macro on the re-export",
-            "mod rates;\npub mod tw;\n#[m::swap]\npub use rates::scale;\n".to_string(),
-            import,
-            "scale(2)",
+            "mod rates;\npub mod tw;\npub mod api {\n    #[m::swap]\n    pub use crate::rates::scale;\n}\n".to_string(),
+            "",
+            "fx::api::scale(2)",
             false,
         ),
         (
@@ -985,7 +989,7 @@ fn a_test_main_already_credits_keeps_its_credit() -> Result<(), String> {
     // macro call beside the test switches off only the followed readings.
     let test = "use fx::scale;\nmacro_rules! noop { () => {} }\nnoop!();\n#[test]\nfn scales() { assert_eq!(scale(2), 10); }\n";
     let repo = Repo::create(&[
-        ("src/lib.rs", "mod rates;\npub use rates::scale;\n"),
+        ("src/lib.rs", "mod rates;\npub use rates::*;\n"),
         ("tests/t.rs", test),
     ])?;
     // Followed reading (a re-export) with a macro call: undecided.
