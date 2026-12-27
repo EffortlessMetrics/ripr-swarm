@@ -277,6 +277,7 @@ impl CommittedSourceOverlay {
 
     /// Whether the overlay holds anything besides the names of unrouted dirty
     /// paths.
+    #[cfg(any(test, feature = "lang-python"))]
     fn differs_in_analyzed_inputs(&self) -> bool {
         #[cfg(any(test, feature = "lang-typescript"))]
         let parent_config = self.parent_snapshot_config_changed;
@@ -399,6 +400,7 @@ pub(crate) fn current_overlay() -> Option<Arc<CommittedSourceOverlay>> {
 /// Whether the installed overlay records more than unrouted dirty names. A
 /// reading that stands down under any overlay asks this instead, so an edited
 /// README does not change its answer.
+#[cfg(any(test, feature = "lang-python"))]
 pub(crate) fn overlay_differs_in_analyzed_inputs() -> bool {
     current_overlay().is_some_and(|overlay| overlay.differs_in_analyzed_inputs())
 }
