@@ -1916,6 +1916,10 @@ fn classify_change_for_owner_inner<'a>(
             },
         )
         .flatten();
+    // A comparison spelled inside a triple-quoted text is data: the owner
+    // returns the text and never compares (#21962).
+    let edits_a_statement =
+        no_behavior.sole_line_replacement && !no_behavior.new_line_in_multiline_string;
     // An `and`/`or` swap (#16203) moves no comparison boundary, so its
     // comparisons' boundaries do not decide whether a call discriminates it;
     // the connective gate above reads that instead.
@@ -1944,8 +1948,8 @@ fn classify_change_for_owner_inner<'a>(
             if let (Some(old), Some(source)) = (old_line_text, owner_source)
                 && let Some(gap) = super::boundary::predicate_edit::comparison_evidence(
                     (line, line_text, old),
-                    no_behavior.sole_line_replacement,
-                    owner,
+                    edits_a_statement,
+                    (owner, owners),
                     source,
                     &related_candidates,
                     &focus,
@@ -2002,6 +2006,30 @@ fn classify_change_for_owner_inner<'a>(
             }
         })
         .flatten()
+    });
+    // A returned `n <= 1` changed to `n == 1` is a return-value probe, which
+    // the boundary readers above do not take (#20411).
+    let boundary = boundary.or_else(|| {
+        if static_limit.is_some()
+            || !edits_a_statement
+            || !matches!(family, ProbeFamily::ReturnValue)
+        {
+            return None;
+        }
+        super::boundary::predicate_edit::same_order::evidence(
+            (line_text, old_line_text?),
+            owner,
+            owners,
+            &related_candidates,
+        )
+        .filter(|_| {
+            super::constant_arithmetic::owner_paths_enumerated(
+                owner,
+                owner_source,
+                &related_candidates,
+                (owners, all_tests),
+            )
+        })
     });
     let loop_boundary_unknown = boundary.as_ref().is_some_and(|e| {
         matches!(
