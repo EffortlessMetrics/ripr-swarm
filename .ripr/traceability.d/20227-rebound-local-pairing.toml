@@ -1,0 +1,10 @@
+# Registers the hidden-binding reading of the boundary pairing scan (#20227) under RIPR-SPEC-0186.
+[[extend]]
+id = "RIPR-SPEC-0186"
+tests = [
+  "crates/ripr/tests/rebound_local_boundary_pairing.rs::an_assertion_on_a_rebound_local_does_not_pair_with_the_boundary_call",
+  "crates/ripr/tests/rebound_local_boundary_pairing.rs::a_rebinding_that_has_ended_does_not_cost_the_boundary_binding_its_pairing",
+]
+code = [
+  "crates/ripr/src/analysis/classify/boundary_pairing/binder_scope.rs",
+]
