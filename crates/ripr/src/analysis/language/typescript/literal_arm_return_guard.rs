@@ -344,6 +344,8 @@ pub(super) struct OwnerReturns {
     /// Those of them whose `catch` does more than return a scalar literal, so
     /// a test may see that the expression threw.
     pub(super) traced: Vec<usize>,
+    /// Every name the owner binds, and once more for every write to it.
+    pub(super) bound: Vec<String>,
 }
 
 /// Every return statement at the owner's own function level. `None` when the
@@ -375,6 +377,8 @@ pub(super) fn owner_returns(file: &Path, source: &str) -> Option<OwnerReturns> {
             if collector.refused || collector.owners != 1 {
                 return None;
             }
+            let mut bindings = super::pure_reads::Bindings::default();
+            oxc_ast_visit::Visit::visit_program(&mut bindings, &parsed.program);
             let line_in_source = |line: usize| line.saturating_sub(prefix_lines);
             Some(OwnerReturns {
                 returns: collector
@@ -385,6 +389,7 @@ pub(super) fn owner_returns(file: &Path, source: &str) -> Option<OwnerReturns> {
                 binds_undefined: collector.binds_undefined,
                 guarded: collector.guarded.into_iter().map(line_in_source).collect(),
                 traced: collector.traced.into_iter().map(line_in_source).collect(),
+                bound: bindings.names,
             })
         })
         .ok()

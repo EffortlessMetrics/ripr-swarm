@@ -6178,7 +6178,10 @@ keys); do not take the next number.
   the block of a `try`: the old condition may have thrown for a tested input,
   and the `catch` returned the expected boolean (#21989). A return changed to a
   literal refuses there only where the `catch` does more than return a literal,
-  since a test may check what it did. An edit that settles
+  since a test may check what it did. Neither refuses when every judged call
+  passes a string literal and the old expression cannot throw for a string: the
+  `catch` never ran. Any other argument refuses, `null` and a table variable
+  included, even where no test checks the trace. An edit that settles
   both results, or only reorders or regroups the clauses, changes nothing and
   keeps its reading, and so does a line any other rule already speaks about.
   So does an edit whose two results are already worked out at a checked input

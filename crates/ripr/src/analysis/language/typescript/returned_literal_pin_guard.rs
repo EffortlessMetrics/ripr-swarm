@@ -53,6 +53,10 @@ pub(crate) struct ReturnedLiteralPin {
     /// The new return is another condition, not a literal: `new_text` is
     /// then the result the edit cannot change where it held.
     pub(crate) clause_edit: bool,
+    /// Where the owner catches a throw of the old expression and a test may
+    /// see that it did: the parameters, by position, that every judged call
+    /// must pass a string literal for, since the expression then cannot throw.
+    pub(crate) strings_only: Vec<usize>,
 }
 
 /// `Some` when the changed line `line` is a one-line `return <scalar
@@ -88,12 +92,13 @@ pub(crate) fn returned_literal_pin(
     // 0;`) gave every call another value, so an assertion expecting the new
     // literal failed before the edit and does tell the versions apart.
     let old_reads = effect_free_parameter_read(owner, old_text)?;
-    only_return_on(owner, line, line_text, Some(&new_value))?;
+    let strings_only = only_return_on(owner, line, line_text, old_text, Some(&new_value))?;
     Some(ReturnedLiteralPin {
         new_value,
         new_text: new_text.to_string(),
         old_reads,
         clause_edit: false,
+        strings_only,
     })
 }
 
@@ -118,25 +123,27 @@ pub(crate) fn returned_clause_pin(
     let old_text = returned_literal_text(old_line_text?)?;
     let (kept, old_reads) =
         super::returned_clause_guard::settled_result(owner, old_text, new_text)?;
-    only_return_on(owner, line, line_text, None)?;
+    let strings_only = only_return_on(owner, line, line_text, old_text, None)?;
     Some(ReturnedLiteralPin {
         new_value: ArmConstant::Boolean(kept),
         new_text: kept.to_string(),
         old_reads,
         clause_edit: true,
+        strings_only,
     })
 }
 
 /// `Some` when `line` holds one return of the owner itself, with the scalar
 /// value `value` (`None` for any other expression). A nested callback's
 /// `return true` is that callback's result, and a generator or concise arrow
-/// is refused.
+/// is refused. Gives [`ReturnedLiteralPin::strings_only`].
 fn only_return_on(
     owner: &TypeScriptOwner,
     line: usize,
     line_text: &str,
+    old_text: &str,
     value: Option<&ArmConstant>,
-) -> Option<()> {
+) -> Option<Vec<usize>> {
     let source = owner.source_text.as_deref()?;
     let changed = line.checked_sub(owner.source_start_line())?;
     if source.lines().nth(changed).map(str::trim) != Some(line_text.trim()) {
@@ -146,13 +153,18 @@ fn only_return_on(
     // The old condition may have thrown for a tested input, and the owner's
     // `catch` returned the expected boolean (#21989). A literal returns the
     // expected value there too, but a `catch` that does more than return one
-    // may leave a trace that the test checks.
-    if found.traced.contains(&changed) || (value.is_none() && found.guarded.contains(&changed)) {
-        return None;
-    }
+    // may leave a trace that the test checks. Neither matters for an input the
+    // old expression cannot throw for.
+    let throw_counts =
+        found.traced.contains(&changed) || (value.is_none() && found.guarded.contains(&changed));
+    let strings_only = if throw_counts {
+        super::caught_throws::string_parameters(owner, &found, old_text)?
+    } else {
+        Vec::new()
+    };
     let mut on_line = found.returns.iter().filter(|(at, _)| *at == changed);
-    let (_, found) = on_line.next()?;
-    (on_line.next().is_none() && found.as_ref() == value).then_some(())
+    let (_, now) = on_line.next()?;
+    (on_line.next().is_none() && now.as_ref() == value).then_some(strings_only)
 }
 
 /// `true` when every assertion the related tests make on the owner expects
@@ -264,15 +276,20 @@ pub(crate) fn ts_returned_literal_already_expected(
             {
                 return false;
             }
-            if ts_observed_owner_call_arguments(
+            let Some(arguments) = ts_observed_owner_call_arguments(
                 candidate.test,
                 assertion,
                 &names,
                 owner,
                 &receivers,
-            )
-            .is_none()
-            {
+            ) else {
+                return false;
+            };
+            if !change.strings_only.iter().all(|&at| {
+                arguments.get(at).is_some_and(|argument| {
+                    matches!(scalar_constant(argument), Some(ArmConstant::Text(_)))
+                })
+            }) {
                 return false;
             }
             let Some(expected) = assertion.expected_value_or_variant.as_deref() else {

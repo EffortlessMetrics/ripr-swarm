@@ -30,6 +30,7 @@ fn a_return_replaced_by_a_literal_is_located() {
             new_text: "true".to_string(),
             old_reads: super::pure_reads::Reads::default(),
             clause_edit: false,
+            strings_only: Vec::new(),
         })
         .map(|pin| ReturnedLiteralPin {
             old_reads: super::pure_reads::effect_free_parameter_read(
@@ -1361,20 +1362,25 @@ fn a_changed_clause_whose_throw_the_owner_may_catch_is_refused() {
 }
 
 /// A literal gives the value the `catch` returned for a throw, but a `catch`
-/// that does more may leave a trace that the test checks (#21989).
+/// that does more may leave a trace that the test checks (#21989). Then every
+/// call must pass a string, for which the old expression cannot throw.
 #[test]
-fn a_literal_whose_old_throw_may_leave_a_trace_is_refused() {
+fn a_literal_whose_old_throw_may_leave_a_trace_needs_string_arguments() {
     let old = "    return protocol.includes('s') && protocol.length > 0;";
     let new = "    return true;";
-    let pinned = |catch: &str| {
+    let strings_only = |old: &str, catch: &str| {
         let source = format!(
             "export function isScript(protocol: any) {{\n  try {{\n{new}\n  }} {catch}\n  return false;\n}}\n"
         );
-        returned_literal_pin(&owner(&source), 6, new, Some(old)).is_some()
+        returned_literal_pin(&owner(&source), 6, new, Some(old)).map(|pin| pin.strings_only)
     };
-    assert!(pinned("catch { return true; }"));
-    assert!(pinned("catch {\n    return true;\n  } finally { log(); }"));
-    assert!(pinned("finally { log(); }"));
+    for quiet in [
+        "catch { return true; }",
+        "catch {\n    return true;\n  } finally { log(); }",
+        "finally { log(); }",
+    ] {
+        assert_eq!(strings_only(old, quiet), Some(Vec::new()), "{quiet}");
+    }
     for trace in [
         "catch { errors.push('bad'); return true; }",
         "catch (e) { protocol.failed = e; return true; }",
@@ -1382,8 +1388,95 @@ fn a_literal_whose_old_throw_may_leave_a_trace_is_refused() {
         // The code after the `try` runs only for a throw.
         "catch {}",
     ] {
-        assert!(!pinned(trace), "{trace}");
+        assert_eq!(strings_only(old, trace), Some(vec![0]), "{trace}");
     }
+    // These may throw for a string, or ripr cannot tell.
+    for old in [
+        "    return protocol.parts.length > 0;",
+        "    return protocol.has('s');",
+        "    return protocol instanceof Kind;",
+        "    return 'a' in protocol;",
+        "    return check(protocol);",
+        "    return (protocol && protocol.length).trim() === '';",
+    ] {
+        assert_eq!(strings_only(old, "catch {}"), None, "{old}");
+    }
+    // The parameter may hold something else by the time the return runs.
+    assert_eq!(
+        strings_only(old, "catch { protocol = null; return true; }"),
+        None
+    );
+}
+
+/// The same `catch` that leaves a trace: a string never reaches it, so no
+/// check can tell the edit; any other argument may (#21989).
+#[test]
+fn a_caught_throw_counts_only_where_an_argument_may_cause_it() -> Result<(), String> {
+    let check = |argument: &str| format!("    expect(isScript({argument})).toBe(true);\n");
+    let trace = "    expect(errors).toHaveLength(1);\n";
+    let literal = "    return true;";
+    let clause = "    return protocol.length > 0 || typeof protocol === 'string';";
+    for (label, new, body, class) in [
+        (
+            "caught-string",
+            literal,
+            check("'js'"),
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "caught-clause-string",
+            clause,
+            check("'js'"),
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "caught-null",
+            literal,
+            format!("{}{trace}", check("null")),
+            ExposureClass::Exposed,
+        ),
+        (
+            "caught-clause-null",
+            clause,
+            check("null"),
+            ExposureClass::Exposed,
+        ),
+        (
+            "caught-mixed",
+            literal,
+            format!("{}{}{trace}", check("'js'"), check("null")),
+            ExposureClass::Exposed,
+        ),
+        (
+            "caught-unread",
+            literal,
+            format!(
+                "    const given = JSON.parse('null');\n{}{trace}",
+                check("given")
+            ),
+            ExposureClass::Exposed,
+        ),
+        (
+            "caught-absent",
+            literal,
+            format!("{}{trace}", check("")),
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let source = format!(
+            "export const errors: string[] = [];\n\nexport function isScript(protocol?: any): boolean {{\n  try {{\n{new}\n  }} catch {{\n    errors.push('bad');\n    return true;\n  }}\n}}\n"
+        );
+        let test = vitest(&body).replace("{ isScript }", "{ isScript, errors }");
+        // `includes` may give anything, so a clause edit needs another check.
+        let old = if new == clause {
+            "    return protocol.length > 0 && typeof protocol === 'string';"
+        } else {
+            "    return protocol.includes('s') && protocol.length > 0;"
+        };
+        let finding = finding_for(label, &source, &test, vec![one_line(5, old, new)])?;
+        assert_eq!(finding.class, class, "{label}");
+    }
+    Ok(())
 }
 
 /// Two test files that import one name from a shared index: the second one

@@ -550,8 +550,8 @@ fn static_path(member: &oxc_ast::ast::StaticMemberExpression<'_>) -> Option<Stri
 /// Every name a module binds, at any depth, and once more for every plain
 /// name it writes to.
 #[derive(Default)]
-struct Bindings {
-    names: Vec<String>,
+pub(super) struct Bindings {
+    pub(super) names: Vec<String>,
 }
 
 impl Bindings {
