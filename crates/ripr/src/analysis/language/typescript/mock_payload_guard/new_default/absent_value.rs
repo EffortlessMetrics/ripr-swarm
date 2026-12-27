@@ -751,13 +751,14 @@ impl<'a> Visit<'a> for UseScan<'_> {
 
     fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
         if self.is_owner(id.name.as_str()) || self.is_namespace(id.name.as_str()) {
-            self.record(Passed::Unknown, id.span.start);
+            // Handed on, it can be called at any time after.
+            self.record(Passed::Later, id.span.start);
         }
     }
 
     fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
         if self.is_owner_member(member) {
-            self.record(Passed::Unknown, member.span.start);
+            self.record(Passed::Later, member.span.start);
         }
         self.object(&member.object);
     }

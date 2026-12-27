@@ -609,8 +609,8 @@ changed call's when all of these hold:
   test installs starts empty, when no other test spies on the method. Neither
   helps when the owner is a component or a hook, is `async`, or makes the
   changed call in a callback, or when the earlier test uses the owner in a
-  callback: a component that the earlier test left mounted
-  can render again in this one, and its listener can fire;
+  callback or hands it on as a value: a component that the earlier test left
+  mounted can render again in this one, and its listener or timer can fire;
 - `receiver` holds the one instance the owner makes of an imported class
   (`new Class(..)`, or the one value of a React `useState` or `useMemo`
   callback). The module uses the instance only as `receiver.member` and in the
