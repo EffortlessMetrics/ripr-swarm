@@ -94,6 +94,7 @@ mod capability_disposition_tests;
 mod catch_arm_guard;
 mod changed_return;
 mod class_entries;
+mod class_field_values;
 mod class_heritage;
 mod classifier;
 mod clause_witness;
@@ -138,6 +139,7 @@ mod fast_check_tests;
 mod named_object_calls;
 mod passed_closure_guard;
 mod push_argument_guard;
+mod returned_member_effect;
 #[cfg(test)]
 mod signed_literal_boundary_input_tests;
 mod spy_test_file_names;
@@ -250,6 +252,7 @@ mod prototype_methods_tests;
 #[cfg(test)]
 mod reexport_boundary_witness_tests;
 mod value_hiding_guard;
+mod vitest_config_selection;
 pub(crate) use package::detect_framework_for_root;
 #[cfg(test)]
 mod ambient_declaration_tests;
@@ -279,6 +282,7 @@ mod repo;
 #[cfg(test)]
 mod repo_tests;
 mod returned_closure_count;
+mod returned_literal_pin_guard;
 mod returned_option_guard;
 mod returned_state_guard;
 mod rounding_mode_guard;
@@ -289,6 +293,7 @@ mod row_evidence;
 mod row_miss;
 #[cfg(test)]
 mod row_miss_tests;
+mod runner_alias_stubs;
 mod runner_test_exclude;
 mod runner_test_include;
 #[cfg(test)]
@@ -300,6 +305,7 @@ mod static_class_receivers;
 mod static_limit;
 mod static_method_imports;
 mod static_require_binding;
+mod string_argument;
 mod switch_return_witness;
 mod symbol_key_clone_guard;
 #[cfg(test)]
@@ -341,6 +347,9 @@ mod returned_value_witness;
 #[path = "tests/snapshot_subject_binding_tests.rs"]
 mod snapshot_subject_binding_tests;
 mod suite_factory;
+mod suite_value;
+#[cfg(test)]
+mod suite_value_tests;
 mod tests_extract;
 #[cfg(test)]
 mod tests_extract_tests;
@@ -411,6 +420,7 @@ pub(crate) use parse::*;
 pub(crate) use paths::*;
 pub(crate) use probe_shape::*;
 pub(crate) use related_tests::*;
+pub(crate) use returned_literal_pin_guard::*;
 pub(crate) use returned_state_guard::*;
 pub(crate) use returned_value_witness::*;
 pub(crate) use rounding_mode_guard::*;
@@ -556,6 +566,7 @@ fn changed_owner_line_context<'a>(
         &context.mock_paths,
         module_graph,
     );
+    context.unrecognized_runner = unrecognized_runner_for_owner(&owner.file, workspace_root);
     // #18083: a runner setup mock limits only an owner that uses its module.
     offpath_mocks::add_inherited_owner_mocks(
         &mut context.mock_paths,
@@ -863,6 +874,8 @@ impl TypeScriptAdapter {
         let mut all_owners: Vec<TypeScriptOwner> = Vec::new();
         let mut all_tests: Vec<TypeScriptTest> = Vec::new();
         let mut node_test_lines = std::collections::HashMap::new();
+        // Test files whose source names `node:test` (#20823).
+        let mut files_naming_node_test = std::collections::HashSet::new();
         let mut parse_limits: Vec<TypeScriptParseLimit> = Vec::new();
         let mut read_failures: Vec<TypeScriptReadFailure> = Vec::new();
         let mut extraction_gaps: Vec<TypeScriptTestExtractionGap> = Vec::new();
@@ -874,6 +887,7 @@ impl TypeScriptAdapter {
         // reach, never credited; one gap per test file.
         let mut conditional_registration_gaps: Vec<TypeScriptConditionalCreditGap> = Vec::new();
         let mut node_test_selection = node_test_selection::NodeTestSelection::default();
+        let mut vitest_config_selection = vitest_config_selection::VitestConfigSelection::default();
         // Owner shapes the extractor does not index, detected on CHANGED
         // production files only (#4104-A): their changed lines produce no
         // finding today, so the disclosure is the only honest signal.
@@ -944,9 +958,12 @@ impl TypeScriptAdapter {
             read_failures.push(TypeScriptReadFailure { file, error });
         }
         // #18940: a member can be said to be spelled nowhere only when
-        // the walk reached every source and every source was read.
-        let workspace_read_complete =
-            workspace_walk_complete && read_limits.is_empty() && read_failures.is_empty();
+        // the walk reached every source and every source was read. A file
+        // the configuration excludes was not read.
+        let workspace_read_complete = workspace_walk_complete
+            && read_limits.is_empty()
+            && read_failures.is_empty()
+            && excluded_file_patterns.is_empty();
         // Build tsconfig.json alias map unless explicitly opted out (RIPR-SPEC-0099).
         // fail-closed: None when the flag is explicitly set false, when tsconfig is absent, when extends/
         // references are present, or when any other parse/resolution failure occurs.
@@ -1305,10 +1322,21 @@ impl TypeScriptAdapter {
                         .iter()
                         .any(|import| import.source == "node:test")
                 });
-                if loads_node_test
-                    && let Some(condition) =
-                        node_test_selection.unselected(&options.root, relative, &source_cache)
-                {
+                // #17986: the same for a Vitest file the project's Vitest
+                // config leaves out.
+                let loads_vitest = tests.iter().any(|test| {
+                    test.imports_in_file
+                        .iter()
+                        .any(|import| import.source == "vitest")
+                });
+                let unselected = if loads_node_test {
+                    node_test_selection.unselected(&options.root, relative, &source_cache)
+                } else if loads_vitest {
+                    vitest_config_selection.unselected(&options.root, relative, &source_cache)
+                } else {
+                    None
+                };
+                if let Some(condition) = unselected {
                     for test in &mut tests {
                         if test.conditional_registration.is_none() {
                             test.conditional_registration = Some(condition.to_string());
@@ -1334,6 +1362,9 @@ impl TypeScriptAdapter {
                 }
                 if let Some(local) = &facts.export_facts.plain_require_local {
                     plain_require_locals.insert(relative.clone(), local.clone());
+                }
+                if source.contains("node:test") {
+                    files_naming_node_test.insert(relative.clone());
                 }
                 let registrations = node_test_registration_lines(relative, source, &tests);
                 if !registrations.is_empty() {
@@ -1392,11 +1423,20 @@ impl TypeScriptAdapter {
 
         // Setup mocks affect module resolution for every test under their config.
         // Track local registrations separately for finding-level guidance.
-        let local_mock_counts = setup_file_mocks::apply_setup_file_mocks(
+        let mut local_mock_counts = setup_file_mocks::apply_setup_file_mocks(
             &options.root,
             &workspace_files,
             &source_cache,
             &mut all_tests,
+        );
+        // A runner alias onto a stub replaces the module the same way (#20821).
+        runner_alias_stubs::apply_runner_alias_stubs(
+            &options.root,
+            &workspace_files,
+            &source_cache,
+            alias_map_ref,
+            &mut all_tests,
+            &mut local_mock_counts,
         );
         reexport_index.index_default_spies(&all_tests, &source_cache, alias_map_ref, &options.root);
 
@@ -1573,6 +1613,8 @@ impl TypeScriptAdapter {
                     added.line,
                     &added.text,
                     &all_tests,
+                    &options.root,
+                    None,
                 ) {
                     test_index_consumed = true;
                     cross_language_consumed = true;
@@ -1639,10 +1681,15 @@ impl TypeScriptAdapter {
             // an owner shape the extractor does not index produces NO finding
             // below, so this bounded disclosure is the only honest signal.
             if let Some(source) = source_by_normalized.get(&normalized_path(&changed.path)) {
+                // An edited trailing comment runs identically (#10706), so it
+                // is no unread behavior either (#20705).
+                let comment_only =
+                    comment_whitespace_only::trailing_comment_only_lines(changed, source);
                 let changed_lines: Vec<usize> = changed
                     .added_lines
                     .iter()
                     .map(|added| added.line)
+                    .filter(|line| !comment_only.contains(line))
                     .chain(
                         changed
                             .removed_lines
@@ -1653,15 +1700,32 @@ impl TypeScriptAdapter {
                             }),
                     )
                     .collect();
-                if let Some(gap) = detect_owner_extraction_gap(
-                    &changed.path,
-                    source,
-                    &changed_lines,
-                    &options.root,
-                    alias_map_ref,
-                ) {
-                    owner_extraction_gaps.push(gap);
+                let detect = |lines: &[usize]| {
+                    detect_owner_extraction_gap(
+                        &changed.path,
+                        source,
+                        lines,
+                        &options.root,
+                        alias_map_ref,
+                    )
+                };
+                let mut gap = detect(&changed_lines);
+                // An edited annotation or modifier leaves the field's value
+                // as it was (#20705).
+                if gap
+                    .as_ref()
+                    .is_some_and(|gap| gap.shape == class_field_values::FIELD_INITIALIZER_SHAPE)
+                {
+                    let unchanged = class_field_values::unchanged_field_lines(changed, source);
+                    if !unchanged.is_empty() {
+                        let lines: Vec<usize> = changed_lines
+                            .into_iter()
+                            .filter(|line| !unchanged.contains(line))
+                            .collect();
+                        gap = detect(&lines);
+                    }
                 }
+                owner_extraction_gaps.extend(gap);
             }
             // The gap disclosure above is file-level; a changed enum member
             // also earns its own limited finding so the edit is not silent
@@ -1988,6 +2052,10 @@ impl TypeScriptAdapter {
                                 .clone_from(&removed_throw_candidates);
                             context.collection_member_scan.workspace_read_complete =
                                 workspace_read_complete;
+                            context.changed_paths = changed_files
+                                .iter()
+                                .map(|changed| changed.path.clone())
+                                .collect();
                             context
                         });
                         classify_resolved_owner(
@@ -2053,11 +2121,21 @@ impl TypeScriptAdapter {
                         }
                         _ => VerifyRoute::ChangedPackage,
                     };
+                    // #20823: `@types/node` alone does not make `node:test`
+                    // the runner of a test file that never names it.
+                    let names_node_test = best_test
+                        .as_ref()
+                        .is_none_or(|(file, _)| files_naming_node_test.contains(file));
+                    let test_package =
+                        test_package.map(|discovery| discovery.for_test_file(names_node_test));
                     let verify_discovery = match route {
-                        VerifyRoute::ChangedPackage => Some(&pkg_discovery),
-                        VerifyRoute::TestPackage => test_package.as_ref(),
+                        VerifyRoute::ChangedPackage => {
+                            Some(pkg_discovery.clone().for_test_file(names_node_test))
+                        }
+                        VerifyRoute::TestPackage => test_package.clone(),
                         VerifyRoute::NoRoute => None,
                     };
+                    let verify_discovery = verify_discovery.as_ref();
                     match verify_discovery {
                         Some(discovery) => finding.evidence.extend(discovery.evidence_lines()),
                         // No package names a runnable route: the related test's
@@ -2457,7 +2535,7 @@ impl TypeScriptAdapter {
                     AnalysisLimitationKind::LanguageScopeUnsupported,
                     AnalysisStage::LanguageAdapter,
                     AnalysisRecovery::new(
-                        AnalysisRecoveryKind::Retry,
+                        AnalysisRecoveryKind::VerifySeparately,
                         static_limit::owner_extraction_partial_recovery(gap.shape),
                     )?,
                 )

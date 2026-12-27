@@ -4727,6 +4727,38 @@ fn default_text_plain_words_cover_only_the_two_fixed_forms() {
         super::evidence_lines::plain_default_missing("No strong discriminator was detected"),
         "No strong assertion was detected"
     );
+    // #11619: the error-path entry and the TypeScript and Python adapter
+    // advice say what a test asserts on the default screen.
+    assert_eq!(
+        super::evidence_lines::plain_default_missing(
+            "No exact error variant discriminator was detected"
+        ),
+        "No assertion of the exact error variant was detected"
+    );
+    assert_eq!(
+        super::evidence_lines::plain_default_missing(
+            "replace or augment the truthiness check with an exact-value assertion for the changed discriminator before routing"
+        ),
+        "replace or augment the truthiness check with an exact-value assertion for the changed value before routing"
+    );
+    assert_eq!(
+        super::evidence_lines::plain_default_missing(
+            "cannot inspect the helper body or determine whether it already observes the changed discriminator."
+        ),
+        "cannot inspect the helper body or determine whether it already checks the changed value."
+    );
+    assert_eq!(
+        super::evidence_lines::plain_default_missing(
+            "cannot prove whether the generated cases include the changed discriminator."
+        ),
+        "cannot prove whether the generated cases include the changed value."
+    );
+    assert_eq!(
+        super::evidence_lines::plain_default_missing(
+            "No exact error variant discriminator was detected"
+        ),
+        "No assertion of the exact error variant was detected"
+    );
     assert_eq!(
         super::evidence_lines::plain_default_missing("Missing check value: 100"),
         "Missing check value: 100",
@@ -9092,7 +9124,7 @@ fn render_emits_preview_disclosure_when_typescript_files_in_scope() {
         "expected advisory note; got:\n{rendered}"
     );
     assert!(
-        rendered.contains("NOT a clean Rust-grade result"),
+        rendered.contains("not an all-clear"),
         "expected honesty note; got:\n{rendered}"
     );
 }
@@ -9292,7 +9324,7 @@ fn render_emits_preview_disclosure_when_python_files_in_scope() {
         "expected python preview disclosure; got:\n{rendered}"
     );
     assert!(
-        rendered.contains("NOT a clean Rust-grade result"),
+        rendered.contains("not an all-clear"),
         "expected honesty note; got:\n{rendered}"
     );
 
@@ -9305,7 +9337,7 @@ fn render_emits_preview_disclosure_when_python_files_in_scope() {
     let rendered = render(&with_finding);
     assert!(
         rendered.contains("3 Python files analyzed under preview support")
-            && rendered.contains("Treat its findings as advisory, not Rust-grade.")
+            && rendered.contains("Treat its findings as advisory.")
             && !rendered.contains("An empty result here"),
         "non-empty run must not carry the empty-result caveat; got:\n{rendered}"
     );
@@ -9347,7 +9379,7 @@ fn render_omits_preview_disclosure_for_pure_rust_scope() {
         "pure-Rust scope must not emit preview note; got:\n{rendered}"
     );
     assert!(
-        !rendered.contains("NOT a clean Rust-grade result"),
+        !rendered.contains("preview adapter") && !rendered.contains("not an all-clear"),
         "pure-Rust scope must not emit honesty note; got:\n{rendered}"
     );
 }
@@ -9449,7 +9481,7 @@ fn render_emits_singular_perl_disclosure_when_adapter_disabled() {
         "expected not-analyzed wording; got:\n{rendered}"
     );
     assert!(
-        rendered.contains("NOT a clean Rust-grade result"),
+        rendered.contains("not an all-clear"),
         "expected honesty note; got:\n{rendered}"
     );
     if cfg!(feature = "lang-perl") {

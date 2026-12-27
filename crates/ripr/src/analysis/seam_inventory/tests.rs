@@ -2659,6 +2659,9 @@ fn streaming_collect_matches_legacy_hash_key_and_order() -> Result<(), String> {
 /// reads of its own.
 #[test]
 fn single_pass_build_matches_legacy_hash_key_and_order() -> Result<(), String> {
+    // The key embeds the process-wide seam limit; hold its mutators so a
+    // concurrent pilot test cannot move it between the reads (#12421).
+    let _seam_limit_mutators = hold_seam_limit_mutators();
     let root = make_tempdir("single-pass-oracle")?;
     let loaded = streaming_probe_fixture(&root)?;
     let config = RiprConfig::default();
@@ -3541,6 +3544,7 @@ fn filtered_in_file_classification_matches_the_whole_file_for_kept_seams() -> Re
         &lib,
         &evidence,
         &mut None,
+        false,
         &|seams| {
             seams
                 .iter()
@@ -4891,6 +4895,9 @@ fn integrity_invalid_classified_payload_recomputes_full_consumers() -> Result<()
 /// replay; a valid entry for the same key still hits.
 #[test]
 fn given_prefix_stand_in_entry_when_inventory_loads_then_it_is_a_miss() -> Result<(), String> {
+    // The key embeds the process-wide seam limit; hold its mutators so a
+    // concurrent pilot test cannot move it between the reads (#12421).
+    let _seam_limit_mutators = hold_seam_limit_mutators();
     let root = make_tempdir("prefix-stand-in-entry")?;
     write_file(
         &root.join("src/foo.rs"),
@@ -6380,6 +6387,89 @@ fn bound_seams_inventory_evaluates_only_seams_that_can_bind() -> Result<(), Stri
     Ok(())
 }
 
+/// [`bound_seams_layout`] plus a file whose private field write is read
+/// weakly by its own test, so field admission needs a grip context for it.
+fn bound_seams_layout_with_weakly_read_field(root: &Path) -> Result<(), String> {
+    bound_seams_layout(root)?;
+    write_file(
+        &root.join("src/lib.rs"),
+        "pub mod pricing;\npub mod checkout;\npub mod unrelated;\npub mod counter;\n",
+    )?;
+    write_file(
+        &root.join("src/counter.rs"),
+        "pub struct C {\n    count: u32,\n}\n\nimpl C {\n    pub fn new() -> Self {\n        C { count: 0 }\n    }\n\n    pub fn bump(&mut self) {\n        self.count = 2;\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn t() {\n        let mut c = C::new();\n        c.bump();\n        assert!(c.count > 0);\n    }\n}\n",
+    )
+}
+
+/// Grip contexts built while `work` ran on this thread: each build reports
+/// one `evidence_context_tests` start.
+fn grip_contexts_built<T>(work: impl FnOnce() -> T) -> (T, usize) {
+    let (result, phases) = crate::analysis::resource_cost::record_latency_phases(work);
+    let built = phases
+        .iter()
+        .filter(|phase| phase.phase == "evidence_context_tests" && phase.status == "start")
+        .count();
+    (result, built)
+}
+
+/// #20591: the bound inventory's repo-wide limit walk, its scoped walk and
+/// its evidence pass read one grip context for the one index, whichever of
+/// them first needs it, and the classified seams equal the unstaged path's.
+#[test]
+fn bound_seams_inventory_builds_one_grip_context() -> Result<(), String> {
+    let config = RiprConfig::default();
+    let render = |entries: Vec<&ClassifiedSeam>| {
+        serde_json::to_value(entries).map_err(|error| format!("serialize: {error}"))
+    };
+    // `pricing.rs`: only the limit walk's admission needs the context (the
+    // field write sits outside the scope). `counter.rs`: the scoped walk's
+    // admission needs it too.
+    for (changed_file, owner) in [
+        ("src/pricing.rs", "discounted_total"),
+        ("src/counter.rs", "bump"),
+    ] {
+        let root = make_tempdir("bound-seams-one-context")?;
+        bound_seams_layout_with_weakly_read_field(&root)?;
+        let changed = [PathBuf::from(changed_file)];
+        let owners = [owner.to_string()];
+        let (bound, built) = grip_contexts_built(|| {
+            inventory_diff_scoped_bound_seams_at_with_config(&root, &config, &changed, &owners)
+        });
+        let bound = bound?;
+        let full = inventory_diff_scoped_classified_seams_at_with_config(
+            &root, &config, &changed, &owners,
+        )?;
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert_eq!(built, 1, "{changed_file}: one grip context per inventory");
+        assert!(
+            !bound.classified.is_empty(),
+            "{changed_file}: fixture must hold changed-file seams"
+        );
+        if changed_file == "src/counter.rs" {
+            assert!(
+                bound
+                    .classified
+                    .iter()
+                    .any(|entry| entry.seam.expression().starts_with("self.count")),
+                "the weakly read field write is admitted over the seeded context"
+            );
+        }
+        let full_changed = render(
+            full.classified
+                .iter()
+                .filter(|entry| entry.seam.file().ends_with(changed_file))
+                .collect(),
+        )?;
+        assert_eq!(
+            render(bound.classified.iter().collect())?,
+            full_changed,
+            "{changed_file}"
+        );
+    }
+    Ok(())
+}
+
 /// A file holding `functions` predicate seams, every one called by a test
 /// with a different oracle, so the seams do not all share one class.
 fn many_seams_layout(root: &Path, functions: usize) -> Result<(), String> {
@@ -7207,6 +7297,9 @@ fn assert_pass_wide_limitation(
 /// walk is a miss on load; a valid entry still replays.
 #[test]
 fn bound_seams_prefix_stand_in_persisted_entry_is_a_miss() -> Result<(), String> {
+    // The key embeds the process-wide seam limit; hold its mutators so a
+    // concurrent pilot test cannot move it between the reads (#12421).
+    let _seam_limit_mutators = hold_seam_limit_mutators();
     let root = make_tempdir("bound-seams-prefix-stand-in")?;
     bound_seams_layout(&root)?;
     let config = RiprConfig::default();

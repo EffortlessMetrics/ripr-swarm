@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr check` now counts the elements of a TypeScript or JavaScript array literal argument correctly at a `param.length` guard when an element holds a generic call such as `new Map<string, number>()`, a regex literal such as `/,/`, a comment, a nested template or an escaped quote. The old comma count could withdraw credit from a test that runs the changed code. A template literal holding a raw carriage return is no longer read as text (#18637).

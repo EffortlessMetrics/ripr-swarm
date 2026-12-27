@@ -208,30 +208,30 @@ and produces the same result for equivalent input orderings.
 ## Test Mapping
 
 The pure fixtures live in
-`crates/ripr/src/lsp/diagnostic_budget.rs::tests` and cover deterministic
+`crates/ripr/src/lsp/diagnostic_budget/tests.rs` and cover deterministic
 ordering, document/workspace/byte limits, oversized detail, profile filtering,
 the scope-guard producer-signal boundary, and invalid budgets. The delivered
 push and pull surfaces for the scope-guard warning are covered by
 `crates/ripr/src/lsp/tests.rs::oversized_diff_warning_snapshot_prepares_commits_and_publishes`.
 The preview packet-verdict/delivery-stamp boundary is covered by
-`crates/ripr/src/lsp/diagnostic_budget.rs::tests::producer_stamp_delivers_packet_not_ready_preview_finding`
+`crates/ripr/src/lsp/diagnostic_budget/tests.rs::producer_stamp_delivers_packet_not_ready_preview_finding`
 (#6847, #6848); both-profile publication of a packet-not-ready preview finding
 and cross-surface listed-id resolution are covered by
 `crates/ripr/src/lsp/tests.rs::typescript_preview_finding_publishes_in_both_profiles_despite_incomplete_packet`
 and
 `crates/ripr/src/lsp/tests.rs::list_actionable_item_ids_resolve_through_collect_context_for_all_language_classes`.
 The marker exemption and its negative controls are covered by
-`crates/ripr/src/lsp/diagnostic_budget.rs::tests::preview_withheld_marker_is_budget_exempt`,
+`crates/ripr/src/lsp/diagnostic_budget/tests.rs::preview_withheld_marker_is_budget_exempt`,
 and the producer cap by
-`crates/ripr/src/lsp/diagnostics.rs::diagnostic_policy_tests::withheld_preview_markers_are_capped_per_snapshot`.
+`crates/ripr/src/lsp/diagnostics/diagnostic_policy_tests.rs::withheld_preview_markers_are_capped_per_snapshot`.
 Session-independent byte measurement is covered by
-`crates/ripr/src/lsp/diagnostic_budget.rs::tests::byte_budget_measures_a_seam_diagnostic_without_its_session_identity`
+`crates/ripr/src/lsp/diagnostic_budget/tests.rs::byte_budget_measures_a_seam_diagnostic_without_its_session_identity`
 and
-`crates/ripr/src/lsp/diagnostic_budget.rs::tests::byte_budget_selection_does_not_depend_on_session_age`,
+`crates/ripr/src/lsp/diagnostic_budget/tests.rs::byte_budget_selection_does_not_depend_on_session_age`,
 and the causal rank by
-`crates/ripr/src/lsp/diagnostic_budget.rs::tests::change_caused_finding_is_selected_before_seam_inventory_rows`
+`crates/ripr/src/lsp/diagnostic_budget/tests.rs::change_caused_finding_is_selected_before_seam_inventory_rows`
 and
-`crates/ripr/src/lsp/diagnostic_budget.rs::tests::only_a_diff_finding_gets_the_change_caused_rank`.
+`crates/ripr/src/lsp/diagnostic_budget/tests.rs::only_a_diff_finding_gets_the_change_caused_rank`.
 Over the real wire,
 `crates/ripr/tests/lsp_lifecycle/incremental_differential.rs::long_lived_session_serves_what_a_fresh_session_serves`
 compares the pull report of a session past its tenth refresh with a fresh

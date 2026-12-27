@@ -117,6 +117,100 @@ fn name_only_read_through(body: &str, name: &str) -> bool {
     assignments == 1
 }
 
+/// Whether the test body can replace what a response read returns, so no
+/// response read in it stands for the handler's value (fail closed). A
+/// `match` capture or a walrus rebinds a name without an assignment
+/// statement, which the bound-once count does not read, and an assignment
+/// to `.json` (any `.json` not called at once, as in a tuple target, or any
+/// `setattr`) replaces the method the read calls.
+fn body_refuses_response_reads(test: &PythonTest) -> bool {
+    let compact: String = test
+        .body_text
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+    test.body_text.contains(":=")
+        || compact
+            .match_indices(".json")
+            .any(|(at, _)| !compact[at + ".json".len()..].starts_with('('))
+        || compact.contains("setattr")
+        || compact.contains("._content")
+        || compact.contains("\"json\"")
+        || compact.contains("'json'")
+        || test.body_text.lines().any(|line| {
+            let line = line.trim_start();
+            line.starts_with("match ") || line.starts_with("match(") || line.starts_with("case ")
+        })
+}
+
+/// Whether `call`, an assertion operand's text before `.json()`, is exactly
+/// `receiver.<verb>("<path>")` for a client the test builds over the owner's
+/// own application and a verb and path of one of the owner's routes
+/// (#14149). The same receiver, application, verb and path gates as a bound
+/// response name apply; only the binding is skipped, because the read calls
+/// the route directly. Extra arguments, keywords, a non-literal path, an
+/// unidentified or rival application and a body that can replace `.json`
+/// all refuse.
+pub(in super::super) fn identified_inline_route_call(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    call: &str,
+) -> bool {
+    use rustpython_parser::ast::{Constant, Expr, Mod, Stmt};
+    if owner.route_paths.is_empty() || body_refuses_response_reads(test) {
+        return false;
+    }
+    let Ok(Mod::Module(module)) =
+        super::super::source_facts::parse_module_result(&test.file, call.trim())
+    else {
+        return false;
+    };
+    let [Stmt::Expr(statement)] = module.body.as_slice() else {
+        return false;
+    };
+    let Expr::Call(parsed) = statement.value.as_ref() else {
+        return false;
+    };
+    let Expr::Attribute(method) = parsed.func.as_ref() else {
+        return false;
+    };
+    let Expr::Name(client) = method.value.as_ref() else {
+        return false;
+    };
+    let ([Expr::Constant(first)], []) = (parsed.args.as_slice(), parsed.keywords.as_slice()) else {
+        return false;
+    };
+    let Constant::Str(path) = &first.value else {
+        return false;
+    };
+    let (receiver, verb) = (client.id.as_str(), method.attr.as_str());
+    if !["get", "post", "put", "patch", "delete", "options", "head"].contains(&verb)
+        || !super::super::route_client::test_client_receivers(test)
+            .iter()
+            .any(|known| known.as_str() == receiver)
+    {
+        return false;
+    }
+    owner.route_paths.iter().enumerate().any(|(index, route)| {
+        let verbs = owner
+            .route_methods
+            .get(index)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        (verbs.is_empty() || verbs.iter().any(|known| known.as_str() == verb))
+            && python_route_matches_call_path(route, path)
+            && body_calls_api_client_route(&test.body_text, receiver, route, verbs)
+            && client_app_identity(
+                test,
+                owner,
+                receiver,
+                owner.route_receivers.get(index).map(String::as_str),
+                true,
+                &[],
+            ) == ClientApp::Own
+    })
+}
+
 /// `(name, verb, path)` of each top-level statement of the test function
 /// that assigns one plain name to `receiver.<verb>("<path>", ...)`, read from
 /// the parsed body so text inside strings or comments cannot pose as the
@@ -133,29 +227,7 @@ fn route_response_assignments(test: &PythonTest, receiver: &str) -> Vec<(String,
         [Stmt::AsyncFunctionDef(function)] => &function.body,
         _ => return Vec::new(),
     };
-    // A `match` capture or a walrus rebinds a name without an assignment
-    // statement, which the bound-once count does not read, and an assignment
-    // to `.json` (any `.json` not called at once, as in a tuple target, or any
-    // `setattr`) replaces the method the read calls, so each refuses the read
-    // (fail closed).
-    let compact: String = test
-        .body_text
-        .chars()
-        .filter(|ch| !ch.is_whitespace())
-        .collect();
-    if test.body_text.contains(":=")
-        || compact
-            .match_indices(".json")
-            .any(|(at, _)| !compact[at + ".json".len()..].starts_with('('))
-        || compact.contains("setattr")
-        || compact.contains("._content")
-        || compact.contains("\"json\"")
-        || compact.contains("'json'")
-        || test.body_text.lines().any(|line| {
-            let line = line.trim_start();
-            line.starts_with("match ") || line.starts_with("match(") || line.starts_with("case ")
-        })
-    {
+    if body_refuses_response_reads(test) {
         return Vec::new();
     }
     body.iter()

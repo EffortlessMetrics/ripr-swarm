@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/error_payload_tests.rs::a_message_miss_explains_the_extracted_assertion_and_its_usable_strength",
+  "crates/ripr/src/analysis/language/typescript/tests/error_payload_tests.rs::message_advice_requires_two_distinct_readable_messages_and_an_exact_check",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/classifier.rs",
+]

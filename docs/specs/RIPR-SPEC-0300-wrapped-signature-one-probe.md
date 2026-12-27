@@ -107,7 +107,7 @@ Comment and string text is masked before this reading.
 
 ## Test Mapping
 
-- `crates/ripr/src/analysis/probes/diff.rs` tests:
+- `crates/ripr/src/analysis/probes/diff/tests.rs` tests:
   `probes_for_file_skips_wrapped_signature_and_bound_lines_of_new_function`,
   `probes_for_file_keeps_bound_added_to_existing_wrapped_function`,
   `probes_for_file_keeps_bound_sharing_a_header_line_only_in_existing_function`,

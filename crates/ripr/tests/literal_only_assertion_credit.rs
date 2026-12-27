@@ -219,11 +219,15 @@ fn a_guarded_literal_assertion_keeps_its_guards_reading() -> Result<(), String> 
         ),
         // A guarded literal with an unguarded twin of equal squashed text on
         // the same line: the fact records only line and text, so neither is
-        // dropped and both keep the base reading (#15014 review).
+        // dropped (#15014 review). The unguarded `assert!(false);` fails the
+        // test on the old and the new source alike, so since #19988 the
+        // predicate's run-context gate reads it as an always-failing
+        // statement (#19186) and gives it no credit; the error path, which
+        // takes no such gate for a bare `assert!`, keeps the base reading.
         (
             "if_let_ok_assert_false_beside_twin",
             "{ if let Ok(_) = g(2) { assert!(false); } assert!(false); }",
-            WEAK,
+            ("weakly_exposed", "reachable_unrevealed"),
         ),
         (
             "is_err_guard_spaced_twin",

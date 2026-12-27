@@ -348,6 +348,9 @@ fn normalized_source_layout_preserves_relative_and_parent_component_spellings() 
 
 #[test]
 fn changed_inputs_names_only_the_inputs_that_moved() -> Result<(), String> {
+    // The key embeds the process-wide seam limit; hold its mutators so a
+    // concurrent pilot test cannot move it between the reads (#12421).
+    let _seam_limit_mutators = crate::analysis::seam_inventory::hold_seam_limit_mutators();
     let root = isolated_dir("changed-inputs");
     fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
     fs::write(root.join("src/lib.rs"), "pub fn f() {}\n").map_err(|error| error.to_string())?;

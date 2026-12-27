@@ -1089,3 +1089,39 @@ fn forwarding_positions_count_closures_whose_body_holds_a_macro() -> Result<(), 
     ));
     Ok(())
 }
+
+#[test]
+fn a_function_sees_the_statics_of_its_file_and_enclosing_modules() -> Result<(), String> {
+    let source = "static ROOT: u8 = 0;
+fn at_root() { static LOCAL: u8 = 0; }
+mod outer {
+    static r#OUTER: u8 = 0;
+    fn in_outer() {}
+    mod inner {
+        static INNER: u8 = 0;
+        fn in_inner() { fn nested() {} }
+    }
+    mod sibling { static SIBLING: u8 = 0; }
+    fn after_the_modules() {}
+}
+mod elsewhere;
+fn twice() {} fn twice() {}
+";
+    let statics = module_statics_by_fn(source).ok_or("premise: parses")?;
+    let seen = |line: usize, name: &str| {
+        statics
+            .visible_to(line, name)
+            .map(|names| names.iter().map(String::as_str).collect::<Vec<_>>())
+    };
+    assert_eq!(seen(2, "at_root"), Some(vec!["ROOT"]));
+    assert_eq!(seen(5, "in_outer"), Some(vec!["OUTER", "ROOT"]));
+    assert_eq!(seen(8, "in_inner"), Some(vec!["INNER", "OUTER", "ROOT"]));
+    assert_eq!(seen(8, "nested"), Some(vec!["INNER", "OUTER", "ROOT"]));
+    // The walk leaves a module's statics behind with the module.
+    assert_eq!(seen(11, "after_the_modules"), Some(vec!["OUTER", "ROOT"]));
+    // The line and the name both select, and two matches select nothing.
+    assert_eq!(seen(5, "at_root"), None);
+    assert_eq!(seen(14, "twice"), None);
+    assert!(module_statics_by_fn("fn broken( {").is_none());
+    Ok(())
+}

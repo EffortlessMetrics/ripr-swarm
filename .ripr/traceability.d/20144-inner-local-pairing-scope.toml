@@ -1,0 +1,10 @@
+# Registers the per-block scope handling of the boundary pairing scan (#20144) under RIPR-SPEC-0186.
+[[extend]]
+id = "RIPR-SPEC-0186"
+tests = [
+  "crates/ripr/tests/inner_local_boundary_pairing_scope.rs::an_assertion_on_an_inner_local_does_not_pair_with_the_outer_call",
+  "crates/ripr/tests/inner_local_boundary_pairing_scope.rs::an_inner_local_does_not_cost_the_outer_binding_its_pairing",
+]
+code = [
+  "crates/ripr/src/analysis/classify/boundary_pairing.rs",
+]
