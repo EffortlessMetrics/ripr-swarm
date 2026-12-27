@@ -83,6 +83,7 @@ mod reach;
 mod receiver_unestablished;
 mod refusal_miss;
 mod related_tests;
+mod removed_owner_lines;
 mod reveal;
 mod self_copy_comparison;
 mod tolerance_macro;
@@ -289,6 +290,7 @@ pub(in crate::analysis) use propagation_witness::{
     early_return_literal_witness, fallible_literal_witness, format_tail_witness,
     result_map_witness,
 };
+pub(in crate::analysis) use reach::file_is_a_program_entry;
 #[cfg(test)]
 pub(in crate::analysis) use reach::take_external_docs_parse_count;
 pub(in crate::analysis) use reach::{
@@ -318,6 +320,9 @@ pub(in crate::analysis) use related_tests::{
     owner_call_is_direct, owner_call_selects_generic_sibling, owner_call_text,
     owner_dispatch_trait, owner_impl_identity_shadowed, owner_trait_name, package_prefix,
     requires_inherent_receiver_identity, resolves_method_in_prefix, test_calls_free_function,
+};
+pub(in crate::analysis) use removed_owner_lines::{
+    one_line_tail_change, whole_body_tail_lost_its_old_return,
 };
 #[cfg(feature = "lang-rust")]
 pub(in crate::analysis) use reveal::RELATED_TESTS_RENDER_CAP;
