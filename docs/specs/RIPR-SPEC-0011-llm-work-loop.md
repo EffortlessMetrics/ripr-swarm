@@ -1000,7 +1000,14 @@ that a `#[path]` mounts from a root-level ignored directory
 a root-level ignored directory, a source below a directory that holds a
 `CACHEDIR.TAG`, a file Git tracks that the working tree does not hold (a
 sparse checkout, or a file deleted on disk while `--committed` reads the
-commit), and a call built by a macro that never spells the name.
+commit), and a call built by a macro that never spells the name. Two more
+follow from where the read looks. It reads the working tree, so under
+`--committed` a skipped file with uncommitted edits is read as edited, not
+as committed: an uncommitted caller withholds the label, and a caller removed
+only locally is not seen. It reads the settings on disk, so a library caller
+that passes its own `generated_file_patterns` to `check_workspace_with_config`
+without a matching `ripr.toml` gets no read of the files only that pattern
+skips.
 
 ## Amendment (#12867): no start whose handoff card cannot be produced
 
