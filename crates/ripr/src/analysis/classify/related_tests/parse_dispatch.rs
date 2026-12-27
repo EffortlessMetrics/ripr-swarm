@@ -491,15 +491,40 @@ fn integration_file_binds(
         && file_imports_only_library_type(source, impl_type, &names)
 }
 
+/// Whether `path` names one [`STD_EXPRESSION_MACROS`] macro: bare or under an
+/// unproved `std`/`core` root (`::std::assert_eq!`, `core :: format !`).
+fn is_std_expression_macro_path(path: &ast::Path, call: &ast::MacroCall) -> bool {
+    let path_compact: String = path
+        .syntax()
+        .text()
+        .to_string()
+        .split_whitespace()
+        .collect();
+    let leaf = path_compact
+        .rsplit("::")
+        .next()
+        .filter(|leaf| !leaf.is_empty())
+        .unwrap_or(path_compact.as_str());
+    if !STD_EXPRESSION_MACROS.contains(&leaf) {
+        return false;
+    }
+    if path_compact == leaf {
+        return true;
+    }
+    crate::analysis::syntax::ra::std_macro_root_is_unrebound(&path_compact, call.syntax())
+}
+
 /// Whether the bodies expand only [`STD_EXPRESSION_MACROS`] and import nothing.
-fn std_macros_only(scopes: &[TestSummary]) -> bool {
+pub(in crate::analysis::classify::related_tests) fn std_macros_only(
+    scopes: &[TestSummary],
+) -> bool {
     scopes.iter().all(|scope| {
         parse_clean_source_file(&scope.body).is_some_and(|parsed| {
             parsed.tree().syntax().descendants().all(|node| {
                 match ast::MacroCall::cast(node.clone()) {
-                    Some(call) => call.path().is_some_and(|path| {
-                        STD_EXPRESSION_MACROS.contains(&path.syntax().text().to_string().as_str())
-                    }),
+                    Some(call) => call
+                        .path()
+                        .is_some_and(|path| is_std_expression_macro_path(&path, &call)),
                     None => !ast::Use::can_cast(node.kind()),
                 }
             })
