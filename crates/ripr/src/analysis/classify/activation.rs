@@ -596,7 +596,7 @@ fn parameter_fields_read(
 /// a `..base` spread (a read field's value may come from the base, which
 /// this text does not show), or when a read field has no written
 /// initializer.
-fn record_argument_fields(
+pub(super) fn record_argument_fields(
     argument: &str,
     read: &std::collections::BTreeSet<String>,
 ) -> Option<Vec<String>> {
@@ -1039,7 +1039,7 @@ fn observed_discriminator_values(
     // #17955: a call whose literal arguments take an earlier return never
     // evaluates the changed comparison, so it is no boundary row.
     let call_values =
-        earlier_exit::reaching_rows(owner, owner_source, probe.location.line, call_values);
+        earlier_exit::reaching_rows(owner, owner_source, probe.location.line, call_values, index);
     let closed_form = admits_closed_form(
         owner,
         probe,
@@ -4198,7 +4198,7 @@ pub(in crate::analysis) enum OperatorEditRows {
 
 /// A single comparison `left OP right` with exactly one comparison operator
 /// and no `&&`/`||`, as (operator, left, right).
-fn single_comparison(expression: &str) -> Option<(&'static str, String, String)> {
+pub(super) fn single_comparison(expression: &str) -> Option<(&'static str, String, String)> {
     let text = expression.trim();
     if text.contains("&&") || text.contains("||") {
         return None;
@@ -4483,6 +4483,7 @@ fn observed_separating_inputs(
     view: &Probe,
     owner: &FunctionSummary,
     related_tests: &[&TestSummary],
+    qualified: bool,
 ) -> Vec<i128> {
     let new_left = moved.left.clone();
     let parameters = function_parameters(owner);
@@ -4493,7 +4494,8 @@ fn observed_separating_inputs(
     }
     // Only unqualified owner calls count: `rival::thr(101)` or `x.thr(101)`
     // may be another function, so a qualified call is never a separating
-    // input. Helper-transferred rows are not read.
+    // input unless the caller checks the callee itself. Helper-transferred
+    // rows are not read.
     let call_pattern = format!("{}(", owner.name);
     owner_call_parameter_values_where(
         related_tests,
@@ -4505,7 +4507,7 @@ fn observed_separating_inputs(
                 !call.text[..start]
                     .chars()
                     .next_back()
-                    .is_some_and(|ch| ch == ':' || ch == '.')
+                    .is_some_and(|ch| (ch == ':' && !qualified) || ch == '.')
             })
         },
         &ReceiverParameters::none(),
@@ -4515,6 +4517,29 @@ fn observed_separating_inputs(
     .filter_map(|cell| moved_threshold::plain_integer(&cell.value))
     .filter(|value| moved.separates(*value))
     .collect()
+}
+
+/// The inputs at which one condition of a compound predicate and its version
+/// before the edit differ, when only its limit moved (#21176): the ones that
+/// the related tests pass, or else the one that
+/// [`moved_threshold::ThresholdMove::separating_input`] names. `None` for any
+/// other edit of the condition.
+pub(super) fn moved_limit_inputs(
+    new: &str,
+    old: &str,
+    probe: &Probe,
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+) -> Option<Vec<String>> {
+    let moved = moved_threshold::ThresholdMove::read(old, new)?;
+    let named = moved.separating_input()?;
+    // The caller keeps only the values that the activation reading took for
+    // inputs of this owner, so `app::f('a', 6)` is read too.
+    let mut inputs = observed_separating_inputs(&moved, probe, owner, related_tests, true);
+    if inputs.is_empty() {
+        inputs.push(named);
+    }
+    Some(inputs.iter().map(i128::to_string).collect())
 }
 
 /// The probe to read a moved threshold's boundary from (#19067): the new
@@ -4560,7 +4585,7 @@ pub(in crate::analysis) fn moved_threshold_boundary_probe(
     {
         return None;
     }
-    let value = observed_separating_inputs(&moved, probe, owner, related_tests)
+    let value = observed_separating_inputs(&moved, probe, owner, related_tests, false)
         .into_iter()
         .min()
         .unwrap_or(named);
@@ -6362,6 +6387,28 @@ fn unresolved_boundary_input(
             );
         }
         return Some(match unknown_operands {
+            // #20297: a loop makes this value anew on each pass, so no
+            // literal test input sits on either side of the boundary.
+            [unmapped] if loop_operand::operand_is_loop_bound(&owner.body, unmapped) => format!(
+                "boundary operand `{unmapped}` is {} in `{}` and changes on each pass, which ripr does not follow, so it cannot tell which side of the boundary a test reaches",
+                loop_operand::LOOP_BOUND_MARK,
+                owner.name
+            ),
+            _ if unknown_operands
+                .iter()
+                .any(|operand| loop_operand::operand_is_loop_bound(&owner.body, operand)) =>
+            {
+                format!(
+                    "boundary operands {} read a value {} in `{}` that changes on each pass, which ripr does not follow, so it cannot tell which side of the boundary a test reaches",
+                    unknown_operands
+                        .iter()
+                        .map(|operand| format!("`{operand}`"))
+                        .collect::<Vec<_>>()
+                        .join(" and "),
+                    loop_operand::LOOP_BOUND_MARK,
+                    owner.name
+                )
+            }
             [unmapped] => format!(
                 "boundary operand `{unmapped}` is a local or computed value ripr cannot map to the related tests' inputs, so it cannot tell which side of the boundary a test reaches"
             ),
@@ -8000,6 +8047,9 @@ pub(super) fn rebound_scan(
     module_resolved: &dyn Fn(&std::path::Path, usize, &str) -> bool,
 ) -> ReboundSites {
     let mut found = ReboundSites::default();
+    // #11613: a file whose text a stored scan holds is not parsed again, so
+    // a repeat check after an edit reads the edited files.
+    let reuse = super::owner_pin::stored_macro_scans(index);
     for (path, file) in index.files().iter() {
         if file
             .macro_candidates
@@ -8008,7 +8058,8 @@ pub(super) fn rebound_scan(
         {
             continue;
         }
-        for (_, site) in crate::analysis::syntax::trusted_macro_binding_sites(
+        for (_, site) in super::owner_pin::stored_macro_binding_sites(
+            reuse.as_deref(),
             &file.source,
             index.macro_scope_crates(),
             names,
@@ -12309,9 +12360,9 @@ fn top_level_pattern(argument: &str) -> &str {
 /// `self` or path roots.
 fn pattern_bindings(pattern: &str) -> Vec<String> {
     pattern
-        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
         .filter(|word| {
-            word.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+            word.starts_with(|c: char| crate::analysis::starts_value_name(c) || c == '_')
                 && !matches!(*word, "_" | "ref" | "mut" | "self" | "crate" | "super")
         })
         .map(str::to_string)
@@ -15058,6 +15109,7 @@ fn looks_like_builder_method(line: &str) -> bool {
 }
 
 mod earlier_exit;
+pub(in crate::analysis::classify) mod loop_operand;
 mod unread_argument;
 pub(in crate::analysis) use unread_argument::definite_unread_argument_reason;
 

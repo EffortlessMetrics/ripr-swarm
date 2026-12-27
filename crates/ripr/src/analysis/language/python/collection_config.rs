@@ -149,6 +149,7 @@ pub(super) fn apply_collection_config(
         {
             test.parametrize = None;
         }
+        test.warning_may_fail = chain.iter().any(|(_, rules)| rules.warning_may_fail());
         let file_reason = *file_reasons.entry(collected.clone()).or_insert_with(|| {
             chain
                 .iter()
@@ -580,6 +581,10 @@ impl DirRules {
         self.configs.is_empty() && self.conftest.as_ref().is_none_or(ConftestRules::is_inert)
     }
 
+    fn warning_may_fail(&self) -> bool {
+        self.configs.iter().any(IniRules::warning_may_fail)
+    }
+
     fn may_run_xfail(&self) -> bool {
         self.conftest
             .as_ref()
@@ -701,6 +706,23 @@ impl ConftestRules {
                 let (Some(list), Some(name)) =
                     (string_list(&assign.value), switch_name(&assign.targets[0]))
                 else {
+                    return false;
+                };
+                if branch {
+                    self.slot(name).extend(list);
+                } else {
+                    *self.slot(name) = list;
+                }
+                true
+            }
+            // `collect_ignore: list[str] = [...]` binds the list the same way
+            // (#21212: tox writes `collect_ignore: Final[list[str]] = []`).
+            // The annotation is not evaluated by pytest's collector.
+            Stmt::AnnAssign(assign) if assign.simple => {
+                let (Some(list), Some(name)) = (
+                    assign.value.as_deref().and_then(string_list),
+                    switch_name(&assign.target),
+                ) else {
                     return false;
                 };
                 if branch {
@@ -1207,6 +1229,8 @@ struct IniRules {
     python_functions: Option<Vec<String>>,
     testpaths: Option<Vec<String>>,
     norecursedirs: Option<Vec<String>>,
+    /// `filterwarnings` holds an `error` entry, or `addopts` a `-W`.
+    warnings_filtered: bool,
     ignore: Vec<String>,
     ignore_glob: Vec<String>,
     unevaluated: bool,
@@ -1238,6 +1262,11 @@ impl IniRules {
         self.runxfail || self.unevaluated
     }
 
+    /// Whether a warning may fail a test under this section.
+    fn warning_may_fail(&self) -> bool {
+        self.warnings_filtered || self.unevaluated
+    }
+
     fn from_options(options: BTreeMap<String, Option<Vec<String>>>) -> Self {
         let mut rules = Self::default();
         for (key, words) in options {
@@ -1260,6 +1289,14 @@ impl IniRules {
                 }
                 "python_files" => &mut rules.python_files,
                 "python_classes" => &mut rules.python_classes,
+                "filterwarnings" => {
+                    rules.warnings_filtered |= words.is_none_or(|words| {
+                        words
+                            .iter()
+                            .any(|word| word.trim_start().starts_with("error"))
+                    });
+                    continue;
+                }
                 "python_functions" => &mut rules.python_functions,
                 "testpaths" => &mut rules.testpaths,
                 "norecursedirs" => &mut rules.norecursedirs,
@@ -1383,6 +1420,9 @@ impl IniRules {
                 self.unevaluated = true;
             }
         }
+        self.warnings_filtered |= words
+            .iter()
+            .any(|word| word.starts_with("-W") || word.starts_with("--pythonwarnings"));
     }
 
     fn file_exclusion(&self, relative: &str) -> Option<&'static str> {

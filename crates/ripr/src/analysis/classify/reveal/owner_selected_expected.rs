@@ -51,11 +51,11 @@ pub(super) fn unread_name_bound_from_owner(
     let expected = expected.trim();
     let is_identifier = expected
         .bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        .all(|byte| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_')
         && expected
             .bytes()
             .next()
-            .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_');
+            .is_some_and(|byte| (byte.is_ascii_alphabetic() || !byte.is_ascii()) || byte == b'_');
     if !is_identifier || expected == owner {
         return false;
     }

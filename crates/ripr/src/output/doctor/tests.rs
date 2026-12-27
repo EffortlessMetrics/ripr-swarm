@@ -64,7 +64,7 @@ fn unique_test_dir(label: &str) -> std::path::PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
-    std::env::temp_dir().join(format!(
+    crate::testing::checkout_temp_dir().join(format!(
         "ripr-output-doctor-{label}-{}-{stamp}-{}",
         std::process::id(),
         TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed)

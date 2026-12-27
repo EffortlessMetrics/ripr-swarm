@@ -1461,7 +1461,8 @@ pub(super) fn sort_related_tests_for_seam<'a>(
     let refuse = super::refuses_other_function_oracle(
         seam,
         related.iter().map(|(_, reason)| *reason),
-        owner_fn.is_some(),
+        owner_fn,
+        context.index,
     );
     let claims_pin = super::claims_payload_pin::ClaimsPayloadPin::establish(
         seam,

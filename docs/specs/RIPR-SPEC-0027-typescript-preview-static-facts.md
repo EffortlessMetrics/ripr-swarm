@@ -430,7 +430,10 @@ effect to the assertion, so the finding is `static_unknown` (reach `yes`,
 stop reason `propagation_evidence_unknown`, no repair packet) rather than an
 actionable gap; when the oracle is weak it stays `weakly_exposed`, because the
 missing stronger assertion is actionable on any reach. The missing-evidence line
-names the entries the related tests call (#9290).
+names the entries the related tests call (#9290). An entry exported as
+default is recorded under the name `default` only, so the line names it by the
+file that exports it ("the default export of `src/v3.ts`"), or as the module's default
+export when it is in the owner's own module (#18993).
 
 A test is related to an owner only when the test references the owner. When
 no owner-call, import-call, receiver, class-method, module-observer, or
@@ -495,7 +498,14 @@ declaration found in the parsed syntax tree (`declare function`,
 any line of a `.d.ts`/`.d.mts`/`.d.cts` declaration file: these are type-only
 and erased at compile time. Declaration files still count as changed files.
 `declare` used as a runtime identifier, or at the start of a template-literal
-line, is still probed. An unrecognised line keeps the non-specific predicate
+line, is still probed. The added lines of a signature without a body in a
+TypeScript file produce no probe either (#21212): an overload, an abstract
+method or property, or a `declare` field. They are found in the syntax tree of
+the whole file. A member with a decorator or a computed key, a line that also
+holds other code, and a line whose removed counterpart is neither such a
+signature nor a function header keep their probe. A plain field without an
+initializer stays probed, since it is defined on the instance.
+An unrecognised line keeps the non-specific predicate
 fallback and is never classified `exposed`. The fallback is an analysis
 choice, not a claim that a condition changed: when the unrecognised line is a
 plain single-name `const`/`let`/`var` declaration (with at most a simple type
@@ -532,7 +542,11 @@ no removed counterpart, starting an owner whose span holds another added,
 probe-eligible line) produces no probe: its behavior is carried by the body
 lines. A default value, destructuring default, parameter property, computed
 key, decorator, constructor, one-line body, or changed signature keeps its
-probe.
+probe. The same holds for a signature wrapped over several added lines
+(#14097), read as a whole. There a comment line does not count, whatever it
+holds, and a line that is a whole parameter with a default value
+(`limit = 10,`) keeps its probe while the other lines lose theirs (#21212). A
+default value that spans lines keeps every line of the signature probed.
 
 A changed predicate is `exposed` only when a strong, family-matching
 assertion's observed expression (`expect(<expr>)`) calls the owner at the
@@ -824,6 +838,16 @@ boundary without changing the guards (#4104 E):
   in the owner, the changed line compares them as whole sides, and it runs on
   every call. No value is claimed; the call's own arguments at `<i>` and
   `<j>` decide whether it hits the boundary.
+- **Boundary on a computed local** (#20482): when the discriminator's operand
+  starts with a name the owner declares with `const`, `let` or `var` and
+  computes itself (`word.length == 1` after a loop fills `word`), no call
+  argument can equal the boundary. The class stays `weakly_exposed`; the
+  missing line names the local, and the next step asks for an input that
+  leads to that value and says the finding may stay after a good test. An
+  edit that changes both the operator and the constant (`at !== -1` to
+  `at > 0`) names the local the same way, without a boundary. A
+  `const` that renames a parameter or holds a number, an owner whose
+  parameters were not recorded and a `typeof` test keep the boundary text.
 - **One-line guard boundary** (#10463): `if (<a> <op> <b>) <statement>;` (also
   `else if` and `while`) reads its condition as the predicate boundary exactly
   as the braced form does, but only when the condition is one comparison of two
@@ -941,6 +965,21 @@ values defined in RIPR-SPEC-0026:
   observed)
 - `unsupported_syntax` (e.g., TypeScript syntax the parser flags as
   unsupported for this preview)
+
+For a single-line replacement inside an inline React hook argument, the
+import check excludes just the wrapper callee on that line (#21733).
+The adapter must identify a unique React binding and locate the edit in the
+callback body (`useCallback`, `useMemo`, lazy `useState`, reducer or initializer
+of `useReducer`) or initial value (`useState`, `useRef`, `useReducer`).
+Nested functions, dependency arrays and ambiguous bindings retain the ordinary
+analysis. Other imported calls on the line still count. The next step names
+the returned function, render or dispatch to exercise. An otherwise ambiguous
+edit to a call argument in a concise `useCallback` body displays as a side
+effect. An otherwise exposed edit in a supported block-bodied hook callback
+stays weak without a repair target. A render alone does not establish
+invocation of a returned function or reducer, and an assertion on unrelated
+state does not show that it observes a memo calculation or initializer.
+This gives no assertion credit for a React state update.
 
 ### Strong check that is not tied to the changed line
 

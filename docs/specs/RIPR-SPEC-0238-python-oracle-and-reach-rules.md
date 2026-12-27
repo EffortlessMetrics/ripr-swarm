@@ -158,6 +158,11 @@ the highest strength, and sink alignment reads only that assertion's text.
 
 ## Behavior
 
+A change that adds a case to a rule below, or narrows one, goes in an addendum
+file under `RIPR-SPEC-0238.d/` (see `docs/SPEC_FORMAT.md`, Addenda), not in this
+file. Addenda are normative and are read together with this spec. A change
+that replaces a rule, and every acceptance example, still edits this file.
+
 ### One authority
 
 `python/oracles.rs` stays the single classifier of Python assertion kind
@@ -200,8 +205,11 @@ Only the test function's own body is read. The walker enters `if`, `for`,
 2. a single `is` whose one side is the literal `True` or `False` and whose
    two sides are not the same tokens (`f(x) is False`, `True is f(x)`):
    `exact_value` / strong, like `== True|False`, whatever `f` returns (#15250);
-   any other comparison (`!=`, `<`, `<=`, `>`, `>=`, `is`, `is not`,
-   `in`, `not in`, including `is None` and `is not True|False`):
+   a whole assertion comparing a call result to `None` with a single `is`,
+   in either operand order, likewise records `exact_value` / strong. Its
+   exposure credit follows the concrete return-or-raise rule in RIPR-SPEC-0028
+   (#18100 J2). Any other comparison (`!=`, `<`, `<=`, `>`, `>=`, `is`, `is not`,
+   `in`, `not in`, including `is not None|True|False`):
    `relational_check` / weak;
 3. a call to `isinstance`: `relational_check` / weak;
 4. any other call: the call table below, else `smoke_only` / smoke;
@@ -258,21 +266,27 @@ one changed raise only (#12952); the general class-only table row stays weak.
    only when a module-level `from unittest.mock import ANY [as X]` binds it,
    and `<r>.ANY` only when `<r>` is bound to `unittest.mock` by a
    module-level import (`from unittest import mock [as r]`,
-   `import unittest.mock [as r]`). A module-level assignment aliasing one of
-   those bindings, or a wildcard-only display of them (`anything = mock.ANY`),
-   binds the same wildcard under the alias name, under the same bound-once
-   and no-nested-binding conditions. They apply to every name on the way, so
-   an alias of a rebound `mock`, `ANY` or alias keeps the exact reading. A
-   list or dict display counts only while the file does nothing with its name
-   but compare it: `anything[0] = 8`, `anything.update(k=8)` or passing it to
-   a call may put a pinned value in it. A top-level `mock` (`from mock import
+   `import unittest.mock [as r]`). An import inside a module-level `try`
+   or `if` suite binds the same module global and counts the same way,
+   and an import inside a function counts for expected sides inside that
+   function only, while that function binds the name once and no nested
+   scope in it binds the same name. A module-level assignment aliasing one
+   of the module's bindings, or a wildcard-only display of them
+   (`anything = mock.ANY`), binds the same wildcard under the alias name,
+   under the same bound-once and no-nested-binding conditions. They apply to
+   every name on the way, so an alias of a rebound `mock`, `ANY` or alias
+   keeps the exact reading. A list or dict display counts only while the
+   file does nothing with its name but compare it: `anything[0] = 8`,
+   `anything.update(k=8)` or passing it to a call may put a pinned value in
+   it. A top-level `mock` (`from mock import
    ANY`, `import mock`) keeps the exact reading: it may be the backport or a
    project module of that name, such as `tests/mock.py` on pytest's rootdir
    path, and the file alone cannot tell them apart. The bound name must be bound once in the file, with
    no rebinding, no function or class body binding the same name and no
    assignment to an `ANY` attribute. An enum member or project constant named
-   `ANY`, a conditional or function-local import and a display that mixes
-   `ANY` with pinned values keep the exact reading. A hand-written matcher
+   `ANY`, a conditional import whose other branch binds the name, an import
+   local to a different function and a display that mixes `ANY` with pinned
+   values keep the exact reading. A hand-written matcher
    object reads the same way as `ANY` only when the test file itself proves
    it permissive: a module-level class bound once, with no nested scope
    binding the same name, whose single `__eq__` body is exactly
@@ -1397,7 +1411,10 @@ This order is the existing behavior and is normative:
 - L10: `missing_import_graph` for a changed line that uses a name the
   owner's own module imports (mock constructors and the click, typer and
   `sys` output calls are exempt, including `print(..., file=sys.stderr)`
-  and `file=sys.stdout`, `py-fixtures-warning-stderr`);
+  and `file=sys.stdout`, `py-fixtures-warning-stderr`; so is a call of a
+  pure standard function bound by `from keyword import iskeyword` or
+  `issoftkeyword`, or `from typing import cast` or `typing_extensions`,
+  when the line uses that name in no other way, #21212);
 - L11: `unsupported_syntax` for `lambda`;
 - L12: the implicit dunder dispatch limit (RIPR-SPEC-0028), then
   `python_transitive_reach_unresolved` on `no_static_path`
@@ -1658,7 +1675,23 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    through the bound-receiver branch (`Cls.m(`, `Cls(...).m(`, or
    `v = Cls(...)` then `v.m(`, where `v` is assigned once; another
    construction of the class in the test, such as `expected = Cls(...)`,
-   leaves that binding intact, #17495; an exact-value operand may also name a
+   leaves that binding intact, #17495; `v` may be assigned more than once
+   when every binding is a `v = Cls(...)` statement of the test function
+   itself, with that call as the whole value: a binding under `if`, a loop,
+   `with`, `try` or `match`, any other value or binding form of `v`, a
+   parameter `v`, a body that binds `Cls`, a body with the letters
+   `nonlocal` or `global`, a `;`, a line ending in `\`, or a control
+   character or blank other than a space, a tab and a line feed (with its
+   carriage return) anywhere, strings and comments included, or
+   a construction that does not start its own line as `v = ...` leaves it
+   unbound; such a rebuilt `v` fixes the
+   class a `v.m(` call runs on, not one instance, so a read of state or an
+   effect the call left on `v` still needs the single assignment, while the
+   gates that withhold result credit for a changed print, file write,
+   collaborator call or unread store count the rebuilt receiver's call as
+   an owner call and never count a later mention of `v` as a read of it,
+   #20533; an
+   exact-value operand may also name a
    local the test binds once to the whole `<bound receiver>.m(...)` result,
    `r = Cls(...).m(x)` then `r["k"] == v`, #17650; the assertion must
    read `r` whole or through a key, index or attribute the changed line
@@ -2541,7 +2574,15 @@ mutant calibrates the rule; ripr reports only the static shape.
     or unittest mark (a registering decorator may keep and run it), and every
     mention of the name in the file is a statement that binds it (an alias
     such as `kept = test_x` keeps the definition collected). A finding beside any other
-    controlled test keeps the limit. Conditional `skipif`/`skipIf`/`skipUnless`,
+    controlled test keeps the limit, when that test's own relation, read as
+    if it ran, lends an oracle (it calls the owner directly, through an
+    import alias, a route client or another oracle-bearing relation), or
+    when no active test reaches the owner. Beside an active related test, a
+    controlled test linked only through a helper or a heuristic link would be
+    one more uncertain link, so it raises no limit and the finding keeps the
+    active tests' reading (#17646, #21212 cause 9:
+    fixtures `python_skipif_sibling_without_oracle` and
+    `python_skipif_direct_sibling_keeps_limit`). Conditional `skipif`/`skipIf`/`skipUnless`,
     every `xfail` (its outcome depends on `strict`, `raises` and the project's
     `xfail_strict`), `unittest.expectedFailure`, `importorskip`, an
     unresolved `__test__` binding and the project-level collection rules
@@ -2746,6 +2787,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     counts. `setup_module` in a conftest, `pytest_runtest_setup` in a test
     module and `pytestmark` in a conftest have no effect in pytest and
     control nothing.
+    `pytest.xfail(...)` in setup code counts like a skip (#18278): it raises
+    before the test body runs.
 
     A decorator can use a runner alias imported earlier in the chosen arm of
     a literal boolean `if`, or in a `try` whose handlers consist solely of a
@@ -3163,6 +3206,23 @@ mutant calibrates the rule; ripr reports only the static shape.
     or of a yielded element is not read, since code around it or the
     assertion can still see the type. Any other edit keeps the wrappers
     transparent.
+    `len(f(x))` and a literal index `f(x)[1]` or `f(x)[-1]` directly over
+    the owner's result are coarse when the changed line is an `if` or `elif`
+    condition that only chooses between returned list literals (#20316): the
+    owner's body, after an optional docstring, holds nothing but
+    `if`/`elif`/`else` blocks and `return [...]` statements, returns on every
+    path, and every returned list has the same number of plain elements.
+    The length is then the same whichever list comes back. An index is
+    coarse only where every list holds the same parameter or the same
+    literal, so `assert tier(5)[1] == 5` passes on `["gold", n]` and
+    `["base", n]` alike while `tier(5)[0]` keeps its verdict. A decorator,
+    any other statement, `:=`, `await`, `yield`, a starred element, a list
+    of another length, a slice or a computed index keeps the verdict. So
+    does an edited condition that may raise where the other one does not
+    (`n[0] > 5` to `n[1] > 5`): the two conditions either compare the same
+    two operands, or hold only names, constants and comparisons of them. A
+    condition whose call changes a shared parameter in place on one path
+    only is not modeled.
 
 31. **A nested def is reached through its enclosing call only when the enclosing
     body calls it.** A def nested in a function is its own owner

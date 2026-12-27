@@ -14,7 +14,8 @@ thread_local! {
 
 /// Reuse fell back to a fresh build because an added file may re-parent
 /// function identities, moved the retained include view, or revived a
-/// withheld file's tests (a retraction counts too).
+/// withheld file's tests (a retraction counts too, and so does a core
+/// without its parsed copy).
 pub(super) fn record_include_rebase() {
     INCLUDE_REBASES.with(|count| count.set(count.get() + 1));
 }

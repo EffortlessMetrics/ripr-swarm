@@ -1,6 +1,7 @@
 use crate::cli::commands_context::ensure_command_root;
 use crate::output;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use super::super::{
     SuppliedInputReads, maybe_append_jsonl, policy_readiness_generated_at,
@@ -273,6 +274,106 @@ fn same_typed_file(a: &Path, b: &Path) -> bool {
             .filter(|part| !matches!(part, std::path::Component::CurDir)))
 }
 
+/// Cooperative ceiling for resolving the `policy history --commit` value.
+const HISTORY_COMMIT_DEADLINE: Duration = Duration::from_mins(1);
+
+/// The commit id a history record stores for `--commit value` (#20553).
+///
+/// A history is read after refs have moved, so a branch, tag, short id or
+/// `HEAD` is recorded as the full id it names now, and refused when it names no
+/// commit. A full commit id is already an identity: it is kept as typed even
+/// when this checkout does not hold it (CI checkouts are often shallow),
+/// unless the object it names here is not a commit.
+fn history_commit_identity(root: &Path, value: &str) -> Result<String, String> {
+    let verify = |spec: &str| crate::git::rev_parse_verify(root, spec, HISTORY_COMMIT_DEADLINE);
+    let full = is_full_commit_id(value);
+    // Resolve any other spelling first, so `^{commit}` only ever follows an id.
+    let named = (!full).then(|| verify(value));
+    // A short id shared by a commit and another object fails the bare lookup;
+    // Git still names the commit when asked in commit context, and a hex-only
+    // value cannot carry a path or a search that the suffix would change.
+    let hex_abbreviation =
+        !full && value.len() >= 4 && value.bytes().all(|b| b.is_ascii_hexdigit());
+    let target = match &named {
+        None => Some(value.to_string()),
+        Some(resolved) => {
+            verified_id(resolved).or_else(|| hex_abbreviation.then(|| value.to_string()))
+        }
+    };
+    let peeled = target.map(|id| verify(&format!("{id}^{{commit}}")));
+    if let Some(id) = peeled.as_ref().and_then(verified_id) {
+        return Ok(if full && id.eq_ignore_ascii_case(value) {
+            value.to_string()
+        } else {
+            // The id a ref or short id names, or a tag object's commit.
+            id
+        });
+    }
+    let shown = crate::terminal_text::terminal_safe(value.to_string());
+    let root_shown = output::path::human_path(root);
+    if full {
+        // Refuse only on Git's own answer: it found no commit, yet holds the
+        // object. A missing object, no repository or a failed run keeps the id.
+        let other_object = peeled
+            .is_some_and(|peeled| peeled.is_ok_and(|output| !output.status.success()))
+            && verify(&format!("{value}^{{object}}")).is_ok_and(|output| output.status.success());
+        return if other_object {
+            Err(format!(
+                "policy history --commit `{shown}` names an object at root {root_shown} that is not a commit; pass a commit id"
+            ))
+        } else {
+            Ok(value.to_string())
+        };
+    }
+    // Git missing or a deadline says nothing about the revision.
+    for run in [named, peeled].into_iter().flatten() {
+        if let Err(error) = run {
+            let cause = crate::git::without_saved_diff_route(&error.to_string());
+            return Err(format!(
+                "policy history --commit `{shown}` cannot be resolved: {cause}; or pass the full 40- or 64-character commit id"
+            ));
+        }
+    }
+    let repository = crate::git::rev_parse_shallow(root, HISTORY_COMMIT_DEADLINE)
+        .map_err(|error| error.to_string())?;
+    if repository.status.success() {
+        let shallow = if repository.stdout.starts_with(b"true") {
+            "; this checkout is shallow, so older history may be missing (`git fetch --unshallow`)"
+        } else {
+            ""
+        };
+        return Err(format!(
+            "policy history --commit `{shown}` does not name a commit at root {root_shown}; pass a commit id or a ref that exists in that repository{shallow}"
+        ));
+    }
+    if let Some(message) = crate::git::dubious_ownership_message(root, &repository.stderr, "") {
+        let message = message.trim_end_matches('.');
+        return Err(format!(
+            "policy history --commit `{shown}` cannot be resolved: {message}; or pass the full 40- or 64-character commit id"
+        ));
+    }
+    let stderr = String::from_utf8_lossy(&repository.stderr);
+    let cause = crate::git::bounded_git_output(
+        stderr.lines().next().unwrap_or("no diagnostic").as_bytes(),
+        200,
+    );
+    Err(format!(
+        "policy history --commit `{shown}` cannot be resolved because Git could not read a repository at {root_shown} ({cause}); point --root at a Git repository, or pass the full 40- or 64-character commit id"
+    ))
+}
+
+/// The object id a successful `rev-parse --verify` printed.
+fn verified_id(run: &Result<std::process::Output, crate::core_error::CoreError>) -> Option<String> {
+    let output = run.as_ref().ok().filter(|output| output.status.success())?;
+    let id = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    is_full_commit_id(&id).then_some(id)
+}
+
+/// A whole SHA-1 or SHA-256 object id.
+fn is_full_commit_id(value: &str) -> bool {
+    matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 pub(crate) fn policy_history(args: &[String]) -> Result<(), String> {
     let mut options = parse_policy_history_options(args)?;
     // #18181: the appended JSONL is a file ripr writes, so it is anchored with
@@ -298,6 +399,11 @@ pub(crate) fn policy_history(args: &[String]) -> Result<(), String> {
         .map(|path| output::path::anchor_under_root(&resolved_root, path));
     refuse_policy_history_output_naming_input(&options)?;
     ensure_command_root(&resolved_root, "policy history")?;
+    let commit = options
+        .commit
+        .as_deref()
+        .map(|value| history_commit_identity(&resolved_root, value))
+        .transpose()?;
     let mut reads = SuppliedInputReads::default();
     let input = output::policy_history::PolicyHistoryInput {
         root: options.root,
@@ -307,7 +413,7 @@ pub(crate) fn policy_history(args: &[String]) -> Result<(), String> {
             .history
             .as_ref()
             .map(|path| output::policy_history::display_path(path)),
-        commit: options.commit,
+        commit,
         pr_number: options.pr_number,
         current_json: reads.read_json_with_errno(
             "--current",

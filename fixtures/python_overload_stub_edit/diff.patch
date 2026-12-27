@@ -1,0 +1,11 @@
+diff --git a/pricing.py b/pricing.py
+--- a/pricing.py
++++ b/pricing.py
+@@ -4,6 +4,6 @@
+ @overload
+ def total(prices: dict) -> int: ...
+ @overload
+-def total(prices: list) -> int: ...
++def total(prices: list | tuple) -> int: ...
+ def total(prices):
+     return sum(prices)

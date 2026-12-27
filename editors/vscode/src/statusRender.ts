@@ -24,6 +24,7 @@ export type RiprStatusKind =
   | 'ready'
   | 'analysisRunning'
   | 'analysisReady'
+  | 'analysisNothingToCheck'
   | 'analysisFiltered'
   | 'analysisLimited'
   | 'analysisDeferred'
@@ -89,7 +90,11 @@ export interface FirstUsefulActionStatus {
  *   colour (#5319). `analysisDeferred` (interactive save deferred the spot
  *   inventory, `seams_deferred`) also uses the default colour: it is the
  *   normal state after every save, so a warning there would be the steady
- *   state (#17414 finding 7). Its own icon and text still disclose it.
+ *   state (#17414 finding 7). The text names what the save did check; the
+ *   icon, tooltip and Show Status disclose the deferred part.
+ *   `analysisFiltered` uses the default colour for the same reason: a full
+ *   refresh of a project whose only findings are hidden preview findings ends
+ *   there every time, and its text already says findings are hidden.
  *   `analysisStaticLimit` (a `limited` run whose components all completed,
  *   so the limit comes from findings that name a static analysis limit) also
  *   uses the default colour: a refresh re-derives the same limit, so on such a
@@ -208,12 +213,14 @@ export function statusText(kind: RiprStatusKind, firstAction?: FirstUsefulAction
       return '$(sync~spin) ripr: analyzing';
     case 'analysisReady':
       return '$(check) ripr: diagnostics';
+    case 'analysisNothingToCheck':
+      return '$(dash) ripr: nothing to check';
     case 'analysisFiltered':
       return '$(filter) ripr: findings hidden';
     case 'analysisLimited':
       return '$(warning) ripr: limited';
     case 'analysisDeferred':
-      return '$(history) ripr: spots deferred';
+      return '$(history) ripr: changes checked';
     case 'analysisStaticLimit':
       return '$(info) ripr: static limit';
     case 'languageNotEnabled':
@@ -246,6 +253,13 @@ export function statusSummary(status: RiprStatusState, firstAction?: FirstUseful
 }
 
 /**
+ * The server's `continuation_or_inspect_route` names a protocol request, which
+ * a VS Code user cannot send, so the status names the terminal command (#21107).
+ */
+const READ_EVERY_FINDING_STEP =
+  'run `ripr check --format human-full` in a terminal to read every finding. A smaller diff leaves fewer out.';
+
+/**
  * Lines derived from `ripr.collectWorkspaceStatus` when the stored delivery
  * budget overflowed. This surfaces the same omission record the server JSON
  * carries (#2596 machine-status parity); it does not restate Problems entries.
@@ -261,10 +275,6 @@ export function workspaceStatusDeliveryBudgetLines(
   if (record['overflowed'] !== true) {
     return [];
   }
-  const route =
-    typeof record['continuation_or_inspect_route'] === 'string'
-      ? record['continuation_or_inspect_route']
-      : 'ripr/listActionableItems';
   const deliveryOmitted = deliveryOmittedCount(record);
   const reasons = overflowReasonNames(record);
   const byteOverflow = reasons.includes('serialized_byte_limit');
@@ -276,14 +286,14 @@ export function workspaceStatusDeliveryBudgetLines(
     const eligibleText = typeof eligible === 'number' ? String(eligible) : '?';
     return [
       `ripr diagnostic delivery budget: ${selectedText} selected, ${deliveryOmitted} omitted (${eligibleText} eligible items); displayed diagnostics are a bounded subset and the result is incomplete.`,
-      `Next safe action: narrow the diff or profile, or retrieve current details through ${route}.`,
+      `Next safe action: ${READ_EVERY_FINDING_STEP}`,
     ];
   }
 
   if (byteOverflow) {
     return [
       'ripr diagnostic delivery budget: serialized diagnostic payload exceeds the byte cap; delivery is incomplete.',
-      `Next safe action: narrow inline detail or retrieve current details through ${route}.`,
+      `Next safe action: ${READ_EVERY_FINDING_STEP}`,
     ];
   }
 
@@ -322,7 +332,6 @@ export function statusBarColors(kind: RiprStatusKind): StatusBarColors | undefin
         background: new vscode.ThemeColor('statusBarItem.errorBackground'),
         foreground: new vscode.ThemeColor('statusBarItem.errorForeground'),
       };
-    case 'analysisFiltered':
     case 'analysisLimited':
     case 'languageNotEnabled':
     case 'workspaceAmbiguous':

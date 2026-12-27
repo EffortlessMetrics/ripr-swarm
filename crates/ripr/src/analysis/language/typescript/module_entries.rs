@@ -61,6 +61,21 @@ pub(crate) const MODULE_CLOSURE_MAX_HOPS: usize = 8;
 /// Closure entries kept per owner; an owner past it keeps none (#13592).
 pub(crate) const MAX_CLOSURE_ENTRIES_PER_OWNER: usize = 32;
 
+/// The stable local factory and how its product can consume a callback (#18334).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub(crate) struct CallbackFactory {
+    pub(crate) name: String,
+    pub(crate) result: CallbackProductKind,
+}
+
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+pub(crate) enum CallbackProductKind {
+    Callback,
+    MatcherObject,
+}
+
 /// An exported name of the owner's module whose code reaches the owner.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub(crate) struct TypeScriptModuleEntry {
@@ -109,6 +124,11 @@ pub(crate) struct TypeScriptModuleEntry {
     /// modeled, so such reach is never more than unknown.
     #[serde(default)]
     pub(crate) closure: bool,
+    /// The local factory in `export const entry = factory(owner)` (#18334).
+    /// A test can pass the product on without ever calling it by name.
+    // A null field records a checked non-product. Missing metadata is stale.
+    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
+    pub(crate) callback_factory: Option<CallbackFactory>,
     /// `true` when the entry is the module's CommonJS whole export
     /// (`module.exports = other`, `export = other`, #16369): a test binds it
     /// with `const other = require(...)`, so its stand-in is a CommonJS whole
@@ -234,6 +254,10 @@ pub(crate) struct OutboundImportCall {
     /// Exports of the importing module whose code reaches the call, each with
     /// the call edges from the export to the calling function.
     pub(crate) entries: Vec<TypeScriptModuleEntry>,
+    /// The code references the binding without bare-calling it (#12950). It
+    /// relates only to an imported module value, and only as closure reach.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) value_read: bool,
 }
 
 /// The decorated method a pass-through decorator owner reaches, with the
@@ -257,6 +281,10 @@ struct ModuleNode<'s> {
     /// Factory whose returned function this node's value is (`const p = f()`).
     /// Borrowed from an AST atom — no per-node allocation (#10087).
     factory: Option<&'s str>,
+    /// Sole bare argument of a call that initializes a constant.
+    callback_argument: Option<&'s str>,
+    /// Form of the callback-bearing value returned by this factory.
+    callback_result: Option<CallbackProductKind>,
     /// Function texts the declaration returns directly, when it is a factory.
     returned_texts: Vec<CallText<'s>>,
     /// Names the declaration's code references (#13592): every identifier
@@ -728,6 +756,37 @@ pub(crate) fn module_entries_and_outbound<'a>(
                 .collect();
         callees.insert(key.as_str(), edges);
     }
+    // Imported bindings each function, or member of an exported class,
+    // references without bare-calling them (#12950): a constant another module
+    // exports, read by code here.
+    let mut import_reads: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let node_references = nodes.iter().flat_map(|(name, node)| {
+        // A built value also reads what its factory's returned functions do.
+        let built = node
+            .factory
+            .filter(|factory| !reassigned.contains(factory))
+            .and_then(|factory| nodes.get(factory))
+            .map(|factory| factory.returned_references.as_slice())
+            .unwrap_or_default();
+        node.references
+            .iter()
+            .chain(built)
+            .map(|target| (*name, *target))
+    });
+    let member_references = exported_members.iter().flat_map(|member| {
+        member
+            .references
+            .iter()
+            .map(|target| (member.key.as_str(), *target))
+    });
+    for (reader, target) in node_references.chain(member_references) {
+        let called = import_callees
+            .get(reader)
+            .is_some_and(|called| called.contains(target));
+        if bindings.contains_key(target) && !called {
+            import_reads.entry(reader).or_default().insert(target);
+        }
+    }
     let mut entries: BTreeMap<String, Vec<TypeScriptModuleEntry>> = BTreeMap::new();
     // (import local) -> exports of this module that reach a call of it.
     let mut outbound: BTreeMap<&str, BTreeMap<String, TypeScriptModuleEntry>> = BTreeMap::new();
@@ -780,9 +839,23 @@ pub(crate) fn module_entries_and_outbound<'a>(
             // export already reaches by calls, and each export is visited
             // once, so no entry here duplicates another.
             let owner_entries = entries.entry(reached.to_string()).or_default();
+            let callback_factory = nodes.get(local.as_str()).and_then(|node| {
+                let factory = node.factory?;
+                if node.callback_argument != Some(reached)
+                    || reassigned.contains(factory)
+                    || reassigned.contains(local.as_str())
+                {
+                    return None;
+                }
+                Some(CallbackFactory {
+                    name: factory.to_owned(),
+                    result: nodes.get(factory)?.callback_result?,
+                })
+            });
             owner_entries.extend(exported.iter().map(|entry| TypeScriptModuleEntry {
                 hops: u8::try_from(hops).unwrap_or(u8::MAX),
                 closure: true,
+                callback_factory: callback_factory.clone(),
                 ..entry.clone()
             }));
         }
@@ -829,6 +902,13 @@ pub(crate) fn module_entries_and_outbound<'a>(
             }
         }
     }
+    let outbound_reads = outbound_value_reads(
+        &exports,
+        &callees,
+        &closure_callees,
+        &import_reads,
+        |local| commonjs_locals.contains(local),
+    );
     for owner_entries in entries.values_mut() {
         // A densely connected module (a combinator grammar with many
         // exports) could give an owner a closure entry per export, and every
@@ -857,14 +937,68 @@ pub(crate) fn module_entries_and_outbound<'a>(
                 receiver: None,
                 import: (*bindings.get(binding)?).clone(),
                 entries: by_name.into_values().collect(),
+                value_read: false,
             })
         })
+        .chain(outbound_reads.into_iter().filter_map(|(binding, by_name)| {
+            Some(OutboundImportCall {
+                receiver: None,
+                import: (*bindings.get(binding)?).clone(),
+                entries: by_name.into_values().collect(),
+                value_read: true,
+            })
+        }))
         .collect();
     (
         entries,
         outbound,
         values.into_iter().map(str::to_string).collect(),
     )
+}
+
+/// The exports of this module that reach a function reading an imported
+/// binding (#12950), per binding. Every entry is a closure entry: what the
+/// code does with the value is not modeled, so the reach reads unknown.
+fn outbound_value_reads<'a>(
+    exports: &BTreeMap<String, BTreeSet<TypeScriptModuleEntry>>,
+    callees: &BTreeMap<&'a str, BTreeSet<&'a str>>,
+    closure_callees: &BTreeMap<&'a str, BTreeSet<&'a str>>,
+    import_reads: &BTreeMap<&'a str, BTreeSet<&'a str>>,
+    is_commonjs: impl Fn(&str) -> bool,
+) -> BTreeMap<&'a str, BTreeMap<String, TypeScriptModuleEntry>> {
+    let mut outbound: BTreeMap<&str, BTreeMap<String, TypeScriptModuleEntry>> = BTreeMap::new();
+    if import_reads.is_empty() {
+        return outbound;
+    }
+    for (local, exported) in exports {
+        if is_commonjs(local) {
+            continue;
+        }
+        let reached = reachable_within_hops(local, callees)
+            .into_iter()
+            .chain(reachable_through_closures(local, callees, closure_callees));
+        for (reached, hops) in reached {
+            for &binding in import_reads.get(reached).into_iter().flatten() {
+                let by_name = outbound.entry(binding).or_default();
+                for entry in exported {
+                    let entry = TypeScriptModuleEntry {
+                        hops: u8::try_from(hops).unwrap_or(u8::MAX),
+                        closure: true,
+                        ..entry.clone()
+                    };
+                    by_name
+                        .entry(entry.display_name())
+                        .and_modify(|seen| {
+                            if entry.hops < seen.hops {
+                                *seen = entry.clone();
+                            }
+                        })
+                        .or_insert(entry);
+                }
+            }
+        }
+    }
+    outbound
 }
 
 fn collect_statement<'a>(
@@ -1085,6 +1219,7 @@ pub(super) fn export_entry(exported: &str) -> TypeScriptModuleEntry {
         hops: 0,
         cross_module: None,
         closure: false,
+        callback_factory: None,
         commonjs_whole: false,
         object_property: None,
         exported_class: None,
@@ -1119,6 +1254,11 @@ fn collect_function_as<'a>(
     let returned = returned_functions(&body.statements);
     let dormant = returned_generators(&body.statements);
     add_function_node(name, func.span, &returned, &dormant, source, nodes);
+    if !func.r#async
+        && let Some(node) = nodes.get_mut(name)
+    {
+        node.callback_result = callback_result(&func.params, single_return(&body.statements));
+    }
     add_function_references(name, &func.params, body, &returned, &dormant, nodes);
     // A named function expression binds its own name inside its body
     // (`const label = function helper() { return helper.name; }`): a
@@ -1154,7 +1294,96 @@ fn collect_arrow_as<'a>(
         )
     };
     add_function_node(name, arrow.span, &returned, &dormant, source, nodes);
+    if !arrow.r#async
+        && let Some(node) = nodes.get_mut(name)
+    {
+        let result = if arrow.expression {
+            arrow_expression_body(arrow)
+        } else {
+            single_return(&arrow.body.statements)
+        };
+        node.callback_result = callback_result(&arrow.params, result);
+    }
     add_function_references(name, &arrow.params, &arrow.body, &returned, &dormant, nodes);
+}
+
+fn single_return<'a>(statements: &'a [Statement<'a>]) -> Option<&'a Expression<'a>> {
+    let [Statement::ReturnStatement(ret)] = statements else {
+        return None;
+    };
+    ret.argument.as_ref()
+}
+
+fn sole_parameter<'a>(params: &'a FormalParameters<'a>) -> Option<&'a str> {
+    let [param] = params.items.as_slice() else {
+        return None;
+    };
+    if params.rest.is_some() || param.initializer.is_some() {
+        return None;
+    }
+    binding_identifier_name(&param.pattern)
+}
+
+/// An array method can invoke a returned callback, but an object retaining
+/// that callback needs a pattern consumer. Ignore a factory that discarded it.
+fn callback_result<'a>(
+    params: &'a FormalParameters<'a>,
+    result: Option<&'a Expression<'a>>,
+) -> Option<CallbackProductKind> {
+    let param = sole_parameter(params)?;
+    let result = unwrap_type_wrappers(result?);
+    if matches!(result, Expression::Identifier(id) if id.name == param) {
+        return Some(CallbackProductKind::Callback);
+    }
+    if !matches!(result, Expression::ObjectExpression(_)) {
+        return None;
+    }
+    struct Invocation<'p> {
+        parameter: &'p str,
+        called: bool,
+        rebound: bool,
+    }
+    impl<'a> Visit<'a> for Invocation<'_> {
+        fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
+            self.called |=
+                matches!(&call.callee, Expression::Identifier(id) if id.name == self.parameter);
+            walk::walk_call_expression(self, call);
+        }
+
+        fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
+            self.rebound |= id.name == self.parameter;
+        }
+
+        // A matcher may replace the captured callback before invoking it.
+        // Only writes to the binding count, not writes to a same-named field.
+        fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
+            self.rebound |= match target {
+                SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => id.name == self.parameter,
+                _ => matches!(
+                    target.get_expression().map(Expression::get_inner_expression),
+                    Some(Expression::Identifier(id)) if id.name == self.parameter
+                ),
+            };
+            walk::walk_simple_assignment_target(self, target);
+        }
+
+        fn visit_assignment_target_property_identifier(
+            &mut self,
+            target: &AssignmentTargetPropertyIdentifier<'a>,
+        ) {
+            self.rebound |= target.binding.name == self.parameter;
+            walk::walk_assignment_target_property_identifier(self, target);
+        }
+
+        fn visit_ts_type(&mut self, _it: &TSType<'a>) {}
+    }
+    let mut invocation = Invocation {
+        parameter: param,
+        called: false,
+        rebound: false,
+    };
+    invocation.visit_expression(result);
+    (invocation.called && !invocation.rebound).then_some(CallbackProductKind::MatcherObject)
 }
 
 /// A function node: its own calls exclude the functions it returns, which
@@ -1243,7 +1472,14 @@ fn collect_variables<'a>(
                     add_value(values);
                     continue;
                 }
-                nodes.entry(name).or_default().factory = Some(callee.name.as_str());
+                let node = nodes.entry(name).or_default();
+                node.factory = Some(callee.name.as_str());
+                if is_const
+                    && !call.optional
+                    && let [Argument::Identifier(id)] = call.arguments.as_slice()
+                {
+                    node.callback_argument = Some(id.name.as_str());
+                }
                 // The callee and every argument (callbacks included) are
                 // closure references of the built value (#13592).
                 let mut references = References::default();
@@ -1417,6 +1653,18 @@ fn add_function_references<'a>(
         returned_references,
         &all.bound,
     );
+}
+
+/// Names a function's parameters and body read and nothing in it binds.
+pub(super) fn function_references<'a>(function: &oxc_ast::ast::Function<'a>) -> Vec<&'a str> {
+    let mut all = References::default();
+    all.visit_formal_parameters(&function.params);
+    if let Some(body) = &function.body {
+        all.visit_function_body(body);
+    }
+    let mut references = Vec::new();
+    push_unbound(&mut references, all.referenced, &all.bound);
+    references
 }
 
 fn push_unbound<'a>(
@@ -1675,7 +1923,7 @@ fn bound_from_this(code: &str, rest: &str) -> bool {
 /// does not declare (`this.valueOf()` returns the instance), or a receiver
 /// `NAME.call(this` / `NAME.apply(this` unless the body binds `NAME` from
 /// `this` (`const handler = this["$" + type]`).
-fn hands_this_out(code: &str) -> bool {
+pub(super) fn hands_this_out(code: &str) -> bool {
     code.match_indices("this").any(|(idx, _)| {
         if !word_at(code, idx, "this") || code[..idx].ends_with('.') {
             return false;
@@ -1707,9 +1955,7 @@ fn hands_this_out(code: &str) -> bool {
         else {
             return true;
         };
-        let start = callee
-            .rfind(|ch: char| !is_javascript_identifier_char(ch))
-            .map_or(0, |offset| offset + 1);
+        let start = callee.trim_end_matches(is_javascript_identifier_char).len();
         let callee = &callee[start..];
         callee.is_empty()
             || callee.starts_with(|ch: char| ch.is_ascii_digit())
