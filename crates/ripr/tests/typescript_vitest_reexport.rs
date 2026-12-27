@@ -28,6 +28,18 @@ fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String>
 
 /// The one finding for `n * 2` changed to `n * 3` in `src/double.ts`.
 fn finding(package: &str, test: &str) -> Result<Value, String> {
+    finding_on("n * 2", "n * 3", "", package, test)
+}
+
+/// The one finding for `return old` changed to `return new` in
+/// `src/double.ts`, below the lines `before`.
+fn finding_on(
+    old: &str,
+    new: &str,
+    before: &str,
+    package: &str,
+    test: &str,
+) -> Result<Value, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "ripr-ts-vitest-reexport-{}-{}",
@@ -42,13 +54,16 @@ fn finding(package: &str, test: &str) -> Result<Value, String> {
     write_file(
         root,
         "src/double.ts",
-        "export function double(n: number) {\n  return n * 3\n}\n",
+        &format!("export function double(n: number) {{\n{before}  return {new}\n}}\n"),
     )?;
     write_file(root, "src/double.test.ts", test)?;
+    let line = 2 + before.lines().count();
     write_file(
         root,
         "change.diff",
-        "diff --git a/src/double.ts b/src/double.ts\n--- a/src/double.ts\n+++ b/src/double.ts\n@@ -2 +2 @@\n-  return n * 2\n+  return n * 3\n",
+        &format!(
+            "diff --git a/src/double.ts b/src/double.ts\n--- a/src/double.ts\n+++ b/src/double.ts\n@@ -{line} +{line} @@\n-  return {old}\n+  return {new}\n"
+        ),
     )?;
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
         .current_dir(root)
@@ -135,6 +150,22 @@ fn a_vite_plus_project_gets_its_own_test_command() -> Result<(), String> {
             if !evidence.contains(line.trim_end_matches('"')) {
                 return Err(format!("missing `{line}`: {evidence}"));
             }
+        }
+    }
+    Ok(())
+}
+
+/// A program that writes test files returns the import line as text. The test
+/// expects the other branch, so it passes on the old and the new code.
+#[test]
+fn an_import_line_inside_a_string_stays_the_text_it_is() -> Result<(), String> {
+    let line = |module: &str| format!("\"import {{ it }} from '{module}'\"");
+    let before = format!("  if (n < 5) return {}\n", line("vitest"));
+    let test = "import { expect, it } from 'vitest'\nimport { double } from './double'\n\nit('writes', () => {\n  expect(double(1)).toBe(\"import { it } from 'vitest'\")\n})\n";
+    for module in ["vite-plus/test", "@effect/vitest", "chai"] {
+        let finding = finding_on(&line("mocha"), &line(module), &before, VITEST, test)?;
+        if finding["classification"] == "exposed" {
+            return Err(format!("{module}: {finding}"));
         }
     }
     Ok(())

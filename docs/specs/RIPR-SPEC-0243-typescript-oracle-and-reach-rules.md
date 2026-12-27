@@ -687,11 +687,12 @@ work.
 
 **An import path that re-exports Vitest is Vitest (#21309).** `vite-plus/test`
 is `export * from 'vitest'`, and `@effect/vitest` re-exports the same names and
-adds methods to `it`. An import or a re-export from exactly one of these paths
-reads as one from `vitest`, so its tests, assertions and mocks follow every
+adds methods to `it`. A top-level import or re-export declaration from exactly
+one of these paths reads as one from `vitest`, so its tests, assertions and mocks follow every
 Vitest rule. `it.effect(..)` and the other added methods stay unread. A
 subpath (`vite-plus/test/browser`) and a mention that is not an import keep
-their own name. A package with `vite-plus` and no other runner in its
+their own name, so an import line that a program returns as text stays that
+text. A package with `vite-plus` and no other runner in its
 dependencies takes the framework name `vite-plus` and the verify command
 `<launch> vp test run <file>`.
 
