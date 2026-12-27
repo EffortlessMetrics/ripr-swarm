@@ -110,7 +110,7 @@ fn push_block(stmts: &[Stmt], base: TextSize, out: &mut Vec<(usize, usize)>) {
 
 /// A statement after which the rest of its block never runs, including a
 /// compound statement that always leaves the test (#20209).
-fn leaves_block(stmt: &Stmt) -> bool {
+pub(super) fn leaves_block(stmt: &Stmt) -> bool {
     if super::oracles::compound_exit::compound_statement_leaves(stmt) {
         return true;
     }

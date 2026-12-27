@@ -67,6 +67,7 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
+mod case_guard;
 mod guarded_rebinding;
 mod later_rebinding;
 mod length_boundary;
@@ -370,7 +371,7 @@ fn passes_table_rows(
     focus: &PythonAssertionFocus,
 ) -> bool {
     let constants = unrebound_constants(owner, related_candidates);
-    strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false)
+    strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false, None)
         .rows
         .iter()
         .any(|row| row.expansion.is_some_and(|case| case.whole_argument_list))
@@ -467,7 +468,15 @@ fn boundary_evidence_from_test_calls(
         mut rows,
         mut gaps,
         unread_inputs,
-    } = strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false);
+        skipped_calls,
+    } = strong_owner_call_rows_detail(
+        owner,
+        &constants,
+        related_candidates,
+        focus,
+        false,
+        owner_source,
+    );
     // A constructor dunder is reached by building its class (#17850).
     let constructor_dunder = rows.is_empty()
         && owner.owner_kind == Some(super::OwnerKind::Method)
@@ -652,6 +661,24 @@ fn boundary_evidence_from_test_calls(
     // A changed `!=` comparison is judged on every recognized call, including
     // one that passes nothing and takes the parameter's literal default.
     if observed_values.is_empty() && (!negated || rows.is_empty()) {
+        // The strong tests write calls that none of them ever makes, or ever
+        // asserts on, so no input is observed at all (#21693).
+        if skipped_calls && rows.is_empty() && !gaps && !constructor_unread {
+            return Some(PythonBoundaryEvidence {
+                activation: if discriminator.is_some() {
+                    BoundaryActivation::Missing
+                } else {
+                    BoundaryActivation::UnreadInput
+                },
+                observed_calls: Default::default(),
+                discriminator,
+                observed_values,
+                reason: format!(
+                    "every strong related test call to `{}` is skipped, or its result left unasserted, by the test's own values, so no asserted test input reaches the changed boundary of `{condition}`",
+                    owner.name
+                ),
+            });
+        }
         // A recognized strong call whose arguments went unread (a `*` unpack,
         // a bare name it could not bind) is test-side input the analysis could
         // not see (#15287). A recognized call whose argument is not a literal
@@ -2451,7 +2478,8 @@ pub(super) fn strong_owner_call_rows_as_written(
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
 ) -> (Vec<CallRow>, bool) {
-    let detail = strong_owner_call_rows_detail(owner, constants, related_candidates, focus, false);
+    let detail =
+        strong_owner_call_rows_detail(owner, constants, related_candidates, focus, false, None);
     (detail.rows, detail.gaps)
 }
 
@@ -2467,7 +2495,8 @@ pub(super) fn strong_owner_call_rows_expanding_loops(
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
 ) -> (Vec<CallRow>, bool) {
-    let detail = strong_owner_call_rows_detail(owner, constants, related_candidates, focus, true);
+    let detail =
+        strong_owner_call_rows_detail(owner, constants, related_candidates, focus, true, None);
     (
         detail.rows,
         detail.gaps || owner.term_facts.runs_beyond_test_calls(),
@@ -2483,6 +2512,9 @@ struct StrongOwnerCallRows {
     rows: Vec<CallRow>,
     gaps: bool,
     unread_inputs: bool,
+    /// Some strong related test calls the owner only where its own values
+    /// keep every call, or every assertion, from running (#21693).
+    skipped_calls: bool,
 }
 
 /// The related tests whose family-selected assertion is strong.
@@ -2509,6 +2541,7 @@ fn strong_owner_call_rows_detail(
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
     expand_loops: bool,
+    owner_source: Option<&str>,
 ) -> StrongOwnerCallRows {
     let (method_call, skip) = match owner.owner_kind {
         Some(OwnerKind::Method) => (true, 1),
@@ -2527,18 +2560,53 @@ fn strong_owner_call_rows_detail(
                 rows: Vec::new(),
                 gaps: true,
                 unread_inputs: false,
+                skipped_calls: false,
             };
         }
+    };
+    // A strong test whose call the reader cannot read may cover any input, so
+    // a dropped case is then no evidence that nothing does (#21693).
+    let every = |cases| {
+        strong_candidates(related_candidates, focus)
+            .into_iter()
+            .map(|candidate| {
+                candidate_call_rows(
+                    owner,
+                    constants,
+                    candidate,
+                    method_call,
+                    skip,
+                    expand_loops,
+                    cases,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let all = every(CaseReading::All);
+    let open = all.iter().any(|(rows, gaps, unread)| {
+        *gaps
+            || *unread
+            || rows
+                .iter()
+                .any(|row| leaves_a_parameter_open(owner, row, skip))
+    }) || related_candidates
+        .iter()
+        .any(|candidate| names_owner_without_calling(owner, candidate.test, method_call));
+    let read = if open {
+        all
+    } else {
+        every(owner_source.map_or(CaseReading::Run, CaseReading::Observed))
     };
     let mut rows = Vec::new();
     let mut gaps = false;
     let mut unread_inputs = false;
+    let mut skipped_calls = false;
     // A strong row is one whose family-selected assertion (#5572) is strong:
     // the same assertion the finding's row displays. Constructor rows read
     // the same set (#18123 review).
-    for candidate in strong_candidates(related_candidates, focus) {
-        let (candidate_rows, candidate_gaps, candidate_unread) =
-            candidate_call_rows(owner, constants, candidate, method_call, skip, expand_loops);
+    for (candidate_rows, candidate_gaps, candidate_unread) in read {
+        // Every call was read and none of them runs and is asserted on.
+        skipped_calls |= candidate_rows.is_empty() && !candidate_gaps;
         rows.extend(candidate_rows);
         gaps |= candidate_gaps;
         unread_inputs |= candidate_unread;
@@ -2547,7 +2615,43 @@ fn strong_owner_call_rows_detail(
         rows,
         gaps,
         unread_inputs,
+        skipped_calls,
     }
+}
+
+/// Whether the call passes some parameter a value the reader did not read
+/// (`fee(total + 0)`).
+fn leaves_a_parameter_open(owner: &PythonOwner, row: &CallRow, skip: usize) -> bool {
+    owner.parameters.iter().skip(skip).any(|parameter| {
+        let name = &parameter.name;
+        parameter
+            .default
+            .as_deref()
+            .is_none_or(|default| literal_value(default).is_some())
+            && !row.bindings.contains_key(name)
+            && !row.elements.contains_key(name)
+            && !row.lengths.contains_key(name)
+            && !row.dict_keys.contains_key(name)
+    })
+}
+
+/// Whether the test names the owner anywhere but at a call of it
+/// (`price = fee`, `map(fee, rows)`, `getattr(shop, "fee")`), and so may run
+/// it on inputs no call row shows.
+fn names_owner_without_calling(owner: &PythonOwner, test: &PythonTest, method_call: bool) -> bool {
+    let word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let text = test.body_text.as_str();
+    owner_call_names(owner, test, method_call)
+        .iter()
+        .filter_map(|name| name.rsplit('.').next())
+        .any(|name| {
+            text.match_indices(name).any(|(start, _)| {
+                let rest = &text[start + name.len()..];
+                !text[..start].ends_with(word)
+                    && !rest.starts_with(word)
+                    && !rest.trim_start().starts_with('(')
+            })
+        })
 }
 
 /// The analyzable owner calls of one related test regardless of how strong
@@ -2562,13 +2666,34 @@ pub(super) fn owner_call_rows_for_candidate(
     if owner.owner_kind != Some(OwnerKind::Function) || !candidate.relation.uses_oracle() {
         return None;
     }
-    let (rows, gaps, _) = candidate_call_rows(owner, constants, candidate, false, 0, false);
+    let (rows, gaps, _) = candidate_call_rows(
+        owner,
+        constants,
+        candidate,
+        false,
+        0,
+        false,
+        CaseReading::Run,
+    );
     (!gaps && !rows.is_empty()).then_some(rows)
+}
+
+/// Which cases of a test stand for an input it passes (#21693).
+#[derive(Clone, Copy)]
+enum CaseReading<'a> {
+    /// Every case, whether or not it makes the call.
+    All,
+    /// The cases that make the call.
+    Run,
+    /// The cases that make the call and may observe the result, read against
+    /// the owner's module text.
+    Observed(&'a str),
 }
 
 /// One related test's owner-call rows, whether some call went unbound or
 /// none was recognized, and whether some recognized call went unbound or
-/// passed a bare name the reader could not bind.
+/// passed a bare name the reader could not bind. `cases` says which cases of
+/// the test have a row.
 fn candidate_call_rows(
     owner: &PythonOwner,
     constants: &[PythonModuleConstant],
@@ -2576,6 +2701,7 @@ fn candidate_call_rows(
     method_call: bool,
     skip: usize,
     expand_loops: bool,
+    cases: CaseReading<'_>,
 ) -> (Vec<CallRow>, bool, bool) {
     let mut rows = Vec::new();
     let mut gaps = false;
@@ -2712,6 +2838,25 @@ fn candidate_call_rows(
                     unbound = true;
                     continue;
                 };
+                // A case whose own values skip the call passes no input
+                // (#21693).
+                let guards = call_start
+                    .filter(|_| !matches!(cases, CaseReading::All))
+                    .and_then(|start| case_guard::CallGuards::around(candidate.test, start));
+                let runs = |case: &BTreeMap<String, String>| {
+                    !guards.as_ref().is_some_and(|guards| guards.rule_out(case))
+                };
+                if guards
+                    .as_ref()
+                    .is_some_and(|guards| guards.never_pass(candidate.test))
+                {
+                    // Read, and no input. A test that still asserts something
+                    // may reach the owner by a route no call here shows
+                    // (`g = owner`, a function that calls it), so that one
+                    // stays unread.
+                    candidate_rows += usize::from(case_guard::asserts_nothing(candidate.test));
+                    continue;
+                }
                 let binding_sets = expand_loop_bindings(
                     &bindings,
                     &loop_arguments,
@@ -2721,6 +2866,22 @@ fn candidate_call_rows(
                 unbound |= unread_name;
                 candidate_rows += 1;
                 let line = first_line + text[..offset].matches('\n').count();
+                // A case that makes the call and asserts nothing observes
+                // nothing at its input (#21693).
+                let silent = call_start.and_then(|_| {
+                    let CaseReading::Observed(source) = cases else {
+                        return None;
+                    };
+                    case_guard::SilentCases::read(
+                        candidate.test,
+                        offset + name.len(),
+                        case_guard::OwnerText {
+                            owner,
+                            source,
+                            constants,
+                        },
+                    )
+                });
                 // The call runs from its name to its closing parenthesis,
                 // the byte after the arglist; whitespace between the name
                 // and `(` is part of it.
@@ -2731,11 +2892,12 @@ fn candidate_call_rows(
                         // A case row naming a value (`(MUSL_AMD64, (1, 2))`)
                         // passes an input the reader does not bind (#15287).
                         unbound |= parametrize.cases.iter().any(|case| {
-                            case_arguments.iter().any(|(_, argname)| {
-                                case.get(argname).is_some_and(|value| {
-                                    literal_value(value).is_none() && is_bare_name(value.trim())
+                            runs(case)
+                                && case_arguments.iter().any(|(_, argname)| {
+                                    case.get(argname).is_some_and(|value| {
+                                        literal_value(value).is_none() && is_bare_name(value.trim())
+                                    })
                                 })
-                            })
                         });
                         // A list the test also names elsewhere (`v.pop()`) may
                         // not keep the row's item count (#20255).
@@ -2746,36 +2908,62 @@ fn candidate_call_rows(
                             })
                             .cloned()
                             .collect();
-                        rows.extend(parametrize.cases.iter().enumerate().map(|(index, case)| {
-                            let mut row = parametrize_case_row(
-                                &candidate.test.file,
-                                line,
-                                &text,
-                                &bindings,
-                                (&elements, &dict_keys, &lengths),
-                                &case_arguments,
-                                (index, case),
-                            );
-                            for (parameter, argname) in &measured {
-                                row.lengths.extend(
-                                    case.get(argname)
-                                        .and_then(|value| length_boundary::display_length(value))
-                                        .map(|length| (parameter.clone(), length)),
-                                );
-                            }
-                            row
-                        }));
+                        rows.extend(
+                            parametrize
+                                .cases
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, case)| runs(case))
+                                .map(|(index, case)| {
+                                    let mut row = parametrize_case_row(
+                                        &candidate.test.file,
+                                        line,
+                                        &text,
+                                        &bindings,
+                                        (&elements, &dict_keys, &lengths),
+                                        &case_arguments,
+                                        (index, case),
+                                    );
+                                    for (parameter, argname) in &measured {
+                                        row.lengths.extend(
+                                            case.get(argname)
+                                                .and_then(|value| {
+                                                    length_boundary::display_length(value)
+                                                })
+                                                .map(|length| (parameter.clone(), length)),
+                                        );
+                                    }
+                                    (case, row)
+                                })
+                                .filter(|(case, row)| {
+                                    !silent
+                                        .as_ref()
+                                        .is_some_and(|silent| silent.passes_unread(case, row))
+                                })
+                                .map(|(_, row)| row),
+                        );
                     }
-                    _ => rows.extend(binding_sets.into_iter().map(|bindings| CallRow {
-                        file: candidate.test.file.clone(),
-                        expansion: None,
-                        line,
-                        text: text.clone(),
-                        bindings,
-                        elements: elements.clone(),
-                        dict_keys: dict_keys.clone(),
-                        lengths: lengths.clone(),
-                    })),
+                    _ => rows.extend(
+                        binding_sets
+                            .into_iter()
+                            .map(|bindings| CallRow {
+                                file: candidate.test.file.clone(),
+                                expansion: None,
+                                line,
+                                text: text.clone(),
+                                bindings,
+                                elements: elements.clone(),
+                                dict_keys: dict_keys.clone(),
+                                lengths: lengths.clone(),
+                            })
+                            .filter(|row| {
+                                !silent.as_ref().is_some_and(|silent| {
+                                    case_guard::every_case(candidate.test, |case| {
+                                        silent.passes_unread(case, row)
+                                    })
+                                })
+                            }),
+                    ),
                 }
             }
         }

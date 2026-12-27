@@ -78,8 +78,15 @@ pub(super) fn constructor_call_rows(
     stand_in.parameters = parameters;
     let mut rows = Vec::new();
     for candidate in strong_candidates {
-        let (candidate_rows, candidate_gaps, candidate_unread) =
-            candidate_call_rows(&stand_in, constants, candidate, false, 0, false);
+        let (candidate_rows, candidate_gaps, candidate_unread) = candidate_call_rows(
+            &stand_in,
+            constants,
+            candidate,
+            false,
+            0,
+            false,
+            super::CaseReading::Run,
+        );
         // A call the rows cannot read, an input name they cannot bind, or a
         // factory, subclass or passed class that may build another instance,
         // leaves the input set open: the gate then keeps its reading without
