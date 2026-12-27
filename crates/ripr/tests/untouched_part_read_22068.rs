@@ -448,6 +448,52 @@ fn a_mention_or_a_drop_that_may_show_the_change_keeps_the_credit() -> Result<(),
     )
 }
 
+/// The old code still holds the shared value, which its count shows.
+#[test]
+fn a_shared_value_the_change_lets_go_keeps_the_credit() -> Result<(), String> {
+    let lib = "use std::rc::Rc;
+
+pub struct Slot {
+    pub data: Option<Rc<i64>>,
+    pub page: i64,
+}
+
+impl Slot {
+    pub fn new(data: Option<Rc<i64>>, page: i64) -> Slot {
+        Slot { data, page }
+    }
+}
+
+pub fn released(from: Slot) -> Slot {
+    Slot::new(None, from.page)
+}
+";
+    let suite = "use demo::*;
+use std::rc::Rc;
+
+#[test]
+fn releases() {
+    let data = Rc::new(1);
+    let slot = released(Slot::new(Some(data.clone()), 3));
+    assert_eq!(slot.page, Slot::new(None, 3).page);
+    assert_eq!(Rc::strong_count(&data), 1);
+}
+";
+    let found = findings(
+        lib,
+        Some(("tests/slots.rs", suite)),
+        "new(from.data",
+        "new(None",
+    )?;
+    if found
+        .iter()
+        .all(|finding| finding.class != ExposureClass::Exposed)
+    {
+        return Err(format!("the count shows the change: {found:?}"));
+    }
+    Ok(())
+}
+
 /// A deleted line leaves its finding on a line that may hold only a comment.
 #[test]
 fn a_finding_on_a_comment_line_is_read_without_a_crash() -> Result<(), String> {
@@ -507,6 +553,17 @@ fn a_changed_part_that_may_panic_or_write_keeps_the_credit() -> Result<(), Strin
                     shape(CONSTRUCTOR)
                 ),
                 "assert_eq!(widest().grown().height, 2);",
+            ),
+            // A product of ordinary numbers does not fit 32 bits.
+            (
+                shape("Shape::new(self.width * 2 * 24 * 3600 * 1000, self.height)")
+                    .replace("i64", "i32"),
+                "assert_eq!(Shape::new(9, 2).grown().height, 2);",
+            ),
+            // The input is computed.
+            (
+                shape(CONSTRUCTOR).replace("i64", "u32"),
+                "assert_eq!(Shape::new(-1i32 as u32 / 2, 2).grown().height, 2);",
             ),
             // `3 - 4` of an unsigned type.
             (

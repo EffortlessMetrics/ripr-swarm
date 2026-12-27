@@ -16,10 +16,12 @@
 //! one that notices the change. Nothing but those tests may name the owner, not
 //! even a comment or a string, and it may not be a trait's method: another
 //! function, impl, table, alias or attribute would let a test run it unseen.
-//! No workspace type may act when dropped or stand for another one
-//! (`Deref`), and the changed line must be the owner's only one. The changed text must be plain
-//! ([`is_plain`]): code that may panic or write shows in more than its own
-//! part. Anything this module cannot read keeps the previous answer.
+//! No workspace type may act when dropped or stand for another one (`Deref`),
+//! and the changed line must be the owner's only one. The changed text must be
+//! known neither to panic nor to act later ([`is_plain`],
+//! [`fed_parts_are_inert`], [`may_have_large_input`]): such code shows in more
+//! than its own part. Anything this module cannot read keeps the previous
+//! answer.
 //! It narrows credit and never adds any.
 
 use super::activation::{mounts_path_module, tests_may_reach_owner_unread};
@@ -60,6 +62,40 @@ const PLAIN_METHODS: [&str; 11] = [
     "wrapping_add",
     "wrapping_mul",
     "wrapping_sub",
+];
+
+/// Types that do nothing when dropped, however they are combined.
+const INERT_TYPES: [&str; 19] = [
+    "Option", "String", "Vec", "bool", "char", "f32", "f64", "i128", "i16", "i32", "i64", "i8",
+    "isize", "str", "u128", "u16", "u32", "u64", "usize",
+];
+
+/// The largest number a changed sum or product may hold. With inputs of four
+/// digits, one such step in the owner, in each constructor and in a setter
+/// stays within 32 bits.
+const MAX_STEP: u32 = 16;
+
+/// Calls of the standard library that make no number larger than what a test
+/// writes out.
+const STEADY_CALLS: [&str; 18] = [
+    "as_deref",
+    "as_ref",
+    "as_str",
+    "clone",
+    "default",
+    "expect",
+    "get",
+    "is_empty",
+    "is_err",
+    "is_none",
+    "is_ok",
+    "is_some",
+    "iter",
+    "len",
+    "map",
+    "to_owned",
+    "to_string",
+    "unwrap",
 ];
 
 /// Functions read to see how large the numbers of a test may be.
@@ -132,9 +168,6 @@ impl PartReadWorkspace {
                         | "SystemTime"
                         | "Add"
                         | "Mul"
-                        | "BitAnd"
-                        | "BitOr"
-                        | "BitXor"
                 )
             });
             for pair in spelled.windows(2) {
@@ -204,6 +237,9 @@ impl<'a> ReturnedParts<'a> {
         let own_type = own_type_of(owner);
         let (type_name, fed_by_change) =
             feed(index, &value, &parts, &changed, own_type.as_deref(), 0)?;
+        if !fed_parts_are_inert(index, type_name.as_deref(), &fed_by_change, &function) {
+            return None;
+        }
         let named_by_owner = owner.calls.iter().map(|call| call.name.clone());
         let adds = may_overflow(before)
             || may_overflow(body)
@@ -256,7 +292,10 @@ impl<'a> ReturnedParts<'a> {
                 .attrs
                 .iter()
                 .any(|attribute| attribute.contains("export_name"))
-            || self.adds && related.iter().any(|test| has_large_input(self.index, test))
+            || self.adds
+                && related
+                    .iter()
+                    .any(|test| may_have_large_input(self.index, self.owner, test))
             || self.index.files().iter().any(|(path, file)| {
                 let read = related
                     .iter()
@@ -346,10 +385,10 @@ impl<'a> ReturnedParts<'a> {
         // `Angle::twice` as a function value is no call; `{end:?}` prints a
         // local that only a format string names.
         let unspaced = test.body.as_str().replace(' ', "");
-        let spelled = mask_comments_and_strings(test.body.as_str())
-            .split(|letter: char| !letter.is_alphanumeric() && letter != '_')
-            .filter(|word| *word == self.owner.name)
-            .count();
+        let spelled = word_count(
+            &mask_comments_and_strings(test.body.as_str()),
+            &self.owner.name,
+        );
         (spelled == owner_calls
             && results.iter().all(|name| {
                 // `r#type` is printed as `{type}`.
@@ -620,125 +659,235 @@ fn reached(index: &RustIndex, mut names: Vec<String>) -> Option<Vec<&FunctionSum
     Some(found)
 }
 
-/// Whether the test, or a function it names, may work with a number so large
-/// that plain arithmetic on it panics.
-fn has_large_input(index: &RustIndex, test: &TestSummary) -> bool {
+/// Whether the test, or a function it names, may work with a number that is
+/// not written out in four digits or fewer. The owner's own step is read by
+/// [`is_plain`].
+fn may_have_large_input(index: &RustIndex, owner: &FunctionSummary, test: &TestSummary) -> bool {
     let named_by_test = words(test.body.as_str()).map(str::to_string).collect();
-    test.attrs
+    !test
+        .attrs
         .iter()
-        .any(|attribute| writes_large_number(attribute))
-        || writes_large_number(test.body.as_str())
+        .all(|attribute| attribute.trim() == "#[test]")
+        || !has_only_small_numbers(index, test.body.as_str())
         || reached(index, named_by_test).is_none_or(|functions| {
-            functions
+            !functions
                 .iter()
-                .any(|function| writes_large_number(function.body.as_str()))
+                .filter(|function| function.id != owner.id)
+                .all(|function| has_only_small_numbers(index, function.body.as_str()))
         })
 }
 
-/// Whether `code` holds anything but plain numbers of at most four digits: a
-/// longer or hexadecimal one, a constant (`i64::MAX`), a shift or a power.
-fn writes_large_number(code: &str) -> bool {
-    let is_small = |word: &str| {
-        let digits = word
-            .trim_end_matches("size")
-            .trim_end_matches(|letter: char| {
-                // `7_i64`, `7usize`: what follows the kind's letter is its width.
-                letter.is_ascii_digit()
-            });
-        let number = match digits.strip_suffix(['i', 'u', 'f']) {
-            Some(number) if number.starts_with(|first: char| first.is_ascii_digit()) => number,
-            _ => word,
-        };
-        number
-            .chars()
-            .all(|letter| letter.is_ascii_digit() || letter == '_')
-            && number.chars().filter(char::is_ascii_digit).count() <= 4
+/// Whether every number `function` works with is written out in four digits or
+/// fewer, or given to it: no constant, no arithmetic, no cast, and no call but
+/// of a workspace function or one of [`STEADY_CALLS`].
+fn has_only_small_numbers(index: &RustIndex, function: &str) -> bool {
+    let is_steady = |name: &str| {
+        is_constant_name(name)
+            || STEADY_CALLS.contains(&name)
+            || !matches!(name, "from" | "into") && named(index, name).next().is_some()
     };
-    let is_constant = |word: &str| {
-        word.len() > 1
-            && is_constant_name(word)
-            && !word.contains(|letter: char| letter.is_lowercase())
-    };
-    code.contains("<<")
-        || code
-            .match_indices('!')
-            .any(|(at, _)| code[at + 1..].starts_with(|next: char| next.is_ascii_digit()))
-        || words(code).any(|word| {
-            matches!(word, "max_value" | "min_value" | "pow")
-                || is_constant(word)
-                || word.starts_with(|first: char| first.is_ascii_digit()) && !is_small(word)
-        })
-}
-
-/// Whether `code` neither panics nor writes: names, fields, literals,
-/// sums and products of plain numbers (`1 - 2` of an unsigned type panics),
-/// and [`PLAIN_METHODS`] no workspace type declares.
-fn is_plain(index: &RustIndex, code: &SyntaxNode) -> bool {
-    code.descendants().all(|node| match node.kind() {
-        SyntaxKind::METHOD_CALL_EXPR => ast::MethodCallExpr::cast(node)
-            .and_then(|call| call.name_ref())
-            .is_some_and(|name| {
-                PLAIN_METHODS.contains(&&*name.text())
-                    && named(index, &name.text()).next().is_none()
-            }),
-        SyntaxKind::BIN_EXPR => ast::BinExpr::cast(node)
-            .and_then(|operation| operation.op_kind())
-            .is_some_and(|operator| {
-                match operator {
-                    ast::BinaryOp::ArithOp(
-                        ast::ArithOp::Add
-                        | ast::ArithOp::Mul
-                        | ast::ArithOp::BitAnd
-                        | ast::ArithOp::BitOr
-                        | ast::ArithOp::BitXor,
-                    ) => !PartReadWorkspace::of(index).has_small_numbers_or_operators,
-                    // A derived comparison only compares.
-                    ast::BinaryOp::CmpOp(_) => ["eq", "partial_cmp", "cmp"]
-                        .iter()
-                        .all(|method| named(index, method).next().is_none()),
-                    ast::BinaryOp::LogicOp(_) => true,
-                    _ => false,
-                }
-            }),
-        // `Some(x + 1)`, a variant. `Some(sender)` moves what may act later.
-        SyntaxKind::CALL_EXPR => ast::CallExpr::cast(node)
-            .filter(|call| {
-                call.arg_list().is_some_and(|list| {
-                    list.args()
-                        .all(|argument| !matches!(argument, ast::Expr::PathExpr(_)))
+    parsed_function(function)
+        .and_then(|function| with_macro_arguments(&function))
+        .is_some_and(|roots| {
+            // The arguments of a macro stand in a call of `probe`.
+            roots.iter().enumerate().all(|(position, root)| {
+                root.syntax().descendants().all(|node| match node.kind() {
+                    SyntaxKind::LITERAL => number_in(&node).is_none_or(|number| number < 10_000),
+                    SyntaxKind::BIN_EXPR => ast::BinExpr::cast(node)
+                        .and_then(|operation| operation.op_kind())
+                        .is_some_and(|operator| {
+                            matches!(
+                                operator,
+                                ast::BinaryOp::CmpOp(_) | ast::BinaryOp::LogicOp(_)
+                            )
+                        }),
+                    SyntaxKind::PREFIX_EXPR => ast::PrefixExpr::cast(node)
+                        .is_some_and(|prefix| prefix.op_kind() != Some(ast::UnaryOp::Not)),
+                    SyntaxKind::CAST_EXPR => false,
+                    SyntaxKind::NAME_REF => {
+                        let name = node.text().to_string();
+                        name.len() == 1
+                            || !is_constant_name(&name)
+                            || name.contains(|letter: char| letter.is_lowercase())
+                    }
+                    SyntaxKind::METHOD_CALL_EXPR => ast::MethodCallExpr::cast(node)
+                        .and_then(|call| call.name_ref())
+                        .is_some_and(|name| is_steady(&name.text())),
+                    SyntaxKind::CALL_EXPR => ast::CallExpr::cast(node)
+                        .and_then(|call| call_path(&call))
+                        .is_some_and(|path| {
+                            path.syntax().text() == "String::from"
+                                || last_name(&path).is_some_and(|name| {
+                                    is_steady(&name) || position > 0 && name == "probe"
+                                })
+                        }),
+                    _ => true,
                 })
             })
-            .and_then(|call| last_name(&call_path(&call)?))
-            .is_some_and(|name| is_constant_name(&name) && named(index, &name).next().is_none()),
-        SyntaxKind::PREFIX_EXPR => ast::PrefixExpr::cast(node).is_some_and(|prefix| {
-            match prefix.op_kind() {
-                // The least number has no opposite.
-                Some(ast::UnaryOp::Neg) => {
-                    matches!(prefix.expr(), Some(ast::Expr::Literal(_)))
-                }
-                Some(ast::UnaryOp::Not) => named(index, "not").next().is_none(),
-                _ => true,
-            }
-        }),
-        SyntaxKind::INDEX_EXPR
-        | SyntaxKind::MACRO_CALL
-        | SyntaxKind::BLOCK_EXPR
-        | SyntaxKind::CLOSURE_EXPR
-        | SyntaxKind::IF_EXPR
-        | SyntaxKind::MATCH_EXPR
-        | SyntaxKind::TRY_EXPR
-        | SyntaxKind::AWAIT_EXPR => false,
-        _ => true,
-    })
+        })
 }
 
-/// Whether what `value` writes as the part called `name` is plain.
+/// The value of an integer literal, or the largest one when it is not plainly
+/// decimal. `None` for any other literal.
+fn number_in(literal: &SyntaxNode) -> Option<u32> {
+    let token = literal.first_token()?;
+    if !matches!(
+        token.kind(),
+        SyntaxKind::INT_NUMBER | SyntaxKind::FLOAT_NUMBER
+    ) {
+        return None;
+    }
+    let text = token.text().replace('_', "");
+    let digits = text
+        .find(|letter: char| !letter.is_ascii_digit())
+        .unwrap_or(text.len());
+    let (number, kind) = text.split_at(digits);
+    let is_plain = kind.is_empty() || kind.starts_with(['i', 'u']);
+    Some(number.parse().ok().filter(|_| is_plain).unwrap_or(u32::MAX))
+}
+
+/// Whether the parts the change feeds are declared with [`INERT_TYPES`]: a
+/// shared or guarding value (`Arc`, `Sender`) shows a test when it is let go.
+fn fed_parts_are_inert(
+    index: &RustIndex,
+    type_name: Option<&str>,
+    fed: &BTreeMap<String, bool>,
+    owner: &ast::Fn,
+) -> bool {
+    let is_inert = |ty: Option<ast::Type>| {
+        ty.is_some_and(|ty| {
+            ty.syntax().descendants().all(|node| match node.kind() {
+                SyntaxKind::PATH => ast::Path::cast(node)
+                    .filter(|path| path.qualifier().is_none())
+                    .and_then(|path| last_name(&path))
+                    .is_some_and(|name| INERT_TYPES.contains(&name.as_str())),
+                SyntaxKind::DYN_TRAIT_TYPE
+                | SyntaxKind::IMPL_TRAIT_TYPE
+                | SyntaxKind::FN_PTR_TYPE
+                | SyntaxKind::PTR_TYPE
+                | SyntaxKind::MACRO_TYPE => false,
+                _ => true,
+            })
+        })
+    };
+    let Some(type_name) = type_name else {
+        // A tuple stands in the signature.
+        return is_inert(owner.ret_type().and_then(|returned| returned.ty()));
+    };
+    let declared = index.files().iter().find_map(|(_, file)| {
+        let source = file.source.as_ref();
+        if !source.contains(type_name) {
+            return None;
+        }
+        parse_clean_source_file_memoized(source)?
+            .tree()
+            .syntax()
+            .descendants()
+            .filter_map(ast::Struct::cast)
+            .find(|declared| declared.name().is_some_and(|name| name.text() == type_name))
+    });
+    let fields = match declared.and_then(|declared| declared.field_list()) {
+        Some(ast::FieldList::RecordFieldList(list)) => list
+            .fields()
+            .filter_map(|field| Some((field.name()?.text().to_string(), field.ty())))
+            .collect::<BTreeMap<_, _>>(),
+        Some(ast::FieldList::TupleFieldList(list)) => list
+            .fields()
+            .enumerate()
+            .map(|(position, field)| (position.to_string(), field.ty()))
+            .collect(),
+        None => return false,
+    };
+    fed.iter()
+        .filter(|(_, is_fed)| **is_fed)
+        .all(|(part, _)| fields.get(part).is_some_and(|ty| is_inert(ty.clone())))
+}
+
+/// Whether `code` neither panics nor writes: names, fields, literals and
+/// comparisons with one, at most one sum or product with a number up to
+/// [`MAX_STEP`], a variant around these, and [`PLAIN_METHODS`] no workspace
+/// type declares. Anything else is not.
+fn is_plain(index: &RustIndex, code: &ast::Expr) -> bool {
+    let sums = code
+        .syntax()
+        .descendants()
+        .filter_map(ast::BinExpr::cast)
+        .filter(|operation| matches!(operation.op_kind(), Some(ast::BinaryOp::ArithOp(_))))
+        .count();
+    sums <= 1 && reads_plainly(index, code)
+}
+
+fn reads_plainly(index: &RustIndex, code: &ast::Expr) -> bool {
+    let is_read =
+        |inner: Option<ast::Expr>| inner.is_some_and(|inner| reads_plainly(index, &inner));
+    let all_read = |list: Option<ast::ArgList>| {
+        list.is_some_and(|list| list.args().all(|argument| reads_plainly(index, &argument)))
+    };
+    match code {
+        ast::Expr::Literal(_) | ast::Expr::PathExpr(_) => true,
+        ast::Expr::FieldExpr(field) => is_read(field.expr()),
+        ast::Expr::ParenExpr(inner) => is_read(inner.expr()),
+        ast::Expr::RefExpr(inner) => inner.mut_token().is_none() && is_read(inner.expr()),
+        ast::Expr::PrefixExpr(prefix) => match prefix.op_kind() {
+            // The least number has no opposite.
+            Some(ast::UnaryOp::Neg) => matches!(prefix.expr(), Some(ast::Expr::Literal(_))),
+            Some(ast::UnaryOp::Not) => {
+                named(index, "not").next().is_none() && is_read(prefix.expr())
+            }
+            _ => false,
+        },
+        ast::Expr::BinExpr(operation) => {
+            let sides = [operation.lhs(), operation.rhs()];
+            let has_number = |limit: u32| {
+                sides.iter().flatten().any(|side| {
+                    matches!(side, ast::Expr::Literal(_))
+                        && number_in(side.syntax()).is_none_or(|number| number <= limit)
+                })
+            };
+            let is_known = match operation.op_kind() {
+                Some(ast::BinaryOp::ArithOp(ast::ArithOp::Add | ast::ArithOp::Mul)) => {
+                    has_number(MAX_STEP)
+                        && !PartReadWorkspace::of(index).has_small_numbers_or_operators
+                }
+                // Beside a literal a comparison is one of standard types,
+                // unless the workspace compares with them itself.
+                Some(ast::BinaryOp::CmpOp(_)) => {
+                    has_number(u32::MAX)
+                        && ["eq", "partial_cmp", "cmp"]
+                            .iter()
+                            .all(|method| named(index, method).next().is_none())
+                }
+                Some(ast::BinaryOp::LogicOp(_)) => true,
+                _ => false,
+            };
+            is_known && sides.into_iter().all(is_read)
+        }
+        ast::Expr::MethodCallExpr(call) => {
+            call.name_ref().is_some_and(|name| {
+                PLAIN_METHODS.contains(&&*name.text())
+                    && named(index, &name.text()).next().is_none()
+            }) && is_read(call.receiver())
+                && all_read(call.arg_list())
+        }
+        // `Some(x + 1)`, a variant.
+        ast::Expr::CallExpr(call) => {
+            call_path(call)
+                .and_then(|path| last_name(&path))
+                .is_some_and(|name| is_constant_name(&name) && named(index, &name).next().is_none())
+                && all_read(call.arg_list())
+        }
+        _ => false,
+    }
+}
+
+/// Whether what `value` writes as the part called `part.name` is plain.
 fn part_is_plain(index: &RustIndex, value: &ast::Expr, part: &Part) -> bool {
     value
         .syntax()
         .descendants()
-        .find(|node| node.text_range() == part.value)
-        .is_some_and(|node| is_plain(index, &node))
+        .filter(|node| node.text_range() == part.value)
+        .find_map(ast::Expr::cast)
+        .is_some_and(|code| is_plain(index, &code))
 }
 
 /// One written part of a built value: its name, its text's range, and the
@@ -1210,7 +1359,7 @@ fn apply_setter(
             .iter()
             .zip(given)
             .any(|(parameter, changed)| *changed && word_count(&written, parameter) > 0);
-        if reads_change && !is_plain(index, value.syntax()) {
+        if reads_change && !is_plain(index, &value) {
             return None;
         }
         assigned.push((field_name(&target)?, reads_change));

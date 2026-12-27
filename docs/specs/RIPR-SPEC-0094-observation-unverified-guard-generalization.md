@@ -841,15 +841,17 @@ mention in other code, in a comment or in a string (a doc example, a serde
 by `include_str!`, an `include!` or a module whose file is not read. The workspace
 may not mention `Drop` or `Deref`, the built type must be declared exactly once,
 and the changed line must be the only one of the owner that the diff changes.
-The changed text must be known neither to panic nor to write: names, fields,
-literals, sums, products, comparisons, `Some(..)` or another constructor around
-such a value, and a few methods of standard types (`len`, `saturating_add`).
-Anything else keeps the earlier reading, because a test of any part sees a
-panic. A sum or product may overflow, so it also needs a workspace that names no
-8- or 16-bit integer, no time type and no `Add`, `Mul` or bit operator trait,
-and related tests that, with the functions they name, write only numbers of at
-most four digits: no constant, longer or hexadecimal number, shift or power. A
-constructor with statements, a macro and a trait getter also keep the earlier
+The changed text must be known neither to panic nor to act later. It may hold
+names, fields, literals, a comparison with a literal, `&&`, `||` and `!`, one
+sum or product with a number up to 16, `Some(..)` or another variant around
+these, and a few methods of standard types (`len`, `saturating_add`). The parts
+it feeds must be declared with numbers, `bool`, `char`, `String`, `str`,
+`Option` and `Vec` alone, since letting go of an `Arc` or a `Sender` shows
+elsewhere. A sum or product may overflow, so it also needs a workspace that names
+no 8- or 16-bit integer, no time type and no `Add` or `Mul`, and related tests
+that, with every function they reach, work only with numbers written out in at
+most four digits: no constant, arithmetic, cast or call of an unknown function.
+Anything else keeps the earlier reading, because a test of any part sees a panic. A constructor with statements, a macro and a trait getter also keep the earlier
 reading. Known limits: a type whose own `PartialEq` leaves the changed field out
 still reads `exposed`, and code that ripr does not index, such as a Git-ignored
 test file, is not seen. Proof:
@@ -859,6 +861,7 @@ test file, is not seen. Proof:
 `a_check_ripr_cannot_credit_keeps_the_credit_of_another`,
 `an_owner_that_anything_else_runs_keeps_the_credit`,
 `a_mention_or_a_drop_that_may_show_the_change_keeps_the_credit`,
+`a_shared_value_the_change_lets_go_keeps_the_credit`,
 `a_finding_on_a_comment_line_is_read_without_a_crash` and
 `a_changed_part_that_may_panic_or_write_keeps_the_credit`.
 
