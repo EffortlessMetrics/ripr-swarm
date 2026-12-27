@@ -16,7 +16,6 @@
 
 mod own_file;
 
-use super::module_constants::visit_exprs_in_statements;
 use super::related_tests::{is_python_identifier_char, owner_module_paths};
 use super::source_facts::parse_module_result;
 use super::{PythonOwner, PythonTest, expr_full_name};
@@ -53,7 +52,7 @@ pub(super) fn unrelated_literal_patch(
     // literal naming the owner keeps the limit wherever it appears.
     let mut call_literals: Vec<String> = Vec::new();
     let mut refused = false;
-    visit_exprs_in_statements(&module.body, &mut |expr| {
+    own_file::every_expr(&module.body, &mut |expr| {
         let Expr::Call(call) = expr else {
             return;
         };
@@ -245,7 +244,7 @@ fn names_leading_to(
         add(module);
     }
     let mut roots = BTreeSet::new();
-    visit_exprs_in_statements(body, &mut |expr| {
+    own_file::every_expr(body, &mut |expr| {
         if let Expr::Call(call) = expr
             && let Some(callee) = expr_full_name(&call.func)
             && callee.rsplit('.').next() == Some(owner.name.as_str())
@@ -255,7 +254,7 @@ fn names_leading_to(
         }
     });
     let mut followed = !test.fixtures.iter().any(|name| roots.contains(name));
-    visit_exprs_in_statements(body, &mut |expr| {
+    own_file::every_expr(body, &mut |expr| {
         followed &= !matches!(expr, Expr::Name(name)
             if name.ctx != ExprContext::Load && roots.contains(name.id.as_str()));
     });

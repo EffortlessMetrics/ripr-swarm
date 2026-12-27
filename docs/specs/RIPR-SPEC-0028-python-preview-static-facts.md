@@ -1857,7 +1857,8 @@ values defined in RIPR-SPEC-0026:
   call in it, and in the functions of that file it names, is of such a
   function, of a value builtin or of a method of the built-in values
   (`strip`, `join`, `append`; not `format` or `encode`), and it reads no other
-  attribute and no imported name. The names those functions read are then
+  attribute and no imported name. The names those functions read, `except`
+  types included, are then
   everything a patch could change under the owner, so no segment of a target
   may be one of them. `setattr(demo, "greet", ...)` is not this limit for a
   `demo.apnumber` that never reads `greet`; a patch of `apnumber`, of a

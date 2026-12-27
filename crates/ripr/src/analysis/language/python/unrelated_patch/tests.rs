@@ -115,6 +115,39 @@ fn patched(target: &str) -> String {
     ))
 }
 
+/// `except BAD:` reads `BAD` and may call: a patched handler type decides
+/// which path answers.
+#[test]
+fn a_patch_of_an_except_type_stays_limited() -> Result<(), String> {
+    let owner = |setup: &str, kind: &str| {
+        format!(
+            "{setup}def tax_for(amount, region):\n    try:\n        if amount > 10:\n            raise ValueError(\"big\")\n        return 1\n    except {kind}:\n        return 1\n"
+        )
+    };
+    let bad = "def bad():\n    return KeyError\n\n\n";
+    for (setup, kind, target) in [
+        (bad, "bad()", "src.subject.bad"),
+        (bad, "(TypeError, bad())", "src.subject.bad"),
+        ("", "KeyError", "src.subject.KeyError"),
+        ("", "KeyError", "builtins.KeyError"),
+        ("BAD = KeyError\n\n\n", "BAD", "src.subject.BAD"),
+        ("from gate import bad\n\n\n", "bad()", "config.rate"),
+        ("import gate\n\n\n", "gate.bad()", "config.rate"),
+    ] {
+        assert!(
+            !exempt_owner(&owner(setup, kind), &patched(target))?,
+            "{kind}, {target}"
+        );
+    }
+    for (setup, kind) in [("", "KeyError"), (bad, "bad()")] {
+        assert!(
+            exempt_owner(&owner(setup, kind), &patched("src.subject.greet"))?,
+            "{kind}"
+        );
+    }
+    Ok(())
+}
+
 /// #20109 review: `patch("config.rate")` changes `surcharge`, which the owner
 /// calls from another file. The owner's own file never names `config`.
 #[test]

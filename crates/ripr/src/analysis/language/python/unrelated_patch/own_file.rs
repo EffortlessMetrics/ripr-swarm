@@ -17,7 +17,7 @@
 //! a literal: the test passes literals, defaults are literals, and a module
 //! variable is bound once, at the top level, to an immutable literal.
 
-use super::super::module_constants::{visit_exprs_in_statements, visit_statements};
+use super::super::module_constants::{visit_exprs_in_statements, visit_statements, walk_expr};
 use super::super::source_facts::parse_module_result;
 use super::{PythonOwner, PythonTest, expr_full_name};
 use rustpython_parser::ast::{self, Constant, Expr, ExprContext, Stmt};
@@ -136,6 +136,24 @@ const VALUE_METHODS: &[&str] = &[
     "zfill",
 ];
 
+/// Visit every expression of `body`, the types its `except` clauses name
+/// included: the shared walk leaves those out, and `except BAD:` reads `BAD`.
+pub(super) fn every_expr(body: &[Stmt], visit: &mut impl FnMut(&Expr)) {
+    visit_exprs_in_statements(body, visit);
+    visit_statements(body, &mut |stmt| {
+        let handlers = match stmt {
+            Stmt::Try(node) => &node.handlers,
+            Stmt::TryStar(node) => &node.handlers,
+            _ => return,
+        };
+        for ast::ExceptHandler::ExceptHandler(handler) in handlers {
+            if let Some(kind) = &handler.type_ {
+                walk_expr(kind, visit);
+            }
+        }
+    });
+}
+
 /// Every name that `owner` and the functions it runs read, before and after
 /// the edit. `None` when any of them may run code outside its file, or when
 /// the version before the edit is not known.
@@ -196,7 +214,7 @@ pub(super) fn called_with_literals(owner: &PythonOwner, test: &PythonTest, body:
     }
     let (mut uses, mut calls) = (0_usize, 0_usize);
     let mut literal = true;
-    visit_exprs_in_statements(body, &mut |expr| match expr {
+    every_expr(body, &mut |expr| match expr {
         Expr::Name(node) if node.id.as_str() == owner.name => uses += 1,
         Expr::Attribute(node) if node.attr.as_str() == owner.name => uses += 1,
         Expr::Call(call)
@@ -319,7 +337,7 @@ impl<'a> File<'a> {
             Stmt::Match(_) | Stmt::TryStar(_) => opaque = true,
             _ => {}
         });
-        visit_exprs_in_statements(body, &mut |expr| match expr {
+        every_expr(body, &mut |expr| match expr {
             Expr::Name(node) if node.ctx == ExprContext::Store => bound.push(node.id.to_string()),
             Expr::Name(node) => opaque |= REBINDING_BUILTINS.contains(&node.id.as_str()),
             Expr::Lambda(node) => bound.extend(parameters(&node.args)),
@@ -366,7 +384,7 @@ impl<'a> File<'a> {
         });
         let mut locals: BTreeSet<String> = parameters(&function.args).into_iter().collect();
         let mut exprs: Vec<Expr> = Vec::new();
-        visit_exprs_in_statements(&function.body, &mut |expr| {
+        every_expr(&function.body, &mut |expr| {
             match expr {
                 Expr::Name(node) if node.ctx == ExprContext::Store => {
                     locals.insert(node.id.to_string());

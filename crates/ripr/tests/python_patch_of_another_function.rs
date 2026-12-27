@@ -262,6 +262,53 @@ fn a_converted_argument_keeps_its_place_and_any_other_rebinding_does_not() -> Re
     Ok(())
 }
 
+/// `float(9007199254740993)` is 9007199254740992, so the end is not met.
+#[test]
+fn an_integer_a_float_cannot_hold_is_not_on_the_end() -> Result<(), String> {
+    let module = MODULE.replace("    CHECK\n", "    value = float(value)\n    CHECK\n");
+    for (end, class) in [
+        ("9007199254740992", "exposed"),
+        ("9007199254740993", "weakly_exposed"),
+    ] {
+        let edit = (
+            format!("if not 0 <= value < {end}:"),
+            format!("if not 0 <= value <= {end}:"),
+        );
+        let test = format!("def test_words():\n    assert demo.words({end}) == \"9e15\"\n");
+        expect(&module, (&edit.0, &edit.1), &[&test], class, "")?;
+    }
+    Ok(())
+}
+
+/// The patched handler type catches what the edit makes the function raise,
+/// so both versions pass.
+#[test]
+fn a_patched_except_type_is_not_credited() -> Result<(), String> {
+    let module = "def words(value):\n    try:\n    CHECK\n            raise ValueError(\"big\")\n        return \"small\"\n    except KeyError:\n        return \"small\"\n";
+    let test = |name: &str| {
+        format!(
+            "def test_words(monkeypatch):\n    monkeypatch.setattr(demo, \"{name}\", ValueError, raising=False)\n    assert demo.words(10) == \"small\"\n"
+        )
+    };
+    let edit = ("    if value > 10:", "    if value >= 10:");
+    expect(module, edit, &[&test("other")], "exposed", "")?;
+    let limited = |module: &str, name: &str| {
+        expect(
+            module,
+            edit,
+            &[&test(name)],
+            "static_unknown",
+            "mocked_module",
+        )
+    };
+    limited(module, "KeyError")?;
+    let named = format!(
+        "BAD = KeyError\n\n\n{}",
+        module.replace("except KeyError", "except BAD")
+    );
+    limited(&named, "BAD")
+}
+
 /// The old line ran the patched function, which answers here what the new line
 /// answers: both versions pass.
 #[test]
