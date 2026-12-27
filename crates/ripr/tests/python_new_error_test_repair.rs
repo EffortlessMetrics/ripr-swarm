@@ -171,8 +171,7 @@ fn closes(label: &str, case: &Case<'_>, test: &str) -> Result<(), String> {
     if !card["suggested_location"]["pytest_node_id"].is_null() {
         return Err(format!("{label}: the card still names a node:\n{card:#}"));
     }
-    // An added guard puts its condition first, and names one repair at a time.
-    if label != "added guard" && !human.contains("Add a new test beside: test_") {
+    if !human.contains("Add a new test beside: test_") {
         return Err(format!(
             "{label}: check does not ask for a new test:\n{human}"
         ));
@@ -265,14 +264,6 @@ fn a_changed_raise_no_test_checks_closes_with_the_new_test() -> Result<(), Strin
         "single quotes",
         &Case {
             head: guarded("raise ValueError('width must not be negative')"),
-            ..Case::default()
-        },
-        NEW_TEST,
-    )?;
-    closes(
-        "added guard",
-        &Case {
-            base: "def area(w, h):\n    return w * h\n".to_string(),
             ..Case::default()
         },
         NEW_TEST,
@@ -746,5 +737,157 @@ fn harmless_uses_of_the_function_keep_the_start() -> Result<(), String> {
             ..Case::default()
         },
         NEW_TEST,
+    )
+}
+
+/// An input that reaches the raise now may have met the same error before:
+/// Python's own, or one a helper builds.
+#[test]
+fn no_start_when_the_way_to_the_raise_changed() -> Result<(), String> {
+    let version = |statement: &str| {
+        format!(
+            "import sys\n\n\n{}",
+            guarded(statement).replace("w < 0", "sys.version_info < (3, 6)")
+        )
+    };
+    for (label, base, head) in [
+        (
+            "an added guard",
+            "def area(w, h):\n    return w * h\n".to_string(),
+            guarded(NEW),
+        ),
+        (
+            "a guard that repeats the error of Python",
+            "def area(w, h):\n    return w * h / h\n".to_string(),
+            "def area(w, h):\n    if h == 0:\n        raise ZeroDivisionError(\"division by zero\")\n    return w * h / h\n"
+                .to_string(),
+        ),
+        (
+            "a changed condition",
+            guarded(OLD),
+            guarded(NEW).replace("w < 0", "w < 1"),
+        ),
+        ("a raise for another Python", version(OLD), version(NEW)),
+    ] {
+        refuses_or_silent(
+            label,
+            &Case {
+                base,
+                head,
+                ..Case::default()
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// A test may check the raise in a way that shows only outside the code that
+/// names the function.
+#[test]
+fn no_start_when_something_else_runs_the_function() -> Result<(), String> {
+    let low = "import pytest\nfrom shop.core import area\n\n\ndef test_low():\n    with pytest.raises(TypeError):\n        area(-1, 2)\n";
+    let cases: [(&str, &[(&str, &str)]); 10] = [
+        (
+            "a renamed fixture",
+            &[
+                (
+                    "tests/conftest.py",
+                    "import pytest\n\n\n@pytest.fixture(name='rejects')\ndef _rejects():\n    def run(call, *args):\n        with pytest.raises(TypeError):\n            call(*args)\n    return run\n",
+                ),
+                (
+                    "tests/test_low.py",
+                    "from shop.core import area\n\n\ndef test_low(rejects):\n    rejects(area, -1, 2)\n",
+                ),
+            ],
+        ),
+        (
+            "a parametrized runner",
+            &[
+                (
+                    "tests/strict.py",
+                    "import pytest\n\n\ndef strict(call, *args):\n    with pytest.raises(TypeError):\n        call(*args)\n",
+                ),
+                (
+                    "tests/test_low.py",
+                    "import pytest\nfrom shop.core import area\nfrom strict import strict\n\n\n@pytest.mark.parametrize(\"benchmark\", [strict])\ndef test_low(benchmark):\n    benchmark(area, -1, 2)\n",
+                ),
+            ],
+        ),
+        (
+            "a dispatcher",
+            &[
+                (
+                    "shop/cli.py",
+                    "from shop import core\n\n\ndef dispatch(name, *args):\n    return getattr(core, name)(*args)\n",
+                ),
+                (
+                    "tests/test_low.py",
+                    "import pytest\nfrom shop.cli import dispatch\n\n\ndef test_low():\n    with pytest.raises(TypeError):\n        dispatch(\"ar\" + \"ea\", -1, 2)\n",
+                ),
+            ],
+        ),
+        (
+            "a console script",
+            &[(
+                "shop/cli.py",
+                "import sys\n\nfrom shop.core import area\n\n\ndef size():\n    print(area(int(sys.argv[1]), 1))\n",
+            )],
+        ),
+        (
+            "an expected failure from a hook",
+            &[
+                (
+                    "tests/conftest.py",
+                    "import pytest\n\n\ndef pytest_collection_modifyitems(items):\n    for item in items:\n        if item.name == \"test_low\":\n            item.add_marker(pytest.mark.xfail(raises=TypeError, strict=True))\n",
+                ),
+                (
+                    "tests/test_low.py",
+                    "from shop.core import area\n\n\ndef test_low():\n    area(-1, 2)\n",
+                ),
+            ],
+        ),
+        ("a vendored test", &[("tests/vendor/test_low.py", low)]),
+        ("a generated test", &[("tests/test_low_generated.py", low)]),
+        (
+            "a test class with a base",
+            &[(
+                "tests/test_low.py",
+                "from helpers import Checked\nfrom shop.core import area\n\n\nclass TestLow(Checked):\n    def test_low(self):\n        area(-1, 2)\n",
+            )],
+        ),
+        (
+            "an import and a use on one line",
+            &[(
+                "tests/test_low.py",
+                "def test_low(rejects):\n    from shop.core import area; rejects(area, -1, 2)\n",
+            )],
+        ),
+        (
+            "a use after a string that holds a hash",
+            &[(
+                "tests/test_low.py",
+                "from shop.core import area\n\n\ndef test_low(rejects):\n    note = \"\"\"\n    # one \"\"\"; rejects(area, -1, 2)\n",
+            )],
+        ),
+    ];
+    for (label, extra) in cases {
+        refuses(
+            label,
+            &Case {
+                extra,
+                ..Case::default()
+            },
+        )?;
+    }
+    refuses(
+        "a package that exports another function",
+        &Case {
+            tests: "from shop.api import area\n\n\ndef test_area():\n    assert area(2, 3) == 6\n",
+            extra: &[
+                ("shop/api.py", "from shop.fast import area\n"),
+                ("shop/fast.py", "def area(w, h):\n    return w * h\n"),
+            ],
+            ..Case::default()
+        },
     )
 }

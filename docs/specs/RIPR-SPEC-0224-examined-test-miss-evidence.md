@@ -713,27 +713,36 @@ finding only when all of these hold:
   plain and at least four characters long, and the class shows it to a caller
   (a builtin that keeps its message, or a project class whose body is empty);
 - the raise leaves the function: the owner is defined once, as an undecorated
-  function or as a method of a class with no base, and has no decorator but
-  `staticmethod` or `classmethod`; the statement is not in a `with`, a `try`
-  body or a `finally`; and no statement before it always leaves, no enclosing
-  test is a constant, and none repeats a test that already left;
-- the check fails on the code before the edit: the message stands in no other
-  place in the workspace's Python files and in no other removed line, and the
-  old raise, if there was one, was of an untouched builtin that the new class
-  does not cover, or that showed other literal text;
+  function that takes an argument or as a method of a class with no base, and
+  has no decorator but `staticmethod` or `classmethod`; the statement is not
+  in a `with`, a `try` body or a `finally`;
+- the check fails on the code before the edit. The edit changes only an
+  existing `raise` and a text it reads from a local, so an input that reaches
+  it now reached the old one. The old exception was an untouched builtin that
+  the new class does not cover, or that showed other literal text. The message
+  stands in no other place in the workspace's Python files. An added `raise`
+  or a changed condition refuses: Python or a helper may have raised the same
+  error for that input;
 - no test ripr can read checks it already. Every use of the owner, and of each
   function that uses it, is a plain call outside `try`, `with`, `lambda` and
-  nested definitions, in an undecorated function that is not a dunder method
-  and whose class has no base. In a test file that function also names no
-  exception check, and carries only `pytest` marks. A name passed as a value,
-  listed in a table, written in a string or called at import time refuses, as
-  does a test file that looks names up (`getattr`, `dir`). One value passes: a
-  test may hand the owner to a function the workspace does not define, as in
-  `benchmark(area, 2, 3)`, when it keeps no result;
-- the workspace was read to the end.
+  nested definitions, in an undecorated function that takes an argument, is
+  not a dunder method, and whose class has no base. In a test file that
+  function may take no argument, names no exception check, carries only
+  `pytest` marks, and its class may extend `TestCase`. A name passed as a
+  value, listed in a table, written in a string or called at import time
+  refuses. One value passes: the `benchmark(area, 2, 3)` of pytest-benchmark;
+- nothing in the workspace finds functions by a computed name (`getattr` with
+  a name that is not a literal, `dir`, `vars`), marks a test `xfail` or hooks
+  how pytest runs one;
+- the workspace was read to the end, and each Python file left out of it
+  (generated, vendored, ignored or excluded) is no test and does not name the
+  owner.
 
-A check in a file that is not Python, such as a doctest in a README or an
-expected-output file, is not seen.
+Two things stay outside this rule. A check in a file that is not Python, such
+as a doctest in a README, is not seen. And ripr refuses a raise that visibly
+cannot run (after a statement that always leaves or an `assert`, under a
+constant, version or platform test, or under a test that already left), but
+does not prove that some input reaches it.
 
 Any shape the adapter cannot read keeps the ordinary placement and stays
 refused.

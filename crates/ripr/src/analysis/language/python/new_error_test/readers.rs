@@ -23,22 +23,35 @@ use std::path::{Path, PathBuf};
 /// an existing check gives up.
 const MAX_LEADING_NAMES: usize = 200;
 
-/// Whether some test may already check that a call of `owner` raises. `owner`
-/// is `(file, name, first line)`.
+/// How many directory entries are looked at for a Python file nobody read.
+const MAX_ENTRIES: usize = 50_000;
+
+/// The function whose raise changed.
+pub(super) struct Target<'a> {
+    pub(super) file: &'a Path,
+    pub(super) name: &'a str,
+    /// The first line of its `def`.
+    pub(super) line: usize,
+    pub(super) method: bool,
+}
+
+/// Whether some test may already check that a call of `owner` raises.
 pub(super) fn exception_check_may_exist(
-    owner: (&Path, &str, usize),
+    owner: &Target<'_>,
+    root: &Path,
     sources: &HashMap<PathBuf, String>,
 ) -> bool {
-    let (owner_file, owner_name, _) = owner;
-    if looks_names_up(owner_file, sources) {
+    if sources
+        .iter()
+        .any(|(file, source)| changes_how_tests_run(file, source))
+    {
         return true;
     }
-    let mut leading: BTreeSet<String> = BTreeSet::from([owner_name.to_string()]);
-    let mut frontier = vec![owner_name.to_string()];
+    let mut leading: BTreeSet<String> = BTreeSet::from([owner.name.to_string()]);
+    let mut frontier = vec![owner.name.to_string()];
     let mut modules: BTreeMap<&Path, Option<Module<'_>>> = BTreeMap::new();
     while let Some(name) = frontier.pop() {
-        // A console script or `python -m` runs it without a name in Python.
-        if name == "main" || leading.len() > MAX_LEADING_NAMES {
+        if leading.len() > MAX_LEADING_NAMES {
             return true;
         }
         for (file, source) in sources {
@@ -61,24 +74,108 @@ pub(super) fn exception_check_may_exist(
             }
         }
     }
-    false
+    unread_python_may_use(owner.name, root, sources)
 }
 
-/// Whether a test file, or the function's own file, can find a function by a
-/// name it computes, or a pytest hook can change how a test ends.
-fn looks_names_up(owner_file: &Path, sources: &HashMap<PathBuf, String>) -> bool {
-    sources.iter().any(|(file, source)| {
-        let test_file = is_test_source(file);
-        (test_file || file == owner_file)
-            && [
-                "getattr", "globals", "vars", "dir", "__dict__", "eval", "exec",
-            ]
-            .iter()
-            .any(|word| mentions_identifier(source, word))
-            && (!test_file || names_exception_check(source))
-            || file.ends_with("conftest.py")
-                && (source.contains("pytest_runtest_") || source.contains("pytest_pyfunc_call"))
+/// Whether the file finds functions by a name it computes, or can change how a
+/// test ends without naming what the test calls.
+fn changes_how_tests_run(file: &Path, source: &str) -> bool {
+    is_test_source(file) && (source.contains("xfail") || source.contains("add_marker"))
+        || source.contains("pytest_runtest_")
+        || source.contains("pytest_pyfunc_call")
+        || mentions_identifier(source, "__dict__")
+        || [
+            "globals",
+            "vars",
+            "dir",
+            "eval",
+            "exec",
+            "getmembers",
+            "attrgetter",
+            "methodcaller",
+            "resolve_name",
+            "entry_points",
+            "__import__",
+        ]
+        .iter()
+        .any(|word| arguments_of(source, word).next().is_some())
+        // `getattr(value, "name")` writes the name, so the search sees it.
+        || arguments_of(source, "getattr").any(|rest| {
+            !rest
+                .split_once(',')
+                .is_some_and(|(_, name)| name.trim_start().starts_with(['"', '\'']))
+        })
+        || arguments_of(source, "import_module")
+            .any(|rest| !rest.trim_start().starts_with(['"', '\'']))
+}
+
+/// What follows `word(` at each place the whole word stands before a bracket.
+fn arguments_of<'a>(source: &'a str, word: &'a str) -> impl Iterator<Item = &'a str> {
+    source.match_indices(word).filter_map(move |(at, _)| {
+        let before = source.get(..at)?.chars().next_back();
+        if before.is_some_and(|ch| ch == '_' || ch.is_alphanumeric()) {
+            return None;
+        }
+        source.get(at + word.len()..)?.strip_prefix('(')
     })
+}
+
+/// Whether a Python file the analysis left out (generated, vendored, ignored
+/// or excluded by configuration) is a test, or names the function. Pytest may
+/// still run it.
+fn unread_python_may_use(name: &str, root: &Path, sources: &HashMap<PathBuf, String>) -> bool {
+    let mut directories = vec![root.to_path_buf()];
+    let mut seen = 0;
+    while let Some(directory) = directories.pop() {
+        let Ok(entries) = std::fs::read_dir(&directory) else {
+            return true;
+        };
+        for entry in entries {
+            seen += 1;
+            let Ok(entry) = entry else {
+                return true;
+            };
+            let Ok(kind) = entry.file_type() else {
+                return true;
+            };
+            if seen > MAX_ENTRIES {
+                return true;
+            }
+            let path = entry.path();
+            if kind.is_dir() {
+                let directory_name = entry.file_name();
+                let directory_name = directory_name.to_string_lossy();
+                let installed = directory_name.starts_with('.')
+                    || matches!(
+                        directory_name.as_ref(),
+                        "node_modules" | "site-packages" | "__pycache__"
+                    )
+                    || path.join("pyvenv.cfg").exists();
+                if !installed {
+                    directories.push(path);
+                }
+                continue;
+            }
+            // A linked directory may hold tests under another path.
+            if kind.is_symlink() && path.is_dir() {
+                return true;
+            }
+            let relative = path.strip_prefix(root).unwrap_or(&path);
+            if path.extension().is_none_or(|extension| extension != "py")
+                || sources.contains_key(relative)
+            {
+                continue;
+            }
+            if is_test_source(relative)
+                || std::fs::read(&path).map_or(true, |bytes| {
+                    mentions_identifier(&String::from_utf8_lossy(&bytes), name)
+                })
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn is_test_source(file: &Path) -> bool {
@@ -131,12 +228,9 @@ impl<'a> Module<'a> {
     fn leads_from(
         &self,
         name: &str,
-        owner: (&Path, &str, usize),
+        owner: &Target<'_>,
         sources: &HashMap<PathBuf, String>,
     ) -> Option<Vec<String>> {
-        if self.test_file && self.source.contains("xfail") {
-            return None;
-        }
         let mut leads = Vec::new();
         for stmt in &self.body {
             if !self.mentions(stmt, name) {
@@ -191,16 +285,20 @@ impl<'a> Module<'a> {
         stmt: &Stmt,
         place: &Place<'_>,
         name: &str,
-        owner: (&Path, &str, usize),
+        owner: &Target<'_>,
         sources: &HashMap<PathBuf, String>,
     ) -> Option<Option<String>> {
         let Stmt::FunctionDef(function) = stmt else {
-            return (is_docstring(stmt) || self.only_imports(stmt, name)).then_some(None);
+            let read = is_docstring(stmt)
+                || self.only_imports(stmt, name)
+                    && self.uses(stmt, name) == imported(stmt, name)
+                    && (owner.method || name != owner.name || imports_from(stmt, owner));
+            return read.then_some(None);
         };
         let own_name = function.name.as_str();
-        if owner.1 == name
+        if owner.name == name
             && own_name == name
-            && line_for_range_start(&self.text, function.range) == owner.2
+            && line_for_range_start(&self.text, function.range) == owner.line
         {
             // The function itself: it may not call itself, nor show the raise
             // in a doctest. Its other examples show returned values.
@@ -213,12 +311,17 @@ impl<'a> Module<'a> {
                 }
                 _ => 0,
             };
-            return (count(&text, name) == 1 + examples && !text.contains("Traceback"))
-                .then_some(None);
+            return (count(&text, name) == 1 + examples
+                && !text.contains("Traceback")
+                && (owner.method || needs_an_argument(function)))
+            .then_some(None);
         }
-        // Another function of the same name that does not use it.
+        // Another function of the same name that does not use it. A second one
+        // in production may be the one the package exports.
         if own_name == name && self.uses(stmt, name) == 1 {
-            return Some(None);
+            let rival =
+                name == owner.name && !self.test_file && place.class.is_none() && !owner.method;
+            return (!rival).then_some(None);
         }
         let dunder = own_name.starts_with("__");
         let decorated = if self.test_file {
@@ -233,11 +336,19 @@ impl<'a> Module<'a> {
         let framework_class = place.class.is_some_and(|class| {
             if self.test_file {
                 !class.decorator_list.iter().all(pytest_decorator)
+                    || !class.keywords.is_empty()
+                    || !class
+                        .bases
+                        .iter()
+                        .all(|base| refers_to(base, "object") || refers_to(base, "TestCase"))
             } else {
                 !plain_class(class)
             }
         });
+        // A console script calls such a function without a name in Python.
+        let entry = !self.test_file && place.class.is_none() && !needs_an_argument(function);
         if dunder
+            || entry
             || decorated
             || framework_class
             || self.test_file && names_exception_check(&self.lines(stmt))
@@ -282,16 +393,14 @@ impl<'a> Module<'a> {
                 );
             lazy |= enclosed && self.mentions(inner, name);
             if self.only_imports(inner, name) && !matches!(inner, Stmt::If(_)) {
-                other += count(&self.lines(inner), name);
+                other += imported(inner, name);
             }
-            // `benchmark(area, 2, 3)`: code outside the workspace runs it, and
-            // the test keeps nothing that could show how it ended.
+            // `benchmark(area, 2, 3)` of pytest-benchmark: a raise fails it.
             if self.test_file
                 && let Stmt::Expr(statement) = inner
                 && let Expr::Call(call) = statement.value.as_ref()
-                && let Expr::Name(runner) = call.func.as_ref()
-                && runner.id.as_str() != name
-                && !defined_in_workspace(&runner.id, sources)
+                && matches!(call.func.as_ref(), Expr::Name(run) if run.id.as_str() == "benchmark")
+                && plugin_benchmark(stmt, sources)
             {
                 other += call
                     .args
@@ -380,13 +489,93 @@ impl<'a> Module<'a> {
     }
 }
 
-/// The line up to a `#` that no quote can hold.
+/// The line up to a `#` that starts a comment. A line whose comment could be
+/// code after a string that closes there is kept whole.
 fn without_comment(line: &str) -> &str {
     line.split_once('#')
-        .filter(|(code, _)| {
-            code.matches('"').count() % 2 == 0 && code.matches('\'').count() % 2 == 0
+        .filter(|(code, comment)| {
+            code.matches('"').count() % 2 == 0
+                && code.matches('\'').count() % 2 == 0
+                && !comment.contains(['"', '\'', '('])
         })
         .map_or(line, |(code, _)| code)
+}
+
+/// The mentions of `name` that are what an import takes.
+fn imported(stmt: &Stmt, name: &str) -> usize {
+    let named = |names: &[ast::Alias]| {
+        names
+            .iter()
+            .map(|alias| {
+                count(&alias.name, name)
+                    + alias.asname.as_ref().map_or(0, |given| count(given, name))
+            })
+            .sum::<usize>()
+    };
+    match stmt {
+        Stmt::Import(import) => named(&import.names),
+        Stmt::ImportFrom(import) => {
+            named(&import.names) + import.module.as_ref().map_or(0, |path| count(path, name))
+        }
+        Stmt::If(node) => node.body.iter().map(|inner| imported(inner, name)).sum(),
+        _ => 0,
+    }
+}
+
+/// Whether a call must give the function something.
+fn needs_an_argument(function: &ast::StmtFunctionDef) -> bool {
+    let args = &function.args;
+    args.posonlyargs
+        .iter()
+        .chain(&args.args)
+        .chain(&args.kwonlyargs)
+        .any(|arg| arg.default.is_none())
+}
+
+/// Whether an import that takes the function names its module or a package
+/// around it, so it is not another function of that name.
+fn imports_from(stmt: &Stmt, owner: &Target<'_>) -> bool {
+    match stmt {
+        Stmt::ImportFrom(import) => {
+            !import
+                .names
+                .iter()
+                .any(|alias| alias.name.as_str() == owner.name)
+                || import.module.as_ref().is_none_or(|module| {
+                    let last = module.rsplit('.').next().unwrap_or_default();
+                    owner
+                        .file
+                        .with_extension("")
+                        .components()
+                        .any(|part| part.as_os_str() == last)
+                })
+        }
+        Stmt::If(node) => node.body.iter().all(|inner| imports_from(inner, owner)),
+        _ => true,
+    }
+}
+
+/// Whether `benchmark` in the test is the fixture of the plugin: a parameter
+/// that nothing in the workspace defines, renames or parametrizes.
+fn plugin_benchmark(test: &Stmt, sources: &HashMap<PathBuf, String>) -> bool {
+    let Stmt::FunctionDef(function) = test else {
+        return false;
+    };
+    function
+        .args
+        .args
+        .iter()
+        .any(|arg| arg.def.arg.as_str() == "benchmark")
+        && !sources.values().any(|source| {
+            [
+                "def benchmark(",
+                "\"benchmark\"",
+                "'benchmark'",
+                "benchmark =",
+            ]
+            .iter()
+            .any(|binding| source.contains(binding))
+        })
 }
 
 fn count(text: &str, name: &str) -> usize {
@@ -436,32 +625,4 @@ pub(super) fn plain_class(class: &ast::StmtClassDef) -> bool {
             .bases
             .iter()
             .all(|base| matches!(base, Expr::Name(name) if name.id.as_str() == "object"))
-}
-
-fn defined_in_workspace(name: &str, sources: &HashMap<PathBuf, String>) -> bool {
-    sources.values().any(|source| {
-        mentions_identifier(source, name)
-            && source.lines().any(|line| {
-                let line = line.trim_start();
-                let line = line.strip_prefix("async ").unwrap_or(line);
-                let defined = |keyword: &str| {
-                    line.strip_prefix(keyword)
-                        .is_some_and(|rest| mentions_identifier(first_word(rest), name))
-                };
-                defined("def ")
-                    || defined("class ")
-                    || line.contains(&format!("as {name}"))
-                    || line.contains(&format!("name=\"{name}\""))
-                    || line.strip_prefix(name).is_some_and(|rest| {
-                        let rest = rest.trim_start();
-                        rest.starts_with([':', ',']) || rest.starts_with('=')
-                    })
-            })
-    })
-}
-
-fn first_word(text: &str) -> &str {
-    text.split(|ch: char| !(ch == '_' || ch.is_alphanumeric()))
-        .next()
-        .unwrap_or_default()
 }

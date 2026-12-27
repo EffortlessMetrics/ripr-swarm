@@ -33,7 +33,7 @@ use super::source_utils::{SourceText, is_test_file, line_for_range_end, line_for
 use super::{PythonFramework, PythonOwner, PythonTest, normalized_path};
 use crate::analysis::diff::ChangedFile;
 use crate::domain::{ExposureClass, Finding, PYTHON_NEW_TEST_BESIDE, ProbeFamily};
-use readers::{exception_check_may_exist, plain_class};
+use readers::{Target, exception_check_may_exist, plain_class};
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -59,6 +59,7 @@ pub(super) struct ChangedRaise<'a> {
     pub(super) owner: &'a PythonOwner,
     pub(super) tests: &'a [PythonTest],
     pub(super) sources: &'a HashMap<PathBuf, String>,
+    pub(super) root: &'a Path,
     /// A walk or read limit left workspace files unread.
     pub(super) workspace_incomplete: bool,
 }
@@ -164,7 +165,13 @@ fn placement(finding: &Finding, raise: &ChangedRaise<'_>) -> Option<Placement> {
                 && occurrences(source, message) > 0
         })
         || exception_check_may_exist(
-            (&raise.owner.file, &raise.owner.name, raise.owner.start_line),
+            &Target {
+                file: &raise.owner.file,
+                name: &raise.owner.name,
+                line: raise.owner.start_line,
+                method: raise.owner.qualified_name != raise.owner.name,
+            },
+            raise.root,
             raise.sources,
         )
     {
@@ -320,7 +327,10 @@ fn raise_is_open(
             .collect::<String>()
     };
     let index = body.iter().position(holds)?;
-    if body[..index].iter().any(always_leaves) {
+    if body[..index]
+        .iter()
+        .any(|stmt| always_leaves(stmt) || matches!(stmt, Stmt::Assert(_)))
+    {
         return Some(false);
     }
     for stmt in &body[..index] {
@@ -336,6 +346,13 @@ fn raise_is_open(
             // `if False:`, or a test that already left when it held.
             let test = shape(&node.test);
             let in_body = node.body.iter().any(holds);
+            // A raise only another Python or platform reaches.
+            if ["sys.", "platform", "os.name"]
+                .iter()
+                .any(|word| test.contains(word))
+            {
+                return Some(false);
+            }
             if in_body
                 && (left.contains(&test)
                     || matches!(node.test.as_ref(), Expr::Constant(_))
@@ -484,9 +501,9 @@ fn names_the_same_class(class: &str, owner: &PythonOwner, source: &str) -> bool 
 }
 
 /// Whether a test that expects `class` with `message` fails on the code before
-/// the edit, for an input that now reaches the raise. The message may stand
-/// only in this raise: another place that shows it may be what the same input
-/// met before.
+/// the edit, for an input that now reaches the raise. The edit left the way to
+/// the raise alone, so the same input reached the old one. The message may
+/// stand only in this raise, so no other input shows it.
 fn fails_before_the_edit(
     raise: &ChangedRaise<'_>,
     source: &str,
@@ -509,9 +526,11 @@ fn fails_before_the_edit(
         return false;
     }
     let Some(old_text) = raise.old_text else {
-        // A message that existed anywhere before may be a check that moved.
-        return removed == 0;
+        return false;
     };
+    if !only_the_raise_changed(raise, old_text) {
+        return false;
+    }
     let Some(old_class) = raised_type_name(old_text) else {
         return false;
     };
@@ -528,6 +547,48 @@ fn fails_before_the_edit(
         || removed == 0
             && literal_arguments(old_text)
                 .is_some_and(|shown| shown.iter().all(|text| occurrences(text, message) == 0))
+}
+
+/// Whether every changed line of the function belongs to its raises: the
+/// `raise` itself, or a text it reads from a local. A changed condition, or a
+/// raise that was not there, sends inputs to the raise that met something
+/// else before: Python's own error, or a helper's, with the same message.
+fn only_the_raise_changed(raise: &ChangedRaise<'_>, old_text: &str) -> bool {
+    let within = raise.owner.start_line..=raise.owner.end_line;
+    let Some(changed) = raise
+        .changed
+        .iter()
+        .find(|changed| changed.path == raise.owner.file)
+    else {
+        return false;
+    };
+    let text_line = |text: &str| {
+        let text = text.trim_start_matches(['f', 'r', 'u']);
+        text.starts_with(['"', '\'']) && text.ends_with(['"', '\'', ',', ')'])
+    };
+    changed
+        .added_lines
+        .iter()
+        .map(|line| (line.line, line))
+        .chain(
+            changed
+                .removed_lines
+                .iter()
+                .map(|line| (line.new_side_line, line)),
+        )
+        .filter(|(at, _)| within.contains(at))
+        .all(|(_, line)| {
+            let text = line.text.trim();
+            text.is_empty()
+                || text.starts_with('#')
+                || text == ")"
+                || text.starts_with("raise ")
+                || text_line(text)
+                || text.split_once(" = ").is_some_and(|(name, value)| {
+                    (mentions_identifier(raise.text, name) || mentions_identifier(old_text, name))
+                        && (value == "(" || text_line(value))
+                })
+        })
 }
 
 /// The text a one-line raise gives its exception, when every argument is a

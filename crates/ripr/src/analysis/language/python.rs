@@ -3071,6 +3071,7 @@ impl PythonAdapter {
                                 owner,
                                 tests: &all_tests,
                                 sources: &workspace_read.sources,
+                                root: &options.root,
                                 workspace_incomplete,
                             },
                         );
