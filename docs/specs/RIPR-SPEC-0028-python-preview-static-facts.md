@@ -2479,12 +2479,13 @@ with its whole body, whose result shows that body, needs only an entering
 length whose new and old result are not computed to be equal (#21929). Any other added
 condition may stand in front of old code, which a call that enters it runs as
 before, so it also needs a length that reaches the condition and does not enter
-(the bound of `<` and `>` is one). That last length is not asked for in a new
-function, when no length stays out, or when a call already passes one in a test
+(the bound of `<` and `>` is one). That last length is not asked for when the
+whole arm or function is new, when no length stays out, or when a call already passes one in a test
 that may expect an exception (a `with` or `try` block, or the word `raises`):
 what that test pins is not read. When a step above the condition may raise, such
 a test does not count if the code below the condition and outside its body plainly
-cannot raise (it only returns or assigns names and literals). A call there whose length is not read counts
+cannot raise (it only returns, assigns or names literals and names, or tests a
+length). A call there whose length is not read counts
 as one, and so does a call asserted empty (`assert f(x) is None`,
 `assert not f(x)`) where no condition, empty loop or uncalled function can keep
 it from running. A skipped test counts for neither. Only that last length is waived: the bound and an entering
@@ -2492,7 +2493,8 @@ length always need a strong assertion. A condition is
 added when its line is new or replaces `else:` or a line with no comparison,
 colon, conditional expression, `len` or boolean operator (`return total`). Every length still
 missing is named at once, so a strong assertion for each named length closes the
-finding (#21998): `len(items) == 5`, or, when both are missing,
+finding (#21998), except when a named length raises below a step that may raise
+too (#22262): `len(items) == 5`, or, when both are missing,
 `len(items) == 5 and 6, one assertion each`. None is named when a strong call passes an input the
 reader cannot see, or code outside the tests names the owner. Any other shape
 keeps the existing reading.
