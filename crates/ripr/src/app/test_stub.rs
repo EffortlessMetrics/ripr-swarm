@@ -102,6 +102,13 @@ pub(crate) struct TestStubResolution {
     /// and refuses when the file changed in between.
     pub(crate) source: String,
     pub(crate) outcome: Result<RustTestStub, TestStubRefusal>,
+    /// The operand the change dropped from the seam's condition, and the
+    /// inputs that tell the versions apart (#20470).
+    pub(crate) dropped_operand: Option<String>,
+    /// The change `ripr check` reads, when it touches the seam's file. Reading
+    /// it can run a check, so the reading of a gripped seam takes it from here
+    /// rather than running that check again (#16146).
+    pub(crate) change: Option<super::task_first::RepairChange>,
     /// Inventory grip class when classification named this seam.
     /// `--at --kind` selects from a file parse without classifying; the
     /// use case looks up the selected entry afterward for placement, guard
@@ -124,13 +131,6 @@ pub(crate) struct TestStubResolution {
     /// The line of the seam this resolution stubs. It differs from a
     /// requested `--at` line when the nearest gap was substituted.
     pub(crate) seam_line: usize,
-    /// The operand the change dropped from the seam's condition, and the
-    /// inputs that tell the versions apart (#20470).
-    pub(crate) dropped_operand: Option<String>,
-    /// The change `ripr check` reads, when it touches the seam's file. Reading
-    /// it can run a check, so the reading of a gripped seam takes it from here
-    /// rather than running that check again (#16146).
-    pub(crate) change: Option<super::task_first::RepairChange>,
     /// Set when a related test already reaches the boundary and only its
     /// assertion is weak (#10683): `check`'s wording plus that test. The CLI
     /// reports this instead of a second test skeleton.
@@ -416,6 +416,8 @@ impl<'a> AtCandidate<'a> {
                     owner: seam.owner().to_string(),
                     source,
                     outcome,
+                    dropped_operand: dropped.map(|dropped| dropped.note()),
+                    change,
                     grip_class: None,
                     at_note: None,
                     // A file-parse selection carries no classified entry, so
@@ -423,8 +425,6 @@ impl<'a> AtCandidate<'a> {
                     // route is invented (#8727).
                     next_repair: None,
                     seam_line: seam.display_line(),
-                    dropped_operand: dropped.map(|dropped| dropped.note()),
-                    change,
                     weak_oracle_guidance: None,
                 }
             }
@@ -1576,12 +1576,12 @@ fn return_value_direct_at_probe_line(
         owner: seam.owner().to_string(),
         source: source.to_string(),
         outcome,
+        dropped_operand: dropped.map(|dropped| dropped.note()),
+        change,
         grip_class: None,
         at_note: None,
         next_repair: None,
         seam_line: line,
-        dropped_operand: dropped.map(|dropped| dropped.note()),
-        change,
         weak_oracle_guidance: None,
     })
 }
@@ -1916,12 +1916,12 @@ fn resolution_with(
         owner: entry.seam.owner().to_string(),
         source,
         outcome,
+        dropped_operand: dropped.map(|dropped| dropped.note()),
+        change: None,
         grip_class: Some(entry.class),
         at_note: None,
         next_repair,
         seam_line: entry.seam.display_line(),
-        dropped_operand: dropped.map(|dropped| dropped.note()),
-        change: None,
         weak_oracle_guidance: super::task_first::weak_oracle_guidance(entry),
     }
 }

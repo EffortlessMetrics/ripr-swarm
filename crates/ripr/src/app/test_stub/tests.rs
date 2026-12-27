@@ -2108,12 +2108,12 @@ fn write_test_stub_refuses_symlinked_tests_dir() -> Result<(), String> {
         owner: "clamp_to".to_string(),
         source: String::new(),
         outcome: Ok(stub.clone()),
+        dropped_operand: None,
+        change: None,
         grip_class: None,
         at_note: None,
         next_repair: None,
         seam_line: 1,
-        dropped_operand: None,
-        change: None,
         weak_oracle_guidance: None,
     };
     std::os::unix::fs::symlink(&outside, ws.join("tests")).map_err(|e| e.to_string())?;
