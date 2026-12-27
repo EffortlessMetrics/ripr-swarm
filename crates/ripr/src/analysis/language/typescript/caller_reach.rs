@@ -136,7 +136,7 @@ struct Uses {
     /// Names, and those that the value of each is made from.
     made: Vec<(String, BTreeMap<String, bool>)>,
     /// What the pattern being read takes apart.
-    source: Option<(String, Vec<String>)>,
+    source: Option<Root>,
     /// Those of `bound` that get their value from a caller or a loop.
     unknown: BTreeSet<String>,
     /// The names handed to the method call being read.
@@ -153,6 +153,8 @@ struct Take {
     root: String,
     via: Vec<String>,
     given: Vec<String>,
+    /// Taken from what a method of the root returns.
+    result: bool,
     run: bool,
 }
 
@@ -371,14 +373,12 @@ impl<'a> CallerReachIndex<'a> {
         let mut known: HashMap<(String, bool), Option<bool>> = HashMap::new();
         for test in &mut tests {
             let used = test.uses.names.iter();
-            test.helpers = used
-                .filter_map(|(name, how)| {
-                    let known = known.entry((name.clone(), how.called));
-                    let errors =
-                        known.or_insert_with(|| self.may_assert(file, &names, name, how.called));
-                    Some((name.clone(), (*errors)?))
-                })
-                .collect();
+            test.helpers.extend(used.filter_map(|(name, how)| {
+                let known = known.entry((name.clone(), how.called));
+                let errors =
+                    known.or_insert_with(|| self.may_assert(file, &names, name, how.called));
+                Some((name.clone(), (*errors)?))
+            }));
         }
         names.loose.tests = tests;
         let names = Rc::new(names);
@@ -1022,7 +1022,7 @@ impl ModuleNames {
                     && (is_local(&take.root)
                         // `module.get(Service)` takes no `get` of the service.
                         || !take.given.iter().any(is_local)
-                            && (made.contains(take.root.as_str())
+                            && (!take.result && made.contains(take.root.as_str())
                                 || take.via.iter().any(is_local)
                                 || take.root == UNKNOWN && (around || names(uses))))
             })
@@ -1033,7 +1033,8 @@ impl ModuleNames {
                     if place.thrown && !errors {
                         return false;
                     }
-                    !locals.contains(name)
+                    // `s.persist(1)` runs the method and asserts nothing.
+                    !locals.contains(name) && !made.contains(name.as_str())
                         || self.declarations.iter().any(|it| {
                             let says = |uses: &Uses| uses.says(&ASSERTS) || uses.says(&ERRORS);
                             it.name == *name
@@ -1510,7 +1511,7 @@ impl Uses {
     }
 
     /// `member` of `object`.
-    fn take(&mut self, member: &str, (root, via): (String, Vec<String>), run: bool) {
+    fn take(&mut self, member: &str, (root, via, result): Root, run: bool) {
         self.property(member, run);
         let given = std::mem::take(&mut self.given);
         self.takes
@@ -1520,6 +1521,7 @@ impl Uses {
                 root,
                 via,
                 given,
+                result,
                 run,
             });
     }
@@ -1584,14 +1586,9 @@ impl Uses {
             inner.names.remove(&name);
             for test in &mut inner.tests {
                 // One that the test calls may be a helper.
-                if test
-                    .uses
-                    .names
-                    .remove(&name)
-                    .is_some_and(|name| name.called)
-                {
-                    test.asserts = true;
-                    test.errors = true;
+                let used = test.uses.names.remove(&name);
+                if used.is_some_and(|used| used.called) {
+                    test.helpers.insert(format!("{name}#{at}"), true);
                 }
             }
         }
@@ -1626,7 +1623,7 @@ impl Uses {
     fn look(&mut self, (name, member): (&str, Option<&str>), whole: bool) {
         self.name(name, whole && member.is_none(), false);
         if let Some(member) = member {
-            self.take(member, (name.to_string(), Vec::new()), false);
+            self.take(member, (name.to_string(), Vec::new(), false), false);
         }
     }
 
@@ -1749,9 +1746,14 @@ fn names_in(arguments: &[Argument<'_>]) -> Vec<String> {
     arguments.iter().filter_map(name).collect()
 }
 
+/// A name, the names handed to calls after it, and whether one of those calls
+/// is of a method.
+type Root = (String, Vec<String>, bool);
+
 /// The name at the root of `root.a(via).b`: `this`, nothing for a literal.
-fn root_of(object: &Expression<'_>) -> (String, Vec<String>) {
+fn root_of(object: &Expression<'_>) -> Root {
     let mut via = Vec::new();
+    let mut result = false;
     let mut at = object.get_inner_expression();
     let root = loop {
         at = match at {
@@ -1760,7 +1762,9 @@ fn root_of(object: &Expression<'_>) -> (String, Vec<String>) {
             Expression::AwaitExpression(wait) => wait.argument.get_inner_expression(),
             Expression::CallExpression(call) => {
                 via.extend(names_in(&call.arguments));
-                call.callee.get_inner_expression()
+                let callee = call.callee.get_inner_expression();
+                result |= callee.as_member_expression().is_some();
+                callee
             }
             Expression::NewExpression(new) => {
                 via.extend(names_in(&new.arguments));
@@ -1776,7 +1780,7 @@ fn root_of(object: &Expression<'_>) -> (String, Vec<String>) {
             },
         };
     };
-    (root.to_string(), via)
+    (root.to_string(), via, result)
 }
 
 /// `f`, `!!f`, `typeof f` or `api.f`.
@@ -2198,7 +2202,7 @@ impl<'a> Visit<'a> for Uses {
 
     fn visit_jsx_member_expression(&mut self, member: &JSXMemberExpression<'a>) {
         let root = member.get_identifier().map(|name| name.name.to_string());
-        let root = (root.unwrap_or_default(), Vec::new());
+        let root = (root.unwrap_or_default(), Vec::new(), false);
         self.take(member.property.name.as_str(), root, true);
         walk::walk_jsx_member_expression(self, member);
     }
@@ -2209,7 +2213,7 @@ impl<'a> Visit<'a> for Uses {
             let root = self.source.clone();
             self.take(
                 &name,
-                root.unwrap_or((UNKNOWN.to_string(), Vec::new())),
+                root.unwrap_or((UNKNOWN.to_string(), Vec::new(), false)),
                 true,
             );
         }

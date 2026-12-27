@@ -130,106 +130,46 @@ fn a_test_of_code_that_leads_to_the_function_is_named() -> Result<(), String> {
 #[test]
 fn a_method_of_an_object_made_around_the_tests_counts() -> Result<(), String> {
     let source = "import { width } from \"./width\";\nexport class Service {\n  persist(n: number) { return [n].map(width)[0]; }\n  plain(n: number) { return n; }\n}\nexport const api = { persist: (n: number) => [n].map(width)[0] };\n";
-    let hook = "let s: Service;\nbeforeEach(() => { s = new Service(); });\n";
-    let called = "it(\"a\", () => { expect(s.persist(1)).toBe(2); });";
-    let plain = "it(\"b\", () => { expect(s.plain(1)).toBe(1); });";
-    let skipped = called.replace("it(", "it.skip(") + plain;
-    let looked = format!("it(\"a\", () => {{ expect(s.persist).toBeDefined(); }});{plain}");
-    let unknown = ExposureClass::StaticUnknown;
-    let gap = ExposureClass::NoStaticPath;
-    for (label, around, tests, expected) in [
-        ("made-hook", hook, called, &unknown),
-        ("made-file", "const s = new Service();\n", called, &unknown),
-        (
-            "made-by",
-            "const make = () => new Service();\nlet s: Service;\nbeforeEach(() => { s = make(); });\n",
-            called,
-            &unknown,
-        ),
-        (
-            "made-taken",
-            "const { persist } = api;\n",
-            "it(\"a\", () => { expect(persist(1)).toBe(2); });",
-            &unknown,
-        ),
-        (
-            "made-destructured",
-            "const setup = () => { const s = new Service(); return { s }; };\n",
-            "it(\"a\", () => { const { s } = setup(); expect(s.persist(1)).toBe(2); });",
-            &unknown,
-        ),
-        (
-            "made-asked-for",
-            "let s: Service;\nbeforeEach(async () => { const m = await Test.create({ providers: [Service] }).compile(); s = m.get(Service); });\n",
-            called,
-            &unknown,
-        ),
-        (
-            "made-inline",
-            "",
-            "it(\"a\", () => { expect(inject(Service).persist(1)).toBe(2); });",
-            &unknown,
-        ),
-        (
-            "made-context",
-            "beforeEach(function () { this.s = new Service(); });\n",
-            "it(\"a\", function () { expect(this.s.persist(1)).toBe(2); });",
-            &unknown,
-        ),
-        (
-            "made-rows",
-            "",
-            "it.each([[\"a\", api]])(\"%s\", (_, it) => { expect(it.persist(1)).toBe(2); });",
-            &unknown,
-        ),
-        ("made-other", hook, plain, &gap),
-        // The method of another object.
-        (
-            "made-mock",
-            "let s: Service;\nconst repo = { persist: vi.fn() };\nbeforeEach(() => { repo.persist.mockReturnValue(1); s = new Service(repo); });\n",
-            "it(\"a\", () => { expect(s.plain(1)).toBe(1); expect(repo.persist).toHaveBeenCalledWith(1); });",
-            &gap,
-        ),
-        (
-            "made-stand-in",
-            "let s: any;\nbeforeEach(() => { s = m.get(Service); });\n",
-            "it(\"a\", () => { go(); expect(s.persist).toHaveBeenCalled(); expect(vi.mocked(s.persist)).toHaveBeenCalledTimes(1); });",
-            &gap,
-        ),
-        (
-            "made-replaced",
-            hook,
-            "it(\"a\", () => { s.persist = vi.fn(() => 2); expect(s.persist(1)).toBe(2); });",
-            &gap,
-        ),
-        (
-            "made-other-suite",
-            "describe(\"s\", () => { let s: Service; beforeEach(() => { s = new Service(); }); it(\"a\", () => { expect(s.plain(1)).toBe(1); }); });\n",
-            "describe(\"o\", () => { let s: Other; beforeEach(() => { s = new Other(); }); it(\"a\", () => { expect(s.persist(1)).toBe(1); }); });",
-            &gap,
-        ),
-        (
-            "made-result",
-            hook,
-            "it(\"a\", async () => { const seen = await s.plain(1); expect(seen.persist(1)).toBe(1); });",
-            &gap,
-        ),
-        ("made-skipped", hook, &skipped, &gap),
-        ("made-looked", hook, &looked, &gap),
-    ] {
+    let called = [
+        "let s: Service;\nbeforeEach(() => { s = new Service(); });\nit(\"a\", () => { expect(s.persist(1)).toBe(2); });",
+        "const s = new Service();\nit(\"a\", () => { expect(s.persist(1)).toBe(2); });",
+        "const make = () => new Service();\nlet s: Service;\nbeforeEach(() => { s = make(); });\nit(\"a\", () => { expect(s.persist(1)).toBe(2); });",
+        "const { persist } = api;\nit(\"a\", () => { expect(persist(1)).toBe(2); });",
+        "const setup = () => { const s = new Service(); return { s }; };\nit(\"a\", () => { const { s } = setup(); expect(s.persist(1)).toBe(2); });",
+        "let s: Service;\nbeforeEach(async () => { const m = await Test.create({ providers: [Service] }).compile(); s = m.get(Service); });\nit(\"a\", () => { expect(s.persist(1)).toBe(2); });",
+        "it(\"a\", () => { expect(inject(Service).persist(1)).toBe(2); });",
+        "beforeEach(function () { this.s = new Service(); });\nit(\"a\", function () { expect(this.s.persist(1)).toBe(2); });",
+        "it.each([[\"a\", api]])(\"%s\", (_, it) => { expect(it.persist(1)).toBe(2); });",
+    ];
+    let not_called = [
+        "let s: Service;\nbeforeEach(() => { s = new Service(); });\nit(\"b\", () => { expect(s.plain(1)).toBe(1); });",
+        // Another object has a method of that name.
+        "let s: Service;\nconst repo = { persist: vi.fn() };\nbeforeEach(() => { repo.persist.mockReturnValue(1); s = new Service(repo); });\nit(\"a\", () => { expect(s.plain(1)).toBe(1); expect(repo.persist).toHaveBeenCalledWith(1); });",
+        "describe(\"s\", () => { let s: Service; beforeEach(() => { s = new Service(); }); it(\"a\", () => { expect(s.plain(1)).toBe(1); }); });\ndescribe(\"o\", () => { let s: Other; beforeEach(() => { s = new Other(); }); it(\"a\", () => { expect(s.persist(1)).toBe(1); }); });",
+        "let s: Service;\nbeforeEach(() => { s = new Service(); });\nit(\"a\", async () => { const seen = await s.plain(1); expect(seen.persist(1)).toBe(1); });",
+        "let s: Service;\nbeforeEach(() => { s = new Service(); });\nit(\"a\", () => { expect(s.plain(1).persist(1)).toBe(1); });",
+        // A stand-in runs, or nothing does.
+        "let s: any;\nbeforeEach(() => { s = m.get(Service); });\nit(\"a\", () => { go(); expect(s.persist).toHaveBeenCalled(); expect(vi.mocked(s.persist)).toHaveBeenCalledTimes(1); });",
+        "let s: Service;\nbeforeEach(() => { s = new Service(); });\nit(\"a\", () => { s.persist = vi.fn(() => 2); expect(s.persist(1)).toBe(2); });",
+        "let s: Service;\nbeforeEach(() => { s = new Service(); });\nit.skip(\"a\", () => { expect(s.persist(1)).toBe(2); });it(\"b\", () => { expect(s.plain(1)).toBe(1); });",
+        "let s: Service;\nbeforeEach(() => { s = new Service(); });\nit(\"a\", () => { expect(s.persist).toBeDefined(); });it(\"b\", () => { expect(s.plain(1)).toBe(1); });",
+        // No test that runs it asserts.
+        "let s: Service;\nbeforeEach(() => { s = new Service(); });\nit(\"a\", () => { s.persist(1); });it(\"b\", () => { expect(s.plain(1)).toBe(1); });",
+        "describe(\"s\", () => { let s: any; beforeEach(() => { s = new Service(); }); it(\"a\", () => { s.persist(1); }); it(\"b\", () => { expect(s.plain(1)).toBe(1); }); });",
+    ];
+    let called = called.map(|tests| (tests, ExposureClass::StaticUnknown));
+    let not_called = not_called.map(|tests| (tests, ExposureClass::NoStaticPath));
+    for (at, (tests, expected)) in called.iter().chain(&not_called).enumerate() {
         let test = format!(
-            "import {{ beforeEach, describe, expect, it, vi }} from \"vitest\";\nimport {{ Service, api }} from \"../src/persist\";\n{around}{tests}\n"
+            "import {{ beforeEach, describe, expect, it, vi }} from \"vitest\";\nimport {{ Service, api }} from \"../src/persist\";\n{tests}\n"
         );
         let files = [
             ("src/width.ts", CHANGED),
             ("src/persist.ts", source),
             ("test/persist.test.ts", &test),
         ];
-        assert_eq!(
-            &finding(label, "src/width.ts", &files)?.class,
-            expected,
-            "{label}"
-        );
+        let finding = finding(&format!("made-{at}"), "src/width.ts", &files)?;
+        assert_eq!(&finding.class, expected, "{tests}");
     }
     Ok(())
 }
@@ -525,89 +465,49 @@ fn code_that_only_throws_takes_a_test_that_looks_for_an_error() -> Result<(), St
     let thrown = "import { width } from \"./width\";\nfunction fail(n: number): never {\n  throw new RangeError(`too wide: ${[n].map(width)}`);\n}\nexport const persist = (n: number) => (n > 9 ? fail(n) : n);\n";
     let inline = "import { width } from \"./width\";\nexport const persist = (n: number) => {\n  if (n > 9) {\n    throw new RangeError([n].map(width).join());\n  }\n  return n;\n};\n";
     let both = "import { width } from \"./width\";\nexport const persist = (n: number) => {\n  const wide = [n].map(width)[0];\n  if (n > 9) {\n    throw new RangeError([n].map(width).join());\n  }\n  return wide;\n};\n";
-    let value = "expect(persist(1)).toBe(1);";
     let unknown = ExposureClass::StaticUnknown;
     let gap = ExposureClass::NoStaticPath;
-    for (label, persist, body, expected) in [
-        ("throw-value", thrown, value, &gap),
-        ("throw-inline-value", inline, value, &gap),
-        ("throw-also-returned", both, value, &unknown),
+    let cases: [(&str, &ExposureClass, &[&str]); 7] = [
+        (thrown, &gap, &["expect(persist(1)).toBe(1);"]),
         (
-            "throw-looked-for",
+            inline,
+            &gap,
+            &[
+                "expect(persist(1)).toBe(1);",
+                "expect(1).toBe(1); });\n[[1]].forEach((row) => { it(\"b\", () => { expect(persist(row[0])).toBe(1); }); });\nit(\"c\", () => { expect(2).toBe(2);",
+                "expect(persist(1)).toBe(1); });\nit(\"b\", () => { expect(() => JSON.parse(\"\")).toThrow();",
+            ],
+        ),
+        (both, &unknown, &["expect(persist(1)).toBe(1);"]),
+        (
             thrown,
-            "expect(() => persist(10)).toThrow(\"11\");",
             &unknown,
+            &["expect(() => persist(10)).toThrow(\"11\");"],
         ),
         (
-            "throw-inline-looked-for",
             inline,
-            "expect(() => persist(10)).toThrow(\"11\");",
             &unknown,
+            &[
+                "expect(() => persist(10)).toThrow(\"11\");",
+                "try { persist(10); } catch (e) { expect(String(e)).toBe(\"11\"); }",
+                "const said = await Promise.resolve(10).then(persist).then(() => \"\", (e) => e.message); expect(said).toBe(\"11\");",
+                "expect(1).toBe(1); });\nfunction body() { expect(() => persist(10)).toThrow(\"11\"); }\nit(\"b\", body);\nit(\"c\", () => { expect(2).toBe(2);",
+                "expect(got.message).toBe(\"11\"); });\nlet got: any;\nbeforeEach(() => { try { persist(10); } catch (e) { got = e; } });\nit(\"b\", () => { expect(1).toBe(1);",
+                "refuses(() => persist(10)); });\nit(\"b\", () => { expect(1).toBe(1);",
+            ],
         ),
-        (
-            "throw-caught",
-            inline,
-            "try { persist(10); } catch (e) { expect(String(e)).toBe(\"11\"); }",
-            &unknown,
-        ),
-        // As in ufo's table of addresses: the rows look for no error.
-        (
-            "throw-rows",
-            inline,
-            "expect(1).toBe(1); });\n[[1]].forEach((row) => { it(\"b\", () => { expect(persist(row[0])).toBe(1); }); });\nit(\"c\", () => { expect(2).toBe(2);",
-            &gap,
-        ),
-        // The caller hands the error on as a value.
-        (
-            "throw-caught-by-caller",
-            CAUGHT,
-            "expect(persist(10)).toBe(\"11\");",
-            &unknown,
-        ),
-        // Or something else catches it.
-        (
-            "throw-wrapper",
-            WRAPPED,
-            "expect(persist(10)).toBe(\"11\");",
-            &unknown,
-        ),
-        (
-            "throw-then",
-            inline,
-            "const said = await Promise.resolve(10).then(persist).then(() => \"\", (e) => e.message); expect(said).toBe(\"11\");",
-            &unknown,
-        ),
-        (
-            "throw-named-body",
-            inline,
-            "expect(1).toBe(1); });\nfunction body() { expect(() => persist(10)).toThrow(\"11\"); }\nit(\"b\", body);\nit(\"c\", () => { expect(2).toBe(2);",
-            &unknown,
-        ),
-        (
-            "throw-hook",
-            inline,
-            "expect(got.message).toBe(\"11\"); });\nlet got: any;\nbeforeEach(() => { try { persist(10); } catch (e) { got = e; } });\nit(\"b\", () => { expect(1).toBe(1);",
-            &unknown,
-        ),
-        (
-            "throw-helper",
-            inline,
-            "refuses(() => persist(10)); });\nit(\"b\", () => { expect(1).toBe(1);",
-            &unknown,
-        ),
-        // Another test looks for another error.
-        (
-            "throw-other-test",
-            inline,
-            "expect(persist(1)).toBe(1); });\nit(\"b\", () => { expect(() => JSON.parse(\"\")).toThrow();",
-            &gap,
-        ),
-    ] {
+        (CAUGHT, &unknown, &["expect(persist(10)).toBe(\"11\");"]),
+        (WRAPPED, &unknown, &["expect(persist(10)).toBe(\"11\");"]),
+    ];
+    let cases = cases.iter().flat_map(|(persist, expected, bodies)| {
+        bodies.iter().map(move |body| (persist, expected, body))
+    });
+    for (at, (persist, expected, body)) in cases.enumerate() {
         let test = format!(
             "import {{ expect, it }} from \"vitest\";\nimport {{ persist }} from \"../src/persist\";\nconst refuses = (run: () => unknown) => {{ expect(run).toThrow(\"11\"); }};\nit(\"a\", async () => {{ {body} }});\n"
         );
         let finding = finding(
-            label,
+            &format!("throw-{at}"),
             "src/width.ts",
             &[
                 ("src/width.ts", changed),
@@ -615,7 +515,7 @@ fn code_that_only_throws_takes_a_test_that_looks_for_an_error() -> Result<(), St
                 ("test/persist.test.ts", &test),
             ],
         )?;
-        assert_eq!(&finding.class, expected, "{label}");
+        assert_eq!(&finding.class, *expected, "{body}");
     }
     Ok(())
 }

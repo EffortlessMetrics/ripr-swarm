@@ -701,9 +701,12 @@ the finding reads `static_unknown` with reach, observation and discrimination
 unknown, and names the test file and the declaration it uses. A file named
 after the changed module is preferred. A use in a type is no use, and neither
 is a name that a parameter or local of the same declaration hides. A method of
-a class counts when a test calls the method and either that test or the code
-around the tests names the class, as in `beforeEach(() => { s = new S(); })`
-or a `const s = new S()` or `make()` of the file that the test uses.
+a class or object counts when a test takes it from the class or object itself,
+from a value made from it (`s = new S()`, `s = make()`, `s = module.get(S)`,
+`const { s } = setup()`), or from a parameter or loop variable where the test
+or the code around the tests names the class. The same name on another object,
+as in `repo.save` or `new Map().get`, does not count, nor on what a method of
+the made value returns.
 React
 calls the methods of a component class itself, so a use of a class that
 extends `Component` or `PureComponent`, or that has a parent and a `render`
@@ -719,7 +722,8 @@ for a function behind a further module: `ky(url)` says nothing about one
 helper deep inside. The entry is a script file named `index`, `main` or `mod`,
 or one that only tests import; a re-export is no further module. A test
 file does not count when it mocks a module on the way or replaces a name on
-the way with `spyOn`, `replaceProperty`, `stub` or `mock.method`, or when ripr
+the way with `spyOn`, `replaceProperty`, `stub`, `mock.method` or
+`s.save = vi.fn()`, or when ripr
 reads no assertion directly in any of its tests, as with only
 `waitFor(() => { expect(..) })` or supertest's `.expect(200)`; and a module that writes `module.exports` twice exports nothing here.
 These tests do not count either, in the spellings listed here:
@@ -732,6 +736,7 @@ These tests do not count either, in the spellings listed here:
   package, of a module that throws or asserts itself or of an unknown global
   all count as an assertion;
 - one that only looks at a function on the way: `expect(persist).toBeDefined()`,
+  `expect(s.save).toHaveBeenCalled()`, `s.save.mockReturnValue(1)`,
   `expect(api.persist).toBeTypeOf("function")`, `expect(persist).to.exist`,
   `assert.ok(persist)`, `persist.length` or `expectTypeOf(persist(1))`.
   `expect(persist).toThrow()` calls it and counts;
@@ -745,13 +750,16 @@ Code around the tests, such as a hook or a suite, counts. A test that a sibling
 `it.only` excludes, `it.skipIf(true)` and a renamed `it.skip` still count,
 although they do not run. So does a caller that never reaches the function,
 because the walk reads no conditions.
+So does a function that returns an object, whichever member the test calls.
 
 Some code is not followed, and its function keeps `no_static_path`: a member
 picked by a computed name (`formatters[kind](n)`), an object used whole
 (`{ ...base }`), `module.exports = require("./m")` and
 `exports = module.exports = f`, a dynamic `import()`, a statement of a source
 module that declares nothing (`app.get("/", ..)`), a `require` inside a hook,
-a namespace, and a second way to the
+a namespace, an object that a source module makes from the class
+(`export const s = new S()`), one from a helper file of the tests, a function
+of the test file that wraps `s.save(n)`, and a second way to the
 function beside one that the test mocks.
 `const { a } = require("./m")` takes the member `a` of the object the module
 assigns to `module.exports`; a named import of an ES module takes no member of
