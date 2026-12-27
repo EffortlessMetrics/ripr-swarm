@@ -721,7 +721,8 @@ Limits:
   renamed gap ripr still reports is counted as new.
 - `baseline create` accepts a check narrowed by `--exclude`, but this comparison
   does not, and the full check lists the excluded gaps as new, which can hold
-  entries back. `excluded_file_patterns` in `ripr.toml` applies to both.
+  entries back. The file patterns in
+  `ripr.toml` apply to both.
 
 The fifth row is there because a rename, a move or a reformat gives an open gap
 a new id. A gap id that has more open findings than entries counts as a gap with

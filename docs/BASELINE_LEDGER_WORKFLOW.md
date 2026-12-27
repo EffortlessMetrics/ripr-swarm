@@ -352,8 +352,9 @@ An entry whose gap reads as `exposed` also stays while the check reports the sam
 condition as an open gap the baseline does not list: the code may have been
 renamed, with a tested function now under its old name. Run the check without
 `--path` or `--exclude`; a narrowed one is refused. To keep files out of a
-baseline for good, list them under `excluded_file_patterns` in `ripr.toml`
-instead, so both checks leave them out.
+baseline for good, list them in `ripr.toml` instead, so both checks leave them
+out: `generated_file_patterns` under `[languages.rust]`, `excluded_file_patterns`
+under `[languages.python]` or `[languages.typescript]`.
 
 Every other entry stays, and the command says why. A baseline from an older
 ripr, or one that records no build, still loses its fixed gaps. Once every entry
