@@ -12,6 +12,8 @@
 
 use crate::analysis::extract::mask_comments_and_strings;
 
+pub(super) type ExpectedOperandResolver<'a> = dyn Fn(&str) -> Option<String> + 'a;
+
 /// True when `text` names `owner` somewhere other than as a method call head
 /// after a dot (`.owner(`). Comments and string contents are masked.
 pub(super) fn names_owner_outside_asserted_method_calls(text: &str, owner: &str) -> bool {
@@ -31,19 +33,40 @@ pub(super) fn names_owner_outside_asserted_method_calls(text: &str, owner: &str)
         if !whole_word {
             continue;
         }
-        let after = masked[end..].trim_start();
-        let method_head = masked[..start].trim_end().ends_with('.')
-            && (after.starts_with('(') || after.starts_with("::"));
-        if !method_head {
+        if !is_asserted_method_call_head(&masked, start, end) {
             return true;
         }
     }
     false
 }
 
+/// Whether `start..end` names `owner` as the head of a receiver method call
+/// (`.owner(`, `.owner::<T>(`, `.r#owner(`).
+fn is_asserted_method_call_head(masked: &str, start: usize, end: usize) -> bool {
+    let after = masked[end..].trim_start();
+    if !(after.starts_with('(') || after.starts_with("::")) {
+        return false;
+    }
+    let before = masked[..start].trim_end();
+    if before.ends_with('.') {
+        return true;
+    }
+    before
+        .strip_suffix("r#")
+        .is_some_and(|prefix| prefix.trim_end().ends_with('.'))
+}
+
+fn other_operand_has_independent_call(other: &str, owner: &str) -> bool {
+    super::called_names(other).iter().any(|name| name != owner)
+}
+
 /// Whether a method owner's bare name in an assertion can confirm a probe
 /// token equal to that name.
-pub(super) fn method_owner_name_confirms_probe(text: &str, owner: &str) -> bool {
+pub(super) fn method_owner_name_confirms_probe(
+    text: &str,
+    owner: &str,
+    resolve_expected_operand: Option<&ExpectedOperandResolver<'_>>,
+) -> bool {
     if names_owner_outside_asserted_method_calls(text, owner) {
         return true;
     }
@@ -60,7 +83,16 @@ pub(super) fn method_owner_name_confirms_probe(text: &str, owner: &str) -> bool 
     if super::calls_owner(other, owner, false) {
         return false;
     }
-    super::called_names(other).iter().any(|name| name != owner)
+    if other_operand_has_independent_call(other, owner) {
+        return true;
+    }
+    let Some(resolve) = resolve_expected_operand else {
+        return false;
+    };
+    let Some(resolved) = resolve(other.trim()) else {
+        return false;
+    };
+    other_operand_has_independent_call(&resolved, owner)
 }
 
 #[cfg(test)]

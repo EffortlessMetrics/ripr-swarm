@@ -5003,6 +5003,7 @@ fn analyze_related_assertions(
         removed_variant_exit_payload: removed_variant_exit_payload.as_deref(),
         removed_variant_selected: false,
         owner_is_free_function: return_admission.owner_is_free_function,
+        resolve_expected_operand: None,
     };
     let confirm_required = needs_token_confirmation(&probe.family);
     let predicate_family = matches!(probe.family, ProbeFamily::Predicate);
@@ -5655,6 +5656,9 @@ fn analyze_related_assertions(
                             && standard_equality(test, assertion)
                     },
                 ),
+                resolve_expected_operand: Some(&|operand| {
+                    (return_admission.expected_operand_value)(test, operand)
+                }),
                 ..match_context
             };
             let (matched, mut has_token_match) = assertion_matches_probe_detail_with_literals(
@@ -7162,6 +7166,8 @@ struct RevealMatchContext<'a> {
     /// function. Method owners refuse token confirmation from their own name
     /// on the asserted `.owner(` call.
     owner_is_free_function: bool,
+    /// Resolves a name in the expected operand to its bound initializer text.
+    resolve_expected_operand: Option<&'a owner_call_name::ExpectedOperandResolver<'a>>,
 }
 
 /// The field a `field_construction` expression assigns: the identifier
@@ -8414,7 +8420,11 @@ fn assertion_matches_probe_detail_with_literals(
         names_token(text, token, floats, changed_floats)
             && (owner_callee != Some(token)
                 || context.owner_is_free_function
-                || owner_call_name::method_owner_name_confirms_probe(text, token))
+                || owner_call_name::method_owner_name_confirms_probe(
+                    text,
+                    token,
+                    context.resolve_expected_operand,
+                ))
     };
     let token_match = probe_tokens
         .iter()
@@ -8768,6 +8778,7 @@ fn assertion_matches_probe_detail(
             removed_variant_exit_payload: None,
             removed_variant_selected: false,
             owner_is_free_function: false,
+            resolve_expected_operand: None,
         },
         assertion,
         assertion_count,

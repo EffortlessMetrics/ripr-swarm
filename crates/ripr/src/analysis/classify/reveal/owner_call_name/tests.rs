@@ -9,7 +9,7 @@ fn the_asserted_owner_method_call_is_not_a_mention() {
         "assert!(value.capacity() >= 1);",
     ] {
         assert!(
-            !method_owner_name_confirms_probe(text, text_owner(text)),
+            !method_owner_name_confirms_probe(text, text_owner(text), None),
             "{text}"
         );
     }
@@ -17,9 +17,10 @@ fn the_asserted_owner_method_call_is_not_a_mention() {
 
 #[test]
 fn an_independent_call_on_the_other_side_still_confirms_the_owner_name() {
-    assert!(super::method_owner_name_confirms_probe(
+    assert!(method_owner_name_confirms_probe(
         "assert_eq!(stack.len(), count_items(&[1, 2, 3, 4]));",
-        "len"
+        "len",
+        None
     ));
 }
 
@@ -27,7 +28,8 @@ fn an_independent_call_on_the_other_side_still_confirms_the_owner_name() {
 fn both_sides_calling_the_owner_do_not_confirm_from_incidental_names() {
     assert!(!method_owner_name_confirms_probe(
         "assert_eq!(Pair::with(Vec::new(), Vec::new()).capacity(), Pair::with(Vec::new(), Vec::new()).capacity());",
-        "capacity"
+        "capacity",
+        None
     ));
 }
 
@@ -40,6 +42,30 @@ fn a_turbofish_method_call_head_is_not_an_outside_mention() {
 }
 
 #[test]
+fn a_raw_ident_method_call_head_is_not_an_outside_mention() {
+    assert!(!names_owner_outside_asserted_method_calls(
+        "assert_eq!(Pair::with(0, 0).r#capacity(), 0);",
+        "capacity"
+    ));
+}
+
+#[test]
+fn a_bound_expected_with_an_independent_call_still_confirms() {
+    let resolve = |name: &str| {
+        if name == "want" {
+            Some("count_items(&[1, 2, 3, 4])".to_string())
+        } else {
+            None
+        }
+    };
+    assert!(method_owner_name_confirms_probe(
+        "assert_eq!(stack.len(), want);",
+        "len",
+        Some(&resolve)
+    ));
+}
+
+#[test]
 fn an_empty_owner_name_never_confirms() {
     assert!(!names_owner_outside_asserted_method_calls(
         "assert_eq!(x, 0);",
@@ -47,7 +73,8 @@ fn an_empty_owner_name_never_confirms() {
     ));
     assert!(!method_owner_name_confirms_probe(
         "assert_eq!(x.capacity(), 0);",
-        ""
+        "",
+        None
     ));
 }
 

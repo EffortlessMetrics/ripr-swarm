@@ -2770,14 +2770,13 @@ fn pair_capacity_finding(body: &str, old: &str) -> Result<Finding, String> {
 fn a_method_named_like_its_fields_method_reads_agreeing_input_weakly_exposed() -> Result<(), String>
 {
     const OLD: &str = "        self.left.capacity().max(self.right.capacity())";
-    for body in ["assert_eq!(Pair::with(Vec::new(), Vec::new()).capacity(), 0);"] {
-        let finding = pair_capacity_finding(body, OLD)?;
-        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
-        assert_eq!(
-            finding.related_tests[0].miss,
-            Some(ripr::domain::RelatedTestMiss::ObservationUnconfirmed)
-        );
-    }
+    let body = "assert_eq!(Pair::with(Vec::new(), Vec::new()).capacity(), 0);";
+    let finding = pair_capacity_finding(body, OLD)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert_eq!(
+        finding.related_tests[0].miss,
+        Some(ripr::domain::RelatedTestMiss::ObservationUnconfirmed)
+    );
     Ok(())
 }
 
