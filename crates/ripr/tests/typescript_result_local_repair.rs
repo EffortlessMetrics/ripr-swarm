@@ -123,6 +123,10 @@ fn a_result_local_gets_the_boundary_call_or_no_repair() -> Result<(), String> {
             None,
         ),
         (
+            "it('a', async () => { const p = area(2, 3); await expect(p).resolves.toBe(1); });",
+            None,
+        ),
+        (
             "it('a', () => { const { r } = { r: area(2, 3) }; expect(r).toBe(1); });",
             None,
         ),
@@ -160,6 +164,7 @@ fn a_test_without_room_for_a_second_check_gets_no_repair() -> Result<(), String>
         "it('a', () => { return expect(area(2, 3)).toBe(1); });",
         "it('a', () => { const r = area(2, 3); return expect(r).toBe(1); });",
         "it('a', () => { expect.assertions(1); expect(area(2, 3)).toBe(1); });",
+        "beforeEach(() => { expect.assertions(1); });\nit('a', () => { expect(area(2, 3)).toBe(1); });",
     ] {
         assert_eq!(area(test)?, None, "{test}");
     }
@@ -167,6 +172,7 @@ fn a_test_without_room_for_a_second_check_gets_no_repair() -> Result<(), String>
     // the returned value all leave room.
     for test in [
         "it('a', () => { const f = () => { return 2; }; f(); expect(area(2, 3)).toBe(1); });",
+        "it('a', () => { const t = { plan: (n: number) => n }; t.plan(1); expect(area(2, 3)).toBe(1); });",
         "it('a', () => { expect.hasAssertions(); expect(area(2, 3)).toBe(1); });",
         "it('a', () => { return Promise.resolve().then(() => { expect(area(2, 3)).toBe(1); }); });",
     ] {

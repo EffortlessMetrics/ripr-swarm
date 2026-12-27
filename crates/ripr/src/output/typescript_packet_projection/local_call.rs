@@ -74,9 +74,7 @@ pub(super) fn judge_local_call(
             value,
             ..
         } => {
-            // An assertion that unwraps the promise itself (`.resolves`) would
-            // need the matcher the shape does not carry.
-            if Some(callee) != callable || waits_in_matcher(facts.finding) {
+            if Some(callee) != callable {
                 return TargetAssertionShape::Unreachable {
                     shape: placeholder(callee),
                     observed_call,
@@ -95,16 +93,6 @@ pub(super) fn judge_local_call(
         }
         refused => refused,
     }
-}
-
-fn waits_in_matcher(finding: &Finding) -> bool {
-    finding.related_tests.iter().any(|test| {
-        test.oracle.as_deref().is_some_and(|oracle| {
-            [".resolves", ".rejects"]
-                .iter()
-                .any(|wait| oracle.contains(wait))
-        })
-    })
 }
 
 /// #21888: a complete packet would ask for `ser("a")` where the missing check

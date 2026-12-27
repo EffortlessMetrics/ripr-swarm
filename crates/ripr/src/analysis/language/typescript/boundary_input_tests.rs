@@ -1127,6 +1127,7 @@ fn a_keyword_boundary_names_the_argument_it_reads() {
         "  for (const other of ['z']) { value = other; }",
         "  { var value = first; }",
         "  { const value = first; } value = first;",
+        "  if (first) { const k = 'x' as const\n value = k }",
     ] {
         assert_eq!(
             fact(block, old, line, "value == null"),

@@ -1067,7 +1067,11 @@ fn parameter_is_read_only(
 /// block that declares it, or the whole `for (const name of ...) { ... }`. Any
 /// other binding form, and a loop without a block, is `None`.
 fn inner_block_scope(tokens: &[Tok], at: usize) -> Option<std::ops::Range<usize>> {
-    if !matches!(tokens[at.checked_sub(1)?].kind, Kind::Const | Kind::Let) {
+    let keyword = at.checked_sub(1)?;
+    // `'x' as const`, then a line that starts with the name, declares nothing.
+    if !matches!(tokens[keyword].kind, Kind::Const | Kind::Let)
+        || tokens[keyword.checked_sub(1)?].kind == Kind::As
+    {
         return None;
     }
     let open = enclosing_open(tokens, at)?;

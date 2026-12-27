@@ -294,10 +294,10 @@ that ineligibility and remains the sole packet-readiness authority.
   shape only while that call is not shown to miss the comparison. A boundary
   call is derived from it (`expect(area(10, 3))`) only where
   `typescript_repair_file_binding` says the packet's test file binds the name
-  to the owner once, the assertion does not wait through `.resolves` or
-  `.rejects`, and, for another test of the file, the call holds only literals.
-  Otherwise, and where the local holds anything but one whole owner call, the
-  packet fails closed with the boundary placeholder.
+  to the owner once and, for another test of the file, the call holds only
+  literals. Otherwise the packet fails closed with the boundary placeholder. So
+  it does where the local holds anything but one whole owner call, and where the
+  test waits through `.resolves` or `.rejects`.
 
 - **G-H. Refused strong effect observer (#7514).** For `SideEffect` and
   `CallDeletion`, a selected strong oracle whose typed observation state is
@@ -310,8 +310,8 @@ that ineligibility and remains the sole packet-readiness authority.
 
 - **G-I. Room for one more assertion (#22152).** Outside `ErrorPath`, a related
   assertion that is itself returned (`return expect(area(2, 3)).toBe(1);`), or
-  a test that states its number of assertions (`expect.assertions(1)`, a
-  `t.plan(1)`), fails the packet closed: a line added after the first never
+  a test that states its number of assertions (`expect.assertions(1)`, also in a
+  `beforeEach` of the file, or `t.plan(1)`), fails the packet closed: a line added after the first never
   runs, and in the second it turns the test red. The analysis side states this in
   `typescript_oracle_second_check`. `expect.hasAssertions()`, and a block inside
   the returned value, leave room.

@@ -21,13 +21,21 @@ use oxc_span::{GetSpan, Span};
 /// `area(2, 3)`, or `await area(2, 3)`, when the asserted local holds exactly
 /// that call of the owner, called by its own name, by an `alias` or as a
 /// member of an object. Type arguments, casts and parentheses around the call
-/// are left out. Anything else, such as `area(2, 3) + 1`, is `None`.
+/// are left out. Anything else, such as `area(2, 3) + 1`, is `None`. So is any
+/// local of a test that waits through a matcher (`expect(p).resolves`): the
+/// local is then a promise, which `toBe` never equals.
 pub(super) fn observed_local_call(
     test: &TypeScriptTest,
     assertion: &TypeScriptAssertion,
     owner: &TypeScriptOwner,
     aliases: &[String],
 ) -> Option<String> {
+    if [".resolves", ".rejects"]
+        .iter()
+        .any(|wait| test.body_text.contains(wait))
+    {
+        return None;
+    }
     let initializer = observed_local_initializer(test, assertion)?.text;
     // `parse_expression` rejects a top-level `await`.
     let wrapped = format!("async () => ({initializer}\n)");
@@ -108,7 +116,9 @@ pub(super) fn second_check(
     assertion: &TypeScriptAssertion,
     source: Option<&String>,
 ) -> Option<&'static str> {
-    if counts_assertions(&test.body_text) {
+    if counts_assertions(&test.body_text)
+        || source.is_some_and(|source| each_test_counts_assertions(source))
+    {
         return Some("counted");
     }
     let at = assertion.observed_start?;
@@ -126,16 +136,44 @@ pub(super) fn second_check(
     .then_some("returned")
 }
 
+/// The code of `text` without literals, comments and white space.
+fn compact_code(text: &str) -> String {
+    ts_mask_literals_and_comments(text)
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect()
+}
+
+/// `beforeEach(() => { expect.assertions(1); })`, for any test of the file.
+fn each_test_counts_assertions(source: &str) -> bool {
+    if !source.contains("beforeEach") || !source.contains("assertions") {
+        return false;
+    }
+    let code = compact_code(source);
+    code.match_indices("beforeEach(").any(|(at, _)| {
+        let mut depth = 0i32;
+        let end = code[at..].find(|c: char| {
+            depth += i32::from(c == '(') - i32::from(c == ')');
+            c == ')' && depth == 0
+        });
+        end.is_some_and(|end| code[at..at + end].contains("expect.assertions("))
+    })
+}
+
 fn counts_assertions(body: &str) -> bool {
     if !body.contains("assertions") && !body.contains("plan") {
         return false;
     }
-    let code: String = ts_mask_literals_and_comments(body)
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect();
+    let code = compact_code(body);
     code.contains("expect.assertions(")
-        || ["t", "ctx", "context"].iter().any(|context| {
+        || ["t", "tc", "ctx", "context"].iter().any(|context| {
+            // An object of the test's own is not the runner's context.
+            if ["const", "let", "var"]
+                .iter()
+                .any(|keyword| code.contains(&format!("{keyword}{context}=")))
+            {
+                return false;
+            }
             code.match_indices(&format!("{context}.plan("))
                 .any(|(at, _)| {
                     !code[..at]
