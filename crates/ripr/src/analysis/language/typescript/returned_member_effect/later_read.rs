@@ -2,7 +2,6 @@
 //!
 //! A test that calls `toggle` and never reads the `sidebar` it writes passes
 //! with the write deleted. The read has to follow the write.
-//!
 //! The owner side proves where the write can be seen: the ref is made in the
 //! owner from a literal, every use of it is a `.value` in a closure or a
 //! `computed`, and the closure that writes it does not read it later. The test
@@ -1046,6 +1045,7 @@ impl<'a> Visit<'a> for OrderReader<'_, '_> {
             && member.property.name == "value"
             && let Some(key) = self.member(&member.object)
         {
+            self.owner_arguments(&member.object);
             self.visit_expression(&assignment.right);
             self.push(MemberUse::Assign(key));
             return;
@@ -1058,6 +1058,7 @@ impl<'a> Visit<'a> for OrderReader<'_, '_> {
             && member.property.name == "value"
             && let Some(key) = self.member(&member.object)
         {
+            self.owner_arguments(&member.object);
             self.push(MemberUse::Assign(key));
             return;
         }

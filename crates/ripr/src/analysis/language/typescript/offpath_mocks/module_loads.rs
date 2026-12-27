@@ -173,6 +173,7 @@ fn imports_listed_paths(source: &str) -> bool {
             .filter(|value| !value.starts_with("string"))
             .peekable();
         values.peek().is_some()
+            && !source.contains(&format!(".{key} = "))
             && values.all(|value| value.starts_with("\".") || value.starts_with("'."))
     };
     !source.contains("require")
@@ -405,7 +406,7 @@ impl<'a> Project<'a> {
         if !self.manifests.auto_imports(file) {
             return Some(Vec::new());
         }
-        if source.contains("lang=\"pug\"") {
+        if bare_text(source).contains("lang=pug") {
             return None;
         }
         let (exports, components) = self.names.get_or_init(|| {
@@ -562,10 +563,26 @@ fn exported_names(source: &str) -> Vec<String> {
                 (None, Some("default" | "type" | "interface" | "namespace" | "from") | None) => {
                     Vec::new()
                 }
-                (None, Some(name)) => vec![name.to_string()],
+                (None, Some(name)) => more_declarators(rest).chain([name.to_string()]).collect(),
             }
         })
         .collect()
+}
+
+fn bare_text(source: &str) -> String {
+    source.replace(['"', '\'', ' ', '\t'], "")
+}
+
+/// The names after the first in `const a = 0, b = 1`.
+fn more_declarators(rest: &str) -> impl Iterator<Item = String> {
+    let mut depth = 0;
+    rest.char_indices().filter_map(move |(at, ch)| {
+        depth += i32::from("([{".contains(ch)) - i32::from(")]}".contains(ch));
+        let after = (ch == ',' && depth == 0).then(|| rest[at + 1..].trim_start())?;
+        let name = words(after).next()?;
+        let value = after.strip_prefix(name)?.trim_start();
+        value.starts_with(['=', ':']).then(|| name.to_string())
+    })
 }
 
 /// The project files that say which imports are packages, read once each.
@@ -610,7 +627,7 @@ impl Manifests<'_> {
             return false;
         }
         let key = format!("\"{name}\"");
-        self.any_above(importer, "package.json", |text| {
+        let is_dependency = self.any_above(importer, "package.json", |text| {
             text.match_indices(&key).any(|(at, _)| {
                 text[at + key.len()..]
                     .trim_start()
@@ -622,7 +639,25 @@ impl Manifests<'_> {
                             .any(|local| version.starts_with(local))
                     })
             })
-        })
+        });
+        is_dependency && !self.is_aliased(importer, &name)
+    }
+
+    /// Whether a config gives a dependency another place: `lib: '/src/lib.ts'`.
+    fn is_aliased(&self, importer: &Path, name: &str) -> bool {
+        let gives_place = |text: &str| {
+            let text = bare_text(text);
+            text.contains(&format!("find:{name}"))
+                || text.match_indices(&format!("{name}:")).any(|(at, key)| {
+                    let value = &text[at + key.len()..];
+                    let own = ["{", "true", "false", name];
+                    text[..at].ends_with(['{', ',', '\n'])
+                        && !own.iter().any(|own| value.starts_with(own))
+                })
+        };
+        CONFIGS
+            .split(' ')
+            .any(|config| self.any_above(importer, config, gives_place))
     }
 
     /// Whether a bundler or runner config names `specifier`: it may be an alias

@@ -16365,8 +16365,11 @@ fn ts_unread_ref_write(
         .filter(|candidate| candidate.relation.uses_oracle())
         .map(|candidate| candidate.test.file.as_path())
         .collect();
+    // Reading a value with one of these for the write runs code.
+    let conversions = ["valueOf", "toPrimitive", "toString() {"];
+    let converts = |source: &str| conversions.iter().any(|name| source.contains(name));
     // A test the owner's own file holds is in no related file.
-    if place.source.contains("import.meta.vitest") {
+    if place.source.contains("import.meta.vitest") || converts(place.source) {
         return None;
     }
     let unread_in =
@@ -16403,6 +16406,7 @@ fn ts_unread_ref_write(
                                 .iter()
                                 .any(|import| import.source == module)
                     })
+                && !converts(&source)
                 && !names_owner_outside_tests(file, &source, &names, &tests)
                 && tests.iter().all(|test| {
                     let body = ts_mask_literals_and_comments(&test.body_text);

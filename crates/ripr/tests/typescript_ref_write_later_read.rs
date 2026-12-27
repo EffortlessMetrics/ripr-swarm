@@ -104,7 +104,6 @@ fn findings(
 }
 
 const SIDEBAR: &str = r#"import { computed, ref } from 'vue'
-
 export function useSidebar(query: { value: string }) {
   const drawer = ref(false)
   const sidebar = computed<boolean>({
@@ -113,22 +112,18 @@ export function useSidebar(query: { value: string }) {
       drawer.value = value
     },
   })
-
   function toggle() {
     const value = !sidebar.value
     sidebar.value = value
     query.value = String(value)
   }
-
   return { sidebar, toggle }
 }
 "#;
-
 const SETTER_WRITE: &str = "      drawer.value = value\n";
 const TOGGLE_WRITE: &str = "    sidebar.value = value\n";
 
 const COUNT: &str = r#"import { ref } from 'vue'
-
 export function useCount(log: string[]) {
   const count = ref(0)
   const log_ = log
@@ -140,11 +135,9 @@ export function useCount(log: string[]) {
   return { count, bump }
 }
 "#;
-
 const COUNT_WRITE: &str = "    count.value = next\n";
 
 const DIALOG: &str = r#"import { ref } from 'vue'
-
 export function useDialog() {
   const isOpen = ref('no')
   const count = ref(0)
@@ -158,7 +151,6 @@ export function useDialog() {
   return { isOpen, count, close, open }
 }
 "#;
-
 const OPEN_WRITE: &str = "    isOpen.value = 'yes'\n";
 
 fn dialog_test(body: &str) -> String {
@@ -221,6 +213,7 @@ const COUNT_CASES: &str = r#"
 weakly_exposed | read before the write |  | const { count, bump } = useCount(log); expect(count.value).toBe(0); bump() | //
 exposed | read after the call |  | const { count, bump } = useCount(log); bump(); expect(count.value).toBe(2) | //
 exposed | read through the result |  | const state = useCount(log); state.bump(); expect(state.count.value).toBe(2) | //
+exposed | read in the arguments of another write | return { count ==> const other = ref(1); return { other, count | const { count, bump } = useCount(log); bump(); useCount((expect(count.value).toBe(2), log)).other.value = 0 | //
 exposed | the ref itself is handed on |  | const { count, bump } = useCount(log); const seen = count; bump(); expect(seen.value).toBe(2) | //
 exposed | a watcher |  | const { count, bump } = useCount(log); watch(() => count.value, vi.fn(), { flush: 'sync' }); bump() | //
 exposed | a read in a callback |  | const { count, bump } = useCount(log); const read = () => count.value; bump(); expect(read()).toBe(2) | //
@@ -341,6 +334,7 @@ fn a_line_that_is_part_of_a_larger_form_is_not_a_write_of_its_own() -> Result<()
 fn an_edited_write_is_read_in_the_file_it_ran_in() -> Result<(), String> {
     let reader = "    count.value = next\n    log_.push(String(count.value))\n";
     let setter = "  const model = computed({ get: () => 0, set: (value: number) => {\n    count.value = value\n  } })\n  const bump = () => {\n    model.value = 2\n";
+    let logged = COUNT.replace(COUNT_WRITE, reader);
     let (head, tail) = COUNT.split_once("  const bump").ok_or("no bump")?;
     let (_, tail) = tail.split_once(COUNT_WRITE).ok_or("no write")?;
     let redirected = format!("{head}  const other = ref(0)\n{setter}{tail}")
@@ -351,12 +345,7 @@ fn an_edited_write_is_read_in_the_file_it_ran_in() -> Result<(), String> {
         .replace("= 2", "= 3");
     let read = "  const { bump, count } = useCount(log)\n  bump()\n  expect(count.value).toBe(2)\n";
     for (owner, from, to, body) in [
-        (
-            COUNT.replace(COUNT_WRITE, reader),
-            reader,
-            "",
-            "  useCount(log).bump()\n",
-        ),
+        (logged, reader, "", "  useCount(log).bump()\n"),
         (redirected, setter, edited.as_str(), read),
     ] {
         let found = findings(&owner, from, to, &count_test(body), &[])?;
@@ -383,11 +372,13 @@ weakly_exposed | src/one.ts | // Names come from `stores`.
 weakly_exposed | src/one.ts | // require('dotenv').config()
 weakly_exposed | src/one.ts | const code = "import(\"one\")"
 weakly_exposed | src/one.ts | for (const row of [{ path: '../src/one' }]) await import(row.path)
+weakly_exposed | package.json src/help.ts | import { bumped } from 'dep'
 weakly_exposed | vitest.config.ts src/help.ts |
 weakly_exposed | src/pages/one.vue | const pages = import.meta.glob('~/pages/*.vue')
 exposed | test/help.ts | import { bumped } from './help'
 exposed | src/help.ts | for (const row of [{ path: '../src/help' }]) await import(row.path)
 exposed | src/help.ts | for (const row of [{ path: '@/help' }]) await import(row.path)
+exposed | src/one.ts | const row = { path: '../src/one' }; row.path = String(process.env.HELP); await import(row.path)
 exposed | src/help.ts | const name = '../src/help'; await import(name)
 exposed | src/pages/Panel.vue | const pages = import.meta.glob('~/pages/*.vue')
 exposed | src/pages/one.vue | const pages = import.meta.glob('./*.vue')
@@ -404,6 +395,9 @@ exposed | | import Panel from '../src/Panel.vue'
 exposed | package.json | import Panel from './Panel'
 exposed | package.json | import { bumped } from 'lib'
 exposed | vite.config.ts src/kit.ts src/help.ts | import { bumped } from '@app/kit'
+exposed | package.json vite.config.ts src/help.ts | import { bumped } from 'dep'
+exposed | nuxt.config.ts src/components/Panel.vue | const page = "<template lang='pug'>panel"
+exposed | nuxt.config.ts src/composables/two.ts | const seen = useTwo()
 exposed | test/unlisted.test.ts |
 exposed | vitest.setup.ts |
 exposed | nuxt.config.ts src/help.ts | const seen = bumped()
@@ -432,20 +426,20 @@ fn a_test_that_reaches_the_owner_through_other_code_keeps_the_credit() -> Result
         match path.rsplit('/').next() {
             Some("nuxt.config.ts") => "export default defineNuxtConfig({})\n".to_string(),
             Some("package.json") => {
-                r#"{"name":"lib","exports":{".":"./lib.js"},"dependencies":{"lib":"*"}}"#
+                r#"{"name":"lib","exports":{".":"./lib.js"},"dependencies":{"lib":"*","dep":"*"}}"#
                     .to_string()
             }
             Some("vite.config.ts") => {
-                "export default { resolve: { alias: { '@app/kit': '/src/help.ts' } } }\n"
+                "export default { resolve: { alias: { '@app/kit': '/src/help.ts', dep: '/src/help.ts' } } }\n"
                     .to_string()
             }
             Some("vitest.config.ts") => {
                 "export default { test: { setupFiles: [\n// don't: aliases\n`${dir}/src/start.ts`,\n],\ncoverage: { exclude: ['src/help.ts'] } } }\n".to_string()
             }
+            Some("two.ts") => call.replace("const bumped", "const one = 0, useTwo"),
             Some("use-total.ts") => call.replace("const bumped =", "default"),
             Some("Panel.stories.ts") => format!("{call}export const One = {{ play: bumped }}\n"),
-            Some("kit.ts") => "export const kit = 1\n".to_string(),
-            Some("one.ts") => "export const one = 1\n".to_string(),
+            Some("kit.ts" | "one.ts") => "export const one = 1\n".to_string(),
             Some("one.vue") => "<template><p>don't</p></template>\n".to_string(),
             Some(name) if name.ends_with(".vue") => {
                 format!(
@@ -533,6 +527,7 @@ fn a_write_whose_value_may_throw_or_run_code_keeps_the_credit() -> Result<(), St
         r"
       count.value = next.user.id\n =>  | exposed | a member of a value that may lack it | count.value = next ==> try {\n      count.value = next.user.id\n    } catch {\n      log_.push('bad')\n    } | const { bump } = useCount(log); bump() | //
     count.value = size.value\n =>  | exposed | a computed that runs code | const bump = () => {\n    const next = 2\n    count.value = next ==> const size = computed(() => log_.push('size'))\n  const bump = () => {\n    count.value = size.value | const { bump } = useCount(log); bump() | //
+    count.value = +next\n =>  | exposed | a value whose conversion runs code | const next = 2\n    count.value = next ==> const next: any = { valueOf: () => log_.push('v') }\n    count.value = +next | const { bump } = useCount(log); bump() | //
     count.value = next\n =>  | exposed | a function that ran itself before the write | const next = 2 ==> const next = 2\n    if (log_.length > 9) bump()\n    log_.push(String(count.value)) | const { bump } = useCount(log); bump() | //
     count.value = size.value + 1\n =>  | weakly_exposed | a value read from another ref | const bump = () => {\n    const next = 2\n    count.value = next ==> const size = ref<number>(1)\n  const bump = () => {\n    count.value = size.value + 1 | const { bump } = useCount(log); bump() | //",
     )
