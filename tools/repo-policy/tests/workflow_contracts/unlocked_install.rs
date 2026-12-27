@@ -79,7 +79,12 @@ case "$1" in
       read -r _ _ _ _ group _ < /proc/$$/stat
       /bin/sleep 1
       state=
-      until [ "$state" = S ]; do read -r _ _ state _ < "/proc/$group/stat"; done
+      until [ "$state" = S ]; do
+        # A step that ended early leaves timeout exited, unreaped while this
+        # stub holds its output pipe. Exit so the assertions can report it.
+        read -r _ _ state _ < "/proc/$group/stat" || exit 70
+        [ "$state" != Z ] || exit 70
+      done
       kill -ALRM "$group"
       exec /bin/sleep 90
     fi

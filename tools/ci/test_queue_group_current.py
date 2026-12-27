@@ -16,8 +16,6 @@ ACTION = ROOT / ".github/actions/queue-group-current/action.yml"
 REPOSITORY = "EffortlessMetrics/ripr-swarm"
 API = "https://api.github.com/repos/" + REPOSITORY
 SUITE = Path(tempfile.mkdtemp(prefix="ripr-queue-current-controls-"))
-# Seconds only a hung child reaches. It is not a speed limit (#11602).
-HANG_GUARD = 60
 BOUNDARIES = {
     ".github/workflows/routed-rust.yml": (
         "Doc/spec gates (full precommit table)",
@@ -131,6 +129,10 @@ def phase_guard(workflow, phase):
             raise AssertionError("phase guard cannot be conditionally skipped or ignored")
         return actual_guard()
     return ": # No guard is installed at this production boundary."
+
+
+# Seconds only a hung child reaches. It is not a speed limit (#11602).
+HANG_GUARD = 60
 
 
 class Fixture:
