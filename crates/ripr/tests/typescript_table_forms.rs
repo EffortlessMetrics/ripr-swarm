@@ -25,9 +25,9 @@ fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String>
     fs::write(&path, contents).map_err(|error| format!("write {}: {error}", path.display()))
 }
 
-/// The class of `n > 50` becoming `n >= 50` in `free`, tested by `tests`. Only
-/// a test at 50 tells the versions apart.
-fn class_of(tests: &str) -> Result<String, String> {
+/// The finding for `n > 50` becoming `n >= 50` in `free`, tested by `tests`.
+/// Only a test at 50 tells the versions apart.
+fn finding_of(tests: &str) -> Result<Value, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "ripr-ts-table-forms-{}-{}",
@@ -82,6 +82,11 @@ fn class_of(tests: &str) -> Result<String, String> {
     else {
         return Err(format!("expected one finding: {report}"));
     };
+    Ok(finding.clone())
+}
+
+fn class_of(tests: &str) -> Result<String, String> {
+    let finding = finding_of(tests)?;
     finding["classification"]
         .as_str()
         .map(str::to_string)
@@ -136,6 +141,45 @@ fn a_describe_each_table_is_read_row_by_row() -> Result<(), String> {
 }
 
 #[test]
+fn a_local_with_the_name_of_a_row_value_is_read_as_the_local() -> Result<(), String> {
+    // Both fail on the old version whatever the row holds.
+    for tests in [
+        "describe.each([['a', 1]])('%s', (s, n) => {\n  it('reads', () => { const s = 50; expect(free(s)).toBe(true); });\n});",
+        "describe.each([[1, 2]])('%d', (n, m) => {\n  it('reads', () => { const n = 50; expect(free(n)).toBe(true); });\n});",
+    ] {
+        assert_eq!(class_of(tests)?, "exposed", "{tests}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_rewritten_table_moves_no_line() -> Result<(), String> {
+    // Two import lines come first.
+    for (tests, expected) in [
+        (
+            "it.each`\n n | want\n ${\n 50\n } | ${true}\n`('row', ({ n, want }) => { expect(free(n)).toBe(want); });\nit('after', () => { expect(free(50)).toBe(true); });",
+            [("row", 3), ("after", 9)],
+        ),
+        (
+            "describe.each([\n  [50, true],\n])('%d', (\n  n,\n  want,\n) => {\n  it('row', () => { expect(free(n)).toBe(want); });\n});\nit('after', () => { expect(free(50)).toBe(true); });",
+            [("%d row", 9), ("after", 11)],
+        ),
+    ] {
+        let finding = finding_of(tests)?;
+        let related = finding["related_tests"].as_array().ok_or("no tests")?;
+        for (name, line) in expected {
+            assert!(
+                related
+                    .iter()
+                    .any(|test| test["name"] == name && test["line"] == line),
+                "{name} at {line}: {related:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn a_suite_that_may_change_a_row_keeps_no_credit() -> Result<(), String> {
     // Every one of these passes on both versions: the test never reads 50.
     for tests in [
@@ -155,6 +199,8 @@ fn a_table_that_runs_no_test_earns_nothing() -> Result<(), String> {
     for tests in [
         format!("it.skip.each`\n  n | want\n  ${{50}} | ${{true}}\n`{call}"),
         format!("it.each`\n  n | want\n`{call}"),
+        // Vitest leaves the tab in the key, so `n` is undefined.
+        format!("it.each`\n  n\t| want\n  ${{50}} | ${{true}}\n`{call}"),
         // One cell is missing.
         format!("it.each`\n  n | want\n  ${{50}}\n`{call}"),
         "describe.skip.each([[50, true]])('%d', (n, want) => {\n  it('reads', () => { expect(free(n)).toBe(want); });\n});".to_string(),

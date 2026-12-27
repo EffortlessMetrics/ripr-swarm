@@ -24,15 +24,18 @@
 //! - anything but a plain test with a literal title names a row value (a hook,
 //!   a `const`, a helper, or a test with a parameter or table of its own);
 //! - the suite writes a row or hands a row object on, or a row holds more than
-//!   plain literals, so that one test could change what the next one reads.
+//!   plain literals, so that one test could change what the next one reads;
+//! - the suite declares a row value's name again, which would clash with the
+//!   parameter once it moves to the test.
 
 use super::tests_extract::{
     byte_preserving_code_mask, file_is_opaque, identifier_occurrences, runtime_expression,
 };
+use oxc_allocator::Vec as ArenaVec;
 use oxc_ast::ast::{
-    Argument, ArrayExpression, BindingPattern, CallExpression, Expression, FormalParameters,
-    IdentifierReference, ImportDeclaration, ObjectPropertyKind, Program, Statement,
-    StaticMemberExpression, TaggedTemplateExpression,
+    Argument, ArrayExpression, BindingIdentifier, BindingPattern, CallExpression, Expression,
+    FormalParameters, IdentifierReference, ImportDeclaration, ObjectPropertyKind, Program,
+    Statement, StaticMemberExpression, TaggedTemplateExpression,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::{GetSpan, Span};
@@ -42,6 +45,7 @@ use std::ops::Range;
 const TABLE_RUNNERS: [&str; 2] = ["vitest", "@jest/globals"];
 const MAX_SUITE_TESTS: usize = 64;
 const MAX_TABLE_BYTES: usize = 8 * 1024;
+const MAX_TABLE_COLUMNS: usize = 64;
 
 type Edit = (Range<usize>, String);
 
@@ -204,6 +208,9 @@ impl Forms<'_> {
         let (header, separators) = quasis.split_first()?;
         let (tail, separators) = separators.split_last()?;
         let keys: Vec<&str> = header.trim().split('|').map(str::trim).collect();
+        if keys.len() > MAX_TABLE_COLUMNS {
+            return None;
+        }
         let plain = |key: &&str| {
             key.is_ascii() && oxc_syntax::identifier::is_identifier_name(key) && *key != "__proto__"
         };
@@ -211,6 +218,8 @@ impl Forms<'_> {
         let cells = &tagged.quasi.expressions;
         if !keys.iter().all(plain)
             || repeated
+            // Vitest strips only spaces, so a tab stays in the row's key.
+            || header.trim_start().contains('\t')
             || !header.trim_end_matches([' ', '\t']).ends_with('\n')
             || !tail.trim().is_empty()
             || cells.len() % keys.len() != 0
@@ -218,6 +227,7 @@ impl Forms<'_> {
             return None;
         }
         let breaks = |text: &str| "\n".repeat(text.matches('\n').count());
+        let between = |from: u32, to: u32| Some(breaks(self.text(Span::new(from, to))?));
         let mut table = format!("([{}", breaks(header));
         for (at, cell) in cells.iter().enumerate() {
             let column = at % keys.len();
@@ -229,18 +239,24 @@ impl Forms<'_> {
                 return None;
             }
             let value = self.text(cell.span())?;
+            // Line breaks inside `${ .. }` around the value.
+            let opened = tagged.quasi.quasis.get(at)?.span.end;
+            let closed = tagged.quasi.quasis.get(at + 1)?.span.start;
+            let before = between(opened, cell.span().start)?;
+            let after = between(cell.span().end, closed)?;
             let value = if matches!(cell, Expression::SequenceExpression(_)) {
                 format!("({value})")
             } else {
                 value.to_string()
             };
             table.push_str(if column == 0 { "{ " } else { " " });
-            table.push_str(&format!("{}: {value}", keys[column]));
+            table.push_str(&format!("{}: {before}{value}{after}", keys[column]));
             table.push_str(if last { " }," } else { "," });
             table.push_str(&breaks(separator));
         }
         table.push_str("])");
-        Some(table)
+        let lines = |text: &str| text.matches('\n').count();
+        (lines(&table) == lines(self.text(tagged.quasi.span)?)).then_some(table)
     }
 
     /// The edits that move the table of `describe.each(table)(title, callback)`
@@ -264,7 +280,8 @@ impl Forms<'_> {
         let Expression::ArrayExpression(rows) = runtime_expression(table.as_expression()?) else {
             return None;
         };
-        let (params, statements) = suite_callback(callback)?;
+        let (params, body) = suite_callback(callback)?;
+        let statements = body.as_slice();
         if params.items.is_empty() {
             return None;
         }
@@ -281,6 +298,14 @@ impl Forms<'_> {
                 names.iter().any(|known| known == name)
             })
         {
+            return None;
+        }
+        let mut declared = DeclaredAgain {
+            names: &names,
+            found: false,
+        };
+        declared.visit_statements(body);
+        if declared.found {
             return None;
         }
         let whole_row = |name: &str| {
@@ -384,7 +409,7 @@ impl Forms<'_> {
             "describe" => {
                 let (params, inner) = suite_callback(callback)?;
                 (params.items.is_empty() && params.rest.is_none())
-                    .then_some(SuiteMember::Suite(inner))
+                    .then_some(SuiteMember::Suite(inner.as_slice()))
             }
             "it" | "test" => {
                 let params = match callback {
@@ -438,16 +463,13 @@ struct SuiteTest {
 /// body.
 fn suite_callback<'c, 'a>(
     callback: &'c Argument<'a>,
-) -> Option<(&'c FormalParameters<'a>, &'c [Statement<'a>])> {
+) -> Option<(&'c FormalParameters<'a>, &'c ArenaVec<'a, Statement<'a>>)> {
     match callback {
         Argument::ArrowFunctionExpression(arrow) if !arrow.r#async && !arrow.expression => {
-            Some((&arrow.params, arrow.body.statements.as_slice()))
+            Some((&arrow.params, &arrow.body.statements))
         }
         Argument::FunctionExpression(function) if !function.r#async && !function.generator => {
-            Some((
-                &function.params,
-                function.body.as_ref()?.statements.as_slice(),
-            ))
+            Some((&function.params, &function.body.as_ref()?.statements))
         }
         _ => None,
     }
@@ -499,6 +521,21 @@ fn rows_hold_objects(rows: &ArrayExpression<'_>) -> bool {
             .map(runtime_expression)
             .is_some_and(|row| matches!(row, Expression::ObjectExpression(_)))
     })
+}
+
+/// Finds a declaration that spells one of `names`.
+struct DeclaredAgain<'n> {
+    names: &'n [String],
+    found: bool,
+}
+
+impl<'a> Visit<'a> for DeclaredAgain<'_> {
+    fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
+        self.found |= self
+            .names
+            .iter()
+            .any(|name| name.as_str() == id.name.as_str());
+    }
 }
 
 /// Finds a use of a row object other than reading one of its fields.
