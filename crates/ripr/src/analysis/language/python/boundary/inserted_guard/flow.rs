@@ -481,7 +481,8 @@ impl Flow<'_> {
             if self.result || self.ended {
                 return;
             }
-            if !binds_a_constant(stmt) {
+            // A `try` fails where a statement inside it does.
+            if !binds_a_constant(stmt) && !matches!(stmt, Stmt::Try(_)) {
                 self.caught.extend(self.changed.iter().cloned());
             }
             self.walruses(stmt);
