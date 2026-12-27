@@ -761,7 +761,7 @@ fn classify_with_owner(
     match moved_threshold {
         Some(super::classify::MovedThreshold::ReadAt(mut stand_in)) => {
             stand_in.family = probe.family.clone();
-            context.moved_threshold_probe = Some(stand_in);
+            context.moved_threshold_probe = Some(*stand_in);
         }
         Some(super::classify::MovedThreshold::NoInputDiffers) => {
             context.moved_threshold_agrees = true;

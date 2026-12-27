@@ -4545,7 +4545,7 @@ pub(super) fn moved_limit_inputs(
 /// What a moved threshold's boundary is read from.
 pub(in crate::analysis) enum MovedThreshold {
     /// The comparison at an input where the two versions differ.
-    ReadAt(Probe),
+    ReadAt(Box<Probe>),
     /// The branches the comparison picks between return the same value at
     /// every input it now decides differently (`if n >= 11 { return 10; } n`
     /// moved from 10), so no input tells the versions apart (#20308).
@@ -4611,7 +4611,7 @@ pub(in crate::analysis) fn moved_threshold_boundary_probe(
         .unwrap_or(named);
     let mut stand_in = probe.clone();
     stand_in.expression = moved.comparison_at(value);
-    Some(MovedThreshold::ReadAt(stand_in))
+    Some(MovedThreshold::ReadAt(Box::new(stand_in)))
 }
 
 #[allow(
