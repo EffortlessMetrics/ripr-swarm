@@ -558,9 +558,10 @@ impl UnseenReachNames {
         .unwrap_or(0)
     }
 
-    /// Whether some file pulls in docs the index did not read.
-    pub(super) fn reads_external_docs(&self) -> bool {
-        self.external_docs
+    /// Whether some source that can name a function was not read: docs a file
+    /// pulls in, or an include fragment refused at `HEAD`.
+    pub(super) fn has_unread_source(&self) -> bool {
+        self.external_docs || self.fragment_refused
     }
 }
 

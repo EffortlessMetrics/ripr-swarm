@@ -23,6 +23,11 @@ impl Repo {
     /// `test` in `tests/t.rs` and `fragment` in `tests/tw.in` are committed
     /// first; the last commit changes the owner.
     fn create(test: &str, fragment: &str) -> Result<Self, String> {
+        Self::create_beside("", test, fragment)
+    }
+
+    /// [`Self::create`] with `callers` beside the owner in `src/lib.rs`.
+    fn create_beside(callers: &str, test: &str, fragment: &str) -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
             "ripr-committed-include-21828-{}-{}",
@@ -33,7 +38,7 @@ impl Repo {
         let repo = Self(root);
         repo.write("Cargo.toml", MANIFEST)?;
         repo.write("README.md", "fx\n")?;
-        repo.write("src/lib.rs", LIB_OLD)?;
+        repo.write("src/lib.rs", &format!("{LIB_OLD}{callers}"))?;
         repo.write("tests/t.rs", test)?;
         repo.write("tests/tw.in", fragment)?;
         repo.git(&["-c", "init.templateDir=", "init", "-q"])?;
@@ -43,7 +48,7 @@ impl Repo {
         repo.git(&["config", "core.autocrlf", "false"])?;
         repo.git(&["add", "-A"])?;
         repo.git(&["commit", "-qm", "base"])?;
-        repo.write("src/lib.rs", LIB_NEW)?;
+        repo.write("src/lib.rs", &format!("{LIB_NEW}{callers}"))?;
         repo.git(&["commit", "-qam", "scale"])?;
         Ok(repo)
     }
@@ -170,6 +175,18 @@ fn an_untracked_fragment_is_refused_not_read() -> Result<(), String> {
         assert_class(&repo, "--committed", "weakly_exposed", "untracked fragment")?;
     }
     Ok(())
+}
+
+/// #21356 reads an owner whose callers no test runs as having no path.
+/// A refused fragment may be what runs such a caller.
+#[test]
+fn a_refused_fragment_may_run_the_only_caller() -> Result<(), String> {
+    let caller = "pub fn twice(n: u32) -> u32 { scale(n) * 2 }\n";
+    let repo = Repo::create_beside(caller, THROUGH_FRAGMENT, INERT)?;
+    assert_class(&repo, "--committed", "no_static_path", "committed fragment")?;
+    repo.git(&["rm", "-q", "--cached", "tests/tw.in"])?;
+    repo.git(&["commit", "-q", "--amend", "-m", "scale, no fragment"])?;
+    assert_class(&repo, "--committed", "weakly_exposed", "refused fragment")
 }
 
 #[test]
