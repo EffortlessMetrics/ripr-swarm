@@ -395,6 +395,40 @@ fn no_start_when_the_named_check_cannot_tell_the_versions_apart() -> Result<(), 
             ..Case::default()
         },
     )?;
+    for (label, new, second) in [
+        (
+            "an f-string",
+            NEW,
+            "TypeError(\"width is \" f\"below zero\")",
+        ),
+        (
+            "two lines with a comment",
+            NEW,
+            "TypeError(\n            \"width is \"  # keep\n            \"below zero\"\n        )",
+        ),
+        ("an escape", NEW, "TypeError(\"width\\x20is below zero\")"),
+        ("a sum", NEW, "TypeError(\"width is \" + \"below zero\")"),
+        (
+            "an escape that a dot matches",
+            "raise TypeError(\"width.is below zero\")",
+            "TypeError(\"width\\x20is below zero\")",
+        ),
+    ] {
+        let two = |first: &str| {
+            guarded(first).replace(
+                "    return",
+                &format!("    if h < 0:\n        raise {second}\n    return"),
+            )
+        };
+        refuses(
+            &format!("a second raise shows the message through {label}"),
+            &Case {
+                base: two(OLD),
+                head: two(new),
+                ..Case::default()
+            },
+        )?;
+    }
     refuses(
         "the check moved here from a helper",
         &Case {

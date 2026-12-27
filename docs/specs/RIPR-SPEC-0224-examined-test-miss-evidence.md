@@ -728,7 +728,8 @@ finding only when all of these hold:
   added import, so an input that reaches
   it now reached the old one. The old exception was an untouched builtin that
   the new class does not cover, or that showed other literal text. The message
-  stands in no other place in the workspace's Python files. An added `raise`,
+  stands in no other place in the workspace's Python files, also not spelled
+  with an f-string, an escape or a sum of literals. An added `raise`,
   a changed condition or any other production edit refuses: Python or a helper
   may have raised the same error for that input;
 - no test ripr can read checks it already. Every use of the owner, and of each

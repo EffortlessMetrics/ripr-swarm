@@ -201,6 +201,8 @@ fn named_check(missing: &str) -> Option<(&str, &str)> {
     let plain = !message.contains([
         '"', '\'', '\\', '^', '$', '*', '+', '?', '{', '}', '[', ']', '|', '(', ')',
     ]) && message.chars().all(|ch| ch.escape_debug().count() == 1);
+    // Two leading dots match before almost every text, also the message's own.
+    let plain = plain && !message.starts_with("..");
     (plain && message.trim() == message && message.chars().count() >= SHORTEST_MESSAGE)
         .then_some((class, message))
 }
@@ -539,7 +541,15 @@ fn fails_before_the_edit(
         .values()
         .map(|source| occurrences(source, message))
         .sum();
-    if occurrences(&owner_text(raise.owner, source), message) != 1 || everywhere != 1 {
+    let here = (raise.owner.file.as_path(), raise.line);
+    if occurrences(&owner_text(raise.owner, source), message) != 1
+        || everywhere != 1
+        || raise
+            .unnamed_uses
+            .another_text(raise.sources, here, message, |text| {
+                occurrences(text, message) > 0
+            })
+    {
         return false;
     }
     let Some(old_text) = raise.old_text else {
@@ -693,7 +703,7 @@ fn owner_text(owner: &PythonOwner, source: &str) -> String {
 }
 
 /// How often `text` can show `message`. Quotes and white space are dropped
-/// from both, so a message split over adjacent literals counts. A `.` in the
+/// from both, so a message split over adjacent plain literals counts. A `.` in the
 /// message stands for any character, as in a pattern, also for a dropped one.
 fn occurrences(text: &str, message: &str) -> usize {
     let dropped = |ch: char| ch.is_whitespace() || matches!(ch, '"' | '\'' | '\\');

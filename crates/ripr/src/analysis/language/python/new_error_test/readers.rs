@@ -136,13 +136,50 @@ fn is_hook(name: &str) -> bool {
 /// What the workspace says about uses that no name shows. It is the same for
 /// every function, so a run reads it once.
 #[derive(Default)]
-pub(in super::super) struct UnnamedUses(OnceCell<Option<Vec<PathBuf>>>);
+pub(in super::super) struct UnnamedUses {
+    unread: OnceCell<Option<Vec<PathBuf>>>,
+    texts: OnceCell<Texts>,
+}
+
+/// The texts the Python code holds, each with its file and first line, and
+/// the files that could not be parsed.
+#[derive(Default)]
+struct Texts {
+    texts: Vec<(PathBuf, usize, String)>,
+    unparsed: Vec<PathBuf>,
+}
 
 impl UnnamedUses {
+    /// Whether a text other than the one on `line` of `file` may read as
+    /// `shows` wants. The code can spell it in another way than the raise: in
+    /// two literals, one an f-string or a comment between them, or with an
+    /// escape.
+    pub(super) fn another_text(
+        &self,
+        sources: &HashMap<PathBuf, String>,
+        (file, line): (&Path, usize),
+        message: &str,
+        shows: impl Fn(&str) -> bool,
+    ) -> bool {
+        let read = self.texts.get_or_init(|| Texts::read(sources));
+        let longest_word = message
+            .split(|ch: char| !ch.is_alphanumeric())
+            .max_by_key(|word| word.len())
+            .unwrap_or_default();
+        read.texts
+            .iter()
+            .any(|(at, start, text)| (at != file || *start != line) && shows(text))
+            || read.unparsed.iter().any(|file| {
+                sources
+                    .get(file)
+                    .is_none_or(|source| source.contains(longest_word))
+            })
+    }
+
     /// The Python files that were not analyzed, or `None` when a use may exist
     /// that names no function.
     fn unread_files(&self, root: &Path, sources: &HashMap<PathBuf, String>) -> Option<&[PathBuf]> {
-        self.0
+        self.unread
             .get_or_init(|| {
                 let unnamed = sources
                     .iter()
@@ -153,6 +190,41 @@ impl UnnamedUses {
                 unread_python(root, sources)
             })
             .as_deref()
+    }
+}
+
+impl Texts {
+    fn read(sources: &HashMap<PathBuf, String>) -> Self {
+        let mut read = Self::default();
+        for (file, source) in sources {
+            let Ok(Mod::Module(module)) = parse_module_result(file, source) else {
+                read.unparsed.push(file.clone());
+                continue;
+            };
+            let lines = SourceText::new(source);
+            visit_exprs_in_statements(&module.body, &mut |expr| {
+                if let Some(text) = text_of(expr) {
+                    let line = line_for_range_start(&lines, expr.range());
+                    read.texts.push((file.clone(), line, text));
+                }
+            });
+        }
+        read
+    }
+}
+
+/// The text `expr` spells, with nothing where an f-string puts a value.
+fn text_of(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Constant(constant) => match &constant.value {
+            Constant::Str(text) => Some(text.clone()),
+            _ => None,
+        },
+        Expr::JoinedStr(joined) => Some(joined.values.iter().filter_map(text_of).collect()),
+        Expr::BinOp(sum) if matches!(sum.op, ast::Operator::Add) => {
+            Some(text_of(&sum.left)? + &text_of(&sum.right)?)
+        }
+        _ => None,
     }
 }
 
