@@ -3309,15 +3309,19 @@ read it, and the finding stayed weak after a correct test was added. The
 finding is witnessed when, for one strict exact assertion (`toBe`, `toEqual`
 or `toStrictEqual`, not negated) on the whole result of an owner call:
 
-- the added `if` has no `else` and is a statement of the owner's body, nothing
-  before it can return or throw, and its condition holds for the literal
-  arguments;
+- the added `if` has no `else` and is a statement of the owner's body, the call
+  can reach no written `return` or `throw` before it, and its condition holds
+  for the arguments, which are literals or the test's own literal constants;
 - its block returns exactly the asserted literal;
 - no exit of the function before the change can give that literal;
 - no other exit of the changed function can give it either, so the assertion
   would not hold with the guard deleted;
 - the assertion runs whenever its test runs: not under a condition, after a
-  possible early return, or inside a `try`.
+  possible early return, or inside a `try`, and a `test.each` table read from a
+  variable must be one whose rows ripr reads.
+
+An error thrown by a function the owner calls is not read. A test that meets one
+fails on the changed code, so it does not hide a gap.
 
 An exit is ruled out by its exact value, by a literal beginning or end that the
 asserted string does not have, or by its type. For `return protocol + input`
@@ -3326,7 +3330,7 @@ called with `("data:x", "https://")`, every result begins with `https://`, so
 stays `weakly_exposed`. The end of a body that can be reached gives
 `undefined`. One exit that cannot be ruled out grants nothing. The owner must be
 a synchronous, non-generator function or arrow function, declared once and
-exported under its own name. A parameter that is written or shadowed where an
+not exported under another's name or reassigned. A parameter that is written or shadowed where an
 exit reads it is unknown, and a module that names `String.prototype` is not
 read. A guard with a parsed comparison (`length > 5`) keeps the boundary rules.
 
@@ -6342,8 +6346,8 @@ keys); do not take the next number.
   literal-load controls that stay `exposed`.
 
 - #12459 (added guard):
-  `crates/ripr/tests/typescript_added_guard.rs` runs `ripr check` on 18
-  credited guards and 34 withheld ones, one owner and one test each. The
+  `crates/ripr/tests/typescript_added_guard.rs` runs `ripr check` on 20
+  credited guards and 39 withheld ones, one owner and one test each. The
   withheld rows are tests that pass on both versions, fail on both, would pass
   with the guard deleted, or state no exact value;
   `fixtures/typescript_added_string_guard_pinned` and

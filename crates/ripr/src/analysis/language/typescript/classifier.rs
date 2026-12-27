@@ -12286,11 +12286,15 @@ fn classify_resolved_owner_once(
             workspace_root,
         )
         .or_else(|| {
+            // A line with an old version replaces a guard; it adds none.
+            let module = context
+                .changed_module
+                .as_deref()
+                .filter(|_| old_line_text.is_none())?;
             super::added_guard_witness::ts_added_guard_observer_index(
-                context.changed_module.as_deref(),
+                module,
                 line,
                 line_text,
-                old_line_text,
                 owner,
                 related_candidates,
                 alias_map,

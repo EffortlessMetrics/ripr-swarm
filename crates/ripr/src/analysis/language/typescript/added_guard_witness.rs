@@ -7,8 +7,8 @@
 //! `expect(withProtocol("data:x", "https://")).toBe("data:x")` when all of
 //! these hold for that call:
 //!
-//! 1. The guard is a statement of the body, nothing before it can return, and
-//!    its condition holds for the literal arguments.
+//! 1. The guard is a statement of the body, nothing before it is a `return`
+//!    or `throw` the call can reach, and its condition holds for the literal arguments.
 //! 2. The guard's block returns exactly the asserted literal.
 //! 3. No exit of the function before the change can return that literal, so
 //!    the assertion fails there. `exits` decides this per `return`.
@@ -24,7 +24,7 @@
 
 use super::*;
 use crate::analysis::diff::{ChangedFile, ChangedLine};
-use exits::{Known, Reader, literal};
+use exits::{Known, Reader, is_reassigned, literal};
 use test_run::Place;
 
 mod exits;
@@ -75,18 +75,15 @@ struct Pin {
 /// The position in `candidates` of the first test whose exact assertion holds
 /// only because of the guard that `line` adds.
 pub(super) fn ts_added_guard_observer_index(
-    module: Option<&ChangedModule>,
+    module: &ChangedModule,
     line: usize,
     line_text: &str,
-    old_line_text: Option<&str>,
     owner: &TypeScriptOwner,
     candidates: &[TypeScriptRelatedCandidate<'_>],
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> Option<usize> {
-    let module = module?;
-    if old_line_text.is_some()
-        || !opens_if(line_text)
+    if !opens_if(line_text)
         || !matches!(
             owner.owner_kind,
             OwnerKind::Function | OwnerKind::ArrowFunction
@@ -126,6 +123,12 @@ pub(super) fn ts_added_guard_observer_index(
             };
             let new = parse(allocator.alloc_str(new_source))?;
             let old = parse(old_source)?;
+            if [&new, &old]
+                .iter()
+                .any(|program| is_reassigned(program, &name))
+            {
+                return None;
+            }
             pins.into_iter()
                 .find(|pin| {
                     holds_only_with_guard(pin, &name, line, &old, &new, allocator)
@@ -157,24 +160,23 @@ fn holds_only_with_guard(
         let expression = Parser::new(allocator, text, SourceType::ts())
             .parse_expression()
             .ok()?;
-        literal(&expression, text)
+        literal(&expression, text).or_else(|| match &expression {
+            Expression::Identifier(id) => {
+                pin.place
+                    .constant(id.name.as_str(), &pin.test_file, allocator)
+            }
+            _ => None,
+        })
     };
     let Some(expected) = known(&pin.expected) else {
         return false;
     };
     let arguments: Vec<Option<Known>> = pin.arguments.iter().map(|text| known(text)).collect();
     let read = |program, until| Reader::new(program, name, &arguments, until);
-    let (Some(before), Some(after)) = (read(old, None), read(new, None)) else {
+    let Some(after) = read(new, None) else {
         return false;
     };
-    let guard = after
-        .statements()
-        .iter()
-        .find_map(|statement| match statement {
-            Statement::IfStatement(guard) if after.line_of(guard.span.start) == line => Some(guard),
-            _ => None,
-        });
-    let Some(guard) = guard.filter(|guard| guard.alternate.is_none()) else {
+    let Some(guard) = after.guard_on(line) else {
         return false;
     };
     // `s = s.trim()` after the guard does not change what the guard reads.
@@ -183,8 +185,8 @@ fn holds_only_with_guard(
             && entry
                 .sole_value(&guard.consequent)
                 .is_some_and(|value| value.is_same(&expected))
-    }) && before.never_returns(&expected, None)
-        && after.never_returns(&expected, Some(guard.span.start))
+    }) && after.never_returns(&expected, Some(guard.span.start))
+        && read(old, None).is_some_and(|before| before.never_returns(&expected, None))
 }
 
 /// The strict assertions of one related test on the whole result of a direct

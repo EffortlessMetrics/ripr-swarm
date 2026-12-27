@@ -206,6 +206,23 @@ const NOTICED: &[Row] = &[
  }"#,
         DATA,
     ),
+    (
+        "constants in the test",
+        r#" export function f(s: string, p: string) {
++  if (s.startsWith("data:")) return s;
+   return p + s;
+ }"#,
+        r#"test("d", () => { const u = "data:x"; const base = "https://"; expect(f(u, base)).toBe(u); });"#,
+    ),
+    (
+        "a length test before the guard",
+        r#" export function f(s: string, p: string) {
+   if (s.length === 0) return s;
++  if (s.startsWith("data:")) return s;
+   return p + s;
+ }"#,
+        DATA,
+    ),
 ];
 
 /// The test passes on both versions, fails on both, would still pass with the
@@ -561,6 +578,48 @@ const NOT_SHOWN: &[Row] = &[
    return p + s;
  }"#,
         r#"test("d", () => { try { expect(f("data:x", "https://")).toBe("data:x"); } catch {} });"#,
+    ),
+    (
+        "a constant that is another name in a block",
+        r#" export function f(s: string, p: string) {
++  if (s.startsWith("data:")) return s;
+   return p + s;
+ }"#,
+        r#"test("d", () => { const u = "data:x"; const p = "https://"; { const p = ""; expect(f(u, p)).toBe(u); } });"#,
+    ),
+    (
+        "a length test that ends the call",
+        r#" export function f(s: string, p: string) {
+   if (s.length > 2) return s;
++  if (s.startsWith("data:")) return s;
+   return p + s;
+ }"#,
+        DATA,
+    ),
+    (
+        "an empty table in a variable",
+        r#" export function f(s: string, p: string) {
++  if (s.startsWith("data:")) return s;
+   return p + s;
+ }"#,
+        r#"const rows: string[] = []; test.each(rows)("d", () => { expect(f("data:x", "https://")).toBe("data:x"); });"#,
+    ),
+    (
+        "a test that skips itself",
+        r#" export function f(s: string, p: string) {
++  if (s.startsWith("data:")) return s;
+   return p + s;
+ }"#,
+        r#"test("d", (c) => { c["skip"](); expect(f("data:x", "https://")).toBe("data:x"); });"#,
+    ),
+    (
+        "a function the module replaces",
+        r#" if (true) { f = (s) => s; }
+ export function f(s: string, p: string) {
++  if (s.startsWith("data:")) return s;
+   return p + s;
+ }"#,
+        DATA,
     ),
 ];
 

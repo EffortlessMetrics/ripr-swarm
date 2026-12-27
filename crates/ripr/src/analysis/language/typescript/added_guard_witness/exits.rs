@@ -20,6 +20,9 @@ use std::collections::BTreeMap;
 
 const MAX_DEPTH: usize = 24;
 
+/// The longest text kept for a name: `const b = a + a;` repeated doubles it.
+const MAX_TEXT: usize = 4096;
+
 /// A value a literal can spell.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Known {
@@ -163,6 +166,45 @@ fn plain_function<'b, 'a>(program: &'b Program<'a>, name: &str) -> Option<Plain<
         }
     }
     (declared == 1).then_some(found).flatten()
+}
+
+/// Whether the module gives `name` another value after its declaration.
+pub(super) fn is_reassigned(program: &Program<'_>, name: &str) -> bool {
+    let mut names = Names::default();
+    names.visit_program(program);
+    names.written.iter().any(|write| write.name == name)
+}
+
+/// The value of the constant `name`, when `statements` declare it with a
+/// literal and nothing else in `program` binds the name.
+pub(super) fn constant(
+    program: &Program<'_>,
+    statements: &[Statement<'_>],
+    name: &str,
+) -> Option<Known> {
+    let mut names = Names::default();
+    names.visit_program(program);
+    if names.opaque || names.bound.get(name) != Some(&1) {
+        return None;
+    }
+    statements
+        .iter()
+        .filter_map(|statement| match statement {
+            Statement::VariableDeclaration(declaration)
+                if declaration.kind == VariableDeclarationKind::Const =>
+            {
+                Some(&declaration.declarations)
+            }
+            _ => None,
+        })
+        .flatten()
+        .find(|declarator| {
+            matches!(&declarator.id, BindingPattern::BindingIdentifier(id) if id.name == name)
+        })
+        .and_then(|declarator| {
+            let initializer = declarator.init.as_ref()?.get_inner_expression();
+            literal(initializer, program.source_text)
+        })
 }
 
 /// How often each name is bound in a function, the names it writes, and
@@ -362,6 +404,9 @@ impl<'b, 'a> Reader<'b, 'a> {
     }
 
     fn learn(&mut self, name: &str, value: Known) {
+        if matches!(&value, Known::Val(Val::Str(text)) if text.len() > MAX_TEXT) {
+            return;
+        }
         if let Known::Val(value) = &value {
             self.env.push((name.to_string(), value.clone()));
         }
@@ -449,13 +494,26 @@ impl<'b, 'a> Reader<'b, 'a> {
     }
 
     /// The one-based line `offset` is on.
-    pub(super) fn line_of(&self, offset: u32) -> usize {
+    fn line_of(&self, offset: u32) -> usize {
         let before = self.source.get(..offset as usize).unwrap_or_default();
         before.matches('\n').count() + 1
     }
 
-    pub(super) fn statements(&self) -> &'b [Statement<'a>] {
+    fn statements(&self) -> &'b [Statement<'a>] {
         &self.body.statements
+    }
+
+    /// The `if` without `else` that is a statement of the body on `line`.
+    pub(super) fn guard_on(&self, line: usize) -> Option<&'b IfStatement<'a>> {
+        self.statements()
+            .iter()
+            .find_map(|statement| match statement {
+                Statement::IfStatement(guard) if self.line_of(guard.span.start) == line => {
+                    Some(&**guard)
+                }
+                _ => None,
+            })
+            .filter(|guard| guard.alternate.is_none())
     }
 
     /// Whether the call enters the guard: `guard` is a statement of the body,
@@ -651,7 +709,43 @@ impl<'b, 'a> Reader<'b, 'a> {
                 ChainElement::CallExpression(call) => self.string_test(call),
                 _ => None,
             },
-            _ => self.value(condition)?.truthy(),
+            Expression::BinaryExpression(binary)
+                if let (Some(left), Some(right)) =
+                    (self.number(&binary.left), self.number(&binary.right)) =>
+            {
+                match binary.operator {
+                    BinaryOperator::Equality | BinaryOperator::StrictEquality => {
+                        Some((left - right).abs() == 0.0)
+                    }
+                    BinaryOperator::Inequality | BinaryOperator::StrictInequality => {
+                        Some((left - right).abs() > 0.0)
+                    }
+                    BinaryOperator::LessThan => Some(left < right),
+                    BinaryOperator::LessEqualThan => Some(left <= right),
+                    BinaryOperator::GreaterThan => Some(left > right),
+                    BinaryOperator::GreaterEqualThan => Some(left >= right),
+                    _ => None,
+                }
+            }
+            _ => match self.number(condition) {
+                Some(number) => Some(number.abs() > 0.0),
+                None => self.value(condition)?.truthy(),
+            },
+        }
+    }
+
+    /// A known finite number, or the length of a known string.
+    fn number(&self, expression: &Expression<'a>) -> Option<f64> {
+        let expression = expression.get_inner_expression();
+        if let Expression::StaticMemberExpression(member) = expression
+            && member.property.name == "length"
+            && let Some(Known::Val(Val::Str(text))) = self.value(&member.object)
+        {
+            return Some(f64::from(u32::try_from(text.encode_utf16().count()).ok()?));
+        }
+        match self.value(expression)? {
+            Known::Val(Val::Num(number)) if number.is_finite() => Some(number),
+            _ => None,
         }
     }
 

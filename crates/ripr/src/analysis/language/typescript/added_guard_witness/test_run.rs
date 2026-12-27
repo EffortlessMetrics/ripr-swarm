@@ -5,11 +5,11 @@
 //! and one in a callback nobody calls can pass on every version, so none of
 //! them can show that the added guard is noticed.
 
-use super::exits::parts;
+use super::exits::{Known, constant, parts};
 use super::*;
 use oxc_ast::ast::{
     Argument, ArrowFunctionExpression, CallExpression, ExpressionStatement, Function, FunctionBody,
-    ObjectPropertyKind,
+    ObjectPropertyKind, Program,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::scope::ScopeFlags;
@@ -37,18 +37,41 @@ impl Place {
     }
 
     pub(super) fn always_runs(&self, file: &Path, allocator: &Allocator) -> bool {
+        let read = |_: &Program<'_>, registration: &CallExpression<'_>, source: &str| {
+            let body = callback(registration, source)?;
+            Some(
+                (self.from_table || has_a_case(registration))
+                    && self.runs_in(&body.statements, source),
+            )
+        };
+        self.with_registration(file, allocator, read) == Some(true)
+    }
+
+    /// The literal that the test's own constant `name` holds.
+    pub(super) fn constant(&self, name: &str, file: &Path, allocator: &Allocator) -> Option<Known> {
+        self.with_registration(file, allocator, |program, registration, source| {
+            constant(program, &callback(registration, source)?.statements, name)
+        })
+    }
+
+    fn with_registration<T>(
+        &self,
+        file: &Path,
+        allocator: &Allocator,
+        read: impl FnOnce(&Program<'_>, &CallExpression<'_>, &str) -> Option<T>,
+    ) -> Option<T> {
         let source: &str = allocator.alloc_str(&self.test);
         let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
         if !parsed.errors.is_empty() || parsed.panicked {
-            return false;
+            return None;
         }
         let [Statement::ExpressionStatement(only)] = parsed.program.body.as_slice() else {
-            return false;
+            return None;
         };
         let Expression::CallExpression(registration) = &only.expression else {
-            return false;
+            return None;
         };
-        callback(registration, source).is_some_and(|body| self.runs_in(&body.statements, source))
+        read(&parsed.program, registration, source)
     }
 
     /// Whether the assertion is a statement of `statements`, with no way out
@@ -83,6 +106,19 @@ impl Place {
             },
             _ => false,
         }
+    }
+}
+
+/// Whether the registration surely makes a test: `test.each(rows)` makes none
+/// when `rows` is empty.
+fn has_a_case(registration: &CallExpression<'_>) -> bool {
+    match &registration.callee {
+        Expression::CallExpression(table) => matches!(
+            table.arguments.first(),
+            Some(Argument::ArrayExpression(rows))
+                if rows.elements.iter().any(|row| !row.is_spread())
+        ),
+        _ => true,
     }
 }
 
@@ -157,9 +193,16 @@ fn may_leave(statement: &Statement<'_>) -> bool {
             let name = match &call.callee {
                 Expression::Identifier(name) => name.name.as_str(),
                 Expression::StaticMemberExpression(member) => member.property.name.as_str(),
+                Expression::ComputedMemberExpression(member) => match &member.expression {
+                    Expression::StringLiteral(name) => name.value.as_str(),
+                    _ => "",
+                },
                 _ => "",
             };
-            self.0 |= ["skip", "skipIf", "exit", "end", "todo", "pending"].contains(&name);
+            self.0 |= [
+                "skip", "skipIf", "exit", "end", "todo", "pending", "fixme", "fail",
+            ]
+            .contains(&name);
             walk::walk_call_expression(self, call);
         }
     }
