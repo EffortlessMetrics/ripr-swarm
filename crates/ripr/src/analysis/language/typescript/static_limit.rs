@@ -798,6 +798,8 @@ pub(crate) fn named_limitations_for_spy_fabrication_from_candidates(
     candidates: &[&TypeScriptTest],
     reexport_index: &ReExportIndex,
 ) -> Vec<TypeScriptNamedLimitation> {
+    use super::function_replacement::{OwnerReplacement, owner_function_replacement};
+
     let mut limitations: Vec<TypeScriptNamedLimitation> = Vec::new();
     // #10028: spy fabrication names the owner in the test body (the
     // fabricated-call string literal or a default-import binding), so the
@@ -818,21 +820,27 @@ pub(crate) fn named_limitations_for_spy_fabrication_from_candidates(
         // #15939: the same limitation for a replacement the
         // spy guard does not read (a stub, a member assignment, a spy
         // fabricated in a hook).
-        if !matches!(
+        if matches!(
             owner.owner_kind,
             OwnerKind::Method | OwnerKind::ClassMethod | OwnerKind::ModuleFunction
-        ) && super::function_replacement::owner_function_replaced_in_file(
-            test,
-            owner,
-            reexport_index,
         ) {
+            continue;
+        }
+        if let Some(replacement) = owner_function_replacement(test, owner, reexport_index) {
             limitations.push(TypeScriptNamedLimitation {
                 name: "typescript_spy_fabricated_observer",
                 sample_source: format!("{}:{}", normalized_path(&test.file), test.line),
-                why_not_actionable: format!(
-                    "the file of test `{}` replaces `{}` on its module object (a stub, a member assignment or a spy fabricated outside the test body); the observed value does not flow from the changed sink",
-                    test.name, owner.name
-                ),
+                why_not_actionable: match replacement {
+                    OwnerReplacement::Named => format!(
+                        "the file of test `{}` replaces `{}` on its module object (a stub, a member assignment or a spy fabricated outside the test body); the observed value does not flow from the changed sink",
+                        test.name, owner.name
+                    ),
+                    // #21857: the target or the member name is not read.
+                    OwnerReplacement::NotRuledOut => format!(
+                        "ripr cannot rule out that the file of test `{}` replaces `{}` on its module object (it writes or stubs through an object or a member name that ripr does not read); the observed value may not flow from the changed sink",
+                        test.name, owner.name
+                    ),
+                },
                 repair_route: "analysis/typescript-spy-oracle-resolution",
             });
             break;

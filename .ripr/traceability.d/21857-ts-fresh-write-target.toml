@@ -1,0 +1,7 @@
+# Registers fresh and carried write targets (#21857) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_replaced_owner_function.rs::a_write_to_a_fresh_object_leaves_the_owner_related",
+  "crates/ripr/tests/typescript_replaced_owner_function.rs::a_write_that_may_reach_the_module_is_withheld_with_its_certainty",
+]

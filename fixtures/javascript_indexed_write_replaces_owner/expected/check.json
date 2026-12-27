@@ -1,0 +1,163 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/javascript_indexed_write_replaces_owner/input",
+  "config_path": "<cwd>/fixtures/javascript_indexed_write_replaces_owner/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"javascript","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:48d84ea994c8821b","base_revision":null,"input_identity":"sha256:e9650ce4790358e7cc7184c78bfdb3130e9f48b84f6c093d2b6ae3472eea83e0","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_label.js:typescript_preview:8e97e489",
+      "canonical_gap_id": "gap:typescript:typescript_preview:8e97e489",
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (JavaScript)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "heuristic_related_test_only", "summary": "the related-test link is heuristic only"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; the related-test link is heuristic only. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:src_label.js:typescript_preview:8e97e489",
+        "family": "predicate",
+        "delta": "control",
+        "file": "src/label.js",
+        "line": 2,
+        "expression": "  if (n >= 10) {",
+        "owner": "javascript:src/label.js::label"
+       },
+      "ripr": {
+        "reach": {"state":"weak","confidence":"low","summary":"1 related test(s) found for owner `label`"},
+        "infect": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model infection."},
+        "propagate": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model propagation."},
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted oracle kind: `unknown` (rank 0)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"weak","confidence":"low","basis":[{"code":"heuristic_related_test_only","summary":"the related-test link is heuristic only"}]},
+        {"stage":"infect","state":"unknown","confidence":"low"},
+        {"stage":"propagate","state":"unknown","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low"},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach weak: 1 related test(s) found for owner `label`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `unknown` (rank 0)", "discriminator weak: TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands.", "related test test/label.test.js:7 ten is big uses no oracle"],
+      "flow_sinks": [
+      ],
+      "evidence": ["owner: label", "typescript_limitation: typescript_spy_fabricated_observer", "typescript_limitation_sample: typescript_spy_fabricated_observer at test/label.test.js:7", "typescript_limitation_why: typescript_spy_fabricated_observer — ripr cannot rule out that the file of test `ten is big` replaces `label` on its module object (it writes or stubs through an object or a member name that ripr does not read); the observed value may not flow from the changed sink", "typescript_limitation_repair_route: typescript_spy_fabricated_observer → analysis/typescript-spy-oracle-resolution", "gap_state: unknown", "actionability_category: ambiguous_related_test", "why_not_actionable: related-test link is heuristic-only and cannot safely borrow extracted assertions as proof", "repair_route: add a direct owner-call, import-aware, or receiver-aware relation before repair packet projection", "missing_actionability_fields: related_test_or_observer, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: trusted token-aware relation plus complete verify, receipt, and edit-boundary fields", "raw_evidence_ref: file=src/label.js;line=2;kind=typescript_preview_probe;source_id=probe:src_label.js:typescript_preview:8e97e489;owner=label", "related_test_relation: same_file_proximity (ten is big)", "related_test_uncertain: same_file_proximity (ten is big)", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_package_confidence: low", "typescript_package_limitation: typescript_framework_hint_unresolved", "typescript_package_limitation: typescript_runner_hint_unresolved", "typescript_package_limitation: typescript_test_runner_unresolved"],
+      "missing": ["Only heuristic TypeScript test links were found for `label`; verify the suggested test location or add a direct owner call with an exact-value assertion.", "TypeScript preview actionability `unknown` / `ambiguous_related_test`: related-test link is heuristic-only and cannot safely borrow extracted assertions as proof. Repair route: add a direct owner-call, import-aware, or receiver-aware relation before repair packet projection"],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "ten is big",
+          "file": "test/label.test.js",
+          "line": 7,
+          "oracle_strength": "unknown",
+          "oracle_kind": "unknown",
+          "oracle": ""
+        }
+      ],
+      "typescript_preview_card": {
+        "authority_boundary": "preview_advisory_only",
+        "bun_cross_language_grip": null,
+        "card_version": "typescript_preview_card.v1",
+        "changed_behavior": "predicate changed at src/label.js:2: `if (n >= 10) {`",
+        "language": "javascript",
+        "language_status": "preview",
+        "limits": [
+          "Syntax-first TypeScript/JavaScript preview evidence only.",
+          "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
+          "This card is advisory and is not a repair packet."
+        ],
+        "missing_discriminator": null,
+        "oracle_kind": "unknown",
+        "oracle_strength": "unknown",
+        "owner": "label",
+        "owner_kind": "function",
+        "probe_family": "predicate",
+        "related_test": {
+          "file": "test/label.test.js",
+          "line": 7,
+          "name": "ten is big"
+        },
+        "repair_packet_ready": false,
+        "repair_route": "add a direct owner-call, import-aware, or receiver-aware relation before repair packet projection",
+        "source": "check_typescript_preview",
+        "static_limits": [],
+        "suggested_assertion_shape": "Add an exact boundary assertion for the changed predicate.",
+        "verify": {
+          "command": null
+        },
+        "why_not_actionable": "related-test link is heuristic-only and cannot safely borrow extracted assertions as proof"
+      },
+      "preview_actionability": {
+        "actionability_category": "ambiguous_related_test",
+        "authority_boundary": "preview_advisory_only",
+        "evidence_needed_to_promote": "trusted token-aware relation plus complete verify, receipt, and edit-boundary fields",
+        "gap_state": "unknown",
+        "missing_actionability_fields": [
+          "related_test_or_observer",
+          "verify_command",
+          "receipt_command",
+          "must_not_change",
+          "allowed_edit_surface",
+          "raw_evidence_refs"
+        ],
+        "missing_graph_legs": [],
+        "raw_evidence_refs": [
+          {
+            "file": "src/label.js",
+            "kind": "typescript_preview_probe",
+            "leg": null,
+            "line": 2,
+            "owner": "label",
+            "raw": "file=src/label.js;line=2;kind=typescript_preview_probe;source_id=probe:src_label.js:typescript_preview:8e97e489;owner=label",
+            "sample": null,
+            "source_id": "probe:src_label.js:typescript_preview:8e97e489"
+          }
+        ],
+        "repair_packet_ready": false,
+        "repair_route": "add a direct owner-call, import-aware, or receiver-aware relation before repair packet projection",
+        "unlock_condition": null,
+        "why_not_actionable": "related-test link is heuristic-only and cannot safely borrow extracted assertions as proof"
+      },
+      "stop_reasons": [],
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
+      "recommended_next_step": "TypeScript preview advisory: related-test proximity is heuristic only; add a direct owner call before treating this as an actionable repair target.",
+      "suggested_next_action": "TypeScript preview advisory: related-test proximity is heuristic only; add a direct owner call before treating this as an actionable repair target.",
+      "language": "javascript",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "typescript",
+      "file_count": 1,
+      "sample_paths": ["src/label.js"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/label.js","digest":"sha256:6faac5523c615ef725a4d80604cdfa9e41df12bfd8b2030b7fef0d9e2feefa30"}]}
+}
