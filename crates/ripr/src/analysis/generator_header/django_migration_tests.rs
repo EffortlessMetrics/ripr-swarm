@@ -1,5 +1,5 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::generator_header"))]
-use super::{is_generated_only, is_migration_path};
+use super::{generated_text, is_migration_path};
 use std::path::Path;
 
 /// As `makemigrations` writes it, with an import Django adds for a project
@@ -45,7 +45,7 @@ class Migration(migrations.Migration):
 "#;
 
 fn generated(source: &str) -> bool {
-    is_generated_only(&mut source.as_bytes())
+    generated_text(&mut source.as_bytes()).is_some()
 }
 
 #[test]
@@ -53,6 +53,16 @@ fn a_migration_as_django_writes_it_is_generated() {
     assert!(generated(GENERATED));
     assert!(generated(&GENERATED.replace('\n', "\r\n")));
     assert!(generated(&format!("# flake8: noqa\n{GENERATED}")));
+    for first in [
+        "    replaces = [('shop', '0001_a'), ('shop', '0002_b')]\n",
+        "    replaces = [\n        ('shop', '0001_a'),\n    ]\n",
+        "    atomic = False\n",
+    ] {
+        assert!(
+            generated(&GENERATED.replace("    initial = True\n", first)),
+            "{first}"
+        );
+    }
 }
 
 #[test]
@@ -79,6 +89,21 @@ fn a_migration_with_hand_written_code_is_not_generated() {
         ),
         ("(migrations.Migration)", "(Checked, migrations.Migration)"),
         ("    operations = [\n", "    operations = extra() + [\n"),
+        ("        ),\n    ]\n", "        ), *extra(),\n    ]\n"),
+        ("        ),\n    ]\n", "        ),\n    ] + extra(1)\n"),
+        ("    initial = True\n", "    atomic = supported()\n"),
+        ("    initial = True\n", "    while pending():\n"),
+        ("import shop.fields\n", "import shop.fields; LIMIT = 3\n"),
+        ("import shop.fields\n", "from shop.fields import *\n"),
+        ("from django.db import", "from shop import"),
+        (
+            "import shop.fields\n",
+            "from shop import checked as migrations\n",
+        ),
+        (
+            "        ('shop', '0038_alter_item'),\n",
+            "        latest(),\n",
+        ),
     ];
     for (from, to) in edits {
         let edited = GENERATED.replacen(from, to, 1);
@@ -86,6 +111,25 @@ fn a_migration_with_hand_written_code_is_not_generated() {
         assert!(!generated(&edited), "{from:?} -> {to:?}");
     }
     assert!(!generated(&format!("{GENERATED}\nprint('done')\n")));
+}
+
+#[test]
+fn an_import_ends_at_its_closing_parenthesis() {
+    let ends = ["    default_name)\n", ")  # noqa: F401\n", ")\n"];
+    for end in ends {
+        let formatted = GENERATED.replacen("    default_name,\n)\n", end, 1);
+        assert_ne!(formatted, GENERATED);
+        assert!(generated(&formatted), "{end}");
+        // The `)` that closes `LIMITS` must not be taken for the import's end.
+        let code = "def fill(count):\n    return count > 3\n\n\nLIMITS = dict(\n    low=1,\n)\n";
+        let edited = formatted.replacen(end, &format!("{end}\n\n{code}"), 1);
+        assert_ne!(edited, formatted);
+        assert!(!generated(&edited), "{end}");
+    }
+    for end in ["); LIMIT = 3\n", "    default_name, LIMIT := 3)\n", ""] {
+        let edited = GENERATED.replacen("    default_name,\n)\n", end, 1);
+        assert!(!generated(&edited), "{end}");
+    }
 }
 
 #[test]

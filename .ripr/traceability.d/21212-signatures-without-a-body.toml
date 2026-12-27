@@ -31,7 +31,19 @@ tests = [
   "crates/ripr/src/analysis/diff/separator/tests.rs::a_comma_that_can_change_the_value_keeps_its_finding",
   "crates/ripr/src/analysis/diff/separator/tests.rs::any_other_edit_on_the_line_keeps_its_finding",
   "crates/ripr/src/analysis/diff/separator/tests.rs::the_line_above_a_new_element_is_no_change",
+  "crates/ripr/src/analysis/diff/separator/tests.rs::a_comma_inside_a_string_that_spans_lines_keeps_its_finding",
+  "crates/ripr/src/analysis/diff/separator/tests.rs::a_comma_after_a_string_that_spans_lines_is_still_no_change",
 ]
 code = [
   "crates/ripr/src/analysis/diff/separator.rs",
+  "crates/ripr/src/analysis/diff/separator/literal_lines.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0156"
+tests = [
+  "crates/ripr/src/analysis/language/python/deleted_lines_tests.rs::deleted_body_line_under_a_joined_header_keeps_its_owner",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/deleted_lines.rs",
 ]
