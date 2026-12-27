@@ -30,6 +30,53 @@ pub(crate) struct MockCallFacts {
     separated: SeparatedTests,
 }
 
+/// What the diff takes out of an owner. Blank lines and comments do not count.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum OwnerRemoval {
+    /// Nothing but the old head of its body.
+    Nothing,
+    /// One line, the counterpart of a changed one.
+    OneLine,
+    #[default]
+    More,
+}
+
+impl OwnerRemoval {
+    pub(crate) fn read(
+        owner: &TypeScriptOwner,
+        removed: &[crate::analysis::diff::ChangedLine],
+    ) -> Self {
+        let taken: Vec<_> = removed
+            .iter()
+            .filter(|line| {
+                let text = line.text.trim();
+                (owner.start_line..=owner.end_line + 1).contains(&line.new_side_line)
+                    && !text.is_empty()
+                    && !text.starts_with("//")
+            })
+            .collect();
+        // `function f(n, cb) {`, and no more than that: the call itself could
+        // follow on the same line.
+        let is_head = |text: &str| {
+            text.contains(owner.name.as_str())
+                && text.trim_end().ends_with('{')
+                && text.matches('{').count() == text.matches('}').count() + 1
+        };
+        match taken.as_slice() {
+            [] if owner.start_line < owner.end_line => Self::Nothing,
+            [line]
+                if owner.start_line < owner.end_line
+                    && line.new_side_line == owner.start_line
+                    && is_head(&line.text) =>
+            {
+                Self::Nothing
+            }
+            [_] => Self::OneLine,
+            _ => Self::More,
+        }
+    }
+}
+
 /// The tests whose call of the owner is shown to hand the parameter another
 /// call than before the change.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -60,23 +107,27 @@ impl MockCallFacts {
         self.line_added = line_added;
     }
 
-    /// Records which tests tell the old call from the new one. `adds_call`:
-    /// the diff takes no code out of the owner, so its old version never
-    /// called the parameter.
+    /// Records which tests tell the old call from the new one.
     pub(crate) fn prove_separation(
         &mut self,
         old: Option<&str>,
         new: &str,
-        adds_call: bool,
+        removed: OwnerRemoval,
         owner: &TypeScriptOwner,
         candidates: &[TypeScriptRelatedCandidate<'_>],
     ) {
         if self.calls.is_empty() {
             return;
         }
-        if adds_call && old.is_none() {
+        if removed == OwnerRemoval::Nothing && old.is_none() {
+            // The old version never called the parameter.
             self.separated = SeparatedTests::All;
-        } else if let Some(change) = callback_argument::CallbackChange::read(old, new, owner) {
+        } else if let Some(change) = callback_argument::CallbackChange::read(
+            old,
+            new,
+            removed == OwnerRemoval::OneLine,
+            owner,
+        ) {
             self.separated = SeparatedTests::These(
                 candidates
                     .iter()

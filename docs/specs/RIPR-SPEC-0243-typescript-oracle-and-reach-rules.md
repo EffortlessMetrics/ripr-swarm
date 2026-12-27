@@ -1399,7 +1399,8 @@ and `typescript/assert_strict_equality.rs`.
   line is one call of a parameter, `p(...)`, `p?.(...)` or `p.m(...)`, and only
   its arguments change. An exact check of the test is withheld in two cases.
   First, every owner call of the test gives each changed argument the same
-  value on both versions, as `f(0, cb)` does for `n * 2` and `n * 3`. Second,
+  value on both versions, as `f(0, cb)` does for `n * 2` and `n * 3`, and the
+  diff takes no other line out of the function. Second,
   the check reads nothing that can hold the argument:
   `cb.mock.calls[0][1]` when the first argument changed, a captured second
   argument, a call count, or an expression that has nothing to do with the

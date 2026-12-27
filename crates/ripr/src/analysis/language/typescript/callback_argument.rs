@@ -114,15 +114,22 @@ pub(super) struct CallbackChange {
     params: Vec<String>,
     /// The changed positions of the call, with both texts.
     changed: Vec<(usize, Option<String>, String)>,
-    /// No code can have given the parameters another value before the call,
-    /// so a literal input decides the arguments.
+    /// Neither version can have given the parameters another value before the
+    /// call, so a literal input decides the arguments.
     inputs_decide: bool,
     /// How often the function calls `p`, when it does nothing else with it.
     calls: Option<usize>,
 }
 
 impl CallbackChange {
-    pub(super) fn read(old: Option<&str>, new: &str, owner: &TypeScriptOwner) -> Option<Self> {
+    /// `only_call`: the diff takes nothing out of the function but `old`. With
+    /// that, whatever could write a parameter before is still in `owner`.
+    pub(super) fn read(
+        old: Option<&str>,
+        new: &str,
+        only_call: bool,
+        owner: &TypeScriptOwner,
+    ) -> Option<Self> {
         let source = owner.source_text.as_deref()?;
         let PlainCall {
             callee,
@@ -163,15 +170,19 @@ impl CallbackChange {
             .imports
             .iter()
             .any(|import| VALUE_GLOBALS.contains(&import.local.as_str()));
-        let inputs_decide = !shadowed_global
+        let inputs_decide = only_call
+            && !shadowed_global
             && runs_changed_line_once(source, &owner.name, new)
             && owner
                 .params
                 .iter()
                 .filter(|name| {
-                    changed
-                        .iter()
-                        .any(|(_, _, text)| !identifier_offsets(text, name).is_empty())
+                    changed.iter().any(|(_, before, after)| {
+                        before
+                            .iter()
+                            .chain([after])
+                            .any(|text| !identifier_offsets(text, name).is_empty())
+                    })
                 })
                 .all(|name| keeps_its_input(source, name));
         Some(Self {
@@ -533,9 +544,13 @@ fn keeps_its_input(source: &str, name: &str) -> bool {
         return false;
     };
     // `arguments[0] = 1` and `[...name] = list` write without a mention.
-    if !identifier_offsets(&code, "arguments").is_empty() || code.contains(&format!("...{name}")) {
+    if !identifier_offsets(&code, "arguments").is_empty()
+        || code.contains(&format!("...{name}"))
+        || writes_a_group(&code)
+    {
         return false;
     }
+    let patterns = writes_a_pattern(&code);
     // A default stands in for an argument that was left out or `undefined`.
     let default = code[head + name.len()..]
         .trim_start()
@@ -560,22 +575,44 @@ fn keeps_its_input(source: &str, name: &str) -> bool {
                 .any(|keyword| before.ends_with(keyword))
                 || operator.starts_with("=>")
                 // `const { name } = o`, `[a, name, b] = list`
-                || before.ends_with(['{', '[', ',', ':'])
-                    && after.starts_with([',', '}', ']'])
-                    && writes_a_pattern(&code);
+                || patterns
+                    && before.ends_with(['{', '[', ',', ':'])
+                    && after.starts_with([',', '}', ']']);
             !writes && !declares
         })
 }
 
-/// Whether masked `code` assigns to a list or object pattern somewhere.
+/// Whether masked `code` writes something in parentheses: `(n) = 0`,
+/// `(n as any) = 0`, `(n)++`.
+fn writes_a_group(code: &str) -> bool {
+    let compact: String = code.split_whitespace().collect();
+    ["++(", "--(", ")++", ")--"]
+        .iter()
+        .any(|text| compact.contains(text))
+        || compact.match_indices(')').any(|(at, _)| {
+            let operator: String = compact[at + 1..]
+                .chars()
+                .take_while(|ch| "=+-*/%&|^<>?!".contains(*ch))
+                .collect();
+            operator.ends_with('=')
+                && !matches!(operator.as_str(), "==" | "===" | "!=" | "!==" | "<=" | ">=")
+        })
+}
+
+/// Whether masked `code` binds or assigns a list or object pattern somewhere.
 fn writes_a_pattern(code: &str) -> bool {
-    code.char_indices().any(|(at, ch)| {
-        let after = code[at + ch.len_utf8()..].trim_start();
-        matches!(ch, ']' | '}')
-            && (after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>")
-                || after.starts_with("of ")
-                || after.starts_with("in "))
-    })
+    let compact: String = code.split_whitespace().collect();
+    ["const", "let", "var", "catch("]
+        .iter()
+        .flat_map(|keyword| [format!("{keyword}{{"), format!("{keyword}[")])
+        .any(|text| compact.contains(&text))
+        || code.char_indices().any(|(at, ch)| {
+            let after = code[at + ch.len_utf8()..].trim_start();
+            matches!(ch, ']' | '}')
+                && (after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>")
+                    || after.starts_with("of ")
+                    || after.starts_with("in "))
+        })
 }
 
 /// The parameters and the body of a function expression.

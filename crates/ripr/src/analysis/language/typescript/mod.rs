@@ -2045,16 +2045,8 @@ impl TypeScriptAdapter {
                                     .take(2)
                                     .count()
                                     == 1;
-                            // Only the head of a body on the lines below.
-                            context.takes_no_code_out = owner.start_line < owner.end_line
-                                && changed.removed_lines.iter().all(|removed| {
-                                    let at = removed.new_side_line;
-                                    at < owner.start_line
-                                        || at > owner.end_line + 1
-                                        || at == owner.start_line
-                                            && removed.text.trim_end().ends_with('{')
-                                            && removed.text.contains(owner.name.as_str())
-                                });
+                            context.removed_in_owner =
+                                OwnerRemoval::read(owner, &changed.removed_lines);
                             context.named_object_sites = named_object_calls::sites_for(
                                 &named_object_sites,
                                 owner,

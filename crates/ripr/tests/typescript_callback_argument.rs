@@ -127,6 +127,25 @@ const UNSEEN: &[Row] = &[
         after: "}",
         body: "const cb = vi.fn(); f(Number('0'), cb); expect(cb).toHaveBeenCalledWith(0, 'x');",
     },
+    // The function gives the parameter another value first.
+    Row {
+        before: "out = n * 2;",
+        change: ["cb(out);", "cb(n * 2);"],
+        after: "",
+        body: "const spy = vi.fn(); f(3, spy, 0); expect(spy).toHaveBeenCalledWith(6);",
+    },
+    Row {
+        before: "(n as any) = 0;",
+        change: CALL,
+        after: "",
+        body: "const spy = vi.fn(); f(2, spy); expect(spy).toHaveBeenCalledWith(0, 'x');",
+    },
+    Row {
+        before: "{ const [n]: any = out;",
+        change: CALL,
+        after: "}",
+        body: "const spy = vi.fn(); f(2, spy, [0]); expect(spy).toHaveBeenCalledWith(0, 'x');",
+    },
     // `notif(cb)` is not an `if (cb)`: it calls the mock too.
     Row {
         before: "const notif = (c: any) => c(6, 'x'); notif(cb);",
@@ -248,6 +267,12 @@ const SEEN: &[Row] = &[
         ["cb(n > 1 ? null : { v: 1 });", "cb({ v: n });"],
         "f(2, ({ v }) => {}); expect(Math.max(1, 2)).toBe(2);",
     ),
+    Row {
+        before: "out = n * 2;",
+        change: ["cb(out);", "cb(n);"],
+        after: "",
+        body: "const cb = vi.fn(); f(3, cb, 3); expect(cb).toHaveBeenCalledWith(3);",
+    },
     Row {
         before: "[out, n, out] = [1, 2, 3];",
         change: CALL,

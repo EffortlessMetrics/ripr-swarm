@@ -124,16 +124,19 @@ the mock may have another name (`const send = vi.fn()` passed to a parameter
 is credited only when the test is shown to tell the two calls apart:
 
 - the test calls the owner once, with literals or test-local `const` literals
-  for the parameters the changed argument reads, and the old and new argument
-  have different values for them, or the old call had no such argument; or
-- the diff adds the call and takes no code out of the owner.
+  for the parameters the changed argument reads, the diff takes no other line
+  out of the owner, nothing in the owner writes those parameters, and the old
+  and new argument have different values for them, or the old call had no such
+  argument; or
+- the diff adds the call and takes no code out of the owner but the old head
+  of its body.
 
 Any other input (`f(Number("0"), send)`, an imported constant, a table row)
 earns nothing; that costs a false gap, never false credit. A mock under the
 parameter's own name keeps its credit without that proof, unless both versions
-hand it the same value (RIPR-SPEC-0243, #21921).
+are shown to hand it the same value (RIPR-SPEC-0243, #21921).
 
- The owner body is the source the owner was parsed from, so a
+The owner body is the source the owner was parsed from, so a
 committed-history diff reads the committed owner, not the worktree.
 Without that source, or for an owner whose parameters
 the adapter does not record (destructuring, rest), nothing is credited.
