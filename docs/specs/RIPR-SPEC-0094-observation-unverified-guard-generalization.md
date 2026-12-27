@@ -839,7 +839,7 @@ the bodies of the related tests names, plain one-line `use` items aside. A
 mention in other code, in a comment or in a string (a doc example, a serde
 `default = ".."`) could let a test run it unseen, and so could a README taken in
 by `include_str!`, an `include!` or a module whose file is not read. The workspace
-may not mention `Drop` or `Deref`, the built type must be declared exactly once,
+may not mention `Drop`, `Deref` or a lazy static, the built type must be declared exactly once,
 and the changed line must be the only one of the owner that the diff changes.
 The changed text must be known neither to panic nor to act later. It may hold
 names, fields, literals, a comparison with a literal, `&&`, `||` and `!`, one
@@ -849,12 +849,13 @@ it feeds must be declared with numbers, `bool`, `char`, `String`, `str`,
 `Option` and `Vec` alone, since letting go of an `Arc` or a `Sender` shows
 elsewhere. A sum or product may overflow, so it also needs a workspace that names
 no 8- or 16-bit integer, no time type and no `Add` or `Mul`, and related tests
-that, with every function they reach, work only with numbers written out in at
-most four digits: no constant, arithmetic, cast or call of an unknown function.
-Anything else keeps the earlier reading, because a test of any part sees a panic. A constructor with statements, a macro and a trait getter also keep the earlier
+with no attribute but `#[test]`. Those tests and every workspace function they
+reach, the owner included, may then work only with numbers written out in at most
+four digits: no constant, no cast, no arithmetic but the changed step and no call
+of a standard function that is not known to keep numbers small. Anything else keeps the earlier reading, because a test of any part sees a panic. A constructor with statements, a macro and a trait getter also keep the earlier
 reading. Known limits: a type whose own `PartialEq` leaves the changed field out
-still reads `exposed`, and code that ripr does not index, such as a Git-ignored
-test file, is not seen. Proof:
+still reads `exposed`, as does a test that names a local like the owner, and code
+that ripr does not index, such as a Git-ignored test file, is not seen. Proof:
 `a_read_of_an_unchanged_part_does_not_confirm_the_change`,
 `a_read_of_the_changed_part_keeps_the_credit`,
 `a_result_the_test_carries_elsewhere_keeps_the_credit`,

@@ -560,6 +560,19 @@ fn a_changed_part_that_may_panic_or_write_keeps_the_credit() -> Result<(), Strin
                     .replace("i64", "i32"),
                 "assert_eq!(Shape::new(9, 2).grown().height, 2);",
             ),
+            // The owner has made the number large before the changed line.
+            (
+                shape("let wide = self.width * 1024 * 1024;\n        Shape::new(wide * 2, self.height)")
+                    .replace("i64", "u32"),
+                "assert_eq!(Shape::new(1100, 2).grown().height, 2);",
+            ),
+            (
+                format!(
+                    "{}\nimpl Shape {{\n    pub fn parse(text: &str) -> Shape {{\n        Shape::new(text.parse().unwrap(), 2)\n    }}\n}}\n",
+                    shape(CONSTRUCTOR).replace("i64", "u32")
+                ),
+                "assert_eq!(Shape::parse(\"2000000000\").grown().height, 2);",
+            ),
             // The input is computed.
             (
                 shape(CONSTRUCTOR).replace("i64", "u32"),

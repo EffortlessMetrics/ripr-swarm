@@ -70,9 +70,9 @@ const INERT_TYPES: [&str; 19] = [
     "isize", "str", "u128", "u16", "u32", "u64", "usize",
 ];
 
-/// The largest number a changed sum or product may hold. With inputs of four
-/// digits, one such step in the owner, in each constructor and in a setter
-/// stays within 32 bits.
+/// The largest number a changed sum or product may hold. It is the only
+/// arithmetic on the way, so with inputs of four digits it stays within 32
+/// bits.
 const MAX_STEP: u32 = 16;
 
 /// Calls of the standard library that make no number larger than what a test
@@ -96,6 +96,12 @@ const STEADY_CALLS: [&str; 18] = [
     "to_owned",
     "to_string",
     "unwrap",
+];
+
+/// Standard methods that make a large number out of small ones or of text. A
+/// workspace function of the same name does not vouch for them.
+const GROWING_METHODS: [&str; 11] = [
+    "count", "finish", "fold", "from", "hash", "into", "parse", "pow", "product", "shl", "sum",
 ];
 
 /// Functions read to see how large the numbers of a test may be.
@@ -124,8 +130,9 @@ pub(in crate::analysis) struct PartReadWorkspace {
     runs_unseen: bool,
     /// `+` or `*` may panic on everyday inputs or run a workspace operator.
     has_small_numbers_or_operators: bool,
-    /// How often a type of this name is declared or imported under it.
-    declared: BTreeMap<String, usize>,
+    /// The files that declare a type of this name or import one under it, one
+    /// entry for each time.
+    declared: BTreeMap<String, Vec<PathBuf>>,
 }
 
 impl PartReadWorkspace {
@@ -156,7 +163,11 @@ impl PartReadWorkspace {
             found.runs_unseen |= code.contains("include!")
                 // A README's examples run as tests.
                 || code.contains("include_str!") && spelled.contains(&"doc")
-                || spelled.iter().any(|word| matches!(*word, "Drop" | "Deref"));
+                || spelled.iter().any(|word| matches!(
+                        *word,
+                        // A lazy static runs its code when it is first read.
+                        "Drop" | "Deref" | "Lazy" | "LazyCell" | "LazyLock" | "lazy_static"
+                    ));
             found.has_small_numbers_or_operators |= spelled.iter().any(|word| {
                 matches!(
                     *word,
@@ -172,7 +183,11 @@ impl PartReadWorkspace {
             });
             for pair in spelled.windows(2) {
                 if matches!(pair[0], "struct" | "enum" | "union" | "type" | "as") {
-                    *found.declared.entry(pair[1].to_string()).or_default() += 1;
+                    found
+                        .declared
+                        .entry(pair[1].to_string())
+                        .or_default()
+                        .push(path.clone());
                 }
             }
             modules.extend(code.match_indices("mod ").filter_map(|(at, keyword)| {
@@ -284,9 +299,10 @@ impl<'a> ReturnedParts<'a> {
             FunctionContainer::Free | FunctionContainer::Inherent { .. }
         ) || PartReadWorkspace::of(self.index).runs_unseen
             || tests_may_reach_owner_unread(related.iter().copied(), &self.owner.name, self.index)
-            || self.type_name.as_deref().is_some_and(|name| {
-                PartReadWorkspace::of(self.index).declared.get(name) != Some(&1)
-            })
+            || self
+                .type_name
+                .as_deref()
+                .is_some_and(|name| declaring_file(self.index, name).is_none())
             || self
                 .owner
                 .attrs
@@ -622,6 +638,9 @@ fn word_count(text: &str, word: &str) -> usize {
 /// As [`word_count`], without plain one-line `use` items, which run nothing.
 /// `use a as b` counts: `b` runs it unseen.
 fn mentions(source: &str, name: &str) -> usize {
+    if !source.contains(name) {
+        return 0;
+    }
     let imported = source
         .lines()
         .map(str::trim)
@@ -634,6 +653,14 @@ fn mentions(source: &str, name: &str) -> usize {
         .map(|line| word_count(line, name))
         .sum::<usize>();
     word_count(source, name).saturating_sub(imported)
+}
+
+/// The file that declares the type `name`, when it is declared once.
+fn declaring_file<'a>(index: &'a RustIndex, name: &str) -> Option<&'a PathBuf> {
+    match PartReadWorkspace::of(index).declared.get(name)?.as_slice() {
+        [only] => Some(only),
+        _ => None,
+    }
 }
 
 fn may_overflow(code: &str) -> bool {
@@ -660,58 +687,58 @@ fn reached(index: &RustIndex, mut names: Vec<String>) -> Option<Vec<&FunctionSum
 }
 
 /// Whether the test, or a function it names, may work with a number that is
-/// not written out in four digits or fewer. The owner's own step is read by
-/// [`is_plain`].
+/// not written out in four digits or fewer. The owner may hold one sum or
+/// product, the changed one, which [`is_plain`] reads.
 fn may_have_large_input(index: &RustIndex, owner: &FunctionSummary, test: &TestSummary) -> bool {
     let named_by_test = words(test.body.as_str()).map(str::to_string).collect();
     !test
         .attrs
         .iter()
         .all(|attribute| attribute.trim() == "#[test]")
-        || !has_only_small_numbers(index, test.body.as_str())
+        || !has_only_small_numbers(index, test.body.as_str(), 0)
         || reached(index, named_by_test).is_none_or(|functions| {
-            !functions
-                .iter()
-                .filter(|function| function.id != owner.id)
-                .all(|function| has_only_small_numbers(index, function.body.as_str()))
+            !functions.iter().all(|function| {
+                let steps = usize::from(function.id == owner.id);
+                has_only_small_numbers(index, function.body.as_str(), steps)
+            })
         })
 }
 
 /// Whether every number `function` works with is written out in four digits or
-/// fewer, or given to it: no constant, no arithmetic, no cast, and no call but
-/// of a workspace function or one of [`STEADY_CALLS`].
-fn has_only_small_numbers(index: &RustIndex, function: &str) -> bool {
+/// fewer, or given to it: no constant, no more sums and products than `steps`,
+/// no cast, and no call but of a workspace function or one of [`STEADY_CALLS`].
+fn has_only_small_numbers(index: &RustIndex, function: &str, steps: usize) -> bool {
     let is_steady = |name: &str| {
         is_constant_name(name)
             || STEADY_CALLS.contains(&name)
-            || !matches!(name, "from" | "into") && named(index, name).next().is_some()
+            || !GROWING_METHODS.contains(&name) && named(index, name).next().is_some()
     };
     parsed_function(function)
         .and_then(|function| with_macro_arguments(&function))
         .is_some_and(|roots| {
+            let mut left = steps;
             // The arguments of a macro stand in a call of `probe`.
             roots.iter().enumerate().all(|(position, root)| {
                 root.syntax().descendants().all(|node| match node.kind() {
                     SyntaxKind::LITERAL => number_in(&node).is_none_or(|number| number < 10_000),
                     SyntaxKind::BIN_EXPR => ast::BinExpr::cast(node)
                         .and_then(|operation| operation.op_kind())
-                        .is_some_and(|operator| {
-                            matches!(
-                                operator,
-                                ast::BinaryOp::CmpOp(_)
-                                    | ast::BinaryOp::LogicOp(_)
-                                    | ast::BinaryOp::Assignment { op: None }
-                            )
+                        .is_some_and(|operator| match operator {
+                            ast::BinaryOp::CmpOp(_)
+                            | ast::BinaryOp::LogicOp(_)
+                            | ast::BinaryOp::Assignment { op: None } => true,
+                            ast::BinaryOp::ArithOp(ast::ArithOp::Add | ast::ArithOp::Mul)
+                                if left > 0 =>
+                            {
+                                left -= 1;
+                                true
+                            }
+                            _ => false,
                         }),
                     SyntaxKind::PREFIX_EXPR => ast::PrefixExpr::cast(node)
                         .is_some_and(|prefix| prefix.op_kind() != Some(ast::UnaryOp::Not)),
                     SyntaxKind::CAST_EXPR => false,
-                    SyntaxKind::NAME_REF => {
-                        let name = node.text().to_string();
-                        name.len() == 1
-                            || !is_constant_name(&name)
-                            || name.contains(|letter: char| letter.is_lowercase())
-                    }
+                    SyntaxKind::NAME_REF => !names_constant(index, &node.text().to_string()),
                     SyntaxKind::METHOD_CALL_EXPR => ast::MethodCallExpr::cast(node)
                         .and_then(|call| call.name_ref())
                         .is_some_and(|name| is_steady(&name.text())),
@@ -719,8 +746,19 @@ fn has_only_small_numbers(index: &RustIndex, function: &str) -> bool {
                         .and_then(|call| call_path(&call))
                         .is_some_and(|path| {
                             path.syntax().text() == "String::from"
+                                // `Angle::parse` is read in its own body,
+                                // `u32::pow` is not.
                                 || last_name(&path).is_some_and(|name| {
-                                    is_steady(&name) || position > 0 && name == "probe"
+                                    let of_type = path
+                                        .qualifier()
+                                        .and_then(|qualifier| last_name(&qualifier))
+                                        .is_some_and(|ty| {
+                                            is_constant_name(&ty)
+                                                && named(index, &name).any(|function| {
+                                                    own_type_of(function).as_deref() == Some(&*ty)
+                                                })
+                                        });
+                                    is_steady(&name) || of_type || position > 0 && name == "probe"
                                 })
                         }),
                     _ => true,
@@ -776,18 +814,17 @@ fn fed_parts_are_inert(
         // A tuple stands in the signature.
         return is_inert(owner.ret_type().and_then(|returned| returned.ty()));
     };
-    let declared = index.files().iter().find_map(|(_, file)| {
-        let source = file.source.as_ref();
-        if !source.contains(type_name) {
-            return None;
-        }
-        parse_clean_source_file_memoized(source)?
-            .tree()
-            .syntax()
-            .descendants()
-            .filter_map(ast::Struct::cast)
-            .find(|declared| declared.name().is_some_and(|name| name.text() == type_name))
-    });
+    let declared = declaring_file(index, type_name)
+        .and_then(|path| index.files().get(path))
+        .and_then(|file| parse_clean_source_file_memoized(file.data().source.as_ref()))
+        .and_then(|parsed| {
+            parsed
+                .tree()
+                .syntax()
+                .descendants()
+                .filter_map(ast::Struct::cast)
+                .find(|declared| declared.name().is_some_and(|name| name.text() == type_name))
+        });
     let fields = match declared.and_then(|declared| declared.field_list()) {
         Some(ast::FieldList::RecordFieldList(list)) => list
             .fields()
@@ -849,6 +886,8 @@ fn reads_plainly(index: &RustIndex, code: &ast::Expr) -> bool {
             let is_known = match operation.op_kind() {
                 Some(ast::BinaryOp::ArithOp(ast::ArithOp::Add | ast::ArithOp::Mul)) => {
                     has_number(MAX_STEP)
+                        && !words(&operation.syntax().text().to_string())
+                            .any(|word| names_constant(index, word))
                         && !PartReadWorkspace::of(index).has_small_numbers_or_operators
                 }
                 // Beside a literal a comparison is one of standard types,
@@ -1449,4 +1488,12 @@ fn has_macro(node: &SyntaxNode) -> bool {
 
 fn is_constant_name(name: &str) -> bool {
     name.starts_with(|first: char| first.is_uppercase())
+}
+
+/// Whether `name` is written as a constant (`LIMIT`), whose value stands
+/// elsewhere. A type may have a name of one letter.
+fn names_constant(index: &RustIndex, name: &str) -> bool {
+    is_constant_name(name)
+        && !name.contains(|letter: char| letter.is_lowercase())
+        && !(name.len() == 1 && PartReadWorkspace::of(index).declared.contains_key(name))
 }
