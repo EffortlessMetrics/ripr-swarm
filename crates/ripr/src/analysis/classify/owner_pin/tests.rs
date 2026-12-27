@@ -101,6 +101,7 @@ mod standard_pin_pass_through;
 mod standard_wrapper_disclosure;
 mod tokio_select_pass_through;
 mod tuple_projection;
+mod unit_struct_receiver_tests;
 mod withheld_stored_scans;
 #[test]
 fn module_shadow_snapshot_shares_facts_and_complete_answers() -> Result<(), String> {
@@ -672,6 +673,14 @@ fn unstable_is_partitioned_custom_default_is_admitted() {
     );
 }
 
+fn unit_struct_for_lib_test(index: &RustIndex, name: &str, syntax: &OwnerPinSyntax) -> Option<bool> {
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.file == Path::new(LIB))?;
+    Some(unit_struct_value(name, test, index, syntax))
+}
+
 #[test]
 fn unit_struct_value_admits_only_spellings_nothing_else_can_bind() {
     let lib = kept_default_with_tests("        assert_eq!(Unit.advance(), 8);");
@@ -680,7 +689,19 @@ fn unit_struct_value_admits_only_spellings_nothing_else_can_bind() {
         // The memo is scoped to its index, so each fresh index decides
         // with a fresh run-scoped state, as production does per run.
         let syntax = OwnerPinSyntax::default();
-        unit_struct_value("Unit", Path::new(LIB), &index, &syntax)
+        unit_struct_for_lib_test(&index, "Unit", &syntax) == Some(true)
+    };
+    let decide_test_module_rival = |rival: &str| {
+        let tests = format!(
+            "{KEPT_DEFAULT_LIB}\n#[cfg(test)]\nmod wrapped {{\n{rival}\n    #[test]\n    fn advances() {{\n        assert_eq!(Unit.advance(), 8);\n    }}\n}}\n"
+        );
+        let index = index(&[(LIB, &tests)]);
+        let syntax = OwnerPinSyntax::default();
+        assert_ne!(
+            unit_struct_for_lib_test(&index, "Unit", &syntax),
+            Some(true),
+            "{rival}"
+        );
     };
     // Comments, other names, method calls and `let` initializers.
     assert!(decide(
@@ -698,72 +719,31 @@ fn unit_struct_value_admits_only_spellings_nothing_else_can_bind() {
     ] {
         assert!(decide(used), "{used}");
     }
-    for rival in [
-        // Another declaration, or a non-unit or generic one.
-        "pub struct Unit;\n",
-        "pub struct Unit(u32);\n",
-        "pub struct Unit<T>;\n",
-        "pub enum Unit { A }\n",
-        "pub union Unit { a: u32 }\n",
-        // Rivals in the value namespace, renames and imports.
-        "pub const Unit: u32 = 1;\n",
-        "pub static Unit: u32 = 1;\n",
-        "pub static mut Unit: u32 = 1;\n",
-        "pub fn Unit() {}\n",
-        "pub type Unit = u32;\n",
-        "pub use other::Thing as Unit;\n",
-        "pub use std::u32::MAX as Unit;\n",
-        "pub use crate::m::Unit;\n",
-        "pub enum Text { Unit }\n",
-        "use self::Text::Unit;\n",
-        "const r#Unit: &str = \"\";\n",
-        "fn f(x: Kind) -> u32 { match x { Unit => 1 } }\n",
-        "fn f(x: Kind) { let Kind { a: Unit } = x; }\n",
-        "fn f() { [1].map(|Unit| Unit); }\n",
-        "fn f<Unit>(x: Unit) {}\n",
-        "use crate::m::{Unit};\n",
-        // A raw spelling, macro input and a file that does not parse.
-        "fn take(u: r#Unit) {}\n",
-        "fn take(u: Unit) {\n",
-        "value!(Unit);\n",
-        "constant!(= Unit);\n",
-        // A macro that may declare any name it is given.
+    // #21449: unrelated files no longer refuse a resolved unit-struct name.
+    for unrelated in [
         "macro_rules! constant { ($name:ident) => {}; }\n",
         "macro_rules! constant { ($name : tt) => {}; }\n",
-        // #7083 round 3: a left-to-right mark is whitespace to rustc, and
-        // `include!`/`#[path]` splice in text the scan never reads.
-        "macro_rules! constant { (= $name:\u{200E}ident;) => {}; }\n",
         "include!(\"shadow.in\");\n",
         "#[path = \"other.rs\"]\nmod other;\n",
-        "# [ path = \"other.rs\"]\nmod other;\n",
-        "#\n[path = \"other.rs\"]\nmod other;\n",
-        // #7098 review: rustc accepts the raw-identifier spelling too
-        // (`r#` directly before the ident; verified by compile probe).
-        "#[r#path = \"shadow.in\"]\nmod shadow;\n",
-        "#[r#path   =   \"shadow.in\"]\nmod shadow;\n",
-        // A foreign glob in any file can reach the test through `crate::*`.
         "pub use std::u32::*;\n",
-        // #7083 round 4: an outside module renamed or re-exported into the
-        // crate, then globbed through a `crate::` path.
         "use std::u32 as nums;\nuse crate::nums::*;\n",
-        "pub use std::u32;\nuse crate::u32::*;\n",
-        "extern crate core as k;\nuse crate::k::u32::*;\n",
-        "use crate::Kind::*;\n",
-        "use crate::{helpers::*, Counter};\n",
-        // #7098 review: a same-named module declared anywhere else does not
-        // make the imported name a workspace module.
-        "mod inner { mod nums {} }\nuse std::u32 as nums;\nuse crate::nums::*;\n",
-        "mod inner { mod u32 {} }\npub use std::u32;\nuse crate::u32::*;\n",
-        "mod a { mod k {} }\nextern crate core as k;\nuse crate::k::*;\n",
-        "mod b { mod nums {} }\nuse std::{u32 as nums};\nuse crate::nums::*;\n",
-        // #7083 round 5: one spelling in a macro body declares a struct per
-        // invocation.
-        "macro_rules! unit { () => { pub struct Other; }; }\nfn n() -> u32 {\n    Unit.advance()\n}\n",
-        // #7160: an out-of-workspace item macro may emit a rival value without
-        // naming it in the invocation arguments.
         "other::make_unit!();\n",
     ] {
-        assert!(!decide(rival), "{rival}");
+        assert!(decide(unrelated), "{unrelated}");
+    }
+    for rival in [
+        "use super::*;\n    pub struct Unit(u32);\n",
+        "use super::*;\n    pub struct Unit<T>;\n",
+        "use super::*;\n    pub const Unit: u32 = 1;\n",
+        "use super::*;\n    pub use std::u32::MAX as Unit;\n",
+        "use super::*;\n    macro_rules! constant { ($name:ident) => {}; }\n",
+        "use super::*;\n    include!(\"shadow.in\");\n",
+        "use super::*;\n    pub use std::u32::*;\n",
+        "use super::Unit as Renamed;\n",
+        "use super::*;\n    struct Unit;\n",
+        "use super::*;\n    macro_rules! emit { () => {}; }\n    emit!();\n",
+    ] {
+        decide_test_module_rival(rival);
     }
     // A declaration outside the test's file, or a foreign glob in it.
     // A prelude value is in scope without an import.
@@ -771,29 +751,17 @@ fn unit_struct_value_admits_only_spellings_nothing_else_can_bind() {
         kept_default_with_tests("        assert_eq!(None.advance(), 8);").replace("Unit", "None");
     let prelude_index = index(&[(LIB, &prelude)]);
     let prelude_syntax = OwnerPinSyntax::default();
-    assert!(!unit_struct_value(
-        "None",
-        Path::new(LIB),
-        &prelude_index,
-        &prelude_syntax
-    ));
-    let own = index(&[(LIB, &lib)]);
-    let own_syntax = OwnerPinSyntax::default();
-    assert!(!unit_struct_value(
-        "Unit",
-        Path::new(HELPERS),
-        &own,
-        &own_syntax
-    ));
+    assert_ne!(
+        unit_struct_for_lib_test(&prelude_index, "None", &prelude_syntax),
+        Some(true)
+    );
     let glob = lib.replace("use super::*;", "use super::*;\n    use std::u32::*;");
     let foreign = index(&[(LIB, &glob)]);
     let foreign_syntax = OwnerPinSyntax::default();
-    assert!(!unit_struct_value(
-        "Unit",
-        Path::new(LIB),
-        &foreign,
-        &foreign_syntax
-    ));
+    assert_ne!(
+        unit_struct_for_lib_test(&foreign, "Unit", &foreign_syntax),
+        Some(true)
+    );
 }
 
 /// #8782: a bare variant names the owner's enum value only when exactly one
@@ -966,8 +934,8 @@ fn unit_struct_admission_memoizes_workspace_scans() {
     // holds the workspace scan, so the repeats above reused it instead of
     // rescanning. This holds regardless of machine timing noise.
     assert!(
-        syntax.unit_struct_facts.get().is_some(),
-        "the shared syntax state must memoize the workspace scan"
+        !syntax.unit_struct_values.borrow().is_empty(),
+        "the shared syntax state must memoize unit-struct answers"
     );
     let cold = OwnerPinSyntax::default();
     let started = std::time::Instant::now();
@@ -979,33 +947,6 @@ fn unit_struct_admission_memoizes_workspace_scans() {
     assert!(
         repeated < single * RATIO_BOUND,
         "{ASSERTIONS} shared-syntax admissions took {repeated:?}, more than {RATIO_BOUND}x one cold admission ({single:?}): the workspace scan is not memoized"
-    );
-}
-
-#[test]
-fn unit_struct_fact_collection_stops_at_the_first_refusal() {
-    // The refusal predicates are name-independent, so the scan stops once
-    // one holds and the caller refuses before reading `macro_files`. A
-    // later macro-defining file must never be scanned into the set, which
-    // pins the early stop structurally instead of by timing.
-    let index = index(&[
-        (
-            "src/a_refusing.rs",
-            "macro_rules! takes_name { ($t:tt) => {}; }\n",
-        ),
-        ("src/z_macro.rs", "macro_rules! later { () => {}; }\n"),
-    ]);
-    let facts = UnitStructFacts::collect(&index);
-    assert!(facts.refused(), "the `:tt` matcher must refuse every name");
-    let refusing = PathBuf::from("src/a_refusing.rs");
-    let later = PathBuf::from("src/z_macro.rs");
-    assert!(
-        facts.macro_files.contains(&refusing),
-        "the file that set the refusal must be recorded as macro-defining"
-    );
-    assert!(
-        !facts.macro_files.contains(&later),
-        "the scan must stop at the first refusal: the later macro file (scanned second in the sorted index) must not be recorded"
     );
 }
 

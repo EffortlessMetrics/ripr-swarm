@@ -73,6 +73,7 @@ pub(super) mod short_circuit;
 mod single_exit_unwrap;
 mod tuple_receiver;
 mod type_name_counts;
+mod unit_struct_receiver;
 mod unseen_member;
 mod unseen_rebinding;
 mod value_collapse;
@@ -684,13 +685,9 @@ pub(in crate::analysis) struct OwnerPinSyntax {
     /// the composed child file, or `None` when declarations conflict.
     /// Built once per run; the index is immutable.
     mod_children: OnceLock<BTreeMap<(PathBuf, String), Option<PathBuf>>>,
-    /// #7172: [`unit_struct_value`]'s workspace-wide scan verdicts,
-    /// computed once per run over the once-built module-name set.
-    /// The index is immutable, so the memo never goes stale.
-    unit_struct_facts: OnceLock<UnitStructFacts>,
-    /// #21430: per (name, test file), the answer of [`unit_struct_value`],
-    /// which reads every file that spells the name.
-    unit_struct_values: SyncMemo<BTreeMap<(String, PathBuf), bool>>,
+    /// #21449: per (name, test file, test identity), the answer of
+    /// [`unit_struct_value`], which resolves the name from the test module.
+    unit_struct_values: SyncMemo<BTreeMap<(String, PathBuf, String), bool>>,
     /// #15277: the Deref wrapper reading's workspace verdict, computed once
     /// per run (see `deref_receiver`).
     deref_workspace: OnceLock<Option<deref_receiver::DerefWorkspace>>,
@@ -23125,7 +23122,7 @@ fn binding_type(
         // `named_or_slice` refuses a lower-case name anyway; checking first
         // skips the workspace scan for every local-variable receiver.
         if !initializer.starts_with(|character: char| character.is_ascii_uppercase())
-            || !unit_struct_value(initializer, &test.file, index, syntax)
+            || !unit_struct_value(initializer, test, index, syntax)
         {
             return None;
         }
@@ -23179,259 +23176,27 @@ impl OwnerPinSyntax {
             .as_ref()
     }
 
-    /// #7172: [`unit_struct_value`]'s name-independent inputs, computed
-    /// once per run; the index is immutable, so the memo never goes stale.
-    fn unit_struct_facts(&self, index: &RustIndex) -> &UnitStructFacts {
-        self.unit_struct_facts
-            .get_or_init(|| UnitStructFacts::collect(index))
-    }
 }
 
-/// #7172: the name-independent inputs to [`unit_struct_value`], scanned
-/// once per run over the immutable index. A bare-name receiver check runs
-/// per assertion, and every call used to rebuild the module-name set and
-/// mask + scan every indexed file; the per-name spelling checks stay per
-/// call. Every verdict below conjoins exactly as the per-call scans did,
-/// so hoisting them changes no admission.
-#[derive(Clone, Debug, Default)]
-struct UnitStructFacts {
-    /// A glob in some file may reach outside the workspace's modules.
-    glob_outside: bool,
-    /// Some file splices unread text (`include!`) or redirects a module
-    /// (`#[path]`, either spelling).
-    spliced: bool,
-    /// Some file's `macro_rules!` matcher takes an `:ident` or `:tt`
-    /// fragment, which could declare any name it is given.
-    macro_takes_name: bool,
-    /// Some file invokes a macro at item position whose
-    /// definition is outside the indexed file text (#7160).
-    external_defining_macro: bool,
-    /// Files whose masked source mentions `macro_rules!`: only these can
-    /// refuse a name by spelling it in a macro definition. Complete only
-    /// while [`Self::refused`] is false: the scan stops at the first
-    /// refusal verdict, and [`unit_struct_value`] reads this set only
-    /// after that gate.
-    macro_files: BTreeSet<PathBuf>,
-}
-
-impl UnitStructFacts {
-    /// Scan the workspace once, stopping at the first refusal verdict:
-    /// the predicates are name-independent, so no later file can change
-    /// one. The module-name set feeds the glob verdict and is dropped;
-    /// the predicates are the name-independent halves of
-    /// [`unit_struct_value`]'s per-file checks, unchanged.
-    fn collect(index: &RustIndex) -> Self {
-        let modules = workspace_module_names(index);
-        let mut glob_outside = false;
-        let mut spliced = false;
-        let mut macro_takes_name = false;
-        let mut external_defining_macro = false;
-        let mut macro_files = BTreeSet::new();
-        for (file, facts) in index.files().iter() {
-            // Once any refusal verdict holds, the remaining files cannot
-            // change it, and the caller refuses before reading
-            // `macro_files`; stop paying for their masking.
-            if glob_outside || spliced || macro_takes_name || external_defining_macro {
-                break;
-            }
-            external_defining_macro |=
-                super::macro_item_names::file_has_non_local_defining_macro_invocation(
-                    &facts.source,
-                );
-            if external_defining_macro {
-                break;
-            }
-            let masked = mask_comments_and_strings(&facts.source);
-            // A glob that reaches outside the workspace's modules, in any
-            // file, can bring the name to the test without spelling it.
-            glob_outside |= glob_reaches_outside(&masked, &modules);
-            // `include!` and `#[path]` splice in text the index may never
-            // read, so no spelling scan covers them. The cheap filter
-            // matches the bare words: `# [ path` may carry whitespace, and
-            // rustc accepts the raw-identifier spelling `#[r#path = ..]`
-            // too (#7098 review).
-            if masked.contains("include") || masked.contains("path") {
-                let compact = without_rust_whitespace(&masked);
-                spliced |= compact.contains("include!")
-                    || compact.contains("#[path")
-                    || compact.contains("#[r#path");
-            }
-            // A macro may take the name as an `ident` or `tt` fragment; the
-            // spelling half (no macro-defining file spells the name) stays
-            // per name at the call.
-            if masked.contains("macro_rules") {
-                macro_files.insert(file.clone());
-                let compact = without_rust_whitespace(&masked);
-                macro_takes_name |= compact.contains(":ident") || compact.contains(":tt");
-            }
-        }
-        Self {
-            glob_outside,
-            spliced,
-            macro_takes_name,
-            external_defining_macro,
-            macro_files,
-        }
-    }
-
-    /// Whether the workspace-wide scans refuse every name.
-    fn refused(&self) -> bool {
-        self.glob_outside || self.spliced || self.macro_takes_name || self.external_defining_macro
-    }
-}
-
-/// Whether the bare name `name`, spelled in `test_file`, evaluates to the
-/// workspace unit struct `name` (#7083). Reading what a bare name resolves
-/// to needs name resolution, so the rule admits only a shape where nothing
-/// else can supply the name:
-///
-/// - the workspace declares it exactly once, as a non-generic unit struct
-///   (`struct name;`), in the test's own file;
-/// - every other spelling of the name in the workspace is an `impl` header
-///   (`impl name {`, `impl Trait for name {`), a method call (`name.f(..)`),
-///   a `let` initializer (`= name;`), a boxed value (`Box::new(name)`,
-///   #15277) or a path in a type or an expression (`r: &name`, #21430). An
-///   import, a raw identifier (`r#name`), a pattern, an enum variant, a macro
-///   argument or any `const`, `static`, `fn`, `type` or `as` rename refuses;
-/// - no workspace `macro_rules!` matcher takes an `ident` or `tt` fragment,
-///   which could declare the name from a spelling the scan reads as inert,
-///   and no file that defines a macro spells the name, since one `struct
-///   name;` in a macro body declares a type per invocation;
-/// - every workspace glob import is a `crate`, `self` or `super` path
-///   through declared workspace modules, so no glob brings in an outside
-///   item (directly or through a renamed or re-exported outside module);
-/// - the name is not a prelude value, and no workspace file uses `include!`
-///   or `#[path]` (either spelling, including raw `#[r#path]`), which
-///   splice in text the scan never reads.
-///
-/// Items a derive or attribute proc macro emits stay invisible, as for
-/// every other pin rule. An item- or statement-position macro whose
-/// definition is not in the indexed workspace text may emit unread items,
-/// so the workspace-wide scan refuses (#7160).
+/// Whether the bare name `name` in `test` evaluates to a unit struct `name`
+/// (#7083, #21449). The answer resolves from the test module's imports and
+/// enclosing modules; unrelated workspace files no longer refuse the name.
+/// Involved modules still refuse foreign globs, unread splices, name-taking
+/// macro matchers, item-position macros, and local shadows.
 pub(super) fn unit_struct_value(
     name: &str,
-    test_file: &Path,
+    test: &TestSummary,
     index: &RustIndex,
     syntax: &OwnerPinSyntax,
 ) -> bool {
-    let key = (name.to_string(), test_file.to_path_buf());
+    let test_key = format!("{}:{}-{}", test.name, test.start_line, test.end_line);
+    let key = (name.to_string(), test.file.clone(), test_key);
     if let Some(known) = syntax.unit_struct_values.borrow().get(&key) {
         return *known;
     }
-    let value = names_only_the_unit_struct(name, test_file, index, syntax);
+    let value = unit_struct_receiver::names_only_the_unit_struct(name, test, index, syntax);
     syntax.unit_struct_values.borrow_mut().insert(key, value);
     value
-}
-
-/// The reading behind [`unit_struct_value`].
-fn names_only_the_unit_struct(
-    name: &str,
-    test_file: &Path,
-    index: &RustIndex,
-    syntax: &OwnerPinSyntax,
-) -> bool {
-    // A prelude value (`None`, `Some`, `Ok`, `Err`) is in scope without any
-    // import, so the struct may not be the item the test names.
-    if PRELUDE_VALUES.contains(&name) {
-        return false;
-    }
-    // #7172: the workspace-wide scans ran once per call; they now come
-    // from the run-scoped memo, and only the per-name spelling checks run.
-    let unit_struct = syntax.unit_struct_facts(index);
-    if unit_struct.refused() {
-        return false;
-    }
-    let mut declared_in_test_file = 0usize;
-    for (file, facts) in index.files().iter() {
-        // Masking only blanks comments and strings, so a whole word in the
-        // masked source is spelled in the raw source too: skipping files
-        // without the name cannot skip a spelling the scan would refuse.
-        if !facts.source.contains(name) {
-            continue;
-        }
-        let masked = mask_comments_and_strings(&facts.source);
-        // One spelling in a macro body declares a struct per invocation,
-        // so no file that defines a macro may spell the name.
-        if unit_struct.macro_files.contains(file) && !whole_word_offsets(&masked, name).is_empty() {
-            return false;
-        }
-        let mut unplaced = Vec::new();
-        for offset in whole_word_offsets(&masked, name) {
-            let before = masked[..offset].trim_end();
-            let after = masked[offset + name.len()..].trim_start();
-            let word_start = before
-                .char_indices()
-                .rev()
-                .find(|&(_, character)| {
-                    !(crate::analysis::is_name_letter(character)
-                        || character == '_'
-                        || !character.is_ascii())
-                })
-                .map_or(0, |(position, character)| position + character.len_utf8());
-            let word = &before[word_start..];
-            let item_end = after.starts_with('{') || starts_with_word(after, "where");
-            let inert = match word {
-                "struct" if after.starts_with(';') && file.as_path() == test_file => {
-                    declared_in_test_file += 1;
-                    true
-                }
-                "impl" | "for" => item_end,
-                "" => {
-                    (after.starts_with('.') && !after.starts_with(".."))
-                        || (before.ends_with('=')
-                            && !before.ends_with("==")
-                            && !before.ends_with("!=")
-                            && !before.ends_with("<=")
-                            && !before.ends_with(">=")
-                            && after.starts_with(';'))
-                        // #15277: the value boxed by `Box::new(name)`, as in
-                        // `let c: Box<dyn Trait> = Box::new(name);`.
-                        || (before
-                            .strip_suffix('(')
-                            .is_some_and(|call| call.trim_end().ends_with("Box::new"))
-                            && after.starts_with(')'))
-                        // #17538: a test module's `use super::name;` in the
-                        // declaring file. With the one workspace declaration
-                        // and every other spelling inert, `super::name` can
-                        // only be that struct; it names no new item.
-                        || (file.as_path() == test_file
-                            && after.starts_with(';')
-                            && is_plain_super_import(before))
-                }
-                _ => false,
-            };
-            if !inert {
-                unplaced.push(offset);
-            }
-        }
-        if !named_use::all_only_use(&facts.source, name, &unplaced) {
-            return false;
-        }
-    }
-    declared_in_test_file == 1
-}
-
-/// Whether the masked text `before` a name ends in exactly `use super::` (no
-/// `pub`, braces, rename or longer path): the import statement
-/// `use super::name;` once the caller has seen the `;` after the name.
-fn is_plain_super_import(before: &str) -> bool {
-    let Some(head) = before.strip_suffix("::") else {
-        return false;
-    };
-    let Some(head) = head.trim_end().strip_suffix("super") else {
-        return false;
-    };
-    let Some(head) = head.trim_end().strip_suffix("use") else {
-        return false;
-    };
-    // `use` is a whole word that starts a statement or item.
-    head.is_empty()
-        || head
-            .trim_end()
-            .chars()
-            .next_back()
-            .is_none_or(|ch| matches!(ch, ';' | '{' | '}' | ']'))
-            && head.chars().next_back().is_some_and(char::is_whitespace)
 }
 
 /// Whether bare `name` in the test's module is a variant of the one workspace enum
