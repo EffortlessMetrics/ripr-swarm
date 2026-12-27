@@ -1340,6 +1340,13 @@ fn argument_equals_none(call: &StaticCall, index: usize, values: [&str; 2]) -> b
     {
         return false;
     }
+    // A comma in a regular expression (`/a,b/`) or in type arguments
+    // (`x as Map<a, b>`) splits one argument in two, so the position is unknown.
+    if call.args.iter().take(index).any(|argument| {
+        argument.contains(['/', '<']) && parse_static_literal(argument.trim()).is_none()
+    }) {
+        return false;
+    }
     let Some(argument) = call.args.get(index).map(|argument| argument.trim()) else {
         return false;
     };
