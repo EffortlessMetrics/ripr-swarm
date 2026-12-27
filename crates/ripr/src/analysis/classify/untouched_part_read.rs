@@ -698,7 +698,9 @@ fn has_only_small_numbers(index: &RustIndex, function: &str) -> bool {
                         .is_some_and(|operator| {
                             matches!(
                                 operator,
-                                ast::BinaryOp::CmpOp(_) | ast::BinaryOp::LogicOp(_)
+                                ast::BinaryOp::CmpOp(_)
+                                    | ast::BinaryOp::LogicOp(_)
+                                    | ast::BinaryOp::Assignment { op: None }
                             )
                         }),
                     SyntaxKind::PREFIX_EXPR => ast::PrefixExpr::cast(node)
