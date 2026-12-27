@@ -462,7 +462,8 @@ fn extract_tests_expanding_suite_factories(
                 test.identity_helpers_in_file = helpers.clone();
             }
         }
-        let mut member_only = default_member_only_locals(&imports, &code);
+        let mut member_only =
+            default_member_only_locals(&imports, &code, (source, source_type_for(file)));
         member_only.extend(namespace_member_call_locals(&imports, &code));
         let named_imports = || {
             imports.iter().filter(|import| {
@@ -2657,11 +2658,21 @@ pub(crate) const NON_LITERAL_LOAD: &str = "*";
 /// `local.member(` (one pair per distinct called member; axios `utils.merge`
 /// beside `utils.extend`, #6653). Any other use (assignment, `spyOn`, alias,
 /// argument) withholds every pair of that local, wherever it sits in the file.
-fn default_member_only_locals(imports: &[TypeScriptImport], code: &str) -> Vec<(String, String)> {
+fn default_member_only_locals(
+    imports: &[TypeScriptImport],
+    code: &str,
+    (source, source_type): (&str, SourceType),
+) -> Vec<(String, String)> {
     if file_is_opaque(code) {
         return Vec::new();
     }
     let ident = |ch: char| ch == '_' || ch == '$' || ch.is_alphanumeric();
+    // `code` keeps the text of strings, whose brackets group nothing. Read
+    // once, for the first member the file does not call.
+    let unquoted = std::cell::LazyCell::new(|| {
+        byte_preserving_code_mask_for_source_type(source, source_type)
+            .filter(|unquoted| unquoted.len() == code.len())
+    });
     let mut pairs = Vec::new();
     for import in imports
         .iter()
@@ -2690,7 +2701,10 @@ fn default_member_only_locals(imports: &[TypeScriptImport], code: &str) -> Vec<(
             });
             if !before.ends_with('.')
                 && !called
-                && let Some(read) = member_value_read(after, name.as_deref())
+                && let Some(read) = member_value_read(
+                    after.and_then(|after| unquoted.as_ref()?.get(code.len() - after.len()..)),
+                    name.as_deref(),
+                )
             {
                 reads.push(read);
                 continue;
@@ -2727,7 +2741,8 @@ fn default_member_only_locals(imports: &[TypeScriptImport], code: &str) -> Vec<(
 /// property value or statement end follows it (`,` `)` `]` `}` `;`), so
 /// nothing writes, indexes or calls through it. A write through parentheses
 /// (`(u.merge) = fake`) or by a destructuring target (`[u.merge] = [fake]`,
-/// `({ a: u.merge } = ..)`) reads as none.
+/// `({ a: u.merge } = ..)`) reads as none. `after` is code without the text of
+/// strings.
 fn member_value_read(after: Option<&str>, name: Option<&str>) -> Option<String> {
     let (after, name) = after.zip(name)?;
     if name.is_empty() {

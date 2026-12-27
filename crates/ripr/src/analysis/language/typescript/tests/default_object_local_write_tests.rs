@@ -89,6 +89,10 @@ fn a_called_member_passed_as_a_value_keeps_its_credit() -> Result<(), String> {
             "  expect([utils.merge].length).toBe(1);",
         ),
         (
+            "default-object-read-beside-a-text",
+            "  expect([utils.merge, \"é](\"].length).toBe(2);",
+        ),
+        (
             "default-object-read-before-a-write",
             "  let seen;\n  if (typeof (utils.merge) === \"function\") seen = 1;\n  expect(seen).toBe(1);",
         ),
@@ -138,6 +142,18 @@ fn a_called_member_passed_as_a_value_keeps_its_credit() -> Result<(), String> {
         (
             "default-object-target-beside-a-body",
             "  let q;\n  [utils.merge, q = () => { return 1; }] = [() => ({})];",
+        ),
+        (
+            "default-object-target-beside-a-text",
+            "  let q;\n  [utils.merge, q = \"];\"] = [() => ({})];",
+        ),
+        (
+            "default-object-target-beside-a-template",
+            "  let q;\n  [utils.merge, q = `${1}];[(`] = [() => ({})];",
+        ),
+        (
+            "default-object-target-beside-a-pattern",
+            "  let q;\n  [utils.merge, q = /[(];/] = [() => ({})];",
         ),
     ] {
         let body = format!("{CALL}\n{extra}");
