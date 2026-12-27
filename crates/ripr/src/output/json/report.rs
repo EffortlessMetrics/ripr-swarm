@@ -70,11 +70,6 @@ pub(crate) enum FindingsBudgetSource {
     Configured,
 }
 
-/// Additive base/head identity for a live-repository diff (RIPR-SPEC-0116
-/// amendment): `base_commit` (and `merge_base_commit` when the diff started
-/// from a different commit) beside the existing `base` ref, and `head` naming
-/// whether the diff ended at the `HEAD` commit or at the working tree. Absent
-/// for diff-file, stdin, candidate-tree and repo-scope runs.
 /// The build that wrote a `--candidate-tree` artifact, in the same place a gate
 /// decision records its own (#21852). `ripr baseline create --from-check` copies
 /// it, so a later `baseline update` can tell a fixed gap from one whose id
@@ -99,6 +94,11 @@ fn producing_build_json(out: &mut String, output: &CheckOutput) {
     out.push_str("  },\n");
 }
 
+/// Additive base/head identity for a live-repository diff (RIPR-SPEC-0116
+/// amendment): `base_commit` (and `merge_base_commit` when the diff started
+/// from a different commit) beside the existing `base` ref, and `head` naming
+/// whether the diff ended at the `HEAD` commit or at the working tree. Absent
+/// for diff-file, stdin, candidate-tree and repo-scope runs.
 fn analyzed_revisions_json(out: &mut String, output: &CheckOutput) {
     let Some(revisions) = output.analyzed_revisions.as_ref() else {
         return;

@@ -74,7 +74,7 @@ pub(crate) fn prepare_current(
         return Ok(current_json);
     }
     let mut decisions = check_findings_as_decisions(&check)
-        .map_err(|error| format!("cannot compare the baseline with this check: {error}"))?;
+        .map_err(|error| format!("cannot compare the baseline with this check; write it again with `ripr check --candidate-tree HEAD --format json`: {error}"))?;
     // Findings of any other class are placeholders here.
     decisions.retain(|decision| {
         decision.get("source").and_then(Value::as_str) == Some(WHOLE_REPO_CHECK_SOURCE)
