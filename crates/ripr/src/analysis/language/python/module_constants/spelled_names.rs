@@ -13,8 +13,12 @@ use super::mentions_identifier;
 
 /// Callables that run text as code. The text can then replace a name wherever
 /// it stands in the string (`exec("Stats = Other")`).
-const TEXT_RUNNERS: [&str; 7] = [
+const TEXT_RUNNERS: [&str; 11] = [
     "exec",
+    "exec_",
+    "runctx",
+    "run_cell",
+    "run_docstring_examples",
     "eval",
     "Timer",
     "timeit",
@@ -25,8 +29,8 @@ const TEXT_RUNNERS: [&str; 7] = [
 
 /// Spelled in a file that cuts a string into words (`"Stats Other".split()`,
 /// `re.findall`), where one word of a list can become a written name.
-/// `splitlines` cuts only at line breaks, which [`push_string_names`] always
-/// does.
+/// `splitlines` cuts only at line breaks, which [`only_mentions`] never reads
+/// across.
 const TEXT_CUTTERS: [&str; 4] = ["split", "partition", "findall", "finditer"];
 
 /// Every name the source spells as a keyword argument or assignment target
@@ -98,34 +102,67 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// The words of one plain string that can be a name a write uses: those of a
-/// name or path (`Stats`, `app.stats.Stats`, `app.stats:Stats`, `{}.Stats`,
-/// `%s.Stats`) that is the whole string or is quoted inside it
-/// (`'["Stats"]'`) or alone on a line of it, and, where the file cuts strings (`cuts_text`), those of a
-/// string that is nothing but words and separators. In `"Stats(total=1)"` and
-/// `"Stats is frozen"` no written name can be read off, so neither counts.
+/// The words of one string that can be a name a write uses. Every word counts
+/// unless its dotted run only mentions a name ([`only_mentions`]), so a path
+/// behind any placeholder (`{MODS['a']}.Stats.record`), a table row
+/// (`Stats = Other`) or a config value (`target: app.Stats`) still counts.
+/// Where the file cuts strings (`cuts_text`), a string that is nothing but
+/// words and separators counts whole.
 fn push_string_names(value: &str, cuts_text: bool, names: &mut Vec<String>) {
+    // `value` is the source text between the quotes: a line break can be
+    // written `\n`.
+    let value = value.replace("\\n", "\n");
     let is_list = || {
         value
             .chars()
-            .all(|c| is_word(c) || c.is_whitespace() || ".:,;|/-+&".contains(c))
+            .all(|c| is_word(c) || c.is_whitespace() || ".:,;|/-+&=<>*#".contains(c))
     };
     if cuts_text && is_list() {
-        names.extend(words(value).map(str::to_string));
+        names.extend(words(&value).map(str::to_string));
         return;
     }
-    // `value` is the source text between the quotes, so an inner quote can be
-    // spelled `\"`; the part before it then ends in the backslash.
-    // A line break is written as itself or as `\n`.
-    for part in value
-        .split(['"', '\'', '\n'])
-        .flat_map(|part| part.split("\\n"))
-    {
-        let part = part.strip_suffix('\\').unwrap_or(part).trim();
-        if part.chars().all(|c| is_word(c) || ".:{}%".contains(c)) {
-            names.extend(words(part).map(str::to_string));
+    let mut rest = value.as_str();
+    while let Some(start) = rest.find(|c: char| is_word(c) || c == '.') {
+        let run_at = value.len() - rest.len() + start;
+        let run = &value[run_at..];
+        let end = run
+            .find(|c: char| !(is_word(c) || c == '.'))
+            .unwrap_or(run.len());
+        let (run, after) = run.split_at(end);
+        if !only_mentions(&value[..run_at], after) {
+            names.extend(words(run).map(str::to_string));
         }
+        rest = after;
     }
+}
+
+/// Whether the text around a dotted run of words shows that the string only
+/// mentions the name: the run is called (`Stats(total=1)`,
+/// `Stats.record\\(\\)`), opens a rendered object (`<Stats []>`), is hyphenated
+/// into another word (`Stats-After`), or stands beside a lower-case word of a
+/// sentence on its line (`Stats is frozen`).
+fn only_mentions(before: &str, after: &str) -> bool {
+    let letter = |c: Option<char>| c.is_some_and(char::is_alphabetic);
+    if after.trim_start_matches('\\').starts_with('(')
+        || (before.ends_with('<') && !after.starts_with('>'))
+        || after
+            .strip_prefix('-')
+            .is_some_and(|joined| letter(joined.chars().next()))
+        || before
+            .strip_suffix('-')
+            .is_some_and(|joined| letter(joined.chars().next_back()))
+    {
+        return true;
+    }
+    let sentence_word =
+        |word: &str| !word.is_empty() && word.chars().all(|c| c.is_ascii_lowercase());
+    let blank = [' ', '\t'];
+    let next = after.trim_start_matches(blank);
+    let previous = before.trim_end_matches(blank);
+    (next.len() < after.len()
+        && sentence_word(next.split(|c| !is_word(c)).next().unwrap_or_default()))
+        || (previous.len() < before.len()
+            && sentence_word(previous.rsplit(|c| !is_word(c)).next().unwrap_or_default()))
 }
 
 /// The words of an f-string that `=` or `:=` follows: the keywords and walrus
@@ -177,6 +214,20 @@ mod tests {
             "f(f\"{(Stats := Other)}\")\n",
             "for name in \"Other Stats\".split():\n    f(name)\n",
             "for name in re.findall(p, \"Other, Stats\"):\n    f(name)\n",
+            "f(f\"{MODS['stats']}.Stats.record\")\n",
+            "f(f\"{type(x).__module__}.Stats.record\")\n",
+            "f(f\"{mod.__name__!s}.Stats.record\")\n",
+            "f(\"%(mod)s.Stats.record\" % names)\n",
+            "f(\"{0!s}.Stats.record\".format(mod))\n",
+            "f(Template(\"$mod.Stats.record\"))\n",
+            "f(\"Stats=Other\")\n",
+            "f(\"Stats -> Other\")\n",
+            "f(\"\"\"\nStats = Other\n\"\"\")\n",
+            "f(\"\"\"\n* Stats  # slow\n\"\"\")\n",
+            "f(\"target: app.stats.Stats.record\")\n",
+            "f(\"- app.stats.Stats.record\")\n",
+            "f(\"Stats,Other\")\n",
+            "exec_(\"import x; Stats = x.Other\")\n",
             "exec(\"import x; Stats = x.Other\")\n",
             "Timer(\"global Stats; Stats = None\", globals=globals())\n",
             "x = \"Stats(\n",
