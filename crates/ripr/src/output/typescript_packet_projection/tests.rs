@@ -2497,31 +2497,33 @@ fn a_boundary_on_a_computed_local_is_not_hit_by_an_equal_argument() -> Result<()
 #[test]
 fn an_exact_check_of_the_same_call_repairs_only_a_named_result() -> Result<(), String> {
     use ProbeFamily::{FieldConstruction, Predicate, ReturnValue};
-    for (family, call, discriminator, expected) in [
-        (
-            ReturnValue,
-            "read({ a: 1 })",
-            "return value == info.value + 1",
-            true,
-        ),
-        (
-            ReturnValue,
-            "twice([3])",
-            "return value == xs.map((x) => x * 2)",
-            true,
-        ),
-        (ReturnValue, "shift(3)", "return value == n << 1", true),
-        (FieldConstruction, "make(2)", "v == n + 1", true),
-        (FieldConstruction, "build(18)", "adult == age >= 18", true),
-        (FieldConstruction, "build(30)", "adult == age >= 18", false),
-        (FieldConstruction, "build(age)", "adult == age >= 18", false),
-        (Predicate, "build(8)", "return value == (age >= 18)", false),
-        (Predicate, "free(3)", "n == 50", false),
-        (Predicate, "free({ n: 3 })", "o.n == 5", false),
+    for (family, discriminator, expected) in [
+        (ReturnValue, "return value == n + 1", true),
+        (Predicate, "return value == (age >= 18)", true),
+        (FieldConstruction, "v == n + 1", true),
+        (Predicate, "n == 50", false),
+        (Predicate, "o.n == 5", false),
+        (ReturnValue, "changed behavior", false),
+    ] {
+        assert_eq!(
+            names_a_result(&family, discriminator),
+            expected,
+            "{discriminator}"
+        );
+    }
+    for (call, discriminator, expected) in [
+        ("read({ a: 1 })", "return value == info.value + 1", true),
+        ("twice([3])", "return value == xs.map((x) => x * 2)", true),
+        ("shift(3)", "return value == n << 1", true),
+        ("make(2)", "v == n + 1", true),
+        ("build(18)", "adult == age >= 18", true),
+        ("build(30)", "adult == age >= 18", false),
+        ("build(age)", "adult == age >= 18", false),
+        ("build(8)", "return value == (age >= 18)", false),
     ] {
         let parsed = parse_static_call_expression(call).ok_or("not a call")?;
         assert_eq!(
-            exact_check_of_call_is_the_repair(&family, discriminator, &parsed),
+            exact_check_of_call_is_the_repair(discriminator, &parsed),
             expected,
             "{call} for {discriminator}"
         );

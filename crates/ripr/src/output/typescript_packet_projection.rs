@@ -120,6 +120,15 @@ pub(crate) enum TargetAssertionShape {
     /// No concrete shape is built from it. `shape` names the owner call with
     /// a placeholder input, and the packet fails closed.
     NotWholeOwnerCall { shape: String, owner: String },
+    /// The missing check names a result (`return value == n * 3`), and the
+    /// related test already checks the result of the observed call, which is
+    /// not shown to tell the two versions apart (#22231). `shape` asks for
+    /// another input, and the packet fails closed.
+    RepeatedCheck {
+        shape: String,
+        observed_call: String,
+        discriminator: String,
+    },
 }
 
 /// The analysis-side boundary input fact (`typescript_boundary_input:
@@ -405,7 +414,8 @@ impl TargetAssertionShape {
             | Self::UnboundOperand { shape, .. }
             | Self::DerivedBoundary { shape, .. }
             | Self::KindInput { shape, .. }
-            | Self::NotWholeOwnerCall { shape, .. } => shape,
+            | Self::NotWholeOwnerCall { shape, .. }
+            | Self::RepeatedCheck { shape, .. } => shape,
         }
     }
 
@@ -454,6 +464,11 @@ impl TargetAssertionShape {
                  be handed to an agent: boundary operand `{operand}` is not bound to a concrete \
                  value by the observed call input `{observed_call}`, so that input is \
                  not shown to hit it"
+            )),
+            Self::RepeatedCheck { observed_call, .. } => Some(format!(
+                "derive an input on which the change shows before this repair can be handed \
+                 to an agent: the related test already checks `{observed_call}`, and that call \
+                 is not shown to tell the two versions apart"
             )),
         }
     }
@@ -526,6 +541,15 @@ impl TargetAssertionShape {
                  `{owner}(...)` result. Assert that result with an input that reaches the \
                  changed behavior."
             )),
+            Self::RepeatedCheck {
+                observed_call,
+                discriminator,
+                ..
+            } => Some(format!(
+                "Do not repeat `{observed_call}`; it is not shown to tell the two versions \
+                 apart. First derive an input on which the changed code behind \
+                 `{discriminator}` gives another result."
+            )),
         }
     }
 }
@@ -544,8 +568,9 @@ impl TargetAssertionShape {
 /// same `expected` placeholder as the Rust assertion shapes.
 ///
 /// Reachability (#4105):
-/// - No parseable discriminator comparison, or no statically decidable
-///   verdict → the observed shape stands unchanged.
+/// - No comparison in the discriminator → the observed shape stands unchanged.
+/// - A comparison that the observed call is not shown to meet → the same
+///   placeholder as below, failed closed (#22231).
 /// - The observed call input hits the boundary → the observed shape stands
 ///   (landed behavior for boundary-hitting fixtures).
 /// - The observed call input provably does NOT hit the boundary → a
@@ -1193,22 +1218,22 @@ fn writes_operand(text: &str, operand: &str) -> bool {
         })
 }
 
-/// Whether checking the exact result of the observed call is the repair: the
-/// missing check names a value the owner gives (`return value == n + 1`,
-/// `v == n + 1` for a field), not an input to meet. A value that is an ordering
+/// Whether a missing check names a value the owner gives (`return value ==
+/// n + 1`, `v == n + 1` for a field), not an input to meet.
+fn names_a_result(family: &ProbeFamily, discriminator: &str) -> bool {
+    split_static_comparison(discriminator).is_some_and(|(left, _, _)| {
+        left == "return value" || !matches!(family, ProbeFamily::Predicate)
+    })
+}
+
+/// Whether an exact check of the observed call is the repair of a weak one,
+/// where the missing check names a result. A result that is an ordering
 /// comparison (`adult == age >= 18`) also needs a literal argument that the
 /// comparison writes (`18`), because elsewhere both versions often agree.
-fn exact_check_of_call_is_the_repair(
-    family: &ProbeFamily,
-    discriminator: &str,
-    call: &StaticCall,
-) -> bool {
-    let Some((left, _, right)) = split_static_comparison(discriminator) else {
+fn exact_check_of_call_is_the_repair(discriminator: &str, call: &StaticCall) -> bool {
+    let Some((_, _, right)) = split_static_comparison(discriminator) else {
         return false;
     };
-    if left != "return value" && matches!(family, ProbeFamily::Predicate) {
-        return false;
-    }
     let orders = [" < ", " <= ", " > ", " >= "]
         .iter()
         .any(|operator| right.contains(operator));
@@ -1957,16 +1982,15 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         boundary_parameters.as_ref(),
         evidence_value(finding, "typescript_oracle_nested_owner_call: "),
     );
-    // A weak check of the same call (`read(x) > 0`) is repaired by an exact one
-    // (#22231); a strong check would only be repeated.
+    // Where the missing check names a result, a weak check of the call
+    // (`read(x) > 0`) is repaired by an exact one, and a strong check would
+    // only be repeated (#22231).
     let target_shape = match (&target_shape, missing_discriminator.as_deref()) {
         (TargetAssertionShape::UnboundOperand { observed_call, .. }, Some(discriminator))
-            if related_test.oracle_strength != OracleStrength::Strong
-                && parse_static_call_expression(observed_call).is_some_and(|call| {
-                    exact_check_of_call_is_the_repair(&finding.probe.family, discriminator, &call)
-                }) =>
+            if names_a_result(&finding.probe.family, discriminator) =>
         {
-            typescript_target_assertion_shape_with_boundary_facts(
+            let call = parse_static_call_expression(observed_call);
+            let observed_shape = typescript_target_assertion_shape_with_boundary_facts(
                 &finding.probe.family,
                 observed,
                 None,
@@ -1974,7 +1998,23 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
                 None,
                 None,
                 None,
-            )
+            );
+            match call {
+                Some(call)
+                    if related_test.oracle_strength == OracleStrength::Strong
+                        || !exact_check_of_call_is_the_repair(discriminator, &call) =>
+                {
+                    TargetAssertionShape::RepeatedCheck {
+                        shape: format!(
+                            "expect({}(/* input on which the change shows */)).toBe(expected)",
+                            call.callee
+                        ),
+                        observed_call: observed_call.clone(),
+                        discriminator: discriminator.to_string(),
+                    }
+                }
+                _ => observed_shape,
+            }
         }
         _ => target_shape,
     };
@@ -1992,7 +2032,12 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         typescript_boundary_keyword_fact(finding),
         missing_discriminator.as_deref(),
     ) {
-        (TargetAssertionShape::Observed { shape }, Some((index, values)), Some(discriminator)) => {
+        (
+            shape @ (TargetAssertionShape::Observed { .. }
+            | TargetAssertionShape::UnboundOperand { .. }),
+            Some((index, values)),
+            Some(discriminator),
+        ) => {
             // The shape repeats the owner call inside `!ser("c")`,
             // `ser("c") === false` or `ser("c") as T`, so judge that call.
             let call = match observed_owner_value(observed, callable) {
@@ -2013,7 +2058,7 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
                     observed_call: observed.to_string(),
                     discriminator: discriminator.to_string(),
                 },
-                None => TargetAssertionShape::Observed { shape },
+                None => shape,
             }
         }
         (shape, _, _) => shape,
