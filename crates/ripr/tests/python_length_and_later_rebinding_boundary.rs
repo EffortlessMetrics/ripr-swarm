@@ -384,7 +384,7 @@ fn every_missing_length_of_an_added_condition_is_named_at_once() -> Result<(), S
     assert_eq!(class(&found), "weakly_exposed");
     assert!(
         missing(&found).contains(
-            "`len(xs) == 5 and, in a second assertion, len(xs) == 6`. No strong related test call places len(xs) equal to 5, and none equal to 6; observed len(xs) values: 2"
+            "`len(xs) == 5 and 6, one assertion each`. No strong related test call places len(xs) equal to 5, and none equal to 6; observed len(xs) values: 2"
         ),
         "{}",
         missing(&found)
@@ -395,7 +395,7 @@ fn every_missing_length_of_an_added_condition_is_named_at_once() -> Result<(), S
     assert!(
         missing(&found)
             .contains("none passes len(xs) equal to 5, and none equal to 6 (observed: 2)")
-            && !missing(&found).contains("in a second assertion"),
+            && !missing(&found).contains("one assertion each"),
         "{}",
         missing(&found)
     );
@@ -459,6 +459,56 @@ fn an_added_inclusive_condition_over_old_code_needs_a_length_that_stays_out() ->
             );
         }
     }
+    Ok(())
+}
+
+#[test]
+fn a_condition_put_around_old_code_needs_a_length_on_each_side() -> Result<(), String> {
+    const EACH: &str = "`len(xs) == 5 and 6, one assertion each`";
+    // The old line tested nothing: `return "big"` or `else:` became the header.
+    let wrapped = |condition: &str, old: &str, tests: &str| {
+        finding(
+            &owner(&[], condition),
+            old,
+            &format!("    {condition}"),
+            tests,
+        )
+    };
+    for old in ["    return \"big\"", "    else:"] {
+        for (condition, entering, out) in [
+            ("if len(xs) <= 5:", FIVE, SIX),
+            ("if len(xs) > 5:", SIX, FIVE),
+        ] {
+            let found = wrapped(condition, old, &asserts(&[(entering, "big")]))?;
+            assert_eq!(class(&found), "weakly_exposed", "{condition} {old}");
+            let both = asserts(&[(entering, "big"), (out, "small")]);
+            let found = wrapped(condition, old, &(both + UNREAD))?;
+            assert_eq!(class(&found), "exposed", "{}", missing(&found));
+        }
+        let found = wrapped("if len(xs) > 5:", old, &asserts(&[("[1]", "small")]))?;
+        assert!(missing(&found).contains(EACH), "{}", missing(&found));
+    }
+    // An earlier arm takes the nearest length that stays out.
+    let taken = |tests: &str| {
+        finding(
+            &owner(
+                &["if len(xs) == 6:", "    return \"six\""],
+                "if len(xs) <= 5:",
+            ),
+            "",
+            "    if len(xs) <= 5:",
+            tests,
+        )
+    };
+    let found = taken(&asserts(&[(FIVE, "big"), (SIX, "six")]))?;
+    assert_eq!(class(&found), "weakly_exposed");
+    assert!(
+        missing(&found).contains("`len(xs) == 7`"),
+        "{}",
+        missing(&found)
+    );
+    let found = taken(&(asserts(&[(FIVE, "big"), ("[1, 2, 3, 4, 5, 6, 7]", "small")]) + UNREAD))?;
+    assert_eq!(class(&found), "exposed", "{}", missing(&found));
     Ok(())
 }
 

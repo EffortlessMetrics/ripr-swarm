@@ -36,6 +36,11 @@ const WRAPPED: [&str; 2] = [
     "def size(items):\n    label = \"many\"\n    return label\n",
     "def size(items):\n    label = \"few\"\n    if len(items) > 5:\n        label = \"many\"\n    return label\n",
 ];
+/// The removed `return` is the old text of the new header line.
+const WRAPPED_RETURN: [&str; 2] = [
+    "def size(items):\n    return \"few\"\n",
+    "def size(items):\n    if len(items) <= 5:\n        return \"few\"\n    return \"many\"\n",
+];
 const WRAPPED_INCLUSIVE: [&str; 2] = [
     "def size(items):\n    label = \"few\"\n    return label\n",
     "def size(items):\n    label = \"many\"\n    if len(items) <= 5:\n        label = \"few\"\n    return label\n",
@@ -140,11 +145,12 @@ fn start(root: &Path) -> Result<(String, Vec<usize>), String> {
         .find_map(|line| line.trim().strip_prefix("missing discriminator: "))
         .ok_or_else(|| format!("nothing is asked for:\n{text}"))?;
     let lengths = asked
-        .split("len(items) == ")
-        .skip(1)
-        .map(|rest| {
-            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-            digits
+        .strip_prefix("len(items) == ")
+        .ok_or_else(|| format!("unexpected request `{asked}`"))?
+        .trim_end_matches(", one assertion each")
+        .split(" and ")
+        .map(|length| {
+            length
                 .parse()
                 .map_err(|error| format!("length in `{asked}`: {error}"))
         })
@@ -180,6 +186,7 @@ fn the_lengths_a_repair_asks_for_close_it_in_one_round() -> Result<(), String> {
         ("a new arm", NEW_ARM, vec![6]),
         ("a wrapped strict arm", WRAPPED, vec![5, 6]),
         ("a wrapped inclusive arm", WRAPPED_INCLUSIVE, vec![5, 6]),
+        ("a wrapped return", WRAPPED_RETURN, vec![5, 6]),
     ] {
         let (_guard, root) = repository(sources)?;
         let (attempt, asked) = start(&root)?;

@@ -24,9 +24,10 @@
 //! give its length different results. An added condition has no old result:
 //! the tests must then pass both the length at the bound and one for which
 //! the condition holds, because the bound alone may leave the new arm unrun.
-//! Where the bound itself enters (`<=`, `>=`) and the body may be old code, the
-//! length beside it that stays out is needed too: it alone may read
-//! differently. Every missing length is named at once (#21998).
+//! Unless the diff inserts the whole arm, its body may be old code, so a length
+//! that gets to the condition and stays out is needed too: it alone may read
+//! differently. The bound of `<` and `>` is one. Every missing length is named
+//! at once (#21998).
 //! When the diff inserts the whole arm and the comparison is strict, the length
 //! at the bound runs the old code, so only one that enters is needed (#21929).
 //!
@@ -229,6 +230,24 @@ fn header_condition(line: &str) -> Option<Expr> {
     parse_expression(condition.trim_end().strip_suffix(':')?)
 }
 
+/// Whether an old line tested nothing (`return total`, `else:`), so the new
+/// line adds a condition where none was.
+fn holds_no_condition(line: &str) -> bool {
+    let line = super::super::truthiness_swap::strip_trailing_comment(line).trim();
+    line == "else:"
+        || (!line.contains(['<', '>', ':'])
+            && !line.contains("==")
+            && !line.contains("!=")
+            && !line
+                .split(|ch: char| !is_python_identifier_char(ch))
+                .any(|word| {
+                    matches!(
+                        word,
+                        "if" | "elif" | "else" | "and" | "or" | "not" | "in" | "is" | "len"
+                    )
+                }))
+}
+
 impl LengthGuard {
     fn read(
         line_text: &str,
@@ -239,6 +258,7 @@ impl LengthGuard {
         let new =
             LengthTest::read(&header_condition(line_text)?).filter(LengthTest::is_relational)?;
         let old = match old_line_text {
+            Some(old) if holds_no_condition(old) => None,
             Some(old) => Some(
                 LengthTest::read(&header_condition(old)?)
                     .filter(|old| old.is_relational() && old.name == new.name)?,
@@ -385,6 +405,8 @@ impl LengthGuard {
         let candidates = self.candidates();
         let entered =
             |length: &usize| self.reached(*length) && self.new.holds(*length) == Some(true);
+        let stays_out =
+            |length: &usize| self.reached(*length) && self.new.holds(*length) == Some(false);
         match &self.old {
             Some(old) => {
                 if seen.iter().any(|length| self.splits(old, *length)) {
@@ -409,10 +431,8 @@ impl LengthGuard {
                 if !seen.iter().chain(&lacking).any(entered) {
                     lacking.push(enters);
                 }
-                if let Some(beside) = self.beside_an_entering_bound()
-                    && !seen.iter().any(|length| self.stays_out(*length))
-                {
-                    lacking.push(beside);
+                if !self.arm_is_new && !seen.iter().chain(&lacking).any(stays_out) {
+                    lacking.extend(self.candidates().into_iter().find(stays_out));
                 }
                 if lacking.is_empty() {
                     Reading::Witnessed
@@ -423,25 +443,6 @@ impl LengthGuard {
         }
     }
 
-    fn stays_out(&self, length: usize) -> bool {
-        self.reached(length) && self.new.holds(length) == Some(false)
-    }
-
-    /// The length next to an inclusive bound that does not enter the arm, when
-    /// the arm may hold old code: a call at the bound then may run what it ran
-    /// before. None when no call of that length gets to the condition.
-    fn beside_an_entering_bound(&self) -> Option<usize> {
-        if self.arm_is_new {
-            return None;
-        }
-        match self.new.op {
-            CmpOp::LtE => self.new.bound.checked_add(1),
-            CmpOp::GtE => self.new.bound.checked_sub(1),
-            _ => None,
-        }
-        .filter(|length| self.stays_out(*length))
-    }
-
     fn is_witness(&self, length: usize) -> bool {
         match &self.old {
             Some(old) => self.splits(old, length),
@@ -449,7 +450,7 @@ impl LengthGuard {
                 self.reached(length)
                     && ((length == self.new.bound && !self.entering_is_enough)
                         || self.new.holds(length) == Some(true)
-                        || self.beside_an_entering_bound().is_some())
+                        || !self.arm_is_new)
             }
         }
     }
@@ -847,8 +848,8 @@ pub(super) fn evidence(
                 "A strong related test call passes `{}` with a length for which the added `{condition}` holds",
                 guard.parameter
             ),
-            None if guard.beside_an_entering_bound().is_some() => format!(
-                "Strong related test calls pass `{}` with a length at the bound of `{condition}` and with one for which it does not hold",
+            None if !guard.arm_is_new => format!(
+                "Strong related test calls pass `{}` with lengths on both sides of the added `{condition}`",
                 guard.parameter
             ),
             None => format!(
@@ -901,11 +902,13 @@ pub(super) fn evidence(
         activation: BoundaryActivation::Missing,
         observed_calls: ObservedCalls::default(),
         discriminator: (channel.is_none() && !unread && !already).then(|| {
-            needed
-                .iter()
-                .map(|length| format!("{operand} == {length}"))
-                .collect::<Vec<_>>()
-                .join(" and, in a second assertion, ")
+            let lengths: Vec<String> = needed.iter().map(ToString::to_string).collect();
+            let each = if needed.len() > 1 {
+                ", one assertion each"
+            } else {
+                ""
+            };
+            format!("{operand} == {}{each}", lengths.join(" and "))
         }),
         observed_values,
         reason,
