@@ -1919,7 +1919,7 @@ impl PythonAdapter {
                 refused_files = admission.discovered.len() - admission.kept.len();
             }
         }
-        let mut workspace_read = read_workspace_sources_capped(
+        let workspace_read = read_workspace_sources_capped(
             &options.root,
             &workspace_files,
             walk_limits.max_file_read_bytes,
@@ -3193,11 +3193,11 @@ impl PythonAdapter {
             &findings,
             |path| workspace_read.sources.get(path).map(String::as_str),
         )?);
-        let consumed_sources = std::mem::take(&mut workspace_read.consumed);
+        let consumed_sources = workspace_read.consumed;
         let facts = (
             all_tests,
             all_owners,
-            workspace_read,
+            workspace_read.sources,
             foreign_prior_by_file,
             fixture_defs_by_file,
             fixture_side_by_file,
