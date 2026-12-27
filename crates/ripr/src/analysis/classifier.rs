@@ -282,7 +282,22 @@ fn classify_with_settled_credit(
         })
     };
     let again = |links| read(links, super::probe_read_trace::Scope::begin(probe)).0;
-    let (reading, took_added_link) = read(LinkReading::All, read_trace);
+    // No call names `Drop::drop`: `drop(value)` is the prelude's function, so
+    // a longer chain of names above it shows nothing.
+    let is_destructor = owner_fn.is_some_and(|owner| {
+        owner.name == "drop"
+            && matches!(
+                &owner.item.container,
+                crate::analysis::facts::FunctionContainer::TraitImpl { trait_path, .. }
+                    if trait_path.rsplit("::").next() == Some("Drop")
+            )
+    });
+    let links = if is_destructor {
+        LinkReading::Settled
+    } else {
+        LinkReading::All
+    };
+    let (reading, took_added_link) = read(links, read_trace);
     if reading.finding.class != ExposureClass::Exposed {
         if took_added_link {
             let settled = again(LinkReading::Settled);
