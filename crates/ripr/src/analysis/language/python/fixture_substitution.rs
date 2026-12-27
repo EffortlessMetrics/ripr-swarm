@@ -78,6 +78,13 @@ const MODULE_SETUP_HOOKS: [&str; 5] = [
 /// `setup_function` for those alone.
 const NO_CLASS: &str = "";
 
+/// The entry of `skipping_classes` for a hook that nothing in its file calls:
+/// it skips once a conftest above names it (`request.instance.setUp()`). A
+/// conftest lists the hooks that it names the same way, under [`NO_CLASS`].
+fn uncalled_hook(hook: &str, class: &str) -> String {
+    format!("{hook} {class}")
+}
+
 /// Which framework runs the tests of a class, as far as its header tells.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ClassRunner {
@@ -198,7 +205,8 @@ pub(super) struct SubstitutionScope {
     #[serde(default)]
     ambient_skip: bool,
     /// Classes whose own setup hook skips unconditionally (#17964), and
-    /// [`NO_CLASS`] when `setup_function` does.
+    /// [`NO_CLASS`] when `setup_function` does. [`uncalled_hook`] entries wait
+    /// for a conftest that names the hook.
     #[serde(default)]
     skipping_classes: Vec<String>,
     /// Names the module may bind to a fixture the read does not collect
@@ -369,6 +377,14 @@ pub(super) fn collect_substitution_scope(
             }
         }
     }
+    if is_conftest {
+        let hooks = CLASS_SETUP_HOOKS.iter().chain(&MODULE_SETUP_HOOKS);
+        scope.skipping_classes.extend(
+            hooks
+                .filter(|hook| named_outside_its_def(source, hook))
+                .map(|hook| uncalled_hook(hook, NO_CLASS)),
+        );
+    }
     // A class's setup hook or a fixture it defines patching marks the class;
     // `read_function` records those on `patching_classes` and `fixtures`.
     scope.patching_classes.sort();
@@ -499,12 +515,14 @@ fn read_function(
             if patches && CLASS_SETUP_HOOKS.contains(&name) {
                 scope.patching_classes.push(class.to_string());
             }
-            if skips
-                && !redefined
-                && (runner.runs(name)
-                    || CLASS_SETUP_HOOKS.contains(&name) && named_outside_its_def(source, name))
-            {
-                scope.skipping_classes.push(class.to_string());
+            if skips && !redefined {
+                if runner.runs(name)
+                    || CLASS_SETUP_HOOKS.contains(&name) && named_outside_its_def(source, name)
+                {
+                    scope.skipping_classes.push(class.to_string());
+                } else if CLASS_SETUP_HOOKS.contains(&name) {
+                    scope.skipping_classes.push(uncalled_hook(name, class));
+                }
             }
         }
         None => {
@@ -525,6 +543,8 @@ fn read_function(
                 }
             {
                 scope.ambient_skip = true;
+            } else if skips && !redefined && !is_conftest && MODULE_SETUP_HOOKS.contains(&name) {
+                scope.skipping_classes.push(uncalled_hook(name, NO_CLASS));
             }
             if skips && !redefined && !is_conftest && name == "setup_function" {
                 scope.skipping_classes.push(NO_CLASS.to_string());
@@ -801,6 +821,23 @@ fn test_runs_under(
     if skips
         && class.is_none()
         && own.is_some_and(|own| own.skipping_classes.iter().any(|listed| listed == NO_CLASS))
+    {
+        return true;
+    }
+    if skips
+        && let Some(own) = own
+        && own.skipping_classes.iter().any(|entry| {
+            entry.split_once(' ').is_some_and(|(hook, of)| {
+                (of == NO_CLASS || class.as_deref() == Some(of))
+                    && conftest_chain(file)
+                        .filter_map(|conftest| scopes.get(&conftest))
+                        .any(|scope| {
+                            scope
+                                .skipping_classes
+                                .contains(&uncalled_hook(hook, NO_CLASS))
+                        })
+            })
+        })
     {
         return true;
     }

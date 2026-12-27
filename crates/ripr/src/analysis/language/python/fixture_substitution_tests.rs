@@ -1225,3 +1225,62 @@ fn a_skipping_hook_that_the_file_names_elsewhere_still_controls_the_test() -> Re
     );
     assert_credited(&[("tests/test_calc.py", source.as_str())], "defined twice")
 }
+
+/// A conftest above the test may call the hook through the request (#21955).
+#[test]
+fn a_skipping_hook_that_a_conftest_names_still_controls_the_test() -> Result<(), String> {
+    let class = format!(
+        "{TEST_HEAD}class TestP:\n    def setUp(self):\n        {SKIPS}\n\n    def test_p(self):\n        assert calc.price(3) == 6\n"
+    );
+    let module = format!("{TEST_HEAD}def setup():\n    {SKIPS}\n\n\n{PLAIN_TEST}");
+    let calling = |call: &str| {
+        format!("import pytest\n\n\n@pytest.fixture(autouse=True)\ndef go(request):\n    {call}\n")
+    };
+    let instance = calling("request.instance.setUp()");
+    for (label, conftest, source) in [
+        ("beside the test", "tests/conftest.py", &class),
+        ("at the root", "conftest.py", &class),
+    ] {
+        assert_setup_skip(
+            &[(conftest, &instance), ("tests/test_calc.py", source)],
+            label,
+        )?;
+    }
+    assert_setup_skip(
+        &[
+            ("tests/conftest.py", &calling("request.module.setup()")),
+            ("tests/test_calc.py", &module),
+        ],
+        "module hook",
+    )?;
+    for (label, path, conftest) in [
+        (
+            "another hook",
+            "tests/conftest.py",
+            calling("request.instance.setUpAll()"),
+        ),
+        (
+            "a def of the same name",
+            "tests/conftest.py",
+            "def setUp():\n    return 1\n".to_string(),
+        ),
+        (
+            "a conftest of another folder",
+            "other/conftest.py",
+            instance.clone(),
+        ),
+    ] {
+        assert_credited(&[(path, &conftest), ("tests/test_calc.py", &class)], label)?;
+    }
+    // The conftest names a hook of another class only.
+    let other = format!(
+        "{TEST_HEAD}class TestQ:\n    def setUp(self):\n        {SKIPS}\n\n\nclass TestP:\n    def test_p(self):\n        assert calc.price(3) == 6\n"
+    );
+    assert_credited(
+        &[
+            ("tests/conftest.py", &instance),
+            ("tests/test_calc.py", &other),
+        ],
+        "a hook of another class",
+    )
+}
