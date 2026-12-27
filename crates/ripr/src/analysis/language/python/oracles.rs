@@ -1,3 +1,4 @@
+use super::message_pin::local_read::LocalPin;
 use super::source_utils::{SourceText, line_for_range_start, text_for_range};
 use super::suppress_binding::SuppressSpelling;
 use super::{
@@ -5,9 +6,11 @@ use super::{
     expr_full_name,
 };
 use crate::domain::{OracleKind, OracleStrength};
+use follows_error::may_follow_the_error;
 use rustpython_parser::ast::{self, Expr, Ranged, Stmt};
 use rustpython_parser::text_size::TextRange;
 pub(super) mod compound_exit;
+pub(super) mod follows_error;
 mod handler_types;
 pub(super) mod stock_receivers;
 pub(super) mod taken_exit;
@@ -360,6 +363,7 @@ fn make_assertions_unknown(assertions: &mut [PythonAssertion]) {
         assertion.known_equality_helper = None;
         assertion.owner_exact_callee = None;
         assertion.exception_message_membership = None;
+        assertion.exception_local_pins.clear();
     }
 }
 
@@ -578,7 +582,12 @@ fn collect_with_item_assertions(
                 assertion.exception_body_end = Some(assertion.gate_text.len());
                 // Rule 14: the raised error compared by value after the `with`
                 // pins it; the comparison joins the item's gate text.
-                if let Some(comparison) = bound_exception_comparison(item, after, source) {
+                if let Some(comparison) = bound_exception_comparison(
+                    item,
+                    after,
+                    source,
+                    &mut assertion.exception_local_pins,
+                ) {
                     assertion.oracle_kind = OracleKind::ExactErrorVariant;
                     assertion.oracle_strength = OracleStrength::Strong;
                     assertion.gate_text = format!("{}\n{comparison}", assertion.gate_text);
@@ -622,11 +631,15 @@ fn bound_almost_receiver(call: &ast::ExprCall, instance: Option<&str>) -> bool {
 /// RIPR-SPEC-0238 rule 14: the text of the first statement after a
 /// `raises(...) as N` / `assertRaises(...) as N` item that compares a
 /// value-preserving read of the raised error with `==`, when nothing in
-/// between rebinds or mutates `N`.
+/// between rebinds or mutates `N`. The read may be kept in a local first
+/// (`message = str(N.value)` then `assert message == "text"`, #20586): such a
+/// comparison goes to `local_pins`, because it counts only against the raise
+/// the edit changes.
 fn bound_exception_comparison(
     item: &ast::WithItem,
     after: &[Stmt],
     source: &SourceText<'_>,
+    local_pins: &mut Vec<LocalPin>,
 ) -> Option<String> {
     let Some(Expr::Name(bound)) = item.optional_vars.as_deref() else {
         return None;
@@ -645,13 +658,39 @@ fn bound_exception_comparison(
     } else {
         return None;
     };
+    let mut reads = ErrorReads {
+        bound,
+        field,
+        locals: Vec::new(),
+        only_reads: true,
+        produced: Vec::new(),
+    };
     for stmt in after {
-        match scan_rule14_equality(stmt, bound, field, source) {
+        if ends_test_early(stmt, source) || rebinds_text_builtin(stmt) {
+            return None;
+        }
+        let local = error_local(stmt, bound, field, source);
+        reads.only_reads &= local.is_some() || only_compares(stmt);
+        match scan_rule14_equality(stmt, &reads, source) {
             Rule14Scan::Found(text) => return Some(text),
             Rule14Scan::Invalidate => return None,
             Rule14Scan::Miss => {}
         }
-        if statement_touches_name(stmt, bound, source) {
+        if reads.only_reads {
+            for (left, right) in required_equalities(stmt) {
+                local_pins.extend(reads.local_pin(left, right, source));
+            }
+        }
+        if let Stmt::Assign(assign) = stmt
+            && let [Expr::Name(target)] = assign.targets.as_slice()
+            && may_follow_the_error(&assign.value, field, source)
+        {
+            reads.produced.push(target.id.as_str());
+        }
+        if let Some(local) = local {
+            reads.locals.retain(|known| known.name != local.name);
+            reads.locals.push(local);
+        } else if reads.touched_by(stmt, source) {
             return None;
         }
     }
@@ -751,51 +790,32 @@ fn equality_operands_expr(expr: &Expr) -> Option<(&Expr, &Expr)> {
 
 fn scan_rule14_equality(
     stmt: &Stmt,
-    bound: &str,
-    field: &str,
+    reads: &ErrorReads<'_>,
     source: &SourceText<'_>,
 ) -> Rule14Scan<String> {
     if let Stmt::Assert(assert_stmt) = stmt
         && let Expr::BoolOp(bool_op) = assert_stmt.test.as_ref()
         && bool_op.op == ast::BoolOp::And
-        && statement_touches_name(stmt, bound, source)
+        && reads.touched_by(stmt, source)
     {
         let mut conjuncts = Vec::new();
         flatten_and_conjuncts(assert_stmt.test.as_ref(), &mut conjuncts);
         for conjunct in conjuncts {
-            if calls_into(conjunct, bound) {
+            if reads.names().any(|name| calls_into(conjunct, name)) {
                 return Rule14Scan::Invalidate;
             }
-            if let Some((left, right)) = equality_operands_expr(conjunct) {
-                let pinned = |read: &Expr, other: &Expr| {
-                    reads_raised_error(read, bound, field) && !mentions_name(source, other, bound)
-                };
-                if !pins_no_value(source, left, right)
-                    && (pinned(left, right) || pinned(right, left))
-                {
-                    return Rule14Scan::Found(format!(
-                        "assert {} == {}",
-                        text_for_range(source, left.range()).trim(),
-                        text_for_range(source, right.range()).trim()
-                    ));
-                }
+            if let Some((left, right)) = equality_operands_expr(conjunct)
+                && let Some(text) = reads.pinned_text(left, right, source)
+            {
+                return Rule14Scan::Found(text);
             }
         }
         return Rule14Scan::Miss;
     }
-    for (left, right) in required_equalities(stmt) {
-        let pinned = |read: &Expr, other: &Expr| {
-            reads_raised_error(read, bound, field) && !mentions_name(source, other, bound)
-        };
-        if !pins_no_value(source, left, right) && (pinned(left, right) || pinned(right, left)) {
-            return Rule14Scan::Found(format!(
-                "assert {} == {}",
-                text_for_range(source, left.range()).trim(),
-                text_for_range(source, right.range()).trim()
-            ));
-        }
-    }
-    Rule14Scan::Miss
+    required_equalities(stmt)
+        .into_iter()
+        .find_map(|(left, right)| reads.pinned_text(left, right, source))
+        .map_or(Rule14Scan::Miss, Rule14Scan::Found)
 }
 
 fn scan_rule14_membership(
@@ -932,6 +952,180 @@ fn literal_string_container(expr: &Expr) -> Option<Vec<String>> {
     Some(members)
 }
 
+/// `pytest.skip(...)`, `pytest.xfail(...)`, `self.skipTest(...)`: the
+/// statements after it never run, and the test does not fail.
+fn ends_test_early(stmt: &Stmt, source: &SourceText<'_>) -> bool {
+    match stmt {
+        Stmt::Return(_) => true,
+        Stmt::Expr(expr_stmt) => matches!(expr_stmt.value.as_ref(), Expr::Call(call)
+        if expr_full_name(call.func.as_ref()).is_some_and(|name| {
+            match name.as_str() {
+                "pytest.skip" | "pytest.xfail" | "pytest.exit" | "self.skipTest" => true,
+                // Not a helper of the test file by that name.
+                "skip" | "xfail" => {
+                    !follows_error::top_level_names(source, "def ").any(|helper| helper == name)
+                }
+                _ => false,
+            }
+        })),
+        _ => false,
+    }
+}
+
+/// `str = ...` or `repr = ...`: the read of the error is no longer Python's.
+fn rebinds_text_builtin(stmt: &Stmt) -> bool {
+    matches!(stmt, Stmt::Assign(assign) if assign.targets.iter().any(|target| {
+        target_rooted_at(target, "str") || target_rooted_at(target, "repr")
+    }))
+}
+
+/// A local that holds a value-preserving read of the raised error.
+struct ErrorLocal<'a> {
+    name: &'a str,
+    /// The read it holds: `str(N.value)`.
+    read: String,
+    /// Whether it holds the error itself, so `str(name)` reads it too.
+    is_error: bool,
+}
+
+/// What the statements after a `raises(...) as N` item may read of the error.
+struct ErrorReads<'a> {
+    /// `N`.
+    bound: &'a str,
+    /// `value` or `exception`.
+    field: &'a str,
+    locals: Vec<ErrorLocal<'a>>,
+    /// A local is read only while nothing else has run since the `with`.
+    only_reads: bool,
+    /// Names that hold a value the code under test may have produced again.
+    produced: Vec<&'a str>,
+}
+
+impl ErrorReads<'_> {
+    fn names(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.bound).chain(self.locals.iter().map(|local| local.name))
+    }
+
+    fn touched_by(&self, stmt: &Stmt, source: &SourceText<'_>) -> bool {
+        self.names()
+            .any(|name| statement_touches_name(stmt, name, source))
+    }
+
+    /// The comparison of `left` with `right`, when one of them reads the error
+    /// and the other does not. Two reads can be equal for any message
+    /// (`str(e.value) == str(e.value.args[0])`), as a tautology is (rule 1).
+    fn pinned_text(&self, left: &Expr, right: &Expr, source: &SourceText<'_>) -> Option<String> {
+        if pins_no_value(source, left, right) {
+            return None;
+        }
+        let pinned = |read: &Expr, other: &Expr| {
+            (reads_raised_error(read, self.bound, self.field)
+                && !self
+                    .names()
+                    .chain(self.produced.iter().copied())
+                    .any(|name| mentions_name(source, other, name))
+                && !may_follow_the_error(other, self.field, source))
+            .then(|| text_for_range(source, read.range()).trim().to_string())
+        };
+        // The failure message observes nothing (rule 4).
+        let plain = |expr: &Expr| text_for_range(source, expr.range()).trim().to_string();
+        pinned(left, right)
+            .map(|read| format!("assert {read} == {}", plain(right)))
+            .or_else(|| pinned(right, left).map(|read| format!("assert {} == {read}", plain(left))))
+    }
+
+    /// The comparison of a local's read of the error with a literal.
+    fn local_pin(&self, left: &Expr, right: &Expr, source: &SourceText<'_>) -> Option<LocalPin> {
+        [(left, right), (right, left)]
+            .into_iter()
+            .find_map(|(read, literal)| {
+                let read = self
+                    .locals
+                    .iter()
+                    .find_map(|local| local.read_by(read, source))?;
+                let text = text_for_range(source, literal.range()).trim().to_string();
+                LocalPin::new(format!("assert {read} == {text}"), &read, literal)
+            })
+    }
+}
+
+/// `name = str(N.value)`, or another read [`reads_raised_error`] accepts.
+fn error_local<'a>(
+    stmt: &'a Stmt,
+    bound: &str,
+    field: &str,
+    source: &SourceText<'_>,
+) -> Option<ErrorLocal<'a>> {
+    let Stmt::Assign(assign) = stmt else {
+        return None;
+    };
+    let [Expr::Name(target)] = assign.targets.as_slice() else {
+        return None;
+    };
+    let name = target.id.as_str();
+    (name != bound && reads_raised_error(&assign.value, bound, field)).then(|| ErrorLocal {
+        name,
+        read: text_for_range(source, assign.value.range())
+            .trim()
+            .to_string(),
+        is_error: matches!(assign.value.as_ref(), Expr::Attribute(attribute)
+            if attribute.attr.as_str() == field),
+    })
+}
+
+impl ErrorLocal<'_> {
+    /// The text of `expr` as a read of the raised error, with the local
+    /// replaced by the read it holds.
+    fn read_by(&self, expr: &Expr, source: &SourceText<'_>) -> Option<String> {
+        let is_local =
+            |expr: &Expr| matches!(expr, Expr::Name(name) if name.id.as_str() == self.name);
+        if is_local(expr) {
+            return Some(self.read.clone());
+        }
+        if !self.is_error || !reads_error(expr, &is_local) {
+            return None;
+        }
+        // `str(name)`, `name.args` or `name.args[0]`.
+        match expr {
+            Expr::Call(call) => {
+                let function = expr_full_name(call.func.as_ref())?;
+                Some(format!("{function}({})", self.read))
+            }
+            _ => {
+                let text = text_for_range(source, expr.range());
+                let rest = text.trim().strip_prefix(self.name)?;
+                Some(format!("{}{rest}", self.read))
+            }
+        }
+    }
+}
+
+/// An `assert` or `self.assertX(...)` that calls nothing but pure builtins, so
+/// it can only pass or fail the test.
+fn only_compares(stmt: &Stmt) -> bool {
+    let pure = |expr: &Expr| {
+        let mut pure = true;
+        super::module_constants::walk_expr(expr, &mut |expr| {
+            pure &= match expr {
+                Expr::Call(call) => matches!(call.func.as_ref(), Expr::Name(callee)
+                    if matches!(callee.id.as_str(), "str" | "repr" | "len" | "type" | "isinstance")),
+                Expr::NamedExpr(_) | Expr::Await(_) | Expr::Yield(_) | Expr::YieldFrom(_) => false,
+                _ => true,
+            };
+        });
+        pure
+    };
+    match stmt {
+        Stmt::Assert(assert_stmt) => pure(assert_stmt.test.as_ref()),
+        Stmt::Expr(expr_stmt) => matches!(expr_stmt.value.as_ref(), Expr::Call(call)
+            if expr_full_name(call.func.as_ref())
+                .is_some_and(|name| name.starts_with("self.assert"))
+                && call.args.iter().all(pure)
+                && call.keywords.iter().all(|keyword| pure(&keyword.value))),
+        _ => false,
+    }
+}
+
 /// Every equality a passing `stmt` requires: the one `assert A == B` or
 /// `self.assertEqual(A, B)` states, or each `==` conjunct of a positive `and`
 /// chain (`assert len(e.value.args) == 1 and str(e.value) == "text"`, #15646).
@@ -991,11 +1185,15 @@ fn equality_operands(stmt: &Stmt) -> Option<(&Expr, &Expr)> {
 /// `N.value` (or `N.exception`) alone, as `str(...)` or `repr(...)` of it, or
 /// its `.args` or a literal index of `.args`.
 fn reads_raised_error(expr: &Expr, bound: &str, field: &str) -> bool {
-    let is_error = |expr: &Expr| {
+    reads_error(expr, &|expr| {
         matches!(expr, Expr::Attribute(attribute)
             if attribute.attr.as_str() == field
                 && matches!(attribute.value.as_ref(), Expr::Name(name) if name.id.as_str() == bound))
-    };
+    })
+}
+
+/// One of those reads of the expression `is_error` accepts.
+fn reads_error(expr: &Expr, is_error: &dyn Fn(&Expr) -> bool) -> bool {
     let is_args = |expr: &Expr| {
         matches!(expr, Expr::Attribute(attribute)
             if attribute.attr.as_str() == "args" && is_error(attribute.value.as_ref()))
@@ -1161,6 +1359,7 @@ fn assertion_from_assert(
         ),
         exception_body_end: None,
         exception_message_membership: None,
+        exception_local_pins: Vec::new(),
         exception_with_items: None,
         source_range: Some(assert_stmt.range),
         observed_operands: assert_gate_values(assert_stmt.test.as_ref(), source)
@@ -1502,6 +1701,7 @@ fn assertion_from_expr(
             gate_text: format!("{text}\n{callable_call}"),
             exception_body_end: None,
             exception_message_membership: None,
+            exception_local_pins: Vec::new(),
             exception_with_items: None,
             callable_call: Some(callable_call),
             helper_origin: super::PythonHelperOrigin::Inline,
@@ -1533,6 +1733,7 @@ fn assertion_from_expr(
         gate_text,
         exception_body_end: None,
         exception_message_membership: None,
+        exception_local_pins: Vec::new(),
         exception_with_items: None,
         callable_call: None,
         helper_origin: super::PythonHelperOrigin::Inline,
