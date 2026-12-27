@@ -293,32 +293,17 @@ fn a_member_used_first_may_read_the_ref_later() -> Result<(), String> {
 
 #[test]
 fn the_missing_line_names_the_call_and_the_member_to_read() -> Result<(), String> {
-    for (owner, write, test, parts) in [
-        (
-            SIDEBAR,
-            TOGGLE_WRITE,
-            toggle_test(TOGGLES_ONLY),
-            [
-                "only writes `sidebar`",
-                "Assert `sidebar` after the call to `toggle`,",
-            ],
-        ),
-        // `close` sorts first, and shows nothing.
-        (
-            DIALOG,
-            OPEN_WRITE,
-            dialog_test("  open()\n"),
-            [
-                "only writes `isOpen`. No",
-                "Assert `isOpen` after the call to `open`,",
-            ],
-        ),
+    let toggles = toggle_test(TOGGLES_ONLY);
+    let opens = dialog_test("  open()\n");
+    // `close` sorts before `open`, and shows nothing.
+    for (owner, write, test, name, runner) in [
+        (SIDEBAR, TOGGLE_WRITE, toggles, "sidebar", "toggle"),
+        (DIALOG, OPEN_WRITE, opens, "isOpen", "open"),
     ] {
         let missing = finding(owner, write, "", &test)?["missing"].to_string();
-        for part in parts {
-            if !missing.contains(part) {
-                return Err(format!("missing `{part}`: {missing}"));
-            }
+        let asked = format!("Assert `{name}` after the call to `{runner}`,");
+        if !missing.contains(&format!("only writes `{name}`")) || !missing.contains(&asked) {
+            return Err(missing);
         }
     }
     Ok(())
@@ -353,11 +338,8 @@ fn a_line_that_is_part_of_a_larger_form_is_not_a_write_of_its_own() -> Result<()
 /// The edit deletes a reader of the ref beside the write.
 #[test]
 fn a_deleted_write_is_read_in_the_file_it_ran_in() -> Result<(), String> {
-    let owner = COUNT.replace(
-        COUNT_WRITE,
-        "    count.value = next\n    log_.push(String(count.value))\n",
-    );
     let write = "    count.value = next\n    log_.push(String(count.value))\n";
+    let owner = COUNT.replace(COUNT_WRITE, write);
     let test = count_test("  const { bump } = useCount(log)\n  bump()\n");
     let found = findings(&owner, write, "", &test, &[])?;
     let text = format!("{found:?}");
@@ -389,6 +371,7 @@ exposed | src/help.ts | for (const row of [{ path: '@/help' }]) await import(row
 exposed | src/help.ts | const name = '../src/help'; await import(name)
 exposed | src/pages/Panel.vue | const pages = import.meta.glob('~/pages/*.vue')
 exposed | src/pages/one.vue | const pages = import.meta.glob('./*.vue')
+exposed | src/views/users.vue | import { routes } from 'vue-router/auto-routes'
 exposed | src/help.ts | import { bumped } from '@/help'
 exposed | src/help.ts | import { bumped } from 'src/help'
 exposed | src/help.ts | import { bumped } from '@app/help'
@@ -437,7 +420,7 @@ fn a_test_that_reaches_the_owner_through_other_code_keeps_the_credit() -> Result
                     .to_string()
             }
             Some("vitest.config.ts") => {
-                "export default { test: { setupFiles: ['src/start.ts'] } }\n".to_string()
+                "export default { test: { setupFiles: [\n'src/start.ts',\n] } }\n".to_string()
             }
             Some("use-total.ts") => call.replace("const bumped =", "default"),
             Some("Panel.stories.ts") => format!("{call}export const One = {{ play: bumped }}\n"),
@@ -453,6 +436,14 @@ fn a_test_that_reaches_the_owner_through_other_code_keeps_the_credit() -> Result
             _ => call,
         }
     };
+    // The related file itself uses a wrapper it does not import.
+    let wrapped = format!("{test}\ntest('more', () => {{\n  expect(bumped()).toBe(2)\n}})\n");
+    let more = ["nuxt.config.ts", "src/help.ts"].map(|path| (path, contents(path)));
+    let more = more.each_ref().map(|(path, text)| (*path, text.as_str()));
+    let found = findings(COUNT, COUNT_WRITE, "", &wrapped, &more)?;
+    if found.is_empty() || format!("{found:?}").contains("only writes") {
+        return Err(format!("a wrapper in the related file: {found:?}"));
+    }
     let mut wrong = Vec::new();
     for case in OTHER_TESTS.trim().lines() {
         let columns: Vec<&str> = case.split('|').map(str::trim).collect();

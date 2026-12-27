@@ -748,7 +748,7 @@ not a member of anything else, which may throw) and all of this holds:
   the ref. Before that call it uses no member that may read the ref later: an
   async function, or one that names the ref in a nested function;
 - those files name the owner only in their imports and in tests ripr lists
-  (`test.skipIf(..)(..)` is not one), import nothing else from the project, load
+  (`test.skipIf(..)(..)` is not one), use nothing else from the project, load
   no module while they run, and mock no Vue module;
 - no other test file, story with a `play`, or setup file (`setup` in its name, or
   named under `setupFiles`) loads the owner's module or code that names the

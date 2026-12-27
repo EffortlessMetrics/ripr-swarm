@@ -66,20 +66,29 @@ pub(crate) fn module_loaded_by_other_tests(
         .map(normalized_module_path)
         .chain(project.setup_files().map(str::to_string))
         .collect();
+    // A related test may still use a wrapper of the owner it does not import.
+    for file in read_files {
+        let text = project.texts.get(&normalized_module_path(file));
+        let Some(used) = text.and_then(|(file, source)| project.auto_imported(file, source)) else {
+            return true;
+        };
+        seen.extend(
+            used.into_iter()
+                .filter(|used| *used != owner_module)
+                .map(str::to_string),
+        );
+    }
     let mut queue: Vec<String> = seen.iter().cloned().collect();
     while let Some(module) = queue.pop() {
         let Some((file, source)) = project.texts.get(&module) else {
             return true;
         };
         let auto_imports = project.manifests.auto_imports(file);
-        let auto = if auto_imports {
-            project.auto_imported(source)
-        } else {
-            Some(Vec::new())
-        };
-        let (Some(loaded), Some(globbed), Some(auto)) =
-            (actual_modules(source), project.globbed(source), auto)
-        else {
+        let (Some(loaded), Some(globbed), Some(auto)) = (
+            actual_modules(source),
+            project.globbed(source),
+            project.auto_imported(file, source),
+        ) else {
             return true;
         };
         if has_computed_import(source) && !imports_listed_paths(source)
@@ -97,7 +106,11 @@ pub(crate) fn module_loaded_by_other_tests(
                 .is_some_and(|extension| ASSET_EXTENSIONS.contains(&extension));
             if specifier.starts_with("vue-router/") {
                 // `vue-router/auto-routes` holds every page.
+                let known = next.len();
                 next.extend(project.in_folder("pages"));
+                if next.len() == known {
+                    return true;
+                }
                 continue;
             }
             if is_asset
@@ -190,9 +203,11 @@ fn imported_modules(source: &str) -> HashSet<&str> {
         .match_indices(['"', '\'', '`'])
         .filter_map(|(at, quote)| {
             let before = &source[..at];
-            let line = before.rfind('\n').map_or(before, |end| &before[end..]);
-            let is_code = !line.trim_start().starts_with("//");
-            (is_code && is_loaded_at(source, at) && !is_type_import(before, quote))
+            let is_comment = || {
+                let line = before.lines().next_back().unwrap_or_default();
+                line.trim_start().starts_with("//")
+            };
+            (is_loaded_at(source, at) && !is_type_import(before, quote) && !is_comment())
                 .then(|| source[at + 1..].split(quote).next())
                 .flatten()
         })
@@ -349,7 +364,8 @@ impl<'a> Project<'a> {
             let (folder, _) = pattern.split_once('*')?;
             let (folder, _) = folder.rsplit_once('/')?;
             let folder = folder.trim_start_matches(['.', '/', '~', '@']);
-            if folder.is_empty() || call.trim_start_matches(|ch| ch != '(').starts_with("([") {
+            let arguments = call.split_once('(')?.1.trim_start();
+            if folder.is_empty() || arguments.starts_with('[') {
                 return None;
             }
             let folder = format!("{folder}/");
@@ -380,7 +396,7 @@ impl<'a> Project<'a> {
                 source
                     .split("setupFiles")
                     .skip(1)
-                    .flat_map(|list| list.split([']', '\n']).next())
+                    .flat_map(|list| list.split([']', '}']).next())
                     .flat_map(|list| list.split(['"', '\'', '`']).skip(1).step_by(2))
                     .flat_map(|path| self.modules(file, path))
             })
@@ -388,7 +404,10 @@ impl<'a> Project<'a> {
 
     /// The modules `source` can use without an import, or `None` when its tags
     /// cannot be read.
-    fn auto_imported(&self, source: &str) -> Option<Vec<&str>> {
+    fn auto_imported(&self, file: &Path, source: &str) -> Option<Vec<&str>> {
+        if !self.manifests.auto_imports(file) {
+            return Some(Vec::new());
+        }
         if source.contains("lang=\"pug\"") {
             return None;
         }
@@ -622,7 +641,7 @@ impl Manifests<'_> {
             .chain(CONFIGS.split(' '))
             .any(|config| {
                 self.any_above(file, config, |text| {
-                    ["nuxt", "Nuxt", "auto-import", "vue-components"]
+                    ["nuxt", "Nuxt", "wxt", "auto-import", "vue-components"]
                         .iter()
                         .any(|tool| text.contains(tool))
                 })

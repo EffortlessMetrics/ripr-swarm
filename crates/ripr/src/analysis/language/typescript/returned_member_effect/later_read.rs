@@ -656,7 +656,7 @@ fn later_read<'p>(
             setter: Some(setter),
             ..
         } if place.inside(setter.span) => {
-            if after_write(&uses, setter.span, place.target, written_until, &shown) {
+            if after_write(&uses, setter.span, written_until, &shown) {
                 return None;
             }
             setters.insert(home.name.clone());
@@ -703,7 +703,7 @@ fn later_read<'p>(
         .any(|found| found.kind == UseKind::Value && !is_ref(&found.name));
     if reads_code
         || runs.values().any(|(span, at, until)| {
-            after_write(&uses, *span, *at, *until, &shown) || runs_before(*span, *at)
+            after_write(&uses, *span, *until, &shown) || runs_before(*span, *at)
         })
     {
         return None;
@@ -794,17 +794,9 @@ fn grow(
 
 /// Whether a function may read a shown name after its write: a mention past
 /// the write's statement, or one whose time is not its place in the text.
-fn after_write(
-    uses: &OwnerUses,
-    span: Span,
-    at: u32,
-    until: u32,
-    shown: &BTreeSet<String>,
-) -> bool {
+fn after_write(uses: &OwnerUses, span: Span, until: u32, shown: &BTreeSet<String>) -> bool {
     uses.within(span).any(|found| {
-        let before = found.at < at;
-        let own = at <= found.at && found.at < until;
-        shown.contains(&found.name) && (!(before || own) || found.functions != 1 || found.looped)
+        shown.contains(&found.name) && (found.at >= until || found.functions != 1 || found.looped)
     })
 }
 

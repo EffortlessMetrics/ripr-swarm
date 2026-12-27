@@ -19,8 +19,7 @@ Analyze the committed change in `diff.patch` with the TypeScript adapter.
 No test reads `sidebar` after `toggle` ran, so every exact assertion passes on
 both versions. The finding is `weakly_exposed` and its missing line asks for
 `sidebar` after the call to `toggle`. The honesty corpus independently rejects
-promotion to `exposed`. The sibling fixture `typescript_ref_write_read` keeps
-`exposed` when a test reads `sidebar` after the call.
+promotion to `exposed`.
 
 ## Must Not
 
