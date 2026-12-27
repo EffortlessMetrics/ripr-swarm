@@ -103,6 +103,10 @@ Hidden:                                    (only when N > 0)
   Machine data: rerun with --format json
 ```
 
+When the run analyzed `--base HEAD~1` (including the bare check's last-commit
+fallback, #13644), each `rerun with` hint reads
+`--base HEAD~1 --format <format>`, so the rerun reads the same commit (#20454).
+
 The Summary names how many findings were found and how many the reader's
 suppression policy removed (`N found, M suppressed by your settings`),
 disclosing the suppressed remainder; the word is never "shown" and never
@@ -604,6 +608,19 @@ A changed constant routed through a consuming function follows the
 same rule for the consumer's seam line (#8444). Side-effect, call-deletion,
 field-construction, and static-unknown families never get the block, because
 the stub producer refuses them.
+
+When the stub that command prints already holds inputs ripr derived from the
+changed comparison, the block names them on one line above the command,
+`Inputs from the changed code: <name> = <value>, ...` (#20283), in the stub's
+order and under the label `ripr agent stub` prints for the same stub. The
+line restates that stub: it comes from the stub `check` built to validate the
+route, it is spelled single-line and terminal-safe, and it does not change
+the finding's class, readiness, routes or JSON. A stub that derived no input
+adds no line. Only the `--at` form for the finding's own function carries the
+line: a changed constant routed to a consuming function and the `--seam-id`
+form print the command alone, because `check` does not hold the exact stub
+those commands produce. The line is not shortened, so it stays equal to the
+stub command's own line.
 
 The check pipeline runs that same `--at` resolver for the selected finding
 before rendering (#5471), with the configuration `ripr agent stub` loads for
