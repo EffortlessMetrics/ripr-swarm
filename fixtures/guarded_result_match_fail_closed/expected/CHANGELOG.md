@@ -836,3 +836,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — guarded_result_match_fail_closed (64)
+
+Reason:
+RIPR-SPEC-0197: a local that only stands for a function reads as that function, so a test calling other_helper through a local named like the owner is no longer listed as related (#21498)
+
+Command:
+`cargo xtask goldens bless guarded_result_match_fail_closed --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

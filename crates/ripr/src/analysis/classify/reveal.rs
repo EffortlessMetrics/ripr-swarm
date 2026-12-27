@@ -182,6 +182,14 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// type a call names (`Money` in `Money::new(8)`), when it names one:
     /// such a call reaches the owner only through that type's function.
     pub(in crate::analysis) expected_reaches_owner: &'a dyn Fn(Option<&str>, &str) -> bool,
+    /// Whether the diff itself lets the assertion hold on both versions: its
+    /// expected side depends on another declaration the diff changes
+    /// ([`MovedExpectations`], #20854), it compares only values the test wrote
+    /// itself ([`super::sealed_assertion`], #21140), or it passes an argument
+    /// the added or dropped cleaning method gives back unchanged
+    /// ([`super::unmoved_argument`], #20444).
+    pub(in crate::analysis) equality_may_hold_on_both:
+        &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// RIPR-SPEC-0035: the value an expected operand `(test, operand)`
     /// stands for when it names a test `let` binding or a workspace
     /// `const`/`static` the scan can read, so the equality is judged as if
@@ -328,6 +336,7 @@ fn reveal_evidence_closed_constant(
             asserted_operand_collapses_change: &|_, _| false,
             asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
+            equality_may_hold_on_both: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| EffectObservation::Possible,
             setter_writes_field: &|_, _, _| true,
@@ -394,6 +403,7 @@ fn reveal_evidence_with_exit(
             asserted_operand_collapses_change: &|_, _| false,
             asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
+            equality_may_hold_on_both: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| EffectObservation::Possible,
             setter_writes_field: &|_, _, _| true,
@@ -480,6 +490,7 @@ fn reveal_evidence_proximity_reach_pinning(
             asserted_operand_collapses_change: &|_, _| false,
             asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
+            equality_may_hold_on_both: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| EffectObservation::Possible,
             setter_writes_field: &|_, _, _| true,
@@ -6102,6 +6113,7 @@ fn analyze_related_assertions(
                 && !(return_admission.self_copy_comparison_admitted)(test, assertion)
                 && compares_value_with_its_own_copy(&assertion.text);
             let self_computed = self_computed
+                || matched && (return_admission.equality_may_hold_on_both)(test, assertion)
                 || empty_after_skipped_push
                 || seeded_after_skipped_push
                 || compared_with_own_copy;
@@ -7329,6 +7341,9 @@ mod bound_wrapped_operand;
 mod helper_literal_argument;
 mod twin_resolve;
 mod use_tree;
+
+mod moved_expectation;
+pub(in crate::analysis) use self::moved_expectation::MovedExpectations;
 
 mod owner_selected_expected;
 
