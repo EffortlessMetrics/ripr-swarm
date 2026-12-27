@@ -968,7 +968,10 @@ and single-platform CI was the root cause enabling both.
   workspace lint pass checks `xtask` beside it, and the preflight's covered_by
   combined build compiles it beside the `ripr` integration tests; each lost
   the 16 GiB runner mid-step (exit 143) at three build jobs with only the
-  image's 4 GB swap file. The `Record lint memory baseline` step prints
+  image's 4 GB swap file. The `Ripr Docs Gate` job in `routed-rust.yml` adds it
+  before its first build for the same reason: its `ripr` test builds lost the
+  runner three times on 2026-12-25 and 2026-12-26. The
+  `Record lint memory baseline` step prints
   `lint_memory_before_pswpout`
   and `lint_memory_before_oom_kill` from `/proc/vmstat`, and the
   `Report lint memory pressure` step prints the matching `lint_memory_after_`
@@ -1699,6 +1702,10 @@ cargo check -p ripr --features lang-perl
 cargo test -p ripr --features lang-perl --lib analysis::language::perl
 cargo test -p xtask --features perl-identity reports::sarif::identity_tests
 ```
+
+That job and the `msrv` job add the test shards' 8 GiB swap file before they
+build. Both compile the `ripr` lib-test unit, and both have lost the 16 GiB
+hosted runner while doing it (exit 143, no compiler error).
 
 A validated callable selection also runs the release-surface package checks
 below. Plain manual dispatch runs the Perl proof but does not select these
@@ -2580,8 +2587,8 @@ For a CI-first user, the useful output is the artifact packet:
 CI prepares the before side of the repair loop only. There is no test edit
 between two snapshots of one CI checkout, so the workflow writes no after
 snapshot, verify JSON, agent receipt, or targeted-test outcome. The
-`ripr agent repair --root . --seam-id <seam-id> --phase before` command the
-summary leads with starts the repair where the test edit happens; the
+`ripr repair <seam-id> --root .` command the summary gives as its next step
+starts the repair where the test edit happens; the
 `ripr continue ... --attempt` command it prints runs verify and writes the
 receipt. The summary labels the low-level verify and receipt commands as steps
 that run after the test edit.

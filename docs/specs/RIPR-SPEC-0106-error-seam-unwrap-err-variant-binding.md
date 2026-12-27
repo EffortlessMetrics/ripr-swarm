@@ -12,6 +12,7 @@ Linked issues:
 - #18694 (an error built in a closure or `async` block, Part C closure payloads)
 - #6695 (`ok_or(Variant)?` propagation, Part C)
 - #18691 (shared enum qualifier observes no family, Part B)
+- #21698 (type arguments and discarded elements compare nothing, Part B)
 - #6904 (ReturnExpr enclosure: skip closure / async / nested-fn returns)
 - #18664 (`Err(..)` payload shape independent of the error type's name)
 - #20645 (exact error pin on the guard that returns it, Part H)
@@ -154,6 +155,29 @@ was not for `error_path`. Other shared tokens and effect literals still count.
 Before, the qualifier counted when it was longer than two characters (the
 token extractor's floor), so `PayError` read `weakly_exposed` where `E` read
 `reachable_unrevealed`.
+
+#### Type arguments and discarded elements compare nothing (#21698)
+
+The enum and variant are read from what an assertion compares. Before that
+reading, on an error path or a changed `Err(..)` construction, two spellings are
+removed: the type arguments of a std constructor or container
+(`Ok::<u64, Error>(3)`, `Result::<u64, Error>::Ok(3)`, `None::<Error>`,
+`collect::<Result<_, Error>>()`, `size_of::<Error>()`), and the elements a
+literal tuple or array projection discards (`(3, Error::Empty).0`). An
+`assert_eq!(level("abc"), Ok::<_, Error>(3))` then reads as the same assertion
+written `Ok(3)`: the expected value is `Ok`, so it cannot observe which `Err`
+variant the changed line returns.
+
+Type arguments of an `Err(..)` or `Some(..)` construction are kept
+(`Err::<u64, _>(want)`), since the compared value there is, or may hold, the
+error. Type arguments of other names are kept too (`"x".parse::<Error>()`
+picks the compared value's type), as are braced const arguments.
+
+Nothing is removed unless the spelling is certain. A `<..>` without `::` counts
+only when it touches a type name that no non-std path qualifies and reads as a
+list of types, so `Kind::Vec < k && .. && k > Kind::Box` stays whole. A
+projection is split by the parser, so the comma in `<W as C<A, B>>::f()` does
+not move an element.
 
 ### Part C — `ok_or(Variant)?` returns the variant from the owner (#6695)
 
