@@ -112,7 +112,6 @@ pub(super) fn sample_finding(file: &str, line: usize) -> Finding {
         superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
-        base_file: None,
     }
 }
 

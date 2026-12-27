@@ -315,7 +315,6 @@ fn reachable_unrevealed_finding_with_related_test(
         superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
-        base_file: None,
     }
 }
 

@@ -240,7 +240,6 @@ fn parse_lines<'a, E>(
         renamed_file_count: state.renamed_file_count(),
         pure_rename_file_count: state.pure_rename_file_count(),
         pure_rename_paths: unrepeated(state.pure_rename_paths()),
-        renamed_from: state.renamed_from(),
         copy_destination_paths: unrepeated(state.copy_destination_paths()),
         truncated_file_sections: state.truncated_file_sections(),
         raw_line1_bom_paths: state.raw_line1_bom_paths(),

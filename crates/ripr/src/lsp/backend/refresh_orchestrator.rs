@@ -47,27 +47,16 @@ impl RefreshOrchestrator {
     }
 
     pub(super) async fn drive(&self, backend: &Backend, decision: RefreshDecision) {
-        // Armed before the first wait: a client that cancels the request while
-        // the status is being sent drops this future, and the scheduler's
-        // active request must end then too. Otherwise every later refresh
-        // queues behind an attempt that never runs.
-        let guard = match &decision {
-            RefreshDecision::Start(request) => Some(RefreshCancellationGuard::new(
-                backend,
-                request.as_ref().clone(),
-            )),
-            _ => None,
-        };
         // Dropping the handle detaches announcement from refresh completion.
         drop(backend.emit_progress_for_decision(&decision).await);
-        let (mut request, mut cancellation_guard) = match (decision, guard) {
-            (RefreshDecision::Start(request), Some(guard)) => {
+        let mut request = match decision {
+            RefreshDecision::Start(request) => {
                 let request = *request;
                 backend.mark_attempt_queued(&request);
                 backend.publish_analysis_status().await;
-                (request, guard)
+                request
             }
-            (RefreshDecision::Queued { generation, .. }, _) => {
+            RefreshDecision::Queued { generation, .. } => {
                 if let Some(request) = self.scheduler.pending_request(generation) {
                     backend.mark_pending_attempt(&request);
                     backend.publish_analysis_status().await;
@@ -89,9 +78,9 @@ impl RefreshOrchestrator {
                 // finishes; nothing downstream depended on this wait.
                 return;
             }
-            (RefreshDecision::Start(_), None)
-            | (RefreshDecision::Deduplicated | RefreshDecision::Stopped, _) => return,
+            RefreshDecision::Deduplicated | RefreshDecision::Stopped => return,
         };
+        let mut cancellation_guard = RefreshCancellationGuard::new(backend, request.clone());
         // #14447: re-serve the marker only once the cancellation guard is
         // armed, so a handler dropped while the pull client answers the
         // refresh request still finishes the scheduler's active request. The

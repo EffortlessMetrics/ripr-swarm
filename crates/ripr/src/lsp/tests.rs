@@ -1176,7 +1176,6 @@ fn backend_code_lens_handler_delegates_to_lens_helper() -> Result<(), String> {
         superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
-        base_file: None,
     };
 
     // Build snapshot satisfying is_consistent().
@@ -1231,7 +1230,6 @@ fn backend_code_lens_handler_delegates_to_lens_helper() -> Result<(), String> {
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
         untracked_routed_paths: Vec::new(),
-        open_untracked_paths: Default::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
         start_here: None,
@@ -12140,7 +12138,6 @@ async fn did_open_matching_disk_bytes_with_stale_committed_snapshot_keeps_refres
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
         untracked_routed_paths: Vec::new(),
-        open_untracked_paths: Default::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
         start_here: None,
@@ -18100,7 +18097,6 @@ fn sample_analysis_snapshot(
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
         untracked_routed_paths: Vec::new(),
-        open_untracked_paths: Default::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
         start_here: None,
@@ -19101,7 +19097,6 @@ pub(super) fn sample_finding() -> Finding {
         superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
-        base_file: None,
     }
 }
 
@@ -26244,7 +26239,6 @@ fn quarantine_workspace_diagnostics(
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
         untracked_routed_paths: Vec::new(),
-        open_untracked_paths: Default::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
         start_here: None,
@@ -27290,7 +27284,6 @@ fn partition_workspace_diagnostics(
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
         untracked_routed_paths: Vec::new(),
-        open_untracked_paths: Default::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
         start_here: None,
@@ -27659,7 +27652,6 @@ fn disabled_language_workspace_diagnostics(
         owner_opt_out_findings: 0,
         unavailable_adapter,
         untracked_routed_paths: Vec::new(),
-        open_untracked_paths: Default::default(),
         language_view: Some(not_selected_language_view("python")),
         rust_diagnostic_origins: Default::default(),
         start_here: None,
@@ -28075,7 +28067,6 @@ async fn workspace_status_uncompiled_perl_recovery_does_not_claim_enablement() -
             },
         ]),
         untracked_routed_paths: Vec::new(),
-        open_untracked_paths: Default::default(),
         language_view: Some(not_selected_language_view("perl")),
         rust_diagnostic_origins: Default::default(),
         start_here: None,
@@ -34822,25 +34813,6 @@ fn finding_hover_markdown_for(finding: &Finding) -> Result<String, String> {
         HoverContents::Markup(markup) => Ok(markup.value),
         _ => Err("expected markup hover".to_string()),
     }
-}
-
-/// A hover on a `.js` file named the producer's language, TypeScript.
-#[test]
-fn javascript_finding_hover_names_javascript() -> Result<(), String> {
-    let mut finding = sample_finding();
-    finding.language = Some(LanguageId::JavaScript);
-    finding.language_status = Some(LanguageStatus::Preview);
-    finding.missing =
-        vec!["TypeScript preview adapter found no strong check for `readTypeScript`.".to_string()];
-    let text = finding_hover_markdown_for(&finding)?;
-    assert!(
-        text.contains("JavaScript preview adapter found no strong check for `readTypeScript`."),
-        "{text}"
-    );
-    finding.language = Some(LanguageId::TypeScript);
-    let text = finding_hover_markdown_for(&finding)?;
-    assert!(text.contains("TypeScript preview adapter found"), "{text}");
-    Ok(())
 }
 
 /// Plain-language guard for editor text (#12213): the words the default

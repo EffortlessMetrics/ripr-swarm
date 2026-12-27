@@ -5443,7 +5443,6 @@ fn no_path_finding_with_infection_summary(summary: &str, evidence: Vec<String>) 
         superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
-        base_file: None,
     }
 }
 

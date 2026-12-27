@@ -655,8 +655,6 @@ export class RiprClientController {
    * review feedback.)
    */
   private startingPromise: Promise<void> | undefined;
-  /** Activation found no project here and nothing has started a server since. */
-  private noProjectIdle = false;
   /** In-flight start-failure toast; coalesced while `start()` awaits `startOnce`. (#5315) */
   private startFailureNotification: Promise<void> | undefined;
   /** Stale-server warnings already shown this session, so restarts do not repeat them (#13638). */
@@ -809,7 +807,6 @@ export class RiprClientController {
     if (state.roots.length === 0) {
       return;
     }
-    this.noProjectIdle = true;
     if (!this.runtime.getConfig(state.root ? vscode.Uri.file(state.root) : undefined).enabled) {
       this.updateStatus(disabledStatus());
       return;
@@ -822,11 +819,6 @@ export class RiprClientController {
       nextStep: 'Open the project root folder, or run ripr: Restart Server to start analysis here anyway (clicking the ripr status bar item does the same).'
     });
     await this.refreshSetupStatusFiles();
-  }
-
-  /** Whether the window is idle because it holds no recognized project. */
-  idleWithoutProject(): boolean {
-    return this.noProjectIdle;
   }
 
   /**
@@ -853,7 +845,6 @@ export class RiprClientController {
       return;
     }
 
-    this.noProjectIdle = false;
     this.workspaceRootState = this.resolveWorkspaceRootState();
     this.workspaceRoot = this.workspaceRootState.root;
     const config = this.runtime.getConfig(

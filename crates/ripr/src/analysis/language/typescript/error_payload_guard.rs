@@ -540,11 +540,6 @@ pub(crate) struct ErrorChangeFacts {
     /// Both sides throw and the text before the throw site is the same, so
     /// the change lies inside the thrown expression (#17576).
     throw_prefix_unchanged: bool,
-    /// The edit replaced text of the error only, so both versions throw for
-    /// the same inputs: the change lies inside the thrown expression, or in a
-    /// later line of it, where neither side starts a `throw` or a `catch`.
-    /// `false` for an added line.
-    pub(crate) only_the_error_changed: bool,
 }
 
 impl ErrorChangeFacts {
@@ -669,15 +664,6 @@ impl ErrorChangeFacts {
                 calls_unknown_function_except(&format!("{{{masked}"), &[], true)
             }),
             other_throw_sites: None,
-            only_the_error_changed: match (old_split, new_split) {
-                (Some((old_prefix, _)), Some((new_prefix, _))) => old_prefix == new_prefix,
-                (None, None) => old_line.is_some_and(|old| {
-                    [old, new_line]
-                        .iter()
-                        .all(|line| !ts_mask_literals_and_comments(line).contains("catch"))
-                }),
-                _ => false,
-            },
         }
     }
 
