@@ -153,6 +153,7 @@ fn fixture_admission(assertions: &[TypeScriptAssertion]) -> TypeScriptAssertionA
 
 fn fixture_with_assertions(assertions: Vec<TypeScriptAssertion>) -> TypeScriptTest {
     TypeScriptTest {
+        effect_execution: Default::default(),
         name: String::new(),
         local_name: String::new(),
         file: PathBuf::new(),
@@ -280,6 +281,7 @@ fn class_method_no_static_path_guidance_names_current_supported_boundary() {
 
 fn mock_interaction_test_for(owner_name: &str) -> TypeScriptTest {
     TypeScriptTest {
+        effect_execution: Default::default(),
         name: format!("{owner_name} records status"),
         local_name: format!("{owner_name} records status"),
         file: PathBuf::from("tests/lib.test.ts"),
@@ -327,6 +329,7 @@ pub(super) fn direct_test_with_assertion(
     oracle_strength: OracleStrength,
 ) -> TypeScriptTest {
     TypeScriptTest {
+        effect_execution: Default::default(),
         name: test_name.to_string(),
         local_name: test_name.to_string(),
         file: PathBuf::from("tests/lib.test.ts"),
@@ -364,6 +367,7 @@ pub(super) fn direct_test_with_assertion(
 
 fn heuristic_name_test_for(owner_name: &str) -> TypeScriptTest {
     TypeScriptTest {
+        effect_execution: Default::default(),
         name: format!("{owner_name} boundary"),
         local_name: format!("{owner_name} boundary"),
         file: PathBuf::from("tests/lib.test.ts"),
@@ -2017,6 +2021,7 @@ fn find_related_tests_matches_by_call_name() {
     };
     let tests = vec![
         TypeScriptTest {
+            effect_execution: Default::default(),
             name: "alpha".to_string(),
             local_name: "alpha".to_string(),
             file: PathBuf::from("tests/lib.test.ts"),
@@ -2026,6 +2031,7 @@ fn find_related_tests_matches_by_call_name() {
             ..fixture_with_assertions(Vec::new())
         },
         TypeScriptTest {
+            effect_execution: Default::default(),
             name: "unrelated".to_string(),
             local_name: "unrelated".to_string(),
             file: PathBuf::from("tests/other.test.ts"),
@@ -2066,6 +2072,7 @@ fn find_related_tests_ignores_object_method_calls_for_function_owners() {
         method_kind: TypeScriptMethodKind::Ordinary,
     };
     let tests = vec![TypeScriptTest {
+        effect_execution: Default::default(),
         name: "method call on another object".to_string(),
         local_name: "method call on another object".to_string(),
         file: PathBuf::from("tests/cart.test.ts"),
@@ -3882,6 +3889,7 @@ fn find_related_tests_ignores_call_shaped_string_mentions() {
         method_kind: TypeScriptMethodKind::Ordinary,
     };
     let tests = vec![TypeScriptTest {
+        effect_execution: Default::default(),
         name: "string mention".to_string(),
         local_name: "string mention".to_string(),
         file: PathBuf::from("tests/docs.test.ts"),
@@ -3922,6 +3930,7 @@ fn find_related_tests_ignores_call_shaped_comment_mentions() {
     };
     let tests = vec![
         TypeScriptTest {
+            effect_execution: Default::default(),
             name: "line comment mention".to_string(),
             local_name: "line comment mention".to_string(),
             file: PathBuf::from("tests/docs.test.ts"),
@@ -3930,6 +3939,7 @@ fn find_related_tests_ignores_call_shaped_comment_mentions() {
             ..fixture_with_assertions(Vec::new())
         },
         TypeScriptTest {
+            effect_execution: Default::default(),
             name: "block comment mention".to_string(),
             local_name: "block comment mention".to_string(),
             file: PathBuf::from("tests/docs.test.ts"),
@@ -4171,6 +4181,7 @@ fn classify_change_returns_weakly_exposed_when_related_test_exists() -> Result<(
         method_kind: TypeScriptMethodKind::Ordinary,
     };
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "alpha".to_string(),
         local_name: "alpha".to_string(),
         file: PathBuf::from("tests/lib.test.ts"),
@@ -4786,6 +4797,7 @@ fn classify_change_labels_javascript_sources_separately() -> Result<(), String> 
         method_kind: TypeScriptMethodKind::Ordinary,
     };
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "alpha".to_string(),
         local_name: "alpha".to_string(),
         file: PathBuf::from("tests/lib.test.js"),
@@ -4863,6 +4875,7 @@ fn classify_change_matches_owner_file_before_line_range() -> Result<(), String> 
     ];
     let tests = vec![
         TypeScriptTest {
+            effect_execution: Default::default(),
             name: "alpha keeps its threshold".to_string(),
             local_name: "alpha keeps its threshold".to_string(),
             file: PathBuf::from("tests/a.test.ts"),
@@ -4871,6 +4884,7 @@ fn classify_change_matches_owner_file_before_line_range() -> Result<(), String> 
             ..fixture_with_assertions(Vec::new())
         },
         TypeScriptTest {
+            effect_execution: Default::default(),
             name: "beta keeps its threshold".to_string(),
             local_name: "beta keeps its threshold".to_string(),
             file: PathBuf::from("tests/b.test.ts"),
@@ -5673,6 +5687,7 @@ fn classify_change_returns_exposed_when_related_test_has_strong_oracle() -> Resu
         method_kind: TypeScriptMethodKind::Ordinary,
     };
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "alpha".to_string(),
         local_name: "alpha".to_string(),
         file: PathBuf::from("tests/lib.test.ts"),
@@ -5762,6 +5777,7 @@ fn classify_change_exposed_t_assertion_uses_execution_context_label() -> Result<
         method_kind: TypeScriptMethodKind::Ordinary,
     };
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "alpha".to_string(),
         local_name: "alpha".to_string(),
         file: PathBuf::from("tests/lib.test.ts"),
@@ -8219,6 +8235,7 @@ fn collect_related_mock_paths_dedups_across_tests_in_same_file() {
     };
     let tests = vec![
         TypeScriptTest {
+            effect_execution: Default::default(),
             name: "alpha".to_string(),
             local_name: "alpha".to_string(),
             file: PathBuf::from("tests/lib.test.ts"),
@@ -8235,6 +8252,7 @@ fn collect_related_mock_paths_dedups_across_tests_in_same_file() {
             ..fixture_with_assertions(Vec::new())
         },
         TypeScriptTest {
+            effect_execution: Default::default(),
             name: "beta".to_string(),
             local_name: "beta".to_string(),
             file: PathBuf::from("tests/lib.test.ts"),
@@ -8431,6 +8449,7 @@ fn mock_paths_projection_matches_reference_loop_in_order() {
         method_kind: TypeScriptMethodKind::Ordinary,
     };
     let make = |name: &str, line: usize, mocks: &[&str]| TypeScriptTest {
+        effect_execution: Default::default(),
         name: name.to_string(),
         local_name: name.to_string(),
         file: PathBuf::from("tests/lib.test.ts"),
@@ -8545,6 +8564,7 @@ fn collect_related_mock_paths_ignores_unrelated_tests() {
         method_kind: TypeScriptMethodKind::Ordinary,
     };
     let tests = vec![TypeScriptTest {
+        effect_execution: Default::default(),
         name: "unrelated".to_string(),
         local_name: "unrelated".to_string(),
         file: PathBuf::from("tests/other.test.ts"),
@@ -8590,6 +8610,7 @@ fn collect_related_mock_paths_ignores_object_method_mentions() {
         method_kind: TypeScriptMethodKind::Ordinary,
     };
     let tests = vec![TypeScriptTest {
+        effect_execution: Default::default(),
         name: "unrelated method".to_string(),
         local_name: "unrelated method".to_string(),
         file: PathBuf::from("tests/cart.test.ts"),
@@ -8636,6 +8657,7 @@ fn classify_change_surfaces_mocked_module_static_limit_in_missing_and_evidence()
         method_kind: TypeScriptMethodKind::Ordinary,
     };
     let tests = vec![TypeScriptTest {
+        effect_execution: Default::default(),
         name: "alpha".to_string(),
         local_name: "alpha".to_string(),
         file: PathBuf::from("tests/lib.test.ts"),
@@ -8723,6 +8745,7 @@ fn classify_change_cross_package_mock_does_not_surface_mocked_module_limit() -> 
     // The test body calls the owner (it would be credited without the
     // package-local filter) and mocks a path resolving to the owner's module.
     let tests = vec![TypeScriptTest {
+        effect_execution: Default::default(),
         name: "cross-package doWork test".to_string(),
         local_name: "cross-package doWork test".to_string(),
         file: pkg_b.join("tests").join("work.test.ts"),
@@ -8843,6 +8866,7 @@ fn named_limitation_mock_only_observer_emitted_for_mocked_module_static_limit() 
         method_kind: TypeScriptMethodKind::Ordinary,
     };
     let tests = vec![TypeScriptTest {
+        effect_execution: Default::default(),
         name: "alpha".to_string(),
         local_name: "alpha".to_string(),
         file: PathBuf::from("tests/lib.test.ts"),
@@ -8950,6 +8974,7 @@ fn named_limitation_import_graph_unresolved_emitted_for_missing_import_graph() -
         method_kind: TypeScriptMethodKind::Ordinary,
     };
     let tests = vec![TypeScriptTest {
+        effect_execution: Default::default(),
         name: "LabelView smoke".to_string(),
         local_name: "LabelView smoke".to_string(),
         file: PathBuf::from("tests/label.test.jsx"),
@@ -9204,6 +9229,7 @@ fn named_limitation_oracle_based_not_emitted_for_heuristic_only_relation() -> Re
     // is not oracle-eligible.
     let owner = test_owner("renderSummary", "src/signals.ts");
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "renderSummary snapshot".to_string(), // name match only
         local_name: "renderSummary snapshot".to_string(),
         file: PathBuf::from("tests/signals.test.ts"),
@@ -9837,6 +9863,7 @@ fn named_limitation_dynamic_assertion_emitted_for_dynamic_matcher_arg() -> Resul
     let owner = test_owner("clamp", "src/clamp.ts");
     // Manually construct a test with a dynamic matcher arg
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "clamps below minimum".to_string(),
         local_name: "clamps below minimum".to_string(),
         file: PathBuf::from("tests/clamp.test.ts"),
@@ -9913,6 +9940,7 @@ fn named_limitation_dynamic_assertion_not_emitted_for_other_family_assertion() -
     let owner = test_owner("clamp", "src/clamp.ts");
     // Manually construct a test with a dynamic matcher arg
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "clamps below minimum".to_string(),
         local_name: "clamps below minimum".to_string(),
         file: PathBuf::from("tests/clamp.test.ts"),
@@ -9973,6 +10001,7 @@ fn named_limitation_dynamic_assertion_emitted_for_error_family_assertion_on_erro
     let owner = test_owner("clamp", "src/clamp.ts");
     // Manually construct a test with a dynamic matcher arg
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "clamps below minimum".to_string(),
         local_name: "clamps below minimum".to_string(),
         file: PathBuf::from("tests/clamp.test.ts"),
@@ -10030,6 +10059,7 @@ fn named_limitation_dynamic_assertion_emitted_for_error_family_assertion_on_erro
 fn named_limitation_table_case_emitted_for_table_dynamic_matcher_arg() -> Result<(), String> {
     let owner = test_owner("clamp", "src/clamp.ts");
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "clamps table %#".to_string(),
         local_name: "clamps table %#".to_string(),
         file: PathBuf::from("tests/clamp.test.ts"),
@@ -10102,6 +10132,7 @@ fn named_limitation_dynamic_assertion_not_emitted_for_heuristic_only_relation() 
     let owner = test_owner("clamp", "src/clamp.ts");
     // Heuristic: no "clamp(" in body_text → name-proximity only
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "clamp boundary".to_string(),
         local_name: "clamp boundary".to_string(),
         file: PathBuf::from("tests/clamp.test.ts"),
@@ -10299,6 +10330,7 @@ fn package_local_filter_selects_same_package_test() {
         method_kind: TypeScriptMethodKind::Ordinary,
     };
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "do work test".to_string(),
         local_name: "do work test".to_string(),
         file: pkg_a.join("tests").join("work.test.ts"),
@@ -10384,6 +10416,7 @@ fn package_local_filter_rejects_cross_package_test() {
         method_kind: TypeScriptMethodKind::Ordinary,
     };
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "cross-package doWork test".to_string(),
         local_name: "cross-package doWork test".to_string(),
         file: pkg_b.join("tests").join("work.test.ts"),
@@ -10421,6 +10454,7 @@ fn package_local_filter_admits_cross_package_test_importing_owner_file() -> Resu
 
     let owner = test_owner("toArray", "packages/utils/src/helpers.ts");
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "probe".into(),
         local_name: "probe".into(),
         file: "test/unit/test/utils.spec.ts".into(),
@@ -10480,6 +10514,7 @@ fn cross_package_constructor_requires_owner_class_import() -> Result<(), String>
     owner.method_kind = TypeScriptMethodKind::Constructor;
     owner.class_name = Some("Cart".into());
     let rival = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "total".into(),
         local_name: "total".into(),
         file: "packages/b/tests/cart.test.ts".into(),
@@ -10685,6 +10720,7 @@ fn named_limitation_target_unresolved_emitted_for_cross_package_reference() -> R
     // Cross-package test that calls applyDiscount by name (local shadow or
     // referencing it without a resolvable import).
     let cross_pkg_test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "cross-pkg discount test".to_string(),
         local_name: "cross-pkg discount test".to_string(),
         file: pkg_b.join("tests").join("pricing.test.ts"),
@@ -10713,6 +10749,7 @@ fn named_limitation_target_unresolved_emitted_for_cross_package_reference() -> R
     };
     // Same-package test that correctly imports
     let same_pkg_test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "same-pkg discount test".to_string(),
         local_name: "same-pkg discount test".to_string(),
         file: pkg_a.join("tests").join("discount.test.ts"),
@@ -10781,6 +10818,7 @@ fn unresolved_ownership_import_branch_with_relative_paths() -> Result<(), String
         namespace: false,
     };
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "cart through alias".into(),
         local_name: "cart through alias".into(),
         file: "packages/b/tests/cart.test.ts".into(),
@@ -10908,6 +10946,7 @@ fn unresolved_ownership_import_branch_with_relative_paths() -> Result<(), String
 fn named_limitation_target_unresolved_not_emitted_for_same_package() -> Result<(), String> {
     let owner = test_owner("applyDiscount", "src/discount.ts");
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "discount applies".to_string(),
         local_name: "discount applies".to_string(),
         file: PathBuf::from("tests/discount.test.ts"),
@@ -10972,6 +11011,7 @@ fn ts_swallowed_console_log_exposed_downgrade() -> Result<(), String> {
     // Neither `observed_expression` mentions `amount` or `audit` (the changed
     // tokens), so the observation guard MUST fail.
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "applies discount correctly".to_string(),
         local_name: "applies discount correctly".to_string(),
         file: PathBuf::from("tests/discount.test.ts"),
@@ -11097,6 +11137,7 @@ fn ts_returnvalue_genuinely_observed_control() -> Result<(), String> {
         method_kind: TypeScriptMethodKind::Ordinary,
     };
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "applies discount".to_string(),
         local_name: "applies discount".to_string(),
         file: PathBuf::from("tests/discount.test.ts"),
@@ -11192,6 +11233,7 @@ fn ts_returnvalue_unrelated_strong_assertion_downgrades() -> Result<(), String> 
         source_text: None,
     };
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "discount side checks".to_string(),
         local_name: "discount side checks".to_string(),
         file: PathBuf::from("tests/discount.test.ts"),
@@ -11289,6 +11331,7 @@ fn ts_returnvalue_owner_call_observation_stays_exposed() -> Result<(), String> {
         source_text: None,
     };
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "applies discount".to_string(),
         local_name: "applies discount".to_string(),
         file: PathBuf::from("tests/discount.test.ts"),
@@ -11382,6 +11425,7 @@ fn ts_returnvalue_owner_aliased_local_observation_stays_exposed() -> Result<(), 
         source_text: None,
     };
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "applies discount".to_string(),
         local_name: "applies discount".to_string(),
         file: PathBuf::from("tests/discount.test.ts"),
@@ -11475,6 +11519,7 @@ fn ts_returnvalue_unrelated_aliased_local_observation_downgrades() -> Result<(),
         source_text: None,
     };
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "discount side checks".to_string(),
         local_name: "discount side checks".to_string(),
         file: PathBuf::from("tests/discount.test.ts"),
@@ -11571,6 +11616,7 @@ fn ts_sibling_assertion_non_owner_prevents_downgrade() -> Result<(), String> {
         method_kind: TypeScriptMethodKind::Ordinary,
     };
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "side-effect is visible and return value correct".to_string(),
         local_name: "side-effect is visible and return value correct".to_string(),
         file: PathBuf::from("tests/discount.test.ts"),
@@ -11688,6 +11734,7 @@ fn ts_sideeffect_imported_callee_observation_stays_exposed() -> Result<(), Strin
         method_kind: TypeScriptMethodKind::Ordinary,
     };
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "audit contract".to_string(),
         local_name: "audit contract".to_string(),
         file: PathBuf::from("tests/receipt.test.ts"),
@@ -11791,6 +11838,7 @@ fn ts_sideeffect_compound_foreign_and_channel_observation_stays_exposed() -> Res
         method_kind: TypeScriptMethodKind::Ordinary,
     };
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "discount side checks".to_string(),
         local_name: "discount side checks".to_string(),
         file: PathBuf::from("tests/discount.test.ts"),
@@ -11888,6 +11936,7 @@ fn ts_sideeffect_unrelated_strong_assertion_downgrades() -> Result<(), String> {
         method_kind: TypeScriptMethodKind::Ordinary,
     };
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "discount side checks".to_string(),
         local_name: "discount side checks".to_string(),
         file: PathBuf::from("tests/discount.test.ts"),
@@ -11986,6 +12035,7 @@ fn ts_field_construction_observed_control() -> Result<(), String> {
         method_kind: TypeScriptMethodKind::Ordinary,
     };
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "builds config with timeout".to_string(),
         local_name: "builds config with timeout".to_string(),
         file: PathBuf::from("tests/config.test.ts"),
@@ -12081,6 +12131,7 @@ fn ts_fieldconstruction_unrelated_strong_assertion_downgrades() -> Result<(), St
         source_text: None,
     };
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "config side checks".to_string(),
         local_name: "config side checks".to_string(),
         file: PathBuf::from("tests/config.test.ts"),
@@ -13523,6 +13574,7 @@ fn ts_side_effect_observed_by_mock_expectation_stays_exposed() -> Result<(), Str
     // the live shape for `expect(spy).toHaveBeenCalledWith(...)` where the
     // decision must rest on oracle_kind, NOT observed_expression.
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "logs audit with discounted amount".to_string(),
         local_name: "logs audit with discounted amount".to_string(),
         file: PathBuf::from("tests/discount.test.ts"),
@@ -13620,6 +13672,7 @@ fn ts_side_effect_includes_template_word_does_not_confirm() -> Result<(), String
     // not fire) but only "confirms" via the substring `includes` — which is
     // synthesized discriminator vocabulary, not a changed token.
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "tracks login and checks the label".to_string(),
         local_name: "tracks login and checks the label".to_string(),
         file: PathBuf::from("tests/tracker.test.ts"),
@@ -13765,6 +13818,7 @@ fn tsconfig_alias_resolution_flag_on_credits_test_as_exposed() -> Result<(), Str
         method_kind: TypeScriptMethodKind::Ordinary,
     };
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "applyDiscount returns correct value".to_string(),
         local_name: "applyDiscount returns correct value".to_string(),
         // Use a relative path so import_source_matches_owner's relative walk works.
@@ -13844,6 +13898,7 @@ fn tsconfig_alias_resolution_flag_off_reads_static_unknown_with_disclosure() -> 
         method_kind: TypeScriptMethodKind::Ordinary,
     };
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "applyDiscount returns correct value".to_string(),
         local_name: "applyDiscount returns correct value".to_string(),
         file: PathBuf::from("src/owner.test.ts"),
@@ -13924,6 +13979,7 @@ fn unresolved_alias_import_names_import_in_static_limit_next_step() -> Result<()
         module_entries: Vec::new(),
     };
     let test_importing = |source: &str, imported: &str, body: &str| TypeScriptTest {
+        effect_execution: Default::default(),
         name: "discounts".to_string(),
         local_name: "discounts".to_string(),
         file: PathBuf::from("src/owner.test.ts"),
@@ -14344,6 +14400,7 @@ fn tsconfig_alias_resolution_multi_entry_value_fails_closed() -> Result<(), Stri
         method_kind: TypeScriptMethodKind::Ordinary,
     };
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "applyDiscount test".to_string(),
         local_name: "applyDiscount test".to_string(),
         file: PathBuf::from("src/owner.test.ts"),
@@ -14418,6 +14475,7 @@ fn tsconfig_alias_non_owner_import_emits_no_limitation() -> Result<(), String> {
     };
     // Test only imports `cloneDeep` from lodash — unrelated to the owner name.
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "some unrelated test".to_string(),
         local_name: "some unrelated test".to_string(),
         file: PathBuf::from("src/other.test.ts"),
@@ -14485,6 +14543,7 @@ fn tsconfig_alias_default_import_local_name_mismatch_emits_no_limitation() -> Re
     };
     // Test only imports the React default binding — unrelated to the owner.
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "renders the app".to_string(),
         local_name: "renders the app".to_string(),
         file: PathBuf::from("src/app.test.tsx"),
@@ -14549,6 +14608,7 @@ fn tsconfig_alias_default_import_local_name_match_emits_limitation() -> Result<(
         source_text: None,
     };
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "default import test".to_string(),
         local_name: "default import test".to_string(),
         file: PathBuf::from("src/owner.test.ts"),
@@ -14614,6 +14674,7 @@ fn tsconfig_alias_advice_names_map_unavailable_cause() -> Result<(), String> {
         source_text: None,
     };
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "applyDiscount test".to_string(),
         local_name: "applyDiscount test".to_string(),
         file: PathBuf::from("src/owner.test.ts"),
@@ -14695,6 +14756,7 @@ fn tsconfig_alias_advice_names_unmatched_pattern_cause() -> Result<(), String> {
         source_text: None,
     };
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "applyDiscount test".to_string(),
         local_name: "applyDiscount test".to_string(),
         file: PathBuf::from("src/owner.test.ts"),
@@ -14777,6 +14839,7 @@ fn tsconfig_alias_advice_names_unresolved_candidate_cause() -> Result<(), String
         source_text: None,
     };
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "applyDiscount test".to_string(),
         local_name: "applyDiscount test".to_string(),
         file: PathBuf::from("src/owner.test.ts"),
@@ -14868,6 +14931,7 @@ fn tsconfig_alias_advice_names_absolute_base_url_cause() -> Result<(), String> {
         source_text: None,
     };
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "applyDiscount test".to_string(),
         local_name: "applyDiscount test".to_string(),
         file: PathBuf::from("src/owner.test.ts"),
@@ -14947,6 +15011,7 @@ fn spec_0104_repro_cross_family_error_oracle_does_not_promote_return_value_seam(
     // Test A: error-path observer — toThrow(DiscountError) — Strong, ExactErrorVariant.
     // This test does NOT match the ReturnValue seam family.
     let error_test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "applyDiscount throws on invalid input".to_string(),
         local_name: "applyDiscount throws on invalid input".to_string(),
         file: PathBuf::from("tests/discount.test.ts"),
@@ -15080,6 +15145,7 @@ fn spec_0104_no_over_correct_return_value_with_exact_value_stays_exposed() -> Re
         method_kind: TypeScriptMethodKind::Ordinary,
     };
     let exact_value_test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "applyDiscount gold rate".to_string(),
         local_name: "applyDiscount gold rate".to_string(),
         file: PathBuf::from("tests/discount.test.ts"),
@@ -15166,6 +15232,7 @@ fn spec_0104_no_over_correct_error_path_with_exact_error_variant_stays_exposed()
         method_kind: TypeScriptMethodKind::Ordinary,
     };
     let throw_test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "applyDiscount throws on negative amount".to_string(),
         local_name: "applyDiscount throws on negative amount".to_string(),
         file: PathBuf::from("tests/discount.test.ts"),
@@ -15273,6 +15340,7 @@ fn spec_0104_single_test_both_assertions_retains_matching_family_assertion_stays
     // A test-level filter would drop the whole test due to assertion 1.
     // An assertion-level filter retains assertion 2 → Exposed.
     let dual_assertion_test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "applyDiscount gold path and error path".to_string(),
         local_name: "applyDiscount gold path and error path".to_string(),
         file: PathBuf::from("tests/discount.test.ts"),
@@ -16353,6 +16421,7 @@ fn parse_limit_owner_and_exact_value_test() -> (TypeScriptOwner, TypeScriptTest)
         method_kind: TypeScriptMethodKind::Ordinary,
     };
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "parseLimit parses".to_string(),
         local_name: "parseLimit parses".to_string(),
         file: PathBuf::from("tests/limiter.test.ts"),
@@ -16456,6 +16525,7 @@ fn oracle_metadata_is_kept_for_a_matching_family_assertion() -> Result<(), Strin
 
 pub(super) fn exact_value_test(owner_name: &str, observed: &str, expected: &str) -> TypeScriptTest {
     TypeScriptTest {
+        effect_execution: Default::default(),
         name: format!("{owner_name} {observed}"),
         local_name: format!("{owner_name} {observed}"),
         file: PathBuf::from("tests/lib.test.ts"),
@@ -22957,6 +23027,7 @@ fn unresolved_workspace_package_import_names_the_manifest() -> Result<(), String
     let map = super::tsconfig::TsAliasMap::workspace_packages_only(&root, packages);
     let owner = test_owner("build", "src/index.ts");
     let test = TypeScriptTest {
+        effect_execution: Default::default(),
         name: "builds".into(),
         local_name: "builds".into(),
         file: "tests/build.test.ts".into(),

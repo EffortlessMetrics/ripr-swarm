@@ -25,7 +25,10 @@ fn schema_version_pins_ast_probe_shape_facts() -> Result<(), String> {
     // "24" adds rebound export slot names on owners (#19408).
     // "25" adds object property entries (#18333).
     // "27" records whether a callback passes through a factory-built export.
-    assert_eq!(TYPESCRIPT_FILE_FACT_SCHEMA_VERSION, "27");
+    // "29" records Effect harness identity, retains active Effect property
+    // and expected-failure registrations as unresolved tests, and withholds
+    // execution behind Layer providers it cannot confirm.
+    assert_eq!(TYPESCRIPT_FILE_FACT_SCHEMA_VERSION, "29");
     // Use the previous generation's field layout with a valid digest, the
     // current build identity and the current entry path to isolate the version gate.
     let root = super::super::tests::ts_unique_tempdir("ts-fact-schema-stale")?;
@@ -40,7 +43,7 @@ fn schema_version_pins_ast_probe_shape_facts() -> Result<(), String> {
         phase_two: super::super::owners::PhaseTwoFacts::default(),
     };
     let mut stale = TypeScriptFileFactEnvelope::new(&key, facts.clone(), None, None);
-    stale.typescript_file_fact_schema_version = "16".to_string();
+    stale.typescript_file_fact_schema_version = "20".to_string();
     let digest = stale.expected_digest()?;
     let bytes = seam_cache::encode_integrity_body(&stale, digest)?;
     let wire: serde_json::Value = serde_json::from_slice(&bytes).map_err(|err| err.to_string())?;

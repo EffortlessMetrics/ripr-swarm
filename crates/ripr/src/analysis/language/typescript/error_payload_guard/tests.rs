@@ -1028,6 +1028,7 @@ fn callback_mismatch_owner_skips_unresolved_multiline_payload_locals() {
     use std::path::PathBuf;
 
     let throws_local = |body: &str| TypeScriptTest {
+        effect_execution: Default::default(),
         name: "errors".into(),
         local_name: "errors".into(),
         describe_names: Vec::new(),

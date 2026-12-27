@@ -504,6 +504,7 @@ Amended 2026-12-24 (#17986, files a Vitest config leaves out): Vitest runs
 the files its `test.include` patterns match (by default
 `**/*.{test,spec}.?(c|m)[jt]s?(x)`) minus those its `test.exclude` patterns
 match, relative to the config's directory. A test file that imports `vitest`
+or `@effect/vitest`
 and that the one readable config above it leaves out is read under this rule
 with that selection as its guard: indexed for reach, no assertion kept, and
 the limitation says the file is outside what the config runs. The config is

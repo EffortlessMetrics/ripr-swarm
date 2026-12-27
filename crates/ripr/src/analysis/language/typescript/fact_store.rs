@@ -70,8 +70,11 @@ pub(crate) use crate::analysis::language::adapter::render_fact_cache_line;
 /// `commonjs_whole_function` (#19408). `25`: module entries carry
 /// `object_property` (#18333). `26` is reserved by #18729.
 /// `27`: closure entries identify a factory that receives the
-/// changed owner as a bare argument (#18334).
-pub(crate) const TYPESCRIPT_FILE_FACT_SCHEMA_VERSION: &str = "27";
+/// changed owner as a bare argument (#18334). `28` is reserved by #18441.
+/// `29`: test facts record Effect harness execution provenance, active
+/// unmodeled Effect registrations retain unresolved execution, and Layer
+/// suites grant execution only through a trusted empty provider.
+pub(crate) const TYPESCRIPT_FILE_FACT_SCHEMA_VERSION: &str = "29";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. Parsing the
 /// file already happened by store time, so exhausting the budget only skips
