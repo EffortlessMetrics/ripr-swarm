@@ -3697,7 +3697,8 @@ impl Backend {
                     .analysis_config()
                     .and_then(|config| config.base_ref.clone());
                 let definite_cause = snapshot.analysis_outcome.as_ref().and_then(|outcome| {
-                    deletion_only_scope_disclosure(outcome, requested_base.as_deref())
+                    base_independent_scope_disclosure(outcome, requested_base.as_deref())
+                        .map(|(disclosure, _)| disclosure)
                 });
                 return NoEvidenceState::AnalyzedNoScope {
                     kind,
@@ -5285,8 +5286,8 @@ pub(super) fn empty_scope_disclosure(
     if let Some(untracked) = untracked_scope_disclosure(untracked_routed_paths) {
         return Some(untracked);
     }
-    if let Some(deletion) = deletion_only_scope_disclosure(outcome, requested_base) {
-        return Some(deletion);
+    if let Some((disclosure, _)) = base_independent_scope_disclosure(outcome, requested_base) {
+        return Some(disclosure);
     }
     if let Some(empty_diff) = default_base_empty_diff_disclosure(outcome, requested_base) {
         return Some(empty_diff);
@@ -5375,12 +5376,58 @@ fn default_base_empty_diff_disclosure(
     ))
 }
 
+/// An empty scope whose cause is in the changed files themselves, so another
+/// base is no recovery: the sentence, and the route it ends with. Shared by
+/// the status, the marker and the hover.
+pub(super) fn base_independent_scope_disclosure(
+    outcome: &crate::analysis_outcome::AnalysisOutcome,
+    requested_base: Option<&str>,
+) -> Option<(String, &'static str)> {
+    if let Some(deletion) = deletion_only_scope_disclosure(outcome, requested_base) {
+        return Some((deletion, EMPTY_SCOPE_LSP_DELETION_ROUTE));
+    }
+    evidence_only_scope_disclosure(outcome)
+        .map(|disclosure| (disclosure, EMPTY_SCOPE_LSP_EVIDENCE_ONLY_ROUTE))
+}
+
+/// #20489: every changed source file is test code or sits outside a source
+/// layout. The producers keep `evidence_only_change` records only when that
+/// holds for the whole run, and each one names its files and the reason, so
+/// the sentence is theirs.
+fn evidence_only_scope_disclosure(
+    outcome: &crate::analysis_outcome::AnalysisOutcome,
+) -> Option<String> {
+    if !outcome.kind.is_no_behavioral_candidates() {
+        return None;
+    }
+    let details = outcome
+        .limitations
+        .iter()
+        .filter(|limitation| {
+            limitation.kind == crate::analysis_outcome::AnalysisLimitationKind::EvidenceOnlyChange
+        })
+        .filter_map(|limitation| limitation.bounded_detail.as_deref())
+        .collect::<Vec<_>>();
+    if details.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{}. This is not an all-clear. {EMPTY_SCOPE_LSP_EVIDENCE_ONLY_ROUTE}",
+        details.join("; ")
+    ))
+}
+
+/// The recovery when only test evidence changed (#20489): production behavior
+/// is what ripr checks.
+pub(super) const EMPTY_SCOPE_LSP_EVIDENCE_ONLY_ROUTE: &str =
+    "Save a change to production code and run ripr.refresh to check it.";
+
 /// #16992: the saved diff only deleted files, so a base retry cannot help:
 /// deleted code has no new side to analyze. The deleted paths and the
 /// no-other-section fact are the producer's own record on the run-local
 /// changed-line index, under the same gate as MCP's `empty_scope_hint`
 /// deletion arm (`no_scope`, zero changed files, deletion-only index).
-pub(super) fn deletion_only_scope_disclosure(
+fn deletion_only_scope_disclosure(
     outcome: &crate::analysis_outcome::AnalysisOutcome,
     requested_base: Option<&str>,
 ) -> Option<String> {
@@ -8804,6 +8851,9 @@ fn workspace_status_receipt_summary(
     let receipt_movement = top_gap
         .map(|artifact| receipt_status_from_ledger(root, &ledger_path, artifact).0)
         .unwrap_or_else(|| serde_json::Value::String("not_available".to_string()));
+    // The value `ripr.collectReceiptStatus` reports, which also reads the
+    // receipt the offered command writes (#20523).
+    let receipt_status = collect_receipt_status_fields(root, top_gap, snapshot).0;
 
     // latest_attempt_outcome from swarm-attempt-ledger.json.
     let attempt_ledger_path = root.join("target/ripr/reports/swarm-attempt-ledger.json");
@@ -8815,6 +8865,7 @@ fn workspace_status_receipt_summary(
 
     serde_json::json!({
         "receipt_movement": receipt_movement,
+        "receipt_status": receipt_status,
         "latest_attempt_outcome": latest_attempt_outcome,
         "route_quality_summary": route_quality_summary,
     })
@@ -9038,7 +9089,8 @@ fn workspace_status_top_actionable_packet(snapshot: &AnalysisSnapshot) -> serde_
         .map(String::as_str)
         .unwrap_or("");
     let repair_kind = artifact
-        .gap_state()
+        .repair_kind()
+        .or_else(|| artifact.gap_state())
         .unwrap_or(crate::domain::EvidenceState::Actionable.as_str());
     let mut packet = serde_json::json!({
         "canonical_gap_id": canonical_gap_id,

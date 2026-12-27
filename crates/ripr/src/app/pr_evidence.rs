@@ -30,6 +30,9 @@ const PR_DIFF: &str = "target/ripr/pr/pr.diff";
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct PrEvidenceOptions {
     pub(crate) root: String,
+    /// `true` when `--root` was typed, so a suggested command keeps it even
+    /// when it spells the default.
+    pub(crate) root_explicit: bool,
     pub(crate) base: String,
     /// `false` when `--base` was omitted: `base` then holds a placeholder
     /// until [`run_pr_evidence`] resolves the repository's default branch.
@@ -43,6 +46,7 @@ impl Default for PrEvidenceOptions {
     fn default() -> Self {
         Self {
             root: DEFAULT_ROOT.to_string(),
+            root_explicit: false,
             base: DEFAULT_BASE.to_string(),
             base_explicit: false,
             head: DEFAULT_HEAD.to_string(),
@@ -234,6 +238,12 @@ fn write_workspace_delta(
         // current change as unavailable, as it does outside a repository.
         fs::write(tree.join(".git"), "")
             .map_err(|err| format!("bound {label} snapshot tree: {err}"))?;
+        // The tree is removed when this snapshot ends, so no later run can
+        // read a cache written under it. Write none: a cache base that is
+        // never created is also never probed for tracked files, which Git
+        // cannot answer behind the empty `.git` (#21567). Cache files the
+        // revision itself commits are still refused and reported.
+        let _uncached = crate::atomic_file::CacheMutationSuppressed::under(&tree);
         let selected_root = if subtree.is_empty() {
             tree.clone()
         } else {
@@ -554,9 +564,14 @@ fn run_ripr_check(repo: &Path, options: &PrEvidenceOptions) -> Result<String, St
         git_candidate: None,
         scope: crate::analysis::DiffScopeFilter::default(),
     };
-    let output = crate::analysis::with_git_range_input(&options.base, &options.head, || {
-        check_workspace(input)
-    })?;
+    let typed_root = options.root_explicit.then_some(options.root.as_str());
+    let output = crate::analysis::with_git_range_input(
+        &options.base,
+        &options.head,
+        crate::analysis::GitRangeScope::WholeRepository,
+        typed_root,
+        || check_workspace(input),
+    )?;
     // #5203: the internal packet input renders unbounded. Routing counts
     // the full finding set; the external findings-array byte budget must
     // not silently truncate the counts this packet routes from (Codex P1:

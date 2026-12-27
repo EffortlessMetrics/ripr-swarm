@@ -1240,11 +1240,18 @@ fn render_pilot_summary_md_with_target(
                 match PilotLanguageRoutes::blocked_route_text(routes) {
                     Some(route) => out.push_str(&format!("{route}\n")),
                     None => {
-                        out.push_str(NO_LANGUAGE_ROUTE_COMMAND);
+                        out.push_str(&no_language_command_close(
+                            context,
+                            NO_LANGUAGE_ROUTE_COMMAND,
+                        ));
                         out.push('\n');
                     }
                 }
                 return out;
+            }
+            if let Some(close) = unranked_change_close(context) {
+                out.push_str(&close);
+                out.push_str("\n\n");
             }
             out.push_str(
                 "Analyze the changed code in the languages outside the Rust seam scan with the diff-first check:\n\n",
@@ -1256,7 +1263,10 @@ fn render_pilot_summary_md_with_target(
             return out;
         }
         (None, None) if unanalyzed_only(context).is_some() => {
-            out.push_str(NO_ANALYZED_LANGUAGE_COMMAND);
+            out.push_str(&no_language_command_close(
+                context,
+                NO_ANALYZED_LANGUAGE_COMMAND,
+            ));
             out.push('\n');
             return out;
         }
@@ -1270,7 +1280,7 @@ fn render_pilot_summary_md_with_target(
             return out;
         }
         (None, None) if top.is_empty() && withheld > 0 => {
-            out.push_str(&withheld_only_next(context.seam_limit));
+            out.push_str(&withheld_only_next(context));
             out.push('\n');
             return out;
         }
@@ -1278,7 +1288,10 @@ fn render_pilot_summary_md_with_target(
             if can_follow_language_routes(context, top.is_empty(), withheld)
                 && !unranked_languages.is_empty() =>
         {
-            out.push_str(NO_ANALYZED_LANGUAGE_COMMAND);
+            out.push_str(&no_language_command_close(
+                context,
+                NO_ANALYZED_LANGUAGE_COMMAND,
+            ));
             out.push('\n');
             return out;
         }
@@ -1827,9 +1840,16 @@ fn render_pilot_terminal_unescaped(
         ) {
             out.push_str(&format!("Next: {route}\n"));
         } else if commands.is_empty() {
-            out.push_str(NO_LANGUAGE_ROUTE_COMMAND);
+            out.push_str(&no_language_command_close(
+                context,
+                NO_LANGUAGE_ROUTE_COMMAND,
+            ));
             out.push('\n');
         } else {
+            if let Some(close) = unranked_change_close(context) {
+                out.push_str(&close);
+                out.push('\n');
+            }
             out.push_str("Next, analyze the changed code in these languages:\n");
             for command in commands {
                 out.push_str(&format!("  {command}\n"));
@@ -1842,7 +1862,10 @@ fn render_pilot_terminal_unescaped(
         return out;
     }
     if unanalyzed_only(context).is_some() {
-        out.push_str(NO_ANALYZED_LANGUAGE_COMMAND);
+        out.push_str(&no_language_command_close(
+            context,
+            NO_ANALYZED_LANGUAGE_COMMAND,
+        ));
         out.push('\n');
         return out;
     }
@@ -1852,7 +1875,7 @@ fn render_pilot_terminal_unescaped(
         return out;
     }
     if top.is_empty() && withheld > 0 {
-        out.push_str(&withheld_only_next(context.seam_limit));
+        out.push_str(&withheld_only_next(context));
         out.push('\n');
         return out;
     }
@@ -1864,7 +1887,10 @@ fn render_pilot_terminal_unescaped(
     if can_follow_language_routes(context, top.is_empty(), withheld)
         && !unranked_languages.is_empty()
     {
-        out.push_str(NO_ANALYZED_LANGUAGE_COMMAND);
+        out.push_str(&no_language_command_close(
+            context,
+            NO_ANALYZED_LANGUAGE_COMMAND,
+        ));
         out.push('\n');
         return out;
     }
@@ -1895,6 +1921,13 @@ fn render_pilot_terminal_unescaped(
 /// Nothing was ranked, so no focused test was named. Keep the existing
 /// Rust limitation/current-change recovery when no language route can lead.
 fn push_empty_ranking_follow_up(out: &mut String, context: PilotSummaryContext<'_>) {
+    // #20892: lifting a limit or splitting a file never checks a changed file
+    // pilot does not rank, so its check comes first.
+    let unranked_change = unranked_change_close(context);
+    if let Some(close) = &unranked_change {
+        out.push_str(close);
+        out.push('\n');
+    }
     match context.seam_limit {
         Some(limit) => out.push_str(&format!(
             "No gap was found in the {} spots checked, but {} of {} were not checked and may hold gaps: raise or remove RIPR_PILOT_SEAM_BUDGET and RIPR_REPO_EXPOSURE_SEAM_LIMIT, then rerun `ripr pilot`.\n",
@@ -1914,6 +1947,8 @@ fn push_empty_ranking_follow_up(out: &mut String, context: PilotSummaryContext<'
         // #15278: no ranked gap is not "no test to add" while check
         // reports a gap on the change.
         None => match change_check_follow_up(context) {
+            // The line above already says to run and follow that check.
+            _ if unranked_change.is_some() => {}
             Some((CheckFollowUp::ReadsOpen(_), check)) => out.push_str(&format!(
                 "Pilot ranked no gap, but `ripr check` reads your changed code as a gap or cannot tell: run `{check}` and follow its next step.\n"
             )),
@@ -1987,7 +2022,9 @@ fn scope_line(context: PilotSummaryContext<'_>, code: bool, ranked: &str) -> Opt
     Some(
         // Also true beside an unreadable path or an incomplete scope, which
         // disclose their own cause.
-        if change.is_changed()
+        if change.is_changed() && rust_label && rust_excluded(context).is_some() {
+            "change-first (Rust is not enabled, so pilot ranked no Rust code)".to_string()
+        } else if change.is_changed()
             && rust_label
             && (rust_not_analyzed(context).is_some()
                 || (no_rust_source(context) && unreadable_skips(context) > 0))
@@ -2172,6 +2209,22 @@ fn change_check_follow_up(context: PilotSummaryContext<'_>) -> Option<(CheckFoll
         return None;
     };
     Some((follow_up, bound_check_command(context, change)))
+}
+
+/// The closing line when nothing ranked and the change includes Rust that
+/// pilot never ranks but `ripr check` reads, such as a build script (#20892).
+fn unranked_change_close(context: PilotSummaryContext<'_>) -> Option<String> {
+    let change = context.current_change?;
+    let note = DiffOnlyNote::of(change)?;
+    let unchecked = if note.whole_change {
+        "your changed Rust code"
+    } else {
+        "all of your changed Rust code"
+    };
+    Some(format!(
+        "Pilot ranked no gap, but it did not check {unchecked}: run `{}` and follow its next step.",
+        bound_check_command(context, change)
+    ))
 }
 
 fn bound_check_command(context: PilotSummaryContext<'_>, change: &PilotCurrentChange) -> String {
@@ -2730,6 +2783,17 @@ fn scope_incomplete_close(context: PilotSummaryContext<'_>) -> Option<String> {
 const NO_LANGUAGE_ROUTE_COMMAND: &str =
     "No follow-up command applies: this ripr binary cannot analyze the languages listed above.";
 
+/// A closing line that says no command applies, unless `ripr check` covers a
+/// changed Rust file pilot does not rank (#20892).
+fn no_language_command_close(context: PilotSummaryContext<'_>, close: &'static str) -> String {
+    match unranked_change_close(context) {
+        Some(check) => {
+            format!("{check} Review changes in the other languages with their own tests.")
+        }
+        None => close.to_string(),
+    }
+}
+
 /// Why an empty ranking is a non-claim when pilot found only source in
 /// languages no ripr adapter reads.
 const UNANALYZED_ONLY_VERDICT: &str = "this repository's source is in languages ripr does not analyze, so the empty ranking is not a clean result. ripr analyzes Rust, plus TypeScript/JavaScript and Python as previews.";
@@ -2748,16 +2812,25 @@ const WITHHELD_ONLY_NEXT: &str = "Nothing to act on yet: the repo exposure repor
 
 /// [`WITHHELD_ONLY_NEXT`], unless a seam limit cut seams pilot never
 /// classified: those may hold gaps, so "no gap to test" would claim an
-/// absence the run did not establish, and raising the limit is the step.
-fn withheld_only_next(seam_limit: Option<&crate::analysis::SeamLimitInfo>) -> String {
-    match seam_limit {
+/// absence the run did not establish, and raising the limit is the step. A
+/// changed file pilot never ranks is something to act on (#20892).
+fn withheld_only_next(context: PilotSummaryContext<'_>) -> String {
+    let unranked_change = unranked_change_close(context);
+    let next = match context.seam_limit {
         Some(limit) => format!(
             "No gap ranked among the {} spots pilot checked, but its limit left {} of {} spots unchecked and they may hold gaps: raise or remove RIPR_PILOT_SEAM_BUDGET and RIPR_REPO_EXPOSURE_SEAM_LIMIT, then rerun pilot. The repo exposure report says, for each withheld spot, which step ripr could not work out.",
             limit.analyzed,
             limit.total.saturating_sub(limit.analyzed),
             limit.total
         ),
+        None if unranked_change.is_some() => {
+            "For each withheld spot, the repo exposure report says which step ripr could not work out.".to_string()
+        }
         None => WITHHELD_ONLY_NEXT.to_string(),
+    };
+    match unranked_change {
+        Some(close) => format!("{close} {next}"),
+        None => next,
     }
 }
 
@@ -2791,6 +2864,10 @@ fn rust_not_analyzed<'a>(context: PilotSummaryContext<'a>) -> Option<&'a RustNot
 
 fn push_not_analyzed_next(out: &mut String, context: PilotSummaryContext<'_>) {
     if let Some(not_analyzed) = rust_not_analyzed(context) {
+        if let Some(close) = unranked_change_close(context) {
+            out.push_str(&close);
+            out.push(' ');
+        }
         out.push_str(not_analyzed.next_step());
         out.push('\n');
     }
