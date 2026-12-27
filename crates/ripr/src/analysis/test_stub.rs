@@ -1224,7 +1224,10 @@ fn stub_body(
             // #8361: a constructor the impl declares (and, preferably, an
             // existing test already calls with literals) builds the
             // receiver; only the inline test module sees private items.
-            let construction = matches!(path_scope, PathScope::ChildModule)
+            // Its state may decide another part of a compared condition.
+            let decides = !matches!(inputs, SeamInputs::Boundary { replaces: false })
+                && logical_extent(seam, source).is_some_and(|(is_part, _)| is_part);
+            let construction = (matches!(path_scope, PathScope::ChildModule) && !decides)
                 .then(|| {
                     receiver::receiver_construction(
                         source,
@@ -3129,7 +3132,7 @@ fn escape(text: &str) -> String {
 mod boundary_reads;
 mod expected_value;
 pub(in crate::analysis) use expected_value::condition_value;
-use expected_value::{Replaced, Siblings, expected_value, siblings};
+use expected_value::{Replaced, Siblings, expected_value, logical_extent, siblings};
 mod format_alignment;
 mod length_inputs;
 pub(in crate::analysis) mod match_inputs;

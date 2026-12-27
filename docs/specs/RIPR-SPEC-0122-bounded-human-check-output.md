@@ -980,9 +980,9 @@ is not one Rust expression is a usage error, as is a `--kind` other than
 `predicate`. Integer parameters and `&str` lengths compared with an integer
 literal, a file-root constant or each other are tried at the new limit, the
 old limit, up to two steps from each, then next to the function's other integer
-literals, inside the parameter type's range.
-A length in characters and one in bytes are not compared with each other. The
-new limit keeps the text described above. Otherwise:
+literals, inside the parameter type's range. A length in characters and one in
+bytes are not compared with each other. No argument is copied from an existing
+test. The new limit keeps the text described above. Otherwise:
 
 - the `expected` label reads "with the old `C` it returns `N`", or "without
   this condition it returns `N`", instead of naming the neighbor operator;
@@ -993,8 +993,8 @@ new limit keeps the text described above. Otherwise:
   (a helper call, a `let`, an input the stub leaves open) is not checked;
 - an input at which another operand of the same `&&`/`||` already decides the
   condition is skipped too, and one that such an operand reads in a way ripr
-  cannot evaluate (`s.len() > 1 && s.starts_with('0')`) is stated, not written, unless that
-  operand also reads an input the test's author still has to choose;
+  cannot evaluate (`s.len() > 1 && s.starts_with('0')`, or a local variable) is
+  stated, not written, unless that operand also reads an input still open;
 - `x.is_empty()` is read as `x.len() == 0` for a parameter of a standard
   string, slice or collection type;
 - two conditions that agree for every value are refused as `same_condition`;
