@@ -1496,6 +1496,17 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                             Some(index),
                         )
                     })
+                    .or_else(|| {
+                        // #20337: the owner hands its literals to std methods
+                        // or `format!`, which the integer fold does not read.
+                        crate::analysis::test_grip_evidence::std_call_change_is_invisible(
+                            owner,
+                            (before, &probe.expression),
+                            related_tests,
+                            |path| Some(&*index.files().get(path)?.data().source),
+                        )
+                        .then_some(crate::analysis::test_grip_evidence::InvisibilityReason::SameValueAtEveryAssertedInput)
+                    })
                 })
             {
                 // #8659: every related test fails to tell the changed

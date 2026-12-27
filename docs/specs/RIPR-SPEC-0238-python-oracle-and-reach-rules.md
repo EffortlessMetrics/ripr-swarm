@@ -158,6 +158,11 @@ the highest strength, and sink alignment reads only that assertion's text.
 
 ## Behavior
 
+A change that adds a case to a rule below, or narrows one, goes in an addendum
+file under `RIPR-SPEC-0238.d/` (see `docs/SPEC_FORMAT.md`, Addenda), not in this
+file. Addenda are normative and are read together with this spec. A change
+that replaces a rule, and every acceptance example, still edits this file.
+
 ### One authority
 
 `python/oracles.rs` stays the single classifier of Python assertion kind
@@ -200,8 +205,11 @@ Only the test function's own body is read. The walker enters `if`, `for`,
 2. a single `is` whose one side is the literal `True` or `False` and whose
    two sides are not the same tokens (`f(x) is False`, `True is f(x)`):
    `exact_value` / strong, like `== True|False`, whatever `f` returns (#15250);
-   any other comparison (`!=`, `<`, `<=`, `>`, `>=`, `is`, `is not`,
-   `in`, `not in`, including `is None` and `is not True|False`):
+   a whole assertion comparing a call result to `None` with a single `is`,
+   in either operand order, likewise records `exact_value` / strong. Its
+   exposure credit follows the concrete return-or-raise rule in RIPR-SPEC-0028
+   (#18100 J2). Any other comparison (`!=`, `<`, `<=`, `>`, `>=`, `is`, `is not`,
+   `in`, `not in`, including `is not None|True|False`):
    `relational_check` / weak;
 3. a call to `isinstance`: `relational_check` / weak;
 4. any other call: the call table below, else `smoke_only` / smoke;
