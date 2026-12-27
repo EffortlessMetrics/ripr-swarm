@@ -472,14 +472,18 @@ fn javascript_led_source_dir_markers_canonicalize_with_the_host_path_rule() {
     );
 }
 
-/// #17738: the Jest layout (`lib/` source, `__tests__/` tests) selects the
+/// #17738: the Jest layout (`lib/` source, `__tests__/` tests) and a Laravel
+/// app's `resources/` select the
 /// adapter for a package-led root; a stray asset directory, a missing
 /// manifest, or a Cargo root does not.
 #[test]
-fn jest_lib_and_dunder_tests_layouts_select_the_adapter() -> Result<(), String> {
+fn jest_and_laravel_layouts_select_the_adapter() -> Result<(), String> {
     for (label, file) in [
         ("jest-lib", "lib/price.js"),
         ("jest-dunder", "__tests__/price.test.js"),
+        // #21316: a Laravel app, new and older layout.
+        ("laravel", "resources/js/app.js"),
+        ("laravel-assets", "resources/assets/js/services/cart.ts"),
     ] {
         let root = detection_root(label)?;
         write(&root, "package.json")?;

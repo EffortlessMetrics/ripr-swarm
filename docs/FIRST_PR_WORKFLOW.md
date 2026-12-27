@@ -229,7 +229,7 @@ accepts a root that no-config detection selects: a TypeScript project marker
 at the root that the running RIPR binary supports, detectable TypeScript
 source below `src` or `tests`, a qualifying package one level down, or a
 `package.json` with JavaScript or TypeScript files at the root or under
-`src/`, `lib/`, `test/`, `tests/` or `__tests__/` (the rule is in the
+`src/`, `lib/`, `test/`, `tests/`, `__tests__/` or `resources/` (the rule is in the
 [language adapter contract](specs/RIPR-SPEC-0026-language-adapter-contract.md);
 a `package.json` alone is not enough). When `ripr doctor` still detects
 TypeScript or JavaScript and none of those selects the root, for example a
