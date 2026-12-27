@@ -333,6 +333,7 @@ fn the_repair_fits_the_test_it_targets() -> Result<(), String> {
     }
     for test in [
         "it('a', () => { const o = { h: 3 }; const r = area(2, o.h); o.h = 4; expect(r).toBe(1); });",
+        "it('a', () => { const o: any = { h: 3 }; const r = area(2, o.h); delete o.h; expect(r).toBe(1); });",
         "it('a', () => { let x = 3; const f = () => { x = 4; }; const r = area(2, x); f(); expect(r).toBe(1); });",
     ] {
         assert_eq!(area(test)?, None, "{test}");
@@ -340,6 +341,7 @@ fn the_repair_fits_the_test_it_targets() -> Result<(), String> {
     for test in [
         "it('a', () => { let x = 3; const r = area(2, x); const o: any = { y: x }; o.x = 9; expect(r).toBe(1); });",
         "it('a', () => { let x: number; x = 3; const r = area(2, x); expect(r).toBe(1); });",
+        "it('a', () => { let x = 3; const r = area(2, x); expect(r).toBe(1); x = 4; });",
     ] {
         assert_eq!(
             area(test)?,

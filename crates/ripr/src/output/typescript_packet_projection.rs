@@ -820,10 +820,11 @@ fn parse_static_call_expression(expr: &str) -> Option<StaticCall> {
     let expr = expr.trim();
     let open = expr.find('(')?;
     #[cfg(feature = "lang-typescript")]
-    if let Some(arguments) = crate::analysis::language::whole_call_arguments(expr) {
+    if let Some(call) = crate::analysis::language::whole_call(expr) {
+        let (callee, args) = call?;
         return Some(StaticCall {
-            callee: static_callee(&expr[..open])?,
-            args: arguments?,
+            callee: static_callee(&callee)?,
+            args,
         });
     }
     // Without the parser, or for text that it does not read. Quote- and escape-aware scan for the first `(`'s matching close; the

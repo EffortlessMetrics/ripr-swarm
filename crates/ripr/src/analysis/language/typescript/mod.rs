@@ -253,7 +253,7 @@ mod omitted_default_flow;
 #[path = "tests/omitted_default_flow_tests.rs"]
 mod omitted_default_flow_tests;
 mod prototype_write_guard;
-pub(crate) use nested_owner_call::{NestedOwnerIdentity, nested_owner_call, whole_call_arguments};
+pub(crate) use nested_owner_call::{NestedOwnerIdentity, nested_owner_call, whole_call};
 mod oracle;
 mod overwritten_methods;
 mod owner_export_line;

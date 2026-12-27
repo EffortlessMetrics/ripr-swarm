@@ -26,10 +26,10 @@ pub(crate) fn nested_owner_call(
         .map(|expression| parsed_nested_owner_callee(&expression, &identity))
 }
 
-/// The text of each argument when `observed` is one whole call, `Some(None)`
-/// when it is another expression, and `None` when it does not parse. A comma in
+/// The callee and the text of each argument when `observed` is one whole call
+/// without type arguments, `Some(None)` when it is another expression, and `None` when it does not parse. A comma in
 /// a regular expression, a template or type arguments separates nothing.
-pub(crate) fn whole_call_arguments(observed: &str) -> Option<Option<Vec<String>>> {
+pub(crate) fn whole_call(observed: &str) -> Option<Option<(String, Vec<String>)>> {
     use oxc_ast::ast::Expression;
     use oxc_span::GetSpan;
 
@@ -49,15 +49,16 @@ pub(crate) fn whole_call_arguments(observed: &str) -> Option<Option<Vec<String>>
                 return None;
             }
             let call = match arrow.get_expression()?.without_parentheses() {
-                Expression::CallExpression(call) if !call.optional => call,
+                Expression::CallExpression(call)
+                    if !call.optional && call.type_arguments.is_none() =>
+                {
+                    call
+                }
                 _ => return Some(None),
             };
-            Some(Some(
-                call.arguments
-                    .iter()
-                    .map(|argument| argument.span().source_text(&wrapped).to_string())
-                    .collect(),
-            ))
+            let text = |span: oxc_span::Span| span.source_text(&wrapped).to_string();
+            let arguments = call.arguments.iter().map(|argument| text(argument.span()));
+            Some(Some((text(call.callee.span()), arguments.collect())))
         })
 }
 

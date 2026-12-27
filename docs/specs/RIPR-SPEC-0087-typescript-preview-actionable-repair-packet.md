@@ -308,8 +308,9 @@ that ineligibility and remains the sole packet-readiness authority.
   literals and no `await`; `expect(r)` itself is never asked of another test.
   Otherwise the packet fails closed with the boundary placeholder. So
   it does where the local holds anything but one whole owner call, where the test
-  binds a name of that call twice or writes to it (or to a member of it) after the
-  call, and where the
+  binds a name of that call twice, or writes to it or to a member of it between the
+  call and the assertion or in another function (a change through a method or
+  through another name is not seen), and where the
   test waits through `.resolves` or `.rejects`.
 
 - **G-H. Refused strong effect observer (#7514).** For `SideEffect` and

@@ -15,11 +15,12 @@ use oxc_ast::ast::{
     ArrowFunctionExpression, AssignmentExpression, AssignmentTarget,
     AssignmentTargetPropertyIdentifier, BindingIdentifier, BindingPattern, CallExpression,
     Expression, Function, IdentifierReference, Program, ReturnStatement, SimpleAssignmentTarget,
-    VariableDeclarator,
+    UnaryExpression, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, Span};
+use oxc_syntax::operator::UnaryOperator;
 use oxc_syntax::scope::ScopeFlags;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -30,7 +31,7 @@ use std::path::{Path, PathBuf};
 /// are left out. Anything else, such as `area(2, 3) + 1`, is `None`. So is any
 /// local of a test that waits through a matcher (`expect(p).resolves`): the
 /// local is then a promise, which `toBe` never equals. So is a call that reads
-/// a name the test binds twice or writes to after it.
+/// a name the test binds twice or writes to before the assertion.
 pub(super) fn observed_local_call(
     test: &TypeScriptTest,
     assertion: &TypeScriptAssertion,
@@ -82,7 +83,7 @@ pub(super) fn observed_local_call(
         Some((format!("{wait}{callee}({arguments})"), read.0))
     })
     .ok()??;
-    (!any_may_change(test, names, local.name_start)).then_some(call)
+    (!any_may_change(test, names, local.name_start..local.last_use)).then_some(call)
 }
 
 #[derive(Default)]
@@ -95,12 +96,17 @@ impl<'a> Visit<'a> for ReadNames {
 }
 
 /// Whether the test binds one of `names` more than once, or writes to it or to
-/// a member of it after `call_at`, so that a call copied to the assertion may
-/// read another value there. A write in a function may run at any time.
-fn any_may_change(test: &TypeScriptTest, names: HashSet<String>, call_at: usize) -> bool {
+/// a member of it between the call and the assertion, so that a call copied to
+/// the assertion may read another value there. A write in a function may run at
+/// any time. A change through a method (`o.push(2)`) or another name is not seen.
+fn any_may_change(
+    test: &TypeScriptTest,
+    names: HashSet<String>,
+    call_to_check: std::ops::Range<usize>,
+) -> bool {
     struct Writes {
         names: HashSet<String>,
-        call_at: usize,
+        call_to_check: std::ops::Range<usize>,
         /// How many functions around the node do not hold the call.
         elsewhere: usize,
         seen: HashSet<String>,
@@ -108,12 +114,25 @@ fn any_may_change(test: &TypeScriptTest, names: HashSet<String>, call_at: usize)
     }
     impl Writes {
         fn holds_the_call(&self, span: Span) -> bool {
-            (span.start as usize..span.end as usize).contains(&self.call_at)
+            (span.start as usize..span.end as usize).contains(&self.call_to_check.start)
         }
 
         fn write(&mut self, name: &str, at: u32) {
-            self.may_change |=
-                self.names.contains(name) && (self.elsewhere > 0 || at as usize > self.call_at);
+            self.may_change |= self.names.contains(name)
+                && (self.elsewhere > 0 || self.call_to_check.contains(&(at as usize)));
+        }
+
+        /// A write to `target`, which may be a member of a name.
+        fn write_to(&mut self, target: &Expression<'_>, at: u32) {
+            let mut object = Some(target);
+            while let Some(expression) = object.map(Expression::get_inner_expression) {
+                if let Expression::Identifier(id) = expression {
+                    self.write(id.name.as_str(), at);
+                }
+                object = expression
+                    .as_member_expression()
+                    .map(|member| member.object());
+            }
         }
     }
     impl<'a> Visit<'a> for Writes {
@@ -142,21 +161,20 @@ fn any_may_change(test: &TypeScriptTest, names: HashSet<String>, call_at: usize)
             let at = target.span().start;
             if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = target {
                 self.write(id.name.as_str(), at);
-            } else {
-                let mut object = match target.as_member_expression() {
-                    Some(member) => Some(member.object()),
-                    None => target.get_expression(),
-                };
-                while let Some(expression) = object.map(Expression::get_inner_expression) {
-                    if let Expression::Identifier(id) = expression {
-                        self.write(id.name.as_str(), at);
-                    }
-                    object = expression
-                        .as_member_expression()
-                        .map(|member| member.object());
-                }
+            } else if let Some(member) = target.as_member_expression() {
+                self.write_to(member.object(), at);
+            } else if let Some(typed) = target.get_expression() {
+                self.write_to(typed, at);
             }
             walk::walk_simple_assignment_target(self, target);
+        }
+
+        // `delete row.h`.
+        fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
+            if unary.operator == UnaryOperator::Delete {
+                self.write_to(&unary.argument, unary.span.start);
+            }
+            walk::walk_unary_expression(self, unary);
         }
 
         // `({ h } = row)`.
@@ -175,7 +193,7 @@ fn any_may_change(test: &TypeScriptTest, names: HashSet<String>, call_at: usize)
         let parsed = Parser::new(allocator, body, source_type_for(file)).parse();
         let mut writes = Writes {
             names,
-            call_at,
+            call_to_check,
             elsewhere: 0,
             seen: HashSet::new(),
             may_change: false,
