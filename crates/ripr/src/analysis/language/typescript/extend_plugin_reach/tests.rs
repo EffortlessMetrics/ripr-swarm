@@ -2,14 +2,16 @@
 
 #![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 
+use super::super::related_tests::{
+    ReExportIndex, import_source_matches_owner, related_test_candidates,
+};
+use super::super::relation_index::RelationIndex;
+use super::super::tests_extract::extract_tests;
+use super::super::types::TypeScriptOwner;
 use super::{
     default_export_installed_by_test, default_import_passed_as_call_argument,
     prototype_methods_installed_by_default_export, receiver_calls_member,
 };
-use super::super::related_tests::{import_source_matches_owner, related_test_candidates, ReExportIndex};
-use super::super::relation_index::RelationIndex;
-use super::super::tests_extract::extract_tests;
-use super::super::types::TypeScriptOwner;
 use crate::domain::OwnerKind;
 use std::path::{Path, PathBuf};
 
@@ -85,9 +87,10 @@ fn extract_tests_and_relate_extend_installed_default_plugin() {
     );
     let owner = default_plugin_owner();
     let root = Path::new(".");
-    let between_import = test.imports_in_file.iter().find(|import| {
-        import.imported.as_deref() == Some("default") && import.local == "between"
-    });
+    let between_import = test
+        .imports_in_file
+        .iter()
+        .find(|import| import.imported.as_deref() == Some("default") && import.local == "between");
     assert!(
         between_import.is_some(),
         "expected default import of between; imports: {:?}",
@@ -101,7 +104,12 @@ fn extract_tests_and_relate_extend_installed_default_plugin() {
             None,
             Some(root),
         ));
-        assert!(default_export_installed_by_test(test, &owner, None, Some(root)));
+        assert!(default_export_installed_by_test(
+            test,
+            &owner,
+            None,
+            Some(root)
+        ));
         let candidates = related_test_candidates(
             &owner,
             &tests,

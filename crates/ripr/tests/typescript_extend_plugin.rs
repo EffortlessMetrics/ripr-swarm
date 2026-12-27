@@ -120,16 +120,11 @@ fn extend_installs_default_plugin_reached_by_prototype_method() -> Result<(), St
     let class = finding["classification"]
         .as_str()
         .ok_or("missing classification")?;
-    assert_ne!(
-        class, "no_static_path",
-        "finding: {finding}",
-    );
+    assert_ne!(class, "no_static_path", "finding: {finding}",);
     for text in advice_texts(&finding) {
         assert!(!text.contains("default("), "bogus advice: {text}");
     }
-  let related = finding["related_tests"]
-        .as_array()
-        .map_or(0, Vec::len);
+    let related = finding["related_tests"].as_array().map_or(0, Vec::len);
     assert!(related > 0, "finding: {finding}");
     Ok(())
 }
@@ -138,7 +133,10 @@ fn extend_installs_default_plugin_reached_by_prototype_method() -> Result<(), St
 fn unused_default_import_plugin_stays_no_static_path() -> Result<(), String> {
     let finding = default_finding(
         "unused",
-        &[("src/plugin/unused.js", UNUSED_PLUGIN), ("tests/unused.test.js", UNUSED_TEST)],
+        &[
+            ("src/plugin/unused.js", UNUSED_PLUGIN),
+            ("tests/unused.test.js", UNUSED_TEST),
+        ],
         "import between from '../src/plugin/between'\nimport { test, expect } from 'vitest'\ntest('unrelated', () => { expect(1).toBe(1) })\n",
     )?;
     assert_eq!(
@@ -152,9 +150,7 @@ fn unused_default_import_plugin_stays_no_static_path() -> Result<(), String> {
 #[test]
 fn direct_default_export_call_still_relates() -> Result<(), String> {
     let finding = default_finding("direct", &[], DIRECT_DEFAULT_TEST)?;
-    let related = finding["related_tests"]
-        .as_array()
-        .map_or(0, Vec::len);
+    let related = finding["related_tests"].as_array().map_or(0, Vec::len);
     assert!(related > 0, "finding: {finding}");
     Ok(())
 }

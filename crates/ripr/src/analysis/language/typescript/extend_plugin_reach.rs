@@ -39,10 +39,7 @@ pub(crate) fn default_export_installed_by_test(
     if test_mocks_owner_module(test, owner, alias_map, workspace_root) {
         return false;
     }
-    let file_body = test
-        .masked_file_text
-        .first()
-        .map_or("", String::as_str);
+    let file_body = test.masked_file_text.first().map_or("", String::as_str);
     if file_body.is_empty() {
         return false;
     }
@@ -92,7 +89,10 @@ pub(crate) fn default_import_passed_as_call_argument(masked_file: &str, local: &
         let at = from + open;
         from = at + 1;
         if at > 0
-            && masked_file.as_bytes().get(at.saturating_sub(1)).is_some_and(|b| *b == b'.')
+            && masked_file
+                .as_bytes()
+                .get(at.saturating_sub(1))
+                .is_some_and(|b| *b == b'.')
         {
             continue;
         }
