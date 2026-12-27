@@ -745,9 +745,12 @@ finding only when all of these hold:
   (generated, vendored, ignored or excluded) is no test and does not name the
   owner, and none is a script without `.py`.
 
-Three things stay outside this rule. A check in a file that is not Python,
-such as a doctest in a README, is not seen. A module the edit deletes, or a
-name an added import replaces, is not compared with the old code. And ripr refuses a raise that visibly
+Four things stay outside this rule. A check in a file that is not Python (a
+doctest in a README), or a call from one (a `_target_` in YAML), is not seen.
+Neither is a module handed to a template when it exports the function only
+through `import *`, nor code in a dot directory, `node_modules` or an installed
+environment. A module the edit deletes, or a name an added import replaces, is
+not compared with the old code. And ripr refuses a raise that visibly
 cannot run (after a statement that always leaves or an `assert`, under a
 constant, version or platform test, or under a test that already left), but
 does not prove that some input reaches it.
