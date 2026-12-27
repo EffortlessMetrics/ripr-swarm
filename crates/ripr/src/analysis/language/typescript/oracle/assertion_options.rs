@@ -31,7 +31,7 @@ pub(super) fn switch_off(method: &str, arguments: &[Argument<'_>]) -> bool {
         }
         match value.get_inner_expression() {
             Expression::ObjectExpression(options) => !options.properties.iter().all(|property| {
-                super::tests_extract::declaration_option_property_is_active(property, true)
+                super::tests_extract::declaration_option_property_is_active(property, true, false)
             }),
             Expression::StringLiteral(_)
             | Expression::TemplateLiteral(_)

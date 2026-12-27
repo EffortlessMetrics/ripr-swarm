@@ -5896,7 +5896,11 @@ fn declaration_options_are_active_with_undefined(
         {
             Some(Expression::ObjectExpression(options)) => {
                 options.properties.iter().all(|property| {
-                    declaration_option_property_is_active(property, unshadowed_undefined)
+                    declaration_option_property_is_active(
+                        property,
+                        unshadowed_undefined,
+                        true,
+                    )
                 })
             }
             _ => true,
@@ -5904,10 +5908,14 @@ fn declaration_options_are_active_with_undefined(
     })
 }
 
-/// Also the reader of an assertion's own `{ skip, todo }` options (#21841).
+/// Whether a `{ skip, todo, fails, expectFailure }` property leaves an options
+/// object "running". Registration callers pass `registration_options: true`
+/// so dynamic `skip`/`todo` values stay indexed (#21705). Assertion options
+/// (#21841) pass `false` and keep fail-closed admission.
 pub(super) fn declaration_option_property_is_active(
     property: &ObjectPropertyKind<'_>,
     unshadowed_undefined: bool,
+    registration_options: bool,
 ) -> bool {
     let ObjectPropertyKind::ObjectProperty(property) = property else {
         // `{ ...opts }` may carry `skip: true`.
@@ -5935,8 +5943,9 @@ pub(super) fn declaration_option_property_is_active(
         "skip" | "todo" => match &property.value {
             Expression::BooleanLiteral(literal) => !literal.value,
             Expression::StringLiteral(_) => false,
-            Expression::Identifier(_) => true,
-            _ => true,
+            Expression::Identifier(ident) => registration_options
+                || (unshadowed_undefined && !property.shorthand && ident.name == "undefined"),
+            _ => registration_options,
         },
         _ => match &property.value {
             Expression::BooleanLiteral(literal) => !literal.value,
