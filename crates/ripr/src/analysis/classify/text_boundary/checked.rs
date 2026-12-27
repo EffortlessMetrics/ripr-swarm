@@ -28,13 +28,19 @@ pub(super) fn checked_arguments(
     let call = Call::of(owner, parameter)?;
     let mut found = Vec::new();
     let mut read = BTreeSet::new();
-    for assertion in test.assertions.iter().filter(|assertion| {
-        !matches!(
-            assertion.strength,
-            OracleStrength::Smoke | OracleStrength::None
-        )
-    }) {
-        for token in compared_tokens(&assertion.text) {
+    let assertions = test
+        .assertions
+        .iter()
+        .filter(|assertion| {
+            !matches!(
+                assertion.strength,
+                OracleStrength::Smoke | OracleStrength::None
+            )
+        })
+        .map(|assertion| (assertion.line, assertion.text.as_str()))
+        .collect::<BTreeSet<_>>();
+    for (_, assertion) in assertions {
+        for token in compared_tokens(assertion) {
             if token.text() == call.owner {
                 found.extend(call.argument(&token));
             } else if reads_value(&token) {
@@ -63,9 +69,29 @@ pub(super) fn checked_arguments(
         found.extend(
             identifiers(value.syntax())
                 .filter(|token| token.text() == call.owner)
+                .filter(|token| reaches_result(token, value.syntax()))
                 .filter_map(|token| call.argument(&token)),
         );
     }
+    // Calls are told apart by name, form and argument, not by receiver. When
+    // one call with this argument is unchecked, it may be the owner's.
+    let plain = |text: &str| text.split_whitespace().collect::<String>();
+    let count = |arguments: &[String]| {
+        let mut counts = HashMap::<String, usize>::new();
+        for argument in arguments {
+            *counts.entry(plain(argument)).or_default() += 1;
+        }
+        counts
+    };
+    let written = identifiers(&body)
+        .filter(|token| token.text() == call.owner)
+        .filter_map(|token| call.argument(&token))
+        .collect::<Vec<_>>();
+    let (written, checked) = (count(&written), count(&found));
+    found.retain(|argument| {
+        let argument = plain(argument);
+        written.get(&argument) == checked.get(&argument)
+    });
     Some(found)
 }
 
@@ -174,19 +200,58 @@ fn compared_tokens(assertion: &str) -> Vec<SyntaxToken> {
             NodeOrToken::Token(token) if token.kind() == SyntaxKind::IDENT => vec![token],
             NodeOrToken::Token(_) => Vec::new(),
         })
-        .filter(|token| !in_other_macro(token, tree.syntax()))
+        .filter(|token| reaches_result(token, tree.syntax()))
         .collect()
 }
 
-fn in_other_macro(token: &SyntaxToken, assertion: &SyntaxNode) -> bool {
+/// Whether what `token` gives may reach the value of `whole`. It may not
+/// when it is one of several arguments of another call, in another macro, in
+/// a statement of a block, or in a tuple or array one element is taken from.
+fn reaches_result(token: &SyntaxToken, whole: &SyntaxNode) -> bool {
     token
         .parent_ancestors()
-        .take_while(|node| node != assertion)
-        .filter_map(|node| beside(&node.first_token()?, SyntaxToken::prev_token))
-        .filter(|token| token.kind() == T![!])
-        .filter_map(|bang| beside(&bang, SyntaxToken::prev_token))
-        // `!(a == b)` negates; `name!(..)` is a macro.
-        .any(|name| name.kind() == SyntaxKind::IDENT && name.text() != "matches")
+        .take_while(|node| node != whole)
+        .chain(
+            ast::Expr::can_cast(whole.kind())
+                .then(|| whole.clone())
+                .filter(|whole| whole.first_token().as_ref() != Some(token)),
+        )
+        .filter(|node| {
+            node.first_token().is_some_and(|open| {
+                matches!(
+                    open.kind(),
+                    SyntaxKind::L_PAREN | SyntaxKind::L_BRACK | SyntaxKind::L_CURLY
+                )
+            })
+        })
+        .all(|group| {
+            let holds = |kind| {
+                group
+                    .children_with_tokens()
+                    .any(|element| element.kind() == kind)
+            };
+            let before = group
+                .first_token()
+                .and_then(|open| beside(&open, SyntaxToken::prev_token));
+            let after = group
+                .last_token()
+                .and_then(|close| beside(&close, SyntaxToken::next_token))
+                .map(|token| token.kind());
+            // `!(a == b)` negates; `name!(..)` is a macro.
+            let in_macro = before
+                .as_ref()
+                .filter(|token| token.kind() == T![!])
+                .and_then(|bang| beside(bang, SyntaxToken::prev_token))
+                .filter(|name| name.kind() == SyntaxKind::IDENT);
+            if let Some(name) = in_macro {
+                return name.text() == "matches";
+            }
+            let of_call = before.is_some_and(|token| token.kind() == SyntaxKind::IDENT);
+            let taken_from = matches!(after, Some(T![.] | SyntaxKind::L_BRACK));
+            !holds(SyntaxKind::SEMICOLON)
+                && !ast::StmtList::can_cast(group.kind())
+                && !(holds(SyntaxKind::COMMA) && (of_call || taken_from))
+        })
 }
 
 /// Whether `token` reads a variable: not a field, a method, a path segment,

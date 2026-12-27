@@ -2882,7 +2882,7 @@ fn signed_comparisons(text: &str) -> Vec<(bool, String)> {
 /// c)` -> `a > 1`, `b < 2`, `c`. Enclosing parentheses and a leading `!`
 /// are peeled before cutting; `&&`/`||` inside strings, comments, nested
 /// parentheses, brackets, or braces are not cuts.
-pub(super) fn boolean_conditions(expression: &str) -> Vec<&str> {
+fn boolean_conditions(expression: &str) -> Vec<&str> {
     signed_conditions(expression, false)
         .into_iter()
         .map(|(_, condition)| condition)
@@ -2891,7 +2891,7 @@ pub(super) fn boolean_conditions(expression: &str) -> Vec<&str> {
 
 /// [`boolean_conditions`] with whether the peeled `!`s around each condition,
 /// on top of `negated`, leave it negated.
-fn signed_conditions(expression: &str, mut negated: bool) -> Vec<(bool, &str)> {
+pub(super) fn signed_conditions(expression: &str, mut negated: bool) -> Vec<(bool, &str)> {
     let mut condition = expression.trim();
     loop {
         let bare = condition.trim_start_matches('!');

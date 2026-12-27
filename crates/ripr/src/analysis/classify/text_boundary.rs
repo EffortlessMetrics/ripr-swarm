@@ -22,7 +22,7 @@ use super::activation::{
     condition_without_layout, has_observed_boundary_equality, returned_comparison_view,
 };
 use super::context::ProbeContext;
-use super::infection::boolean_conditions;
+use super::infection::signed_conditions;
 use super::owner_value_sink::parse_expression;
 use crate::domain::{DiscriminatorShape, ProbeFamily, ValueContext};
 use checked::checked_arguments;
@@ -160,26 +160,27 @@ fn held_boundary(
 /// a count beside it or a flag: an input at that condition is another
 /// question.
 fn changed_characters(expression: &str, before: Option<&str>) -> Option<Vec<(String, String)>> {
-    let new = boolean_conditions(expression);
-    let old = before.map(boolean_conditions).unwrap_or_default();
+    let new = signed_conditions(expression, false);
+    let old = before
+        .map(|before| signed_conditions(before, false))
+        .unwrap_or_default();
+    let same = |one: &(bool, &str), other: &(bool, &str)| {
+        one.0 == other.0 && condition_without_layout(one.1) == condition_without_layout(other.1)
+    };
     let changed = if new.len() == old.len() {
         new.iter()
             .zip(&old)
-            .filter(|(new, old)| condition_without_layout(new) != condition_without_layout(old))
-            .map(|(new, _)| *new)
+            .filter(|(new, old)| !same(new, old))
+            .map(|(new, _)| new.1)
             .collect::<Vec<_>>()
     } else {
-        let has = |all: &[&str], one: &str| {
-            all.iter()
-                .any(|other| condition_without_layout(other) == condition_without_layout(one))
-        };
         // The boundary of a removed condition stands in no comparison left.
-        if old.iter().any(|condition| !has(&new, condition)) {
+        if old.iter().any(|old| !new.iter().any(|new| same(new, old))) {
             return None;
         }
         new.iter()
-            .filter(|condition| !has(&old, condition))
-            .copied()
+            .filter(|new| !old.iter().any(|old| same(new, old)))
+            .map(|new| new.1)
             .collect()
     };
     changed

@@ -78,6 +78,8 @@ fn only_the_changed_comparisons_name_a_character_boundary() {
         ("i >= 2 && b == b'f'", Some("i > 2 && b == b'f'"), None),
         ("done && b == b'f'", Some("!open && b == b'f'"), None),
         ("i >= 2 && b == b'f'", None, None),
+        ("!(d > b'9')", Some("d > b'9'"), Some(vec![("d", "b'9'")])),
+        ("!done && d > b'9'", Some("done && d > b'9'"), None),
         // A removed condition has no comparison left to read.
         ("d <= b'9'", Some("d >= b'0' && d <= b'9'"), None),
         (
@@ -376,6 +378,30 @@ fn only_a_checked_call_gives_its_text() {
         (free, r#"let n = f("9"); assert_eq!(1 + 1, 2);"#, &[]),
         (free, r#"assert_eq!(1 + 1, 2, "{}", f("9"));"#, &[]),
         (free, r#"assert_eq!(1, show!(f("9")));"#, &[]),
+        // The assertion does not see the result.
+        (free, r#"assert_eq!((f("9"), 1).1, 1);"#, &[]),
+        (free, r#"assert_eq!([f("9"), 1][1], 1);"#, &[]),
+        (free, r#"assert_eq!(second(f("9"), 1), 1);"#, &[]),
+        (free, r#"assert_eq!({ f("9"); 1 }, 1);"#, &[]),
+        (free, r#"let n = (f("9"), 1).1; assert_eq!(n, 1);"#, &[]),
+        (free, r#"let n = { f("9"); 1 }; assert_eq!(n, 1);"#, &[]),
+        (free, r#"let n = show!(f("9")); assert_eq!(n, 1);"#, &[]),
+        (free, r#"let n = f("9"); assert_eq!((n, 1).1, 1);"#, &[]),
+        (free, r#"assert_eq!((f("9"), 1), (1, 1));"#, &[r#""9""#]),
+        (free, r#"assert_eq!(Some(f("9")), Some(1));"#, &[r#""9""#]),
+        (
+            free,
+            r#"let n = Some(f("9")).unwrap(); assert_eq!(n, 1);"#,
+            &[r#""9""#],
+        ),
+        // One of two calls with the same text is unchecked.
+        (method, r#"let _ = P.f("9"); assert_eq!(Q.f("9"), 1);"#, &[]),
+        (free, r#"f("9"); assert_eq!(f("9"), 1);"#, &[]),
+        (
+            free,
+            "assert_eq!(f(\"9\"), 1);\nassert_eq!(f(\"9\"), 1);",
+            &[r#""9""#, r#""9""#],
+        ),
         // The assertion reads another value of that name.
         (free, r#"let n = f("9"); assert_eq!(r.n, 1);"#, &[]),
         (free, r#"let n = f("9"); assert_eq!(R { n: 1 }, r);"#, &[]),
