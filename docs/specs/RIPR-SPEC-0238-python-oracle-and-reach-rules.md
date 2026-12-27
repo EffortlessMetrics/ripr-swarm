@@ -3484,7 +3484,10 @@ mutant calibrates the rule; ripr reports only the static shape.
     types, the missing line of a `weakly_exposed` finding names the types only
     one side has and asks for a test whose input raises one (#20890). Which
     exception an input raises is not modeled, so it also says the finding may
-    stay after that test. The class does not change.
+    stay after that test. A type that both sides catch is left out, by
+    Python's built-in hierarchy and older names (`KeyError` beside
+    `LookupError`, `IOError` beside `OSError`); when no type is left, the line
+    says that the edit may change nothing (#21981). The class does not change.
 
 35. **A literal environment fallback depends on a known key state** (#13723).
     For a single changed string default returned by `os.environ.get`, a test

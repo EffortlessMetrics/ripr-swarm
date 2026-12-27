@@ -1,0 +1,14 @@
+# Advice that names a discriminating exception type, and a membership check
+# that never runs the changed line (#21981) under RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/except_clause/tests.rs::a_type_both_versions_catch_is_no_advice",
+  "crates/ripr/src/analysis/language/python/guarded_statement_tests.rs::a_membership_check_that_never_runs_the_line_is_not_quoted",
+  "crates/ripr/src/analysis/language/python/guarded_statement_tests.rs::a_membership_check_below_an_earlier_exit_names_no_empty_input",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/except_clause.rs",
+  "crates/ripr/src/analysis/language/python/guard_activation.rs",
+  "crates/ripr/src/analysis/language/python/uncredited_membership.rs",
+]

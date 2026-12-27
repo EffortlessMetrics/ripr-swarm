@@ -376,3 +376,85 @@ fn raise_in_an_arm_no_input_enters_is_not_exposed() -> Result<(), String> {
     assert_eq!(on.class, ExposureClass::Exposed, "{on:?}");
     Ok(())
 }
+
+/// #21981: `f(1)` never runs the line under `n > 5`, so its membership check
+/// is no evidence about it, and the input that runs the line is missing.
+#[test]
+fn a_membership_check_that_never_runs_the_line_is_not_quoted() -> Result<(), String> {
+    let source = "def f(n):\n    if n > 5:\n        return \"huge\"\n    return \"small\"\n";
+    for (label, calls, skips) in [
+        ("skips", "f(1) in {\"small\", \"x\"}", true),
+        ("runs", "f(9) in {\"huge\", \"x\"}", false),
+        ("unread", "f(int(\"9\")) in {\"huge\", \"x\"}", false),
+    ] {
+        let tests = format!("from src.subject import f\n\n\ndef test_f():\n    assert {calls}\n");
+        let findings = analyze(&format!("membership-{label}"), source, &tests, &[3])?;
+        let [finding] = findings.as_slice() else {
+            return Err(format!("{label}: one finding, got {}", findings.len()));
+        };
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
+        let quoted = finding
+            .evidence
+            .iter()
+            .any(|line| line.starts_with("uncredited_membership_assertion: "));
+        assert_eq!(quoted, !skips, "{label}: {:?}", finding.evidence);
+        let named = finding
+            .activation
+            .missing_discriminators
+            .iter()
+            .any(|missing| missing.value == "n > 5");
+        assert_eq!(named, skips, "{label}");
+    }
+    Ok(())
+}
+
+/// #21981 beside #20142: no input runs a line below a plain `return`, so none
+/// is asked for; and a loop ripr cannot decide leaves the check quoted.
+#[test]
+fn a_membership_check_below_an_earlier_exit_names_no_empty_input() -> Result<(), String> {
+    for (label, source, line, call, quotes) in [
+        (
+            "always",
+            "def f(n):\n    return \"small\"\n    return \"huge\"\n",
+            3,
+            "f(1)",
+            false,
+        ),
+        (
+            "loop",
+            "def f(n):\n    for x in range(n):\n        return \"first\"\n    return \"small\"\n",
+            4,
+            "f(0)",
+            true,
+        ),
+    ] {
+        let tests = format!(
+            "from src.subject import f\n\n\ndef test_f():\n    assert {call} in {{\"small\", \"first\"}}\n"
+        );
+        let findings = analyze(&format!("membership-exit-{label}"), source, &tests, &[line])?;
+        let [finding] = findings.as_slice() else {
+            return Err(format!("{label}: one finding, got {}", findings.len()));
+        };
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
+        let quoted = finding
+            .evidence
+            .iter()
+            .any(|line| line.starts_with("uncredited_membership_assertion: "));
+        assert_eq!(quoted, quotes, "{label}: {:?}", finding.evidence);
+        assert!(
+            !finding.missing.iter().any(|text| text.contains("``")),
+            "{label}: {:?}",
+            finding.missing
+        );
+        assert!(
+            finding
+                .activation
+                .missing_discriminators
+                .iter()
+                .all(|missing| !missing.value.is_empty()),
+            "{label}: {:?}",
+            finding.activation.missing_discriminators
+        );
+    }
+    Ok(())
+}

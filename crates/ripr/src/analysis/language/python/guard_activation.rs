@@ -82,7 +82,33 @@ pub(super) fn python_guarded_arm_gap(
         related_candidates,
         focus,
         None,
+        None,
     )
+}
+
+/// [`python_guarded_arm_gap`] for one test, whatever the strength of its
+/// assertions (#21981). `None` too when one of its calls cannot be read, or may
+/// get past an earlier exit.
+pub(super) fn one_test_guarded_arm_gap(
+    owner: &PythonOwner,
+    owner_source: &str,
+    changed_line: usize,
+    candidate: &PythonRelatedCandidate<'_>,
+    focus: &PythonAssertionFocus,
+) -> Option<GuardedArmGap> {
+    let candidates = std::slice::from_ref(candidate);
+    let constants = unrebound_constants(owner, candidates);
+    let rows = super::boundary::owner_call_rows_for_candidate(owner, &constants, candidate)?;
+    guarded_arm_gap(
+        owner,
+        owner_source,
+        changed_line,
+        candidates,
+        focus,
+        None,
+        Some(rows),
+    )
+    .filter(|gap| !gap.passage_not_established())
 }
 
 /// A repairable branch skipped by every directly observed call, regardless of
@@ -225,6 +251,7 @@ pub(super) fn python_old_side_guarded_arm_gap(
         related_candidates,
         focus,
         Some(parameters),
+        None,
     )
 }
 
@@ -267,6 +294,7 @@ fn guarded_arm_gap(
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
     old_side_parameters: Option<&[String]>,
+    read_rows: Option<Vec<CallRow>>,
 ) -> Option<GuardedArmGap> {
     let GuardWalk {
         conditions,
@@ -346,8 +374,12 @@ fn guarded_arm_gap(
     }
     let readable_chains = spelled(readable_whole(&else_chains));
     let constants = unrebound_constants(owner, related_candidates);
-    let (rows, gaps) =
-        strong_owner_call_rows_expanding_loops(owner, &constants, related_candidates, focus);
+    let (rows, gaps) = match read_rows {
+        Some(rows) => (rows, false),
+        None => {
+            strong_owner_call_rows_expanding_loops(owner, &constants, related_candidates, focus)
+        }
+    };
     if rows.is_empty() {
         // No strong related test binds a readable literal input, so static
         // evidence cannot see reachability either way; the existing oracle
