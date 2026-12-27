@@ -8372,6 +8372,16 @@ fn test_local_rival_use_does_not_credit_the_production_owner() -> Result<(), Str
         }),
         "a body glob of the production module shadows the rival import, got {body_glob:?}"
     );
+    // #22064: a file-root decoy `fn` is shadowed by a body glob the same way.
+    let file_root = relation(
+        "fn discounted_total(_amount: i32, _threshold: i32) -> i32 { 777 }\n\n#[test]\nfn eq_boundary() {\n    use discount_lib::*;\n    assert_eq!(discounted_total(100, 100), 90);\n}\n",
+    )?;
+    assert!(
+        file_root.iter().any(|(name, reason)| {
+            name == "eq_boundary" && *reason == RelationReason::DirectOwnerCall
+        }),
+        "a body glob must credit the owner over a file-root rival, got {file_root:?}"
+    );
     Ok(())
 }
 

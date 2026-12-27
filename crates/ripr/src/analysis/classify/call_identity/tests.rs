@@ -192,6 +192,44 @@ fn a_body_glob_shadows_the_module_rival_import() {
     );
 }
 
+/// #22064: a body-local glob of the owner's dependency shadows a file-root
+/// rival `fn`, so the production owner keeps its relation.
+#[test]
+fn a_body_glob_shadows_a_file_root_rival_function() {
+    let prod =
+        "pub fn discounted_total(a: i32, t: i32) -> i32 { if a >= t { a - 10 } else { a } }\n";
+    let tests = "fn discounted_total(_a: i32, _t: i32) -> i32 { 777 }\n\n#[test]\nfn eq_boundary() {\n    use discount_lib::*;\n    assert_eq!(discounted_total(100, 100), 90);\n}\n";
+    assert_eq!(
+        withheld_local_rival(prod, tests, "eq_boundary"),
+        Some(false),
+        "a body glob of the dependency beats a file-root rival function"
+    );
+}
+
+#[test]
+fn a_body_glob_does_not_override_a_file_root_rival_from_a_nested_test_module() {
+    let prod =
+        "pub fn discounted_total(a: i32, t: i32) -> i32 { if a >= t { a - 10 } else { a } }\n";
+    let tests = "fn discounted_total(_a: i32, _t: i32) -> i32 { 777 }\n\nmod tests {\n    use super::*;\n\n    #[test]\n    fn nested() {\n        assert_eq!(discounted_total(100, 100), 90);\n    }\n}\n";
+    assert_eq!(
+        withheld_local_rival(prod, tests, "nested"),
+        Some(true),
+        "#20795: `use super::*` reaches the file-root rival without a body glob override"
+    );
+}
+
+#[test]
+fn two_body_globs_still_treat_a_file_root_rival_as_local() {
+    let prod =
+        "pub fn discounted_total(a: i32, t: i32) -> i32 { if a >= t { a - 10 } else { a } }\n";
+    let tests = "fn discounted_total(_a: i32, _t: i32) -> i32 { 777 }\n\n#[test]\nfn ambiguous() {\n    use discount_lib::*;\n    use other_dep::*;\n    assert_eq!(discounted_total(100, 100), 90);\n}\n";
+    assert_eq!(
+        withheld_local_rival(prod, tests, "ambiguous"),
+        Some(true),
+        "two competing body globs fail closed"
+    );
+}
+
 /// #14744 review: a `#[cfg(..)]` on a rival import decides whether it
 /// binds. A definitely-disabled one binds nothing and an unevaluable one
 /// is not settled, so either way a genuine production call keeps its

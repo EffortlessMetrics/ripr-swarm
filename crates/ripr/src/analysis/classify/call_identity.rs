@@ -49,6 +49,7 @@
 //! residual that reads unsettled or mismatched, never as a new grant.
 
 use super::super::rust_index::{FunctionSummary, RustIndex, TestSummary};
+use super::context::owner_import_crate_names;
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::extract::stringify_ranges;
 use crate::analysis::facts::{FunctionContainer, FunctionImplContext};
@@ -1544,7 +1545,7 @@ impl OwnerCallIdentity {
         let mut unsettled = false;
         for qualifier in qualifiers {
             let matches = match qualifier {
-                None => Matches::Any,
+                None => self.resolve_spelled(&[], &scope),
                 Some(segments) => self.resolve_spelled(&segments, &scope),
             };
             match self.target_of(&matches) {
@@ -1781,9 +1782,26 @@ impl OwnerCallIdentity {
             }
             if scope.fn_body {
                 // A glob in a function body may bind the name there,
-                // shadowing every enclosing module.
+                // shadowing every enclosing module (#22064).
                 if !scope.globs.is_empty() {
-                    return Matches::Any;
+                    if scope.globs.len() > 1 {
+                        return Matches::Any;
+                    }
+                    let mut body_globs = Matches::none();
+                    for glob in &scope.globs {
+                        match glob {
+                            Some(glob) => {
+                                body_globs = body_globs.union(self.matches_module(use_target(
+                                    glob,
+                                    base,
+                                    scope,
+                                    crate_names,
+                                )));
+                            }
+                            None => return Matches::Any,
+                        }
+                    }
+                    return from_globs.union(body_globs);
                 }
                 continue;
             }
@@ -6584,6 +6602,7 @@ pub(super) fn name_bound_outside_owner_crate(
         && scopes.scopes.iter().any(|scope| {
             !scope.fn_body && scope.defines.contains(owner.name.trim_start_matches("r#"))
         })
+        && !test_body_glob_overrides_file_root_fn_rival(index, owner, test)
     {
         return true;
     }
@@ -7781,20 +7800,46 @@ pub(in crate::analysis) fn test_calls_only_through_local_rival_module(
         .local_rival_module(key, || local_rival_module_reading(index, owner, test))
 }
 
+/// Whether a test at the file root may call the owner through a single
+/// body-local glob of the owner's dependency, despite a same-named
+/// file-root function in the test file (#22064).
+pub(in crate::analysis) fn test_body_glob_overrides_file_root_fn_rival(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
+    if test.file == owner.file
+        || owner.item.container != FunctionContainer::Free
+        || !index.functions().iter().any(|function| {
+            function.file == test.file
+                && unraw_identifier(&function.name) == unraw_identifier(&owner.name)
+                && function.item.container == FunctionContainer::Free
+                && function.item.has_body
+        })
+    {
+        return false;
+    }
+    let Some(facts) = index.files().get(&test.file) else {
+        return false;
+    };
+    let modules = LocalModules::scan(
+        facts.data().source.as_ref(),
+        unraw_identifier(&owner.name),
+        &test.name,
+        test.start_line,
+        &test.body,
+    );
+    modules.body_production_glob_overrides_file_root_rival(
+        under_tests_dir(&test.file),
+        &owner_import_crate_names(index, Some(owner), &test.file, &owner.name),
+    )
+}
+
 fn local_rival_module_reading(
     index: &RustIndex,
     owner: &FunctionSummary,
     test: &TestSummary,
 ) -> bool {
-    let defines_rival = index.functions().iter().any(|function| {
-        function.file == test.file
-            && unraw_identifier(&function.name) == unraw_identifier(&owner.name)
-            && function.item.container == FunctionContainer::Free
-            && function.item.has_body
-    });
-    if !defines_rival {
-        return false;
-    }
     let Some(facts) = index.files().get(&test.file) else {
         return false;
     };
@@ -7807,10 +7852,23 @@ fn local_rival_module_reading(
         test.start_line,
         &test.body,
     );
+    if modules.body_uses.iter().filter(|item| item.glob).count() > 1 {
+        return true;
+    }
+    let defines_rival = index.functions().iter().any(|function| {
+        function.file == test.file
+            && unraw_identifier(&function.name) == unraw_identifier(&owner.name)
+            && function.item.container == FunctionContainer::Free
+            && function.item.has_body
+    });
+    if !defines_rival {
+        return false;
+    }
+    let owner_import_names = owner_import_crate_names(index, Some(owner), &test.file, &owner.name);
     let through_local_module = |qualifier: &Option<Vec<String>>| {
-        qualifier
-            .as_deref()
-            .is_some_and(|segments| modules.names_rival(segments, integration_crate))
+        qualifier.as_deref().is_some_and(|segments| {
+            modules.names_rival(segments, integration_crate, &owner_import_names)
+        })
     };
     // The owner used as a value (`let f = memory_fixture::name;`) is no call,
     // so a value mention outside the local module may still reach the owner.
@@ -8203,6 +8261,37 @@ impl LocalModules {
             || (self.rivals.contains(module) && self.scope.starts_with(module))
     }
 
+    /// A single body-local glob rooted at an owner dependency shadow a
+    /// file-root rival function for bare calls in that test (#22064).
+    fn body_production_glob_overrides_file_root_rival(
+        &self,
+        integration_crate: bool,
+        owner_import_names: &BTreeSet<String>,
+    ) -> bool {
+        if self.nested_blocked
+            || !self.scope.is_empty()
+            || !self.defining.contains(&Vec::new())
+            || self.body_uses.len() != 1
+            || !self.body_uses[0].glob
+        {
+            return false;
+        }
+        let path = &self.body_uses[0].path;
+        let Some(first) = path.first() else {
+            return false;
+        };
+        let names_owner_package = owner_import_names
+            .iter()
+            .any(|name| name == first || name.replace('-', "_") == *first);
+        if !names_owner_package {
+            return false;
+        }
+        let Some(module) = Self::absolute(&self.scope, path, integration_crate) else {
+            return false;
+        };
+        !self.glob_reaches_rival(&module)
+    }
+
     /// What an explicit import binds `name` to at the test. The test's own
     /// `use` items shadow its module's; two different bindings of one name
     /// (for example in separate nested blocks) are a conflict, which keeps
@@ -8263,7 +8352,11 @@ impl LocalModules {
 
     /// Whether a bare call of the owner's name is bound, by an explicit
     /// import or a glob import, to a function of a local rival module.
-    fn bare_names_rival(&self, integration_crate: bool) -> bool {
+    fn bare_names_rival(
+        &self,
+        integration_crate: bool,
+        owner_import_names: &BTreeSet<String>,
+    ) -> bool {
         // An import the reader could not parse may bind the owner's name.
         if self.unreadable_owner_use {
             return false;
@@ -8285,8 +8378,14 @@ impl LocalModules {
         // No `use` binds the name here, so a body-ful definition of it in the
         // test's own module is what a bare call reaches: an item shadows any
         // glob import, and the owner in another file is not in scope without
-        // an import (#10855).
-        if self.defining.contains(&self.scope) {
+        // an import (#10855). A body-local glob of the owner's dependency
+        // wins over a file-root rival of the same name (#22064).
+        if self.defining.contains(&self.scope)
+            && !self.body_production_glob_overrides_file_root_rival(
+                integration_crate,
+                owner_import_names,
+            )
+        {
             return true;
         }
         // A glob that brings a public rival into scope. Two globs providing
@@ -8302,12 +8401,17 @@ impl LocalModules {
     /// Whether the module path `segments` (the qualifier of a call) names a
     /// module that defines the rival, as spelled from the test's own module.
     /// An empty path is a bare call.
-    fn names_rival(&self, segments: &[String], integration_crate: bool) -> bool {
+    fn names_rival(
+        &self,
+        segments: &[String],
+        integration_crate: bool,
+        owner_import_names: &BTreeSet<String>,
+    ) -> bool {
         if self.nested_blocked {
             return false;
         }
         if segments.is_empty() {
-            return self.bare_names_rival(integration_crate);
+            return self.bare_names_rival(integration_crate, owner_import_names);
         }
         let Some((base, rest)) = Self::strip_keywords(&self.scope, segments, integration_crate)
         else {

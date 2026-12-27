@@ -1,0 +1,111 @@
+//! End-to-end witness for #22064: a body-local `use dep::*` in an integration
+//! test shadows a file-root decoy function and credits the library owner.
+
+use ripr::{CheckInput, Mode, OutputFormat, check_workspace};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct TempRepo {
+    root: PathBuf,
+}
+
+impl Drop for TempRepo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+const LIB_AFTER: &str = "pub fn discounted_total(amount: i32, threshold: i32) -> i32 {\n    if amount >= threshold { amount - 10 } else { amount }\n}\n";
+
+fn write_repo(root: &PathBuf, tests: &str) -> Result<(), String> {
+    std::fs::create_dir_all(root.join("src")).map_err(|error| format!("src dir: {error}"))?;
+    std::fs::create_dir_all(root.join("tests")).map_err(|error| format!("tests dir: {error}"))?;
+    let write = |path: &str, text: &str| {
+        std::fs::write(root.join(path), text).map_err(|error| format!("write {path}: {error}"))
+    };
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"lib_proptest\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
+    )?;
+    write("src/lib.rs", LIB_AFTER)?;
+    write("tests/boundary.rs", tests)?;
+    write(
+        "diff.patch",
+        "diff --git a/src/lib.rs b/src/lib.rs\nindex 0000000..1111111 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,3 @@\n pub fn discounted_total(amount: i32, threshold: i32) -> i32 {\n-    if amount > threshold { amount - 10 } else { amount }\n+    if amount >= threshold { amount - 10 } else { amount }\n }\n",
+    )?;
+    Ok(())
+}
+
+fn related_tests(tests: &str) -> Result<Vec<String>, String> {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let repo = TempRepo {
+        root: std::env::temp_dir().join(format!(
+            "ripr-body-glob-file-root-{}-{sequence}",
+            std::process::id()
+        )),
+    };
+    write_repo(&repo.root, tests)?;
+    let output = check_workspace(CheckInput {
+        root: repo.root.clone(),
+        base: None,
+        diff_file: Some(repo.root.join("diff.patch")),
+        mode: Mode::Ready,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })
+    .map_err(|error| format!("check failed: {error}"))?;
+    let families: Vec<_> = output
+        .findings
+        .iter()
+        .map(|finding| finding.probe.family.as_str())
+        .collect();
+    let finding = output
+        .findings
+        .into_iter()
+        .find(|finding| finding.probe.family.as_str() == "predicate")
+        .ok_or_else(|| format!("missing predicate finding (saw {families:?})"))?;
+    let mut names = finding
+        .related_tests
+        .iter()
+        .filter(|test| {
+            test.relation_reason
+                .is_some_and(|reason| reason.as_str() == "direct_owner_call")
+        })
+        .map(|test| test.name.clone())
+        .collect::<Vec<_>>();
+    names.sort();
+    Ok(names)
+}
+
+#[test]
+fn a_body_glob_credits_the_owner_beside_a_file_root_decoy() -> Result<(), String> {
+    let tests = "fn discounted_total(_amount: i32, _threshold: i32) -> i32 { 777 }\n\n#[test]\nfn eq_boundary() {\n    use lib_proptest::*;\n    assert_eq!(discounted_total(100, 100), 90);\n}\n";
+    assert_eq!(
+        related_tests(tests)?,
+        vec!["eq_boundary".to_string()],
+        "body glob must credit the library owner"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_nested_module_super_import_still_reaches_the_file_root_decoy() -> Result<(), String> {
+    let tests = "fn discounted_total(_amount: i32, _threshold: i32) -> i32 { 777 }\n\nmod tests {\n    use super::*;\n\n    #[test]\n    fn nested() {\n        assert_eq!(discounted_total(100, 100), 777);\n    }\n}\n";
+    assert!(
+        related_tests(tests)?.is_empty(),
+        "#20795: nested `use super::*` must not credit the production owner"
+    );
+    Ok(())
+}
+
+#[test]
+fn two_body_globs_do_not_credit_the_owner() -> Result<(), String> {
+    let tests = "fn discounted_total(_amount: i32, _threshold: i32) -> i32 { 777 }\n\nmod rival {\n    pub fn discounted_total(_amount: i32, _threshold: i32) -> i32 { 1 }\n}\n\n#[test]\nfn ambiguous() {\n    use lib_proptest::*;\n    use rival::*;\n    assert_eq!(discounted_total(100, 100), 90);\n}\n";
+    assert!(
+        related_tests(tests)?.is_empty(),
+        "two body globs that could both supply the name keep the unsettled reading"
+    );
+    Ok(())
+}
