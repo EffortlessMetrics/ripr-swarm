@@ -211,6 +211,17 @@ fn agent_status(root: &Path, cwd: &Path) -> Result<Value, String> {
     agent_status_below(root, cwd, None)
 }
 
+/// `ripr pilot` in `root`, finding no Git repository at or above `ceiling`.
+fn pilot_below(root: &Path, ceiling: &Path) -> Result<Output, String> {
+    Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .env("GIT_CEILING_DIRECTORIES", ceiling)
+        // `--root .`: the temp dir may sit inside a checkout.
+        .args(["pilot", "--root", "."])
+        .output()
+        .map_err(|error| error.to_string())
+}
+
 /// [`agent_status`] that finds no Git repository at or above `ceiling`.
 fn agent_status_below(root: &Path, cwd: &Path, ceiling: Option<&Path>) -> Result<Value, String> {
     let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
@@ -1065,13 +1076,7 @@ fn pilot_that_analyzed_no_code_is_not_a_clean_result() -> Result<(), String> {
             std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
             std::fs::write(path, bytes).map_err(|error| error.to_string())?;
         }
-        let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
-            .current_dir(&root)
-            .env("GIT_CEILING_DIRECTORIES", &base.root)
-            // `--root .`: the temp dir may sit inside a checkout.
-            .args(["pilot", "--root", "."])
-            .output()
-            .map_err(|error| error.to_string())?;
+        let output = pilot_below(&root, &base.root)?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert_eq!(output.status.code(), Some(0), "{name}: {stdout}");
         let out = root.join("target/ripr/pilot");
@@ -1210,12 +1215,7 @@ fn status_outside_git_still_says_rust_is_switched_off() -> Result<(), String> {
         repo.write(path, text)?;
     }
     let kinds = || -> Result<Vec<String>, String> {
-        let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
-            .current_dir(&repo.root)
-            .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
-            .args(["pilot", "--root", "."])
-            .output()
-            .map_err(|error| error.to_string())?;
+        let output = pilot_below(&repo.root, &std::env::temp_dir())?;
         assert_eq!(output.status.code(), Some(0), "{output:?}");
         let status = agent_status_below(&repo.root, &repo.root, Some(&std::env::temp_dir()))?;
         assert!(status["next_command"].is_null(), "{status:#}");
