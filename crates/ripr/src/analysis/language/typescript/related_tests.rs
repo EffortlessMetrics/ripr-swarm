@@ -76,6 +76,7 @@ pub(crate) struct ReExportIndex {
     namespace_exports: HashMap<(String, String), String>,
     /// Names each module exports from its own declarations.
     local_exports: HashMap<String, HashSet<String>>,
+    symbol_exports: HashSet<(String, String)>,
     /// Normalized module paths of every workspace file seen by the index.
     modules: HashSet<String>,
     /// Modules whose export facts were actually available. Missing, refused,
@@ -305,6 +306,7 @@ impl ReExportIndex {
         let mut star_edges: HashSet<(String, String)> = HashSet::new();
         let mut namespace_exports: HashMap<(String, String), String> = HashMap::new();
         let mut local_exports: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut symbol_exports = HashSet::new();
         let mut enum_bindings = HashMap::new();
         let mut enum_imports = HashMap::new();
         let mut unstable_enum_roots = HashSet::new();
@@ -418,6 +420,12 @@ impl ReExportIndex {
                     .into_iter()
                     .map(|name| (module.clone(), name)),
             );
+            symbol_exports.extend(
+                file_facts
+                    .symbol_exports
+                    .into_iter()
+                    .map(|name| (module.clone(), name)),
+            );
             if !file_facts.local_exports.is_empty() {
                 local_exports
                     .entry(normalized_module_path(relative))
@@ -431,6 +439,7 @@ impl ReExportIndex {
             star_edges,
             namespace_exports,
             local_exports,
+            symbol_exports,
             modules,
             indexed_modules,
             ambiguous_modules,
@@ -2759,6 +2768,8 @@ pub(crate) struct ModuleExportFacts {
     pub(crate) star_edges: Vec<(String, String)>,
     pub(crate) namespace_exports: Vec<((String, String), String)>,
     pub(crate) local_exports: Vec<String>,
+    /// Direct exports initialized by the unshadowed intrinsic Symbol.for.
+    pub(crate) symbol_exports: Vec<String>,
     pub(crate) enum_bindings: Vec<(String, Vec<String>)>,
     pub(crate) enum_imports: Vec<TypeScriptImport>,
     pub(crate) unstable_enum_roots: Vec<String>,
@@ -2828,6 +2839,7 @@ impl ModuleExportFacts {
             pairs.iter().map(|(a, b)| a.len() + b.len()).sum::<usize>()
         };
         string_pair_bytes(&self.entries)
+            .saturating_add(self.symbol_exports.iter().map(String::len).sum::<usize>())
             .saturating_add(self.plain_require_local.as_ref().map_or(0, String::len))
             .saturating_add(string_pair_bytes(&self.commonjs_entries))
             .saturating_add(string_pair_bytes(&self.import_forwards))
@@ -2917,6 +2929,7 @@ pub(crate) fn module_export_facts(
 ) -> ModuleExportFacts {
     // intermediate module path (normalized, no extension)
     let module = normalized_module_path(relative);
+    let stable_symbol = std::cell::OnceCell::new();
     let uses = super::commonjs_reexports::ModuleUses::of_body(body);
     let (enum_imports, plain_require_local) = super::owners::imports_and_plain_require_local(body);
     let mut facts = ModuleExportFacts {
@@ -3068,6 +3081,20 @@ pub(crate) fn module_export_facts(
                             {
                                 let key = (module.clone(), exported.to_string());
                                 facts.value_aliases.push((key, local.to_string()));
+                            }
+                            if let Some(exported) = declarator.id.get_binding_identifier()
+                                && let Some(Expression::CallExpression(call)) =
+                                    declarator.init.as_ref()
+                                && !call.optional
+                                && matches!(call.arguments.as_slice(), [Argument::StringLiteral(_)])
+                                && matches!(&call.callee, Expression::StaticMemberExpression(member)
+                                    if !member.optional && member.property.name == "for"
+                                        && matches!(&member.object, Expression::Identifier(id) if id.name == "Symbol"))
+                                && *stable_symbol.get_or_init(|| {
+                                    module_entries::intrinsic_only_called(source, "Symbol", "for")
+                                })
+                            {
+                                facts.symbol_exports.push(exported.name.to_string());
                             }
                             if let Some(exported) = declarator.id.get_binding_identifier()
                                 && let Some(Expression::Identifier(local)) = declarator
@@ -4501,9 +4528,37 @@ fn callback_product_passed(
                 || name == &owner.name
                 || name == &entry.name
                 || name == &factory.name
+                || factory
+                    .decorator
+                    .as_ref()
+                    .is_some_and(|decorator| &decorator.name == name)
+                || (factory.decorator.is_some() && matches!(name.as_str(), "Object" | "assign"))
         })
     {
         return false;
+    }
+    if let Some((source, key)) = factory
+        .decorator
+        .as_ref()
+        .and_then(|d| d.symbol_import.as_ref())
+    {
+        let Some(module) =
+            normalized_relative_import_module(&owner.file, source, alias_map, workspace_root)
+        else {
+            return false;
+        };
+        let mocked = |module: &str| test_mocks_module(test, module, alias_map, workspace_root);
+        let ExportResolution::Found(module, name) =
+            reexport_index.resolve_export(&module, key, 0, &mut Vec::new(), &mocked)
+        else {
+            return false;
+        };
+        if test.member_replacements_in_file.iter().any(|replaced| {
+            replaced == key || replaced == &name || matches!(replaced.as_str(), "Symbol" | "for")
+        }) || !reexport_index.symbol_exports.contains(&(module, name))
+        {
+            return false;
+        }
     }
     let body = test.reach_body_text.as_deref().unwrap_or(&test.body_text);
     let masked = super::classifier::ts_mask_literals_and_comments(body);
@@ -8359,13 +8414,13 @@ fn heuristic_relation(
     if !heuristic_relation_allowed(test, owner, alias_map, workspace_root) {
         return None;
     }
-    // A called renamed key still names a possible path when the whole-file
-    // rule cannot authenticate every use of the object (for example, a
-    // second named import or passing the default object to a helper).
-    if owner
-        .default_object_keys
-        .iter()
-        .any(|key| key != &owner.name)
+    // A called key still names a possible path when the whole-file rule
+    // cannot authenticate every use of the object (for example, a second
+    // named import, passing the default object to a helper, or a call of a
+    // sibling that could replace the member). The key may be the owner's own
+    // name (`utils.toJSONObject(` beside `utils.isFormData(` in axios,
+    // #21212): the test calls it, so the reach is unresolved, never absent.
+    if !owner.default_object_keys.is_empty()
         && test.imports_in_file.iter().any(|import| {
             !import.namespace
                 && import.imported.as_deref() == Some("default")
@@ -8373,8 +8428,7 @@ fn heuristic_relation(
                 && !enclosing_scope_shadows(test, &import.local)
                 && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
                 && owner.default_object_keys.iter().any(|key| {
-                    key != &owner.name
-                        && contains_member_call_name(&test.body_text, &import.local, key)
+                    contains_member_call_name(&test.body_text, &import.local, key)
                         && !test
                             .function_replacements_in_file
                             .iter()
@@ -8666,6 +8720,51 @@ pub(crate) fn legacy_candidate_observes_owner_call(
             &owner.name,
             owner.exported_as_default,
         )
+}
+
+/// Whether a bare `owner(...)` in `candidate`'s test is the owner: the test
+/// has a relation that calls it, and no import, destructuring, body local or
+/// enclosing declaration binds the name to anything else. A name imported
+/// through a barrel counts when its re-export chain ends at the owner.
+pub(super) fn bare_owner_name_is_owner(
+    candidate: &TypeScriptRelatedCandidate<'_>,
+    owner: &TypeScriptOwner,
+    reexport_index: &ReExportIndex,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    let test = candidate.test;
+    if !candidate.relation.uses_oracle()
+        || matches!(
+            candidate.relation,
+            TypeScriptRelationKind::ModuleEntryCall | TypeScriptRelationKind::DecoratedMethodCall
+        )
+        || local_identifier_declared_in_test_body(&test.body_text, &owner.name)
+        || enclosing_scope_shadows(test, &owner.name)
+        || owner_name_destructured_from_unrelated_source(test, owner, alias_map, workspace_root)
+    {
+        return false;
+    }
+    if !owner_name_shadowed_by_unrelated_import(test, owner, alias_map, workspace_root) {
+        return true;
+    }
+    let mut bindings = test
+        .imports_in_file
+        .iter()
+        .filter(|import| import.local == owner.name);
+    bindings.next().is_some_and(|import| {
+        !import.namespace
+            && import.imported.as_deref().is_some_and(|imported| {
+                reexport_index.resolve_to_owner(
+                    test,
+                    &import.source,
+                    imported,
+                    owner,
+                    alias_map,
+                    workspace_root,
+                )
+            })
+    }) && bindings.next().is_none()
 }
 
 /// Build a candidate whose owner-path disposition comes from the same gates

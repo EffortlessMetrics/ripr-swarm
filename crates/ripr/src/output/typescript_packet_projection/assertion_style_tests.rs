@@ -2,7 +2,9 @@
 //! assertion style (#17346).
 
 use super::AssertionStyle::{Ava, Chai, Matcher, NodeAssert, NodeTestContext};
-use super::{is_rejection_assertion, respell, respell_rejection, style_of_assertion};
+use super::{
+    is_rejection_assertion, respell, respell_awaited, respell_rejection, style_of_assertion,
+};
 
 #[test]
 fn node_assert_spells_the_value_and_throw_shapes() {
@@ -292,5 +294,133 @@ fn only_a_rejection_assertion_waits() {
         "await expect(parse(1)).resolves.toBe(1)",
     ] {
         assert!(!is_rejection_assertion(sync), "{sync}");
+    }
+}
+
+#[test]
+fn an_async_owner_is_awaited_in_every_style() {
+    let pending = |value: &str| match value {
+        "load(50)" | "p" => Some(true),
+        "result" | "result.total" => Some(false),
+        _ => None,
+    };
+    let awaited = |shape: &str, style| respell_awaited(shape, style, None, pending);
+    for (style, spelled) in [
+        (Matcher, "expect(await load(50)).toBe(expected)"),
+        (NodeAssert, "assert.strictEqual(await load(50), expected)"),
+        (
+            NodeTestContext,
+            "t.assert.strictEqual(await load(50), expected)",
+        ),
+        (Ava, "t.is(await load(50), expected)"),
+        (Chai, "expect(await load(50)).to.equal(expected)"),
+    ] {
+        assert_eq!(
+            awaited("expect(load(50)).toBe(expected)", style).as_deref(),
+            Some(spelled)
+        );
+    }
+    assert_eq!(
+        awaited("expect(p).toBe(expected)", Matcher).as_deref(),
+        Some("expect(await p).toBe(expected)")
+    );
+    // A local that holds the settled value is not awaited again.
+    assert_eq!(
+        awaited("expect(result).toBe(expected)", Matcher).as_deref(),
+        Some("expect(result).toBe(expected)")
+    );
+    assert_eq!(
+        awaited("expect(() => load(50)).toThrow(TypeError)", Matcher).as_deref(),
+        Some("await expect(() => load(50)).rejects.toThrow(TypeError)")
+    );
+    // The related assertion already waits.
+    assert_eq!(
+        awaited("expect(await load(50)).toBe(expected)", NodeAssert).as_deref(),
+        Some("assert.strictEqual(await load(50), expected)")
+    );
+    // An object is never identical to a literal, so a test that compares
+    // structures keeps its own check.
+    for (style, oracle, spelled) in [
+        (
+            Matcher,
+            "expect(load(50)).toEqual({ id: 1 })",
+            "expect(await load(50)).toEqual(expected)",
+        ),
+        (
+            Matcher,
+            "expect(load(50)).toStrictEqual([1])",
+            "expect(await load(50)).toStrictEqual(expected)",
+        ),
+        (
+            Matcher,
+            "await expect(load(50)).resolves.toMatchObject({ id: 1 })",
+            "expect(await load(50)).toEqual(expected)",
+        ),
+        (
+            Matcher,
+            "await expect(load(50)).resolves.toHaveProperty('id', 1)",
+            "expect(await load(50)).toEqual(expected)",
+        ),
+        (
+            NodeAssert,
+            "assert.partialDeepStrictEqual(await load(50), { id: 1 })",
+            "assert.deepStrictEqual(await load(50), expected)",
+        ),
+        (
+            Ava,
+            "t.like(await load(50), { id: 1 })",
+            "t.deepEqual(await load(50), expected)",
+        ),
+        (
+            NodeAssert,
+            "assert.deepStrictEqual(load(50), [1])",
+            "assert.deepStrictEqual(await load(50), expected)",
+        ),
+        (
+            NodeTestContext,
+            "t.assert.deepEqual(load(50), [1])",
+            "t.assert.deepEqual(await load(50), expected)",
+        ),
+        (
+            Ava,
+            "t.deepEqual(load(50), [1])",
+            "t.deepEqual(await load(50), expected)",
+        ),
+        (
+            Chai,
+            "expect(load(50)).to.deep.equal([1])",
+            "expect(await load(50)).to.deep.equal(expected)",
+        ),
+        (
+            Chai,
+            "expect(load(50)).to.eql([1])",
+            "expect(await load(50)).to.deep.equal(expected)",
+        ),
+        (
+            Matcher,
+            "expect(load(50)).toBe('ok')",
+            "expect(await load(50)).toBe(expected)",
+        ),
+    ] {
+        assert_eq!(
+            respell_awaited(
+                "expect(load(50)).toBe(expected)",
+                style,
+                Some(oracle),
+                pending
+            )
+            .as_deref(),
+            Some(spelled),
+            "{oracle}"
+        );
+    }
+    // No awaited form is known to be right, so none is offered.
+    for (shape, style) in [
+        ("expect(JSON.stringify(load(50))).toBe(expected)", Matcher),
+        ("expect(() => load(50)).toThrow(TypeError)", Chai),
+        ("expect(await load(50)).toThrow(TypeError)", Matcher),
+        ("expect(await render(load(50))).toBe(expected)", Matcher),
+    ] {
+        assert_eq!(awaited(shape, style), None, "{shape}");
     }
 }

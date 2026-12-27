@@ -2625,6 +2625,18 @@ mutant calibrates the rule; ripr reports only the static shape.
     with `related_test_never_runs` evidence and a missing check that says to
     remove the control or add an active test), the way an `#[ignore]`d Rust
     test is.
+    An `async def` test method, or one that contains a `yield` of its own,
+    is the same when its class leads only to `unittest.TestCase` (#21844):
+    `TestCase` drops the coroutine or generator it gets back, so the body
+    never starts and the test passes. The check then names
+    `unittest.IsolatedAsyncioTestCase`, and the `yield` to remove. Every
+    class of the chain must be read and bound once, in blocks too, and must
+    not replace a member that runs tests or pass `self` to other code. Only
+    marks, skips and `patch` may decorate the method, and nothing else may
+    mention the class or the method. The files of the chain and the
+    `conftest.py` files above them must not look a method up by a computed
+    name, and no file may name a step a project replaces to await its tests.
+    Otherwise the test keeps its credit.
     The parameter table reader also applies this rule when each
     `pytest.param` row carries an unconditional skip (#17845). An inline
     list or tuple in `marks=` can name a module-level call to
@@ -3665,6 +3677,19 @@ bare `}`) carries the missing check `result["key"] == <literal>` (or
 `response.json()["key"]` for a route owner; a non-literal value names
 `<expected value>`). Any other shape keeps the generic missing check. This
 names a check only; it never changes the class (#15357).
+
+A `weakly_exposed` finding on a raise whose message is not on the `raise`
+line names `raises E matching "<text>"` (#20586). The shapes are a wrapped
+`raise E(<message>)`, and `name = <message>` directly followed by
+`raise E(name)`. The text is one plain run of the message: it stops at an
+interpolated value and at any character a regular expression reads specially
+except `.`, has at least 8 bytes, and as a pattern (`.` matches any character)
+finds no match in the message the raise had before the edit. When that old
+message cannot be read, the text must come from the changed line, or that line
+must only open the raise. Text over 50 bytes is cut at word ends to a part the
+old message still does not match. Any other shape keeps its wording. A local that only a raise reads is
+an `error_path` finding with one gap name, open or closed, so the repair its
+check starts can be verified. This never changes the class.
 
 ### Decisions
 

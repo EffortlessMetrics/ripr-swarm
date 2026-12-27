@@ -101,8 +101,11 @@ mod related_tests;
 mod removed_owner_lines;
 mod reveal;
 mod self_copy_comparison;
+mod shared_owner_value;
 mod tolerance_macro;
+pub(in crate::analysis) use activation::MovedConstant;
 pub(in crate::analysis) use self_copy_comparison::SelfCopyComparisonAuthority;
+pub(in crate::analysis) use shared_owner_value::both_sides_read_one_owner_value;
 mod scanner_transfer;
 mod slice_boundary;
 mod slice_counter_boundary;
@@ -114,8 +117,11 @@ mod transitive_reach;
 mod unary_tail;
 mod uncalled_chain;
 mod unpolled_future;
+mod untouched_comparison;
+pub(in crate::analysis) use untouched_comparison::ChangedWrite;
 mod value_transfer;
 mod variant_field_pattern;
+mod written_field_read;
 
 pub(in crate::analysis) use absorbing_tail::absorbing_tail_sink;
 pub(in crate::analysis) use activation::drop_receivers_built_by_changed_code;
@@ -230,9 +236,9 @@ pub(in crate::analysis) use helper_transfer::{
     ambiguous_helper_entry_called_by_tests_of, callee_is_unique, chain_entry_pin_admits,
     chain_forwards_owner_result, chain_forwards_return_to_observed_hops,
     chain_forwards_to_observed_hops, chain_passes_effect_target_to_observed_hops,
-    helper_only_reach, hop_reach_keeps_weak_oracle_gap, resolve_chain_noting_private_rule,
-    resolve_chain_without_private_rule, returned_ledger, returned_ledger_caller_is_observed,
-    selected_inherent_calls, single_tuple_field_type,
+    helper_only_reach, hop_reach_keeps_weak_oracle_gap, resolve_chain_for,
+    resolve_chain_noting_private_rule, resolve_chain_without_private_rule, returned_ledger,
+    returned_ledger_caller_is_observed, selected_inherent_calls, single_tuple_field_type,
 };
 pub(in crate::analysis) use hop_polling::{PolledHops, related_through_polled_hops};
 pub(in crate::analysis) use implicit_call::{
@@ -371,6 +377,7 @@ pub(in crate::analysis) use slice_boundary::refine_slice_boundary;
 pub(in crate::analysis) use slice_counter_boundary::refine_slice_counter_boundary;
 pub(in crate::analysis) use unary_tail::{UnaryOperator, UnaryTailChange, unary_tail_change};
 pub(in crate::analysis) use unpolled_future::withhold_unpolled_future_gap;
+pub(in crate::analysis) use written_field_read::{WrittenField, assertion_misses_written_field};
 // RIPR-SPEC-0106: re-export the variant parsers so test_grip_evidence.rs can
 // apply variant-binding without reaching into the private `text` submodule.
 pub(in crate::analysis) use text::{

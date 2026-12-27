@@ -1078,7 +1078,8 @@ fn scan_config_directory_uncached(
         {
             return None;
         }
-        mentions_vitest |= file_name.starts_with("vite") || text.contains("vitest");
+        mentions_vitest |=
+            file_name.starts_with("vite") || text.contains("vitest") || text.contains("vite-plus");
     }
     Some(mentions_vitest)
 }

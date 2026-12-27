@@ -154,7 +154,8 @@ pub(crate) struct CreditFacts<'a> {
     /// never touched still cannot witness the change.
     pub(crate) changed_fields: &'a [TypeScriptChangedField],
     pub(crate) unchanged_shorthand: Option<&'a str>,
-    /// #17980: the old and new literal of a changed `return <literal>;`.
+    /// #17980: the old and new literal of a changed `return <literal>;`, or
+    /// (#21734) of the changed fields of a returned object literal.
     pub(crate) changed_return: Option<&'a TypeScriptChangedReturnLiteral>,
     /// #18007: a key-level edit of a one-line returned literal (a key added,
     /// removed or renamed, or a spread member changed) and the fields it
@@ -533,7 +534,12 @@ pub(crate) fn ts_candidate_changed_sink_observation(
             // #17980: `f().length`, `f()[0]`, `f().includes(x)` or `f() > n`
             // that is the same for the old and the new returned literal.
             if changed_return.is_some_and(|change| {
-                change.hidden_by(observed, &owner_names, &namespace_receivers)
+                change.rules_out(
+                    candidate.test,
+                    assertion,
+                    &owner_names,
+                    &namespace_receivers,
+                )
             }) {
                 merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
                 continue;
@@ -596,6 +602,16 @@ pub(crate) fn ts_candidate_changed_sink_observation(
                     owner,
                     &owner_names,
                     line_text,
+                    |other| {
+                        changed_return.is_some_and(|change| {
+                            change.rules_out(
+                                candidate.test,
+                                other,
+                                &owner_names,
+                                &namespace_receivers,
+                            )
+                        })
+                    },
                 )
             {
                 return TypeScriptChangedSinkObservation::ConfirmedChangedSink;
@@ -8170,8 +8186,8 @@ fn assertion_observed_use_offsets(
 
 /// The single `const`/`let` initializer of `ident` in the body, or `None`
 /// when the name is not declared exactly once through a single `=`.
-struct SingleLocalInitializer {
-    initializer: String,
+pub(super) struct SingleLocalInitializer {
+    pub(super) initializer: String,
     observer: Option<(usize, usize)>,
     /// Byte offset of the declared name token — the position whose enclosing
     /// brace scope decides lexical visibility (#4213 thread
@@ -8179,7 +8195,10 @@ struct SingleLocalInitializer {
     name_start: usize,
 }
 
-fn single_local_initializer(test: &TypeScriptTest, ident: &str) -> Option<SingleLocalInitializer> {
+pub(super) fn single_local_initializer(
+    test: &TypeScriptTest,
+    ident: &str,
+) -> Option<SingleLocalInitializer> {
     let body = test.body_text.as_str();
     let body_bytes = body.as_bytes();
     let mut declarations: Vec<SingleLocalInitializer> = Vec::new();
@@ -11586,6 +11605,13 @@ pub(crate) struct OwnerLineContext<'a> {
     /// Whole-file one-for-one replacement established by the diff-owning driver.
     /// A per-line old counterpart alone cannot rule out other removed calls.
     pub(crate) single_line_replacement: bool,
+    /// The owner's module before and after the edit, when both can be read.
+    pub(crate) versions: Option<super::result_reach::Versions>,
+    /// What `versions` can return for the calls the tests assert, read once.
+    pub(crate) result_reading: std::sync::OnceLock<super::result_reach::Reading>,
+    /// The line under classification is this deleted one, by its number in
+    /// the old module. Set per line by the diff-owning driver.
+    pub(crate) deleted_line: Option<usize>,
     /// One aligned replacement in the owner. Other owners can have their
     /// own aligned edits. Only a proof confined to this owner can use it.
     pub(crate) single_owner_replacement: bool,
@@ -11675,6 +11701,9 @@ pub(crate) fn owner_line_context<'a>(
         named_limitations_from_ownership,
         named_limitations_from_spy,
         single_line_replacement: false,
+        versions: None,
+        result_reading: std::sync::OnceLock::new(),
+        deleted_line: None,
         single_owner_replacement: false,
         math_patched_elsewhere: false,
         removed_throw_candidates: Vec::new(),
@@ -12010,6 +12039,30 @@ fn classify_resolved_owner_once(
     let related_candidates = object_member_gate
         .as_ref()
         .map_or(related_candidates, |gate| &gate.kept);
+    // RIPR-SPEC-0243 rule 9c (#21887): a comparison of the promise an
+    // `async` owner returns with a literal is no exact-value check.
+    let pending_demoted = super::pending_promise_guard::ts_pending_promise_demotions(
+        owner,
+        related_candidates,
+        sources,
+        reexport_index,
+        alias_map,
+        workspace_root,
+    );
+    let pending_missing = super::pending_promise_guard::ts_pending_promise_missing(
+        owner,
+        related_candidates,
+        &pending_demoted,
+        sources,
+    );
+    let written_candidates = related_candidates;
+    let pending_rebound: Vec<TypeScriptRelatedCandidate<'_>>;
+    let related_candidates = if pending_demoted.is_empty() {
+        related_candidates
+    } else {
+        pending_rebound = ts_rebind_loose_literal_demotions(related_candidates, &pending_demoted);
+        &pending_rebound
+    };
     // RIPR-SPEC-0247 rule 2 (#17991): a loose `==` literal pin reads weak
     // for a change that may alter the value's type.
     let loose_demoted = ts_loose_literal_demotions(
@@ -12192,6 +12245,26 @@ fn classify_resolved_owner_once(
                 workspace_root,
             )
         });
+    // #21009, #21141: an exact assertion expects a text that only one version
+    // of the changed line can give.
+    let separating_observer = (!probe_shape.specific
+        || probe_shape.family == ProbeFamily::Predicate)
+        .then(|| {
+            let row = match context.deleted_line {
+                Some(deleted) => super::result_reach::Row::Deleted(deleted),
+                None if context.single_line_replacement => super::result_reach::Row::Replaced,
+                None => super::result_reach::Row::Added(line),
+            };
+            super::result_reach::observer(
+                owner,
+                (context.versions.as_ref()?, &context.result_reading),
+                row,
+                related_candidates,
+                alias_map,
+                workspace_root,
+            )
+        })
+        .flatten();
     let probe_shape = if lookup_change.is_some()
         || returns_changed_state
         || arm_change_witnessed
@@ -12199,6 +12272,7 @@ fn classify_resolved_owner_once(
         || loop_bound_witnessed
         || field_update_witnessed
         || message_witnessed
+        || separating_observer.is_some()
     {
         TypeScriptProbeShape::new(ProbeFamily::ReturnValue, DeltaKind::Value)
     } else {
@@ -12379,7 +12453,7 @@ fn classify_resolved_owner_once(
     // static_limit_kind, or repair_packet_ready. At most one assertion's
     // metadata is emitted (the strongest, by oracle_strength rank) to avoid
     // redundant evidence.
-    let oracle_metadata_lines: Vec<String> = collect_oracle_metadata_evidence_lines(
+    let mut oracle_metadata_lines: Vec<String> = collect_oracle_metadata_evidence_lines(
         &probe_shape.family,
         related_candidates,
         owner,
@@ -12388,6 +12462,12 @@ fn classify_resolved_owner_once(
         alias_map,
         workspace_root,
     );
+    let boundary_may_reject = !oracle_metadata_lines.is_empty()
+        && probe_shape.family == ProbeFamily::Predicate
+        && super::pending_promise_guard::boundary_call_may_reject(owner, line, sources);
+    if boundary_may_reject {
+        oracle_metadata_lines.push("typescript_repair_boundary_result: may_reject".to_string());
+    }
     let has_oracle_eligible_relation = related_candidates
         .iter()
         .any(|candidate| candidate.relation.uses_oracle());
@@ -12508,7 +12588,16 @@ fn classify_resolved_owner_once(
     // (an earlier `return` the same edit removes) can be what the test read.
     let changed_return = context
         .single_line_replacement
-        .then(|| ts_changed_return_literal(owner, old_line_text, line_text))
+        .then(|| {
+            ts_changed_return_literal(owner, old_line_text, line_text).or_else(|| {
+                ts_changed_return_field(
+                    owner,
+                    line.checked_sub(owner.source_start_line()),
+                    old_line_text,
+                    line_text,
+                )
+            })
+        })
         .flatten();
     let key_change = ts_object_key_change(old_line_text, line_text);
     let changed_field = changed_fields
@@ -13098,6 +13187,7 @@ fn classify_resolved_owner_once(
         && unwitnessed_input_class.is_none()
         && (field_update_witnessed
             || message_witnessed
+            || separating_observer.is_some()
             || ts_changed_value_is_observed(
                 &probe_shape,
                 line_text,
@@ -13620,6 +13710,7 @@ fn classify_resolved_owner_once(
         && !unrecognized_runner_unknown
         && only_conditionally_registered_tests(related_candidates);
     let post_ladder_context = TsPostLadderContext {
+        versions_separated: separating_observer.is_some(),
         single_line_replacement: context.single_line_replacement,
         single_owner_replacement: context.single_owner_replacement,
         all_tests,
@@ -14073,15 +14164,29 @@ fn classify_resolved_owner_once(
     }
     // #19164: the input can reach the changed fallback, but direct equality
     // on the call alone does not establish discrimination of that value.
+    // Rule 9c may already have withdrawn that equality; the tests as written
+    // still show that the input reaches the fallback.
     if static_limit.is_none()
         && context.single_line_replacement
-        && verdict.class == ExposureClass::Exposed
+        && (verdict.class == ExposureClass::Exposed
+            || (!pending_demoted.is_empty()
+                && infection
+                    .as_ref()
+                    .is_some_and(|infection| infection.shape == "fallback_literal")))
         && matches!(probe_shape.family, ProbeFamily::ReturnValue)
         && let Some(change) =
             old_line_text.and_then(|old| super::returned_option_guard::read(owner, old, line_text))
-        && only_direct_omitted_option_calls(&post_ladder_context, &change)
+        && only_direct_omitted_option_calls(
+            owner,
+            written_candidates,
+            alias_map,
+            workspace_root,
+            &change,
+        )
     {
+        infection = None;
         verdict.class = ExposureClass::WeaklyExposed;
+        verdict.observe_state = StageState::Yes;
         verdict.discriminate_state = StageState::Weak;
         verdict.missing = vec![format!(
             "The related tests omit the option in `{}`, but {}. Check the value produced by the changed fallback.",
@@ -14188,6 +14293,7 @@ fn classify_resolved_owner_once(
     }
     if !matches!(class, ExposureClass::Exposed) {
         missing.extend(ts_loose_literal_demotion_missing(&loose_demoted));
+        missing.extend(pending_missing);
     }
 
     // #17779: a strictness flip whose guarded branch returns a compared
@@ -14891,6 +14997,13 @@ fn classify_resolved_owner_once(
         }
         }
     };
+    // RIPR-SPEC-0243 rule 9c (#21887): asking for an exact value where the call
+    // may reject sends a reader after a test that cannot pass.
+    let recommended = if boundary_may_reject && class == ExposureClass::WeaklyExposed {
+        super::pending_promise_guard::ts_may_reject_next_step(owner)
+    } else {
+        recommended
+    };
     let confidence_value = if matches!(class, ExposureClass::Exposed) {
         0.6
     } else {
@@ -14932,6 +15045,7 @@ fn classify_resolved_owner_once(
             .iter()
             .position(|activation| *activation == TypeScriptPredicateActivation::Witnessed)
             .or(exact_return_observer)
+            .or(separating_observer)
         && let Some(row) = related.get(index)
     {
         evidence.push(row.headline_observer_evidence());
@@ -15225,6 +15339,9 @@ struct TsLadderVerdict {
 /// What the post-ladder rules read besides the verdict.
 struct TsPostLadderContext<'a> {
     single_line_replacement: bool,
+    /// #21009: an exact assertion can pass on one version only, so a tested
+    /// input tells the versions apart.
+    versions_separated: bool,
     /// One aligned replacement in the owner; see `OwnerLineContext`.
     single_owner_replacement: bool,
     /// Every parsed test, so a file-level reader can blank its test bodies.
@@ -15422,6 +15539,7 @@ fn ts_apply_post_ladder_rules(
     if context.owner.method_kind != TypeScriptMethodKind::Getter
         && let Some(old) = context.old_line_text
         && let Some(collapsed) = ts_collapsed_condition(old, context.line_text)
+        && !context.versions_separated
         && !ts_return_change_witnessed(context, old, |old_expression, new_expression, arguments| {
             literal_eval::return_expressions_agree(
                 &context.owner.file,
@@ -18959,12 +19077,14 @@ fn ts_owner_mentions_in(text: &str, names: &[&str]) -> usize {
 /// Keep the prior reading if a related test consumes a promise or iterator,
 /// supplies the options argument, or uses the owner outside a direct assertion.
 fn only_direct_omitted_option_calls(
-    context: &TsPostLadderContext<'_>,
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
     change: &super::returned_option_guard::Change,
 ) -> bool {
-    let owner = context.owner;
-    !context.candidates.is_empty()
-        && context.candidates.iter().all(|candidate| {
+    !candidates.is_empty()
+        && candidates.iter().all(|candidate| {
             let test = candidate.test;
             let body = ts_mask_literals_and_comments(&test.body_text);
             if !candidate.relation.uses_oracle()
@@ -18973,8 +19093,7 @@ fn only_direct_omitted_option_calls(
             {
                 return false;
             }
-            let names =
-                ts_owner_call_names(candidate, owner, context.alias_map, context.workspace_root);
+            let names = ts_owner_call_names(candidate, owner, alias_map, workspace_root);
             let mut direct = 0;
             for assertion in &test.assertions {
                 if !ts_assertion_mentions_owner(assertion, &names, &[]) {
