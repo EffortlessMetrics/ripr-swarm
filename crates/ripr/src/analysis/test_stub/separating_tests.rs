@@ -307,7 +307,7 @@ fn an_input_where_both_versions_return_the_same_is_not_suggested() -> Result<(),
     );
     // The earlier branch calls the function again, so it proves nothing.
     let recursive = "    if v > 10 {\n        return owner(v - 20);\n    }\n    if v > 12 {\n        return 7;\n    }\n    9";
-    assert!(stub(&returns_int(recursive), "v > 12", "false").is_ok());
+    stub(&returns_int(recursive), "v > 12", "false")?;
     // A limit and a result named by a constant.
     let clamp = "const MAX: i64 = 10;\npub fn owner(v: i64) -> i64 {\n    if v >= MAX {\n        return MAX;\n    }\n    v\n}\n";
     assert_eq!(
@@ -347,7 +347,7 @@ fn a_shadowed_parameter_and_mixed_length_units_are_never_refused_as_the_same_con
     assert!(shadowed.derived_inputs.is_empty());
     // Only the text inside the string changed.
     let spaces = "pub fn owner(v: &str) -> bool {\n    v == \"a,b\"\n}\n";
-    assert!(stub(spaces, "v == \"a,b\"", "v == \"a, b\"").is_ok());
+    stub(spaces, "v == \"a,b\"", "v == \"a, b\"")?;
     // A length is never negative, so these two are the same condition.
     let length = "pub fn owner(v: &[u8]) -> bool {\n    v.len() > 0\n}\n";
     assert_eq!(
@@ -369,7 +369,7 @@ fn a_shadowed_parameter_and_mixed_length_units_are_never_refused_as_the_same_con
         assert_eq!(refusal.as_deref(), expected, "{old} -> {new}");
     }
     let own = "pub struct Bag(Vec<u8>);\nimpl Bag {\n    pub fn is_empty(&self) -> bool {\n        self.0.iter().all(|slot| *slot == 0)\n    }\n}\npub fn owner(v: &Bag) -> bool {\n    v.is_empty()\n}\n";
-    assert!(stub(own, "v.is_empty()\n", "v.len() == 0").is_ok());
+    stub(own, "v.is_empty()\n", "v.len() == 0")?;
     // Nothing is above `u8::MAX`.
     let bound = "const CAP: u8 = u8::MAX;\npub fn owner(v: u8) -> bool {\n    v == CAP\n}\n";
     assert_eq!(

@@ -890,7 +890,7 @@ impl Context<'_> {
         }
         // A call back into the owner reads the comparison again.
         let (owner, _) = self.owner?;
-        if mentions(expr.syntax(), &owner.name()?.text()) {
+        if mentions(expr.syntax(), owner.name()?.text()) {
             return None;
         }
         let range = expr.syntax().text_range();
