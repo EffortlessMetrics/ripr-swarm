@@ -24,7 +24,7 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: this Python preview finding has no repair card (`test_typed_cache in tests/test_keys.py` already checks membership of the returned key), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; run that test against the change before considering another assertion, then rerun `ripr check`
+  Safe next action: this Python preview finding has no repair card (`test_typed_cache` already checks the changed code's result against a collection, but static evidence cannot read that membership check as an exact check), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; run that test against the change first, and strengthen it by hand only if it still passes, then rerun `ripr check`
   File: pkg/keys.py:2
   Language: python
   Language status: preview
@@ -33,9 +33,10 @@ Start here:
   Why weak: a related test reaches this change but does not observe the exact changed value
   Gap ID (for scripts): gap:python:pkg/keys.py:typedkey:return_value:return_value:args+tuple_map_type_args[1]
   Changed behavior: return args + tuple(map(type, args[1:]))
-  Missing check: `test_typed_cache in tests/test_keys.py` already checks returned keys for membership. Run the test against the change to see whether it already fails
-  Related test: tests/test_keys.py:7 test_typed_cache
-  Next step — Python preview: run the existing membership test `test_typed_cache in tests/test_keys.py` against the change before considering another assertion
+  Missing check: `test_typed_cache` already checks the result of `typedkey` against a collection in
+    `self.assertNotIn(pkg.keys.typedkey(1.0), cache)`, but static evidence does not read that
+    membership check as an exact check. Run that test against the change before adding another one
+  Related test: tests/test_keys.py:7 test_typed_cache (assertion too weak to tell the old behavior from the new)
   Evidence: reach yes · infection yes · propagation yes · observation weak · assertion weak
     - reach yes: 1 related Python test(s) found for owner `typedkey`
     - infection yes: Changed Python return expression can alter the owner return value: `return args + tuple(map(type, args[1:]))`
@@ -45,10 +46,10 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_unittest_membership_member_return/input --diff <cwd>/fixtures/python_unittest_membership_member_return/diff.patch --mode fast probe:pkg_keys.py:python_preview:28f6ff18
   ripr context --root <cwd>/fixtures/python_unittest_membership_member_return/input --diff <cwd>/fixtures/python_unittest_membership_member_return/diff.patch --mode fast --at probe:pkg_keys.py:python_preview:28f6ff18
-  no repair start offered: ripr has no complete repair packet for this Python finding (`test_typed_cache in tests/test_keys.py` already checks membership of the returned key); follow the Safe next action above, then rerun `ripr check`
+  no repair start offered: ripr has no complete repair packet for this Python finding (`test_typed_cache` already checks the changed code's result against a collection, but static evidence cannot read that membership check as an exact check); follow the Safe next action above, then rerun `ripr check`
 
 More:
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

@@ -46,8 +46,8 @@
         "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `typedkey`"},
         "infect": {"state":"yes","confidence":"low","summary":"Changed Python return expression can alter the owner return value: `return args + tuple(map(type, args[1:]))`"},
         "propagate": {"state":"yes","confidence":"low","summary":"Changed Python return value is already at the owner output boundary."},
-        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted Python oracle kind: `unknown` (rank 1)"},
-        "discriminate": {"state":"weak","confidence":"low","summary":"`test_typed_cache in tests/test_keys.py` checks returned keys for membership. Static evidence cannot establish whether the test distinguishes the change."}
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted Python oracle kind: `relational_check` (rank 3)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"`self.assertNotIn(pkg.keys.typedkey(1.0), cache)` checks the owner's result against a collection, but static evidence cannot read it as an exact check; no repair is suggested."}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"low"},
@@ -56,12 +56,12 @@
         {"stage":"observe","state":"weak","confidence":"low"},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `typedkey`", "infection yes: Changed Python return expression can alter the owner return value: `return args + tuple(map(type, args[1:]))`", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)", "discriminator weak: `test_typed_cache in tests/test_keys.py` checks returned keys for membership. Static evidence cannot establish whether the test distinguishes the change.", "local flow reaches returned value: return args + tuple(map(type, args[1:])) (line 2)", "related test tests/test_keys.py:7 test_typed_cache uses no oracle"],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `typedkey`", "infection yes: Changed Python return expression can alter the owner return value: `return args + tuple(map(type, args[1:]))`", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation weak: Strongest extracted Python oracle kind: `relational_check` (rank 3)", "discriminator weak: `self.assertNotIn(pkg.keys.typedkey(1.0), cache)` checks the owner's result against a collection, but static evidence cannot read it as an exact check; no repair is suggested.", "local flow reaches returned value: return args + tuple(map(type, args[1:])) (line 2)", "related test tests/test_keys.py:7 test_typed_cache uses weak relational check oracle: self.assertNotIn(pkg.keys.typedkey(1.0), cache)"],
       "flow_sinks": [
         {"kind":"return_value","text":"return args + tuple(map(type, args[1:]))","line":2}
       ],
-      "evidence": ["owner: typedkey", "owner_kind: function", "uncredited_key_membership: test_typed_cache in tests/test_keys.py", "test_framework: unittest (test_typed_cache)", "test_verify_command: python -m unittest tests.test_keys.KeyTests.test_typed_cache (test_typed_cache)", "related_test_relation: import_alias_call (test_typed_cache)", "test_oracle_shape: reach_only (test_typed_cache)", "test_assertion_admission: assertion_like_present_but_unresolved (test_typed_cache)"],
-      "missing": ["`test_typed_cache in tests/test_keys.py` already checks returned keys for membership. Run the test against the change to see whether it already fails."],
+      "evidence": ["owner: typedkey", "owner_kind: function", "uncredited_membership_assertion: self.assertNotIn(pkg.keys.typedkey(1.0), cache) (test_typed_cache)", "test_framework: unittest (test_typed_cache)", "test_verify_command: python -m unittest tests.test_keys.KeyTests.test_typed_cache (test_typed_cache)", "related_test_relation: import_alias_call (test_typed_cache)", "test_oracle: relational_check weak (test_typed_cache)", "test_oracle_shape: field_assertion (test_typed_cache)"],
+      "missing": ["`test_typed_cache` already checks the result of `typedkey` against a collection in `self.assertNotIn(pkg.keys.typedkey(1.0), cache)`, but static evidence does not read that membership check as an exact check. Run that test against the change before adding another one."],
       "assertion_texts": {
       },
       "activation": {
@@ -80,16 +80,18 @@
           "name": "test_typed_cache",
           "file": "tests/test_keys.py",
           "line": 7,
-          "oracle_strength": "unknown",
-          "oracle_kind": "unknown",
-          "oracle": ""
+          "oracle_strength": "weak",
+          "oracle_kind": "relational_check",
+          "oracle": "self.assertNotIn(pkg.keys.typedkey(1.0), cache)",
+          "miss": "weak_assertion",
+          "why": "assertion too weak to tell the old behavior from the new"
         }
       ],
       "stop_reasons": [],
-      "oracle_kind": "unknown",
-      "oracle_strength": "unknown",
-      "recommended_next_step": "Python preview: run the existing membership test `test_typed_cache in tests/test_keys.py` against the change before considering another assertion.",
-      "suggested_next_action": "Python preview: run the existing membership test `test_typed_cache in tests/test_keys.py` against the change before considering another assertion.",
+      "oracle_kind": "relational_check",
+      "oracle_strength": "weak",
+      "recommended_next_step": "",
+      "suggested_next_action": "",
       "language": "python",
       "language_status": "preview",
       "owner_kind": "function",

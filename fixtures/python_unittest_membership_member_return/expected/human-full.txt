@@ -42,19 +42,16 @@ Evidence
   - reach yes: 1 related Python test(s) found for owner `typedkey`
   - infection yes: Changed Python return expression can alter the owner return value: `return args + tuple(map(type, args[1:]))`
   - propagation yes: Changed Python return value is already at the owner output boundary
-  - observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)
-  - discriminator weak: `test_typed_cache in tests/test_keys.py` checks returned keys for membership. Static evidence cannot establish whether the test distinguishes the change
+  - observation weak: Strongest extracted Python oracle kind: `relational_check` (rank 3)
+  - discriminator weak: `self.assertNotIn(pkg.keys.typedkey(1.0), cache)` checks the owner's result against a collection, but static evidence cannot read it as an exact check; no repair is suggested
   - local flow reaches returned value: return args + tuple(map(type, args[1:])) (line 2)
-  - related test tests/test_keys.py:7 test_typed_cache uses no oracle
+  - related test tests/test_keys.py:7 test_typed_cache uses weak relational check oracle: self.assertNotIn(pkg.keys.typedkey(1.0), cache); misses: assertion too weak to tell the old behavior from the new
 
 Weakness
-  - `test_typed_cache in tests/test_keys.py` already checks returned keys for membership. Run the test against the change to see whether it already fails
-
-Next step
-  Python preview: run the existing membership test `test_typed_cache in tests/test_keys.py` against the change before considering another assertion
+  - `test_typed_cache` already checks the result of `typedkey` against a collection in `self.assertNotIn(pkg.keys.typedkey(1.0), cache)`, but static evidence does not read that membership check as an exact check. Run that test against the change before adding another one
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_unittest_membership_member_return/input --diff <cwd>/fixtures/python_unittest_membership_member_return/diff.patch --mode fast probe:pkg_keys.py:python_preview:28f6ff18
   ripr context --root <cwd>/fixtures/python_unittest_membership_member_return/input --diff <cwd>/fixtures/python_unittest_membership_member_return/diff.patch --mode fast --at probe:pkg_keys.py:python_preview:28f6ff18
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
