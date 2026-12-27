@@ -535,6 +535,64 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
             ],
         ),
         (
+            "a caller with a typed call of its helper",
+            &BLOCK,
+            "import { f } from \"./m\";\n",
+            "",
+            vec![
+                (
+                    "src/g.ts",
+                    "import { f } from \"./m\";\nimport { limit } from \"./limit\";\nexport function g(n: number) { return limit<number>(f(n)); }\n",
+                ),
+                (
+                    "src/g.test.ts",
+                    "import { it } from \"vitest\";\nimport { g } from \"./g\";\nit(\"b\", () => {\n  g(3);\n});\n",
+                ),
+            ],
+        ),
+        (
+            "a caller that takes the value apart",
+            &BLOCK,
+            "import { f } from \"./m\";\n",
+            "",
+            vec![
+                (
+                    "src/g.ts",
+                    "import { f } from \"./m\";\nexport function g(n: number) { const { a }: any = f(n); return a; }\n",
+                ),
+                (
+                    "src/g.test.ts",
+                    "import { it } from \"vitest\";\nimport { g } from \"./g\";\nit(\"b\", () => {\n  g(3);\n});\n",
+                ),
+            ],
+        ),
+        (
+            "a path that the test completes",
+            &BLOCK,
+            "import { f } from \"./m\";\n",
+            "",
+            vec![
+                (
+                    "src/g.ts",
+                    "import { f } from \"./m\";\nexport function g(n: number) { return f(n) + 1; }\n",
+                ),
+                (
+                    "src/g.test.ts",
+                    "import { expect, it } from \"vitest\";\nit(\"b\", async () => { const n = \"g\"; const m = await import(`./${n}`); expect(m[n](3)).toBe(7); });\n",
+                ),
+            ],
+        ),
+        (
+            "a caller in a frozen export",
+            &FACTOR,
+            "import { f } from \"./m\";\nconst { g } = require(\"./g\");\n",
+            "it(\"b\", () => { expect(g(3)).toBe(7); });\n",
+            vec![(
+                "src/g.js",
+                "const { f } = require(\"./m\");\nmodule.exports = Object.freeze({ g: (n) => f(n) + 1 });\n",
+            )],
+        ),
+        (
             "a directory that ends in a slash",
             &FACTOR,
             "import { f } from \"./m\";\nimport { g } from \"./lib/\";\n",
@@ -917,6 +975,14 @@ fn a_caller_no_test_runs_is_no_reason_to_keep_credit() -> Result<(), String> {
                     "import { expect, it } from \"vitest\";\nimport { g } from \"./g\";\nit(\"g\", () => {\n  g(5);\n  expect(1 + 1).toBe(2);\n});\n",
                 ),
             ],
+        ),
+        (
+            "a test that loads data and speaks of imports",
+            "",
+            vec![(
+                "src/h.test.ts",
+                "import path from \"node:path\";\nimport { expect, it } from \"vitest\";\n// we cannot require(esm) here\nit(\"rejects import() calls\", () => { expect(require(path.join(__dirname, \"a.json\"))).toEqual({}); });\n",
+            )],
         ),
         (
             "a test that runs the caller twice without semicolons",

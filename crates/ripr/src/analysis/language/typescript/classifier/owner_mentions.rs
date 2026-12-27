@@ -150,23 +150,28 @@ pub(super) fn another_test_may_run_owner(
     })
 }
 
-/// `` import(`./${name}`) ``, `require("./" + name)`: a load whose argument is
-/// more than one plain text.
+/// `` import(`./${name}`) ``, `require("./" + name)`: a relative load that may
+/// be of any file. Data is no code, and a path with no quoted start is not
+/// followed.
 fn loads_a_worked_out_path(source: &str) -> bool {
+    if !source.contains("import(") && !source.contains("require(") {
+        return false;
+    }
+    let code = ts_mask_keeping_byte_offsets(source);
     ["import(", "require("].iter().any(|call| {
-        source.match_indices(call).any(|(at, _)| {
+        code.match_indices(call).any(|(at, _)| {
             let argument = source.get(at + call.len()..).unwrap_or_default();
             let argument = argument.trim_start();
-            let Some(quote) = argument
-                .chars()
-                .next()
-                .filter(|c| matches!(c, '\'' | '"' | '`'))
-            else {
-                return true;
-            };
-            let path = argument.get(1..).and_then(|text| text.split_once(quote));
-            path.is_none_or(|(path, rest)| {
-                quote == '`' && path.contains("${") || !rest.trim_start().starts_with([')', ','])
+            ['\'', '"', '`'].into_iter().any(|quote| {
+                argument
+                    .strip_prefix(quote)
+                    .and_then(|text| text.split_once(quote))
+                    .is_some_and(|(path, rest)| {
+                        path.starts_with('.')
+                            && !path.ends_with(".json")
+                            && (quote == '`' && path.contains("${")
+                                || rest.trim_start().starts_with('+'))
+                    })
             })
         })
     })
@@ -275,9 +280,16 @@ fn replaces_module(
     sources: &HashMap<PathBuf, String>,
     a_caller_requires: bool,
 ) -> bool {
-    if ["Actual", "Original", "nmock", "resetModules", "__mocks__"]
-        .iter()
-        .any(|word| source.contains(word))
+    if [
+        "Actual",
+        "Original",
+        "nmock",
+        "resetModules",
+        "dontMock",
+        "__mocks__",
+    ]
+    .iter()
+    .any(|word| source.contains(word))
     {
         return false;
     }

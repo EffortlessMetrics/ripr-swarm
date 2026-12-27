@@ -4269,7 +4269,9 @@ that function on the inputs that the related assertions write. The finding reads
   without a name (`app.get("/", () => f(1))`) counts for every test that loads
   it. Those test files do not use such a name outside a judged expression
   either. No test file loads a file that discovery leaves out, such as a
-  build. Not followed are an alias that only a
+  build, or a relative path that it completes as it runs
+  (`` import(`./${name}`) ``). Not followed is a path with no quoted start
+  (`require(file)`). Not followed are an alias that only a
   Vite or Vitest configuration gives, a directory whose `package.json` names an
   entry other than its index file, a global set by a file no test loads by
   path, and a whole module handed on by CommonJS (`module.exports =

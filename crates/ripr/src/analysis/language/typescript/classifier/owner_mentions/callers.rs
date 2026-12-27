@@ -194,7 +194,15 @@ impl<'a> Text<'a> {
                 let after = code.get(at + 1..).unwrap_or_default().trim_start();
                 let (before, word) = word_before(at);
                 match found {
-                    "(" if word.is_empty() => !before.ends_with([')', ']', '.', '}']),
+                    // Brackets that group. `h<T>(..)` and `h!(..)` call.
+                    "(" if word.is_empty() => {
+                        before.is_empty()
+                            || before.ends_with("=>")
+                            || before.ends_with([
+                                '(', ',', ';', '{', '=', ':', '?', '&', '|', '+', '-', '*', '/',
+                                '%',
+                            ])
+                    }
                     "(" => {
                         names.contains(word)
                             || matches!(word, "function" | "async" | "return" | "if" | "require")
@@ -205,7 +213,9 @@ impl<'a> Text<'a> {
                         matches!(word, "module" | "exports")
                             || word.starts_with(|c: char| c.is_ascii_digit())
                     }
-                    // `const { a } = f(1)` fails on a missing value.
+                    // `const { a } = f(1)` fails on a missing value, and
+                    // so does `const { a }: T = f(1)`.
+                    _ if after.starts_with(':') => false,
                     _ => after
                         .strip_prefix('=')
                         .is_none_or(|value| value.trim_start().starts_with("require(")),
@@ -788,6 +798,22 @@ fn declaration_around(code: &str, at: usize) -> Around {
 /// when no object literal is assigned.
 fn exported_object(assigned: &str) -> Option<Around> {
     let literal = assigned.trim_start().strip_prefix('=')?;
+    // `Object.freeze({ g: .. })` and `exports = { g: .. }` also give names.
+    let wrapper = first_word(literal).unwrap_or_default();
+    let wrapped = literal
+        .trim_start()
+        .get(wrapper.len()..)
+        .unwrap_or_default();
+    let wrapped = wrapped.trim_start();
+    if !matches!(
+        wrapper.as_str(),
+        "" | "function" | "class" | "async" | "new"
+    ) && wrapped.starts_with(['.', '(', '='])
+        && !wrapped.starts_with("=>")
+        && wrapped.contains('{')
+    {
+        return Some(Around::Unnamed);
+    }
     let inside = literal.trim_start().strip_prefix('{')?;
     let mut depth = 0usize;
     let mut start = 0;
