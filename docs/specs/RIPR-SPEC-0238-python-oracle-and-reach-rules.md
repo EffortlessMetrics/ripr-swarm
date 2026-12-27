@@ -327,7 +327,31 @@ one changed raise only (#12952); the general class-only table row stays weak.
    hash(Ver("1.0"))` with `v = Ver("1.0")` relates `__hash__` to itself and
    is weak, while `hash(Ver("1.0")) == hash(("1", "0"))` and
    `len(cache) == len(expected)` over a plain list keep their credit
-   (#17849). Known limits, all keeping credit rather
+   (#17849). A method call on an instance resolves the same way when
+   the receiver is a workspace class constructed inline (`K().size()`) or a
+   name whose every binding is one whole construction of it (`k = K()` then
+   `k.size()`), and that class is the only workspace definition of a
+   callable of that name: `expected = k.size()` then
+   `assert k.size() == expected` is weak. The class name must reach the
+   test through one import of the owner's own module (`from ver import K`,
+   `import ver` then `ver.K()`) and be bound or defined by nothing else in
+   the test file nor be a test parameter; the method must directly follow the construction; and the
+   receiver name must be no test parameter, share no line of the file with
+   a walrus, `global`, `nonlocal`, `case`, `as`, `for`, `import` or `del`,
+   and be used by the test for nothing but its construction and calls of
+   that method. Such a proven call relates only to another proven call of
+   the same method, never to a call resolved by name alone. So a reference
+   of the same name (`statistics.mean(..)`, `REF.mean()`, a class the test
+   file defines, a same-named class of another module), a method of an
+   attribute (`K().log.count(1)`), a before-and-after comparison around a
+   mutation the test writes through the receiver (`before = s.count();
+   s.push(1)`), and a
+   receiver the test did not build from the class keep their credit
+   (#21738). A method that mutates its own receiver, or a mutation through an
+   object handed to the constructor, is still read as relational, as the
+   same function comparison is. Residual credit kept by these guards: inherited methods, a
+   receiver from a fixture, a method name several classes define, and a
+   forwarder to the method. Known limits, all keeping credit rather
    than demoting: bindings and forwarder bodies are followed to a fixed depth
    of four; a test file that does not parse contributes no bindings; owner
    matching is by name, so same-named methods of different classes reached
@@ -3631,6 +3655,34 @@ mutant calibrates the rule; ripr reports only the static shape.
     values, configured plugins, uncertain fixture registrations, rebound
     owner names and non-discriminating absent-key pins keep
     the imported-name limitation.
+
+37. **An edit that every tested call answers alike is not credited**
+    (#21137). When a one-line edit of a module-level, undecorated function
+    would be `exposed`, ripr runs every call the related tests make on both
+    versions. When it has read every call and each returns the same value both
+    times, no assertion on a result can notice the edit. The finding is then
+    `weakly_exposed`, provided some other input does tell the versions apart. So `max(n, 0)` made `max(n, 1)` is not credited by
+    `assert f(5) == 5` alone, and is by `assert f(-1) == 0` beside it, in the
+    same test or another. The same holds for a comparison of a computed value
+    (`x + 1 > 1000` made `x + 1 >= 1000`), a condition with `and` or `or`, and a
+    changed default. The message names one call with its value, and asks for a
+    nearby input that returned two different values. When ripr finds no such
+    input, as for `a * b` made `b * a` or `sum(n)` made `sum(n, 0)`, the credit
+    stays: the edit may change no result, and then no test could notice it.
+
+    The function's assignments, `if` statements and expressions over numbers,
+    ASCII text, lists, tuples and dicts are run, with calls of plain functions of
+    its module. The credit stays when any call, argument or statement is not read
+    (a loop of the function, a list or dict of its module, a method, an imported
+    call), when the function may be reached another way (a
+    helper, a fixture, a module-level call, another function of its module), when
+    a test or another module may replace a name the function reads
+    (`demo.LIMIT = 3`), and when a test could tell
+    equal values apart: `2` and `2.0` are one value only to `==`, and a list and
+    its copy only where the test does nothing but compare. A rewrite that keeps
+    a comparison on every integer (`x >= 3` made `x > 2`) follows the pinned-bound
+    rule of RIPR-SPEC-0028 instead. The tests are
+    `crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs`.
 
 ### Verdict ladder
 

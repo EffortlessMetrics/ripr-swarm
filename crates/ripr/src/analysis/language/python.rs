@@ -375,6 +375,7 @@ mod type_guard;
 mod uncredited_bool_boundary;
 mod unevaluated_expression;
 mod verify_interpreter;
+mod version_run;
 mod wrapped_call;
 use classify::{PythonNoBehaviorContext, classify_change_with_value_origins};
 #[cfg(test)]
@@ -3315,10 +3316,11 @@ impl PythonAdapter {
             &findings,
             |path| workspace_read.sources.get(path).map(String::as_str),
         )?);
+        let consumed_sources = workspace_read.consumed;
         let facts = (
             all_tests,
             all_owners,
-            workspace_read,
+            workspace_read.sources,
             foreign_prior_by_file,
             fixture_defs_by_file,
             fixture_side_by_file,
@@ -3370,7 +3372,7 @@ impl PythonAdapter {
             skipped_files,
             limitations,
             rust_diagnostic_origins: Default::default(),
-            rust_consumed_sources: Default::default(),
+            rust_consumed_sources: consumed_sources,
             preview_fact_cache: fact_cache_stats,
             owner_opt_outs: Vec::new(),
         })
@@ -3677,6 +3679,8 @@ mod loop_walk_tests;
 mod overload_stub_tests;
 #[cfg(test)]
 mod range_activation_tests;
+#[cfg(test)]
+mod receiver_field_tests;
 #[cfg(test)]
 mod replaced_checks_tests;
 #[cfg(test)]
