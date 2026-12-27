@@ -1456,20 +1456,24 @@ helper right below the function. A tail expression replaced by a call to a new
 helper that holds it keeps its own rule (#17432).
 
 An added line that only opens a container whose contents carry their own probes
-seeds none (#22053, #22051). There are two:
+gets no finding for its opening text (#22053, #22051). There are two:
 
 - the header of an inherent `impl` block with no attribute but doc comments,
   when every line of the block is added;
 - the opening line of a `match` whose scrutinee only names a value (a path or a
   field read, behind `&`, `*` or parentheses), when every line of the enclosing
-  function is added and no removed line of the file declares a function of that
-  name.
+  function is added and the old file declares no function of that name. Git can
+  match an edited function's old text with a copy beside it, so an added
+  function is not new when its name was there.
 
 In both, each item or arm must hold a probe that stays, the opening brace must
 end its line, and a blank line or a lone closer may read as unchanged. The file
 must parse. An `impl Trait for V {` header, a scrutinee that computes something
-and an opening line with an old text keep their probes. A function moved from
-another file with its scrutinee edited on the way reads as a new function here.
+and an opening line with an old text keep their probes, and so does a larger
+expression that starts on the line: the `?`, comparison or call after the last
+arm is no arm's finding. A function that was renamed, or moved from another
+file, with its scrutinee edited on the way reads as a new function here; its old
+lines are still reported as removed.
 
 A changed line that opens with the `impl` keyword (optionally `unsafe`) and holds
 no body brace, `;` or `fn ` is the first line of a rustfmt-wrapped `impl` header

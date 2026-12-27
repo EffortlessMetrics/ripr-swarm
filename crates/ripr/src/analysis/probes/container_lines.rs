@@ -13,14 +13,22 @@
 //!
 //! - `impl Trait for V {`, which can change which code an unchanged call runs;
 //! - a block or function that holds an unchanged line, so existing code was
-//!   wrapped or edited, and a function whose name a removed line also
-//!   declares, since a moved function can be edited on the way;
-//! - a scrutinee that computes something (`match self.size / 2 {`), a line
-//!   with an old text, and a line that holds anything else.
+//!   wrapped or edited;
+//! - a `match` in a function whose name the old file already declares. Git can
+//!   match an edited function's old text with a copy beside it, and the edited
+//!   one then reads as wholly added;
+//! - a scrutinee that computes something (`match self.size / 2 {`), and a line
+//!   with an old text.
+//!
+//! Only the finding on the opening text itself goes. A finding on a larger
+//! expression that starts or continues on the line (`match k { .. }?`,
+//! `match k { .. } > n`, `let`, `return`) is about what happens around the
+//! arms, and stays.
 
 use super::SeededProbe;
-use crate::analysis::diff::ChangedFile;
+use crate::analysis::diff::{ChangedFile, reconstruct_old_source};
 use crate::analysis::syntax::parse_clean_source_file;
+use crate::domain::ProbeFamily;
 use ra_ap_syntax::ast::{HasAttrs, HasName};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, ast};
 use std::collections::BTreeSet;
@@ -28,6 +36,8 @@ use std::collections::BTreeSet;
 /// One opening line and the 1-based line ranges its contents fill.
 struct Opener {
     lines: std::ops::RangeInclusive<usize>,
+    /// The opening text without its brace or any whitespace.
+    text: String,
     contents: Vec<std::ops::RangeInclusive<usize>>,
 }
 
@@ -47,10 +57,13 @@ pub(super) fn drop_container_line_probes(
     if !probes.iter().any(opens_container) {
         return;
     }
-    let Some(parse) = parse_clean_source_file(source) else {
+    let (Some(parse), Some(old_source)) = (
+        parse_clean_source_file(source),
+        reconstruct_old_source(source, changed),
+    ) else {
         return;
     };
-    let file = Source::new(changed, source);
+    let file = Source::new(changed, source, declared_functions(&old_source));
     let openers = parse
         .tree()
         .syntax()
@@ -69,7 +82,10 @@ pub(super) fn drop_container_line_probes(
         openers
             .iter()
             .filter(|_| !old_text && opens_container(seeded))
-            .find(|opener| opener.lines.contains(&probe.location.line))
+            .find(|opener| {
+                opener.lines.contains(&probe.location.line)
+                    && opener.covers(&probe.expression, &probe.family)
+            })
     };
     // Contents count only the probes that stay, so an arm that holds nothing
     // but another opening line does not vouch for its own.
@@ -94,18 +110,53 @@ pub(super) fn drop_container_line_probes(
     probes.retain(|_| keep.next().unwrap_or(true));
 }
 
+impl Opener {
+    /// Whether a probe is about the opening text and nothing after it. A
+    /// header wrapped over several lines is probed line by line.
+    fn covers(&self, expression: &str, family: &ProbeFamily) -> bool {
+        let opening = without_whitespace(expression);
+        let opening = opening.strip_suffix('{').unwrap_or(&opening);
+        match family {
+            ProbeFamily::MatchArm => self.text == opening,
+            ProbeFamily::StaticUnknown => self.text.starts_with(opening),
+            _ => false,
+        }
+    }
+}
+
+fn without_whitespace(text: &str) -> String {
+    text.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// The names that follow `fn` in `source`, comments and strings included: a
+/// name too many only keeps a finding.
+fn declared_functions(source: &str) -> BTreeSet<&str> {
+    let words = source
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>();
+    words
+        .windows(2)
+        .filter_map(|pair| match pair {
+            ["fn", name] => Some(*name),
+            _ => None,
+        })
+        .collect()
+}
+
 struct Source<'a> {
-    changed: &'a ChangedFile,
     text: &'a str,
+    /// Every function name the old file declares.
+    old_functions: BTreeSet<&'a str>,
     line_starts: Vec<usize>,
     added: BTreeSet<usize>,
 }
 
 impl<'a> Source<'a> {
-    fn new(changed: &'a ChangedFile, text: &'a str) -> Self {
+    fn new(changed: &ChangedFile, text: &'a str, old_functions: BTreeSet<&'a str>) -> Self {
         Self {
-            changed,
             text,
+            old_functions,
             line_starts: std::iter::once(0)
                 .chain(text.match_indices('\n').map(|(at, _)| at + 1))
                 .collect(),
@@ -158,7 +209,7 @@ impl<'a> Source<'a> {
         })
     }
 
-    /// The lines from `from` through the opening brace of `body`, when the
+    /// The lines from the byte `from` through the opening brace of `body`, when the
     /// brace ends its line and the contents start below it.
     fn opening_lines(
         &self,
@@ -172,8 +223,10 @@ impl<'a> Source<'a> {
         let last = self.line_of(brace.text_range().start().into());
         let ends_line = self.line_text(last).ends_with('{');
         let below = contents.iter().all(|lines| *lines.start() > last);
+        let opening = self.text.get(from..brace.text_range().start().into())?;
         (ends_line && below).then_some(Opener {
-            lines: from..=last,
+            lines: self.line_of(from)..=last,
+            text: without_whitespace(opening),
             contents,
         })
     }
@@ -187,7 +240,12 @@ impl<'a> Source<'a> {
         if item.trait_().is_some() || !documented_only || !self.is_added(item.syntax()) {
             return None;
         }
-        let from = self.line_of(item.impl_token()?.text_range().start().into());
+        let from = item
+            .unsafe_token()
+            .or_else(|| item.impl_token())?
+            .text_range()
+            .start()
+            .into();
         let items = item.assoc_item_list()?;
         let contents = items
             .assoc_items()
@@ -202,25 +260,13 @@ impl<'a> Source<'a> {
         }
         let function = item.syntax().ancestors().find_map(ast::Fn::cast)?;
         let name = function.name()?.text().to_string();
-        if !self.is_added(function.syntax()) || self.removes_function(&name) {
+        if !self.is_added(function.syntax()) || self.old_functions.contains(name.as_str()) {
             return None;
         }
-        let from = self.line_of(item.match_token()?.text_range().start().into());
+        let from = item.match_token()?.text_range().start().into();
         let arms = item.match_arm_list()?;
         let contents = arms.arms().map(|arm| self.lines(arm.syntax())).collect();
         self.opening_lines(from, arms.syntax(), contents)
-    }
-
-    fn removes_function(&self, name: &str) -> bool {
-        self.changed.removed_lines.iter().any(|line| {
-            let mut words = line
-                .text
-                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-                .filter(|word| !word.is_empty())
-                .skip_while(|word| *word != "fn");
-            words.next();
-            words.next() == Some(name)
-        })
     }
 }
 

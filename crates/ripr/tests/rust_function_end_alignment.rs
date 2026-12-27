@@ -315,3 +315,59 @@ fn an_opening_line_that_can_change_a_result_is_still_reported() -> Result<(), St
     let wrapped = "pub struct A;\nimpl A {\npub fn go(a: u8) -> u8 {\n    a + 1\n}\n}\n";
     assert_reports(free, wrapped, 2)
 }
+
+/// Controls: what happens after the last arm is no arm's finding. Each line
+/// here opens a `match` that something else continues.
+#[test]
+fn a_finding_on_what_follows_the_arms_is_kept() -> Result<(), String> {
+    let base =
+        "fn pa(s: &str) -> Result<u8, String> {\n    s.parse().map_err(|_| s.to_string())\n}\n";
+    for (added, kept) in [
+        (
+            "pub fn f(k: bool, s: &str) -> Result<u8, String> {\n    let v = match k {\n        true => pa(s),\n        false => pa(\"4\"),\n    }?;\n    Ok(v)\n}\n",
+            "}?",
+        ),
+        (
+            "pub fn f(k: u8, n: u8) -> bool {\n    let over = match k {\n        0 => 10,\n        _ => 20,\n    } >= n;\n    over\n}\n",
+            "} >= n",
+        ),
+        (
+            "pub fn f(k: u8, a: &mut Vec<u8>, b: &mut Vec<u8>) -> u8 {\n    match k {\n        0 => a,\n        _ => b,\n    }.push(k);\n    k\n}\n",
+            "}.push(k)",
+        ),
+    ] {
+        let found = checked(base, &format!("{base}{added}"))?.probes;
+        if !found
+            .iter()
+            .any(|(line, text)| *line == 5 && text.contains(kept))
+        {
+            return Err(format!("no finding holds `{kept}`: {found:?}"));
+        }
+        if found.iter().any(|(_, text)| text == "match k") {
+            return Err(format!("the opening line itself is reported: {found:?}"));
+        }
+    }
+    Ok(())
+}
+
+/// Control: `A::code` was edited and copied to `B`. Git matches the old text
+/// with the copy, so the edited one reads as wholly added.
+#[test]
+fn an_edited_method_with_a_copy_beside_it_keeps_its_match() -> Result<(), String> {
+    let method = |owner: &str, name: &str| {
+        format!(
+            "impl {owner} {{\n    pub fn code(a: u8, b: u8) -> u8 {{\n        match {name} {{\n            0 => 1,\n            _ => 2,\n        }}\n    }}\n}}\n"
+        )
+    };
+    let types = "pub struct A;\npub struct B;\n";
+    let before = format!("{types}{}", method("A", "a"));
+    let after = format!("{types}{}\n{}", method("B", "a"), method("A", "b"));
+    let found = checked(&before, &after)?;
+    if !found.added.contains(&14) || !found.probes.contains(&(14, "match b".to_string())) {
+        return Err(format!(
+            "added {:?}, probes {:?}",
+            found.added, found.probes
+        ));
+    }
+    Ok(())
+}
