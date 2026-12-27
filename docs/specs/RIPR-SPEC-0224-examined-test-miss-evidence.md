@@ -716,13 +716,14 @@ finding only when all of these hold:
   function that takes an argument or as a method of a class with no base, and
   has no decorator but `staticmethod` or `classmethod`; the statement is not
   in a `with`, a `try` body or a `finally`;
-- the check fails on the code before the edit. The edit changes only an
-  existing `raise` and a text it reads from a local, so an input that reaches
+- the check fails on the code before the edit. In production Python the
+  edit changes only an existing `raise`, a text it reads from a local and an
+  added import, so an input that reaches
   it now reached the old one. The old exception was an untouched builtin that
   the new class does not cover, or that showed other literal text. The message
-  stands in no other place in the workspace's Python files. An added `raise`
-  or a changed condition refuses: Python or a helper may have raised the same
-  error for that input;
+  stands in no other place in the workspace's Python files. An added `raise`,
+  a changed condition or any other production edit refuses: Python or a helper
+  may have raised the same error for that input;
 - no test ripr can read checks it already. Every use of the owner, and of each
   function that uses it, is a plain call outside `try`, `with`, `lambda` and
   nested definitions, in an undecorated function that takes an argument, is
@@ -736,7 +737,7 @@ finding only when all of these hold:
   how pytest runs one;
 - the workspace was read to the end, and each Python file left out of it
   (generated, vendored, ignored or excluded) is no test and does not name the
-  owner.
+  owner, and none is a script without `.py`.
 
 Two things stay outside this rule. A check in a file that is not Python, such
 as a doctest in a README, is not seen. And ripr refuses a raise that visibly

@@ -2639,6 +2639,7 @@ impl PythonAdapter {
                 .iter()
                 .filter(|changed| matches!(route(&changed.path), Some(LanguageId::Python)))
                 .count();
+        let unnamed_uses = new_error_test::UnnamedUses::default();
         for changed in python_changed_files {
             if absent_changed_paths.contains(&normalized_path(&changed.path)) {
                 any_non_evidence_file = true;
@@ -3072,6 +3073,7 @@ impl PythonAdapter {
                                 tests: &all_tests,
                                 sources: &workspace_read.sources,
                                 root: &options.root,
+                                unnamed_uses: &unnamed_uses,
                                 workspace_incomplete,
                             },
                         );

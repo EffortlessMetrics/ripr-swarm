@@ -16,6 +16,7 @@ use super::super::source_utils::{
     SourceText, is_test_file, line_for_range_end, line_for_range_start,
 };
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -40,13 +41,11 @@ pub(super) fn exception_check_may_exist(
     owner: &Target<'_>,
     root: &Path,
     sources: &HashMap<PathBuf, String>,
+    unnamed: &UnnamedUses,
 ) -> bool {
-    if sources
-        .iter()
-        .any(|(file, source)| changes_how_tests_run(file, source))
-    {
+    let Some(unread) = unnamed.unread_files(root, sources) else {
         return true;
-    }
+    };
     let mut leading: BTreeSet<String> = BTreeSet::from([owner.name.to_string()]);
     let mut frontier = vec![owner.name.to_string()];
     let mut modules: BTreeMap<&Path, Option<Module<'_>>> = BTreeMap::new();
@@ -74,7 +73,36 @@ pub(super) fn exception_check_may_exist(
             }
         }
     }
-    unread_python_may_use(owner.name, root, sources)
+    // Pytest may still run what the analysis left out, so it may not name the
+    // function.
+    unread.iter().any(|file| {
+        std::fs::read(file).map_or(true, |bytes| {
+            mentions_identifier(&String::from_utf8_lossy(&bytes), owner.name)
+        })
+    })
+}
+
+/// What the workspace says about uses that no name shows. It is the same for
+/// every function, so a run reads it once.
+#[derive(Default)]
+pub(in super::super) struct UnnamedUses(OnceCell<Option<Vec<PathBuf>>>);
+
+impl UnnamedUses {
+    /// The Python files that were not analyzed, or `None` when a use may exist
+    /// that names no function.
+    fn unread_files(&self, root: &Path, sources: &HashMap<PathBuf, String>) -> Option<&[PathBuf]> {
+        self.0
+            .get_or_init(|| {
+                let unnamed = sources
+                    .iter()
+                    .any(|(file, source)| changes_how_tests_run(file, source));
+                if unnamed {
+                    return None;
+                }
+                unread_python(root, sources)
+            })
+            .as_deref()
+    }
 }
 
 /// Whether the file finds functions by a name it computes, or can change how a
@@ -101,12 +129,22 @@ fn changes_how_tests_run(file: &Path, source: &str) -> bool {
         .any(|word| arguments_of(source, word).next().is_some())
         // `getattr(value, "name")` writes the name, so the search sees it.
         || arguments_of(source, "getattr").any(|rest| {
-            !rest
-                .split_once(',')
-                .is_some_and(|(_, name)| name.trim_start().starts_with(['"', '\'']))
+            !rest.split_once(',').is_some_and(|(value, name)| {
+                !value.contains(['(', '[', '{', '"', '\'']) && is_one_literal(name)
+            })
         })
-        || arguments_of(source, "import_module")
-            .any(|rest| !rest.trim_start().starts_with(['"', '\'']))
+        || arguments_of(source, "import_module").any(|rest| !is_one_literal(rest))
+}
+
+/// Whether the first argument in `arguments` is one plain string.
+fn is_one_literal(arguments: &str) -> bool {
+    let arguments = arguments.trim_start();
+    arguments
+        .chars()
+        .next()
+        .filter(|quote| matches!(quote, '"' | '\''))
+        .and_then(|quote| arguments.get(1..)?.split_once(quote))
+        .is_some_and(|(_, rest)| rest.trim_start().starts_with([',', ')']))
 }
 
 /// What follows `word(` at each place the whole word stands before a bracket.
@@ -120,26 +158,27 @@ fn arguments_of<'a>(source: &'a str, word: &'a str) -> impl Iterator<Item = &'a 
     })
 }
 
-/// Whether a Python file the analysis left out (generated, vendored, ignored
-/// or excluded by configuration) is a test, or names the function. Pytest may
-/// still run it.
-fn unread_python_may_use(name: &str, root: &Path, sources: &HashMap<PathBuf, String>) -> bool {
+/// The Python files the analysis left out (generated, vendored, ignored or
+/// excluded by configuration), or `None` when one of them is a test or a
+/// script a test could start by its path.
+fn unread_python(root: &Path, sources: &HashMap<PathBuf, String>) -> Option<Vec<PathBuf>> {
+    let mut unread = Vec::new();
     let mut directories = vec![root.to_path_buf()];
     let mut seen = 0;
     while let Some(directory) = directories.pop() {
         let Ok(entries) = std::fs::read_dir(&directory) else {
-            return true;
+            return None;
         };
         for entry in entries {
             seen += 1;
             let Ok(entry) = entry else {
-                return true;
+                return None;
             };
             let Ok(kind) = entry.file_type() else {
-                return true;
+                return None;
             };
             if seen > MAX_ENTRIES {
-                return true;
+                return None;
             }
             let path = entry.path();
             if kind.is_dir() {
@@ -158,27 +197,38 @@ fn unread_python_may_use(name: &str, root: &Path, sources: &HashMap<PathBuf, Str
             }
             // A linked directory may hold tests under another path.
             if kind.is_symlink() && path.is_dir() {
-                return true;
+                return None;
             }
-            let relative = path.strip_prefix(root).unwrap_or(&path);
-            if path.extension().is_none_or(|extension| extension != "py")
-                || sources.contains_key(relative)
-            {
+            let relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
+            match path.extension() {
+                None if starts_python(&path) => return None,
+                Some(extension) if extension == "py" => {}
+                _ => continue,
+            }
+            if sources.contains_key(&relative) {
                 continue;
             }
-            if is_test_source(relative)
-                || std::fs::read(&path).map_or(true, |bytes| {
-                    mentions_identifier(&String::from_utf8_lossy(&bytes), name)
-                })
-            {
-                return true;
+            if is_test_source(&relative) {
+                return None;
             }
+            unread.push(path);
         }
     }
-    false
+    Some(unread)
 }
 
-fn is_test_source(file: &Path) -> bool {
+/// Whether the file is a script that Python runs (`#!/usr/bin/env python3`).
+fn starts_python(path: &Path) -> bool {
+    use std::io::Read;
+    let mut start = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(80).read_to_end(&mut start))
+        .map_or(true, |_| {
+            start.starts_with(b"#!") && String::from_utf8_lossy(&start).contains("python")
+        })
+}
+
+pub(super) fn is_test_source(file: &Path) -> bool {
     is_test_file(file) || file.ends_with("conftest.py")
 }
 
@@ -359,8 +409,7 @@ impl<'a> Module<'a> {
             return None;
         }
         self.every_use_is_a_call(stmt, name, sources)?;
-        let test = self.test_file && own_name.starts_with("test");
-        Some((!test).then(|| own_name.to_string()))
+        Some(Some(own_name.to_string()))
     }
 
     /// `Some` when every mention of `name` in `stmt` is a plain call that

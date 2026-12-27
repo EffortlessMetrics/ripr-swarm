@@ -152,7 +152,7 @@ fn closes(label: &str, case: &Case<'_>, test: &str) -> Result<(), String> {
     let (_guard, root) = repository(case)?;
     let (finding, human) = check(&root)?;
     let card = &finding["python_repair_card"];
-    let expect = |name: &str, found: &serde_json::Value, wanted: &str| {
+    let wants = |name: &str, found: &serde_json::Value, wanted: &str| {
         if found.as_str() == Some(wanted) {
             return Ok(());
         }
@@ -160,10 +160,10 @@ fn closes(label: &str, case: &Case<'_>, test: &str) -> Result<(), String> {
             "{label}: {name} is {found}, not `{wanted}`:\n{finding:#}"
         ))
     };
-    expect("class", &finding["classification"], "weakly_exposed")?;
-    expect("repair_action", &card["repair_action"], "add_new_test")?;
+    wants("class", &finding["classification"], "weakly_exposed")?;
+    wants("repair_action", &card["repair_action"], "add_new_test")?;
     // The new test has no node yet, so the command runs its file.
-    expect(
+    wants(
         "verify command",
         &card["verify"]["command"],
         "python -m pytest tests/test_core.py",
@@ -768,6 +768,25 @@ fn no_start_when_the_way_to_the_raise_changed() -> Result<(), String> {
             guarded(NEW).replace("w < 0", "w < 1"),
         ),
         ("a raise for another Python", version(OLD), version(NEW)),
+        (
+            "a helper that raised the same error before",
+            format!(
+                "def width(w):\n    if w < 0:\n        raise TypeError(\"width is \" + \"below \" + \"zero\")\n    return w\n\n\n{}",
+                guarded(OLD).replace("if w < 0", "if width(w) < 0")
+            ),
+            format!(
+                "def width(w):\n    return w\n\n\n{}",
+                guarded(NEW).replace("if w < 0", "if width(w) < 0")
+            ),
+        ),
+        (
+            "an alias that becomes a class",
+            format!("SizeError = TypeError\n\n\n{}", guarded(NEW)),
+            format!(
+                "class SizeError(TypeError):\n    pass\n\n\n{}",
+                guarded("raise SizeError(\"width is below zero\")")
+            ),
+        ),
     ] {
         refuses_or_silent(
             label,
@@ -786,7 +805,7 @@ fn no_start_when_the_way_to_the_raise_changed() -> Result<(), String> {
 #[test]
 fn no_start_when_something_else_runs_the_function() -> Result<(), String> {
     let low = "import pytest\nfrom shop.core import area\n\n\ndef test_low():\n    with pytest.raises(TypeError):\n        area(-1, 2)\n";
-    let cases: [(&str, &[(&str, &str)]); 10] = [
+    let cases: [(&str, &[(&str, &str)]); 13] = [
         (
             "a renamed fixture",
             &[
@@ -810,6 +829,45 @@ fn no_start_when_something_else_runs_the_function() -> Result<(), String> {
                 (
                     "tests/test_low.py",
                     "import pytest\nfrom shop.core import area\nfrom strict import strict\n\n\n@pytest.mark.parametrize(\"benchmark\", [strict])\ndef test_low(benchmark):\n    benchmark(area, -1, 2)\n",
+                ),
+            ],
+        ),
+        (
+            "a dispatcher that adds a prefix",
+            &[
+                (
+                    "shop/cli.py",
+                    "from shop import core\n\n\ndef dispatch(name, *args):\n    return getattr(core, \"a\" + name)(*args)\n",
+                ),
+                (
+                    "tests/test_low.py",
+                    "import pytest\nfrom shop.cli import dispatch\n\n\ndef test_low():\n    with pytest.raises(TypeError):\n        dispatch(\"rea\", -1, 2)\n",
+                ),
+            ],
+        ),
+        (
+            "a script without an extension",
+            &[
+                (
+                    "bin/size",
+                    "#!/usr/bin/env python3\nimport sys\n\nfrom shop.core import area\n\nprint(area(int(sys.argv[1]), 1))\n",
+                ),
+                (
+                    "tests/test_low.py",
+                    "import subprocess\n\n\ndef test_low():\n    assert subprocess.run([\"bin/size\", \"-1\"]).returncode == 1\n",
+                ),
+            ],
+        ),
+        (
+            "a helper named like a test",
+            &[
+                (
+                    "tests/helpers.py",
+                    "from shop.core import area\n\n\ndef test_area_of(w):\n    return area(w, 2)\n",
+                ),
+                (
+                    "tests/test_low.py",
+                    "import helpers\nimport pytest\n\n\ndef test_low():\n    with pytest.raises(TypeError):\n        helpers.test_area_of(-1)\n",
                 ),
             ],
         ),
