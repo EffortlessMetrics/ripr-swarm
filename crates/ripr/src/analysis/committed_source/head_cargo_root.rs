@@ -247,8 +247,7 @@ fn build(overlay: &CommittedSourceOverlay) -> Option<HeadCargoRoot> {
         .collect::<Option<Vec<_>>>()?;
     if !contents.iter().any(|(path, _)| path == "Cargo.lock")
         && !overlay.entries.contains_key("Cargo.lock")
-        && let Ok(bytes) =
-            crate::bounded_input::read_repository_file_bytes(&root.join("Cargo.lock"))
+        && let Ok(bytes) = crate::bounded_input::read_repository_file_bytes(root.join("Cargo.lock"))
     {
         // A gitignored lockfile is a build input the commit says nothing
         // about, and every other reader uses the one on disk.
@@ -399,7 +398,7 @@ fn make_link(_target: &str, _link: &Path) -> Option<()> {
 fn committed_bytes(overlay: &CommittedSourceOverlay, root: &Path, path: &str) -> Option<Vec<u8>> {
     match overlay.entries.get(path) {
         Some(bytes) => bytes.clone(),
-        None => crate::bounded_input::read_repository_file_bytes(&root.join(path)).ok(),
+        None => crate::bounded_input::read_repository_file_bytes(root.join(path)).ok(),
     }
 }
 

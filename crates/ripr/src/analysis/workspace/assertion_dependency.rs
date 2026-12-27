@@ -847,7 +847,7 @@ fn cargo_probe(
     };
     head.relocate(&mut value);
     serde_json::to_vec(&value)
-        .map_err(|_| MetadataProbeFailure::CaptureRead(std::io::ErrorKind::InvalidData))
+        .map_err(|error| MetadataProbeFailure::CaptureRead(std::io::Error::from(error).kind()))
 }
 
 #[cfg(test)]

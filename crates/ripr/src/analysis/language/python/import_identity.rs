@@ -312,11 +312,7 @@ fn own_or_exact_kind(root: &Path, path: &Path, own: &Path) -> std::io::Result<En
 /// Compiled, alternate-name, unreadable and ambiguous initializers refuse.
 fn source_initializer(root: &Path, directory: &Path) -> Option<bool> {
     let mut source = false;
-    for (count, entry) in read_dir_at(&root.join(directory))
-        .ok()?
-        .into_iter()
-        .enumerate()
-    {
+    for (count, entry) in read_dir_at(&root.join(directory)).ok()?.enumerate() {
         if count >= MAX_DIRECTORY_ENTRIES {
             return None;
         }

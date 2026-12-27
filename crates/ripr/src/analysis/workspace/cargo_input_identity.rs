@@ -172,9 +172,7 @@ fn configuration_table(path: &Path) -> Result<Option<toml::Table>, Unreadable> {
         }
     }
     match read_text_at(path) {
-        Ok(text) if text.len() <= MAX_CONFIG_BYTES => {
-            text.parse().map(Some).map_err(|_| Unreadable)
-        }
+        Ok(text) if text.len() <= MAX_CONFIG_BYTES => text.parse().ok().map(Some).ok_or(Unreadable),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         _ => Err(Unreadable),
     }
