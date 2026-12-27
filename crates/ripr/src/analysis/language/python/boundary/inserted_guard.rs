@@ -30,6 +30,7 @@
 
 mod flow;
 
+use super::super::guard_activation::name_rebound_in_owner;
 use super::guarded_rebinding::owner_function;
 use super::length_boundary::{can_leave, expects_an_exception};
 use super::{
@@ -47,6 +48,7 @@ use crate::analysis::language::python::module_constants::{
 };
 use crate::analysis::language::python::module_parse::parse_module_shared;
 use crate::analysis::language::python::module_value::Value;
+use crate::analysis::language::python::sink_alignment::pattern_binds_name;
 use crate::analysis::language::python::source_utils::SourceText;
 use flow::Shown;
 use rustpython_parser::ast::{self, Expr, ExprContext, Mod, Ranged, Stmt};
@@ -596,9 +598,7 @@ impl<'a> Arm<'a> {
             })
             .collect();
         let next = next.value.as_deref()?;
-        if let Stmt::Return(new) = body
-            && self.text(new.value.as_deref()?) == self.text(next)
-        {
+        if self.returns_alike() || self.returns_empty(body, next, row) {
             return Some((Value::Bool(true), Value::Bool(true)));
         }
         let old = computed(next, &bindings)?;
@@ -616,6 +616,29 @@ impl<'a> Arm<'a> {
             _ => return None,
         };
         Some((new, old))
+    }
+
+    /// Whether the body returns what the next statement returns, word for word.
+    fn returns_alike(&self) -> bool {
+        let value = |stmt: Option<&Stmt>| match stmt {
+            Some(Stmt::Return(found)) => found.value.as_deref().map(|value| self.text(value)),
+            _ => None,
+        };
+        self.found.body.len() == 1
+            && value(self.found.body.first()).is_some_and(|new| value(self.next) == Some(new))
+    }
+
+    /// `return []` above `return items`, for a call that passes no item.
+    fn returns_empty(&self, body: &Stmt, next: &Expr, row: &CallRow) -> bool {
+        let Stmt::Return(new) = body else {
+            return false;
+        };
+        let empty = match new.value.as_deref() {
+            Some(Expr::List(items)) => items.elts.is_empty(),
+            Some(Expr::Tuple(items)) => items.elts.is_empty(),
+            _ => false,
+        };
+        empty && matches!(next, Expr::Name(name) if row.lengths.get(name.id.as_str()) == Some(&0))
     }
 
     /// Whether the call gets different values from the new and the old code.
@@ -654,31 +677,41 @@ impl Shown {
     /// Whether the test that makes the call can see the body run: the result
     /// shows it, or the test asserts on a stored attribute from the call on.
     fn to(&self, row: &CallRow, related: &[PythonRelatedCandidate<'_>]) -> bool {
+        let reads = |line: &str| {
+            self.attributes.iter().any(|attribute| {
+                line.split('.').skip(1).any(|rest| {
+                    rest.strip_prefix(attribute.as_str())
+                        .is_some_and(|rest| !rest.starts_with(is_python_identifier_char))
+                })
+            })
+        };
         self.result
             || calling_tests(row, related).any(|test| {
+                // Brackets an assertion leaves open carry it to the next line.
+                let mut open = 0;
                 test.body_text
                     .lines()
                     .skip(row.line.saturating_sub(test.line))
-                    .filter(|line| {
-                        line.trim_start().starts_with("assert") || line.contains(".assert")
-                    })
                     .any(|line| {
-                        self.attributes.iter().any(|attribute| {
-                            line.split('.').skip(1).any(|rest| {
-                                rest.strip_prefix(attribute.as_str()).is_some_and(|rest| {
-                                    !rest.starts_with(is_python_identifier_char)
-                                })
-                            })
-                        })
+                        if open <= 0
+                            && !line.trim_start().starts_with("assert")
+                            && !line.contains(".assert")
+                        {
+                            return false;
+                        }
+                        open = open.max(0) + line.matches(['(', '[', '{']).count() as i64
+                            - line.matches([')', ']', '}']).count() as i64;
+                        reads(line)
                     })
             })
     }
 }
 
-/// The strict length guard the diff inserts on a line, when the result shows
-/// its body: an input that enters it is all a test needs.
+/// The strict length guard the diff inserts on a line: an input that enters it
+/// is all a test needs.
 pub(super) struct EnteringLength<'a> {
     arm: Arm<'a>,
+    shown: Shown,
 }
 
 impl<'a> EnteringLength<'a> {
@@ -692,12 +725,26 @@ impl<'a> EnteringLength<'a> {
             return None;
         };
         let arm = Arm::of(&module.body, source, owner, line)?;
-        (arm.strict().is_some() && arm.shown().result).then_some(Self { arm })
+        arm.strict()?;
+        let shown = arm.shown();
+        Some(Self { arm, shown })
     }
 
-    /// Whether the call gets the value the old code returned.
-    pub(super) fn same_result(&self, owner: &PythonOwner, row: &CallRow) -> bool {
-        self.arm.tells(owner, row) == Some(false)
+    /// Whether a call that enters the arm gets the value the old code
+    /// returned, or its test cannot see the body.
+    pub(super) fn tells_nothing(
+        &self,
+        owner: &PythonOwner,
+        row: &CallRow,
+        related: &[PythonRelatedCandidate<'_>],
+    ) -> bool {
+        !self.shown.to(row, related) || self.arm.tells(owner, row) == Some(false)
+    }
+
+    /// Whether no length would help: nothing shows the body, or both returns
+    /// are spelled alike.
+    pub(super) fn helps_no_length(&self) -> bool {
+        (!self.shown.result && self.shown.attributes.is_empty()) || self.arm.returns_alike()
     }
 }
 
@@ -864,6 +911,9 @@ pub(in crate::analysis::language::python) fn asked_input(
     };
     let arm = Arm::of(&module.body, source, owner, line)?;
     let strict = arm.strict()?;
+    if hides_a_binding(source, owner, line) {
+        return None;
+    }
     let constants = super::unrebound_constants(owner, related);
     let condition = arm.text(&arm.found.test).to_string();
     let Some(entering) = strict.entering(&constants) else {
@@ -1076,15 +1126,98 @@ impl Verdict {
     }
 }
 
-/// Whether a function binds the parameter `name` nowhere in its body. None of
-/// the text readings of a line (`round(v, 2)`) decides it.
-pub(super) fn never_binds(source: &str, owner: &PythonOwner, name: &str) -> bool {
-    parse_module_shared(&owner.file, source).is_ok_and(|module| {
-        let Mod::Module(module) = module.as_ref() else {
-            return false;
+/// Whether the owner may bind the parameter `name` above the guard on `line`,
+/// from the syntax tree: a line of text neither tells `round(v, 2)` from a
+/// tuple target nor shows a target that spans lines.
+pub(super) fn binds_above(source: &str, owner: &PythonOwner, line: usize, name: &str) -> bool {
+    let Ok(module) = parse_module_shared(&owner.file, source) else {
+        return true;
+    };
+    let Mod::Module(module) = module.as_ref() else {
+        return true;
+    };
+    let text = SourceText::new(source);
+    let mut after = Vec::new();
+    let Some((function, start)) =
+        owner_function(&module.body, source, owner).and_then(|function| {
+            let (found, _) = find_arm(&function.body, line, &text, &mut after)?;
+            Some((function, usize::from(found.test.range().start())))
+        })
+    else {
+        return true;
+    };
+    // A walrus binds wherever it stands.
+    let above = source
+        .get(usize::from(function.range().start())..start)
+        .unwrap_or_default();
+    let mut binds = above.match_indices(":=").any(|(at, _)| {
+        above[..at]
+            .trim_end()
+            .strip_suffix(name)
+            .is_some_and(|before| !before.ends_with(is_python_identifier_char))
+    });
+    // The names a comprehension binds are its own.
+    let mut own = Vec::new();
+    let mut stores = Vec::new();
+    visit_exprs_in_statements(&function.body, &mut |expr| match expr {
+        Expr::ListComp(_) | Expr::SetComp(_) | Expr::DictComp(_) | Expr::GeneratorExp(_) => {
+            own.push(usize::from(expr.range().start())..usize::from(expr.range().end()));
+        }
+        Expr::Name(bound)
+            if bound.id.as_str() == name && !matches!(bound.ctx, ExprContext::Load) =>
+        {
+            stores.push(usize::from(bound.range().start()));
+        }
+        _ => {}
+    });
+    binds |= stores
+        .iter()
+        .any(|at| *at < start && !own.iter().any(|range| range.contains(at)));
+    visit_statements(&function.body, &mut |stmt| {
+        if usize::from(stmt.range().start()) >= start {
+            return;
+        }
+        let alias = |alias: &ast::Alias| {
+            let bound = alias.asname.as_ref().unwrap_or(&alias.name);
+            bound.split('.').next() == Some(name) || bound.as_str() == "*"
         };
-        owner_function(&module.body, source, owner)
-            .and_then(|function| body_bound_names(&function.body))
-            .is_some_and(|names| names.iter().all(|bound| bound != name))
+        binds |= match stmt {
+            Stmt::Try(tried) => tried.handlers.iter().any(|handler| {
+                let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                handler
+                    .name
+                    .as_ref()
+                    .is_some_and(|bound| bound.as_str() == name)
+            }),
+            Stmt::Match(choice) => choice
+                .cases
+                .iter()
+                .any(|case| pattern_binds_name(&case.pattern, name)),
+            Stmt::Import(import) => import.names.iter().any(alias),
+            Stmt::ImportFrom(import) => import.names.iter().any(alias),
+            Stmt::FunctionDef(inner) => inner.name.as_str() == name,
+            Stmt::AsyncFunctionDef(inner) => inner.name.as_str() == name,
+            Stmt::ClassDef(inner) => inner.name.as_str() == name,
+            Stmt::Global(outer) => outer.names.iter().any(|outer| outer.as_str() == name),
+            Stmt::Nonlocal(outer) => outer.names.iter().any(|outer| outer.as_str() == name),
+            _ => false,
+        };
+    });
+    binds
+}
+
+/// Whether the owner binds a parameter the guard on `line` mentions in a way
+/// the line scan (`name_rebound_in_owner`), which the boundary rule goes by,
+/// does not see.
+pub(super) fn hides_a_binding(source: &str, owner: &PythonOwner, line: usize) -> bool {
+    let header = source
+        .lines()
+        .nth(line.saturating_sub(1))
+        .unwrap_or_default();
+    owner.parameters.iter().any(|parameter| {
+        let name = parameter.name.as_str();
+        words(header).any(|word| word == name)
+            && !name_rebound_in_owner(source, owner, name)
+            && binds_above(source, owner, line, name)
     })
 }

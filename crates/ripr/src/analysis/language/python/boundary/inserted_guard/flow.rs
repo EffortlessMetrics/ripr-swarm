@@ -13,6 +13,7 @@
 use crate::analysis::language::python::module_constants::{
     visit_exprs_in_statements, visit_statement_exprs, walk_expr,
 };
+use crate::analysis::language::python::sink_alignment::pattern_binds_name;
 use rustpython_parser::ast::{self, Expr, ExprContext, Ranged, Stmt};
 use std::collections::BTreeSet;
 
@@ -47,6 +48,19 @@ struct Flow<'a> {
     ended: bool,
 }
 
+/// Methods that write a log record and change nothing the function returns.
+const LOGGING: [&str; 9] = [
+    "critical",
+    "debug",
+    "error",
+    "exception",
+    "fatal",
+    "info",
+    "log",
+    "warn",
+    "warning",
+];
+
 /// Runs `body`, then `after`, the blocks a call goes on with, innermost first.
 pub(super) fn shown(source: &str, own: &[String], body: &[Stmt], after: &[&[Stmt]]) -> Shown {
     let mut flow = Flow {
@@ -76,55 +90,108 @@ pub(super) fn shown(source: &str, own: &[String], body: &[Stmt], after: &[&[Stmt
     }
 }
 
-/// The plain name on whose value, or on a part of whose value, an expression
-/// statement calls a method (`items` in `items.append(v)`).
-fn changed_by_method(call: &ast::ExprCall) -> Option<&str> {
-    let Expr::Attribute(method) = call.func.as_ref() else {
-        return None;
-    };
-    let mut holder = method.value.as_ref();
-    loop {
-        holder = match holder {
-            Expr::Subscript(item) => item.value.as_ref(),
-            Expr::Attribute(part) => part.value.as_ref(),
-            Expr::Name(name) if !matches!(name.id.as_str(), "self" | "cls") => {
-                return Some(name.id.as_str());
-            }
-            _ => return None,
-        };
-    }
-}
-
-/// The names, attributes and constant-key items some expressions read.
+/// The names, attributes and constant-key items some expressions read, with
+/// where each is read.
 #[derive(Default)]
 struct Reads {
-    names: Vec<String>,
-    attributes: Vec<String>,
+    names: Vec<(String, usize)>,
+    /// The attribute as written, and the plain name it is an attribute of.
+    attributes: Vec<(String, Option<String>)>,
     items: Vec<(String, String)>,
+    /// Where a comprehension, a `lambda` or a walrus gives a name another
+    /// value.
+    shadows: Vec<(std::ops::Range<usize>, String)>,
 }
 
 impl Reads {
     fn add(&mut self, expr: &Expr, source: &str) {
+        let start = usize::from(expr.range().start());
+        let range = start..usize::from(expr.range().end());
+        let mut comprehension = |generators: &[ast::Comprehension]| {
+            for generator in generators {
+                walk_expr(&generator.target, &mut |target| {
+                    if let Expr::Name(name) = target {
+                        self.shadows.push((range.clone(), name.id.to_string()));
+                    }
+                });
+            }
+        };
         match expr {
+            Expr::ListComp(made) => comprehension(&made.generators),
+            Expr::SetComp(made) => comprehension(&made.generators),
+            Expr::DictComp(made) => comprehension(&made.generators),
+            Expr::GeneratorExp(made) => comprehension(&made.generators),
+            Expr::Lambda(lambda) => {
+                for name in argument_names(&lambda.args) {
+                    self.shadows.push((range.clone(), name));
+                }
+            }
+            Expr::NamedExpr(named) => {
+                if let Expr::Name(name) = named.target.as_ref() {
+                    self.shadows
+                        .push((range.end..usize::MAX, name.id.to_string()));
+                }
+            }
             Expr::Name(name) if matches!(name.ctx, ExprContext::Load) => {
-                self.names.push(name.id.to_string());
+                self.names.push((name.id.to_string(), start));
             }
             Expr::Attribute(read) if matches!(read.ctx, ExprContext::Load) => {
-                self.attributes.push(text(expr, source).to_string());
+                let holder = match read.value.as_ref() {
+                    Expr::Name(name) => Some(name.id.to_string()),
+                    _ => None,
+                };
+                self.attributes
+                    .push((text(expr, source).to_string(), holder));
             }
             Expr::Subscript(item) => {
                 if let Some(Place::Item(name, key)) = item_place(item, source) {
                     self.items.push((name, key));
                 }
             }
+            // `d.get("n")` reads one item.
+            Expr::Call(call) => {
+                if let Expr::Attribute(method) = call.func.as_ref()
+                    && method.attr.as_str() == "get"
+                    && let Expr::Name(name) = method.value.as_ref()
+                    && let Some(key @ Expr::Constant(_)) = call.args.first()
+                {
+                    self.items
+                        .push((name.id.to_string(), key_text(key, source)));
+                }
+            }
             _ => {}
         }
     }
 
+    /// How often the changed value of `name` is mentioned.
+    fn mentions(&self, name: &str) -> usize {
+        self.names
+            .iter()
+            .filter(|(read, at)| {
+                read == name
+                    && !self
+                        .shadows
+                        .iter()
+                        .any(|(range, bound)| bound == name && range.contains(at))
+            })
+            .count()
+    }
+
     fn holds(&self, place: &Place) -> bool {
         match place {
-            Place::Name(name) => self.names.contains(name),
-            Place::Attribute(text) => self.attributes.contains(text),
+            Place::Name(name) => self.mentions(name) > 0,
+            // The attribute, or the object that has it (`return box`).
+            Place::Attribute(text) => {
+                self.attributes.iter().any(|(read, _)| read == text)
+                    || text.split_once('.').is_some_and(|(object, _)| {
+                        let parts = self
+                            .attributes
+                            .iter()
+                            .filter(|(_, holder)| holder.as_deref() == Some(object))
+                            .count();
+                        self.mentions(object) > parts
+                    })
+            }
             // Every mention of `d` other than `d["another key"]`.
             Place::Item(name, key) => {
                 let others = self
@@ -132,10 +199,37 @@ impl Reads {
                     .iter()
                     .filter(|(held, other)| held == name && other != key)
                     .count();
-                self.names.iter().filter(|read| *read == name).count() > others
+                self.mentions(name) > others
             }
         }
     }
+}
+
+fn argument_names(arguments: &ast::Arguments) -> Vec<String> {
+    arguments
+        .posonlyargs
+        .iter()
+        .chain(&arguments.args)
+        .chain(&arguments.kwonlyargs)
+        .map(|argument| argument.def.arg.to_string())
+        .chain(
+            arguments
+                .vararg
+                .iter()
+                .map(|argument| argument.arg.to_string()),
+        )
+        .chain(
+            arguments
+                .kwarg
+                .iter()
+                .map(|argument| argument.arg.to_string()),
+        )
+        .collect()
+}
+
+/// The text of a constant key, with one quote style.
+fn key_text(key: &Expr, source: &str) -> String {
+    text(key, source).replace('"', "'")
 }
 
 fn text<'a>(expr: &Expr, source: &'a str) -> &'a str {
@@ -146,27 +240,36 @@ fn text<'a>(expr: &Expr, source: &'a str) -> &'a str {
 
 fn item_place(item: &ast::ExprSubscript, source: &str) -> Option<Place> {
     match (item.value.as_ref(), item.slice.as_ref()) {
-        (Expr::Name(name), key @ Expr::Constant(_)) => Some(Place::Item(
-            name.id.to_string(),
-            text(key, source).replace('"', "'"),
-        )),
+        (Expr::Name(name), key @ Expr::Constant(_)) => {
+            Some(Place::Item(name.id.to_string(), key_text(key, source)))
+        }
         _ => None,
     }
 }
 
 impl Flow<'_> {
-    fn place(&self, target: &Expr) -> Option<Place> {
+    /// What a store to `target` changes, and whether it replaces all of it.
+    fn place(&self, target: &Expr) -> Option<(Place, bool)> {
         match target {
-            Expr::Name(name) => Some(Place::Name(name.id.to_string())),
-            Expr::Attribute(_) => Some(Place::Attribute(text(target, self.source).to_string())),
-            Expr::Subscript(item) => {
-                item_place(item, self.source).or_else(|| match item.value.as_ref() {
-                    // `d[n] = 0` changes `d`, and binds no known item again.
-                    Expr::Name(name) => Some(Place::Name(name.id.to_string())),
-                    _ => None,
-                })
-            }
+            Expr::Name(name) => Some((Place::Name(name.id.to_string()), true)),
+            Expr::Attribute(_) => Some((
+                Place::Attribute(text(target, self.source).to_string()),
+                true,
+            )),
+            Expr::Subscript(item) => match item_place(item, self.source) {
+                Some(place) => Some((place, true)),
+                // `d[n] = 0` and `d["a"]["b"] = 0` change a part.
+                None => self.place(&item.value).map(|(place, _)| (place, false)),
+            },
             _ => None,
+        }
+    }
+
+    /// Whether a subscript of `target` reads a changed value.
+    fn reads_key(&self, target: &Expr) -> bool {
+        match target {
+            Expr::Subscript(item) => self.reads_expr(&item.slice) || self.reads_key(&item.value),
+            _ => false,
         }
     }
 
@@ -195,19 +298,14 @@ impl Flow<'_> {
             }
             Expr::Starred(starred) => self.bind(&starred.value, changed),
             _ => {
-                let Some(place) = self.place(target) else {
+                let Some((place, whole)) = self.place(target) else {
                     return;
                 };
-                if changed {
+                if changed || self.reads_key(target) {
                     self.changed.insert(place);
                     return;
                 }
-                if let Expr::Subscript(item) = target
-                    && matches!(place, Place::Name(_))
-                {
-                    if self.reads_expr(&item.slice) {
-                        self.changed.insert(place);
-                    }
+                if !whole {
                     return;
                 }
                 if let Place::Name(name) = &place {
@@ -285,18 +383,67 @@ impl Flow<'_> {
         }
     }
 
-    /// `items.append(v)` on one of the function's own names.
+    /// `items.append(v)` or `self.items.append(v)` on a value the function
+    /// holds.
     fn method(&mut self, call: &ast::ExprCall, changed: bool) {
-        if let Some(name) = changed_by_method(call)
-            && self.own.iter().any(|own| own == name)
+        let Expr::Attribute(method) = call.func.as_ref() else {
+            return;
+        };
+        if LOGGING.contains(&method.attr.as_str()) {
+            return;
+        }
+        let mut root = method.value.as_ref();
+        loop {
+            root = match root {
+                Expr::Subscript(item) => item.value.as_ref(),
+                Expr::Attribute(part) => part.value.as_ref(),
+                _ => break,
+            };
+        }
+        let Expr::Name(name) = root else {
+            return;
+        };
+        // `self.save(n)` calls code of the class, not a method of a value.
+        let of_class = matches!(name.id.as_str(), "self" | "cls")
+            && matches!(method.value.as_ref(), Expr::Name(_));
+        if !of_class
+            && self.own.iter().any(|own| own == name.id.as_str())
             && (changed
                 || call.args.iter().any(|value| self.reads_expr(value))
                 || call
                     .keywords
                     .iter()
                     .any(|word| self.reads_expr(&word.value)))
+            && let Some((place, _)) = self.place(&method.value)
         {
-            self.changed.insert(Place::Name(name.to_string()));
+            self.changed.insert(place);
+        }
+    }
+
+    /// Goes on from every one of `paths` that did not leave.
+    fn join(&mut self, paths: Vec<Self>) {
+        self.changed.clear();
+        self.ended = paths.iter().all(|path| path.ended);
+        for path in paths {
+            self.result |= path.result;
+            self.left.extend(path.left);
+            if !path.ended {
+                self.changed.extend(path.changed);
+            }
+        }
+    }
+
+    /// `(n := 3)` binds as `n = 3` does. The header it stands in is read after
+    /// it, so a mention left of it is not seen.
+    fn walruses(&mut self, stmt: &Stmt) {
+        let mut found = Vec::new();
+        visit_statement_exprs(stmt, &mut |expr| {
+            if let Expr::NamedExpr(named) = expr {
+                found.push((named.target.as_ref().clone(), self.reads_expr(&named.value)));
+            }
+        });
+        for (target, changed) in found {
+            self.bind(&target, changed);
         }
     }
 
@@ -306,6 +453,7 @@ impl Flow<'_> {
             if self.result || self.ended {
                 return;
             }
+            self.walruses(stmt);
             match stmt {
                 Stmt::Return(_) | Stmt::Raise(_) => {
                     self.result = self.reads_all(std::slice::from_ref(stmt));
@@ -325,7 +473,7 @@ impl Flow<'_> {
                 }
                 // The target keeps what it held.
                 Stmt::AugAssign(assign) => {
-                    if self.reads_expr(&assign.value) {
+                    if self.reads_expr(&assign.value) || self.reads_key(&assign.target) {
                         self.bind(&assign.target, true);
                     }
                 }
@@ -349,15 +497,7 @@ impl Flow<'_> {
                     let (mut taken, mut skipped) = (self.clone(), self.clone());
                     taken.rest(&inner.body);
                     skipped.rest(&inner.orelse);
-                    self.result = taken.result || skipped.result;
-                    self.ended = taken.ended && skipped.ended;
-                    self.changed.clear();
-                    for path in [taken, skipped] {
-                        self.left.extend(path.left);
-                        if !path.ended {
-                            self.changed.extend(path.changed);
-                        }
-                    }
+                    self.join(vec![taken, skipped]);
                 }
                 Stmt::With(with) => {
                     self.result = self.reads(|mut visit| visit_statement_exprs(stmt, &mut visit));
@@ -369,14 +509,76 @@ impl Flow<'_> {
                     self.rest(&with.body);
                 }
                 Stmt::Try(tried) => {
-                    self.result = self.reads_all(&tried.orelse)
-                        || self.reads_all(&tried.finalbody)
-                        || tried.handlers.iter().any(|handler| {
+                    let mut body = self.clone();
+                    body.rest(&tried.body);
+                    let mut paths: Vec<Self> = tried
+                        .handlers
+                        .iter()
+                        .map(|handler| {
                             let ast::ExceptHandler::ExceptHandler(handler) = handler;
-                            self.reads_all(&handler.body)
-                        });
-                    self.rest(&tried.body);
-                    self.ended &= tried.handlers.is_empty();
+                            // From the end of the body: what it bound first
+                            // is taken as bound.
+                            let mut path = body.clone();
+                            path.ended = false;
+                            path.rest(&handler.body);
+                            path
+                        })
+                        .collect();
+                    body.rest(&tried.orelse);
+                    paths.push(body);
+                    let leaving: BTreeSet<Place> = paths
+                        .iter()
+                        .flat_map(|path| path.changed.iter().cloned())
+                        .collect();
+                    self.join(paths);
+                    // `finally` runs on the way out too.
+                    let ended = self.ended;
+                    if ended {
+                        self.changed = leaving;
+                        self.ended = false;
+                    }
+                    self.rest(&tried.finalbody);
+                    self.ended |= ended;
+                }
+                Stmt::Match(choice) => {
+                    if self.reads_expr(&choice.subject) {
+                        self.result = true;
+                        return;
+                    }
+                    let mut paths: Vec<Self> = choice
+                        .cases
+                        .iter()
+                        .map(|case| {
+                            let mut path = self.clone();
+                            path.changed.retain(|place| match place {
+                                Place::Name(name) => !pattern_binds_name(&case.pattern, name),
+                                _ => true,
+                            });
+                            path.result = case
+                                .guard
+                                .as_ref()
+                                .is_some_and(|guard| path.reads_expr(guard));
+                            path.rest(&case.body);
+                            path
+                        })
+                        .collect();
+                    paths.push(self.clone());
+                    self.join(paths);
+                }
+                // A nested function that uses the value carries it on to
+                // where it is called for a result.
+                Stmt::FunctionDef(function) => {
+                    let mut inner = self.clone();
+                    let bound = argument_names(&function.args);
+                    inner.changed.retain(|place| match place {
+                        Place::Name(name) => !bound.contains(name),
+                        _ => true,
+                    });
+                    let before = inner.changed.clone();
+                    inner.rest(&function.body);
+                    if inner.result || !inner.changed.is_subset(&before) {
+                        self.changed.insert(Place::Name(function.name.to_string()));
+                    }
                 }
                 // The body may not run, so it binds nothing for good.
                 Stmt::For(repeated) => {
@@ -395,16 +597,20 @@ impl Flow<'_> {
     }
 
     fn repeat(&mut self, target: Option<&Expr>, body: &[Stmt]) {
-        // Twice: a value one round computes is read by the next.
-        for _ in 0..2 {
+        // A value one round computes is read by the next.
+        loop {
             let mut round = self.clone();
             if let Some(target) = target {
                 round.bind(target, false);
             }
             round.rest(body);
+            let known = self.changed.len();
             self.result |= round.result;
             self.left.extend(round.left);
             self.changed.extend(round.changed);
+            if self.result || self.changed.len() == known {
+                return;
+            }
         }
     }
 }

@@ -751,3 +751,147 @@ fn a_guard_over_moved_code_keeps_the_boundary() -> Result<(), String> {
     assert_eq!(read(&past), weak("count == 0"), "{}", past["missing"]);
     Ok(())
 }
+
+/// Each continuation reads the name `low` without using the value the guard
+/// gave it.
+#[test]
+fn a_mention_that_does_not_use_the_value_earns_no_credit() -> Result<(), String> {
+    for rest in [
+        "try:\n    return 2\nexcept TypeError:\n    print(low)\n    raise",
+        "try:\n    count += 1\nfinally:\n    print(low)\nreturn 2",
+        "try:\n    count += 1\nfinally:\n    low = 2\nreturn low",
+        "try:\n    count += 1\nexcept TypeError:\n    raise\nelse:\n    low = 2\nreturn low",
+        "def show():\n    print(low)\n\nshow()\nreturn 2",
+        "return sum(low for low in [1, 1])",
+        "return sorted([2, 3], key=lambda low: low)[0]",
+        "if (low := 2) > 1:\n    return low\nreturn 2",
+    ] {
+        let edit = Edit {
+            setup: "low = 0",
+            guard: "if count < 0:\n    low = 1",
+            rest,
+            ..PLAIN
+        };
+        edit.reads(rest, "assert pick(-1) == 2", weak(""))?;
+    }
+    let other_key = Edit {
+        setup: "table = {'a': 2}",
+        guard: "if count < 0:\n    table['n'] = 1",
+        rest: "return table.get('a')",
+        ..PLAIN
+    };
+    other_key.reads("another key", "assert pick(-1) == 2", weak(""))?;
+    let logger = Edit {
+        parameters: "count, log=logger",
+        guard: "if count < 0:\n    log.warning('negative')",
+        rest: "return scale(count, log)",
+        ..PLAIN
+    };
+    logger.reads("a logger", "assert pick(-1) == -2", weak(""))
+}
+
+/// A part of a value the function returns is the value.
+#[test]
+fn a_changed_part_of_the_result_shows() -> Result<(), String> {
+    for (setup, guard, rest, wanted) in [
+        (
+            "low = 0\ntable = [2, 2]",
+            "if count < 0:\n    low = 1",
+            "table[low] += 1\nreturn table",
+            "[2, 3]",
+        ),
+        (
+            "table = {'a': {}}",
+            "if count < 0:\n    table['a']['b'] = 1",
+            "return table",
+            "{'a': {'b': 1}}",
+        ),
+        (
+            "table = {'a': []}",
+            "if count < 0:\n    table['a'].append(1)",
+            "return table",
+            "{'a': [1]}",
+        ),
+        (
+            "low = 0\nsize = 1",
+            "if count < 0:\n    low = 1",
+            "try:\n    return low\nfinally:\n    print(size)",
+            "1",
+        ),
+    ] {
+        let edit = Edit {
+            setup,
+            guard,
+            rest,
+            ..PLAIN
+        };
+        let found = edit.finding(&format!("assert pick(-3) == {wanted}"))?;
+        assert_eq!(read(&found).0, "exposed", "{rest}: {}", found["missing"]);
+    }
+    let old = "class Box:\n    def __init__(self):\n        self.items = []\n\n    def pick(self, count):\n        return self.items\n\n\npick = Box().pick\n";
+    let new = "class Box:\n    def __init__(self):\n        self.items = []\n\n    def pick(self, count):\n        if count < 0:\n            self.items.append(count)\n        return self.items\n\n\npick = Box().pick\n";
+    let found = finding(
+        old,
+        new,
+        "from guard import Box\nbox = Box()\nassert box.pick(-1) == [-1]",
+    )?;
+    assert_eq!(read(&found), EXPOSED, "{}", found["missing"]);
+    Ok(())
+}
+
+/// The call's argument is not what the guard compares.
+#[test]
+fn an_operand_rebound_above_the_guard_is_not_the_argument() -> Result<(), String> {
+    for setup in [
+        "size = round(count := count + 5)",
+        "assert (count := count + 5) is not None",
+        "sizes = [(count := item + 5) for item in [count]]",
+        "(\n    count,\n    size,\n) = count + 5, 1",
+        "for (\n    count\n) in [count + 5]:\n    pass",
+        "match [count + 5]:\n    case [count, *_]:\n        pass",
+    ] {
+        let edit = Edit { setup, ..PLAIN };
+        let found = edit.finding("assert pick(-1) == 8")?;
+        assert_ne!(
+            read(&found).1,
+            "count == -1",
+            "{setup}: {}",
+            found["missing"]
+        );
+        let limited = found["activation"].to_string().contains("unresolved")
+            || found.to_string().contains("boundary_activation");
+        assert!(
+            read(&found).0 == "weakly_exposed" || limited,
+            "{setup}: {found}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_length_guard_nothing_shows_names_no_length() -> Result<(), String> {
+    let logs = Edit {
+        parameters: "items",
+        guard: "if len(items) > 3:\n    print('many')",
+        rest: "return 'big'",
+        ..PLAIN
+    };
+    logs.reads("one test", "assert pick([1, 2, 3]) == 'big'", weak(""))?;
+    logs.reads(
+        "both sides",
+        "assert pick([1, 2, 3]) == 'big'\nassert pick([1, 2, 3, 4]) == 'big'",
+        weak(""),
+    )?;
+    let alike = Edit {
+        guard: "if len(items) > 3:\n    return items",
+        rest: "return items",
+        ..logs
+    };
+    alike.reads("alike", "assert pick('abcdef') == 'abcdef'", weak(""))?;
+    let empty = Edit {
+        guard: "if len(items) < 1:\n    return []",
+        rest: "return items",
+        ..logs
+    };
+    empty.reads("no item", "assert pick([]) == []", weak(""))
+}
