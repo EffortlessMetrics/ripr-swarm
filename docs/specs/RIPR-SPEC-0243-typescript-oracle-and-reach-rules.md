@@ -4355,10 +4355,12 @@ body. All of this must be read:
    the values of literals, in property names, and between operators that throw
    on the same operands (`*` and `-`; `<`, `<=`, `>` and `>=`; an equality and
    its negation). The operands of a conditional or logical expression that may
-   be left out are literals;
+   be left out are literals, and where the result is an operand of another
+   operator, they have one type or a name alone makes the choice;
 4. `Response` is the global in the owner's file and in the related test files,
    and other sources use it only as a type, a constructor or for its static
-   methods. No source takes every export of the owner's module, or of a module
+   methods. When the owner writes its body with `JSON`, every source uses that
+   name only for `JSON.stringify` and `JSON.parse` and assigns neither. No source takes every export of the owner's module, or of a module
    that re-exports the owner by name (`export { load } from "./m"`), at once in
    a form the scan recognises (`import * as`, `export *`, `require`,
    `import(..)`, `importActual`, `import.meta.glob`), whether by its path, by

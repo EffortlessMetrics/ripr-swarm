@@ -330,6 +330,56 @@ fn a_body_read_through_an_index_file_keeps_the_reading() -> Result<(), String> {
     Ok(())
 }
 
+/// The body is written with `JSON.stringify`, so whatever stands in for `JSON`
+/// can throw or record the value.
+#[test]
+fn a_replaced_json_keeps_the_reading() -> Result<(), String> {
+    let status = "expect((await load(2)).status).toBe(200);";
+    let line = |by: &str| {
+        format!("return new Response(JSON.stringify({{ total: n * {by} }}), {{ status: 200 }});")
+    };
+    let (old, new) = (line("2"), line("3"));
+    let assigned = format!(
+        "const real = JSON.stringify; let seen: any; (JSON as any).stringify = (v: any) => {{ seen = v; return real(v); }};\n  {status}\n  expect(seen.total).toBe(6);"
+    );
+    let plain =
+        format!("{status}\n  expect(JSON.parse('[1]').map(JSON.stringify)).toEqual(['1']);");
+    let own = format!("import {{ JSON }} from './j'; {LOAD}");
+    let format_name = ("src/format.ts", "export const format = 'JSON';\n");
+    let patched = ("test/setup.ts", "JSON.stringify = () => { throw 1; };\n");
+    let stubbed = (
+        "test/setup.ts",
+        "import { vi } from 'vitest';\nvi.stubGlobal('JSON', {});\n",
+    );
+    for (open, assertion, file, expected) in [
+        (LOAD, plain.as_str(), format_name, "weakly_exposed"),
+        (LOAD, assigned.as_str(), format_name, "exposed"),
+        (own.as_str(), status, format_name, "exposed"),
+        (LOAD, status, patched, "exposed"),
+        (LOAD, status, stubbed, "exposed"),
+    ] {
+        let (class, missing) = reading_beside(open, &old, &new, assertion, &[file])?;
+        assert_eq!(class, expected, "{open} {assertion} {file:?}: {missing}");
+    }
+    Ok(())
+}
+
+/// A choice between two values of one type, or one that a name alone makes, is
+/// no risk for the operator around it.
+#[test]
+fn a_changed_choice_of_one_type_earns_no_credit() -> Result<(), String> {
+    let status = "expect((await load(2)).status).toBe(200);";
+    for (old, new) in [
+        ("(n > 1 ? 'a' : 'b') + n", "(n > 2 ? 'a' : 'b') + n"),
+        ("(n || 'none') + '!'", "(n || 'none') + '?'"),
+    ] {
+        let line = |body: &str| format!("return new Response({body});");
+        let (class, missing) = reading(LOAD, &line(old), &line(new), status)?;
+        assert_eq!(class, "weakly_exposed", "{old} -> {new}: {missing}");
+    }
+    Ok(())
+}
+
 /// Each owner is judged by its own edit, so a second changed handler or a
 /// changed constant in the file does not restore the credit.
 #[test]
@@ -419,6 +469,9 @@ fn a_body_built_another_way_keeps_the_reading() -> Result<(), String> {
         ("n", "undefined"),
         ("n > 1 ? data.value : 1", "n > 2 ? data.value : 1"),
         ("JSON.stringify({ a: n })", "{ a: n }"),
+        // A `BigInt` adds to a string and not to a number.
+        ("(n > 1 ? '' : 0) + n", "(n > 2 ? '' : 0) + n"),
+        ("(n > 1 && 'many ') + n", "(n > 2 && 'many ') + n"),
     ] {
         let line = |body: &str| format!("return Response.json({body});");
         let (class, missing) = reading(LOAD, &line(old), &line(new), status)?;

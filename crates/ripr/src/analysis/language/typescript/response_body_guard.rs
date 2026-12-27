@@ -265,8 +265,9 @@ fn evaluates_plainly(value: &Expression<'_>, source: &str, shape: &mut Vec<Strin
         }
         Expression::BinaryExpression(binary) => {
             operator_kind(binary.operator).is_some_and(|kind| note(shape, kind))
-                && evaluates_plainly(&binary.left, source, shape)
-                && evaluates_plainly(&binary.right, source, shape)
+                && [&binary.left, &binary.right].into_iter().all(|operand| {
+                    keeps_its_type(operand) && evaluates_plainly(operand, source, shape)
+                })
         }
         // Which operand is the result can change with a literal, so the ones
         // that may be left out are literals only.
@@ -331,6 +332,28 @@ fn note(shape: &mut Vec<String>, part: &str) -> bool {
     true
 }
 
+/// Whether an operand has the same type in both versions. `(n > 2 ? "" : 0) + n`
+/// adds a string or a number to `n`, and a `BigInt` refuses only the number, so
+/// a changed choice between two types can throw.
+fn keeps_its_type(operand: &Expression<'_>) -> bool {
+    // A choice made by a name or a member alone is the same in both versions.
+    let unchanged = |choice: &Expression<'_>| {
+        matches!(
+            choice.get_inner_expression(),
+            Expression::Identifier(_) | Expression::StaticMemberExpression(_)
+        )
+    };
+    match operand.get_inner_expression() {
+        Expression::ConditionalExpression(choice) => {
+            unchanged(&choice.test)
+                || std::mem::discriminant(choice.consequent.get_inner_expression())
+                    == std::mem::discriminant(choice.alternate.get_inner_expression())
+        }
+        Expression::LogicalExpression(logical) => unchanged(&logical.left),
+        _ => true,
+    }
+}
+
 fn is_literal(value: &Expression<'_>) -> bool {
     matches!(
         value.get_inner_expression(),
@@ -368,10 +391,18 @@ pub(super) fn only_body_free_members_read(
     root: &Path,
 ) -> Option<String> {
     let text_of = |file: &Path| sources.get(file).map(String::as_str);
-    if !names_the_global_response(text_of(&owner.file)?)
+    // `JSON` matters only to a body that is written with it.
+    let writes_json = owner
+        .source_text
+        .as_deref()
+        .is_none_or(|source| source.contains("JSON"));
+    let globals_hold = |source: &str| {
+        names_the_global_response(source) && (!writes_json || only_calls_the_global_json(source))
+    };
+    if !globals_hold(text_of(&owner.file)?)
         || !candidates
             .iter()
-            .all(|candidate| text_of(&candidate.test.file).is_some_and(names_the_global_response))
+            .all(|candidate| text_of(&candidate.test.file).is_some_and(globals_hold))
     {
         return None;
     }
@@ -408,6 +439,7 @@ pub(super) fn only_body_free_members_read(
         let modules = modules_that_export(owner, sources, root);
         !sources.values().any(|source| {
             may_replace_the_global_response(source)
+                || writes_json && !only_calls_the_global_json(source)
                 || modules
                     .iter()
                     .any(|module| takes_the_whole_module(source, module))
@@ -439,6 +471,43 @@ fn may_replace_the_global_response(source: &str) -> bool {
             || ["globalThis", "global", "window", "self", "stubGlobal"]
                 .iter()
                 .any(|word| super::classifier::word_occurrences(source, word) > 0))
+}
+
+/// Whether every mention of `JSON` in this source reads one of the global's two
+/// methods. A declaration, an import, an assignment to a method, a spy or a
+/// stub puts another writer in its place, which can throw or record the value.
+fn only_calls_the_global_json(source: &str) -> bool {
+    if !source.contains("JSON") {
+        return true;
+    }
+    // `vi.stubGlobal("JSON", ..)`, `globalThis["JSON"]`; a plain `"JSON"` is text.
+    if ["'JSON'", "\"JSON\"", "`JSON`"]
+        .iter()
+        .any(|quoted| source.contains(quoted))
+        && ["globalThis", "global", "window", "self", "stubGlobal"]
+            .iter()
+            .any(|word| super::classifier::word_occurrences(source, word) > 0)
+    {
+        return false;
+    }
+    let code = ts_mask_literals_and_comments(source);
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    code.match_indices("JSON").all(|(at, name)| {
+        let (before, after) = (&code[..at], &code[at + name.len()..]);
+        if before.chars().next_back().is_some_and(is_word)
+            || after.chars().next().is_some_and(is_word)
+        {
+            return true;
+        }
+        let Some(rest) = [".stringify", ".parse"]
+            .iter()
+            .find_map(|method| after.trim_start().strip_prefix(method))
+        else {
+            return false;
+        };
+        let rest = rest.trim_start();
+        !rest.starts_with('=') || rest.starts_with("==")
+    })
 }
 
 fn own_response(source: &str) -> bool {
