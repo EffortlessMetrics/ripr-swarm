@@ -725,7 +725,21 @@ fn a_repeated_seam_advice_points_at_the_seam_that_printed_it() -> Result<(), Str
     let mut other_step = first.clone();
     other_step.seam_id = "probe:four".to_string();
     other_step.recommended_next_step = Some("Check the error.".to_string());
-    report.changed_seams = vec![first, same, other_evidence, other_step];
+    // Rows without a next action never claim to share one.
+    let mut no_step = first.clone();
+    no_step.seam_id = "probe:five".to_string();
+    no_step.recommended_next_step = None;
+    no_step.evidence = vec!["nothing to do here".to_string()];
+    let mut no_step_again = no_step.clone();
+    no_step_again.seam_id = "probe:six".to_string();
+    report.changed_seams = vec![
+        first,
+        same,
+        other_evidence,
+        other_step,
+        no_step,
+        no_step_again,
+    ];
 
     let human = render_diff_report_human(&report);
     assert_eq!(
@@ -745,6 +759,11 @@ fn a_repeated_seam_advice_points_at_the_seam_that_printed_it() -> Result<(), Str
     assert!(
         human.contains("    evidence: no test observes a value\n")
             && human.contains("    next action: Check the error.\n"),
+        "{human}"
+    );
+    assert_eq!(
+        human.matches("    evidence: nothing to do here\n").count(),
+        2,
         "{human}"
     );
     assert_eq!(

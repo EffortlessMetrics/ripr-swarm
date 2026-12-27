@@ -1136,12 +1136,20 @@ fn start_with_repair_clause(root: &std::path::Path, root_arg: &str) -> String {
                 &reasons,
                 reasons.len(),
             );
-            let pointer = if listed && reasons.is_empty() {
-                format!(". `ripr repair --root {root_arg}` lists the reasons")
-            } else {
-                String::new()
-            };
-            format!("`ripr repair` starts nothing right now: {message}{pointer}")
+            let mut text = format!("`ripr repair` starts nothing right now: {message}");
+            if listed && reasons.is_empty() {
+                // The spots counted above may not be the change's own.
+                if let Some(note) = resolved.unscoped_note {
+                    text.push_str(&format!(". {note}"));
+                }
+                // An open change already ends on that command.
+                if change != crate::app::task_first::NoEligibleChange::OpenOnChange {
+                    text.push_str(&format!(
+                        ". `ripr repair --root {root_arg}` lists the reasons"
+                    ));
+                }
+            }
+            text
         }
         // The auto selector uses only the packet-eligibility gate; the start
         // itself also applies the edit-target and held-inline checks, so the
@@ -1253,9 +1261,11 @@ fn no_eligible_seam_message(
             "Nothing to do for this change: the existing tests already check it, and `{check}` reports the same. To look for gaps elsewhere in the repository, run `ripr pilot --root {root}`"
         ),
         NoEligibleChange::NoRepairableCode => by_hand.trim_start_matches(". ").to_string(),
-        NoEligibleChange::OpenOnChange if reasons.is_empty() => {
-            format!("Next: write a test by hand for the changed spots (`{check}` shows the detail)")
-        }
+        // Some changed spots may be checked already, and one may be startable
+        // by its ID, so the listing decides what to write by hand.
+        NoEligibleChange::OpenOnChange if reasons.is_empty() => format!(
+            "Next: run `ripr repair --root {root}`, which says what the changed spots still need and whether one can be repaired by its ID"
+        ),
         NoEligibleChange::OpenOnChange => format!(
             "Next: each changed spot below says what it still needs; write that test by hand (`{check}` shows the detail)"
         ),

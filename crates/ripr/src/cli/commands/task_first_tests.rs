@@ -639,6 +639,13 @@ fn no_eligible_seam_message_without_reasons_stays_on_the_change() {
             "{text}"
         );
         assert!(!text.contains("below") && !text.contains("Why:"), "{text}");
+        // Only the listing knows which changed spots are open and whether one
+        // starts by its ID, so an open change does not say "by hand" for all.
+        assert_eq!(
+            change == NoEligibleChange::OpenOnChange,
+            text.contains("Next: run `ripr repair --root ") && !text.contains("by hand"),
+            "{text}"
+        );
     }
     let whole_repository = bare(NoEligibleChange::Other);
     assert!(

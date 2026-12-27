@@ -1688,11 +1688,12 @@ pub(crate) fn resolve_repair_start_with_progress(
     })?;
     // #13701: a menu or a single start chosen with no readable change is not
     // narrowed to it either, so it carries the same note the refusal leads
-    // with. The refusal already has it among its reasons.
+    // with. `ripr repair` prints the refusal's copy from its reasons;
+    // `ripr continue`, which leaves the reasons out, prints this one.
     let subject = match &decision {
         RepairStartDecision::Start { .. } => Some(unscoped_subject::STARTED_SPOT),
         RepairStartDecision::Action(..) => Some(unscoped_subject::OFFERED_CHOICES),
-        RepairStartDecision::NoEligible { .. } => None,
+        RepairStartDecision::NoEligible { .. } => Some(unscoped_subject::COUNTED_SPOTS),
     };
     let unscoped_note = subject
         .filter(|_| !narrowed)
@@ -1709,10 +1710,11 @@ pub(crate) fn resolve_repair_start_with_progress(
 pub(crate) struct ResolvedRepairStart {
     pub(crate) zero_seam_check: Option<super::diff_source::DefaultBranchCheck>,
     pub(crate) decision: RepairStartDecision,
-    /// The unscoped note (#11246) when the start or the menu was chosen with
-    /// no readable change, so it is not narrowed to the change; `None` when
-    /// the diff was read (the selection is then scoped by it) and always for
-    /// a no-eligible outcome, whose reasons already lead with the note.
+    /// The unscoped note (#11246) when the outcome was reached with no
+    /// readable change, so it is not narrowed to the change; `None` when the
+    /// diff was read (the selection is then scoped by it). A no-eligible
+    /// outcome also leads its reasons with the note, so only a caller that
+    /// leaves those out (`ripr continue`) prints this copy.
     pub(crate) unscoped_note: Option<String>,
 }
 
@@ -4502,6 +4504,8 @@ pub(crate) mod unscoped_subject {
     /// A refusal that found no repairable spot at all, so no list follows
     /// (#16113).
     pub(crate) const REFUSAL_SEARCH: &str = "the search for repairable spots is";
+    /// A refusal whose spots are only counted, not listed (`ripr continue`).
+    pub(crate) const COUNTED_SPOTS: &str = "the spots counted here are";
     /// The selection menu's choices.
     pub(crate) const OFFERED_CHOICES: &str = "the repairs ripr offers here are";
     /// The one spot a bare `ripr repair` started on.

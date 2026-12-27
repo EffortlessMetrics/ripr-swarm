@@ -422,6 +422,18 @@ fn repair_without_actionable_item_creates_no_attempt() -> Result<(), String> {
         !root.join("target/ripr/repair-attempts").exists(),
         "no attempt store may be created without an actionable item"
     );
+    // #20589: with no spots at all the reason is the whole answer, so
+    // `continue` prints it instead of pointing at `ripr repair`.
+    let reason = "the search for repairable spots is not narrowed";
+    assert!(
+        stderr.contains(reason),
+        "precondition: repair gives it:\n{stderr}"
+    );
+    let cont = stderr_text(&run_ripr(root, &["continue", "--root", &root_arg])?);
+    assert!(
+        cont.contains(reason) && !cont.contains("lists the reasons"),
+        "continue must keep the only reason:\n{cont}"
+    );
     Ok(())
 }
 
@@ -6718,6 +6730,18 @@ fn status_and_continue_do_not_offer_a_start_the_repair_gate_refuses() -> Result<
     assert!(
         !bare_text.contains("Why:") && bare_text.contains("` lists the reasons"),
         "bare continue repeated the `ripr repair` reasons:\n{bare_text}"
+    );
+    // #11246: the listing says its spots are not narrowed to the change, and
+    // `continue` counts the same spots, so it says that too.
+    let listing = run_ripr(root, &["repair", "--root", &root_arg])?;
+    assert!(
+        stderr_text(&listing).contains("the spots below are not narrowed"),
+        "precondition: no change was readable:\n{}",
+        stderr_text(&listing)
+    );
+    assert!(
+        bare_text.contains("the spots counted here are not narrowed"),
+        "bare continue dropped the unscoped note:\n{bare_text}"
     );
     Ok(())
 }
