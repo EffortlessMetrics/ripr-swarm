@@ -19,6 +19,11 @@
 //! that a changed `yield` or comprehension element (`element_only_change`)
 //! leaves as they were. Any other shape (`len(",".join(..))`, `len(f(3)[0])`,
 //! `len(f(3).attr)`, `len(set(..))`) can change length and keeps its verdict.
+//! `list`/`tuple`/`sorted`/`set`/`frozenset` over an owner call discard the
+//! result's container type, so they are coarse for an edit that changes only
+//! that type (`container_type_only_change`: `seq[-n:]` to `tuple(seq[-n:])`,
+//! `[a, b]` to `(a, b)`); `list(tail(2, xs)) == [2, 1]` passes either way
+//! (#17642).
 //! Only the operands of a top-level `assert` (or the sole argument of
 //! `assertTrue`/`assertFalse`) are the asserted values; a comparison there
 //! is a genuine pin. A comparison passed as a value (`assertEqual(f(2) > 0,
@@ -95,6 +100,9 @@ pub(super) struct EditShape {
     pub(super) leading_whitespace_only: bool,
     /// As `whitespace_only`, and only the trailing whitespace differs.
     pub(super) trailing_whitespace_only: bool,
+    /// Only the container type of the returned value changed (see
+    /// [`container_type_only_change`]).
+    pub(super) container_type_only: bool,
 }
 
 impl EditShape {
@@ -124,8 +132,80 @@ impl EditShape {
             whitespace_only,
             leading_whitespace_only,
             trailing_whitespace_only,
+            container_type_only: container_type_only_change(old, new),
         }
     }
+}
+
+/// Wrappers whose result does not depend on whether their one argument is a
+/// list, a tuple or another iterable of the same elements in the same order.
+const TYPE_NORMALIZERS: &[&str] = &["list", "tuple", "sorted", "set", "frozenset"];
+
+/// Order-preserving conversions an edit may add, remove or swap around a
+/// returned value without changing its elements. `set`, `frozenset` and
+/// `sorted` are absent: they dedupe or reorder.
+const ORDER_PRESERVING_CONVERSIONS: &[&str] = &["list", "tuple"];
+
+/// Whether the edit from `old` to `new` changes only the container type of
+/// the whole returned value: it adds, removes or swaps one `list(...)` /
+/// `tuple(...)` around the value, or turns a `[...]` display into a `(...)`
+/// display or back (#17642). A conversion of a part of the value
+/// (`list(x) + [1]`, `list(x)[0]`) or of a local is not read, since the code
+/// around it may depend on the type, and neither is a `yield`, whose value is
+/// an element of the result and keeps its type through the wrapper.
+fn container_type_only_change(old: &str, new: &str) -> bool {
+    let (Some(old), Some(new)) = (old.strip_prefix("return "), new.strip_prefix("return ")) else {
+        return false;
+    };
+    let (old, new) = (old.trim(), new.trim());
+    old != new
+        && (display_kind_swap(old, new)
+            || match (converted_value(old), converted_value(new)) {
+                (Some(old), Some(new)) => old == new,
+                (Some(inner), None) => inner == new,
+                (None, Some(inner)) => inner == old,
+                (None, None) => false,
+            })
+}
+
+/// The one argument of a `list(...)` / `tuple(...)` call that is the whole of
+/// `value`.
+fn converted_value(value: &str) -> Option<&str> {
+    let open = ORDER_PRESERVING_CONVERSIONS.iter().find_map(|name| {
+        value
+            .strip_prefix(name)
+            .is_some_and(|rest| rest.starts_with('('))
+            .then_some(name.len())
+    })?;
+    let inner = whole_bracket(value, open)?;
+    (super::no_behavior::split_top_level_args(inner).len() == 1).then_some(inner)
+}
+
+/// Whether one value is a `[...]` display and the other the `(...)` display of
+/// the same elements, with at least one top-level comma: `(x)` is a
+/// parenthesised value, not a tuple.
+fn display_kind_swap(old: &str, new: &str) -> bool {
+    let (list, tuple) = if old.starts_with('[') {
+        (old, new)
+    } else {
+        (new, old)
+    };
+    list.starts_with('[')
+        && tuple.starts_with('(')
+        && whole_bracket(list, 0)
+            .zip(whole_bracket(tuple, 0))
+            .is_some_and(|(list, tuple)| {
+                list == tuple && super::no_behavior::split_top_level_args(list).len() > 1
+            })
+}
+
+/// The non-empty text inside the bracket at `open` when it closes at the end
+/// of `value`.
+fn whole_bracket(value: &str, open: usize) -> Option<&str> {
+    let close = open + matching_close(&value[open..])?;
+    (close + 1 == value.len())
+        .then(|| value[open + 1..close].trim())
+        .filter(|inner| !inner.is_empty())
 }
 
 /// One piece of a line: code, or the text between a pair of quotes.
@@ -881,6 +961,19 @@ impl Walk<'_> {
                     // `len(str(f(x)))` measures text; `len(list(gen(n)))` of an
                     // element-only edit counts elements the edit did not change.
                     (Some("len"), [argument]) => coarse || self.len_is_coarse(argument),
+                    // `list(f(x))` reads the elements, not whether `f` built a
+                    // list or a tuple (#17642). Only directly over the owner's
+                    // result: `list(f(3) + [9])` concatenates first, and that
+                    // concatenation does read the container type.
+                    (Some(_), [argument])
+                        if self.edit.container_type_only
+                            && callee
+                                .as_deref()
+                                .is_some_and(|name| TYPE_NORMALIZERS.contains(&name))
+                            && self.is_bare_owner_call(argument) =>
+                    {
+                        true
+                    }
                     // Wrappers that collapse a value the edit left alone: the
                     // assertion cannot tell the old result from the new one.
                     // `sorted(.., key=..)` orders by something other than the

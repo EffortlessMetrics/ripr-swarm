@@ -6,6 +6,7 @@ use crate::analysis_outcome::{
     AnalysisLimitation, AnalysisLimitationKind, AnalysisRecovery, AnalysisRecoveryKind,
     AnalysisStage,
 };
+use crate::config::language_detection::is_skipped_walk_dir_name;
 use std::path::{Path, PathBuf};
 
 mod unreadable;
@@ -463,7 +464,7 @@ pub(crate) struct UnlinkedPythonTests {
 
 /// Directories holding installed third-party Python packages or tool caches,
 /// whose files are not the repository's own source. Skipped by
-/// [`discover_python_test_files`] and [`discover_unanalyzed_source_files`].
+/// [`discover_python_test_files`] and [`discover_unanalyzed_source_files_bounded`].
 const PYTHON_VENDOR_DIRS: &[&str] = &[
     ".venv",
     "venv",
@@ -594,11 +595,111 @@ pub(crate) fn discover_python_test_files(
 /// `.venv`'s `activate.ps1` is not repository source). Pilot uses it so a
 /// repository written in such a language gets a named non-claim instead of an
 /// empty "complete" ranking.
-pub(crate) fn discover_unanalyzed_source_files(root: &Path) -> Vec<(&'static str, PathBuf)> {
+///
+/// The walk shares a visited-entry budget with language detection (#16387).
+/// The second return value is `true` when the walk stopped at the budget, so
+/// callers can disclose that the counts are a lower bound instead of
+/// presenting a partial scan as complete.
+pub(crate) fn discover_unanalyzed_source_files_bounded(
+    root: &Path,
+    max_entries: usize,
+) -> (Vec<(&'static str, PathBuf)>, bool) {
     let mut out: Vec<(&'static str, PathBuf)> = Vec::new();
-    visit_classified(root, root, &mut out, &unanalyzed_source_language, true);
+    let mut budget = EntryBudget::new(max_entries);
+    visit_bounded(
+        root,
+        root,
+        &mut out,
+        &unanalyzed_source_language,
+        &|_| false,
+        &mut budget,
+    );
+    out.sort_by(|a, b| a.1.cmp(&b.1));
+    (out, budget.partial)
+}
+
+/// [`discover_preview_language_files`] with a visited-entry budget, not
+/// entering vendored directories, nor the hidden, dependency and build-output
+/// directories language detection skips, so they spend none of the budget.
+/// `ripr init` uses it to read which preview languages a Rust-free repository
+/// holds (#20301). Files past the budget are not seen.
+pub(crate) fn discover_preview_language_files_bounded(
+    root: &Path,
+    max_entries: usize,
+) -> Vec<(LanguageId, PathBuf)> {
+    let mut out: Vec<(LanguageId, PathBuf)> = Vec::new();
+    let mut budget = EntryBudget::new(max_entries);
+    visit_bounded(
+        root,
+        root,
+        &mut out,
+        &route,
+        &is_skipped_walk_dir_name,
+        &mut budget,
+    );
+    out.retain(|(language, _)| *language != LanguageId::Rust);
     out.sort_by(|a, b| a.1.cmp(&b.1));
     out
+}
+
+/// Entries [`visit_bounded`] has visited against its cap.
+struct EntryBudget {
+    visited: usize,
+    max_entries: usize,
+    partial: bool,
+}
+
+impl EntryBudget {
+    fn new(max_entries: usize) -> Self {
+        Self {
+            visited: 0,
+            max_entries,
+            partial: false,
+        }
+    }
+}
+
+/// The budgeted walk behind the two functions above: skips
+/// `DEFAULT_IGNORED_DIRS`, vendored directories and the names `skip_dir`
+/// accepts, and marks `budget` partial when it stops at its cap.
+fn visit_bounded<T>(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<(T, PathBuf)>,
+    classify: &dyn Fn(&Path) -> Option<T>,
+    skip_dir: &dyn Fn(&str) -> bool,
+    budget: &mut EntryBudget,
+) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if budget.partial {
+            return;
+        }
+        if cancellation::checkpoint().is_err() {
+            return;
+        }
+        budget.visited += 1;
+        if budget.visited > budget.max_entries {
+            budget.partial = true;
+            return;
+        }
+        let path = entry.path();
+        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            if DEFAULT_IGNORED_DIRS.contains(&name)
+                || skip_dir(name)
+                || is_vendored_dir(&path, name)
+            {
+                continue;
+            }
+            visit_bounded(root, &path, out, classify, skip_dir, budget);
+        } else if let Some(class) = classify(&path) {
+            let relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
+            out.push((class, relative));
+        }
+    }
 }
 
 /// Whether the workspace holds any regular source file ripr reads (Rust),
@@ -607,7 +708,7 @@ pub(crate) fn discover_unanalyzed_source_files(root: &Path) -> Vec<(&'static str
 /// discovery walks; only regular files count, so a dangling link or FIFO
 /// named like a source file does not make a root look inspectable (#9922).
 /// Inside virtualenv and tool-cache directories an unanalyzed-language file
-/// does not count, matching [`discover_unanalyzed_source_files`] (#15283); a
+/// does not count, matching [`discover_unanalyzed_source_files_bounded`] (#15283); a
 /// Rust or preview-language file there still counts, as routed discovery
 /// still reads it.
 pub(crate) fn has_inspectable_source_file(root: &Path) -> bool {

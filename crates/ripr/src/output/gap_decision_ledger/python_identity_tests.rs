@@ -87,6 +87,8 @@ fn check_output(layout: Layout) -> Result<Value, String> {
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -487,6 +489,7 @@ fn python_selected_identity_missing_unmatched_or_ambiguous_withholds_line() -> R
 // Complete rendered record: route identity is varied explicitly by each case.
 const EXPECTED_RECORD: &str = r#"{
   "anchor": {
+    "changed_expression": "if amount >= threshold:",
     "dedupe_fingerprint": "gap:python:src/pricing.py:calculate_discount:predicate_boundary:predicate:amount>=threshold",
     "file": "src/pricing.py",
     "line": 2,
@@ -499,6 +502,12 @@ const EXPECTED_RECORD: &str = r#"{
     "probe:src_pricing.py:python_preview:b6c16437",
     "gap:python:src/pricing.py:calculate_discount:predicate_boundary:predicate:amount>=threshold"
   ],
+  "finding_summary": {
+    "changed": "if amount >= threshold:",
+    "classification": "weakly_exposed",
+    "may_miss": "missing check: amount == threshold",
+    "owner": "calculate_discount"
+  },
   "gap_id": "gap:pr:gap:python:src/pricing.py:calculate_discount:predicate_boundary:predicate:amount>=threshold",
   "gap_state": "actionable",
   "kind": "MissingBoundaryAssertion",
@@ -583,6 +592,7 @@ const EXPECTED_RECORD: &str = r#"{
 
 const EXPECTED_MIXED_RECORD: &str = r#"{
   "anchor": {
+    "changed_expression": "if amount >= threshold:",
     "dedupe_fingerprint": "gap:python:src/pricing.py:calculate_discount:predicate_boundary:predicate:amount>=threshold",
     "file": "src/pricing.py",
     "line": 2,
@@ -595,6 +605,12 @@ const EXPECTED_MIXED_RECORD: &str = r#"{
     "probe:src_pricing.py:python_preview:b6c16437",
     "gap:python:src/pricing.py:calculate_discount:predicate_boundary:predicate:amount>=threshold"
   ],
+  "finding_summary": {
+    "changed": "if amount >= threshold:",
+    "classification": "weakly_exposed",
+    "may_miss": "missing check: amount == threshold",
+    "owner": "calculate_discount"
+  },
   "gap_id": "gap:pr:gap:python:src/pricing.py:calculate_discount:predicate_boundary:predicate:amount>=threshold",
   "gap_state": "actionable",
   "kind": "MissingBoundaryAssertion",

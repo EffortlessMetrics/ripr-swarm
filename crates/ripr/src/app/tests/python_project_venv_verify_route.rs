@@ -224,7 +224,9 @@ fn assert_surfaces_agree(fixture: &Fixture, command: &str, confidence: &str) -> 
         assert!(human.contains(command), "{human}");
     } else {
         assert!(
-            human.contains(&format!(" && {command}) ({confidence})")),
+            human.contains(&format!(
+                " && {command})\n  Verify confidence: {confidence}\n"
+            )),
             "{human}"
         );
     }

@@ -40,7 +40,8 @@ Start here:
   Suggested test file: tests/test_view.py
   Suggested test: test_headers_for
   Test node: tests/test_view.py::test_headers_for
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_method_result_local_wrapped_alias_weak/input && python -m pytest tests/test_view.py::test_headers_for) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_method_result_local_wrapped_alias_weak/input && python -m pytest tests/test_view.py::test_headers_for)
+  Verify confidence: high
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
     - reach yes: 1 related Python test(s) found for owner `headers_for`
     - infection yes: Changed Python expression can alter preview-classified predicate behavior: `headers["Cache-Control"] = "no-cache"`

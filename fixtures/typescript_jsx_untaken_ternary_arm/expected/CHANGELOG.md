@@ -36,3 +36,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_jsx_untaken_ternary_arm (4)
+
+Reason:
+docs/OUTPUT_SCHEMA.md verify cwd, RIPR-SPEC-0243: a nested TypeScript package's verify command names the directory it runs from (#18019)
+
+Command:
+`cargo xtask goldens bless typescript_jsx_untaken_ternary_arm --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

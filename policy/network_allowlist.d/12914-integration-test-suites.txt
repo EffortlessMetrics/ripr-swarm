@@ -1,0 +1,1 @@
+crates/ripr/tests/suite_a_b.rs|actix|2|integration-test-suites|#12914: the suite root names the actix_async_test_attribute member file in its path and mod lines; no Actix dependency, no network call.

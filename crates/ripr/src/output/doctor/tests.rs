@@ -372,6 +372,7 @@ fn segments_serialize_when_present_and_are_absent_when_empty() -> Result<(), Str
             cache_dir: "target/ripr/cache".to_string(),
             relocated_by_env: false,
             size_bytes: 0,
+            size_partial: false,
             size_display: "0 B".to_string(),
             artifact_ignore: DoctorArtifactIgnore::NoArtifacts,
             artifact_tracking: DoctorArtifactTracking::Untracked,
@@ -2442,6 +2443,38 @@ fn unloadable_config_keeps_rust_toolchain_required() {
 }
 
 #[test]
+fn partial_detection_without_rust_evidence_does_not_require_cargo() {
+    // #17168 review: a marker scan that stopped at its entry budget proves no
+    // language absent, so an empty or Rust-free detection must not turn into
+    // "run `cargo init`". Positive Rust evidence keeps the requirement, and a
+    // complete scan keeps the existing verdict.
+    let required = || RustToolchainScope::Required;
+    for detected in [vec![], vec![LanguageId::Perl]] {
+        assert!(matches!(
+            rust_scope_after_partial_detection(required(), true, &detected, false),
+            RustToolchainScope::NotInScope(reason) if reason.contains("entry budget")
+        ));
+        assert_eq!(
+            rust_scope_after_partial_detection(required(), false, &detected, false),
+            RustToolchainScope::Required
+        );
+    }
+    assert_eq!(
+        rust_scope_after_partial_detection(required(), true, &[LanguageId::Rust], false),
+        RustToolchainScope::Required
+    );
+    assert_eq!(
+        rust_scope_after_partial_detection(required(), true, &[], true),
+        RustToolchainScope::Required
+    );
+    let skipped = RustToolchainScope::NotInScope("Rust is not enabled".to_string());
+    assert_eq!(
+        rust_scope_after_partial_detection(skipped.clone(), true, &[], false),
+        skipped
+    );
+}
+
+#[test]
 fn unloadable_config_falls_back_to_detected_non_rust_languages() {
     // #16957: a TypeScript- or Python-only root must not demand `cargo init`
     // just because ripr.toml could not be read.
@@ -2573,6 +2606,7 @@ fn the_dead_sections_array_is_gone_from_the_serialized_report() -> Result<(), St
             cache_dir: "target/ripr/cache".to_string(),
             relocated_by_env: false,
             size_bytes: 0,
+            size_partial: false,
             size_display: "0 B".to_string(),
             artifact_ignore: DoctorArtifactIgnore::NoArtifacts,
             artifact_tracking: DoctorArtifactTracking::Untracked,
@@ -2636,6 +2670,7 @@ fn typed_environment_fields_serialize_the_human_values() -> Result<(), String> {
             cache_dir: "target/ripr/cache".to_string(),
             relocated_by_env: true,
             size_bytes: 1024,
+            size_partial: false,
             size_display: "1.00 KB".to_string(),
             artifact_ignore: DoctorArtifactIgnore::Ignored,
             artifact_tracking: DoctorArtifactTracking::Tracked {
@@ -3858,32 +3893,81 @@ fn shallow_checkout_without_a_base_branch_is_advised() -> Result<(), String> {
     Ok(())
 }
 
-/// The NoDefaultBase recommendation is the explicit-base check, bound
-/// to the diagnosed root exactly as the default check is; it never
-/// prints the bare `ripr check` that stops there.
+/// The NoDefaultBase recommendation names a base that resolves here, bound
+/// to the diagnosed root exactly as the default check is; it never prints a
+/// placeholder or the bare `ripr check` that stops there (#17363 item 10).
 #[test]
 fn no_default_base_recommendation_names_explicit_base_bound_to_root() -> Result<(), String> {
-    assert_eq!(
-        DoctorFirstCommand::NoDefaultBase.command_line_for_root(Path::new("."))?,
-        "ripr check --base REF"
-    );
-    let root = doctor_scope_root("no-default-base-rec", &[])?;
-    let bound = DoctorFirstCommand::NoDefaultBase.command_line_for_root(&root);
+    let root = committed_fixture("no-default-base-rec", "trunk")?;
+    let mut report = DoctorReport::new(&root.display().to_string());
+    report.no_default_base = Some(crate::analysis::no_default_base_step(
+        &root,
+        Some(FIXTURE_GIT_DEADLINE),
+    ));
+    let first_commit = DoctorFirstCommand::NoDefaultBase.command_line_for_report(&report, &root);
+    let first_commit_lines =
+        DoctorFirstCommand::NoDefaultBase.recommendation_lines_for_report(&report, &root);
     let default = DoctorFirstCommand::DefaultCheck.command_line_for_root(&root);
-    let lines = DoctorFirstCommand::NoDefaultBase.recommendation_lines_for(&root);
     let _ = std::fs::remove_dir_all(&root);
-    let (bound, default) = (bound?, default?);
+    let (first_commit, default) = (first_commit?, default?);
     if !default.starts_with("ripr check --root ") {
         return Err(format!(
             "fixture: a non-`.` root must be bound: {default:?}"
         ));
     }
-    if bound != format!("{default} --base REF") {
+    if first_commit != format!("{default} --base HEAD --worktree") {
         return Err(format!(
-            "the explicit-base check must bind the same root: {bound:?}"
+            "the explicit-base check must bind the same root: {first_commit:?}"
         ));
     }
-    if lines.first() != Some(&format!("- Recommended first command: {bound}")) {
+    if first_commit_lines.first() != Some(&format!("- Recommended first command: {first_commit}"))
+        || !first_commit_lines.iter().any(|line| {
+            line.contains("this branch has one commit")
+                && line.contains(&format!("run `{default} --base HEAD~1`"))
+        })
+    {
+        return Err(format!("unexpected recommendation: {first_commit_lines:?}"));
+    }
+    Ok(())
+}
+
+/// The stored step never reaches the JSON document.
+#[test]
+fn no_default_base_step_is_not_serialized() -> Result<(), String> {
+    let mut report = DoctorReport::new(".");
+    let without = report.render_json()?;
+    report.no_default_base = Some(crate::analysis::NoDefaultBaseStep::LastCommit);
+    let with = report.render_json()?;
+    if with != without {
+        return Err(format!("JSON changed: {with}"));
+    }
+    Ok(())
+}
+
+/// With nothing to name (Git does not answer for the root), no command is
+/// printed and the line points at the check above.
+#[test]
+fn no_default_base_without_an_established_base_names_no_command() -> Result<(), String> {
+    let fixture = doctor_scope_root("no-default-base-unknown", &[])?;
+    let root = fixture.join("absent");
+    let mut report = DoctorReport::new(&root.display().to_string());
+    report.no_default_base = Some(crate::analysis::no_default_base_step(
+        &root,
+        Some(FIXTURE_GIT_DEADLINE),
+    ));
+    let command = DoctorFirstCommand::NoDefaultBase.command_line_for_report(&report, &root);
+    let lines = DoctorFirstCommand::NoDefaultBase.recommendation_lines_for_report(&report, &root);
+    let _ = std::fs::remove_dir_all(&fixture);
+    let command = command?;
+    if !command.is_empty() {
+        return Err(format!("no base is established: {command:?}"));
+    }
+    if lines
+        != [
+            "- Recommended first command: follow the Git check above, then rerun `ripr doctor`"
+                .to_string(),
+        ]
+    {
         return Err(format!("unexpected recommendation: {lines:?}"));
     }
     Ok(())

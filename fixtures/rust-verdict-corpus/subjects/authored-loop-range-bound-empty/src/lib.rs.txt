@@ -1,0 +1,17 @@
+pub fn sum_to(n: u32) -> u32 {
+    let mut acc = 0;
+    for i in 1..=n {
+        acc += i;
+    }
+    acc
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_sums_to_zero() {
+        assert_eq!(sum_to(0), 0);
+    }
+}

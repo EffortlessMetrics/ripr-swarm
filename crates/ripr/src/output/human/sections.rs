@@ -355,6 +355,17 @@ pub(super) fn why_class_line(finding: &Finding) -> Option<String> {
         })
         .or_else(|| {
             classification_hint(&finding.class, &finding.ripr, refused_macro)
+                .map(|hint| {
+                    // "does not observe" is a reading ripr did not make when
+                    // it could not follow the test's own check (#20570).
+                    if hint == crate::output::gap_vocabulary::MISSING_DISCRIMINATOR_SENTENCE
+                        && crate::output::gap_vocabulary::existing_check_unread(finding)
+                    {
+                        crate::output::gap_vocabulary::EXISTING_CHECK_UNREAD_SENTENCE.to_string()
+                    } else {
+                        hint
+                    }
+                })
                 .filter(|_| !limit_names_the_reason)
         })
         .filter(|hint| !limit_restates_hint(hint))
@@ -515,8 +526,9 @@ fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Pa
         }
         push_project_pytest_forms(&mut out, finding, root);
         if let Some(action) = rooted_pytest_action(finding, root) {
+            out.push_str(&format!("  Verify command (Bash): {action}\n"));
             out.push_str(&format!(
-                "  Verify command (Bash): {action} ({})\n",
+                "  Verify confidence: {}\n",
                 placement.verify_confidence
             ));
         } else if let Some(raw) = manual_python_raw(finding) {
@@ -1006,7 +1018,7 @@ pub(super) fn render_finding_with_shared_sections(
     root: &Path,
     wording: JsonPointerWording,
     shared: Option<&super::shared::SharedSections>,
-    files: Option<&[Option<std::path::PathBuf>]>,
+    files: Option<&[Option<&Path>]>,
     style: FindingBlockStyle<'_>,
 ) -> String {
     name_finding_language(
@@ -1021,7 +1033,7 @@ fn render_finding_block(
     root: &Path,
     wording: JsonPointerWording,
     shared: Option<&super::shared::SharedSections>,
-    files: Option<&[Option<std::path::PathBuf>]>,
+    files: Option<&[Option<&Path>]>,
     style: FindingBlockStyle<'_>,
 ) -> String {
     let FindingBlockStyle {
@@ -1268,11 +1280,11 @@ fn render_finding_block(
         push_python_repair_card(&mut out, &card, finding, root, plain_repair_card_wording);
     } else if let Some(card) = typescript_preview_card(finding) {
         let explain = wording == JsonPointerWording::ExplainNamesCheck;
-        push_typescript_preview_card(&mut out, &card, explain);
+        push_typescript_preview_card(&mut out, &card, root, explain);
         // §PR8 (RIPR-SPEC-0088): surface the full work-packet field-note when
         // actionable, or the named limitation when blocked. Emitted after the
         // preview card so it reads as a separate operator-facing section.
-        push_typescript_repair_packet_field_note(&mut out, finding, explain);
+        push_typescript_repair_packet_field_note(&mut out, finding, root, explain);
     } else if let Some((card, _)) = perl_preview_projection_for(finding) {
         push_shared_preview_card(&mut out, &card);
     } else if let Some(placement) = finding
@@ -1291,8 +1303,9 @@ fn render_finding_block(
         if finding.language == Some(LanguageId::Python) {
             push_project_pytest_forms(&mut out, finding, root);
             if let Some(action) = rooted_pytest_action(finding, root) {
+                out.push_str(&format!("  verify (Bash): {action}\n"));
                 out.push_str(&format!(
-                    "  verify (Bash): {action} ({})\n",
+                    "  verify confidence: {}\n",
                     placement.verify_confidence
                 ));
             } else if let Some(raw) = manual_python_raw(finding) {
@@ -1532,8 +1545,9 @@ fn push_python_repair_card(
     }
     push_project_pytest_forms(out, finding, root);
     if let Some(action) = rooted_pytest_action(finding, root) {
+        out.push_str(&format!("  verify (Bash): {action}\n"));
         out.push_str(&format!(
-            "  verify (Bash): {action} ({})\n",
+            "  verify confidence: {}\n",
             card.verify_command_confidence
         ));
     } else if let Some(raw) = manual_python_raw(finding) {
@@ -1567,7 +1581,12 @@ fn push_python_repair_card(
     }
 }
 
-fn push_typescript_preview_card(out: &mut String, card: &TypeScriptPreviewCard, explain: bool) {
+fn push_typescript_preview_card(
+    out: &mut String,
+    card: &TypeScriptPreviewCard,
+    root: &Path,
+    explain: bool,
+) {
     out.push_str("\nTypeScript preview card (advisory)\n");
     out.push_str(&format!("  card version: {}\n", card.card_version));
     out.push_str(&format!(
@@ -1707,7 +1726,14 @@ fn push_typescript_preview_card(out: &mut String, card: &TypeScriptPreviewCard, 
         ));
     }
     if let Some(command) = &card.verify_command {
-        out.push_str(&format!("  verify: {command}\n"));
+        out.push_str(&format!(
+            "  verify: {}\n",
+            crate::output::python_repair_card::human_verify_display(
+                root,
+                card.verify_cwd.as_deref(),
+                command
+            )
+        ));
     }
     // #18348: in `explain`, the Preview actionability block above already
     // says a blocked packet is not ready and why; repeating it here (with the
@@ -1756,6 +1782,7 @@ fn push_card_limits(out: &mut String, card: &TypeScriptPreviewCard) {
 pub(crate) fn push_typescript_repair_packet_field_note(
     out: &mut String,
     finding: &Finding,
+    root: &Path,
     explain: bool,
 ) {
     // Only emit for TypeScript/JavaScript preview findings.
@@ -1809,7 +1836,14 @@ pub(crate) fn push_typescript_repair_packet_field_note(
             }
             // Verify + receipt commands
             if let Some(verify) = record.verification_commands.first() {
-                out.push_str(&format!("  verify: {verify}\n"));
+                out.push_str(&format!(
+                    "  verify: {}\n",
+                    crate::output::python_repair_card::human_verify_display(
+                        root,
+                        record.verify_cwd.as_deref(),
+                        verify
+                    )
+                ));
             }
             if let Some(receipt) = record.receipt_command.as_deref() {
                 out.push_str(&format!("  receipt: {receipt}\n"));

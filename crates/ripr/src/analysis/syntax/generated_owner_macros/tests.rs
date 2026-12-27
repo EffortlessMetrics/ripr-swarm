@@ -1,6 +1,6 @@
 use super::{
     changed_owner_tail, expand_owner_macro_at, expand_owner_macro_with_invocation,
-    generated_owner_invocation_start,
+    generated_owner_invocation_start, generated_owner_macro_template_span,
 };
 
 const DEF_ADD: &str = "macro_rules! def_add {\n    ($name:ident, $n:expr) => {\n        pub fn $name(x: u32) -> u32 {\n            x + $n\n        }\n    };\n}\n";
@@ -25,6 +25,26 @@ fn expands_the_corpus_generator_on_one_line() {
         expanded.map(|e| e.text),
         Some("pub fn add_five(x: u32) -> u32 { x + (2 + 3) }".to_string())
     );
+}
+
+#[test]
+fn the_owner_macro_template_span_wraps_the_transcriber() -> Result<(), String> {
+    let (source, line) = with_invocation(DEF_ADD, "def_add!(add_five, 5);");
+    let span = generated_owner_macro_template_span(&source, line, "add_five")
+        .ok_or_else(|| "premise: bounded owner macro has a template span".to_string())?;
+    let template_fn = source
+        .find("pub fn $name")
+        .ok_or_else(|| "premise: transcriber spells the generated function".to_string())?;
+    if !span.contains(&template_fn) {
+        return Err("expected the transcriber to name the generated function".to_string());
+    }
+    let def_add = source
+        .find("def_add!(add_five, 5)")
+        .ok_or_else(|| "premise: owner invocation is present".to_string())?;
+    if span.contains(&def_add) {
+        return Err("the invocation must sit outside the template span".to_string());
+    }
+    Ok(())
 }
 
 #[test]

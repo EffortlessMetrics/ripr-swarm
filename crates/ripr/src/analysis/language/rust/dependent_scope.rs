@@ -371,6 +371,10 @@ impl AdmissionQuery {
         if !unseen.may_reach_unseen(owner) || classify::is_assertion_shaped_owner(owner, index) {
             self.mentioned.extend(names.iter().cloned());
         }
+        // A dependent that names a function of an uncalled chain may enter it.
+        if let Some(chain) = unseen.uncalled_chain(owner, index) {
+            self.mentioned.extend(chain.names);
+        }
         let same_named = index
             .functions()
             .iter()
@@ -815,9 +819,12 @@ pub(super) fn admit_dependents(
                     tokens.insert_scanned(id, file_tokens);
                     withheld.push((*file).clone());
                     if !bindings_saturated {
+                        // Read as the index does: a leading byte-order mark is
+                        // not source, and left in place it made the whole file
+                        // read as unparsed, refusing every trusted name.
                         bindings_saturated = withheld_macro_bindings.absorb_with_members(
                             file,
-                            &String::from_utf8_lossy(bytes),
+                            &crate::analysis::facts::rust_source_text(bytes).text,
                             &query.package_names,
                             &drop_ins,
                             &members,

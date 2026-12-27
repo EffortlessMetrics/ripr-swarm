@@ -28,8 +28,21 @@ fn validate_root_repeats_beyond_two_identical_values_are_absorbed() {
         vec!["--root", "a", "--root", "a", "--root", "a"],
     ] {
         let parsed = parse_validate_root(&args(&repeated));
-        assert_eq!(parsed, Ok(PathBuf::from("a")), "args: {repeated:?}");
+        assert_eq!(parsed, Ok((PathBuf::from("a"), true)), "args: {repeated:?}");
     }
+}
+
+#[test]
+fn validate_without_root_is_implicit_so_the_workspace_root_is_resolved() {
+    // #20508: only an untyped root may widen to the workspace root.
+    assert_eq!(
+        parse_validate_root(&args(&[])),
+        Ok((PathBuf::from("."), false))
+    );
+    assert_eq!(
+        parse_validate_root(&args(&["--root", "."])),
+        Ok((PathBuf::from("."), true))
+    );
 }
 
 #[test]
@@ -358,6 +371,37 @@ fn validate_parser_rejects_unknown_arguments_and_missing_root() -> Result<(), St
             return Err(format!("expected {expected:?}, got {actual:?}"));
         }
     }
+    Ok(())
+}
+
+/// #16387: `config show` lists detected languages, so a walk that stopped at
+/// its entry budget must say so; a complete walk adds no warning.
+#[test]
+fn show_discloses_a_partial_language_scan() -> Result<(), String> {
+    let root = temp_workspace("show-partial-scan")?;
+    for index in 0..4 {
+        fs::write(root.join(format!("note-{index}.txt")), "")
+            .map_err(|err| format!("write note: {err}"))?;
+    }
+    let options = |json| ConfigShowOptions {
+        root: root.clone(),
+        root_explicit: true,
+        json,
+    };
+    let disclosure = "language detection partial";
+
+    let partial = show_config_with_budget(&options(false), 1)?;
+    assert!(partial.contains(disclosure), "{partial}");
+    let partial: serde_json::Value =
+        serde_json::from_str(&show_config_with_budget(&options(true), 1)?)
+            .map_err(|err| format!("parse show JSON: {err}"))?;
+    assert!(
+        partial["warnings"].to_string().contains(disclosure),
+        "{partial}"
+    );
+
+    let complete = show_config(&options(false))?;
+    assert!(!complete.contains(disclosure), "{complete}");
     Ok(())
 }
 

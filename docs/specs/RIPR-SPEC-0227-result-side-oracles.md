@@ -123,7 +123,12 @@ or `Err` (or `Some` or `None`):
 it belongs to message-bound authorities.
 
 Kinds keep their existing names: the `Err` side reads `broad_error`, the `Ok`
-side reads `smoke_only`. Both are weak for every case below except rules 3 and
+side reads `smoke_only`. A result-side check of one bare owner call (`is_err()`,
+`is_ok()`, `is_some()`, `is_none()`, negated or not, or `matches!` with `Err(_)`,
+`Ok(_)`, `Some(_)` or `None`) observes a changed `predicate` probe of that
+owner, whatever the guard's literal and however many other assertions the test
+holds (#21130). Before, it matched only as the test's one assertion or by
+repeating a token of the changed line, which a one- or two-digit literal is not. Both are weak for every case below except rules 3 and
 3b. A bare `unwrap_err()` and `should_panic` produce the oracle instead of
 nothing.
 
@@ -156,7 +161,8 @@ A result-side oracle confirms a change when all of these hold:
    either way;
 4. the oracle on that call observes the side.
 
-Then discrimination is confirmed and the finding may read `exposed`. When
+Then discrimination is confirmed and the finding may read `exposed`. An exact
+assertion elsewhere in the test does not take this credit away (#21130). When
 the input is unresolved or the side flip cannot be established, rule 2
 applies.
 
@@ -433,35 +439,35 @@ Source: `check` as in Problem.
   and 13, each naming its example in its reasoning and labeled with runtime
   mutant truth. Examples 10 and 11 are covered by the existing cases
   `checkout-withdraw-sibling-variant` and `accounts-parse-too-long-variant`.
-- Decision 4: `classifier/evidence/side_flip.rs::tests` (owner, operand and
+- Decision 4: `crates/ripr/src/analysis/classifier/evidence/side_flip/tests.rs` (owner, operand and
   test-shape refusals) and `crates/ripr/tests/question_mark_side_flip.rs`
   (end to end: `is_err()` and `matches!(.., Err(_))` read `exposed`; an
   `is_ok()` test, an earlier `?`, a changed operand or statement, a removed
   `?` line, a wrapped or unexecuted assertion and a file-local `assert!`
   macro do not). Corpus:
   `spec0227-total-question-mark-is-err` and `grid-try-exact`.
-- Decision 5: `side_flip.rs::tests::ok_compared_with_none_observes_the_flip`
+- Decision 5: `crates/ripr/src/analysis/classifier/evidence/side_flip/tests.rs::ok_compared_with_none_observes_the_flip`
   and `ok_compared_with_some_or_unrun_does_not_observe_the_flip`, and
   `crates/ripr/tests/question_mark_side_flip.rs`
   `ok_compared_with_none_exposes_a_sole_source_question_mark` and
   `ok_compared_with_some_keeps_the_gap`. Corpus: `grid-try-table` and
   `grid-try-helper`.
 - Decision 2, bare `unwrap_err()`:
-  `classify.rs::tests::spec_0227_uncompared_unwrap_err_is_a_weak_broad_error_oracle`
+  `crates/ripr/src/analysis/extract/oracles/classify/tests.rs::spec_0227_uncompared_unwrap_err_is_a_weak_broad_error_oracle`
   (the line scanner and the parser path read a discarded, `_`-bound or
   never-used `unwrap_err()` as `broad_error` / weak; a binding a later
   assertion compares adds nothing, and a method on the error is not
   admitted). Corpus: `spec0227-check-variant-bare-unwrap-err` (example 7)
   reads `weakly_exposed` with that oracle.
 - Decision 2, bare `expect_err(..)`:
-  `classify.rs::tests::spec_0227_uncompared_expect_err_reads_like_unwrap_err`
+  `crates/ripr/src/analysis/extract/oracles/classify/tests.rs::spec_0227_uncompared_expect_err_reads_like_unwrap_err`
   (both adapters read it exactly as `unwrap_err()`; `.expect_err(<message>)`
   and `expect_` text inside strings or comments no longer satisfy the
   `expect_` mock-expectation name sniff, while a mock's own `expect_*` call,
   including mockall's zero-argument `expect_err()`, still does) (#7604).
   A multi-line statement reads only on the parser path (#7955).
 - Planned: oracle-scan unit tests for `should_panic`.
-- Rule 3: `classifier/evidence/side_flip/guard.rs::tests` (the guard shapes
+- Rule 3: `crates/ripr/src/analysis/classifier/evidence/side_flip/guard/tests.rs` (the guard shapes
   read and refused, both-sides observation and its one-side, far-input,
   disagreeing and unexecuted controls, the kept-payload check) and
   `crates/ripr/tests/guard_side_flip.rs` (end to end: a respelled and a

@@ -27,7 +27,8 @@ Start here:
   Suggested test file: tests/test_conv.py
   Suggested test: test_truthy
   Test node: tests/test_conv.py::test_truthy
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_guarded_branch_truthy_smoke_weak/input && python -m pytest tests/test_conv.py::test_truthy) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_guarded_branch_truthy_smoke_weak/input && python -m pytest tests/test_conv.py::test_truthy)
+  Verify confidence: high
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `to_bool`

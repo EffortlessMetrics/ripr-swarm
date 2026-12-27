@@ -311,6 +311,11 @@ pub fn candidate_binary() -> Result<PathBuf, String> {
 pub fn candidate_binary_using(
     execute: impl FnMut(Command) -> Result<Output, String>,
 ) -> Result<PathBuf, String> {
+    if std::env::var_os("RIPR_PACKED_TEST_PARTITION").is_some()
+        || std::env::var_os("RIPR_PACKED_CLI_SHA256").is_some()
+    {
+        return packed_candidate_using(&workspace(), execute);
+    }
     static BINARY: OnceLock<Result<PathBuf, String>> = OnceLock::new();
     BINARY
         .get_or_init(|| {
@@ -368,6 +373,9 @@ pub(super) fn build_candidate(
     // Cargo to select/build the current candidate, including prepared consumers.
     // Windows refuses to replace ripr.exe while another test holds it (os error
     // 5); retain the existing bounded link retry and owned-process deadline.
+    // Leave the job count to Cargo. `--jobs 1` also held rustc to one codegen
+    // thread, so this build outran its step budget while every other test in
+    // the shard waited for Cargo's build lock.
     let started = Instant::now();
     let mut attempt = 1;
     let output = loop {
@@ -380,8 +388,6 @@ pub(super) fn build_candidate(
             "ripr",
             "--locked",
             "--offline",
-            "--jobs",
-            "1",
             "--message-format=json",
         ]);
         if expected.is_some() {
@@ -605,22 +611,56 @@ pub(super) fn custody_selection(output: Output) -> Result<Custody, String> {
     Ok(Custody::Prepared(PathBuf::from(selected)))
 }
 
+enum CustodyCheck {
+    Help,
+    PackedPackage,
+}
+
+fn custody_command(root: &Path, check: CustodyCheck) -> Command {
+    let mut command = Command::new("python3");
+    command.arg("-I").current_dir(root);
+    match check {
+        CustodyCheck::Help => {
+            command
+                .arg(root.join("tools/ci/guide-help.py"))
+                .args(["verify", "--root"])
+                .arg(root);
+        }
+        CustodyCheck::PackedPackage => {
+            command
+                .arg(root.join("tools/ci/packed-nextest.py"))
+                .arg("select-guide");
+        }
+    }
+    command
+}
+
+// A packed reader already has the locked, offline, package-only build. Even a
+// fresh nested Cargo invocation can replace the workspace CLI at the same path.
+pub(super) fn packed_candidate_using(
+    root: &Path,
+    mut execute: impl FnMut(Command) -> Result<Output, String>,
+) -> Result<PathBuf, String> {
+    let expected = root
+        .canonicalize()
+        .map_err(|error| error.to_string())?
+        .join("target/nextest/ci/prepared/ripr");
+    let output = execute(custody_command(root, CustodyCheck::PackedPackage))?;
+    match custody_selection(output)? {
+        Custody::Prepared(path) if path == expected && path.is_file() && !path.is_symlink() => {
+            Ok(path)
+        }
+        _ => Err("missing or foreign packed guide candidate".into()),
+    }
+}
+
 fn prepared_help_binary() -> Result<Option<PathBuf>, String> {
     static PREPARED: OnceLock<Result<Option<PathBuf>, String>> = OnceLock::new();
     PREPARED
         .get_or_init(|| {
             let root = workspace();
             let started = Instant::now();
-            let custody = || {
-                let mut command = Command::new("python3");
-                command
-                    .args(["-I"])
-                    .arg(root.join("tools/ci/guide-help.py"))
-                    .args(["verify", "--root"])
-                    .arg(&root)
-                    .current_dir(&root);
-                Ok(command)
-            };
+            let custody = || Ok(custody_command(&root, CustodyCheck::Help));
             let output = capture_retrying_a_stall(
                 custody,
                 HELP_BUDGET,
@@ -763,6 +803,7 @@ pub fn extracted_package(
 
 pub fn compile_portable(
     package: &Path,
+    candidate: &Path,
     output: &Path,
     mut execute: impl FnMut(Command) -> Result<Output, String>,
 ) -> Result<Output, String> {
@@ -776,7 +817,7 @@ pub fn compile_portable(
             "-o",
         ])
         .arg(output)
-        .env("CARGO_BIN_EXE_ripr", candidate_binary()?)
+        .env("CARGO_BIN_EXE_ripr", candidate)
         .env("RUSTUP_AUTO_INSTALL", "0");
     execute(command)
 }

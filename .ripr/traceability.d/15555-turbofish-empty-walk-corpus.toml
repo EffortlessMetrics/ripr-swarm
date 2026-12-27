@@ -1,0 +1,7 @@
+[[extend]]
+id = "RIPR-SPEC-0265"
+fixtures = ["fixtures/rust_turbofish_empty_walk_no_promote", "fixtures/rust_turbofish_walk_on_boundary_control"]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = ["fixtures/rust_turbofish_empty_walk_no_promote", "fixtures/rust_turbofish_walk_on_boundary_control"]

@@ -10,8 +10,13 @@
 ///
 /// RIPR-SPEC-0088 §PR8: the correction happens at render time in the output
 /// layer. The analysis layer stays clean.
-use crate::domain::Finding;
+use crate::domain::{ExposureClass, Finding};
+use crate::output::gap_vocabulary::unresolved_expected_value_site;
 use crate::output::preview_actionability::preview_actionability_for;
+
+/// Opening of the TypeScript producer's generic "add an assertion" step.
+const ADD_ASSERTION_STEP: &str =
+    "TypeScript preview advisory: add or strengthen a focused assertion for the missing check";
 
 /// Return the reconciled next-step string for `finding`.
 ///
@@ -53,6 +58,17 @@ pub(crate) fn reconcile_next_step(finding: &Finding) -> String {
     if !actionable {
         // Blocked or non-preview: surface the raw string unmodified so the
         // real blocked-state disclosure is preserved on all three surfaces.
+        // The one addition: when an existing assertion's expected value could
+        // not be read, that test may already cover the change, so look there
+        // before adding an assertion (#20570).
+        if finding.class == ExposureClass::WeaklyExposed
+            && let Some(site) = unresolved_expected_value_site(finding)
+            && let Some(ask) = step.strip_prefix(ADD_ASSERTION_STEP)
+        {
+            return format!(
+                "TypeScript preview advisory: check by hand whether the test at `{site}` already covers this change; only if it does not, add or strengthen a focused assertion for the missing check{ask}"
+            );
+        }
         return step.to_string();
     }
 
@@ -88,13 +104,7 @@ pub(crate) fn unresolved_edge_guidance(finding: &Finding) -> Option<String> {
     ) {
         return None;
     }
-    let detail = |prefix: &str| {
-        finding
-            .evidence
-            .iter()
-            .find_map(|line| line.trim().strip_prefix(prefix).map(str::trim))
-            .filter(|value| !value.is_empty())
-    };
+    let detail = |prefix: &str| limitation_detail(finding, prefix);
     // The proc-macro abstention names its own cause and next step; the helper
     // path retained beside it must not offer a second explanation (#15309).
     if finding
@@ -111,10 +121,7 @@ pub(crate) fn unresolved_edge_guidance(finding: &Finding) -> Option<String> {
     // #18998: when the test that reaches the entry lives in the owner's own
     // file, a test beside it can call the owner directly, and ripr reads a
     // direct call. Saying tests cannot close the limit would be false there.
-    if finding.static_limit_kind
-        == Some(crate::domain::StaticLimitKind::RustTransitiveReachUnresolved)
-        && let Some(route) = detail(crate::domain::LIMITATION_DIRECT_TEST_ROUTE_PREFIX)
-    {
+    if let Some(route) = direct_test_route(finding) {
         return Some(format!(
             "ripr cannot trace {edge}{boundary}, so it cannot tell whether the existing tests notice this change. {route}: a test there that calls it directly and asserts its result is one ripr can read. Inspect the existing assertions first; this limitation does not establish a missing test."
         ));
@@ -122,6 +129,45 @@ pub(crate) fn unresolved_edge_guidance(finding: &Finding) -> Option<String> {
     Some(format!(
         "Tests through the public API cannot close this static-analysis limitation: ripr cannot trace {edge}{boundary}. Inspect the named path and existing assertions through the public API; add a test only for an independently confirmed gap. This limitation does not establish a missing test."
     ))
+}
+
+/// The trimmed, non-empty text after `prefix` in the finding's evidence.
+fn limitation_detail<'a>(finding: &'a Finding, prefix: &str) -> Option<&'a str> {
+    finding
+        .evidence
+        .iter()
+        .find_map(|line| line.trim().strip_prefix(prefix).map(str::trim))
+        .filter(|value| !value.is_empty())
+}
+
+/// The direct test the producer says can close a helper-path limit, when the
+/// test that reaches the entry lives in the owner's own file (#18998).
+fn direct_test_route(finding: &Finding) -> Option<&str> {
+    if finding.static_limit_kind
+        != Some(crate::domain::StaticLimitKind::RustTransitiveReachUnresolved)
+    {
+        return None;
+    }
+    limitation_detail(finding, crate::domain::LIMITATION_DIRECT_TEST_ROUTE_PREFIX)
+}
+
+/// The guidance a finding's own next step leads with when ripr cannot trace a
+/// named edge on a candidate-side finding ([`reconcile_next_step`]). The agent
+/// `stop=` lines carry it (#17221). A base-side finding never takes it; it is
+/// not a current edit target.
+pub(crate) fn analyzer_limitation_guidance(finding: &Finding) -> Option<String> {
+    if finding.source_currentness.is_base_side() {
+        return None;
+    }
+    unresolved_edge_guidance(finding)
+}
+
+/// Whether that guidance says a test cannot close the limitation, so a surface
+/// that would otherwise prescribe one (the human closing `Note:`, #17336) must
+/// not. False when the guidance names a direct test that ripr can read
+/// (#18998): there a co-located test is the right advice.
+pub(crate) fn tests_cannot_close_limitation(finding: &Finding) -> bool {
+    analyzer_limitation_guidance(finding).is_some() && direct_test_route(finding).is_none()
 }
 
 #[cfg(test)]

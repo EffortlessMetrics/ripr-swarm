@@ -215,3 +215,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — python_noop_annotation_only_change (15)
+
+Reason:
+RIPR-SPEC-0082: preview note says not an all-clear and advisory, without a Rust baseline (#17751)
+
+Command:
+`cargo xtask goldens bless python_noop_annotation_only_change --reason "..."`
+
+Updated:
+- `expected/human.txt`

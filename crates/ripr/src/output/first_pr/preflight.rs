@@ -519,7 +519,8 @@ fn preflight_project_check(root: &Path) -> PreflightCheck {
             // #17787: a `package.json` beside JavaScript source only is a
             // JavaScript project; the check id keeps the adapter name.
             PreviewProject::TypeScript
-                if crate::config::language_detection::detect_languages(root)
+                if crate::config::language_detection::detect_languages_with_outcome(root)
+                    .languages
                     .contains(&crate::domain::LanguageId::JavaScript) =>
             {
                 (
@@ -730,7 +731,8 @@ pub(super) fn root_preflight_recovery(root: &Path, options: &FirstPrOptions) -> 
         // to `doctor` (#10713). A root `doctor` also detects as Python keeps
         // `wrong_root` (its `package.json` is likely tooling), and Rust below
         // the root still means a wrong root.
-        let doctor_languages = crate::config::language_detection::detect_languages(root);
+        let doctor_outcome = crate::config::language_detection::detect_languages_with_outcome(root);
+        let doctor_languages = &doctor_outcome.languages;
         let doctor_javascript = doctor_languages.contains(&LanguageId::JavaScript);
         if LanguageId::TypeScript.is_available()
             && (doctor_javascript || doctor_languages.contains(&LanguageId::TypeScript))
@@ -795,10 +797,17 @@ pub(super) fn root_preflight_recovery(root: &Path, options: &FirstPrOptions) -> 
                 Some(doctor_command(&options.command_root())),
             ));
         }
+        // A partial detection walk cannot prove markers absent (#16387):
+        // disclose the incomplete scan instead of asserting none were found.
+        let marker_claim = if doctor_outcome.partial {
+            "and no Python or TypeScript project markers were found in the scanned portion (language detection stopped at its entry budget)"
+        } else {
+            "and no Python or TypeScript project markers were found"
+        };
         return Some(Selection::blocked(
             "wrong_root",
             format!(
-                "The first-pr root `{}` is not a Rust/Cargo workspace because Cargo.toml is missing, and no Python or TypeScript project markers were found. Pass the repository root with `--root` before assigning repair work.",
+                "The first-pr root `{}` is not a Rust/Cargo workspace because Cargo.toml is missing, {marker_claim}. Pass the repository root with `--root` before assigning repair work.",
                 options.root
             ),
             Some(doctor_command(&options.command_root())),

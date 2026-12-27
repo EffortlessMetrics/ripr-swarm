@@ -507,6 +507,20 @@ fn a_shadowed_callee_patch_target_module_keeps_the_limit() {
     );
 }
 
+/// #9098: a patch of a name the owner cannot reach is not a mocked
+/// module; a patch that can reach the owner keeps the limit.
+#[test]
+fn an_unrelated_literal_patch_keeps_the_credit() -> Result<(), String> {
+    let source = SOURCE.replace(BASE_OLD, BASE_NEW);
+    let unrelated = "from unittest.mock import patch\n\nfrom src.subject import tax_for\n\n\ndef test_tax():\n    with patch(\"os.getcwd\", return_value=\"/tmp\"):\n        assert tax_for(10, \"x\") == 30\n";
+    let finding = classify(&source, unrelated, 6, BASE_OLD, BASE_NEW)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    let reachable = "from unittest.mock import patch\n\nfrom src.subject import tax_for\n\n\ndef test_tax():\n    with patch(\"src.subject.tax_for\", return_value=30):\n        assert tax_for(10, \"x\") == 30\n";
+    let finding = classify(&source, reachable, 6, BASE_OLD, BASE_NEW)?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
+    Ok(())
+}
+
 const CANONICALIZE: &str = "def canonicalize(name):\n    value = name.lower().replace(\".\", \"_\").replace(\".\", \"-\")\n    return value\n";
 const CANONICALIZE_OLD: &str =
     "    value = name.lower().replace(\"_\", \"-\").replace(\".\", \"-\")";

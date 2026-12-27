@@ -347,7 +347,8 @@ pub(crate) fn ambiguous_helper_entry_called_by_tests_of<'a>(
     if tests_enter_uniqueness_stop(chain, index, stop_name, owner) {
         return Some(stop_name);
     }
-    let mut extras: Vec<&str> = direct_callers(stop_name, index)
+    let callee_id = owner.map(|function| &function.id);
+    let mut extras: Vec<&str> = direct_callers(stop_name, callee_id, index)
         .into_iter()
         .filter(|caller| {
             !callee_is_unique(&caller.name, index)
@@ -583,17 +584,15 @@ fn local_binding_shadows(
             }
         }
         None => {
-            if lexical {
-                let masked = crate::analysis::extract::mask_comments_and_strings(subject.body);
+            let authority = if lexical {
                 crate::analysis::extract::ShadowAuthority::LexicalMaskedBody
-                    .body_shadows_callee_at_line(&masked, name, body_line)
             } else {
                 crate::analysis::extract::ShadowAuthority::ParserBodyFacts {
                     nested_fn_names: subject.nested_fn_names,
                     let_bindings: subject.let_bindings,
                 }
-                .body_shadows_callee_at_line("", name, body_line)
-            }
+            };
+            authority.body_shadows_callee_on_line_of(subject.body, name, body_line)
         }
     }
 }
@@ -902,7 +901,7 @@ fn chain_lookup_callee<'a>(callee_name: &str, index: &'a RustIndex) -> Option<&'
     production_chain_callee_in(&functions, callee_name, index).or_else(|| {
         functions
             .iter()
-            .find(|function| function.name == callee_name)
+            .find(|function| unraw_identifier(&function.name) == unraw_identifier(callee_name))
     })
 }
 
@@ -993,19 +992,24 @@ pub(crate) fn inherent_entry_is_unique(entry: &FunctionSummary, index: &RustInde
             .is_some_and(|ty| inherent_method_unique_for_type_name(&entry.name, ty, index))
 }
 
-/// The functions that call `callee_name` directly. Recursion
-/// (`function.name == callee_name`) is excluded here and named by the
-/// resolver — a self-recursive helper is a bound, not a transfer.
+/// The functions that call `callee_name` directly. The callee itself
+/// (`exclude_caller_id`) is omitted when it self-calls; a distinct
+/// same-named forwarder is kept (#19605).
 pub(crate) fn direct_callers<'a>(
     callee_name: &str,
+    exclude_caller_id: Option<&crate::domain::SymbolId>,
     index: &'a RustIndex,
 ) -> Vec<&'a FunctionSummary> {
+    let plain = unraw_identifier(callee_name);
     index
         .functions()
         .iter()
         .filter(|function| {
-            unraw_identifier(&function.name) != unraw_identifier(callee_name)
-                && function.calls.iter().any(|call| call.name == callee_name)
+            exclude_caller_id.is_none_or(|id| function.id != *id)
+                && function
+                    .calls
+                    .iter()
+                    .any(|call| unraw_identifier(&call.name) == plain)
         })
         .collect()
 }
@@ -1962,21 +1966,23 @@ fn crosses_member_packages(caller: &FunctionSummary, callee_name: &str, index: &
 /// crate (`pricing::discount(..)` beside the workspace `discount`) is not a
 /// caller either, so it neither binds nor makes the callee multi-caller.
 fn chain_callers<'a>(callee_name: &str, index: &'a RustIndex) -> Vec<&'a FunctionSummary> {
+    let callee_plain = unraw_identifier(callee_name);
     let callee = chain_lookup_callee(callee_name, index);
+    let callee_id = callee.map(|function| &function.id);
     let callee_is_free = callee.is_some_and(|function| {
         function.item.container == crate::analysis::facts::FunctionContainer::Free
     });
     let callee_is_crate_private = std::cell::OnceCell::new();
     // One pass over the tests, taken only when a free callee has a caller.
     let tests_by_site = std::cell::OnceCell::new();
-    direct_callers(callee_name, index)
+    direct_callers(callee_name, callee_id, index)
         .into_iter()
         .filter(|caller| {
             !callee_is_free
                 || caller
                     .calls
                     .iter()
-                    .filter(|call| call.name == callee_name)
+                    .filter(|call| unraw_identifier(&call.name) == callee_plain)
                     .any(|call| !mentions_only_as_receiver_call(&call.text, callee_name))
         })
         .filter(|caller| {
@@ -3026,16 +3032,15 @@ pub(crate) fn test_body_shadows_name(
         .as_ref()
         .is_some_and(|facts| !facts.used_lexical_fallback);
     let body_line = call_line.saturating_sub(test.start_line);
-    if parser_backed {
+    let authority = if parser_backed {
         ShadowAuthority::ParserBodyFacts {
             nested_fn_names: &test.nested_fn_names,
             let_bindings: &test.let_bindings,
         }
-        .body_shadows_callee_at_line("", callee, body_line)
     } else {
-        let masked = crate::analysis::extract::mask_comments_and_strings(&test.body);
-        ShadowAuthority::LexicalMaskedBody.body_shadows_callee_at_line(&masked, callee, body_line)
-    }
+        ShadowAuthority::LexicalMaskedBody
+    };
+    authority.body_shadows_callee_on_line_of(&test.body, callee, body_line)
 }
 
 /// Stop token named when the owner is reached only through a chain whose
@@ -5181,7 +5186,7 @@ fn callee_returns_std_result_or_option(callee_name: &str, index: &RustIndex) -> 
 /// external one in (`use dep::*;`, `use dep::prelude::*;`). `use super::*;`
 /// and `use self::*;` add nothing the parent module's own imports do not
 /// already bring, and those are checked as part of the same file.
-fn file_rebinds_prelude_name(source: &str, name: &str) -> bool {
+pub(super) fn file_rebinds_prelude_name(source: &str, name: &str) -> bool {
     let std_path = |path: &str| {
         let path = path.trim_start_matches("::");
         let module = if name == "Result" { "result" } else { "option" };

@@ -35,6 +35,7 @@ mod verify_command_tests;
 mod dunder_entries;
 mod dunder_protocol;
 pub(super) mod import_time_calls;
+mod keyword_binds;
 mod project_names;
 mod repair_receiver;
 mod route_response;
@@ -57,7 +58,9 @@ pub(super) use route_response::{
     withdraw_dict_annotated_routes, workspace_registers_routes_indirectly,
     workspace_reshapes_responses,
 };
-pub(super) use route_response_bindings::identified_route_response_names;
+pub(super) use route_response_bindings::{
+    identified_inline_route_call, identified_route_response_names,
+};
 use test_local_shadow::test_local_module_shadows;
 pub(super) use test_local_shadow::{
     TestLocalShadow, TestLocalShadowIndex, apply_test_local_shadows,
@@ -1917,7 +1920,7 @@ pub(super) fn module_helper_dunder_test_gate(
     )
 }
 
-fn strongest_rank(test: &PythonTest) -> u8 {
+pub(super) fn strongest_rank(test: &PythonTest) -> u8 {
     select_relevant_assertion(&test.assertions, None)
         .assertion()
         .map_or(0, |assertion| assertion.oracle_strength.rank())
@@ -2539,7 +2542,7 @@ fn related_test_relation_by_name(
     // not a workspace function of that name (#17858).
     let bare_name_is_the_builtin = bare_call_is_unbound_builtin(test, owner);
     if !bare_name_is_the_builtin
-        && (body_calls_owner(&test.body_text, owner)
+        && (body_calls_owner_through_possible_receiver(test, owner)
             || exception_assertion_calls_owner(test, owner))
     {
         return Some(PythonRelationKind::SyntacticCall);
@@ -2684,7 +2687,8 @@ fn imports_owner_name(imported: &str, owner_name: &str) -> bool {
 ///
 /// Only affirmative evidence withholds the relation: the import's source must
 /// be exactly the module path of another workspace file that defines the same
-/// name ([`apply_rival_definition_modules`]). A facade or package that
+/// name ([`apply_rival_definition_modules`]), or name such a file from a
+/// directory above the test ([`own_directory_binds_rival`]). A facade or package that
 /// re-exports the name, an unresolved or third-party source, a source the
 /// owner's path could also be spelled as under an unknown import root
 /// (`pricing.discounts` for `app/pricing/discounts.py`), an ambiguous src-layout
@@ -2714,9 +2718,10 @@ fn bare_name_bound_to_other_module(test: &PythonTest, owner: &PythonOwner) -> bo
     };
     let imports_name_from_rival = test.imports.iter().any(|import| {
         import.imported == owner.name
-            && ((owner
+            && (((owner
                 .rival_definition_modules
                 .contains(&import.source_module)
+                || own_directory_binds_rival(owner, &import.source_module, &test.file))
                 && !may_be_owners_module(&import.source_module))
                 || project_name_binds_rival_definition(owner, &import.source_module, &test.file))
     });
@@ -2741,6 +2746,35 @@ fn bare_name_bound_to_other_module(test: &PythonTest, owner: &PythonOwner) -> bo
                     .any(|receiver| calls_through(receiver))
         })
 }
+
+/// Whether `module` names, from a directory above `test_file`, another file
+/// that defines a function of the owner's name (#20822): the test
+/// `projects/orders/tests/test_charges.py` importing `charges` loads
+/// `projects/orders/charges.py` (or `projects/orders/src/charges.py`), never
+/// the same-named function of a sibling project.
+fn own_directory_binds_rival(owner: &PythonOwner, module: &str, test_file: &Path) -> bool {
+    if module.is_empty() || module.starts_with('.') {
+        return false;
+    }
+    let test_file = normalized_path(test_file);
+    owner.rival_definition_modules.iter().any(|rival| {
+        rival
+            .strip_suffix(module)
+            .and_then(|dir| dir.strip_suffix('.'))
+            .map(|dir| dir.strip_suffix(".src").unwrap_or(dir))
+            .is_some_and(|dir| path_is_below_dotted_dir(&test_file, dir))
+    })
+}
+
+/// Whether the normalized `file` lies below the directory whose segments the
+/// dotted `dir` spells.
+fn path_is_below_dotted_dir(file: &str, dir: &str) -> bool {
+    let mut segments = file.split('/');
+    dir.split('.')
+        .all(|part| segments.next().is_some_and(|segment| segment == part))
+        && segments.next().is_some()
+}
+
 /// Records on each free-function owner the module paths of other workspace
 /// files defining a free function of the same name (#8759), the affirmative
 /// evidence [`bare_name_bound_to_other_module`] needs.
@@ -3582,6 +3616,25 @@ fn exception_assertion_calls_owner(test: &PythonTest, owner: &PythonOwner) -> bo
     })
 }
 
+/// [`body_calls_owner`] for a test, except that a method owner's bare
+/// `.name(` match does not count when every such call runs on an instance of
+/// a class the test module defines with its own `name` (#17644).
+fn body_calls_owner_through_possible_receiver(test: &PythonTest, owner: &PythonOwner) -> bool {
+    if !body_calls_owner(&test.body_text, owner) {
+        return false;
+    }
+    let is_method = matches!(
+        owner.owner_kind,
+        Some(OwnerKind::Method | OwnerKind::ClassMethod)
+    );
+    if !is_method || !method_calls_only_on_test_module_classes(test, &owner.name) {
+        return true;
+    }
+    contains_call_name(&test.body_text, &owner.name)
+        || (owner.qualified_name != owner.name
+            && contains_call_name(&test.body_text, &owner.qualified_name))
+}
+
 /// The enclosing def a test calls to run a nested function's body.
 pub(super) struct NestedReachRoot<'a> {
     pub(super) name: &'a str,
@@ -4262,7 +4315,7 @@ pub(super) fn exception_body_observes_token(
 /// The exception body of an assertion's gate text: the text after its item,
 /// ending at the recorded body boundary, or at the appended rule 14 comparison
 /// when the fact predates that boundary (see [`exception_body_text`]).
-fn exception_body<'a>(
+pub(super) fn exception_body<'a>(
     gate_text: &'a str,
     item_text: &str,
     body_end: Option<usize>,
@@ -5557,6 +5610,55 @@ pub(super) fn owner_class_locals(
     locals
 }
 
+/// Spellings with which `test` calls the module-level function `name` of the
+/// method owner's own file (#18216), by the same module identity as
+/// [`owner_class_locals`]: `from <owner module> import name [as alias]`, or
+/// `receiver.name` for a receiver that reaches the owner's module. Package
+/// re-exports are not followed. A spelling the test or its module rebinds, or
+/// whose attribute the file assigns, is not a spelling.
+pub(super) fn owner_module_function_locals(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    name: &str,
+) -> Vec<String> {
+    let rebinding = &test.constant_rebinding;
+    if rebinding.opaque || rebinding.assigns_attribute(name) {
+        return Vec::new();
+    }
+    let mut locals: Vec<String> = Vec::new();
+    for import in &test.imports {
+        if import.alias.is_empty()
+            || import.imported == "*"
+            || test_rebinds_import_alias(test, &import.alias)
+            || rebinding.rebinds(&import.alias)
+            // A second import of the same name rebinds it at module level.
+            || test
+                .imports
+                .iter()
+                .filter(|other| other.alias == import.alias)
+                .count()
+                != 1
+        {
+            continue;
+        }
+        if import.imported == name
+            && !import.source_module.is_empty()
+            && import_module_may_be_owners(import, owner, &test.file)
+            && import_source_module_matches_owner(import, owner, &test.file)
+            && !locals.contains(&import.alias)
+        {
+            locals.push(import.alias.clone());
+        }
+        for receiver in submodule_receivers(import, owner, &test.file) {
+            let qualified = format!("{receiver}.{name}");
+            if !locals.contains(&qualified) {
+                locals.push(qualified);
+            }
+        }
+    }
+    locals
+}
+
 /// The name an import binds to a package that re-exports the method owner's
 /// top-level `class` (`reexports.rs`): a plain `import` whose dotted path is
 /// one of the owner's `class_reexport_modules` and identifies the owner for
@@ -5842,6 +5944,69 @@ pub(super) fn assertion_calls_method_only_on_foreign_receiver(
             continue;
         }
         saw_call = true;
+    }
+    saw_call
+}
+
+/// Whether every `.method(` call in the test body runs on an instance of a
+/// plain class the test module defines itself with its own `method`
+/// (`FakeClient().get("/")`, or `client = FakeClient()` assigned once then
+/// `client.get("/")`), and there is at least one such call (#17644). Such a
+/// call dispatches to the test class's method, never to a same-named owner
+/// method, so it does not relate the test to the owner. Any other receiver,
+/// including an unresolved one, keeps the call.
+pub(super) fn method_calls_only_on_test_module_classes(test: &PythonTest, method: &str) -> bool {
+    let classes: Vec<&super::local_receivers::TestModuleClass> = test
+        .module_classes
+        .iter()
+        .filter(|class| class.defines(method))
+        .collect();
+    if classes.is_empty() {
+        return false;
+    }
+    let body = test.body_text.as_str();
+    let is_test_class = |name: &str| {
+        classes.iter().any(|class| class.name == name)
+            && !keyword_or_operator_binds_text(body, name, true)
+            && assignment_count(body, name) == 0
+    };
+    let local_instance = |receiver: &str| {
+        assignment_count(body, receiver) == 1
+            && !binds_other_than_assignment(test, receiver)
+            && classes.iter().any(|class| {
+                is_test_class(&class.name)
+                    && body
+                        .match_indices(&format!("{}(", class.name))
+                        .filter(|(idx, _)| {
+                            python_callee_start_has_boundary(body, *idx)
+                                && !line_prefix_looks_like_comment_or_string(body, *idx)
+                        })
+                        .any(|(idx, _)| {
+                            binding_target_for_construction(body, idx).as_deref() == Some(receiver)
+                        })
+            })
+    };
+    let needle = format!(".{method}(");
+    let mut saw_call = false;
+    for (dot, _) in body.match_indices(&needle) {
+        if line_prefix_looks_like_comment_or_string(body, dot) {
+            continue;
+        }
+        saw_call = true;
+        let before = body[..dot].trim_end();
+        let foreign = if before.ends_with(')') {
+            inline_construct_callee(before).is_some_and(is_test_class)
+        } else {
+            let start = before
+                .rfind(|ch: char| !is_python_identifier_char(ch))
+                .map_or(0, |idx| idx + 1);
+            let receiver = &before[start..];
+            // `a.b.get(` or a receiver ending in another token is not resolved.
+            !receiver.is_empty() && !before[..start].ends_with('.') && local_instance(receiver)
+        };
+        if !foreign {
+            return false;
+        }
     }
     saw_call
 }
@@ -6198,7 +6363,7 @@ fn test_references_owner_module(test: &PythonTest, owner: &PythonOwner) -> bool 
 /// target, an `as name` target (`with`, `except`, in-body `import`), or a
 /// nested `def`/`class`. Such a local shadows the imported owner, so bare uses
 /// of `name` are not owner references.
-fn test_binds_local(test: &PythonTest, name: &str) -> bool {
+pub(super) fn test_binds_local(test: &PythonTest, name: &str) -> bool {
     test.fixtures.iter().any(|fixture| fixture == name) || test_body_binds_local(test, name)
 }
 
@@ -6245,29 +6410,7 @@ fn keyword_or_operator_binds_text(body: &str, name: &str, import_as_binds: bool)
     }
     augmented_assignment(body, name)
         || walrus_binds(body, name)
-        || [
-            "def", "class", "for", "as", "import", "nonlocal", "global", "del", "type",
-        ]
-        .into_iter()
-        .any(|keyword| {
-            body.match_indices(keyword).any(|(idx, _)| {
-                let after_keyword = idx + keyword.len();
-                let spaced = &body[after_keyword..];
-                // Any run of blanks (or a backslash continuation) may separate
-                // the keyword from the name: `for  r  in`, `as\tr`.
-                let rest = skip_blank_forward(spaced, false);
-                let name_at = body.len() - rest.len();
-                let line_start = body[..idx].rfind('\n').map_or(0, |offset| offset + 1);
-                let line = body[line_start..].trim_start();
-                let import_line = line.starts_with("import ") || line.starts_with("from ");
-                rest.len() != spaced.len()
-                    && rest.starts_with(name)
-                    && python_callee_start_has_boundary(body, idx)
-                    && !next_char_is_identifier(body, name_at + name.len())
-                    && !python_text_hides_code(body, idx)
-                    && (import_as_binds || !matches!(keyword, "as" | "import") || !import_line)
-            })
-        })
+        || keyword_binds::keyword_binds_name(body, name, import_as_binds)
 }
 
 /// A line that starts with `name <op>=` (`total += 1`, `x //= 2`).
@@ -6308,7 +6451,7 @@ fn walrus_binds(body_text: &str, name: &str) -> bool {
 /// boundaries on both sides, not an attribute of another receiver, not a
 /// keyword-argument or assignment target (`name=`, `name = `), and not inside a
 /// comment or string literal.
-fn contains_name_reference(body_text: &str, name: &str) -> bool {
+pub(super) fn contains_name_reference(body_text: &str, name: &str) -> bool {
     if !is_dotted_python_identifier(name) {
         return false;
     }
@@ -6323,7 +6466,7 @@ fn contains_name_reference(body_text: &str, name: &str) -> bool {
 }
 
 /// `receiver.member` with identifier boundaries, outside comments and strings.
-fn contains_member_reference(body_text: &str, receiver: &str, member: &str) -> bool {
+pub(super) fn contains_member_reference(body_text: &str, receiver: &str, member: &str) -> bool {
     if !is_dotted_python_identifier(receiver) || !is_dotted_python_identifier(member) {
         return false;
     }

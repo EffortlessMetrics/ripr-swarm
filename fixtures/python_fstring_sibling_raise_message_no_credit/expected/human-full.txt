@@ -45,7 +45,7 @@ Evidence
   - observation yes: Strongest extracted Python oracle kind: `exact_error_variant` (rank 5)
   - discriminator weak: Related Python test uses an `exact_error_variant` oracle, but static evidence does not establish discrimination of the changed behavior
   - local flow reaches error variant: raise ValueError(f"{version} is not a valid version string") (line 10)
-  - related test tests/test_version.py:6 test_parse_accepts_a_version uses no oracle
+  - related test tests/test_version.py:6 test_parse_accepts_a_version uses exact value oracle, not graded against this probe: assert parse("1.2") == "1.2"; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
   - related test tests/test_version.py:10 test_parse_rejects_a_long_version uses strong exact error variant oracle: pytest.raises(ValueError, match="maximum length"); misses: no assertion pins `message "{...} is not a valid version string"`
 
 Weakness
@@ -68,7 +68,8 @@ Python repair card (preview/advisory)
   suggested file: tests/test_version.py
   suggested test: test_parse_rejects_a_long_version
   pytest node: tests/test_version.py::test_parse_rejects_a_long_version
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_fstring_sibling_raise_message_no_credit/input && python -m pytest tests/test_version.py::test_parse_rejects_a_long_version) (high)
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_fstring_sibling_raise_message_no_credit/input && python -m pytest tests/test_version.py::test_parse_rejects_a_long_version)
+  verify confidence: high
   receipt: unavailable_until_python_gap_ledger
   receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
   stop conditions:

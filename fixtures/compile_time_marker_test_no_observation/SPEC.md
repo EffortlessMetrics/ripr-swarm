@@ -49,3 +49,7 @@ body. Without that caller the owner's only naming is the same-named call
 `self.inner.get()` inside its own body, which #10160 no longer counts as an unseen
 caller, and the class would be `no_static_path` whether or not the marker refusal
 exists; the caller keeps the fixture discriminating the marker rule.
+
+`PEEK` names `peek` without calling it. Without it nothing else in the workspace
+names `peek`, and an owner whose only caller no test can run reads
+`no_static_path` (#21356), which would hide the marker rule again.

@@ -1148,13 +1148,53 @@ fn prepare_names_the_runnable_python_gap_route() -> Result<(), String> {
 
 #[test]
 fn prepare_keeps_the_manual_route_for_an_unbound_rust_gap() -> Result<(), String> {
+    let lib = |k: &str| format!("pub fn scale() -> u32 {{\n    let k = {k};\n    k + 1\n}}\n");
+    let fixture = Fixture::create(
+        "rust-unbound-static-unknown",
+        &[
+            ("Cargo.toml", CARGO_TOML.to_string()),
+            ("src/lib.rs", lib("2")),
+        ],
+        &[("src/lib.rs", lib("3"))],
+    )?;
+    let mut mcp = Mcp::spawn(&fixture.0)?;
+    let refresh = mcp.tool("ripr_refresh", json!({"source": "committed"}))?;
+    assert_eq!(refresh["attempt"]["state"], "completed", "{refresh}");
+    let gaps = mcp.tool("ripr_list_gaps", json!({}))?;
+    let id = gaps["items"][0]["canonical_id"]
+        .as_str()
+        .ok_or_else(|| format!("missing canonical gap: {gaps}"))?;
+    assert!(
+        id.starts_with("gap:rust:src/lib.rs:scale:static_unknown:"),
+        "{id}"
+    );
+    let prepare = mcp.tool("ripr_prepare_repair", json!({"canonical_id": id}))?;
+    assert_eq!(prepare["repair_packet_ready"], false, "{prepare}");
+    assert_eq!(
+        prepare["ineligibility"]["reason"], "seam_not_found",
+        "{prepare}"
+    );
+    assert_eq!(prepare["attempt"], Value::Null, "{prepare}");
+    assert_eq!(prepare["next"]["kind"], "write_test_by_hand", "{prepare}");
+    assert_eq!(prepare["next"]["mcp"]["tool"], "ripr_get_gap", "{prepare}");
+    assert!(
+        prepare["next"].get("cli_repair_route").is_none(),
+        "{prepare}"
+    );
+    Ok(())
+}
+
+/// RIPR-SPEC-0370: an inclusive loop-range edit is a `return_value` gap, not
+/// `static_unknown`. Prepare must stay on the manual route, not invent a packet.
+#[test]
+fn prepare_keeps_the_manual_route_for_loop_range_return_value_gap() -> Result<(), String> {
     let lib = |range: &str| {
         format!(
             "pub fn sum_to(n: u32) -> u32 {{\n    let mut total = 0;\n    for i in {range} {{\n        total += i;\n    }}\n    total\n}}\n"
         )
     };
     let fixture = Fixture::create(
-        "rust-unbound-range",
+        "rust-loop-range-return-value",
         &[
             ("Cargo.toml", CARGO_TOML.to_string()),
             ("src/lib.rs", lib("0..n")),
@@ -1168,14 +1208,20 @@ fn prepare_keeps_the_manual_route_for_an_unbound_rust_gap() -> Result<(), String
     let id = gaps["items"][0]["canonical_id"]
         .as_str()
         .ok_or_else(|| format!("missing canonical gap: {gaps}"))?;
-    assert!(
-        id.starts_with("gap:rust:src/lib.rs:sum_to:static_unknown:"),
-        "{id}"
+    assert_eq!(
+        id, "gap:rust:src/lib.rs:sum_to:return_value:return_value:0..=n",
+        "{gaps}"
     );
     let prepare = mcp.tool("ripr_prepare_repair", json!({"canonical_id": id}))?;
     assert_eq!(prepare["repair_packet_ready"], false, "{prepare}");
     assert_eq!(
-        prepare["ineligibility"]["reason"], "seam_not_found",
+        prepare["ineligibility"]["reason"], "seam_gate_refused",
+        "{prepare}"
+    );
+    assert!(
+        prepare["ineligibility"]["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("repair route not ready")),
         "{prepare}"
     );
     assert_eq!(prepare["attempt"], Value::Null, "{prepare}");

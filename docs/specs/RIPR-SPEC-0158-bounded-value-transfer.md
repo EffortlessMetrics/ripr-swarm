@@ -253,6 +253,19 @@ exercised boundary from a missing one.
   literal (`"\x41"`), or a second literal equal in value to the first (`5`
   and `05`) keeps no reading.
   A `//` line comment ends the scanned text.
+  A test input that equals a literal of the predicate counts only for the
+  operands the edit changed (#21176): after `c == 'a' && n >= 5` becomes
+  `c == 'a' && n > 5`, the input `'a'` is no boundary input and `5` is. Where
+  one equality replaced another, the old value counts too. Where a limit moved
+  (`n > 5` to `n > 7`), an input at which the two limits give different
+  answers counts instead (`6` and `7`). The whole predicate's literals still
+  count when the pre-edit text is unknown, when the number of operands
+  differs, or when no changed operand spells a literal. When the edit changed
+  the compared field or method result itself (`p.b > 5` to `p.a > 5`), an
+  input at the boundary counts only if ripr reads a test call at which the two
+  comparisons differ, with both values spelled or held in a local that one
+  immutable `let` binds to an integer (#21230). Otherwise the finding is
+  `infection_unknown`.
   A balanced predicate with no top-level connective and no block comment is
   read whole, as before. A
   single-comparison compound is newly readable, so a test input at that
@@ -713,23 +726,23 @@ other file, and a second declaration of the name anywhere, still do.
 
 ## Test Mapping
 
-Compound predicate boundary: `analysis/classify/activation.rs`
+Compound predicate boundary: `crates/ripr/src/analysis/classify/activation/tests.rs`
 `a_compound_predicate_reads_only_its_one_changed_comparison` and
 `crates/ripr/tests/compound_predicate_boundary.rs`.
 
-`analysis/classify/argument_fold.rs` `tests` (every fold and refusal above);
-`analysis/classify/argument_fold/parse_helper.rs` `tests` and `rust-verdict-corpus`
+`crates/ripr/src/analysis/classify/argument_fold/tests.rs` (every fold and refusal above);
+`crates/ripr/src/analysis/classify/argument_fold/parse_helper/tests.rs` and `rust-verdict-corpus`
 cases `parse-fold-pinned`, `parse-fold-loose` and `parse-fold-ambiguous` (the
 string-parse fold);
 `rust-verdict-corpus` cases `spec0158-modfold-const-operand`,
 `spec0158-modfold-helper-call`, `spec0158-modfold-helper-shadowed`,
 `spec0158-modfold-helper-computes`, `spec0158-modfold-const-shadowed` and
 `spec0158-modfold-helper-glob-import`;
-`analysis/classify/value_transfer.rs` `tests` (including
+`crates/ripr/src/analysis/classify/value_transfer/tests.rs` `tests` (including
 `literal_only_integer_expressions_fold_to_their_value` and
 `literal_folding_refuses_everything_that_is_not_plain_integer_arithmetic`);
 `crates/ripr/tests/literal_arithmetic_observation.rs`;
-`analysis/classify/activation.rs`
+`crates/ripr/src/analysis/classify/activation/tests.rs`
 `activation_evidence_resolves_computed_local_boundary_operands`,
 `exact_values_compare_plain_decimals_by_digits_only` and
 `an_integer_local_meets_only_an_integer_counterpart_cell`;

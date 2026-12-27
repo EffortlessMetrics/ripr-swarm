@@ -67,7 +67,8 @@ Python repair card (preview/advisory)
   suggested file: tests/test_shop.py
   suggested test: test_area
   pytest node: tests/test_shop.py::test_area
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_factor_reorder/input && python -m pytest tests/test_shop.py::test_area) (high)
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_factor_reorder/input && python -m pytest tests/test_shop.py::test_area)
+  verify confidence: high
   receipt: unavailable_until_python_gap_ledger
   receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
   stop conditions:
@@ -134,7 +135,8 @@ Python repair card (preview/advisory)
   suggested file: tests/test_shop.py
   suggested test: test_float_area
   pytest node: tests/test_shop.py::test_float_area
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_factor_reorder/input && python -m pytest tests/test_shop.py::test_float_area) (high)
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_factor_reorder/input && python -m pytest tests/test_shop.py::test_float_area)
+  verify confidence: high
   receipt: unavailable_until_python_gap_ledger
   receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
   stop conditions:
@@ -201,7 +203,8 @@ Python repair card (preview/advisory)
   suggested file: tests/test_shop.py
   suggested test: test_boxed_area
   pytest node: tests/test_shop.py::test_boxed_area
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_factor_reorder/input && python -m pytest tests/test_shop.py::test_boxed_area) (high)
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_factor_reorder/input && python -m pytest tests/test_shop.py::test_boxed_area)
+  verify confidence: high
   receipt: unavailable_until_python_gap_ledger
   receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
   stop conditions:
@@ -268,7 +271,8 @@ Python repair card (preview/advisory)
   suggested file: tests/test_shop.py
   suggested test: test_hashed_area
   pytest node: tests/test_shop.py::test_hashed_area
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_factor_reorder/input && python -m pytest tests/test_shop.py::test_hashed_area) (high)
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_factor_reorder/input && python -m pytest tests/test_shop.py::test_hashed_area)
+  verify confidence: high
   receipt: unavailable_until_python_gap_ledger
   receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
   stop conditions:

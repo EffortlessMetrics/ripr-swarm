@@ -242,24 +242,22 @@ fn unreadable_entries_keep_exposed() -> Result<(), String> {
         finding.missing
     );
 
-    // CRLF sources read like LF ones (#18071): the guard is still unentered.
-    let crlf = PRICE
-        .replace("total / 3", "total / 2")
-        .replace('\n', "\r\n");
-    let finding = finding_at(
-        "guard-crlf",
-        &crlf,
-        4,
-        "    total = total / 3;",
-        "    total = total / 2;",
-        &test_with(&[("price(2)", "20")]),
-    )?;
+    // A CRLF source reads as its LF checkout (#14230): `price(2)` never
+    // enters the arm on either, so both withhold the same way.
+    let lf = PRICE.replace("total / 3", "total / 2");
+    let crlf = lf.replace('\n', "\r\n");
+    let tests = test_with(&[("price(2)", "20")]);
+    let changed = ("    total = total / 3;", "    total = total / 2;");
+    let lf_finding = finding_at("guard-lf", &lf, 4, changed.0, changed.1, &tests)?;
+    let crlf_finding = finding_at("guard-crlf", &crlf, 4, changed.0, changed.1, &tests)?;
     assert_eq!(
-        finding.class,
+        lf_finding.class,
         ExposureClass::ReachableUnrevealed,
         "{:?}",
-        finding.missing
+        lf_finding.missing
     );
+    assert_eq!(crlf_finding.class, lf_finding.class);
+    assert_eq!(crlf_finding.missing, lf_finding.missing);
     Ok(())
 }
 
@@ -1723,6 +1721,48 @@ fn crlf_sources_read_the_unentered_guard_like_lf() -> Result<(), String> {
             "    return opts.kind.length;\r",
             "    return opts.kind.length + 1;\r",
             &test.replace('\n', "\r\n"),
+        )?;
+        assert_eq!(finding.class, class, "{label}: {:?}", finding.missing);
+    }
+    Ok(())
+}
+
+/// #20152: the arm of `if (input.startsWith("data:"))` runs only for a tested
+/// string that passes the test. An argument the reader cannot evaluate keeps
+/// the verdict.
+#[test]
+fn a_string_prefix_guard_is_read_against_the_tested_strings() -> Result<(), String> {
+    let source = "export function withProtocol(input: string, proto: string): string {\n  if (input.startsWith(\"data:\")) {\n    return input;\n  }\n  return proto + input.replace(/^[a-z]+:\\/\\//, \"\");\n}\n";
+    for (label, argument, expected, class) in [
+        (
+            "prefix-unentered",
+            "\"http://a.com\"",
+            "\"https://a.com\"",
+            ExposureClass::ReachableUnrevealed,
+        ),
+        (
+            "prefix-entered",
+            "\"data:x\"",
+            "\"data:x\"",
+            ExposureClass::Exposed,
+        ),
+        (
+            "prefix-unread-argument",
+            "\"data\" + \":x\"",
+            "\"data:x\"",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let test = format!(
+            "import {{ withProtocol }} from \"../src/price\";\ntest(\"t\", () => {{\n  expect(withProtocol({argument}, \"https://\")).toBe({expected});\n}});\n"
+        );
+        let finding = finding_at(
+            label,
+            source,
+            3,
+            "    return proto;",
+            "    return input;",
+            &test,
         )?;
         assert_eq!(finding.class, class, "{label}: {:?}", finding.missing);
     }

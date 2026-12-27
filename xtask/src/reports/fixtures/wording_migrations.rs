@@ -8,7 +8,9 @@
 //! A golden written before the change therefore matches the new output, in
 //! whichever order the wording PR and the queued fixture PRs land, and every
 //! other difference (including output that regresses to `old`) is still drift.
-//! JSON surfaces never migrate: their text is a contract.
+//! JSON surfaces never migrate: their text is a contract. Migration is check
+//! equivalence only; bless planning still sees the canonical-byte change so an
+//! explicit bless can drain old wording without first deleting the entry.
 //!
 //! Draining: once the queue has turned over, a sweep PR re-blesses the goldens
 //! that still carry `old` and deletes the entry. Keep the table short.
@@ -21,6 +23,27 @@
 //! accepts the actual line only when it is the same line with that span
 //! replaced by one of `new`. Every other line must still be identical (after
 //! the plain entries above), so a rule cannot hide unrelated drift.
+//!
+//! Split rules (#17363): the Python verify-command migration cannot be a
+//! plain or line rule because the command carries both a fixture root and a
+//! test selector, and one old line becomes two output lines. The narrow
+//! matcher below rewrites only an exact Bash verify-command line carrying a
+//! trailing confidence into the bare command plus its adjacent confidence
+//! line. Every other line must still be identical after all migrations.
+//!
+//! Inserted-line rules (#20283): `check`'s `Write a test for it:` block gained
+//! one line that names the inputs its stub already holds. A golden written
+//! before the change has no such line, and its text is per-fixture, so no
+//! old text exists to replace. The narrow matcher below drops, from the
+//! actual output of a `human.txt` surface only, a line that starts with the
+//! exact label and directly follows the exact block header; the result must
+//! then match the expected golden under the rules above. The rule never
+//! applies to a golden that already carries the line, so its values stay
+//! pinned, and the same line anywhere else is still drift. Limit: for a
+//! golden that does not carry the line yet, the rule accepts any text after
+//! the label, a missing line, and a line on a stub that should have none, so
+//! those goldens do not pin the line until a sweep re-blesses them. The
+//! blessed set and `check_dead_end_routes` pin it meanwhile.
 
 /// One approved wording change. `old` and `new` are exact text, `old` at least
 /// 24 bytes, chosen so they cannot alias unrelated lines.
@@ -47,6 +70,31 @@ pub(super) const WORDING_MIGRATIONS: &[WordingMigration] = &[
         issue: 17683,
         old: "the diff removes code, and removed code is never an edit target, so nothing is selected for repair; static evidence on the",
         new: "the diff removes code, so ripr suggests no new test; still check the removal: a test that appears to check removed behavior may need updating, and removed behavior no test checks deserves a manual look. Static evidence on the",
+    },
+    // #17336: when every no-path finding is an analyzer limitation, the closing
+    // Note no longer ends by asking for co-located tests. The text is pinned
+    // with its line wrap, which every affected golden shares.
+    WordingMigration {
+        issue: 17336,
+        old: "static model does not yet trace; if\n  none does, add co-located tests that observe the changed behavior.",
+        new: "static model does not yet trace;\n  tests through the public API cannot close ripr's tracing limitation, so add a test only if an\n  independent check (for example running the real tests) confirms none does.",
+    },
+    // #21410: the `mocked_module` text no longer claims that the changed code
+    // itself is mocked. The step is pinned plain and with its line wrap.
+    WordingMigration {
+        issue: 21410,
+        old: "A mocked module replaces the real implementation, so a passing test may not observe the actual changed behavior.",
+        new: "A related test replaces a module with a mock, so a passing test may not observe the actual changed behavior.",
+    },
+    WordingMigration {
+        issue: 21410,
+        old: "Add a test that runs the real implementation, with no mock replacing the changed module, and assert on its result.",
+        new: "Assert the exact result that the mocked data should give, or, if the mock replaces the changed code itself, add a test that runs the real code.",
+    },
+    WordingMigration {
+        issue: 21410,
+        old: "Add a test that runs the\n    real implementation, with no mock replacing the changed module, and assert on its result; no\n    actionable repair packet is emitted",
+        new: "Assert the exact result\n    that the mocked data should give, or, if the mock replaces the changed code itself, add a test\n    that runs the real code; no actionable repair packet is emitted",
     },
     // #17363: a startable preview finding read from a bare `--diff` names the
     // missing base instead of the incomplete-packet reason.
@@ -79,6 +127,15 @@ pub(super) const WORDING_MIGRATIONS: &[WordingMigration] = &[
         old: "no repair start offered: ripr has no complete repair packet for this JavaScript finding (no trusted related test or observer is available for a bounded TypeScript repair route); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`",
         new: "no repair start offered: ripr has no complete repair packet for this JavaScript finding (no trusted related test or observer is available for a bounded TypeScript repair route); inspect existing test calls as the Next step above says; add a test only if none observes this change, then rerun `ripr check`",
     },
+    // #11619: the error-path Missing check and Hidden-list reason name what
+    // a test asserts. The TypeScript and Python advice lines it also rewords
+    // wrap or are cut at a different point, so an exact-text entry cannot
+    // carry them; those goldens are rare and re-bless directly.
+    WordingMigration {
+        issue: 11619,
+        old: "No exact error variant discriminator was detected",
+        new: "No assertion of the exact error variant was detected",
+    },
 ];
 
 /// One approved wording change whose old line holds a path. The expected
@@ -110,6 +167,64 @@ pub(super) const LINE_MIGRATIONS: &[LineMigration] = &[
     },
 ];
 
+/// One approved one-to-two-line migration. The transformation is intentionally
+/// specific because the command text carries variable root and selector data.
+pub(super) struct VerifyConfidenceSplitMigration {
+    /// The issue or PR that changed the wording, for the sweep.
+    pub(super) issue: u32,
+}
+
+/// Active verify-confidence split rules, oldest first.
+pub(super) const VERIFY_CONFIDENCE_SPLIT_MIGRATIONS: &[VerifyConfidenceSplitMigration] = &[
+    // #17363: confidence moved out of executable Python Bash verify commands.
+    VerifyConfidenceSplitMigration { issue: 17363 },
+];
+
+/// One approved inserted line: `label` opens a line that directly follows the
+/// line `after`, on a `human.txt` surface.
+pub(super) struct InsertedLineMigration {
+    /// The issue or PR that added the line, for the sweep.
+    pub(super) issue: u32,
+    pub(super) after: &'static str,
+    pub(super) label: &'static str,
+}
+
+/// Active inserted-line rules, oldest first.
+pub(super) const INSERTED_LINE_MIGRATIONS: &[InsertedLineMigration] = &[
+    // #20283: the stub block names the inputs its stub already holds.
+    InsertedLineMigration {
+        issue: 20283,
+        after: "Write a test for it:",
+        label: "  Inputs from the changed code: ",
+    },
+];
+
+/// `actual` without each line a rule admits, or `None` when no rule applies.
+/// A rule admits a line only when it starts with the rule's label, carries
+/// text after it, and the line before it is exactly the rule's `after` line.
+fn drop_inserted_lines_with(rules: &[InsertedLineMigration], actual: &str) -> Option<String> {
+    let mut applied = false;
+    let mut kept: Vec<&str> = Vec::new();
+    let mut previous: Option<&str> = None;
+    for line in actual.split('\n') {
+        let admitted = rules.iter().any(|rule| {
+            // An entry that names no issue cannot be swept, so it never applies.
+            rule.issue != 0
+                && previous == Some(rule.after)
+                && line
+                    .strip_prefix(rule.label)
+                    .is_some_and(|rest| !rest.trim().is_empty())
+        });
+        if admitted {
+            applied = true;
+        } else {
+            kept.push(line);
+        }
+        previous = Some(line);
+    }
+    applied.then(|| kept.join("\n"))
+}
+
 fn migrate_with(migrations: &[WordingMigration], expected: &str) -> Option<String> {
     let mut text: Option<String> = None;
     for migration in migrations {
@@ -125,16 +240,96 @@ fn migrate_with(migrations: &[WordingMigration], expected: &str) -> Option<Strin
     text
 }
 
+/// Split one old Python Bash verify-command line into the executable command
+/// and its adjacent confidence line. The command shape stays narrow so a
+/// lookalike sentence cannot migrate.
+fn split_verify_confidence_line(line: &str) -> Option<(String, String)> {
+    let (before_confidence, confidence) = line.rsplit_once(" (")?;
+    let confidence = confidence.strip_suffix(')')?;
+    if !matches!(confidence, "high" | "medium" | "low") {
+        return None;
+    }
+    let (command, confidence_label) =
+        if let Some(command) = before_confidence.strip_prefix("  Verify command (Bash): ") {
+            (command, "  Verify confidence: ")
+        } else {
+            let command = before_confidence.strip_prefix("  verify (Bash): ")?;
+            (command, "  verify confidence: ")
+        };
+    if !command.starts_with("(cd -P -- ")
+        || !command.contains(" && python -m pytest ")
+        || !command.ends_with(')')
+    {
+        return None;
+    }
+    Some((
+        before_confidence.to_string(),
+        format!("{confidence_label}{confidence}"),
+    ))
+}
+
+fn migrate_verify_confidence_splits_with(
+    migrations: &[VerifyConfidenceSplitMigration],
+    expected: &str,
+) -> Option<String> {
+    if !migrations.iter().any(|migration| migration.issue != 0) {
+        return None;
+    }
+    let mut applied = false;
+    let mut lines = Vec::new();
+    for line in expected.split('\n') {
+        if let Some((command, confidence)) = split_verify_confidence_line(line) {
+            lines.push(command);
+            lines.push(confidence);
+            applied = true;
+        } else {
+            lines.push(line.to_string());
+        }
+    }
+    applied.then(|| lines.join("\n"))
+}
+
 /// Whether `expected` (already normalized) matches `actual` only through the
 /// table. JSON surfaces never migrate.
 pub(super) fn matches_after_migration(surface: &str, expected: &str, actual: &str) -> bool {
-    matches_with(
+    if matches_with(
         WORDING_MIGRATIONS,
         LINE_MIGRATIONS,
         surface,
         expected,
         actual,
+    ) {
+        return true;
+    }
+    matches_without_inserted_lines(
+        WORDING_MIGRATIONS,
+        LINE_MIGRATIONS,
+        INSERTED_LINE_MIGRATIONS,
+        surface,
+        expected,
+        actual,
     )
+}
+
+/// Whether `actual` matches once the inserted lines are dropped from it:
+/// exactly, or through the other tables. `human.txt` only, and only for a
+/// golden that does not carry an inserted line itself: one that does pins it,
+/// so a duplicate or an extra labelled line beside the pinned one is drift.
+fn matches_without_inserted_lines(
+    migrations: &[WordingMigration],
+    line_migrations: &[LineMigration],
+    inserted: &[InsertedLineMigration],
+    surface: &str,
+    expected: &str,
+    actual: &str,
+) -> bool {
+    if surface != "human.txt" || drop_inserted_lines_with(inserted, expected).is_some() {
+        return false;
+    }
+    let Some(without) = drop_inserted_lines_with(inserted, actual) else {
+        return false;
+    };
+    without == expected || matches_with(migrations, line_migrations, surface, expected, &without)
 }
 
 fn matches_with(
@@ -147,7 +342,17 @@ fn matches_with(
     if surface.ends_with(".json") {
         return false;
     }
-    let migrated = migrate_with(migrations, expected);
+    let plain_migrated = migrate_with(migrations, expected);
+    let split_migrations = if matches!(surface, "human.txt" | "human-full.txt") {
+        VERIFY_CONFIDENCE_SPLIT_MIGRATIONS
+    } else {
+        &[]
+    };
+    let split_migrated = {
+        let after_plain = plain_migrated.as_deref().unwrap_or(expected);
+        migrate_verify_confidence_splits_with(split_migrations, after_plain)
+    };
+    let migrated = split_migrated.or(plain_migrated);
     if migrated.as_deref() == Some(actual) {
         return true;
     }
@@ -281,6 +486,85 @@ mod tests {
     fn active_table_is_well_formed() {
         assert_eq!(table_problems(WORDING_MIGRATIONS), Vec::<String>::new());
         assert_eq!(line_table_problems(LINE_MIGRATIONS), Vec::<String>::new());
+        assert!(
+            VERIFY_CONFIDENCE_SPLIT_MIGRATIONS
+                .iter()
+                .all(|migration| migration.issue != 0)
+        );
+        assert!(INSERTED_LINE_MIGRATIONS.iter().all(|rule| rule.issue != 0
+            && rule.after.len() >= 16
+            && rule.label.len() >= MIN_OLD_LEN
+            && rule.label.ends_with(": ")));
+    }
+
+    const STUB_BLOCK: &[InsertedLineMigration] = &[InsertedLineMigration {
+        issue: 20283,
+        after: "Write a test for it:",
+        label: "  Inputs from the changed code: ",
+    }];
+
+    fn inserted(expected: &str, actual: &str, surface: &str) -> bool {
+        matches_without_inserted_lines(&[], &[], STUB_BLOCK, surface, expected, actual)
+    }
+
+    #[test]
+    fn inserted_stub_inputs_line_matches_a_golden_written_before_it() {
+        let old = "Next step: x\nWrite a test for it:\n  ripr agent stub --at src/lib.rs:2\n";
+        let new = "Next step: x\nWrite a test for it:\n  Inputs from the changed code: n = 10\n  ripr agent stub --at src/lib.rs:2\n";
+        assert!(inserted(old, new, "human.txt"));
+        // Other surfaces, and JSON, never take the rule.
+        assert!(!inserted(old, new, "human-full.txt"));
+        assert!(!inserted(old, new, "check.json"));
+        assert!(!matches_after_migration("check.json", old, new));
+        // The production table carries the same rule.
+        assert!(matches_after_migration("human.txt", old, new));
+    }
+
+    #[test]
+    fn inserted_stub_inputs_line_hides_no_other_drift() {
+        let old = "Next step: x\nWrite a test for it:\n  ripr agent stub --at src/lib.rs:2\n";
+        // Another line also changed.
+        let other = "Next step: y\nWrite a test for it:\n  Inputs from the changed code: n = 10\n  ripr agent stub --at src/lib.rs:2\n";
+        assert!(!inserted(old, other, "human.txt"));
+        // The label away from the block header is ordinary drift.
+        let elsewhere = "Next step: x\n  Inputs from the changed code: n = 10\nWrite a test for it:\n  ripr agent stub --at src/lib.rs:2\n";
+        assert!(!inserted(old, elsewhere, "human.txt"));
+        // A second labelled line is not directly after the header.
+        let twice = "Next step: x\nWrite a test for it:\n  Inputs from the changed code: n = 10\n  Inputs from the changed code: m = 1\n  ripr agent stub --at src/lib.rs:2\n";
+        assert!(!inserted(old, twice, "human.txt"));
+        // A label with no value is not the product's line.
+        let empty = "Next step: x\nWrite a test for it:\n  Inputs from the changed code: \n  ripr agent stub --at src/lib.rs:2\n";
+        assert!(!inserted(old, empty, "human.txt"));
+        // A golden that already pins the line is compared exactly: a changed
+        // value is drift, and so is output that lost the line.
+        let pinned = "Next step: x\nWrite a test for it:\n  Inputs from the changed code: n = 10\n  ripr agent stub --at src/lib.rs:2\n";
+        let moved = pinned.replace("n = 10", "n = 11");
+        assert!(!inserted(pinned, &moved, "human.txt"));
+        assert!(!inserted(pinned, old, "human.txt"));
+        // So is a second labelled line beside the pinned one, whichever
+        // value it carries.
+        for extra in ["n = 10", "n = 999"] {
+            let doubled = pinned.replace(
+                "Write a test for it:\n",
+                &format!("Write a test for it:\n  Inputs from the changed code: {extra}\n"),
+            );
+            assert!(!inserted(pinned, &doubled, "human.txt"), "{doubled}");
+            assert!(!matches_after_migration("human.txt", pinned, &doubled));
+        }
+        // An entry that names no issue never applies.
+        let unnamed = &[InsertedLineMigration {
+            issue: 0,
+            after: "Write a test for it:",
+            label: "  Inputs from the changed code: ",
+        }];
+        assert!(!matches_without_inserted_lines(
+            &[],
+            &[],
+            unnamed,
+            "human.txt",
+            old,
+            pinned
+        ));
     }
 
     const PREFIX: &str = "covers Rust files only, so this Python finding in `";
@@ -296,6 +580,32 @@ mod tests {
 
     fn old_line(path: &str) -> String {
         format!("  no repair start offered: {PREFIX}{path}{SUFFIX}")
+    }
+
+    const VERIFY_COMMAND: &str =
+        "(cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one)";
+
+    fn old_verify_line(uppercase: bool, confidence: &str) -> String {
+        let label = if uppercase {
+            "Verify command"
+        } else {
+            "verify"
+        };
+        format!("  {label} (Bash): {VERIFY_COMMAND} ({confidence})")
+    }
+
+    fn new_verify_lines(uppercase: bool, confidence: &str) -> String {
+        let command_label = if uppercase {
+            "Verify command"
+        } else {
+            "verify"
+        };
+        let confidence_label = if uppercase {
+            "Verify confidence"
+        } else {
+            "verify confidence"
+        };
+        format!("  {command_label} (Bash): {VERIFY_COMMAND}\n  {confidence_label}: {confidence}")
     }
 
     #[test]
@@ -361,6 +671,87 @@ mod tests {
         assert!(matches_with(ONE, RULE, "human.txt", &expected, &actual));
         let half = format!("{OLD}\n  no repair start offered: {NEW_B}\n");
         assert!(!matches_with(ONE, RULE, "human.txt", &expected, &half));
+    }
+
+    #[test]
+    fn verify_confidence_split_migration_accepts_the_exact_line_split() {
+        for (uppercase, confidence) in [(true, "high"), (false, "medium")] {
+            let old = old_verify_line(uppercase, confidence);
+            let new = new_verify_lines(uppercase, confidence);
+            let expected = format!("head\n{old}\ntail\n");
+            let actual = format!("head\n{new}\ntail\n");
+            assert!(
+                matches_with(&[], &[], "human.txt", &expected, &actual),
+                "uppercase={uppercase} confidence={confidence}"
+            );
+        }
+    }
+
+    #[test]
+    fn verify_confidence_split_migration_applies_every_occurrence() {
+        let first = old_verify_line(true, "high");
+        let second = old_verify_line(false, "high");
+        let expected = format!("head\n{first}\nmiddle\n{second}\ntail\n");
+        let actual = format!(
+            "head\n{}\nmiddle\n{}\ntail\n",
+            new_verify_lines(true, "high"),
+            new_verify_lines(false, "high")
+        );
+        assert!(matches_with(&[], &[], "human.txt", &expected, &actual));
+    }
+
+    #[test]
+    fn verify_confidence_split_migration_never_hides_other_drift() {
+        let old = old_verify_line(true, "high");
+        let new = new_verify_lines(true, "high");
+        let command = format!("  Verify command (Bash): {VERIFY_COMMAND}");
+        let expected = format!("head\n{old}\ntail\n");
+        for (name, actual) in [
+            ("missing confidence", format!("head\n{command}\ntail\n")),
+            (
+                "wrong confidence",
+                format!("head\n{command}\n  Verify confidence: low\ntail\n"),
+            ),
+            (
+                "wrong confidence label",
+                format!("head\n{command}\n  verify confidence: high\ntail\n"),
+            ),
+            ("extra line", format!("head\n{new}\nextra\ntail\n")),
+            ("unrelated drift", format!("head changed\n{new}\ntail\n")),
+        ] {
+            assert!(
+                !matches_with(&[], &[], "human.txt", &expected, &actual),
+                "{name}"
+            );
+        }
+        let split_actual = format!("head\n{new}\ntail\n");
+        assert!(!matches_with(
+            &[],
+            &[],
+            "check.json",
+            &expected,
+            &split_actual
+        ));
+        assert!(!matches_with(
+            &[],
+            &[],
+            "github.txt",
+            &expected,
+            &split_actual
+        ));
+        let lookalike = "  Verify command (Bash): echo hi (high)";
+        let expected = format!("head\n{lookalike}\ntail\n");
+        let actual = "head\n  Verify command (Bash): echo hi\n  Verify confidence: high\ntail\n";
+        assert!(!matches_with(&[], &[], "human.txt", &expected, actual));
+    }
+
+    #[test]
+    fn verify_confidence_split_composes_with_plain_and_line_migrations() {
+        let verify_old = old_verify_line(false, "high");
+        let verify_new = new_verify_lines(false, "high");
+        let expected = format!("{OLD}\n{verify_old}\n{}\n", old_line("src/lib.py"));
+        let actual = format!("{NEW}\n{verify_new}\n  no repair start offered: {NEW_A}\n");
+        assert!(matches_with(ONE, RULE, "human.txt", &expected, &actual));
     }
 
     #[test]

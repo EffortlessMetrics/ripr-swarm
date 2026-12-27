@@ -154,22 +154,22 @@ denominator honesty, and terminal state may not diverge.
 
 ## Test Mapping
 
-- `crates/ripr/src/lsp/progress.rs::tests::report_stage_emits_one_bounded_report_per_stage_in_producer_order`
-- `crates/ripr/src/lsp/progress.rs::tests::report_stage_suppresses_consecutive_duplicate_stages`
-- `crates/ripr/src/lsp/progress.rs::tests::report_stage_is_silent_for_terminals_queued_unstarted_and_unknown`
-- `crates/ripr/src/lsp/progress.rs::tests::stage_reported_before_begin_is_queued_behind_it_not_dropped`
-- `crates/ripr/src/lsp/progress.rs::tests::stages_queued_before_begin_stop_at_the_cap_in_producer_order`
-- `crates/ripr/src/lsp/progress.rs::tests::stage_queued_before_begin_is_discarded_when_token_ends_first`
-- `crates/ripr/src/lsp/progress.rs::tests::stalled_held_stage_flush_cannot_pin_the_token_end`
-- `crates/ripr/src/lsp/progress.rs::tests::report_stage_is_silent_without_client_capability`
-- `crates/ripr/src/lsp/progress_stages.rs::tests::stage_mapping_covers_every_non_terminal_producer_stage`
-- `crates/ripr/src/lsp/progress_stages.rs::tests::cli_and_lsp_project_one_success_trace_with_identical_stage_identity`
-- `crates/ripr/src/lsp/progress_stages.rs::tests::disclosed_limitation_stays_limited_on_the_lsp_surface`
-- `crates/ripr/src/lsp/progress_stages.rs::tests::cancelled_and_failed_traces_stay_non_successful_on_both_surfaces`
-- `crates/ripr/src/lsp/progress_stages.rs::tests::known_and_unknown_denominators_never_become_percentages`
-- `crates/ripr/src/lsp/progress_stages.rs::tests::removing_the_shared_mapping_breaks_parity_even_with_legacy_progress`
-- `crates/ripr/src/lsp/progress_stages.rs::tests::bridge_forwards_events_without_blocking_the_producer`
-- `crates/ripr/src/lsp/progress_stages.rs::tests::stalled_progress_sink_cannot_block_the_bounded_stage_drain`
+- `crates/ripr/src/lsp/progress/tests.rs::report_stage_emits_one_bounded_report_per_stage_in_producer_order`
+- `crates/ripr/src/lsp/progress/tests.rs::report_stage_suppresses_consecutive_duplicate_stages`
+- `crates/ripr/src/lsp/progress/tests.rs::report_stage_is_silent_for_terminals_queued_unstarted_and_unknown`
+- `crates/ripr/src/lsp/progress/tests.rs::stage_reported_before_begin_is_queued_behind_it_not_dropped`
+- `crates/ripr/src/lsp/progress/tests.rs::stages_queued_before_begin_stop_at_the_cap_in_producer_order`
+- `crates/ripr/src/lsp/progress/tests.rs::stage_queued_before_begin_is_discarded_when_token_ends_first`
+- `crates/ripr/src/lsp/progress/tests.rs::stalled_held_stage_flush_cannot_pin_the_token_end`
+- `crates/ripr/src/lsp/progress/tests.rs::report_stage_is_silent_without_client_capability`
+- `crates/ripr/src/lsp/progress_stages/tests.rs::stage_mapping_covers_every_non_terminal_producer_stage`
+- `crates/ripr/src/lsp/progress_stages/tests.rs::cli_and_lsp_project_one_success_trace_with_identical_stage_identity`
+- `crates/ripr/src/lsp/progress_stages/tests.rs::disclosed_limitation_stays_limited_on_the_lsp_surface`
+- `crates/ripr/src/lsp/progress_stages/tests.rs::cancelled_and_failed_traces_stay_non_successful_on_both_surfaces`
+- `crates/ripr/src/lsp/progress_stages/tests.rs::known_and_unknown_denominators_never_become_percentages`
+- `crates/ripr/src/lsp/progress_stages/tests.rs::removing_the_shared_mapping_breaks_parity_even_with_legacy_progress`
+- `crates/ripr/src/lsp/progress_stages/tests.rs::bridge_forwards_events_without_blocking_the_producer`
+- `crates/ripr/src/lsp/progress_stages/tests.rs::stalled_progress_sink_cannot_block_the_bounded_stage_drain`
 - `crates/ripr/src/lsp/tests.rs::work_done_progress_stage_reports_through_real_refresh_journey`
 
 ## Implementation Mapping

@@ -68,7 +68,8 @@ Python repair card (preview/advisory)
   suggested file: tests/test_fees.py
   suggested test: test_suppress_fee
   pytest node: tests/test_fees.py::test_suppress_fee
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_swallowed_assert/input && python -m pytest tests/test_fees.py::test_suppress_fee) (high)
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_swallowed_assert/input && python -m pytest tests/test_fees.py::test_suppress_fee)
+  verify confidence: high
   receipt: unavailable_until_python_gap_ledger
   receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
   stop conditions:
@@ -113,7 +114,7 @@ Evidence
   - observation weak: No related Python assertion observes the changed return value; the strongest related assertion observes another behavior (`broad_error`)
   - discriminator weak: Python preview adapter found no strong discriminator; missing proof: `return value == <expected value>`
   - local flow reaches returned value: return x * 4 (line 6)
-  - related test tests/test_fees.py:13 test_raises_fee uses no oracle
+  - related test tests/test_fees.py:13 test_raises_fee uses broad error oracle, not graded against this probe: pytest.raises(AssertionError); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
   - Related Python test reaches `raises_fee`, but its assertions observe a different behavior (strongest: `broad_error`) and none observes the changed return value; add or strengthen a focused assertion for the returned value
@@ -129,14 +130,15 @@ Python repair card (preview/advisory)
   repair action: strengthen_existing_test
   changed owner: raises_fee
   changed behavior: return_value changed at swallow/fees.py:6: `return x * 4`
-  current test evidence: tests/test_fees.py:13 test_raises_fee currently has oracle_strength=unknown, oracle_kind=unknown
+  current test evidence: tests/test_fees.py:13 test_raises_fee currently has oracle_strength=unknown, oracle_kind=broad_error: pytest.raises(AssertionError)
   missing discriminator: return value == <expected value>
-  recommended test shape: Strengthen the existing pytest exact return-value assertion for `return value == <expected value>`.
+  recommended test shape: Add a pytest exact return-value assertion for `return value == <expected value>`.
   suggested assertion: Assert the returned value equals the expected value for the changed inputs.
   suggested file: tests/test_fees.py
   suggested test: test_raises_fee
   pytest node: tests/test_fees.py::test_raises_fee
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_swallowed_assert/input && python -m pytest tests/test_fees.py::test_raises_fee) (high)
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_swallowed_assert/input && python -m pytest tests/test_fees.py::test_raises_fee)
+  verify confidence: high
   receipt: unavailable_until_python_gap_ledger
   receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
   stop conditions:
@@ -181,7 +183,7 @@ Evidence
   - observation weak: No related Python assertion observes the changed return value; the strongest related assertion observes another behavior (`broad_error`)
   - discriminator weak: Python preview adapter found no strong discriminator; missing proof: `return value == <expected value>`
   - local flow reaches returned value: return x * 4 (line 10)
-  - related test tests/test_fees.py:18 test_dead_fee uses no oracle
+  - related test tests/test_fees.py:18 test_dead_fee uses broad error oracle, not graded against this probe: pytest.raises(ZeroDivisionError); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
   - Related Python test reaches `dead_fee`, but its assertions observe a different behavior (strongest: `broad_error`) and none observes the changed return value; add or strengthen a focused assertion for the returned value
@@ -197,14 +199,15 @@ Python repair card (preview/advisory)
   repair action: strengthen_existing_test
   changed owner: dead_fee
   changed behavior: return_value changed at swallow/fees.py:10: `return x * 4`
-  current test evidence: tests/test_fees.py:18 test_dead_fee currently has oracle_strength=unknown, oracle_kind=unknown
+  current test evidence: tests/test_fees.py:18 test_dead_fee currently has oracle_strength=unknown, oracle_kind=broad_error: pytest.raises(ZeroDivisionError)
   missing discriminator: return value == <expected value>
-  recommended test shape: Strengthen the existing pytest exact return-value assertion for `return value == <expected value>`.
+  recommended test shape: Add a pytest exact return-value assertion for `return value == <expected value>`.
   suggested assertion: Assert the returned value equals the expected value for the changed inputs.
   suggested file: tests/test_fees.py
   suggested test: test_dead_fee
   pytest node: tests/test_fees.py::test_dead_fee
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_swallowed_assert/input && python -m pytest tests/test_fees.py::test_dead_fee) (high)
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_swallowed_assert/input && python -m pytest tests/test_fees.py::test_dead_fee)
+  verify confidence: high
   receipt: unavailable_until_python_gap_ledger
   receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
   stop conditions:

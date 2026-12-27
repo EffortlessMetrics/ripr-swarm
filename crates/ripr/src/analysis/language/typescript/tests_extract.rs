@@ -138,19 +138,37 @@ pub(crate) fn try_extract_tests_with_expansion(
     // #17557: a test's inline `require("<literal>").member` becomes a
     // file-level namespace binding appended after the last line, so the
     // ordinary import reader links it. No line moves.
-    let hoisted = if source.contains("require(") {
+    // #20704: a call bound in a `describe` body or at file level is copied into
+    // the tests that read it, on the line that opens each test.
+    let suite_values = super::suite_value::may_bind_suite_value(source);
+    let hoisted = if suite_values || source.contains("require(") {
         match parse_on_worker(file, source, move |file, source, allocator| {
             let ret = Parser::new(allocator, source, source_type_for(file)).parse();
             if !ret.errors.is_empty() {
                 return None;
             }
-            let hoisted = super::inline_require::hoist_inline_requires(&ret.program, source)?;
-            // A rewrite that fails to parse degrades to the original source.
-            Parser::new(allocator, &hoisted, source_type_for(file))
-                .parse()
-                .errors
-                .is_empty()
-                .then_some(hoisted)
+            // A rewrite that fails to parse degrades to the source before it.
+            let parses = |text: &String| {
+                Parser::new(allocator, text, source_type_for(file))
+                    .parse()
+                    .errors
+                    .is_empty()
+            };
+            let copied = suite_values
+                .then(|| super::suite_value::copy_suite_values_into_tests(&ret.program, source))
+                .flatten()
+                .filter(parses);
+            if !source.contains("require(") {
+                return copied;
+            }
+            let hoisted = match &copied {
+                Some(copied) => {
+                    let ret = Parser::new(allocator, copied, source_type_for(file)).parse();
+                    super::inline_require::hoist_inline_requires(&ret.program, copied)
+                }
+                None => super::inline_require::hoist_inline_requires(&ret.program, source),
+            };
+            hoisted.filter(parses).or(copied)
         }) {
             Err(reason) if super::parse::is_worker_failure(&reason) => return Err(reason),
             Ok(hoisted) => hoisted,
@@ -431,7 +449,35 @@ fn extract_tests_expanding_suite_factories(
             .into_iter()
             .collect::<Vec<_>>()
             .into();
-        let shared_imports: Shared<TypeScriptImport> = imports.clone().into();
+        // A `let` that only ever loads one module's export is that import,
+        // not a binding that hides it (#21253).
+        let loaded = if source.contains("import(") {
+            super::hook_import::hook_assigned_imports(&ret.program.body)
+        } else {
+            Vec::new()
+        };
+        if !loaded.is_empty() {
+            let is_loaded = |binding: &TypeScriptScopeBinding| {
+                loaded.iter().any(|import| import.local == binding.name)
+            };
+            for test in &mut tests {
+                if test.scope_bindings.iter().any(is_loaded) {
+                    let kept: Vec<TypeScriptScopeBinding> = test
+                        .scope_bindings
+                        .iter()
+                        .filter(|binding| !is_loaded(binding))
+                        .cloned()
+                        .collect();
+                    test.scope_bindings = kept.into();
+                }
+            }
+        }
+        let shared_imports: Shared<TypeScriptImport> = imports
+            .iter()
+            .cloned()
+            .chain(loaded)
+            .collect::<Vec<_>>()
+            .into();
         let type_only_import_locals = type_only_import_names(&ret.program.body);
         for test in &mut tests {
             test.type_only_import_locals = type_only_import_locals.clone();
@@ -463,7 +509,11 @@ fn extract_tests_expanding_suite_factories(
             }
         }
         let mut member_only = default_member_only_locals(&imports, &code);
-        member_only.extend(namespace_member_call_locals(&imports, &code));
+        member_only.extend(namespace_member_call_locals(
+            &imports,
+            &code,
+            source_type_for(file).is_jsx(),
+        ));
         let named_imports = || {
             imports.iter().filter(|import| {
                 !import.namespace
@@ -2339,11 +2389,20 @@ fn collect_hook_assignment(
         }
         _ => {}
     }
-    let mut strings = StringLiteralSpans::default();
-    oxc_ast_visit::Visit::visit_statement(&mut strings, stmt);
-    for name in assigned_names_outside_strings(source, stmt.span(), &strings) {
-        out.push((name, ScopeValue::Other));
-    }
+    // From the tree, not the text: `try { const { cart: other } = load(); }`
+    // declares names and writes none (#21253).
+    let written = if runs_text_as_code(source, stmt.span()) {
+        let mut strings = StringLiteralSpans::default();
+        oxc_ast_visit::Visit::visit_statement(&mut strings, stmt);
+        assigned_names_outside_strings(source, stmt.span(), &strings)
+    } else {
+        let mut names: Vec<String> = super::owners::identifier_writes(std::slice::from_ref(stmt))
+            .into_iter()
+            .collect();
+        names.sort();
+        names
+    };
+    out.extend(written.into_iter().map(|name| (name, ScopeValue::Other)));
 }
 
 /// The writes a call statement with callback arguments makes to names outside
@@ -2422,6 +2481,18 @@ impl<'a> oxc_ast_visit::Visit<'a> for StringLiteralSpans {
     }
 }
 
+/// A string handed to `eval` or `Function` is code, so a write inside it must
+/// stay visible (fail closed).
+fn runs_text_as_code(source: &str, span: oxc_span::Span) -> bool {
+    source
+        .get(span.start as usize..span.end as usize)
+        .is_some_and(|text| {
+            ["eval", "Function"]
+                .iter()
+                .any(|name| identifier_occurrences(text, name).next().is_some())
+        })
+}
+
 /// [`assigned_identifier_names`] over the source slice `span`, with the
 /// contents of `strings` blanked (#10820): a quoted `"test=1"` argument made
 /// the hook-write scan read the runner `test` as reassigned and withheld
@@ -2435,11 +2506,7 @@ fn assigned_names_outside_strings(
     let Some(text) = source.get(start..end) else {
         return Vec::new();
     };
-    // A string handed to `eval` or `Function` is code, so a write inside it
-    // must stay visible (fail closed).
-    if identifier_occurrences(text, "eval").next().is_some()
-        || identifier_occurrences(text, "Function").next().is_some()
-    {
+    if runs_text_as_code(source, span) {
         return assigned_identifier_names(text);
     }
     let relative: Vec<std::ops::Range<usize>> = strings
@@ -2640,12 +2707,59 @@ fn dynamic_load_specifiers(source: &str) -> Vec<String> {
                         .is_some_and(|tail| tail.starts_with([')', ',']))
                 })
                 .unwrap_or_else(|| NON_LITERAL_LOAD.to_string());
-            if !specifiers.contains(&specifier) {
-                specifiers.push(specifier);
+            if specifiers.contains(&specifier) {
+                continue;
             }
+            if callee == "require"
+                && specifier == NON_LITERAL_LOAD
+                && ordinary_require_statement(source, at, open)
+            {
+                continue;
+            }
+            specifiers.push(specifier);
         }
     }
     specifiers
+}
+
+/// `logger.require(message);` uses a method unrelated to module loading
+/// (#18679). Recognize only a discarded direct call with one identifier.
+/// Keep literal loads, used results, opaque receivers and spread calls.
+fn ordinary_require_statement(source: &str, at: usize, open: usize) -> bool {
+    let Some(receiver) = source[..at].trim_end().strip_suffix('.') else {
+        return false;
+    };
+    let receiver = receiver.strip_suffix('?').unwrap_or(receiver).trim_end();
+    let name = receiver
+        .rsplit(|c| !is_javascript_identifier_char(c))
+        .next()
+        .unwrap_or_default();
+    if matches!(
+        name,
+        "" | "this" | "module" | "global" | "globalThis" | "window" | "self"
+    ) {
+        return false;
+    }
+    let head = receiver[..receiver.len() - name.len()].trim_end();
+    if !head.is_empty() && !head.ends_with([';', '{', '}']) {
+        return false;
+    }
+    // A binding or import may alias a real loader (`const loader =
+    // import.meta;`). Only exempt an ambient receiver used once. With a
+    // second require site retain the file's conservative load reading.
+    if source.contains("\\u")
+        || word_occurrences(source, "require").nth(1).is_some()
+        || word_occurrences(source, name).nth(1).is_some()
+    {
+        return false;
+    }
+    let Some((argument, rest)) = source[open..].split_once(')') else {
+        return false;
+    };
+    let argument = argument.trim();
+    !argument.is_empty()
+        && argument.chars().all(is_javascript_identifier_char)
+        && (rest.trim_start().starts_with([';', '}']) || rest.trim().is_empty())
 }
 
 /// The entry `dynamic_load_specifiers` records for a load whose argument is
@@ -2720,10 +2834,27 @@ fn default_member_only_locals(imports: &[TypeScriptImport], code: &str) -> Vec<(
 /// destructure, a shadowing declaration or parameter), an index access, a
 /// member assignment, update or `delete`, and a member of another object
 /// spelled the same.
-fn namespace_member_call_locals(imports: &[TypeScriptImport], code: &str) -> Vec<(String, String)> {
+///
+/// A string literal that spells the local is text, not a use of the binding
+/// (#20570: radash tests hold `assert.include(id, '_')` beside
+/// `import * as _`), so literal contents are masked before the search; a
+/// template `${...}` interpolation stays code. A JSX file is searched
+/// unmasked, because the masker does not read JSX text and an apostrophe
+/// there could hide real code.
+fn namespace_member_call_locals(
+    imports: &[TypeScriptImport],
+    code: &str,
+    jsx: bool,
+) -> Vec<(String, String)> {
     if file_is_opaque(code) {
         return Vec::new();
     }
+    let unquoted = if jsx {
+        None
+    } else {
+        byte_preserving_code_mask(code)
+    };
+    let code = unquoted.as_deref().unwrap_or(code);
     const WRITES: [&str; 17] = [
         "++", "--", "+=", "-=", "*=", "/=", "%=", "**=", "<<=", ">>=", ">>>=", "&=", "|=", "^=",
         "&&=", "||=", "??=",
@@ -4671,6 +4802,17 @@ fn describe_spelling_registers_a_test(
             .registration_is_known_in(call, false, &resolved.names)
 }
 
+/// A callee `NAME.test` or `NAME.it` with a plain identifier root and no
+/// modifier: the `node:test` member spelling (#20187).
+fn node_test_member_callee(call: &oxc_ast::ast::CallExpression<'_>) -> bool {
+    matches!(
+        call.callee.get_inner_expression(),
+        Expression::StaticMemberExpression(member)
+            if matches!(member.property.name.as_str(), "test" | "it")
+                && matches!(member.object.get_inner_expression(), Expression::Identifier(_))
+    )
+}
+
 fn renamed_registration_is_known(
     call: &oxc_ast::ast::CallExpression<'_>,
     registration: Option<&RegistrationScope>,
@@ -4686,9 +4828,19 @@ fn renamed_registration_is_known(
                 .context
                 .registration_is_known_in(call, false, &resolved.names);
     }
+    // #20187: `runner.test(...)` / `runner.it(...)` on `node:test`'s default
+    // export (`const runner = require('node:test')`) registers a test like
+    // `runner(...)`. Admission accepts that shape only for a `node:test`
+    // default binding, and the call owes the same skip/todo options fence.
+    if matches!(root, TestDeclarationRoot::Test) && node_test_member_callee(call) {
+        return declaration_options_are_active_with_undefined(call, resolved.unshadowed_undefined)
+            && resolved
+                .context
+                .registration_is_known_in(call, false, &resolved.names);
+    }
     // The renamed local is the root of the callee chain (`t(...)`,
-    // `t.only(...)`); a member read off the namespace (`runner.test(...)`)
-    // is not a renamed spelling and stays unindexed as before.
+    // `t.only(...)`); any other member read off a namespace stays unindexed
+    // as before.
     let Some(local) = callee_root_name(&call.callee) else {
         return false;
     };
@@ -4718,6 +4870,34 @@ fn renamed_registration_is_known(
             matches!(root, TestDeclarationRoot::Describe),
             &resolved.names,
         )
+}
+
+/// #20187: AVA's `test.serial(title, fn)` registers a test that runs like
+/// `test(title, fn)`, only not concurrently. It is read only when the root is
+/// a local the file binds to AVA's default export (`import test from 'ava'`),
+/// since no other runner has a `serial` member, and only through the same
+/// admission authority and skip/todo options fence as the bare spelling.
+/// `test.serial.skip` and every other chain keep their existing reading.
+fn ava_serial_registration_is_known(
+    call: &oxc_ast::ast::CallExpression<'_>,
+    registration: Option<&RegistrationScope>,
+    bindings: &TypeScriptAssertionBindings,
+) -> bool {
+    let Some(resolved) = registration else {
+        return false;
+    };
+    let Expression::StaticMemberExpression(member) = call.callee.get_inner_expression() else {
+        return false;
+    };
+    let Expression::Identifier(root) = member.object.get_inner_expression() else {
+        return false;
+    };
+    member.property.name == "serial"
+        && bindings.registration_is_ava(Some(root.name.as_str()))
+        && declaration_options_are_active_with_undefined(call, resolved.unshadowed_undefined)
+        && resolved
+            .context
+            .registration_is_known_in(call, false, &resolved.names)
 }
 
 /// Whether an alias's callee chain spells an active registration: the bare
@@ -4766,6 +4946,7 @@ fn test_name_and_assertions_from_registration(
         && !call_callee_is_active_each_declaration(call, TestDeclarationRoot::Test)
         && !vitest_for
         && !renamed_registration_is_known(call, registration, TestDeclarationRoot::Test)
+        && !ava_serial_registration_is_known(call, registration, bindings)
     {
         return None;
     }
@@ -6437,6 +6618,7 @@ pub(crate) fn try_detect_partial_test_extraction_expanded(
             shadowed: Vec::new(),
             undefined_bound: 0,
             evaluated_only: false,
+            named_skip: false,
             gap: None,
         };
         finder.visit_statements(&ret.program.body);
@@ -6495,6 +6677,27 @@ fn extracted_span_starts(
     starts
 }
 
+/// Whether an argument can be the function a runner is given: anything but a
+/// literal, an options object or `undefined`.
+fn argument_may_be_function(argument: &Argument<'_>) -> bool {
+    match argument
+        .as_expression()
+        .map(Expression::get_inner_expression)
+    {
+        Some(Expression::Identifier(identifier)) => identifier.name != "undefined",
+        Some(
+            Expression::StringLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_)
+            | Expression::TemplateLiteral(_)
+            | Expression::ArrayExpression(_)
+            | Expression::ObjectExpression(_),
+        ) => false,
+        _ => true,
+    }
+}
+
 /// Bounded AST walk that flags the first test-shaped registration the
 /// extractor did not index. Intentionally a separate, shallower walk than the
 /// extractor: it only needs enough recursion to reach realistic dropped shapes
@@ -6519,6 +6722,10 @@ struct UnextractedTestFinder<'a> {
     undefined_bound: usize,
     /// Stored function values stay dormant throughout an invoked argument body.
     evaluated_only: bool,
+    /// Inside a suite whose callee names a skipped suite, in a file that hands
+    /// the runner around so the skip is not established. A runner found by scope
+    /// alone raises nothing here (#20184).
+    named_skip: bool,
     gap: Option<(usize, &'static str, String)>,
 }
 
@@ -6648,6 +6855,53 @@ impl UnextractedTestFinder<'_> {
             && self
                 .admission
                 .name_bound_only_by_relative_import(callee.name.as_str())
+    }
+
+    fn record_gap(&mut self, call: &oxc_ast::ast::CallExpression<'_>, shape: &'static str) {
+        let (start, end) = (call.span.start as usize, call.span.end as usize);
+        self.gap = Some((
+            self.source.line_for_offset(start),
+            shape,
+            snippet_for_span(self.source, start, end),
+        ));
+    }
+
+    /// An active registration through a runner this file binds, whose body is
+    /// written inline or forwarded (`vIt(label, body)`, `vIt(...args)`). A
+    /// title alone (a todo) or a literal in the body's place registers nothing
+    /// that runs.
+    fn runner_binding_registers(&self, call: &oxc_ast::ast::CallExpression<'_>) -> bool {
+        !self.named_skip
+            && self.bindings.binds_test_runner(&call.callee)
+            && (matches!(call.arguments.first(), Some(Argument::SpreadElement(_)))
+                || call.arguments.iter().skip(1).any(argument_may_be_function))
+            && declaration_options_are_active_with_undefined(call, self.unshadowed_undefined())
+    }
+
+    /// The test runner itself as a value: by name, as one side of a choice
+    /// (`flag ? vIt : vIt.skip`), or inside an object or array literal
+    /// (`{ it: vIt }`).
+    fn value_carries_test_runner(&self, value: &Expression<'_>) -> bool {
+        match value.get_inner_expression() {
+            Expression::ObjectExpression(object) => object.properties.iter().any(|property| {
+                matches!(property, ObjectPropertyKind::ObjectProperty(property)
+                    if self.value_carries_test_runner(&property.value))
+            }),
+            Expression::ArrayExpression(array) => array.elements.iter().any(|element| {
+                element
+                    .as_expression()
+                    .is_some_and(|value| self.value_carries_test_runner(value))
+            }),
+            Expression::ConditionalExpression(choice) => {
+                self.value_carries_test_runner(&choice.consequent)
+                    || self.value_carries_test_runner(&choice.alternate)
+            }
+            Expression::LogicalExpression(choice) => {
+                self.value_carries_test_runner(&choice.left)
+                    || self.value_carries_test_runner(&choice.right)
+            }
+            value => self.bindings.names_test_runner(value),
+        }
     }
 
     fn call_is_active_declaration(
@@ -6809,16 +7063,7 @@ impl UnextractedTestFinder<'_> {
                 }
             }
             Statement::WithStatement(with_stmt) => self.visit_statement(&with_stmt.body),
-            Statement::VariableDeclaration(decl) => {
-                for declarator in &decl.declarations {
-                    if let Some(init) = &declarator.init {
-                        self.visit_expression(init, false);
-                    }
-                    if self.gap.is_some() {
-                        return;
-                    }
-                }
-            }
+            Statement::VariableDeclaration(decl) => self.visit_variable_declaration(decl),
             Statement::FunctionDeclaration(func) => {
                 if !self.evaluated_only {
                     self.visit_function(func);
@@ -6840,10 +7085,26 @@ impl UnextractedTestFinder<'_> {
                 match export_named.declaration.as_ref() {
                     Some(Declaration::FunctionDeclaration(func)) => self.visit_function(func),
                     Some(Declaration::ClassDeclaration(class)) => self.visit_class(class),
+                    Some(Declaration::VariableDeclaration(decl)) => {
+                        self.visit_variable_declaration(decl);
+                    }
                     _ => {}
                 }
             }
             _ => {}
+        }
+    }
+
+    fn visit_variable_declaration(&mut self, decl: &oxc_ast::ast::VariableDeclaration<'_>) {
+        for init in decl
+            .declarations
+            .iter()
+            .filter_map(|decl| decl.init.as_ref())
+        {
+            self.visit_expression(init, false);
+            if self.gap.is_some() {
+                return;
+            }
         }
     }
 
@@ -7061,6 +7322,47 @@ impl UnextractedTestFinder<'_> {
             }
             return;
         }
+        // A wrapper that hands the runner itself to its callback parameter
+        // (`fn(vIt)`) registers whatever the callback passes it. A wrapper the
+        // expansion read is covered, so one reached here was refused (#20184).
+        if self.gap.is_none() && self.callee_is_parameter(&call.callee) {
+            for value in call.arguments.iter().filter_map(Argument::as_expression) {
+                if !self.named_skip && self.value_carries_test_runner(value) {
+                    self.record_gap(call, "test runner passed to a callback");
+                    return;
+                }
+                // `fn({ it: (label, body) => vIt(label, body) })`: the shared
+                // argument walk leaves object literals out.
+                if let Expression::ObjectExpression(object) = value.get_inner_expression() {
+                    for property in &object.properties {
+                        if let ObjectPropertyKind::ObjectProperty(property) = property {
+                            self.visit_expression(&property.value, false);
+                        }
+                        if self.gap.is_some() {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        // A registration through a runner this file binds is one wherever its
+        // value goes (`return vIt(label, body)`); a global that only has a
+        // runner's name is trusted in statement position alone, below.
+        if !statement_position
+            && self.gap.is_none()
+            && self.runner_binding_registers(call)
+            && !self.extracted_starts.contains(&(call.span.start as usize))
+            && !self.title_less_call_of_local_helper(call)
+        {
+            self.record_gap(call, "test/it call in loop/callback/nested body");
+            return;
+        }
+        if !self.named_skip && self.bindings.names_skipped_suite(&call.callee) {
+            self.named_skip = true;
+            self.visit_call_with_arguments(call, statement_position, evaluated_arguments);
+            self.named_skip = false;
+            return;
+        }
         if statement_position && self.gap.is_none() && !self.callee_is_parameter(&call.callee) {
             if !evaluated_arguments && self.relative_callback_suite(call) {
                 self.gap = Some((
@@ -7097,15 +7399,7 @@ impl UnextractedTestFinder<'_> {
             // example Pathe's vIt). The nested call is still missing from the
             // test index. Preserve the callback-parameter, skip and option
             // fences, and use the lexical runner binding for the alias.
-            let runner_alias = matches!(&call.callee, Expression::Identifier(_))
-                && matches!(
-                    call.arguments.get(declaration_callback_index(call)),
-                    Some(Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_))
-                )
-                && self
-                    .bindings
-                    .active(&call.callee, TestDeclarationRoot::Test)
-                && declaration_options_are_active_with_undefined(call, self.unshadowed_undefined());
+            let runner_alias = self.runner_binding_registers(call);
             if !self.extracted_starts.contains(&(call.span.start as usize))
                 && !self.title_less_call_of_local_helper(call)
                 && (runner_alias

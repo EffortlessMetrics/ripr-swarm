@@ -23,7 +23,8 @@
 //!
 //! Only an alias that provably names one item is rewritten. A second import
 //! or local item of the alias, a local binding of it anywhere in the test, a
-//! block-scoped item that may bind it, a `cfg`-gated import, a leading `::`,
+//! block-scoped item that may bind it, a macro input that may bind it, a
+//! `cfg`-gated import, a leading `::`,
 //! an unreadable path or a non-function-shaped original leaves the call
 //! unchanged, so it keeps reading as it did before this pass. A test is
 //! rewritten whole or not at all: when any alias it calls does not settle,
@@ -39,8 +40,8 @@ use super::{OracleFact, RustIndex, SourceText, TestFact};
 use crate::analysis::cancellation;
 use crate::analysis::classify::SpelledPathIdentities;
 use crate::analysis::syntax::renamed_import::{
-    Alias, rewrite_alias_calls, spells_a_bare_call_of, spells_a_renaming_import,
-    unambiguous_aliases,
+    Alias, drop_aliases_macro_input_may_bind, rewrite_alias_calls, spells_a_bare_call_of,
+    spells_a_renaming_import, unambiguous_aliases,
 };
 
 pub(super) fn normalize_renamed_import_calls(index: &mut RustIndex) -> Result<(), String> {
@@ -63,7 +64,8 @@ pub(super) fn normalize_renamed_import_calls(index: &mut RustIndex) -> Result<()
             else {
                 continue;
             };
-            let aliases = unambiguous_aliases(&scopes);
+            let mut aliases = unambiguous_aliases(&scopes);
+            drop_aliases_macro_input_may_bind(&mut aliases, &test.body);
             if aliases.is_empty() {
                 continue;
             }

@@ -8,6 +8,36 @@ use super::*;
 use rustpython_parser::ast::Mod;
 use rustpython_parser::{Mode, parse};
 
+#[test]
+fn outside_names_keep_headers_and_interleaved_module_code() -> Result<(), String> {
+    let source = r#"from before import ignored
+@decorator
+def test_first(arg: Hint = default):
+    hidden()
+outside()
+import between
+class Suite:
+    async def test_method(self):
+        hidden_method()
+    def helper(self):
+        kept()
+from after import ignored_again
+tail = f"{visible}"
+"#;
+    let rustpython_parser::ast::Mod::Module(module) =
+        source_facts::parse_module_result(std::path::Path::new("test_spans.py"), source)?
+    else {
+        return Err("expected a Python module".to_string());
+    };
+    let names = constant_arithmetic::names_outside_tests(source, &module.body)
+        .ok_or("expected readable names")?;
+    assert_eq!(
+        names.join(" "),
+        "Hint Suite arg decorator default helper kept outside self tail visible"
+    );
+    Ok(())
+}
+
 /// Classifies `line` of `old_source` changed to `new_line`, with the
 /// new-side source the diff path passes, against one test file.
 fn classify_edit(
@@ -101,6 +131,103 @@ fn integer_and_two_parameter_arithmetic_is_evaluated_per_call() -> Result<(), St
         "from src.lib import scale\n\n\ndef test_scale():\n    assert scale(0, 5) == 0\n    assert scale(1, 5) == 3\n",
     )?;
     assert_eq!(differ.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+const PRETTY_SIZE: &str = "def pretty_size(size: int) -> str:\n    if size < 1024:\n        return f\"{size} bytes\"\n    elif size < 1024**2:\n        return f\"{round(size / 1024, 2)} KB\"\n    else:\n        return f\"{round(size / 1024 / 1024, 2)} MB\"\n";
+
+fn classify_pretty_size(rows: &str) -> Result<Finding, String> {
+    classify_edit(
+        PRETTY_SIZE,
+        7,
+        "        return f\"{round(size / 1024 / 1024, 0)} MB\"",
+        &format!(
+            "import pytest\nfrom src.lib import pretty_size\n\n\n@pytest.mark.parametrize(\"size,expected\", {rows})\ndef test_pretty_size(size, expected):\n    assert pretty_size(size) == expected\n"
+        ),
+    )
+}
+
+#[test]
+fn an_input_every_interpolated_round_count_computes_alike_is_not_exposed() -> Result<(), String> {
+    // The mealie shape from #16973: `1024*1024` is exactly one megabyte,
+    // where both digit counts render `1.0 MB`; an input just above one
+    // megabyte would discriminate them.
+    let finding =
+        classify_pretty_size("[(1, \"1 bytes\"), (1024, \"1.0 KB\"), (1024*1024, \"1.0 MB\")]")?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_eq!(finding.ripr.infect.state, StageState::Weak);
+    Ok(())
+}
+
+#[test]
+fn an_input_the_interpolated_round_counts_split_keeps_exposed() -> Result<(), String> {
+    let finding = classify_pretty_size(
+        "[(1, \"1 bytes\"), (1024, \"1.0 KB\"), (1024*1024, \"1.0 MB\"), (1024*1024 + 5243, \"1.0 MB\")]",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    assert_eq!(finding.ripr.infect.state, StageState::Yes);
+    Ok(())
+}
+
+#[test]
+fn a_two_argument_round_over_arithmetic_is_evaluated_per_call() -> Result<(), String> {
+    let finding = classify_edit(
+        "def scale(x):\n    return round(x / 100, 2)\n",
+        2,
+        "    return round(x / 100, 0)",
+        "from src.lib import scale\n\n\ndef test_scale():\n    assert scale(0) == 0.0\n",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert!(
+        finding
+            .activation
+            .missing_discriminators
+            .iter()
+            .any(|fact| fact.value.contains("such as `1`")),
+        "{:?}",
+        finding.activation.missing_discriminators
+    );
+    Ok(())
+}
+
+#[test]
+fn interpolation_shapes_the_rule_cannot_decide_keep_exposed() -> Result<(), String> {
+    for (source, new_line, assertion) in [
+        // A negative digit count is outside the bounded two-argument round
+        // model.
+        (
+            "def scale(x):\n    return round(x * 100, -1)\n",
+            "    return round(x * 100, -2)",
+            "    assert scale(0) == 0\n",
+        ),
+        // A float digit count raises in Python rather than indexing as its
+        // integral value.
+        (
+            "def scale(x):\n    return round(x / 100, 2)\n",
+            "    return round(x / 100, 2.0)",
+            "    assert scale(0) == 0.0\n",
+        ),
+        // Two replacement fields can concatenate ambiguously.
+        (
+            "def scale(x):\n    return f\"{round(x / 100, 2)}-{x}\"\n",
+            "    return f\"{round(x / 100, 0)}-{x}\"",
+            "    assert scale(0) == \"0.0-0\"\n",
+        ),
+        // A format spec or conversion is user formatting, not plain `str`.
+        (
+            "def scale(x):\n    return f\"{round(x / 100, 2):.2f}\"\n",
+            "    return f\"{round(x / 100, 0):.2f}\"",
+            "    assert scale(0) == \"0.00\"\n",
+        ),
+    ] {
+        let finding = classify_edit(
+            source,
+            2,
+            new_line,
+            &format!("from src.lib import scale\n\n\ndef test_scale():\n{assertion}"),
+        )?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{source}");
+    }
     Ok(())
 }
 

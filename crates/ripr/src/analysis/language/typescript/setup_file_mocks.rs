@@ -14,8 +14,9 @@
 //! pure function of one file, so it cannot see this. This pass runs once per
 //! analysis, after extraction, and adds each setup-file mock to
 //! `TypeScriptTest::mocks_in_file` of the tests the config governs. The
-//! owner-module mock guard and the `mocked_module` static limit then read it
-//! like any in-file mock.
+//! relation and changed-callee checks use these mocks when they match a module.
+//! The returned file-local counts keep unrelated setup registrations out of the
+//! per-owner `mocked_module` evidence.
 //!
 //! Bounded and syntax-only:
 //!
@@ -61,7 +62,7 @@ const SETUP_KEYS: [&str; 3] = [
     "setupFilesAfterEnv",
     "setupTestFrameworkScriptFile",
 ];
-const ROOT_KEYS: [&str; 2] = ["rootDir", "root"];
+pub(super) const ROOT_KEYS: [&str; 2] = ["rootDir", "root"];
 const CONFIG_STEMS: [&str; 4] = [
     "vitest.config",
     "vite.config",
@@ -95,13 +96,14 @@ pub(crate) fn apply_setup_file_mocks(
     workspace_files: &[PathBuf],
     sources: &HashMap<PathBuf, String>,
     tests: &mut [TypeScriptTest],
-) {
+) -> HashMap<PathBuf, usize> {
+    let mut local_mock_counts = HashMap::new();
     if tests.is_empty() {
-        return;
+        return local_mock_counts;
     }
     let configs = runner_setup_mocks(root, workspace_files, sources, tests);
     if configs.is_empty() {
-        return;
+        return local_mock_counts;
     }
     // Tests of one file are contiguous and share one list.
     let mut start = 0;
@@ -137,6 +139,7 @@ pub(crate) fn apply_setup_file_mocks(
             }
         }
         if merged.len() != before {
+            local_mock_counts.insert(file, before);
             let shared: Shared<TypeScriptMockRegistration> = merged.into();
             for test in &mut tests[start..end] {
                 test.mocks_in_file = shared.clone();
@@ -144,6 +147,7 @@ pub(crate) fn apply_setup_file_mocks(
         }
         start = end;
     }
+    local_mock_counts
 }
 
 /// Setup-file mocks per config directory (workspace-relative, `""` for the
@@ -174,42 +178,10 @@ fn runner_setup_mocks(
             entries.push((parent_dir(&normalized).to_string(), found));
         }
     }
-    // JSON configs are not in the source walk. A `jest.config.json` needs no
-    // manifest beside it (`jest --config tests/jest.config.json`), so every
-    // directory from a test file up to the root is asked once.
-    let mut config_dirs: BTreeSet<String> = BTreeSet::new();
-    let mut last_file: Option<&Path> = None;
-    for test in tests {
-        if last_file == Some(test.file.as_path()) {
-            continue;
-        }
-        last_file = Some(test.file.as_path());
-        let test_file = normalized_path(&test.file);
-        let mut dir = parent_dir(&test_file);
-        while config_dirs.insert(dir.to_string()) && !dir.is_empty() {
-            dir = parent_dir(dir);
-        }
-    }
-    // A root manifest can govern nested packages (`projects`).
-    config_dirs.insert(String::new());
-    for config_dir in config_dirs {
-        for (name, key) in [("package.json", Some("jest")), ("jest.config.json", None)] {
-            let Ok(text) = read_config_capped(root, &root.join(&config_dir).join(name)) else {
-                continue;
-            };
-            if !SETUP_KEYS.iter().any(|key| text.contains(key)) {
-                continue;
-            }
-            let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
-                continue;
-            };
-            let Some(value) = key.map_or(Some(&value), |key| value.get(key)) else {
-                continue;
-            };
-            let mut found = ConfigEntries::default();
-            json_entries(value, &mut found);
-            entries.push((config_dir.clone(), found));
-        }
+    for (config_dir, _, value) in runner_json_configs(root, tests, &SETUP_KEYS) {
+        let mut found = ConfigEntries::default();
+        json_entries(&value, &mut found);
+        entries.push((config_dir, found));
     }
 
     let mut out: BTreeMap<String, BTreeSet<SetupMock>> = BTreeMap::new();
@@ -256,8 +228,61 @@ fn runner_setup_mocks(
     out
 }
 
+/// The JSON runner configs that can govern `tests` and whose text names one
+/// of `keys`: each `jest.config.json` and the `jest` block of each
+/// `package.json`, as (config directory, config file, config value).
+///
+/// They are not in the source walk. A `jest.config.json` needs no manifest
+/// beside it (`jest --config tests/jest.config.json`), so every directory
+/// from a test file up to the root is asked once.
+pub(super) fn runner_json_configs(
+    root: &Path,
+    tests: &[TypeScriptTest],
+    keys: &[&str],
+) -> Vec<(String, PathBuf, serde_json::Value)> {
+    let mut config_dirs: BTreeSet<String> = BTreeSet::new();
+    let mut last_file: Option<&Path> = None;
+    for test in tests {
+        if last_file == Some(test.file.as_path()) {
+            continue;
+        }
+        last_file = Some(test.file.as_path());
+        let test_file = normalized_path(&test.file);
+        let mut dir = parent_dir(&test_file);
+        while config_dirs.insert(dir.to_string()) && !dir.is_empty() {
+            dir = parent_dir(dir);
+        }
+    }
+    // A root manifest can govern nested packages (`projects`).
+    config_dirs.insert(String::new());
+    let mut configs = Vec::new();
+    for config_dir in config_dirs {
+        for (name, block) in [("package.json", Some("jest")), ("jest.config.json", None)] {
+            let file = Path::new(&config_dir).join(name);
+            let Ok(text) = read_config_capped(root, &root.join(&file)) else {
+                continue;
+            };
+            if !keys.iter().any(|key| text.contains(key)) {
+                continue;
+            }
+            let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&text) else {
+                continue;
+            };
+            let value = match block {
+                Some(block) => match value.get_mut(block) {
+                    Some(value) => value.take(),
+                    None => continue,
+                },
+                None => value,
+            };
+            configs.push((config_dir.clone(), file, value));
+        }
+    }
+    configs
+}
+
 /// How a config spells a path.
-enum ConfigPath<'a> {
+pub(super) enum ConfigPath<'a> {
     /// Relative to the config's base directory (`./setup.ts`,
     /// `<rootDir>/setup.ts`, `setup.ts`).
     Relative(&'a str),
@@ -267,7 +292,7 @@ enum ConfigPath<'a> {
     Outside,
 }
 
-fn config_path<'a>(root: &Path, literal: &'a str) -> ConfigPath<'a> {
+pub(super) fn config_path<'a>(root: &Path, literal: &'a str) -> ConfigPath<'a> {
     if let Some(rest) = literal.strip_prefix("<rootDir>") {
         return ConfigPath::Relative(rest.trim_start_matches('/'));
     }
@@ -342,7 +367,7 @@ fn setup_files_mocks(
 
 /// The mock specifiers and relative static import specifiers of one setup
 /// file. `None` when it cannot be read or parsed.
-fn setup_file_facts(
+pub(super) fn setup_file_facts(
     root: &Path,
     sources: &HashMap<String, &String>,
     file: &str,

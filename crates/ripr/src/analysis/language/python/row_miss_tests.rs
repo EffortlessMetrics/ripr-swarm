@@ -1831,6 +1831,7 @@ mod direct {
                 result_selectors: None,
                 unreturned_field_store: false,
                 self_returned_fields: &[],
+                unread_store: false,
                 focus: &focus,
                 boundary_fact: None,
                 exact_discriminator_fact: None,
@@ -2027,6 +2028,32 @@ mod direct {
             assert_eq!(rows.len(), 1, "{body}");
             assert_ne!(rows[0].1, Some(RelatedTestMiss::MissingInput), "{body}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn single_row_folded_integer_operand_reads_like_its_literal() -> Result<(), String> {
+        // #17881: `x + 3` folds to `5`, so the row miss matches the spelled
+        // literal `can_reserve(5, 3)` exactly, whichever reason that gets.
+        let source = "def can_reserve(qty, on_hand):\n    if qty >= on_hand:\n        return True\n    return False\n";
+        let mut misses = Vec::new();
+        for body in [
+            "def test_literal():\n    assert can_reserve(5, 3) == True\n",
+            "def test_computed():\n    x = 2\n    assert can_reserve(x + 3, 3) == True\n",
+        ] {
+            let case = case(
+                source,
+                &format!("from src.subject import can_reserve\n{body}"),
+                2,
+                "    if qty > on_hand:",
+                "    if qty >= on_hand:",
+            )?;
+            let rows = run(&case, &ExposureClass::WeaklyExposed, false);
+            assert_eq!(rows.len(), 1, "{body}");
+            misses.push(rows[0].1);
+        }
+        assert_eq!(misses[0], Some(RelatedTestMiss::MissingInput));
+        assert_eq!(misses[0], misses[1]);
         Ok(())
     }
 
@@ -2585,6 +2612,7 @@ mod direct {
                 result_selectors: None,
                 unreturned_field_store: false,
                 self_returned_fields: &[],
+                unread_store: false,
                 boundary_fact: Some(&fact),
                 exact_discriminator_fact: None,
             },
@@ -2644,6 +2672,7 @@ mod direct {
                     result_selectors: None,
                     unreturned_field_store: false,
                     self_returned_fields: &[],
+                    unread_store: false,
                     focus: &focus,
                     boundary_fact: None,
                     exact_discriminator_fact: None,
@@ -2703,6 +2732,7 @@ mod direct {
                 result_selectors: None,
                 unreturned_field_store: false,
                 self_returned_fields: &[],
+                unread_store: false,
                 focus: &focus,
                 boundary_fact: None,
                 exact_discriminator_fact: None,

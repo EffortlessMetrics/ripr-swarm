@@ -275,6 +275,28 @@ fn an_input_at_the_changed_boundary_keeps_the_returned_comparison_exposed() -> R
 }
 
 #[test]
+fn a_moved_inclusive_threshold_pairs_at_its_separating_input() -> Result<(), String> {
+    // #19799: `x >= 100` becomes `x >= 101`; only 100 separates them. Exact
+    // pins on 99 and 101 hold on both lines, so neither finding is exposed,
+    // although 101 is the new comparison's own `==` boundary.
+    let either_side = "use thr::thr;\n\n#[test]\nfn either_side() {\n    assert_eq!(thr(99), false);\n    assert_eq!(thr(101), true);\n}\n";
+    let got = findings("    x >= 101", "    x >= 100", either_side)?;
+    for name in ["predicate", "return_value"] {
+        let finding = family(&got, name)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+        assert_eq!(finding.ripr.infect.state, StageState::Weak, "{finding:?}");
+    }
+    // Control: the same test with the separating input asserted exactly.
+    let separating = "use thr::thr;\n\n#[test]\nfn at_old() {\n    assert_eq!(thr(100), false);\n    assert_eq!(thr(101), true);\n}\n";
+    let got = findings("    x >= 101", "    x >= 100", separating)?;
+    for name in ["predicate", "return_value"] {
+        let finding = family(&got, name)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_returned_compound_predicate_keeps_the_return_value_reading() -> Result<(), String> {
     // Control: only a bare comparison is read at its boundary; a compound
     // expression keeps the reading it had.

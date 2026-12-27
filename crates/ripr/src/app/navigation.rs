@@ -420,6 +420,11 @@ pub(crate) enum RepairRouteRefusal {
         /// The blocker is a static limit raised from the changed production
         /// code, which no test change clears (#17693).
         production_side_limit: bool,
+        /// The finding reads `static_unknown` with no structured static limit:
+        /// its Next step says whether a test notices the change is not
+        /// established and asks for a hand check, so the line must not ask for
+        /// a new or stronger assertion (#19440).
+        exposure_not_established: bool,
         /// The finding is `no_static_path` and its own Next step asks for
         /// inspection of existing test calls first and a new test only when
         /// none observes the change (#18347).
@@ -600,12 +605,16 @@ impl RepairRouteRefusal {
                 language,
                 reason,
                 missed_input,
+                exposure_not_established,
                 ..
             } => {
                 let action = if language == "Python" {
                     "follow the Safe next action above"
                 } else if *missed_input {
                     "add the missing input described in the Next step above"
+                } else if *exposure_not_established {
+                    "whether a test notices this change is not established, so check it by hand \
+                     as the Next step above says before adding or strengthening a test"
                 } else {
                     "add or strengthen the test by hand as the Next step above says"
                 };
@@ -644,7 +653,7 @@ impl RepairRouteRefusal {
                  `{full_gate_command}` may print the underlying error"
             ),
             Self::LookupBudgetSpent => format!(
-                "no repair start offered: looking it up in this finding's file ran out of the \
+                "no repair start offered: looking it up ran out of the \
                  check time budget (`--timeout`), so it was stopped; the finding above is \
                  complete, and `{full_gate_command}` looks the start up without that budget"
             ),

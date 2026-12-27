@@ -1,0 +1,10 @@
+[[extend]]
+id = "RIPR-SPEC-0229"
+tests = [
+  "crates/ripr/tests/match_arm_assert_admission.rs::a_rebound_equality_supplies_no_match_arm_discriminator",
+]
+fixtures = ["fixtures/rust_match_arm_rebound_assert_eq"]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin.rs",
+  "crates/ripr/src/analysis/test_grip_evidence.rs",
+]

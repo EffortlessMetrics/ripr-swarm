@@ -186,3 +186,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_then_function_scoped_var_shadow (16)
+
+Reason:
+RIPR-SPEC-0122: the no-repair-start line of a static_unknown TypeScript/JavaScript finding asks for the hand check its Next step names, not a new assertion (#19440)
+
+Command:
+`cargo xtask goldens bless typescript_then_function_scoped_var_shadow --reason "..."`
+
+Updated:
+- `expected/human.txt`

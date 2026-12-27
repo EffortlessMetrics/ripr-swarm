@@ -47,3 +47,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_method_result_local_other_receiver_weak (4)
+
+Reason:
+RIPR-SPEC-0028: a call on a class the test module defines is not a call of the owner, so only the heuristic link remains (#17644, #17674)
+
+Command:
+`cargo xtask goldens bless python_method_result_local_other_receiver_weak --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

@@ -1,0 +1,10 @@
+diff --git a/src/limits.py b/src/limits.py
+index 0000000..1111111 100644
+--- a/src/limits.py
++++ b/src/limits.py
+@@ -1,4 +1,4 @@
+ def clamp(n):
+-    if n < -1:
++    if n <= -1:
+         return "low"
+     return "ok"

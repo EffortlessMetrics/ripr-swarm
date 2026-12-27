@@ -43,6 +43,10 @@ use super::types::{TypeScriptOwner, TypeScriptTest};
 /// Inverted index over the workspace test corpus. Built once per analysis.
 #[derive(Debug, Default)]
 pub(crate) struct RelationIndex {
+    /// Length of the test file's own mock list before runner setup mocks were appended.
+    /// Only files with inherited mocks have an entry. All mocks still participate
+    /// in resolving whether a test reaches a real module.
+    pub(super) local_mock_counts: HashMap<std::path::PathBuf, usize>,
     /// Tests that mention a name anywhere in the body (identifier and
     /// string-literal runs, comments included — over-approximation is sound)
     /// or import it (`import { N }`, `import N from`, `import { a as N }`).

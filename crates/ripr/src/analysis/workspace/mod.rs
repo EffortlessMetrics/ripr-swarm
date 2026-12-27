@@ -41,9 +41,10 @@ pub(crate) use discover::is_regular_source_below_root;
 pub(crate) use module_graph::{
     apply_module_graph_evidence, apply_module_graph_evidence_inside_workspace,
     autodiscovered_test_is_shadowed, covered_rust_source_manifest_dirs, discovers_targets,
-    inherited_workspace_edition, loaded_files_in_shadowed_test_root_trees, normalize_components,
-    shadowed_tree_files_running_tests_load, standalone_packages_have_no_source_aliases,
-    target_manifest_directories, workspace_symlink_identity,
+    inherited_workspace_edition, loaded_files_in_shadowed_test_root_trees,
+    names_manifest_or_rust_source, normalize_components, shadowed_tree_files_running_tests_load,
+    standalone_packages_have_no_source_aliases, target_manifest_directories,
+    workspace_symlink_identity,
 };
 pub(crate) use path_dependencies::{
     PathDependencyAdjacency, PathDependencyGraphStatus, reverse_dependent_scope_expansion,
@@ -61,8 +62,9 @@ pub(crate) use discover::discover_probe;
 pub use discover::discover_rust_files;
 pub(crate) use discover::{
     changed_source_files_absent_from_worktree, discover_preview_language_files,
-    discover_python_test_files, discover_readable_rust_files, discover_routed_language_files,
-    discover_rust_files_tolerating_unreadable, discover_unanalyzed_source_files,
+    discover_preview_language_files_bounded, discover_python_test_files,
+    discover_readable_rust_files, discover_routed_language_files,
+    discover_rust_files_tolerating_unreadable, discover_unanalyzed_source_files_bounded,
     has_inspectable_source_file, limitations_for_absent_changed_files,
     limitations_for_unreadable_unchanged_paths, refuse_unreadable_dir_over_changed_path,
     split_unreadable_unchanged_files, supplement_absent_file_limitations,

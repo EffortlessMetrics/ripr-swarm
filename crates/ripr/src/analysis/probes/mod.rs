@@ -1,6 +1,7 @@
 mod binding_predicate;
 mod binding_return;
 mod classify;
+mod declaration_only;
 mod diff;
 mod expectations;
 mod family;
@@ -14,6 +15,7 @@ mod old_condition;
 mod path_only_argument;
 mod propagation_boundary;
 mod repo;
+mod rewrapped_statement;
 mod self_type_respelling;
 mod unchanged_code_line;
 mod verification_erased;
@@ -50,7 +52,7 @@ pub(crate) use lexical::{
     compile_error_lines, inline_const_assertion_lines, is_compile_error_line,
     is_inline_const_assertion_line,
 };
-pub(crate) use macro_definition::{verus_region_line_spans, verus_region_lines};
+pub(crate) use macro_definition::{macro_definitions, verus_region_line_spans, verus_region_lines};
 pub(crate) use old_condition::{before_is_whole_line_over_condition, old_condition_of_whole_line};
 #[cfg(test)]
 pub(crate) use repo::probes_for_repo_file;

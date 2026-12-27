@@ -843,7 +843,11 @@ pub(super) fn drop_limited_siblings(
     focus: &PythonAssertionFocus,
 ) -> bool {
     let substitutes = |test: &PythonTest| {
-        test_has_mocked_module(test) || test.constant_rebinding.fixture_substitution
+        // A patch of a name the owner cannot reach substitutes nothing
+        // for this owner (#9098), so such a test is not set aside.
+        (test_has_mocked_module(test)
+            && !super::unrelated_patch::unrelated_literal_patch(test, owner, owner_source))
+            || test.constant_rebinding.fixture_substitution
     };
     let independent = candidates.iter().any(|candidate| {
         candidate.relation.uses_oracle()

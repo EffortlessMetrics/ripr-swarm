@@ -1012,3 +1012,57 @@ fn helpers_are_attached_by_bare_call_and_same_class_self_call() -> Result<(), St
     assert!(!test_replaces_method(two, "bump"));
     Ok(())
 }
+
+/// #17318: a test body is read once for the names it calls, so a module of
+/// many tests does not compare every test with every function. The index only
+/// narrows: it offers each function the call readings can accept.
+#[test]
+fn helper_index_offers_only_the_functions_a_text_names_as_calls() {
+    let mut functions: Vec<(String, String, String)> = (0..500)
+        .map(|n| (String::new(), format!("test_{n}"), String::new()))
+        .collect();
+    functions.push(("TestA".into(), "prepare".into(), String::new()));
+    functions.push((String::new(), "prepare".into(), String::new()));
+    functions.push((String::new(), "größe".into(), String::new()));
+    let index = super::HelperIndex::new(&functions);
+
+    for (text, expected) in [
+        ("def test_7():\n    assert 7 == 7\n", vec![7]),
+        ("    assert (7) == int(7)\n", vec![]),
+        ("    self.prepare(c)\n    prepare(c)\n", vec![500, 501]),
+        ("    test_12(test_3(1))\n", vec![3, 12]),
+        ("    größe(c)\n", vec![502]),
+        ("    unprepare(c)\n    prepare\n    prepared(c)\n", vec![]),
+    ] {
+        assert_eq!(index.candidates(text), expected, "{text}");
+    }
+}
+
+/// #17318: attaching helpers compares a test only with the functions it calls,
+/// so four times the tests make four times the comparisons, not sixteen.
+#[test]
+fn helper_comparisons_grow_with_the_calls_not_with_tests_times_functions() -> Result<(), String> {
+    let comparisons = |count: usize| -> Result<usize, String> {
+        let mut source = "def prepare(c):\n    c.bump = 1\n\n\n".to_string();
+        for n in 0..count {
+            source.push_str(&format!(
+                "def test_{n}():\n    c = object()\n    prepare(c)\n    assert {n} == {n}\n\n\n"
+            ));
+        }
+        let path = Path::new("tests/test_many.py");
+        let Ok(rustpython_parser::ast::Mod::Module(module)) =
+            super::super::source_facts::parse_module_result(path, &source)
+        else {
+            return Err("the generated module must parse".to_string());
+        };
+        let mut tests = extract_tests(path, &source);
+        assert_eq!(tests.len(), count);
+        super::HELPER_COMPARISONS.with(|seen| seen.set(0));
+        super::attach_replacing_helpers(&source, &module.body, &mut tests);
+        assert!(tests.iter().all(|test| test.replacing_helpers.len() == 1));
+        Ok(super::HELPER_COMPARISONS.with(std::cell::Cell::get))
+    };
+    assert_eq!(comparisons(50)?, 50);
+    assert_eq!(comparisons(200)?, 200);
+    Ok(())
+}

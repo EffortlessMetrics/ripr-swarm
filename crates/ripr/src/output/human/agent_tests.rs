@@ -1961,6 +1961,60 @@ fn explain_agent_preview_weak_gap_keeps_the_discriminator_and_test_open() {
     );
 }
 
+/// #20570: when ripr could not follow the existing tests, both agent surfaces
+/// say so and send the agent to those tests. With no `missing=` value the row is
+/// a limit, not a counted gap, so the documented loop ends in a report instead
+/// of a new test; with one, it stays counted and the look comes first.
+#[test]
+fn unfollowed_existing_tests_are_a_limit_to_read_not_a_gap_to_write_for() {
+    let untied = format!(
+        "{}line_shape_unrecognised",
+        crate::domain::UNTIED_STRONG_ORACLE_PREFIX
+    );
+    let mut unread = preview_weak_gap("probe:a", 2);
+    unread.activation.missing_discriminators.clear();
+    // Control: the same finding without the producer's marker stays a gap.
+    let control = rendered(&output(vec![unread.clone()]));
+    assert!(control.contains(" unconfirmed_gaps=1 "), "{control}");
+    assert!(!control.contains("could not follow"), "{control}");
+
+    let mut helper = unread.clone();
+    helper.missing = vec![format!(
+        "the related tests {} (for example `test_a`)",
+        crate::domain::PYTHON_HELPER_ONLY_REACH_MARKER
+    )];
+    unread.evidence.push(untied.clone());
+    for finding in [unread, helper] {
+        let check = rendered(&output(vec![finding.clone()]));
+        assert!(!check.contains("unconfirmed_gaps="), "{check}");
+        assert!(check.contains(" weakly_exposed=1"), "{check}");
+        assert!(check.contains("limits=weakly_exposed:1"), "{check}");
+        for text in [check, explained(&finding)] {
+            assert!(
+                text.contains("\nstop=ripr could not follow the existing tests to this change"),
+                "{text}"
+            );
+            assert!(text.contains("add a test only if none checks"), "{text}");
+        }
+    }
+
+    let mut with_value = preview_weak_gap("probe:a", 2);
+    with_value.evidence.push(untied);
+    let check = rendered(&output(vec![with_value.clone()]));
+    assert!(check.contains(" unconfirmed_gaps=1 "), "{check}");
+    assert!(
+        check.contains("check the related tests for the missing= input before adding a test"),
+        "{check}"
+    );
+    let explain = explained(&with_value);
+    assert!(explain.contains("|missing=pct == 50|"), "{explain}");
+    assert!(
+        explain.contains("cannot tell whether an existing test already covers this change"),
+        "{explain}"
+    );
+    assert!(!explain.contains("asserts too weakly"), "{explain}");
+}
+
 #[test]
 fn explain_agent_preview_controls_stay_closed_without_established_evidence() {
     // No producer-recorded discriminator: still the honest stop.
@@ -3375,6 +3429,213 @@ fn unreferenced_owner_rows_fold_on_the_printed_owner_hint() {
         unreferenced_owner_finding("probe:b", 5),
     ]));
     assert!(text.contains(" gaps=1 folded_gaps=1 "), "{text}");
+}
+
+// ---- #17336: one static-limit route across the agent and human surfaces ----
+
+/// A `no_static_path` finding whose only limit is ripr's own: an integration
+/// test reaches a public entry, and ripr cannot trace the named edge from it to
+/// the changed owner (the semver `matches_caret` shape).
+fn analyzer_limited_no_path(id: &str, line: usize) -> Finding {
+    let mut limited = finding(id, ExposureClass::NoStaticPath, line);
+    // A real `no_static_path` finding has no reaching test; with reach `yes`
+    // the human renderer's honesty guard withholds the all-no-path Note.
+    limited.ripr.reach = StageEvidence::new(StageState::No, Confidence::High, "reach");
+    limited.static_limit_kind = Some(StaticLimitKind::RustIntegrationPublicApiPathUnresolved);
+    limited.evidence = vec![format!(
+        "{}entry `assert_match_all` -> owner `matches_caret` through a transitive Rust helper path",
+        crate::domain::LIMITATION_FIRST_UNRESOLVED_EDGE_PREFIX
+    )];
+    limited.recommended_next_step = Some("raw producer next step".to_string());
+    limited
+}
+
+/// A `no_static_path` finding no test reaches: a test may close it.
+fn unreached_no_path(id: &str, line: usize) -> Finding {
+    let mut unreached = finding(id, ExposureClass::NoStaticPath, line);
+    unreached.ripr.reach = StageEvidence::new(StageState::No, Confidence::High, "reach");
+    unreached.recommended_next_step =
+        Some("Add a test that calls the changed owner and asserts its result.".to_string());
+    unreached
+}
+
+fn human_note(output: &CheckOutput) -> String {
+    let human = crate::output::human::render_with_config(output, &RiprConfig::default());
+    let flat = human.split_whitespace().collect::<Vec<_>>().join(" ");
+    flat.split("Note: ")
+        .nth(1)
+        .map(str::to_string)
+        .unwrap_or_default()
+}
+
+#[test]
+fn analyzer_limitation_agent_and_human_surfaces_name_one_route() {
+    let limited = analyzer_limited_no_path("probe:np", 7);
+    // The finding's own next step (the semantic owner's text) says tests
+    // through the public API cannot close the limitation (#17919).
+    let step = crate::output::next_step::reconcile_next_step(&limited);
+    assert!(
+        step.starts_with(
+            "Tests through the public API cannot close this static-analysis limitation"
+        ),
+        "{step}"
+    );
+    let output = output(vec![limited.clone()]);
+
+    // #17221 owns the agent half: both `stop=` lines carry that same text.
+    let check = rendered(&output);
+    let explain = explained(&limited);
+    for text in [&check, &explain] {
+        let stop = text
+            .lines()
+            .find(|line| line.starts_with("stop="))
+            .unwrap_or_default();
+        assert!(
+            stop.starts_with(
+                "stop=Tests through the public API cannot close this static-analysis limitation"
+            ),
+            "{text}"
+        );
+        assert!(!stop.contains("co-located test"), "{stop}");
+    }
+
+    let note = human_note(&output);
+    assert!(
+        note.contains("tests through the public API cannot close ripr's tracing limitation"),
+        "{note}"
+    );
+    assert!(
+        note.contains("add a test only if an independent check"),
+        "{note}"
+    );
+    assert!(!note.contains("add co-located tests"), "{note}");
+}
+
+#[test]
+fn unreached_no_path_agent_and_human_surfaces_keep_the_co_located_test_route() {
+    let unreached = unreached_no_path("probe:np", 7);
+    assert_eq!(
+        crate::output::next_step::analyzer_limitation_guidance(&unreached),
+        None
+    );
+    let output = output(vec![unreached.clone()]);
+
+    let check = rendered(&output);
+    let stop = check
+        .lines()
+        .find(|line| line.starts_with("stop="))
+        .unwrap_or_default();
+    assert!(
+        stop.contains("the documented route is a co-located test"),
+        "{check}"
+    );
+    assert!(!stop.contains("analyzer limitation"), "{stop}");
+
+    let explain = explained(&unreached);
+    assert!(
+        explain.contains("\nstop=no test-side gap is offered for this finding from static evidence; the documented route is a co-located test"),
+        "{explain}"
+    );
+
+    let note = human_note(&output);
+    assert!(
+        note.contains("if none does, add co-located tests that observe the changed behavior."),
+        "{note}"
+    );
+    assert!(!note.contains("tracing limitation"), "{note}");
+}
+
+/// #21046: an owner tested from another language keeps its producer's step on
+/// both agent surfaces, not the generic same-language test route.
+#[test]
+fn cross_language_owner_agent_surfaces_keep_the_producer_step() {
+    let mut exposed_owner = unreached_no_path("probe:ffi", 7);
+    exposed_owner.static_limit_kind =
+        Some(StaticLimitKind::CrossLanguageOracleVisibilityUnresolved);
+    exposed_owner.recommended_next_step =
+        Some("Verify the external oracle rather than adding a same-language test.".to_string());
+    let expected = "stop=Verify the external oracle rather than adding a same-language test; static advisory, not runtime proof";
+    for text in [
+        rendered(&output(vec![exposed_owner.clone()])),
+        explained(&exposed_owner),
+    ] {
+        assert!(text.lines().any(|line| line == expected), "{text}");
+        assert!(!text.contains("co-located test"), "{text}");
+    }
+}
+
+/// #18998: when the producer names a direct test that ripr can read, the Note
+/// keeps the test route. Saying tests cannot close the limit would contradict
+/// the finding's own next step.
+#[test]
+fn direct_test_route_note_keeps_the_co_located_test_route() {
+    let mut routed = analyzer_limited_no_path("probe:routed", 7);
+    routed.static_limit_kind = Some(StaticLimitKind::RustTransitiveReachUnresolved);
+    routed.evidence.push(format!(
+        "{}`matches_caret` can be called from a test in src/eval.rs",
+        crate::domain::LIMITATION_DIRECT_TEST_ROUTE_PREFIX
+    ));
+    let step = crate::output::next_step::reconcile_next_step(&routed);
+    assert!(step.contains("is one ripr can read"), "{step}");
+
+    let note = human_note(&output(vec![routed]));
+    assert!(
+        note.contains("if none does, add co-located tests that observe the changed behavior."),
+        "{note}"
+    );
+    assert!(!note.contains("tracing limitation"), "{note}");
+}
+
+#[test]
+fn mixed_no_path_note_keeps_the_test_route_and_names_the_analyzer_limit() {
+    let output = output(vec![
+        analyzer_limited_no_path("probe:limited", 7),
+        unreached_no_path("probe:unreached", 9),
+    ]);
+    let note = human_note(&output);
+    assert!(
+        note.contains("if none does, add co-located tests that observe the changed behavior; where a finding's next step says tests through the public API cannot close its limitation, add a test only for an independently confirmed gap."),
+        "{note}"
+    );
+}
+
+/// #20570: a finding the producer refused to report as a gap names the existing
+/// assertion to check first. Both agent `stop=` lines carry that step instead
+/// of the co-located-test route, which had an agent write a second test. The
+/// typed stop reason decides, never the wording.
+#[test]
+fn unreported_gap_agent_stops_carry_the_producers_check_first_step() {
+    let step = "ripr could not read whether the assertions in `encodes` run as the standard `assert_eq!`, so it does not report a gap. Check that one of them compares the changed value; add a test only if none does.";
+    let mut withheld = trace_limited_infection_unknown("probe:withheld", 7);
+    withheld.class = ExposureClass::StaticUnknown;
+    withheld.static_limit_kind = Some(StaticLimitKind::RustAssertionContextUnresolved);
+    withheld.recommended_next_step = Some(step.to_string());
+    withheld.stop_reasons = vec![crate::domain::StopReason::GapEvidenceUnresolved];
+    let stops = |finding: &Finding| -> Vec<String> {
+        [rendered(&output(vec![finding.clone()])), explained(finding)]
+            .iter()
+            .map(|text| {
+                text.lines()
+                    .find(|line| line.starts_with("stop="))
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .collect()
+    };
+    let expected = format!(
+        "stop={}; static advisory, not runtime proof",
+        step.trim_end_matches('.')
+    );
+    assert_eq!(stops(&withheld), vec![expected.clone(), expected]);
+
+    let mut control = withheld.clone();
+    control.stop_reasons.clear();
+    for stop in stops(&control) {
+        assert!(
+            stop.contains("the documented route is a co-located test"),
+            "{stop}"
+        );
+    }
 }
 
 /// An incomplete run still names the explain drill-in for the finding the

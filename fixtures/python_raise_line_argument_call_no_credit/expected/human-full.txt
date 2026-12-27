@@ -46,7 +46,7 @@ Evidence
   - discriminator weak: Related Python test uses an `exact_error_variant` oracle, but static evidence does not establish discrimination of the changed behavior
   - local flow reaches error variant: raise ValueError("retries must not be negative") (line 3)
   - related test tests/test_shop.py:6 test_invalid uses strong exact error variant oracle: pytest.raises(ValueError, match="invalid literal"); misses: no assertion pins `message "retries must not be negative"`
-  - related test tests/test_shop.py:11 test_valid uses no oracle
+  - related test tests/test_shop.py:11 test_valid uses exact value oracle, not graded against this probe: assert check(3) == 3; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
   - A strong Python oracle reaches `check`, but every strong related error assertion expects a literal message pattern (`invalid literal`) that none of the messages `check` raises matches, and its body passes another call's result as an argument, which is evaluated first and can raise the expected error itself, so the assertion is not established to observe this function. Pass literal arguments, and match a message this function raises
@@ -69,7 +69,8 @@ Python repair card (preview/advisory)
   suggested file: tests/test_shop.py
   suggested test: test_invalid
   pytest node: tests/test_shop.py::test_invalid
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_raise_line_argument_call_no_credit/input && python -m pytest tests/test_shop.py::test_invalid) (high)
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_raise_line_argument_call_no_credit/input && python -m pytest tests/test_shop.py::test_invalid)
+  verify confidence: high
   receipt: unavailable_until_python_gap_ledger
   receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
   stop conditions:

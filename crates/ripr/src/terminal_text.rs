@@ -39,6 +39,9 @@ pub(crate) fn prose_path_text(path: &str) -> String {
         .replace('\t', "\\t")
 }
 
+/// Opens the runner's older workflow-command form.
+const BRACKET_COMMAND: &str = "##[";
+
 /// Make a finished human report safe to print to a terminal. Repository text
 /// (assertion source, test names, observed values) reaches the report verbatim,
 /// so a hostile repository could otherwise carry ESC/CSI/OSC sequences (clear
@@ -57,8 +60,16 @@ pub(crate) fn prose_path_text(path: &str) -> String {
 /// No line ripr writes itself starts with `::`, so only a repository-supplied
 /// line can change. Use [`terminal_safe_inline`] for a fragment that is placed
 /// inside a line, such as workflow-command data.
+///
+/// The runner also accepts the older `##[command]` form, and reads that one
+/// anywhere in a line, so its first `#` is spelled `\u{23}` wherever it stands.
 pub(crate) fn terminal_safe(text: String) -> String {
-    inert_workflow_command_lines(terminal_safe_inline(text))
+    let text = inert_workflow_command_lines(terminal_safe_inline(text));
+    if text.contains(BRACKET_COMMAND) {
+        text.replace(BRACKET_COMMAND, "\\u{23}#[")
+    } else {
+        text
+    }
 }
 
 /// The character escape of [`terminal_safe`] without its line-start guard, for
@@ -115,6 +126,13 @@ fn inert_workflow_command_lines(text: String) -> String {
 /// which a JSON parser reads back as the same characters. Use this, not
 /// [`terminal_safe`], for machine-readable documents printed to stderr.
 pub(crate) fn json_terminal_safe(json: String) -> String {
+    // `#` occurs only inside a JSON string, where its escape reads back the
+    // same.
+    let json = if json.contains(BRACKET_COMMAND) {
+        json.replace(BRACKET_COMMAND, "\\u0023#[")
+    } else {
+        json
+    };
     if !json.chars().any(needs_terminal_escape) {
         return json;
     }
