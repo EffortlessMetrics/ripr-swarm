@@ -731,14 +731,22 @@ These tests do not count either, in the spellings listed here:
   `assert.ok(persist)`, `persist.length` or `expectTypeOf(persist(1))`.
   `expect(persist).toThrow()` calls it and counts;
 - one that checks no error, when a step on the way stands only in a `throw` or
-  is a function that does nothing but throw, and no later step catches it.
-  `toThrow`, `rejects`, a `catch` and the helpers above look for an error,
-  except a module that merely throws.
+  is a function that does nothing but throw, and no later step has a `catch` or
+  hands the function to other code, as in `attempt(() => run(n))`.
+  `toThrow`, `rejects`, a `catch`, a `status` and the helpers above look for an
+  error, except a module that merely throws.
 
 Code around the tests, such as a hook or a suite, counts. A test that a sibling
 `it.only` excludes, `it.skipIf(true)` and a renamed `it.skip` still count,
 although they do not run. So does a caller that never reaches the function,
 because the walk reads no conditions.
+
+Some code is not followed, and its function keeps `no_static_path`: a member
+picked by a computed name (`formatters[kind](n)`), an object used whole
+(`{ ...base }`), `module.exports = require("./m")` and
+`exports = module.exports = f`, a dynamic `import()`, a statement of a source
+module that declares nothing (`app.get("/", ..)`), and a second way to the
+function beside one that the test mocks.
 `const { a } = require("./m")` takes the member `a` of the object the module
 assigns to `module.exports`; a named import of an ES module takes no member of
 its default export.

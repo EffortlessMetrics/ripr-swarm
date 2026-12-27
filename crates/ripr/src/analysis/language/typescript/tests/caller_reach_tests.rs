@@ -347,6 +347,12 @@ fn a_test_that_never_calls_the_caller_keeps_the_gap() -> Result<(), String> {
         ("looks-global-helper", "it(\"a\", () => { mustBeTwo(persist(1)); });", &unknown),
         ("looks-hoisted-helper", "it(\"a\", () => { mustBeTwo(persist(1)); });\nfunction mustBeTwo(n: number) { if (n !== 2) throw 1; }", &unknown),
         ("looks-literal-object", "const opts = { n: 1 };\nit(\"a\", () => { persist(opts.n); });", &gap),
+        ("looks-todo-first", "describe(\"s\", () => { it.todo(\"later\"); it(\"a\", () => { expect(persist(1)).toBe(2); }); });", &unknown),
+        ("looks-other-skip", "it(\"a\", () => { reader.skip(); expect(persist(1)).toBe(2); });", &unknown),
+        ("looks-test-describe", "test.describe(\"s\", () => { test(\"a\", () => { expect(persist(1)).toBe(2); }); });", &unknown),
+        ("looks-test-hook", "let v = 0;\ntest.beforeEach(() => { v = persist(1); });\ntest(\"a\", () => { expect(v).toBe(2); });", &unknown),
+        ("looks-shared-variable", "let v = 0;\nit(\"a\", () => { v = persist(1); });\nit(\"b\", () => { expect(v).toBe(2); });", &unknown),
+        ("looks-other-spy", "describe(\"persist\", () => { it(\"a\", () => { vi.spyOn(console, \"warn\"); expect(persist(1)).toBe(2); }); });", &unknown),
         (
             "looks-suite-helper",
             "describe(\"s\", () => { const same = (n: number, m: number) => { expect(n).toBe(m); };\n it(\"a\", () => { same(persist(1), 2); }); });",
@@ -385,7 +391,7 @@ it(\"a\", () => { expect(api.persist).toBeDefined(); expect(api.persist(1)).toBe
         ),
     ] {
         let test = format!(
-            "import {{ describe, expect, expectTypeOf, it }} from \"vitest\";\nimport {{ persist, plain }} from \"../src/persist\";\n{statement}\n{other}"
+            "import {{ describe, expect, expectTypeOf, it, test, vi }} from \"vitest\";\nimport {{ persist, plain }} from \"../src/persist\";\n{statement}\n{other}"
         );
         let finding = finding(
             label,
@@ -394,6 +400,50 @@ it(\"a\", () => { expect(api.persist).toBeDefined(); expect(api.persist(1)).toBe
                 ("src/width.ts", CHANGED),
                 ("src/persist.ts", caller),
                 ("test/persist.test.ts", &test),
+            ],
+        )?;
+        assert_eq!(&finding.class, expected, "{label}");
+    }
+    // The same for a member of an object, spelled out or by name.
+    for (label, object, statement, expected) in [
+        (
+            "looks-member",
+            "{ persist: (n: number) => [n].map(width)[0], plain: (n: number) => n }",
+            "expect(api.persist).toBeTypeOf(\"function\"); expect(api.plain(1)).toBe(1);",
+            &gap,
+        ),
+        (
+            "looks-member-by-name",
+            "{ persist }",
+            "expect(api.persist).toBeDefined();",
+            &gap,
+        ),
+        (
+            "looks-member-value",
+            "{ persist: persist(1) }",
+            "expect(api.persist).toBe(2);",
+            &unknown,
+        ),
+        (
+            "looks-member-called",
+            "{ persist }",
+            "expect(api.persist(1)).toBe(2);",
+            &unknown,
+        ),
+    ] {
+        let api = format!(
+            "import {{ width }} from \"./width\";\nconst persist = (n: number) => [n].map(width)[0];\nexport const api = {object};\n"
+        );
+        let test = format!(
+            "import {{ expect, it }} from \"vitest\";\nimport {{ api }} from \"../src/api\";\nit(\"a\", () => {{ {statement} }});\n"
+        );
+        let finding = finding(
+            label,
+            "src/width.ts",
+            &[
+                ("src/width.ts", CHANGED),
+                ("src/api.ts", api.as_str()),
+                ("test/api.test.ts", &test),
             ],
         )?;
         assert_eq!(&finding.class, expected, "{label}");
@@ -418,6 +468,8 @@ it(\"a\", () => { expect(api.persist).toBeDefined(); expect(api.persist(1)).toBe
 }
 
 const CAUGHT: &str = "import { width } from \"./width\";\nconst refuse = (n: number) => { throw new RangeError(String([n].map(width)[0])); };\nexport const persist = (n: number) => {\n  try {\n    return refuse(n);\n  } catch (e: any) {\n    return e.message;\n  }\n};\n";
+
+const WRAPPED: &str = "import { width } from \"./width\";\nimport { attempt } from \"attempt\";\nconst run = (n: number) => {\n  if (n > 9) {\n    throw new RangeError(String([n].map(width)[0]));\n  }\n  return n;\n};\nexport const persist = (n: number) => attempt(() => run(n));\n";
 
 /// As in ufo's `toASCII`: what only a `throw` reads is noticed by a test that
 /// looks for an error, not by one that checks a value.
@@ -466,6 +518,19 @@ fn code_that_only_throws_takes_a_test_that_looks_for_an_error() -> Result<(), St
             "expect(persist(10)).toBe(\"11\");",
             &unknown,
         ),
+        // Or something else catches it.
+        (
+            "throw-wrapper",
+            WRAPPED,
+            "expect(persist(10)).toBe(\"11\");",
+            &unknown,
+        ),
+        (
+            "throw-then",
+            inline,
+            "const said = await Promise.resolve(10).then(persist).then(() => \"\", (e) => e.message); expect(said).toBe(\"11\");",
+            &unknown,
+        ),
         (
             "throw-named-body",
             inline,
@@ -493,7 +558,7 @@ fn code_that_only_throws_takes_a_test_that_looks_for_an_error() -> Result<(), St
         ),
     ] {
         let test = format!(
-            "import {{ expect, it }} from \"vitest\";\nimport {{ persist }} from \"../src/persist\";\nconst refuses = (run: () => unknown) => {{ expect(run).toThrow(\"11\"); }};\nit(\"a\", () => {{ {body} }});\n"
+            "import {{ expect, it }} from \"vitest\";\nimport {{ persist }} from \"../src/persist\";\nconst refuses = (run: () => unknown) => {{ expect(run).toThrow(\"11\"); }};\nit(\"a\", async () => {{ {body} }});\n"
         );
         let finding = finding(
             label,
