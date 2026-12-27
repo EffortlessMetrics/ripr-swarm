@@ -4256,6 +4256,9 @@ impl RustAdapter {
                                 // it skips the scan.
                                 if !seeded_probes.is_empty() && cancellation::checkpoint().is_ok() {
                                     classify::prime_call_identity_shapes(&index);
+                                    related_test_candidate_index
+                                        .changed_consts()
+                                        .prime_old_build(&index);
                                 }
                             });
                         });

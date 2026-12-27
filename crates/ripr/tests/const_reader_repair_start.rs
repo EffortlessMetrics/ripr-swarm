@@ -1254,6 +1254,131 @@ fn a_name_the_diff_points_at_the_reader_does_not_clear_the_constant() -> Result<
     Ok(())
 }
 
+/// #21255: the tests of today are asked in the project of before, wherever they
+/// stand, and a file is one of tests by how it is mounted, not by its name.
+#[test]
+fn the_old_project_has_the_tests_of_today() -> Result<(), String> {
+    let doc = |import: &str, value: u32| {
+        format!("/// ```\n/// use {import};\n/// assert_eq!(scale(2), {value});\n/// ```\n")
+    };
+    let rates = |doc: &str, factor: u32, tests: &str| {
+        format!(
+            "pub const FACTOR: u32 = {factor};\n\n{doc}pub fn scale(n: u32) -> u32 {{\n    n * FACTOR\n}}\n{tests}"
+        )
+    };
+    let twin = "pub static scale: fn(u32) -> u32 = |n| n * 5;\n";
+    let unit =
+        |value: u32| format!("#[test]\nfn scales() {{\n    assert_eq!(scale(2), {value});\n}}\n");
+    let outside = |import: &str| format!("use {import};\n\n{}", unit(10));
+    // A tidied import elsewhere is what has the old project asked.
+    let tidy = [
+        "use crate::tw;\npub fn b() -> u32 {\n    (tw::scale)(1)\n}\n",
+        "pub fn b() -> u32 {\n    (crate::tw::scale)(1)\n}\n",
+    ];
+    let mods = "pub mod b;\npub mod rates;\npub mod tw;\n";
+    let named = "#[cfg(test)]\nmod test_rates;\n";
+    let held = |value: u32| format!("use crate::rates::scale;\n{}", unit(value));
+    let through = |module: &str| {
+        format!(
+            "pub use crate::{module}::scale;\n#[cfg(test)]\nmod tests {{\n    #[test]\n    fn q() {{}}\n}}\n"
+        )
+    };
+    let local = |module: &str| format!("{mods}pub mod core;\npub use core::{module}::k;\n");
+    let core = "pub mod v1 {\n    pub mod k {\n        pub use crate::tw::scale;\n    }\n}\npub mod v2 {\n    pub mod k {\n        pub use crate::rates::scale;\n    }\n}\n";
+    let plain = |factor| rates("", factor, "");
+    let with_doc = |import: &str, factor, value| rates(&doc(import, value), factor, "");
+    for (case, files, test, cleared) in [
+        (
+            "a doc example edited with the constant",
+            vec![
+                ("src/lib.rs", mods.to_string(), mods.to_string()),
+                (
+                    "src/rates.rs",
+                    with_doc("fx::rates::scale", 3, 6),
+                    with_doc("fx::rates::scale", 5, 10),
+                ),
+            ],
+            String::new(),
+            true,
+        ),
+        (
+            "a test beside the code",
+            vec![
+                ("src/lib.rs", mods.to_string(), mods.to_string()),
+                (
+                    "src/rates.rs",
+                    rates("", 3, &unit(6)),
+                    rates("", 5, &unit(10)),
+                ),
+            ],
+            String::new(),
+            true,
+        ),
+        (
+            "a test file with a name of its own",
+            vec![
+                (
+                    "src/lib.rs",
+                    format!("{mods}{named}"),
+                    format!("{mods}{named}"),
+                ),
+                ("src/rates.rs", plain(3), plain(5)),
+                ("src/test_rates.rs", held(6), held(10)),
+            ],
+            String::new(),
+            true,
+        ),
+        (
+            "a product file named like a test",
+            vec![
+                (
+                    "src/lib.rs",
+                    format!("{mods}pub mod load_test;\n"),
+                    format!("{mods}pub mod load_test;\n"),
+                ),
+                ("src/rates.rs", plain(3), plain(5)),
+                ("src/load_test.rs", through("tw"), through("rates")),
+            ],
+            outside("fx::load_test::scale"),
+            false,
+        ),
+        (
+            "a doc example through a module named core",
+            vec![
+                ("src/lib.rs", local("v1"), local("v2")),
+                ("src/core.rs", core.to_string(), core.to_string()),
+                (
+                    "src/rates.rs",
+                    with_doc("fx::k::scale", 3, 10),
+                    with_doc("fx::k::scale", 5, 10),
+                ),
+            ],
+            String::new(),
+            false,
+        ),
+    ] {
+        let mut before = vec![("src/tw.rs", twin), ("src/b.rs", tidy[0])];
+        before.extend(
+            files[1..]
+                .iter()
+                .map(|(name, old, _)| (*name, old.as_str())),
+        );
+        let repo = Repo::create_with_files(&files[0].1, &files[0].2, &test, &before)?;
+        repo.write("src/b.rs", tidy[1])?;
+        for (name, _, new) in &files[1..] {
+            repo.write(name, new)?;
+        }
+        repo.git(&["commit", "-qam", "rate"])?;
+        let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+        assert_eq!(
+            check.contains("holds with FACTOR = 5 and fails with 3"),
+            cleared,
+            "{case}\n{check}"
+        );
+    }
+    Ok(())
+}
+
 /// #21255: the name the diff points elsewhere may stand in another file than
 /// the one the test spells, and a `pub(crate)` one leads every unit test.
 #[test]

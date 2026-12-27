@@ -112,6 +112,20 @@ impl ChangedConsts {
         self
     }
 
+    /// Read the project as it was before the diff. Call it before any probe is
+    /// queued: `led_to_readers` answers no without it.
+    pub(in crate::analysis) fn prime_old_build(&self, index: &crate::analysis::facts::RustIndex) {
+        let constants: Vec<String> = self
+            .by_line
+            .values()
+            .filter(|change| const_value_changes(change))
+            .filter_map(|change| Some(parse_const_decl(change.new_declaration.trim())?.name))
+            .collect();
+        if !constants.is_empty() {
+            self.before.prime(&constants, index);
+        }
+    }
+
     /// Whether the names `test` calls `readers` by led to them before the
     /// diff too.
     pub(in crate::analysis) fn led_to_readers(

@@ -247,16 +247,19 @@ evaluates the test's assertion on each result.
     Otherwise another function may have answered the test before
     (`pub use self::tw::scale;` to `pub use self::rates::scale;`). When a
     changed file outside the tests drops or alters an import, a module, a macro
-    call at item level or an item of a relevant name, the project is put back
-    as it was before the diff, with today's tests in it, and the rule of the
-    next bullet is asked there again. A name that is only new does not ask for
-    it: no test that compiled used it. A refusal stays when the old project
-    cannot be put back, or when it holds a second item of the name that the
-    rule cannot rule out. A change in `Cargo.toml` is not seen;
+    call at item level or an item of a relevant name, or adds one of a relevant
+    name, the project is put back as it was before the diff, with today's tests
+    and doc examples in it, and the rule of the next bullet is asked there
+    again. A file is one of tests when a test-only `mod` mounts it or it stands
+    in `tests/`, whatever its name. The answer is no when the old project cannot
+    be put back or has no place for the test, when it holds a second item of the
+    name that the rule cannot rule out, and when the old spelling of an import is
+    one that the rule does not follow. A change in `Cargo.toml` and a deleted
+    file are not seen;
   - each such call reaches that reader rather than another item of its name,
     under the RIPR-SPEC-0197 free-call rule. That rule does not follow a
-    re-export (`pub use m::f`) or a call through a module path (`m::f(2)`), so
-    such a test stays unread;
+    re-export spelled `pub use m::f` or a call through a module path
+    (`m::f(2)`), so such a test stays unread;
   - the constant and its readers carry no attribute but `allow`, `deny`, `doc`,
     `expect`, `inline` and `must_use`, no module around them and no file carries
     a `cfg`, and no `const _` item of the file names the constant;

@@ -6,34 +6,39 @@
 //!
 //! The answer is the ordinary name lookup, asked of the old files with the new
 //! tests in them. That index is built only for a diff that touches an import,
-//! a module or an item a test of the constant may go through.
+//! a module or an item a test of the constant may go through. The kinds of item
+//! `routes` passes over (`extern crate`, `macro_rules!`, types) need no look: the
+//! lookup follows none of them to a reader today.
 
-use super::admission::{is_inert, test_calls_the_readers, tokens};
+use super::admission::{enclosing, is_inert, test_calls_the_readers, tokens};
 use crate::analysis::classify::OwnerPinSyntax;
-use crate::analysis::classify::call_identity::under_tests_dir;
+use crate::analysis::classify::call_identity::{prime_call_identity_shapes, under_tests_dir};
 use crate::analysis::classify::related_tests::normalize_path;
 use crate::analysis::diff::{ChangedFile, reconstruct_old_source};
 use crate::analysis::facts::cfg_predicates::attributes_require_test;
 use crate::analysis::facts::{FunctionSummary, RustIndex, TestSummary};
-use crate::analysis::rust_index::{build_analysis_index_from_loaded_files, is_test_file};
+use crate::analysis::rust_index::build_analysis_index_from_loaded_files;
 use crate::analysis::syntax::parse_clean_source_file_memoized;
-use ra_ap_syntax::{
-    AstNode, SyntaxNode, ast,
-    ast::{HasModuleItem, HasName},
-};
+use crate::analysis::syntax::ra::has_test_attribute;
+use ra_ap_syntax::{AstNode, SyntaxNode, ast, ast::HasName};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-/// The diff's files, and what they held before it, read once per run.
+/// The diff's files, and the project they belong to as it was before them.
 #[derive(Clone, Debug, Default)]
 pub(super) struct OldBuild {
     root: PathBuf,
     files: Arc<Vec<ChangedFile>>,
-    /// The names the diff gives otherwise than before. `None` when an old file
-    /// cannot be rebuilt.
-    changed: Arc<OnceLock<Option<BTreeSet<String>>>>,
-    index: Arc<OnceLock<Option<(RustIndex, OwnerPinSyntax)>>>,
+    primed: Arc<OnceLock<Primed>>,
+}
+
+#[derive(Debug)]
+struct Primed {
+    /// The names the diff gives otherwise than before.
+    changed: BTreeSet<String>,
+    /// Built when a test of a changed constant may go through one of them.
+    index: Option<(RustIndex, OwnerPinSyntax)>,
 }
 
 impl OldBuild {
@@ -41,54 +46,74 @@ impl OldBuild {
         Self {
             root: root.to_path_buf(),
             files: Arc::new(files),
-            ..Self::default()
+            primed: Arc::default(),
         }
     }
 
+    /// Read the old files, and index the old project when a function that
+    /// mentions one of `constants` may have been reached otherwise. Building an
+    /// index is parallel work, so it cannot wait for the first probe that asks:
+    /// its worker could steal a sibling that waits for the same answer.
+    pub(super) fn prime(&self, constants: &[String], index: &RustIndex) {
+        self.primed.get_or_init(|| {
+            let Some(changed) = changed_names(&self.files, index) else {
+                return Primed {
+                    changed: [ANY.to_string()].into(),
+                    index: None,
+                };
+            };
+            let wanted = changed.contains(ANY)
+                || !changed.is_empty() && !changed.is_disjoint(&names_around(constants, index));
+            let index = wanted
+                .then(|| old_index(&self.root, &self.files, index))
+                .flatten();
+            Primed { changed, index }
+        });
+    }
+
     /// Whether each call of `test` that reaches one of `readers` reached it in
-    /// the old files too.
+    /// the old project too.
     pub(super) fn leads_to(
         &self,
         test: &TestSummary,
         readers: &[&FunctionSummary],
         index: &RustIndex,
     ) -> bool {
-        let Some(changed) = self
-            .changed
-            .get_or_init(|| changed_names(&self.files, index))
+        let Some(Primed {
+            changed,
+            index: old,
+        }) = self.primed.get()
         else {
             return false;
         };
         if changed.is_empty() {
             return true;
         }
-        let Some(mut names) = index
-            .files()
-            .get(&test.file)
-            .and_then(|facts| qualifiers(&facts.source))
-        else {
+        let Some(mut names) = names_in(test, index) else {
             return false;
         };
         names.insert(ANY.to_string());
         for reader in readers {
-            names.insert(plain(&reader.name));
-            names.extend(module_path(&reader.file));
+            names.extend(names_to(reader));
         }
         if names.is_disjoint(changed) {
             return true;
         }
-        let Some((old, syntax)) = self
-            .index
-            .get_or_init(|| old_index(&self.root, &self.files, index))
-        else {
+        let Some((old, syntax)) = old else {
             return false;
         };
         let tests = old.tests();
-        let mut tests = tests
-            .iter()
-            .filter(|old| old.file == test.file && old.name == test.name && old.body == test.body);
-        let (Some(test), None) = (tests.next(), tests.next()) else {
-            return false;
+        let test = if index.doctest_source(test).is_some() {
+            // `old_index` brings its text along: it is a crate of its own.
+            test
+        } else {
+            let mut same = tests.iter().filter(|old| {
+                old.file == test.file && old.name == test.name && old.body == test.body
+            });
+            let (Some(test), None) = (same.next(), same.next()) else {
+                return false;
+            };
+            test
         };
         let functions = old.functions();
         let mut before = Vec::new();
@@ -103,6 +128,43 @@ impl OldBuild {
         }
         test_calls_the_readers(test, &before, old, syntax)
     }
+}
+
+/// The names on the way from any test to a function that mentions one of
+/// `constants`.
+fn names_around(constants: &[String], index: &RustIndex) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    let mut readers = BTreeSet::new();
+    for function in index.functions().iter() {
+        if constants.iter().any(|name| function.body.contains(name)) {
+            names.extend(names_to(function));
+            readers.insert(function.name.clone());
+        }
+    }
+    let mut seen = BTreeSet::new();
+    for test in index.tests().iter() {
+        if readers.iter().any(|name| test.body.contains(name))
+            && (index.doctest_source(test).is_some() || seen.insert(&test.file))
+        {
+            names.extend(names_in(test, index).unwrap_or_default());
+        }
+    }
+    names
+}
+
+/// The names that the paths of the source `test` stands in go through.
+fn names_in(test: &TestSummary, index: &RustIndex) -> Option<BTreeSet<String>> {
+    match index.doctest_source(test) {
+        Some(source) => qualifiers(source),
+        None => qualifiers(&index.files().get(&test.file)?.source),
+    }
+}
+
+/// The name of `function` and of the modules its file stands for.
+fn names_to(function: &FunctionSummary) -> BTreeSet<String> {
+    let mut names: BTreeSet<String> = module_path(&function.file).into_iter().collect();
+    names.insert(plain(&function.name));
+    names
 }
 
 /// Stands for every name: a glob import or a macro call may give any.
@@ -149,18 +211,16 @@ fn qualifiers(source: &str) -> Option<BTreeSet<String>> {
     )
 }
 
-/// Whether `file` is an integration test, or holds unit tests and nothing else
-/// by its name.
-fn is_test_only(file: &Path, has_tests: bool) -> bool {
-    let stem = file.file_stem().and_then(|stem| stem.to_str());
+/// Whether `file` is in no build but that of the tests: an integration test, or
+/// a file mounted by a test-only `mod`. A name such as `load_test.rs` says
+/// nothing.
+fn is_test_only(file: &Path, index: &RustIndex) -> bool {
     under_tests_dir(file)
-        || has_tests
-            && (is_test_file(file)
-                || stem.is_some_and(|stem| {
-                    matches!(stem, "test" | "tests")
-                        || stem.ends_with("_test")
-                        || stem.ends_with("_tests")
-                }))
+        || index.files().get(file).is_some_and(|facts| {
+            let mounts = &facts.role_provenance;
+            mounts.earliest_unresolved_reason.is_none()
+                && mounts.edges.iter().any(|edge| edge.requires_test)
+        })
 }
 
 /// The changed files that are product code, with their old text.
@@ -171,7 +231,7 @@ fn old_sources(files: &[ChangedFile], index: &RustIndex) -> Option<BTreeMap<Path
         let Some(facts) = index.files().get(&file.path) else {
             continue;
         };
-        if !is_test_only(&file.path, !facts.tests.is_empty()) {
+        if !is_test_only(&file.path, index) {
             old.insert(
                 file.path.clone(),
                 reconstruct_old_source(&facts.source, file)?,
@@ -188,18 +248,21 @@ fn changed_names(files: &[ChangedFile], index: &RustIndex) -> Option<BTreeSet<St
     let mut changed = BTreeSet::new();
     for (path, before) in old_sources(files, index)? {
         let source = &index.files().get(&path)?.source;
-        // A file that does not parse is in neither build.
         let (Some(old), Some(new)) = (routes(&before), routes(source)) else {
+            // Outside `src` it is as good as a fixture.
+            if path.components().any(|part| part.as_os_str() == "src") {
+                return None;
+            }
             continue;
         };
         for route in old.symmetric_difference(&new) {
-            // No test calls a type through a `use` of the type.
-            // Nor does one of the standard library lead to a reader.
+            // No test calls a type through a `use` of the type, and none calls
+            // the standard library to reach the workspace.
+            if is_standard(&route.item, index) {
+                continue;
+            }
             let led_on = route.item.starts_with("mod")
                 || route.item.starts_with("use")
-                    && !["use std::", "use core::", "use alloc::"]
-                        .iter()
-                        .any(|standard| route.item.starts_with(standard))
                     && route.name.starts_with(|ch: char| !ch.is_uppercase());
             let moved = led_on && old.contains(route);
             changed.insert(if moved {
@@ -210,6 +273,23 @@ fn changed_names(files: &[ChangedFile], index: &RustIndex) -> Option<BTreeSet<St
         }
     }
     Some(changed)
+}
+
+/// Whether `item` is a `use` of the standard library. A module of the
+/// workspace may have the name of one of its crates.
+fn is_standard(item: &str, index: &RustIndex) -> bool {
+    let Some(path) = item.strip_prefix("use ") else {
+        return false;
+    };
+    let root = path.trim_start_matches("::").split("::").next();
+    root.filter(|root| matches!(*root, "std" | "core" | "alloc"))
+        .is_some_and(|root| {
+            let module = format!("mod {root}");
+            !index
+                .files()
+                .iter()
+                .any(|(_, facts)| facts.source.contains(&module))
+        })
 }
 
 /// The project before the diff, with the tests it has after it.
@@ -224,48 +304,92 @@ fn old_index(
         let source = match old.get(path) {
             // The diff adds the file.
             Some(before) if before.trim().is_empty() => continue,
-            Some(before) => with_tests_of(before, &facts.source)?,
+            Some(before) => with_tests_of(before, &facts.source).unwrap_or_else(|| before.clone()),
             None => facts.source.to_string(),
         };
         sources.push((path.clone(), source.into_bytes()));
     }
-    let old = build_analysis_index_from_loaded_files(root, &sources, &[]).ok()?;
-    Some((old.index, OwnerPinSyntax::default()))
+    let mut old = build_analysis_index_from_loaded_files(root, &sources, &[])
+        .ok()?
+        .index;
+    old.adopt_doctests_of(index);
+    let syntax = OwnerPinSyntax::default();
+    syntax.prime_workspace_macro_scan(&old);
+    prime_call_identity_shapes(&old);
+    Some((old, syntax))
 }
 
-/// `before` with its test-only items replaced by those of `after`.
+/// `before` with the tests of `after` in place of its own, each in the module
+/// it stands in. A test in a module that `before` lacks is left out.
 fn with_tests_of(before: &str, after: &str) -> Option<String> {
-    let test_items = |source: &str| -> Option<Vec<SyntaxNode>> {
-        let parse = parse_clean_source_file_memoized(source)?;
-        Some(
-            parse
-                .tree()
-                .items()
-                .map(|item| item.syntax().clone())
-                .filter(|item| {
-                    attributes_require_test(
-                        item.children()
-                            .filter_map(ast::Attr::cast)
-                            .map(|attribute| attribute.syntax().text().to_string()),
-                    )
+    let old = parse_clean_source_file_memoized(before)?.tree();
+    let new = parse_clean_source_file_memoized(after)?.tree();
+    // Where the text of `before` changes: a removed range, or a place to add.
+    let mut edits: Vec<(usize, usize, String)> = tests_in(old.syntax())
+        .iter()
+        .map(|item| {
+            let range = item.text_range();
+            (range.start().into(), range.end().into(), String::new())
+        })
+        .collect();
+    for item in tests_in(new.syntax()) {
+        let place = enclosing(&item);
+        let end = if let Some((module_name, around)) = place.split_first() {
+            let mut modules = old
+                .syntax()
+                .descendants()
+                .filter_map(ast::Module::cast)
+                .filter(|module| {
+                    module
+                        .name()
+                        .is_some_and(|name| name.text() == *module_name)
+                        && enclosing(module.syntax()) == around
                 })
-                .collect(),
-        )
-    };
+                .filter_map(|module| module.item_list()?.r_curly_token());
+            match (modules.next(), modules.next()) {
+                (Some(brace), None) => brace.text_range().start().into(),
+                _ => continue,
+            }
+        } else {
+            before.len()
+        };
+        edits.push((end, end, format!("\n{}\n", item.text())));
+    }
+    // Stable, so the tests of one module keep their order.
+    edits.sort_by_key(|(start, end, _)| (*start, *end));
     let mut text = String::new();
     let mut at = 0;
-    for item in test_items(before)? {
-        let range = item.text_range();
-        text.push_str(before.get(at..usize::from(range.start()))?);
-        at = usize::from(range.end());
+    for (start, end, added) in edits {
+        // A module that is a test itself is gone with all it holds.
+        if start < at {
+            continue;
+        }
+        text.push_str(before.get(at..start)?);
+        text.push_str(&added);
+        at = end;
     }
     text.push_str(before.get(at..)?);
-    for item in test_items(after)? {
-        text.push('\n');
-        text.push_str(&item.text().to_string());
-        text.push('\n');
-    }
     Some(text)
+}
+
+/// The outermost items under `file` that only a test build has.
+fn tests_in(file: &SyntaxNode) -> Vec<SyntaxNode> {
+    let mut found: Vec<SyntaxNode> = Vec::new();
+    for item in file.descendants().filter_map(ast::Item::cast) {
+        let node = item.syntax();
+        let inside = |outer: &SyntaxNode| outer.text_range().contains_range(node.text_range());
+        if found.last().is_some_and(inside) {
+            continue;
+        }
+        let attributes = node.children().filter_map(ast::Attr::cast);
+        if attributes_require_test(
+            attributes.map(|attribute| attribute.syntax().text().to_string()),
+        ) || matches!(&item, ast::Item::Fn(function) if has_test_attribute(function))
+        {
+            found.push(node.clone());
+        }
+    }
+    found
 }
 
 /// One way a module gives a name: a declaration or one leaf of a `use`.
@@ -305,7 +429,7 @@ fn routes(source: &str) -> Option<BTreeSet<Route>> {
         if attributes_require_test(attributes.iter().map(text)) {
             continue;
         }
-        let place: Vec<String> = super::admission::enclosing(node)
+        let place: Vec<String> = enclosing(node)
             .into_iter()
             .chain(
                 attributes
@@ -374,8 +498,7 @@ struct Leaf {
     path: String,
 }
 
-/// The names one `use` tree brings, under `prefix`. A glob of the standard
-/// library brings no function of the workspace.
+/// The names one `use` tree brings, under `prefix`.
 fn leaves(tree: &ast::UseTree, prefix: &str) -> Option<Vec<Leaf>> {
     let own = tree.path().map(|path| {
         path.syntax()
@@ -398,10 +521,6 @@ fn leaves(tree: &ast::UseTree, prefix: &str) -> Option<Vec<Leaf>> {
         return Some(found);
     }
     if tree.star_token().is_some() {
-        let root = path.trim_start_matches("::").split("::").next()?;
-        if matches!(root, "std" | "core" | "alloc") {
-            return Some(Vec::new());
-        }
         return Some(vec![Leaf {
             name: ANY.to_string(),
             path,
@@ -434,7 +553,7 @@ mod tests {
             .flatten()
             .map(|route| route.name)
             .collect();
-        assert_eq!(names, ["*", "b", "d", "e"]);
+        assert_eq!(names, ["*", "*", "b", "d", "e"]);
     }
 
     #[test]
@@ -448,6 +567,14 @@ mod tests {
 
     #[test]
     fn the_old_file_gets_the_new_tests() {
+        let old = "mod m {\n    fn f() {}\n    #[test]\n    fn t() { 1 }\n}\n#[test]\nfn u() {}\n";
+        let new = "mod m {\n    #[test]\n    fn t() { 2 }\n    #[test]\n    fn v() {}\n}\nmod n {\n    #[test]\n    fn w() {}\n}\n";
+        assert_eq!(
+            with_tests_of(old, new).as_deref(),
+            Some(
+                "mod m {\n    fn f() {}\n    \n\n#[test]\n    fn t() { 2 }\n\n#[test]\n    fn v() {}\n}\n\n"
+            )
+        );
         let old = "use a::f;\n#[cfg(test)]\nmod tests { fn old() {} }\nfn g() {}\n";
         let new = "use b::f;\nfn g() {}\n#[cfg(test)]\nmod tests { fn new() {} }\n";
         assert_eq!(
