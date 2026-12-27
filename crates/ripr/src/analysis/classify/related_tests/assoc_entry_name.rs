@@ -15,8 +15,8 @@
 //!   the function's name on that line settles on the entry, and nothing in the
 //!   test's scope hides the entry's type ([`impl_identity_is_shadowed`]);
 //! - the test's file takes the type from the workspace: it declares it, or
-//!   every import that binds the name starts at `crate`, `super`, `self` or a
-//!   workspace library, or, with no such import, a glob starts there and no
+//!   every import that binds the name starts at `crate`, `super`, `self`, a
+//!   module the file declares or a workspace library, or, with no such import, a glob starts there and no
 //!   glob starts at another crate. A type named like one of the prelude must
 //!   be the file's own in every module that writes the name.
 //!
@@ -42,19 +42,24 @@ pub(super) fn test_calls_entry_by_type_name(
     let Some(ty) = super::super::helper_transfer::impl_self_type(entry) else {
         return false;
     };
-    test.calls.iter().any(|call| {
+    let calls_entry = test.calls.iter().any(|call| {
         call.name == entry.name
             && (test.start_line..=test.end_line).contains(&call.line)
             && super::super::helper_transfer::call_spells_type_path(&call.text, &entry.name, &ty)
             && super::super::call_identity::text_calls_only_owner(index, entry, test, &call.text)
-    }) && super::super::owner_pin::type_name_is_the_workspaces_one(&ty, &test.file, index)
-        && index.files().get(&test.file).is_some_and(|facts| {
-            // Every test of the file asks this, and it reads the whole file.
-            index.call_identity_memos.memo_flag(
-                format!("file_takes_type:{}:{ty}", test.file.display()),
-                || file_takes_type_from_workspace(&facts.source, &ty, index),
-            ) && !impl_identity_is_shadowed(test, entry, &ty, Some(&facts.source), index)
-        })
+    }) && super::super::owner_pin::type_name_is_the_workspaces_one(
+        &ty, &test.file, index,
+    ) && index.files().get(&test.file).is_some_and(|facts| {
+        // Every test of the file asks this, and it reads the whole file.
+        index.call_identity_memos.memo_flag(
+            format!("file_takes_type:{}:{ty}", test.file.display()),
+            || file_takes_type_from_workspace(&facts.source, &ty, index),
+        ) && !impl_identity_is_shadowed(test, entry, &ty, Some(&facts.source), index)
+    });
+    if calls_entry {
+        super::super::helper_transfer::LinkReading::note_added_link();
+    }
+    calls_entry
 }
 
 /// Whether `test` enters `chain` by the type's name alone: an import, a
@@ -90,6 +95,7 @@ pub(in crate::analysis::classify) fn file_takes_type_from_workspace(
         matches!(root, "crate" | "super" | "self")
             || index.package_names.contains(root)
             || index.root_library_name.as_deref() == Some(root)
+            || path == import.path && declares_module_at_root(source, root)
     };
     let imports = flattened_use_paths(source);
     let (globs, named): (Vec<&UsePath>, Vec<&UsePath>) = imports
@@ -116,6 +122,18 @@ pub(in crate::analysis::classify) fn file_takes_type_from_workspace(
             && globs
                 .iter()
                 .all(|glob| starts_here(glob) || glob_of_standard_library(glob))
+}
+
+/// Whether the file declares `mod name` at its root, so that `use name::..;`
+/// there starts at that module (`mod part; pub use part::Type;`).
+fn declares_module_at_root(source: &str, name: &str) -> bool {
+    use ra_ap_syntax::ast::{self, HasModuleItem, HasName};
+    crate::analysis::syntax::parse_clean_source_file(source).is_some_and(|parse| {
+        parse.tree().items().any(|item| match item {
+            ast::Item::Module(module) => module.name().is_some_and(|own| own.text() == name),
+            _ => false,
+        })
+    })
 }
 
 /// Whether the prelude name `ty` means the file's own type wherever the file

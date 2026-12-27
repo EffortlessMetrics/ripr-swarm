@@ -22,6 +22,8 @@
 //!   as the callee's type (`Self` stands for the caller's own type);
 //! - no item inside the caller's body holds the name: a call in a nested `fn`
 //!   runs only when something calls that `fn`;
+//! - one call sits outside every `cfg` and outside every closure or `async`
+//!   block that a `let` binds, since such code may never run;
 //! - where the type is named and not only `Self`, the caller's file takes that
 //!   name from the workspace, and no type parameter around the caller and no
 //!   item in its body has it.
@@ -36,7 +38,7 @@ use crate::analysis::classify::related_tests::{
 use crate::analysis::facts::{
     FunctionContainer, FunctionSourceRole, FunctionSummary, RustIndex, TestFact,
 };
-use ra_ap_syntax::{AstNode, ast};
+use ra_ap_syntax::{AstNode, SyntaxNode, SyntaxToken, ast};
 
 pub(super) fn typed_call_hop(
     caller: &FunctionSummary,
@@ -111,10 +113,11 @@ pub(super) fn typed_call_hop(
         }
     }
     if type_name_is_rebound_around(caller, &ty, index)
-        || named_inside_an_item(caller, callee_name, index)
+        || !called_in_code_that_runs(caller, callee_name, index)
     {
         return None;
     }
+    super::LinkReading::note_added_link();
     Some(HelperHop {
         caller: caller.clone(),
         call_text,
@@ -207,21 +210,57 @@ fn type_name_is_rebound_around(caller: &FunctionSummary, ty: &str, index: &RustI
             .any(|item| names_type(item.name()))
 }
 
-/// Whether an item inside the caller's body (a nested `fn`, an `impl`, a
-/// `const`) holds the word `name`. An unreadable caller answers `true`.
-fn named_inside_an_item(caller: &FunctionSummary, name: &str, index: &RustIndex) -> bool {
+/// Whether the caller's body calls `name` in code that a run of the caller
+/// takes: outside every `cfg`, and outside every closure or `async` block that
+/// a `let` binds. A closure handed to a call counts as run. An item inside the
+/// body (a nested `fn`, an `impl`, a `const`) that holds the name answers
+/// `false`, and so does an unreadable caller.
+fn called_in_code_that_runs(caller: &FunctionSummary, name: &str, index: &RustIndex) -> bool {
     let Some(body) = index
         .source_syntax
         .get(index, &caller.file)
         .and_then(|snapshot| snapshot.declaration(caller))
         .and_then(|declaration| declaration.body())
     else {
-        return true;
+        return false;
     };
-    body.syntax()
-        .descendants()
-        .filter(|node| ast::Item::can_cast(node.kind()) && !ast::MacroCall::can_cast(node.kind()))
-        .flat_map(|item| item.descendants_with_tokens())
+    let mut runs = false;
+    for token in body
+        .syntax()
+        .descendants_with_tokens()
         .filter_map(|element| element.into_token())
-        .any(|token| token.text().trim_start_matches("r#") == name)
+        .filter(|token| token.text().trim_start_matches("r#") == name)
+    {
+        let mut kept_back = false;
+        for node in token
+            .parent_ancestors()
+            .take_while(|node| node != body.syntax())
+        {
+            if ast::Item::can_cast(node.kind()) && !ast::MacroCall::can_cast(node.kind()) {
+                return false;
+            }
+            kept_back |= crate::analysis::classify::related_tests::has_cfg_attribute(&node)
+                || is_bound_and_not_run(&node);
+        }
+        runs |= !kept_back && precedes_call(&token);
+    }
+    runs
+}
+
+/// Whether `node` is a closure or an `async` block that is the whole value of a
+/// `let`.
+fn is_bound_and_not_run(node: &SyntaxNode) -> bool {
+    let waits = ast::ClosureExpr::can_cast(node.kind())
+        || ast::BlockExpr::cast(node.clone()).is_some_and(|block| block.async_token().is_some());
+    waits
+        && node
+            .parent()
+            .is_some_and(|parent| ast::LetStmt::can_cast(parent.kind()))
+}
+
+/// Whether `token` is followed by the `(` or the `::<` of a call.
+fn precedes_call(token: &SyntaxToken) -> bool {
+    std::iter::successors(token.next_token(), SyntaxToken::next_token)
+        .find(|next| !next.kind().is_trivia())
+        .is_some_and(|next| matches!(next.text(), "(" | "::" | ":"))
 }

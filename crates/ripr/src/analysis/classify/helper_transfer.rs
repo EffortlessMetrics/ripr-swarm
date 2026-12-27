@@ -1482,10 +1482,14 @@ fn package_scope_settles(callee_name: &str, callee_type: Option<&str>, index: &R
         .iter()
         .filter(|function| unraw_identifier(&function.name) == unraw_identifier(callee_name))
         .peekable();
-    named.peek().is_some()
+    let settles = named.peek().is_some()
         && named.all(|function| scope.holds_package_of(&function.file))
         && !scope.may_declare(callee_name)
-        && !callee_type.is_some_and(|ty| scope.may_declare(ty))
+        && !callee_type.is_some_and(|ty| scope.may_declare(ty));
+    if settles {
+        LinkReading::note_added_link();
+    }
+    settles
 }
 
 /// [`resolve_chain`] for a callee that may be one of several same-named
@@ -1660,8 +1664,9 @@ fn first_bound_chain(chains: &[&HelperChain]) -> Option<HelperChain> {
 /// Fail closed: the chain declines, with the multi-caller edge named, when
 /// no caller is reached, or when the callee has more than
 /// [`MAX_MULTI_CALLER_BINDINGS`] callers. Two callers that are both reached
-/// carry reach only (#21668): which one a test enters through decides a value. A reached caller whose hop does
-/// not bind carries its own stop edge instead of a chain.
+/// carry reach only (#21668): which one a test enters through decides a value.
+/// One reached caller whose hop does not bind carries its own stop edge instead
+/// of a chain.
 fn resolve_multi_caller(
     callee_name: &str,
     callee_type: Option<&str>,
@@ -1681,6 +1686,7 @@ fn resolve_multi_caller(
         return declined("");
     }
     let mut reached: Vec<(HelperChain, bool)> = Vec::new();
+    let mut production_only = true;
     for caller in callers {
         let chain = chain_through_caller(
             caller,
@@ -1712,6 +1718,8 @@ fn resolve_multi_caller(
         // own, so it counts as reached (a test is never a hop).
         let is_test = caller.source_role.registers_executable_test();
         if is_test || tests_call_any(index, &entries) {
+            production_only &=
+                caller.source_role == crate::analysis::facts::FunctionSourceRole::Production;
             reached.push((chain, is_test));
         }
     }
@@ -1762,27 +1770,17 @@ fn resolve_multi_caller(
     // ones. A test that runs either caller runs the callee, whatever each call
     // passes, so the first production caller stands with its hop reach only.
     // Higher up such a hop would unbind the single calls below it (#14918),
-    // and a test that calls the callee itself has a relation of its own.
-    if visited.is_empty()
-        && reached.len() > 1
-        && reached.iter().all(|(chain, is_test)| {
-            let caller = chain.hops.first().map(|hop| &hop.caller.source_role);
-            !is_test && caller == Some(&crate::analysis::facts::FunctionSourceRole::Production)
-        })
-    {
-        let chains: Vec<&HelperChain> = reached.iter().map(|(chain, _)| chain).collect();
-        if let Some(chain) = first_bound_chain(&chains) {
-            return chain;
-        }
-    }
+    // and a test that calls the callee itself, or through a test helper, has a
+    // relation of its own.
+    //
     // #21212 (url): one of the reached callers may have no hop of its own, for
     // example because it writes `Host::<Cow<str>>::parse_cow(..)`. The owner
-    // runs through the others either way, so the first of them stands for reach
-    // alone.
-    if LinkReading::follows_added_links()
-        && visited.is_empty()
+    // runs through the others either way, so the first of them stands.
+    if visited.is_empty()
         && reached.len() > 1
-        && reached.iter().all(|(_, is_test)| !is_test)
+        && production_only
+        && (reached.iter().all(|(chain, _)| !chain.hops.is_empty())
+            || LinkReading::follows_added_links())
     {
         let chains: Vec<&HelperChain> = reached.iter().map(|(chain, _)| chain).collect();
         if let Some(chain) = first_bound_chain(&chains) {
@@ -1817,6 +1815,7 @@ pub(in crate::analysis) enum LinkReading {
 thread_local! {
     static LINK_READING: std::cell::Cell<LinkReading> =
         const { std::cell::Cell::new(LinkReading::All) };
+    static ADDED_LINK_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 impl LinkReading {
@@ -1829,17 +1828,31 @@ impl LinkReading {
         Self::current() != Self::Settled
     }
 
+    /// Records that the running classification took a link that #21212 added.
+    pub(in crate::analysis) fn note_added_link() {
+        ADDED_LINK_READ.with(|read| read.set(true));
+    }
+
+    /// Whether the running classification took such a link.
+    pub(in crate::analysis) fn added_link_was_read() -> bool {
+        ADDED_LINK_READ.with(std::cell::Cell::get)
+    }
+
     /// Runs `read` on these links, and gives the thread back as it was. A
     /// classification always sets its own: a thread that waits inside one may
     /// take up another.
     pub(in crate::analysis) fn within<T>(self, read: impl FnOnce() -> T) -> T {
-        struct Restore(LinkReading);
+        struct Restore(LinkReading, bool);
         impl Drop for Restore {
             fn drop(&mut self) {
                 LINK_READING.with(|links| links.set(self.0));
+                ADDED_LINK_READ.with(|read| read.set(self.1));
             }
         }
-        let _restore = Restore(LINK_READING.with(|links| links.replace(self)));
+        let _restore = Restore(
+            LINK_READING.with(|links| links.replace(self)),
+            ADDED_LINK_READ.with(|read| read.replace(false)),
+        );
         read()
     }
 }

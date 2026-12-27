@@ -236,6 +236,10 @@ struct OwnerReading {
 /// read again on the settled links alone. `exposed` there too, it stands.
 /// Otherwise the settled reading is reported beside a direct call of the owner,
 /// and without one ripr says that it cannot tell.
+///
+/// An added link takes no credit away either: a second caller that is now seen
+/// tested leaves the first one's hop reach only. So a finding that took one and
+/// does not read `exposed` keeps an `exposed` settled reading.
 #[allow(
     clippy::too_many_arguments,
     reason = "classification inputs plus explicit run-local origin context"
@@ -258,7 +262,7 @@ fn classify_with_settled_credit(
 ) -> OwnerReading {
     let read = |links: LinkReading, read_trace| {
         links.within(|| {
-            classify_with_owner(
+            let reading = classify_with_owner(
                 read_trace,
                 probe,
                 owner_fn,
@@ -273,14 +277,22 @@ fn classify_with_settled_credit(
                 workspace_root,
                 whole_function_arm,
                 changed_file,
-            )
+            );
+            (reading, LinkReading::added_link_was_read())
         })
     };
-    let again = |links| read(links, super::probe_read_trace::Scope::begin(probe));
-    let reading = read(LinkReading::All, read_trace);
-    if reading.finding.class != ExposureClass::Exposed
-        || reading.borrowed_credit == BorrowedCredit::None
-    {
+    let again = |links| read(links, super::probe_read_trace::Scope::begin(probe)).0;
+    let (reading, took_added_link) = read(LinkReading::All, read_trace);
+    if reading.finding.class != ExposureClass::Exposed {
+        if took_added_link {
+            let settled = again(LinkReading::Settled);
+            if settled.finding.class == ExposureClass::Exposed {
+                return settled;
+            }
+        }
+        return reading;
+    }
+    if reading.borrowed_credit == BorrowedCredit::None {
         return reading;
     }
     let settled = again(LinkReading::Settled);

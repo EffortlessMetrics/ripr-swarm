@@ -3928,6 +3928,7 @@ fn masked_call_line_for(
             .as_ref()
             .is_some_and(|origin| !origin.body_declares_items)
     {
+        super::helper_transfer::LinkReading::note_added_link();
         return mask_comments_and_strings(text);
     }
     match candidates {
@@ -4074,6 +4075,7 @@ fn imported_own_crate_prefix_is_bound_to_the_library(
                     .as_deref()
                     != Some(caller.name.as_str())
             {
+                super::helper_transfer::LinkReading::note_added_link();
                 return false;
             }
             // An absolute `::lib::..` import names the extern crate; it goes
@@ -10571,7 +10573,7 @@ enum TraitScope {
 }
 
 /// Whether `node` carries a `cfg` or `cfg_attr` attribute.
-fn has_cfg_attribute(node: &SyntaxNode) -> bool {
+pub(in crate::analysis::classify) fn has_cfg_attribute(node: &SyntaxNode) -> bool {
     ast::AnyHasAttrs::cast(node.clone()).is_some_and(|owner| {
         ast::HasAttrs::attrs(&owner).any(|attr| {
             let text: String = attr

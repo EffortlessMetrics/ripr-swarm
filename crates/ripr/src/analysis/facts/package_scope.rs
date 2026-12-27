@@ -110,7 +110,10 @@ impl PackageScope {
             if bytes_read > MAX_BYTES {
                 return None;
             }
-            if !collect_declared(&String::from_utf8(bytes).ok()?, &mut declared) {
+            // A comment between `fn` and the name would stand for the name.
+            let source =
+                crate::analysis::language::mask_rust_comments(std::str::from_utf8(&bytes).ok()?);
+            if !collect_declared(&source, &mut declared) {
                 return None;
             }
         }
@@ -148,7 +151,7 @@ fn collect_declared(source: &str, declared: &mut BTreeSet<String>) -> bool {
         let between = source.get(end..start).unwrap_or_default().trim();
         end = start + word.len();
         if DECLARING_WORDS.contains(&keyword)
-            && (matches!(between, "$" | "#") || between.starts_with("[<"))
+            && (between == "$" || between == "#" && previous != "r" || between.starts_with("[<"))
             || word == "include" && source[end..].trim_start().starts_with('!')
         {
             return false;

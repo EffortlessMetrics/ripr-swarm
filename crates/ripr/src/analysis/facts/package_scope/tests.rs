@@ -38,6 +38,7 @@ fn a_macro_that_declares_a_given_name_refuses_the_file() {
         "macro_rules! make { ($n:ident) => { struct $n; } }",
         "paste! { fn [<get_ $n>]() {} }",
         "quote! { pub fn #name() {} }",
+        "quote! { pub fn # name() {} }",
         "include!(\"generated.rs\");",
     ] {
         assert_eq!(declared(source), None, "{source}");

@@ -343,3 +343,79 @@ fn a_tested_caller_that_is_not_followed_does_not_hide_the_one_that_is() -> Resul
     )?);
     Ok(())
 }
+
+/// `run` is now seen running `aaa`, which calls the changed function too. The
+/// exact check through `open` keeps the credit it had without that link.
+#[test]
+fn a_newly_followed_caller_takes_no_credit_from_another() -> Result<(), String> {
+    let lib = |body: &str| {
+        format!(
+            "pub fn open(x: u32) -> u32 {{\n    inner(x)\n}}\npub struct P;\nimpl P {{\n    fn aaa(x: u32) -> u32 {{\n        inner(x)\n    }}\n}}\npub fn run(x: u32) -> u32 {{\n    P::aaa(x)\n}}\n{INNER}#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn t() {{\n        {body}\n    }}\n}}\n"
+        )
+    };
+    let exposed = |name: &str, body: &str| {
+        findings(name, &[("src/lib.rs", lib(body))])
+            .map(|found| found.iter().any(|f| f.class.as_str() == "exposed"))
+    };
+    assert!(exposed(
+        "keeps",
+        "assert!(run(3) > 0);\n        assert_eq!(open(3), 4);"
+    )?);
+    assert!(!exposed(
+        "weak_only",
+        "assert!(run(3) > 0);\n        assert!(open(3) > 0);"
+    )?);
+    Ok(())
+}
+
+/// The caller holds the call in code that its run may never take.
+#[test]
+fn a_call_that_does_not_run_with_the_caller_is_not_followed() -> Result<(), String> {
+    let lib = |body: &str| {
+        format!(
+            "pub struct Unit;\nimpl Unit {{\n    pub fn outer(x: u32) -> u32 {{\n        {body}\n        x + 1\n    }}\n    fn inner(x: u32) -> u32 {{\n        x + 1\n    }}\n}}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n{CASE}}}\n"
+        )
+        .replacen("        x + 1\n    }\n    fn inner", "        x.max(1) + 1\n    }\n    fn inner", 1)
+    };
+    for (name, body, reached) in [
+        ("plain", "Self::inner(x);", true),
+        ("handed_over", "Some(x).map(|x| Self::inner(x));", true),
+        ("held_closure", "let _f = || Self::inner(x);", false),
+        (
+            "held_async",
+            "let _f = async move { Self::inner(x) };",
+            false,
+        ),
+        (
+            "cfg_statement",
+            "#[cfg(not(test))]\n        Self::inner(x);",
+            false,
+        ),
+        (
+            "cfg_block",
+            "#[cfg(not(test))]\n        {\n            Self::inner(x);\n        }",
+            false,
+        ),
+    ] {
+        assert_eq!(one_file(name, lib(body))?, reached, "{name}");
+    }
+    Ok(())
+}
+
+/// `pub use part::Unit;` starts at the module the file declares.
+#[test]
+fn a_bare_reexport_from_a_declared_module_is_followed() -> Result<(), String> {
+    let part = format!("{TYPE}{INNER}");
+    let tests = unit_tests("    use super::*;");
+    for (name, head, wanted) in [
+        ("declared", "mod part;\npub use part::Unit;\n", true),
+        ("extern", "mod part;\npub use other::Unit;\n", false),
+    ] {
+        let files = [
+            ("src/lib.rs", format!("{head}{tests}")),
+            ("src/part.rs", part.clone()),
+        ];
+        assert_eq!(reached(&format!("bare_{name}"), &files)?, wanted, "{name}");
+    }
+    Ok(())
+}

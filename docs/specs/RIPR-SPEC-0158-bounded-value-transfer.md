@@ -382,7 +382,9 @@ exercised boundary from a missing one.
   callers; a reached caller whose hop does not bind carries its own stop.
   When tests reach two or more callers (#21668), the owner runs whichever one
   a test enters through, so the first reached caller in source order stands
-  for reach alone: its hop binds no argument and forwards no result. A reached
+  for reach alone: its hop binds no argument and forwards no result. That holds
+  only when every reached caller is production code: a test helper that calls
+  the owner relates its own tests, and the chain declines. A reached
   caller whose own call is not followed does not hide the others (#21212). The
   binding is per chain, not per test, so values through a second reached caller
   are a deliberate limit.
@@ -393,12 +395,14 @@ exercised boundary from a missing one.
   shares the name. So is one whose every call of a changed inherent method is
   a receiver call, one of them on a value the caller builds as the method's
   type (`let mut parser = Self::new(text); parser.run()`), read as a test's
-  receiver is. These hops carry reach only. A test enters a chain at an
+  receiver is. One of the calls must sit outside every `cfg` and outside every
+  closure or `async` block that a `let` binds. These hops carry reach only. A test enters a chain at an
   associated function by calling `Type::name(..)`, through any import that
   takes the type from the workspace: a path or a glob from `crate`, `super`,
-  `self` or a workspace library, or the file that declares it. In both places
-  the workspace must declare exactly one type of the name, and no package left
-  out of the index may declare it. An import from another crate, a renamed
+  `self`, a module the file declares or a workspace library, or the file that
+  declares it. In both places the workspace must declare exactly one type of the
+  name (for library code, not counting `tests/`, `examples/` and `benches/`),
+  and no package left out of the index may declare it. An import from another crate, a renamed
   import, a type parameter or a local item of the name, a type hidden by a
   test module, and a glob from another crate with no other source for the
   name all refuse. So does a prelude name (`String`, `Vec`, `Option`, `Result`,
@@ -417,7 +421,8 @@ exercised boundary from a missing one.
   again without the added links, and that reading is reported. The added links
   are a caller that spells or builds the owner's type,
   an entry read by its type's name, a macro-written test, a test file with an
-  unrelated crate import, and a narrowed index.
+  unrelated crate import, and a narrowed index. They take no credit away either:
+  a finding that reads `exposed` without them stays `exposed`.
 - What does not cut a chain: an import `use crate::m::other;` in the test's
   library file that does not bind the entry's name (#21285); an entry call
   written in the body of a macro-generated test, when that body declares no
