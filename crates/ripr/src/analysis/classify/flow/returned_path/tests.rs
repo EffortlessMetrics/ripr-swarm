@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::flow"))]
 use super::super::tests::{probe, tail_owner};
 use super::*;
 use crate::domain::ProbeFamily;
