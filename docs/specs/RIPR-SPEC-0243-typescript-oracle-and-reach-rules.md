@@ -1461,6 +1461,12 @@ strong:
   a missing expectation, a promise argument and `t.notThrows` /
   `t.notThrowsAsync` stay `broad_error` / weak. (Amended 2026-10-26, #10400.)
 
+A changed `throw` or rejection that stays weak with no named missing check gets
+an error-shaped next step, never `toBe` / `toEqual` (#21337). With a related
+error assertion, it says to check by hand whether that test already notices the
+change; without one, it asks for a test that makes the line run and asserts the
+exact error. The class does not change.
+
 Rule 4's message-only guard applies to all of them: on a message-only
 change, a chai string (also the message of a chai class and message
 check) must be a substring of exactly one of the old and new messages (as
@@ -1640,7 +1646,11 @@ Candidates come from the first non-empty tier:
      `ImportAliasOwnerCall` (`import { owner as local }` and `local(`);
      `ImportedOwnerCall` (a named or namespace import, a default import
      only when the owner is the default export, or
-     `const m = await import("<owner module>")` with `m.owner(`); and
+     `const m = await import("<owner module>")` with `m.owner(`). A `let`
+     of the test file reads as such an import when every write of it is the
+     same literal `await import(..)`, in a hook or elsewhere: `{ owner } =`,
+     `m =`, or `owner = (await import(..)).owner`; another write or a second
+     binding of the name leaves it unlinked (#21253); and
      `ReExportChainFollowed` (RIPR-SPEC-0095, at most 4 hops; since #6940
      a body-local `const { owner } = require("<barrel>")` follows the chain
      like a named import of the barrel when the destructure binds the
@@ -2311,6 +2321,16 @@ more than one `api.rate(...)` call. Not read: a replacement
 made in a hook or at file level, `mock.method`, `Object.assign`, a getter,
 setter, computed or quoted key, and an object literal behind a type
 annotation that holds braces.
+
+Order of related tests around an inner function (#21405): when the changed
+line sits in a named function inside the owner (a method, or a function stored
+under a key or variable, such as `setOptions` in the object `persistImpl`
+builds), the tests that call that name come before tests with the same
+relation and the same strongest assertion that do not. The innermost named
+function that some related test calls decides. A mention in a comment or a
+string is not a call. The order chooses which test is shown first and named as
+the fix site; it adds, drops and credits no test. A stronger assertion still
+ranks first, whether or not its test calls the inner function.
 
 Replaced owner function (#15939): a function owner is not related through a
 test file that replaces it on its module object, wherever in the file the
@@ -3690,6 +3710,11 @@ unresolved bare specifier whose last segment names the module sought (a bundler 
 test-runner alias such as `@app/store` that tsconfig does not carry), a
 computed, glob (`import.meta.glob`) or `require.context` load, and a walk
 past 512 modules all keep the mock.
+
+A mock of the package `server-only` or `client-only` is dropped as well, also
+when runner setup declares it (#21410). Both packages export nothing, so the
+mock replaces no value; tests declare it only to be able to import the owner.
+A project that maps the name to a workspace file keeps the rules above.
 
 **Rule 19. A `require()` of a CommonJS function export is that function
 (#9181).** `module.exports = function (...) {}`, `module.exports = function

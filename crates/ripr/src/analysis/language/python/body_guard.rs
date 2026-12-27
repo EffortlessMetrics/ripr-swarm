@@ -29,7 +29,12 @@
 //!
 //! One unguarded assertion, `with pytest.raises(...)` block or call that may
 //! assert inside a helper (a bare name or a `self.` method) keeps the test's
-//! credit, so the reader fails toward the earlier verdict. It is computed from
+//! credit, so the reader fails toward the earlier verdict. An assertion under
+//! `contextlib.suppress` is not such an assertion (#19466).
+//!
+//! What the test sets (`monkeypatch.setenv("K", ..)`, `sys.platform = ..`)
+//! is its own only from the point the write runs on every path to the guard,
+//! and an environment write sets only its literal key (#19466). It is computed from
 //! the stored test body when a verdict asks, so no stored fact changes.
 
 use super::source_facts::parse_module_result;
@@ -141,37 +146,20 @@ fn read_body_guard(test: &PythonTest) -> Option<BodyGuard> {
     if !bound_names(body, &mut own) {
         return None;
     }
-    // Names the test sets through a call (`monkeypatch.setenv`,
-    // `os.environ.update`, `mock.patch.dict(os.environ, ..)`) are the
-    // test's own too (review on #18189).
-    let decorators = match statement {
-        Stmt::FunctionDef(function) => function.decorator_list.as_slice(),
-        Stmt::AsyncFunctionDef(function) => function.decorator_list.as_slice(),
-        _ => &[],
-    };
-    for decorator in decorators {
-        if let Expr::Call(call) = decorator {
-            call_set_names(call, &mut own);
-        }
-    }
-    calls_set_names(body, &mut own);
-    // A module the test sets is set under every local name that binds it:
-    // `import os as operating_system` makes `monkeypatch.setenv(..)` set
-    // `operating_system` too (review on #18189). Only plain `import M as A`
-    // aliases of the same module count; a `from M import name` binds
-    // something else.
-    let set_modules = own.clone();
-    for import in &test.imports {
-        if import.source_module.is_empty()
-            && import.alias != import.imported
-            && set_modules.contains(&import.imported)
-        {
-            own.push(import.alias.clone());
-        }
-    }
+    // What the test sets through a call (`monkeypatch.setenv`,
+    // `os.environ.update`, `mock.patch.dict(os.environ, ..)`) or an
+    // attribute or item write is the test's own too (review on #18189), but
+    // only from the point the write runs: the scan below adds each write as
+    // it passes it (#19466). The stored body has no decorators, so a
+    // `@mock.patch.dict(os.environ, ..)` over the test is not read.
     let mut scan = Scan {
         own: &own,
+        imports: &test.imports,
+        set: Vec::new(),
         presence: false,
+        swallowed: 0,
+        swallowed_failed: 0,
+        caught: false,
         guarded: 0,
         unguarded: 0,
         first: None,
@@ -193,13 +181,45 @@ fn read_body_guard(test: &PythonTest) -> Option<BodyGuard> {
     })
 }
 
+/// Something a statement of the test writes before a later guard reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SetName {
+    /// The leftmost name of what a call or a write changes: `sys` for
+    /// `monkeypatch.setattr(sys, "platform", ..)` or `sys.platform = ..`.
+    Root(String),
+    /// One environment key (`monkeypatch.setenv("RUN_SLOW", ..)`,
+    /// `os.environ["RUN_SLOW"] = ..`), or any key when it is not a literal
+    /// (#19466).
+    Env(Option<String>),
+}
+
 struct Scan<'a> {
+    /// Parameters and the names the body binds: the test's own anywhere in
+    /// the body, since Python makes an assigned name local to the function.
     own: &'a [String],
+    imports: &'a [super::PythonImport],
+    /// What the statements passed so far set, on every path to the current
+    /// statement. A block's writes are dropped when the scan leaves it: a
+    /// write in an `if` arm, a loop or a `try` may not have run, and a
+    /// `with` item's patch is undone at the end of its block (#19466).
+    set: Vec<SetName>,
     /// Count assertions only, without reading guards: `shows_assertion` asks
     /// whether a block holds one, and reading nested guards there rescanned
     /// every inner chain per level (exponential in the nesting depth; review
     /// on #18189).
     presence: bool,
+    /// Depth of `with` blocks whose context manager swallows a failure
+    /// (`contextlib.suppress(..)`): an assertion there is not an unguarded
+    /// one (#19466). It is still an assertion a guard can keep from running,
+    /// so `presence` counts it.
+    swallowed: usize,
+    /// Depth of the blocks that swallow the `Failed` of `pytest.fail` too: a
+    /// bare `except:`, `except BaseException` or `suppress(BaseException)`.
+    swallowed_failed: usize,
+    /// Whether an unguarded assertion or call that may assert was swallowed:
+    /// a failure the test then raises itself is its check
+    /// (`try: limit(0)` / `except Exception: return` / `pytest.fail(..)`).
+    caught: bool,
     guarded: usize,
     unguarded: usize,
     /// Control, byte offset of the `if` and range of its condition.
@@ -210,13 +230,55 @@ impl Scan<'_> {
     fn count(&mut self, guarded: bool) {
         if guarded {
             self.guarded += 1;
+        } else if self.presence || self.swallowed == 0 {
+            self.unguarded += 1;
         } else {
+            self.caught = true;
+        }
+    }
+
+    /// Count a statement that fails the test by itself, when it follows a
+    /// swallowed call: `pytest.raises` written by hand. `except Exception`
+    /// does not catch the `Failed` that `pytest.fail` raises, but it does
+    /// catch the `AssertionError` of `raise` and `self.fail`.
+    fn count_failure(&mut self, statement: &Stmt, guarded: bool) {
+        let stands = match statement {
+            Stmt::Raise(raise) => {
+                self.swallowed == 0
+                    && raise
+                        .exc
+                        .as_deref()
+                        .is_some_and(|raised| !raises_a_skip(raised))
+            }
+            Stmt::Expr(expr) => match expr.value.as_ref() {
+                Expr::Call(call) if is_pytest_fail(call, self.imports) => {
+                    self.swallowed_failed == 0
+                }
+                _ => false,
+            },
+            _ => false,
+        };
+        if self.caught && stands && !guarded {
             self.unguarded += 1;
         }
     }
 
+    /// Scan an `if` arm: what it sets holds after the `if` only when the
+    /// other arm sets it too.
+    fn arm(&mut self, statements: &[Stmt], guarded: bool) -> Vec<SetName> {
+        let mark = self.set.len();
+        self.statements(statements, guarded, false);
+        self.set.split_off(mark)
+    }
+
     fn statements(&mut self, statements: &[Stmt], mut guarded: bool, top: bool) {
+        let mut left = false;
         for statement in statements {
+            // Nothing after a plain `return` or skip runs.
+            if !left {
+                self.count_failure(statement, guarded);
+            }
+            left |= exits_quietly(statement);
             match statement {
                 Stmt::Assert(_) => self.count(guarded),
                 Stmt::Expr(expr) => {
@@ -228,17 +290,17 @@ impl Scan<'_> {
                 }
                 Stmt::If(branch) if self.presence => self.branches(branch, guarded),
                 Stmt::If(branch) => {
-                    let outside = reads_only_outside_names(&branch.test, self.own);
+                    let outside = self.outside(&branch.test, &self.set);
                     if outside
                         && top
-                        && let Some(exit) = exiting_branch(branch, self.own)
+                        && let Some(exit) = self.exiting_branch(branch)
                     {
                         // The `elif` that exits is the witness, not the
                         // first `if` of its chain (review on #18189).
                         self.note(GUARDED_EXIT, exit);
                         self.branches(branch, true);
                         guarded = true;
-                    } else if outside && !every_branch_asserts(branch) {
+                    } else if outside && !self.every_branch_asserts(branch, &self.set) {
                         if !guarded
                             && (shows_assertion(&branch.body) || shows_assertion(&branch.orelse))
                         {
@@ -249,11 +311,16 @@ impl Scan<'_> {
                         self.branches(branch, guarded);
                     }
                 }
+                // A loop body, a `try` body and a `with` body are the test's
+                // setup as much as its top level is: what they set holds
+                // after them (review round 1 on #19466).
                 Stmt::For(node) => {
+                    written_names(&node.target, self.imports, &mut self.set);
                     self.statements(&node.body, guarded, false);
                     self.statements(&node.orelse, guarded, false);
                 }
                 Stmt::AsyncFor(node) => {
+                    written_names(&node.target, self.imports, &mut self.set);
                     self.statements(&node.body, guarded, false);
                     self.statements(&node.orelse, guarded, false);
                 }
@@ -261,52 +328,134 @@ impl Scan<'_> {
                     self.statements(&node.body, guarded, false);
                     self.statements(&node.orelse, guarded, false);
                 }
-                Stmt::With(node) => {
-                    if node
-                        .items
-                        .iter()
-                        .any(|item| context_asserts(&item.context_expr))
-                    {
-                        self.count(guarded);
-                    }
-                    self.statements(&node.body, guarded, false);
-                }
-                Stmt::AsyncWith(node) => {
-                    if node
-                        .items
-                        .iter()
-                        .any(|item| context_asserts(&item.context_expr))
-                    {
-                        self.count(guarded);
-                    }
-                    self.statements(&node.body, guarded, false);
-                }
-                Stmt::Try(node) => {
-                    self.statements(&node.body, guarded, false);
-                    for handler in &node.handlers {
-                        let ast::ExceptHandler::ExceptHandler(handler) = handler;
-                        self.statements(&handler.body, guarded, false);
-                    }
-                    self.statements(&node.orelse, guarded, false);
-                    self.statements(&node.finalbody, guarded, false);
-                }
-                Stmt::TryStar(node) => {
-                    self.statements(&node.body, guarded, false);
-                    for handler in &node.handlers {
-                        let ast::ExceptHandler::ExceptHandler(handler) = handler;
-                        self.statements(&handler.body, guarded, false);
-                    }
-                    self.statements(&node.orelse, guarded, false);
-                    self.statements(&node.finalbody, guarded, false);
-                }
+                Stmt::With(node) => self.with_block(&node.items, &node.body, guarded),
+                Stmt::AsyncWith(node) => self.with_block(&node.items, &node.body, guarded),
+                Stmt::Try(node) => self.try_block(
+                    &node.body,
+                    &node.handlers,
+                    &node.orelse,
+                    &node.finalbody,
+                    guarded,
+                ),
+                Stmt::TryStar(node) => self.try_block(
+                    &node.body,
+                    &node.handlers,
+                    &node.orelse,
+                    &node.finalbody,
+                    guarded,
+                ),
                 _ => {}
             }
+            statement_writes(statement, self.imports, &mut self.set);
         }
     }
 
+    /// A `try`: a handler that catches an `AssertionError` and does not
+    /// raise swallows the body's assertions, and what a handler sets holds
+    /// only inside it.
+    fn try_block(
+        &mut self,
+        body: &[Stmt],
+        handlers: &[ast::ExceptHandler],
+        orelse: &[Stmt],
+        finalbody: &[Stmt],
+        guarded: bool,
+    ) {
+        let swallows = usize::from(handlers_swallow_assertion(handlers));
+        let swallows_failed = usize::from(handlers_catch_failed(handlers));
+        self.swallowed += swallows;
+        self.swallowed_failed += swallows_failed;
+        self.statements(body, guarded, false);
+        self.swallowed -= swallows;
+        self.swallowed_failed -= swallows_failed;
+        for handler in handlers {
+            let ast::ExceptHandler::ExceptHandler(handler) = handler;
+            self.arm(&handler.body, guarded);
+        }
+        self.statements(orelse, guarded, false);
+        self.statements(finalbody, guarded, false);
+    }
+
+    /// A `with` block: its items' patches hold inside the body only, and a
+    /// body under a swallowing context manager holds no unguarded assertion.
+    fn with_block(&mut self, items: &[ast::WithItem], body: &[Stmt], guarded: bool) {
+        if items.iter().any(|item| context_asserts(&item.context_expr)) {
+            self.count(guarded);
+        }
+        let swallows = usize::from(
+            items
+                .iter()
+                .any(|item| swallows_failure(&item.context_expr, self.imports)),
+        );
+        let swallows_failed = usize::from(items.iter().any(|item| {
+            suppressed(&item.context_expr, self.imports)
+                .is_some_and(|args| args.iter().any(catches_everything))
+        }));
+        let mark = self.set.len();
+        for item in items {
+            if let Expr::Call(call) = &item.context_expr {
+                call_set_names(call, self.imports, &mut self.set);
+            }
+        }
+        let patches = self.set.len() - mark;
+        for item in items {
+            if let Some(target) = item.optional_vars.as_deref() {
+                written_names(target, self.imports, &mut self.set);
+            }
+        }
+        self.swallowed += swallows;
+        self.swallowed_failed += swallows_failed;
+        self.statements(body, guarded, false);
+        self.swallowed -= swallows;
+        self.swallowed_failed -= swallows_failed;
+        // The items' patches are undone when the block ends; what the body
+        // sets (`monkeypatch.setenv`) holds.
+        self.set.drain(mark..mark + patches);
+    }
+
+    /// What both arms set holds after the `if`. An arm that leaves the test
+    /// (`return`, a skip, a `raise`) never reaches the code after it, so the
+    /// other arm's writes hold alone (review round 2 on #19466). Two more
+    /// writes hold: any write under a condition on what the test supplies,
+    /// since one of its rows runs it, and the write that settles the key the
+    /// condition asks about (`asked_key`): it fills in a missing key, removes
+    /// a present one, or sets one that is not the value asked for.
     fn branches(&mut self, branch: &ast::StmtIf, guarded: bool) {
-        self.statements(&branch.body, guarded, false);
-        self.statements(&branch.orelse, guarded, false);
+        let supplied = !self.outside(&branch.test, &self.set);
+        let body = self.arm(&branch.body, guarded);
+        let orelse = self.arm(&branch.orelse, guarded);
+        match (arm_leaves(&branch.body), arm_leaves(&branch.orelse)) {
+            (true, true) => {}
+            (true, false) => self.set.extend(orelse),
+            (false, true) => self.set.extend(body),
+            (false, false) if supplied => {
+                self.set.extend(body);
+                self.set.extend(orelse);
+            }
+            (false, false) => {
+                if let Some(asked) = asked_key(&branch.test, self.imports) {
+                    let (unset, present) = if asked.unset_in_body {
+                        (&body, &branch.orelse)
+                    } else {
+                        (&orelse, &branch.body)
+                    };
+                    let key = SetName::Env(Some(asked.key.clone()));
+                    if unset.contains(&key)
+                        || (asked.missing
+                            && present
+                                .iter()
+                                .any(|statement| removes_key(statement, &asked.key, self.imports)))
+                    {
+                        self.set.push(key);
+                    }
+                }
+                for set in body {
+                    if orelse.contains(&set) {
+                        self.set.push(set);
+                    }
+                }
+            }
+        }
     }
 
     fn note(&mut self, control: &'static str, branch: &ast::StmtIf) {
@@ -318,17 +467,492 @@ impl Scan<'_> {
             ));
         }
     }
+
+    /// Whether the condition names at least one thing and nothing the test
+    /// supplies or has set (`set`) by this point. An expression form outside
+    /// the plain ones `readable_names` reads is not read.
+    fn outside(&self, condition: &Expr, set: &[SetName]) -> bool {
+        let mut names = Vec::new();
+        if is_settled_version_floor(condition)
+            || !readable_names(condition, &mut names)
+            || names.is_empty()
+        {
+            return false;
+        }
+        if names
+            .iter()
+            .any(|name| self.own.contains(name) || self.root_is_set(name, set))
+        {
+            return false;
+        }
+        if !set.iter().any(|set| matches!(set, SetName::Env(_))) {
+            return true;
+        }
+        // A key read the test has set is the test's own, and so is a key
+        // the reader cannot name once the test has set any key (review round
+        // 1 on #19466). A named key it has not set stays outside.
+        let mut reads = Vec::new();
+        environment_reads(condition, self.imports, &mut reads);
+        !reads.iter().any(|read| {
+            set.iter().any(|set| match (set, read) {
+                (SetName::Env(None), _) | (SetName::Env(Some(_)), None) => true,
+                (SetName::Env(Some(set)), Some(read)) => set == read,
+                (SetName::Root(_), _) => false,
+            })
+        })
+    }
+
+    /// A module the test sets is set under every local name that binds it:
+    /// `import os as operating_system` makes `monkeypatch.setattr(os, ..)`
+    /// set `operating_system` too (review on #18189). Only plain `import M as
+    /// A` aliases of the same module count; a `from M import name` binds
+    /// something else.
+    fn root_is_set(&self, name: &str, set: &[SetName]) -> bool {
+        let is_set = |root: &str| {
+            set.iter()
+                .any(|set| matches!(set, SetName::Root(set) if set == root))
+        };
+        is_set(name)
+            || self.imports.iter().any(|import| {
+                import.source_module.is_empty()
+                    && import.alias == name
+                    && import.alias != import.imported
+                    && is_set(&import.imported)
+            })
+    }
+
+    /// The `if` or `elif` of the chain whose branch directly exits (for a
+    /// final `else`, the last `if`), when every condition on the way to that
+    /// exit reads only outside names: an exit behind `elif expected is
+    /// None:` depends on a test input, so it is not a guard (review on
+    /// #18189).
+    fn exiting_branch<'b>(&self, branch: &'b ast::StmtIf) -> Option<&'b ast::StmtIf> {
+        if !self.outside(&branch.test, &self.set) {
+            return None;
+        }
+        if exits_without_asserting(&branch.body) {
+            return Some(branch);
+        }
+        match branch.orelse.as_slice() {
+            [Stmt::If(next)] => self.exiting_branch(next),
+            other => exits_without_asserting(other).then_some(branch),
+        }
+    }
+
+    /// Whether the chain ends in `else` and every branch reaches an
+    /// assertion on every path through it, so one of them runs whatever the
+    /// conditions are.
+    fn every_branch_asserts(&self, branch: &ast::StmtIf, set: &[SetName]) -> bool {
+        // Reject a chain with no final `else` before scanning any body, so a
+        // nested `if` without `else` costs no scan (review on #18189).
+        match branch.orelse.as_slice() {
+            [] => false,
+            [Stmt::If(next)] => {
+                self.every_branch_asserts(next, set) && self.arm_asserts(&branch.body, set)
+            }
+            other => self.arm_asserts(other, set) && self.arm_asserts(&branch.body, set),
+        }
+    }
+
+    /// Whether an arm shows an assertion that runs whenever the arm does, as
+    /// far as outside facts go (#19466): one nested under another outside
+    /// condition counts only when that `if` asserts on every branch too, one
+    /// under a swallowing `with` or `except` does not count, and nothing
+    /// after a statement that may leave quietly counts. A branch on what the
+    /// test supplies, a loop or a `try` is read for presence, as the counting
+    /// scan reads it. What the arm sets before a nested `if` is the test's
+    /// own there.
+    fn arm_asserts(&self, statements: &[Stmt], set: &[SetName]) -> bool {
+        let mut set = set.to_vec();
+        for statement in statements {
+            if may_exit_quietly(statement) {
+                return false;
+            }
+            if self.statement_asserts(statement, &set) {
+                return true;
+            }
+            self.passed_writes(statement, &mut set);
+        }
+        false
+    }
+
+    /// Add what `statement`, nested blocks included, sets for the code after
+    /// it, as the counting scan carries it.
+    fn passed_writes(&self, statement: &Stmt, set: &mut Vec<SetName>) {
+        let mut scan = Scan {
+            own: self.own,
+            imports: self.imports,
+            set: std::mem::take(set),
+            presence: true,
+            swallowed: 0,
+            swallowed_failed: 0,
+            caught: false,
+            guarded: 0,
+            unguarded: 0,
+            first: None,
+        };
+        scan.statements(std::slice::from_ref(statement), false, false);
+        *set = scan.set;
+    }
+
+    /// Whether a block that may not run (a branch on a test input, a loop
+    /// body, a handler) asserts when it does. Its `pytest.fail(..)` or `raise
+    /// AssertionError` alone checks nothing on the runs that skip it (`except
+    /// ImportError: pytest.fail(..)`), so it needs an assertion to show.
+    fn block_asserts(&self, statements: &[Stmt], set: &[SetName]) -> bool {
+        shows_assertion(statements) && self.arm_asserts(statements, set)
+    }
+
+    fn statement_asserts(&self, statement: &Stmt, set: &[SetName]) -> bool {
+        match statement {
+            Stmt::Assert(_) => true,
+            Stmt::Expr(expr) => {
+                matches!(expr.value.as_ref(), Expr::Call(call) if may_assert(call) || fails_test(call))
+            }
+            Stmt::Raise(raise) => raise
+                .exc
+                .as_deref()
+                .and_then(expr_full_name)
+                .is_some_and(|name| name.rsplit('.').next() == Some("AssertionError")),
+            Stmt::If(node) if self.outside(&node.test, set) => self.every_branch_asserts(node, set),
+            Stmt::If(node) => {
+                self.block_asserts(&node.body, set) || self.block_asserts(&node.orelse, set)
+            }
+            Stmt::With(node) => self.with_asserts(&node.items, &node.body, set),
+            Stmt::AsyncWith(node) => self.with_asserts(&node.items, &node.body, set),
+            Stmt::For(node) => {
+                self.block_asserts(&node.body, set) || self.block_asserts(&node.orelse, set)
+            }
+            Stmt::AsyncFor(node) => {
+                self.block_asserts(&node.body, set) || self.block_asserts(&node.orelse, set)
+            }
+            Stmt::While(node) => {
+                self.block_asserts(&node.body, set) || self.block_asserts(&node.orelse, set)
+            }
+            Stmt::Try(node) => self.try_asserts(
+                &node.body,
+                &node.handlers,
+                &node.orelse,
+                &node.finalbody,
+                set,
+            ),
+            Stmt::TryStar(node) => self.try_asserts(
+                &node.body,
+                &node.handlers,
+                &node.orelse,
+                &node.finalbody,
+                set,
+            ),
+            _ => false,
+        }
+    }
+
+    fn try_asserts(
+        &self,
+        body: &[Stmt],
+        handlers: &[ast::ExceptHandler],
+        orelse: &[Stmt],
+        finalbody: &[Stmt],
+        set: &[SetName],
+    ) -> bool {
+        // A body a handler watches may leave before its `pytest.fail(..)`.
+        let body_asserts = if handlers.is_empty() {
+            self.arm_asserts(body, set)
+        } else {
+            !handlers_swallow_assertion(handlers) && self.block_asserts(body, set)
+        };
+        body_asserts
+            || hand_written_raises(body, handlers, orelse)
+            || handlers.iter().any(|handler| {
+                let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                self.block_asserts(&handler.body, set)
+            })
+            || self.block_asserts(orelse, set)
+            || self.arm_asserts(finalbody, set)
+    }
+
+    fn with_asserts(&self, items: &[ast::WithItem], body: &[Stmt], set: &[SetName]) -> bool {
+        items.iter().any(|item| context_asserts(&item.context_expr))
+            || (!items
+                .iter()
+                .any(|item| swallows_failure(&item.context_expr, self.imports))
+                && {
+                    let mut set = set.to_vec();
+                    for item in items {
+                        if let Expr::Call(call) = &item.context_expr {
+                            call_set_names(call, self.imports, &mut set);
+                        }
+                    }
+                    // A block that may swallow its failure needs an assertion
+                    // to show, not a `pytest.fail(..)` alone.
+                    if items.iter().all(|item| cannot_swallow(&item.context_expr)) {
+                        self.arm_asserts(body, &set)
+                    } else {
+                        self.block_asserts(body, &set)
+                    }
+                })
+    }
+}
+
+/// What a plain statement writes outside the test's own names: a call's
+/// targets (`monkeypatch.setenv(..)`, `x = mock.patch.dict(..)`) and an
+/// attribute or item target (`sys.platform = ..`, `del os.environ["K"]`).
+/// A compound statement's own writes are added by the scan that enters it.
+fn statement_writes(statement: &Stmt, imports: &[super::PythonImport], out: &mut Vec<SetName>) {
+    match statement {
+        Stmt::Expr(expr) => {
+            if let Expr::Call(call) = expr.value.as_ref() {
+                call_set_names(call, imports, out);
+            }
+        }
+        Stmt::Assign(assign) => {
+            if let Expr::Call(call) = assign.value.as_ref() {
+                call_set_names(call, imports, out);
+            }
+            for target in &assign.targets {
+                written_names(target, imports, out);
+            }
+        }
+        Stmt::AugAssign(assign) => written_names(&assign.target, imports, out),
+        Stmt::AnnAssign(assign) => written_names(&assign.target, imports, out),
+        Stmt::Delete(delete) => {
+            for target in &delete.targets {
+                written_names(target, imports, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether an arm always leaves the test: a `return`, a skip, a `raise`, a
+/// `pytest.fail`, or a lone nested `if` whose every arm leaves (review round
+/// 3 on #19466).
+fn arm_leaves(statements: &[Stmt]) -> bool {
+    statements.iter().any(|statement| match statement {
+        Stmt::Raise(_) => true,
+        Stmt::Expr(expr) => {
+            exits_quietly(statement)
+                || matches!(expr.value.as_ref(), Expr::Call(call) if fails_test(call))
+        }
+        Stmt::If(node) => arm_leaves(&node.body) && arm_leaves(&node.orelse),
+        _ => exits_quietly(statement),
+    })
+}
+
+/// Whether a statement leaves the test quietly or holds one that may:
+/// `return`, a skip, or an `if`, loop, `with` or `try` with one inside that
+/// is not preceded by an assertion in its own block. An assertion after it
+/// is not certain to run (review rounds 1 and 2 on #19466).
+fn may_exit_quietly(statement: &Stmt) -> bool {
+    let any = |statements: &[Stmt]| block_may_exit_quietly(statements);
+    if exits_quietly(statement) {
+        return true;
+    }
+    match statement {
+        Stmt::If(node) => any(&node.body) || any(&node.orelse),
+        Stmt::For(node) => any(&node.body) || any(&node.orelse),
+        Stmt::AsyncFor(node) => any(&node.body) || any(&node.orelse),
+        Stmt::While(node) => any(&node.body) || any(&node.orelse),
+        Stmt::With(node) => any(&node.body),
+        Stmt::AsyncWith(node) => any(&node.body),
+        Stmt::Try(node) => {
+            any(&node.body)
+                || any(&node.orelse)
+                || any(&node.finalbody)
+                || node.handlers.iter().any(|handler| {
+                    let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    any(&handler.body)
+                })
+        }
+        Stmt::TryStar(node) => {
+            any(&node.body)
+                || any(&node.orelse)
+                || any(&node.finalbody)
+                || node.handlers.iter().any(|handler| {
+                    let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    any(&handler.body)
+                })
+        }
+        _ => false,
+    }
+}
+
+/// Whether a block may leave quietly before it asserts: an assertion first
+/// (`assert ..; return`) has already checked something on that path.
+fn block_may_exit_quietly(statements: &[Stmt]) -> bool {
+    for statement in statements {
+        if asserts_here(statement) {
+            return false;
+        }
+        if may_exit_quietly(statement) {
+            return true;
+        }
+    }
+    false
+}
+
+/// A plain statement that certainly asserts or fails the test where it
+/// stands. A helper call does not count here, as in `asserts_directly`: `if
+/// mode: cleanup(); return` may leave without checking anything (review
+/// round 3 on #19466).
+fn asserts_here(statement: &Stmt) -> bool {
+    match statement {
+        Stmt::Assert(_) => true,
+        Stmt::Expr(expr) => {
+            matches!(expr.value.as_ref(), Expr::Call(call) if is_known_assert_call(call) || fails_test(call))
+        }
+        Stmt::Raise(raise) => raise
+            .exc
+            .as_deref()
+            .and_then(expr_full_name)
+            .is_some_and(|name| name.rsplit('.').next() == Some("AssertionError")),
+        Stmt::With(node) => node
+            .items
+            .iter()
+            .any(|item| context_asserts(&item.context_expr)),
+        Stmt::AsyncWith(node) => node
+            .items
+            .iter()
+            .any(|item| context_asserts(&item.context_expr)),
+        _ => false,
+    }
+}
+
+/// `pytest.fail(..)` or `self.fail(..)`: the call fails the test.
+fn fails_test(call: &ast::ExprCall) -> bool {
+    expr_full_name(call.func.as_ref())
+        .is_some_and(|name| matches!(name.as_str(), "pytest.fail" | "self.fail"))
+}
+
+/// Whether the first `except` that catches an `AssertionError` (bare,
+/// `AssertionError`, `Exception`, `BaseException`, or a tuple holding one; a
+/// later one never sees it) does nothing but
+/// pass, return, skip, print or warn: the assertions of its `try` body cannot fail
+/// the test. A handler that does anything else (`raise`, `tools.fail(..)`,
+/// `error = caught`, `continue`) may fail it now or later, so it keeps the
+/// earlier reading (#19466).
+fn handlers_swallow_assertion(handlers: &[ast::ExceptHandler]) -> bool {
+    let catches = |expr: &Expr| {
+        expr_full_name(expr).is_some_and(|name| {
+            matches!(
+                name.rsplit('.').next(),
+                Some("AssertionError" | "Exception" | "BaseException")
+            )
+        })
+    };
+    handlers
+        .iter()
+        .map(|handler| {
+            let ast::ExceptHandler::ExceptHandler(handler) = handler;
+            handler
+        })
+        .find(|handler| match handler.type_.as_deref() {
+            None => true,
+            Some(Expr::Tuple(tuple)) => tuple.elts.iter().any(catches),
+            Some(other) => catches(other),
+        })
+        .is_some_and(|handler| handler.body.iter().all(does_nothing))
+}
+
+/// `pytest.raises` written by hand in an `if` arm: `try: limit(0)` / `except Exception:
+/// pass` / `else: pytest.fail(..)`, or the failure as the `try` body's last
+/// step. The handlers do not watch the `else`, and `except Exception` does not
+/// catch the `Failed` that `pytest.fail` raises, so the failure stands. The
+/// body must call something that may be the code under test.
+fn hand_written_raises(body: &[Stmt], handlers: &[ast::ExceptHandler], orelse: &[Stmt]) -> bool {
+    (reaches_failure(orelse, false)
+        || (!handlers_catch_failed(handlers) && reaches_failure(body, true)))
+        && shows_assertion(body)
+}
+
+/// Whether a handler catches the `Failed` of `pytest.fail`.
+fn handlers_catch_failed(handlers: &[ast::ExceptHandler]) -> bool {
+    handlers.iter().any(|handler| {
+        let ast::ExceptHandler::ExceptHandler(handler) = handler;
+        match handler.type_.as_deref() {
+            None => true,
+            Some(Expr::Tuple(tuple)) => tuple.elts.iter().any(catches_everything),
+            Some(other) => catches_everything(other),
+        }
+    })
+}
+
+/// `raise SkipTest(..)`, `raise pytest.skip.Exception(..)` or `raise
+/// pytest.skip(..)`: the raise leaves the test without failing it.
+fn raises_a_skip(raised: &Expr) -> bool {
+    expr_full_name(raised).is_some_and(|name| {
+        name.rsplit('.').next() == Some("SkipTest")
+            || name.starts_with("pytest.skip")
+            || name.starts_with("pytest.xfail")
+    })
+}
+
+/// `pytest.fail(..)`, through `import pytest as pt` or `from pytest import
+/// fail` too.
+fn is_pytest_fail(call: &ast::ExprCall, imports: &[super::PythonImport]) -> bool {
+    expr_full_name(call.func.as_ref()).is_some_and(|name| {
+        name == "pytest.fail"
+            || imports
+                .iter()
+                .any(|import| match import.source_module.as_str() {
+                    "" => {
+                        import.imported == "pytest"
+                            && name.strip_suffix(".fail") == Some(import.alias.as_str())
+                    }
+                    "pytest" => import.imported == "fail" && import.alias == name,
+                    _ => false,
+                })
+    })
+}
+
+fn catches_everything(expr: &Expr) -> bool {
+    expr_full_name(expr).is_none_or(|name| name.rsplit('.').next() == Some("BaseException"))
+}
+
+/// Whether a plain statement of the block fails the test before one that may
+/// leave; `pytest_only` counts `pytest.fail(..)` alone, since `self.fail(..)`
+/// and `raise AssertionError` raise an `AssertionError`.
+fn reaches_failure(statements: &[Stmt], pytest_only: bool) -> bool {
+    statements
+        .iter()
+        .take_while(|statement| !may_exit_quietly(statement))
+        .any(|statement| match statement {
+            Stmt::Expr(expr) => matches!(expr.value.as_ref(), Expr::Call(call)
+                if fails_test(call)
+                    && (!pytest_only
+                        || expr_full_name(call.func.as_ref()).as_deref() == Some("pytest.fail"))),
+            Stmt::Raise(_) => !pytest_only && asserts_here(statement),
+            _ => false,
+        })
+}
+
+/// A statement after which the test still passes: `pass`, a bare constant,
+/// a quiet exit, `print(..)` or `warnings.warn(..)`.
+fn does_nothing(statement: &Stmt) -> bool {
+    match statement {
+        Stmt::Pass(_) => true,
+        Stmt::Expr(expr) => match expr.value.as_ref() {
+            Expr::Constant(_) => true,
+            Expr::Call(call) => {
+                is_exit_call(call)
+                    || expr_full_name(call.func.as_ref())
+                        .is_some_and(|name| matches!(name.as_str(), "print" | "warnings.warn"))
+            }
+            _ => false,
+        },
+        _ => exits_quietly(statement),
+    }
 }
 
 /// A bare call that is an assertion or may hold one: `self.assertEqual(...)`,
 /// `mock.assert_called_once()`, `np.testing.assert_allclose(...)`, a helper
-/// called by bare name or on `self`.
+/// called by bare name or on `self`. `print(..)` checks nothing.
 fn may_assert(call: &ast::ExprCall) -> bool {
     if is_exit_call(call) {
         return false;
     }
     match call.func.as_ref() {
-        Expr::Name(_) => true,
+        Expr::Name(name) => name.id.as_str() != "print",
         Expr::Attribute(attribute) => {
             attribute.attr.as_str().starts_with("assert")
                 || matches!(attribute.value.as_ref(), Expr::Name(name) if name.id.as_str() == "self")
@@ -346,6 +970,74 @@ fn context_asserts(context: &Expr) -> bool {
     expr_full_name(call.func.as_ref()).is_some_and(|name| {
         let last = name.rsplit('.').next().unwrap_or_default();
         last.starts_with("assert") || matches!(last, "raises" | "warns" | "deprecated_call")
+    })
+}
+
+/// `contextlib.suppress(..)`, a bare `suppress(..)`, or a name a `from
+/// contextlib import suppress as quiet` binds, given `AssertionError`,
+/// `Exception`, `BaseException` or an argument that is not a plain name: a
+/// context manager that swallows a failed assertion in its block (#19466).
+/// `suppress(ValueError)` lets it through (review round 2), and a variable
+/// that holds the exceptions (`suppress(ERRORS)`) is read the same way.
+fn swallows_failure(context: &Expr, imports: &[super::PythonImport]) -> bool {
+    let covers_assertion = |arg: &Expr| {
+        expr_full_name(arg).is_none_or(|name| {
+            matches!(
+                name.rsplit('.').next(),
+                Some("AssertionError" | "Exception" | "BaseException")
+            )
+        })
+    };
+    suppressed(context, imports).is_some_and(|args| args.iter().any(covers_assertion))
+}
+
+/// The arguments of a `contextlib.suppress(..)` call, None for any other.
+fn suppressed<'a>(context: &'a Expr, imports: &[super::PythonImport]) -> Option<&'a [Expr]> {
+    let Expr::Call(call) = context else {
+        return None;
+    };
+    let is_suppress = expr_full_name(call.func.as_ref()).is_some_and(|name| {
+        matches!(name.as_str(), "contextlib.suppress" | "suppress")
+            || imports.iter().any(|import| {
+                import.alias == name
+                    && import.imported == "suppress"
+                    && import.source_module == "contextlib"
+            })
+    });
+    is_suppress.then_some(call.args.as_slice())
+}
+
+/// A context manager known to let a failure in its block propagate: `open`
+/// and `.open(..)`, the `mock.patch` family, `tempfile` handles,
+/// `warnings.catch_warnings`, pytest's `monkeypatch.context`,
+/// `caplog.at_level` and `capsys.disabled`, `freeze_time` and `self.subTest` (which records the
+/// failure and fails the test). Any other one, `contextlib.suppress(
+/// AssertionError)` or a project's own, may swallow it, so an assertion in
+/// its block is not certain to fail the test (#19466).
+fn cannot_swallow(context: &Expr) -> bool {
+    let Expr::Call(call) = context else {
+        return false;
+    };
+    expr_full_name(call.func.as_ref()).is_some_and(|name| {
+        let first = name.split('.').next().unwrap_or_default();
+        matches!(
+            name.as_str(),
+            "open"
+                | "io.open"
+                | "warnings.catch_warnings"
+                | "monkeypatch.context"
+                | "MonkeyPatch.context"
+                | "pytest.MonkeyPatch.context"
+                | "self.subTest"
+                | "tempfile.TemporaryDirectory"
+                | "tempfile.NamedTemporaryFile"
+                | "tempfile.TemporaryFile"
+                | "tempfile.SpooledTemporaryFile"
+        ) || matches!(
+            name.rsplit('.').next(),
+            Some("open" | "at_level" | "disabled" | "subTest" | "freeze_time")
+        ) || first == "patch"
+            || (matches!(first, "mock" | "unittest") && name.split('.').any(|part| part == "patch"))
     })
 }
 
@@ -372,23 +1064,6 @@ fn exits_quietly(statement: &Stmt) -> bool {
             .and_then(expr_full_name)
             .is_some_and(|name| name.rsplit('.').next() == Some("SkipTest")),
         _ => false,
-    }
-}
-
-/// The `if` or `elif` of the chain whose branch directly exits (for a final
-/// `else`, the last `if`), when every condition on the way to that exit
-/// reads only outside names: an exit behind `elif expected is None:`
-/// depends on a test input, so it is not a guard (review on #18189).
-fn exiting_branch<'b>(branch: &'b ast::StmtIf, own: &[String]) -> Option<&'b ast::StmtIf> {
-    if !reads_only_outside_names(&branch.test, own) {
-        return None;
-    }
-    if exits_without_asserting(&branch.body) {
-        return Some(branch);
-    }
-    match branch.orelse.as_slice() {
-        [Stmt::If(next)] => exiting_branch(next, own),
-        other => exits_without_asserting(other).then_some(branch),
     }
 }
 
@@ -423,13 +1098,21 @@ fn asserts_directly(statements: &[Stmt]) -> bool {
                 node.items
                     .iter()
                     .any(|item| context_asserts(&item.context_expr))
-                    || asserts_directly(&node.body)
+                    || (node
+                        .items
+                        .iter()
+                        .all(|item| cannot_swallow(&item.context_expr))
+                        && asserts_directly(&node.body))
             }
             Stmt::AsyncWith(node) => {
                 node.items
                     .iter()
                     .any(|item| context_asserts(&item.context_expr))
-                    || asserts_directly(&node.body)
+                    || (node
+                        .items
+                        .iter()
+                        .all(|item| cannot_swallow(&item.context_expr))
+                        && asserts_directly(&node.body))
             }
             Stmt::Try(node) => {
                 asserts_directly(&node.finalbody)
@@ -486,82 +1169,15 @@ const MONKEYPATCH_METHODS: [&str; 7] = [
     "syspath_prepend",
 ];
 
-/// Walk the statements, at any depth, and add the roots a call sets.
-fn calls_set_names(statements: &[Stmt], out: &mut Vec<String>) {
-    for statement in statements {
-        match statement {
-            Stmt::Expr(expr) => {
-                if let Expr::Call(call) = expr.value.as_ref() {
-                    call_set_names(call, out);
-                }
-            }
-            Stmt::Assign(assign) => {
-                if let Expr::Call(call) = assign.value.as_ref() {
-                    call_set_names(call, out);
-                }
-            }
-            Stmt::If(node) => {
-                calls_set_names(&node.body, out);
-                calls_set_names(&node.orelse, out);
-            }
-            Stmt::For(node) => {
-                calls_set_names(&node.body, out);
-                calls_set_names(&node.orelse, out);
-            }
-            Stmt::AsyncFor(node) => {
-                calls_set_names(&node.body, out);
-                calls_set_names(&node.orelse, out);
-            }
-            Stmt::While(node) => {
-                calls_set_names(&node.body, out);
-                calls_set_names(&node.orelse, out);
-            }
-            Stmt::With(node) => {
-                for item in &node.items {
-                    if let Expr::Call(call) = &item.context_expr {
-                        call_set_names(call, out);
-                    }
-                }
-                calls_set_names(&node.body, out);
-            }
-            Stmt::AsyncWith(node) => {
-                for item in &node.items {
-                    if let Expr::Call(call) = &item.context_expr {
-                        call_set_names(call, out);
-                    }
-                }
-                calls_set_names(&node.body, out);
-            }
-            Stmt::Try(node) => {
-                calls_set_names(&node.body, out);
-                calls_set_names(&node.orelse, out);
-                calls_set_names(&node.finalbody, out);
-                for handler in &node.handlers {
-                    let ast::ExceptHandler::ExceptHandler(handler) = handler;
-                    calls_set_names(&handler.body, out);
-                }
-            }
-            Stmt::TryStar(node) => {
-                calls_set_names(&node.body, out);
-                calls_set_names(&node.orelse, out);
-                calls_set_names(&node.finalbody, out);
-                for handler in &node.handlers {
-                    let ast::ExceptHandler::ExceptHandler(handler) = handler;
-                    calls_set_names(&handler.body, out);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-/// The roots one call sets: a mutating method's receiver
-/// (`os.environ.update(..)` sets `os`), what a `monkeypatch` method or a
-/// `mock.patch` family call names in its arguments (`setattr(sys, ..)` and
-/// `patch.dict("os.environ", ..)` set `sys` and `os`), and the environment
-/// for `setenv`/`delenv`. Reading calls such as `print(sys.platform)` set
-/// nothing, so a real guard stays a guard.
-fn call_set_names(call: &ast::ExprCall, out: &mut Vec<String>) {
+/// What one call sets: a mutating method's receiver (`config.update(..)`
+/// sets `config`), what a `monkeypatch` method or a `mock.patch` family call
+/// names in its arguments (`setattr(sys, ..)` sets `sys`), and the
+/// environment keys a call on `os.environ` names: `setenv`/`delenv`,
+/// `os.environ.pop("K")`, `.update({"K": ..})`, `monkeypatch.setitem(
+/// os.environ, "K", ..)` and `patch.dict(os.environ, {"K": ..})` set only `K`
+/// (#19466). Reading calls such as `print(sys.platform)` set nothing, so a
+/// real guard stays a guard.
+fn call_set_names(call: &ast::ExprCall, imports: &[super::PythonImport], out: &mut Vec<SetName>) {
     let Some(full) = expr_full_name(&call.func) else {
         return;
     };
@@ -569,7 +1185,17 @@ fn call_set_names(call: &ast::ExprCall, out: &mut Vec<String>) {
     if let Expr::Attribute(attribute) = call.func.as_ref()
         && MUTATING_METHODS.contains(&method)
     {
-        root_name(&attribute.value, out);
+        if is_os_environ(&attribute.value, imports) {
+            match method {
+                "pop" | "setdefault" | "__setitem__" | "__delitem__" => {
+                    out.push(SetName::Env(call.args.first().and_then(literal_text)))
+                }
+                "update" => mapping_keys(call.args.first(), &call.keywords, out),
+                _ => out.push(SetName::Env(None)),
+            }
+        } else {
+            root_name(&attribute.value, out);
+        }
     }
     let monkeypatch = full.contains('.') && MONKEYPATCH_METHODS.contains(&method);
     let patch = full.split('.').any(|part| part == "patch");
@@ -577,67 +1203,445 @@ fn call_set_names(call: &ast::ExprCall, out: &mut Vec<String>) {
         return;
     }
     if matches!(method, "setenv" | "delenv") {
-        out.push("os".to_string());
+        let key = call.args.first().or_else(|| {
+            call.keywords
+                .iter()
+                .find(|keyword| keyword.arg.as_deref() == Some("name"))
+                .map(|keyword| &keyword.value)
+        });
+        out.push(SetName::Env(key.and_then(literal_text)));
+        return;
+    }
+    let names_environ = |arg: &Expr| {
+        is_os_environ(arg, imports) || literal_text(arg).as_deref() == Some("os.environ")
+    };
+    if let Some(first) = call.args.first()
+        && names_environ(first)
+    {
+        match method {
+            "setitem" | "delitem" => {
+                out.push(SetName::Env(call.args.get(1).and_then(literal_text)));
+            }
+            // `patch.dict(os.environ, {..}, clear=True)` empties the rest.
+            "dict"
+                if !call.keywords.iter().any(|keyword| {
+                    keyword.arg.as_deref() == Some("clear") && !is_false(&keyword.value)
+                }) =>
+            {
+                // `values` is the mapping's own parameter name, not a key.
+                let (values, keys): (Vec<_>, Vec<_>) = call
+                    .keywords
+                    .iter()
+                    .filter(|keyword| keyword.arg.as_deref() != Some("clear"))
+                    .cloned()
+                    .partition(|keyword| keyword.arg.as_deref() == Some("values"));
+                let mapping = call
+                    .args
+                    .get(1)
+                    .or_else(|| values.first().map(|keyword| &keyword.value));
+                mapping_keys(mapping, &keys, out);
+                if mapping.is_none() && keys.is_empty() {
+                    out.push(SetName::Env(None));
+                }
+            }
+            _ => out.push(SetName::Env(None)),
+        }
+        return;
     }
     for arg in &call.args {
-        match arg {
-            Expr::Constant(ast::ExprConstant {
-                value: ast::Constant::Str(target),
-                ..
-            }) => {
+        match literal_text(arg) {
+            Some(target) => {
                 if let Some(root) = target.split('.').next()
                     && !root.is_empty()
                 {
-                    out.push(root.to_string());
+                    out.push(SetName::Root(root.to_string()));
                 }
             }
-            other => root_name(other, out),
+            None => root_name(arg, out),
         }
     }
 }
 
+/// The environment keys a mapping argument and keywords name: each literal
+/// key of a `{..}` literal and each named keyword; anything else (a
+/// variable, `**extra`, a computed key) may name any key.
+fn mapping_keys(mapping: Option<&Expr>, keywords: &[ast::Keyword], out: &mut Vec<SetName>) {
+    match mapping {
+        None => {}
+        Some(Expr::Dict(dict)) => {
+            for key in &dict.keys {
+                out.push(SetName::Env(key.as_ref().and_then(literal_text)));
+            }
+        }
+        Some(_) => out.push(SetName::Env(None)),
+    }
+    for keyword in keywords {
+        out.push(SetName::Env(
+            keyword.arg.as_ref().map(|arg| arg.to_string()),
+        ));
+    }
+}
+
+/// What an assignment, augmented assignment or `del` target changes outside
+/// the test's own names: `os.environ["K"]` sets the key `K`, `sys.platform`
+/// and `config["mode"]` set their leftmost name. A plain name is a local
+/// binding (`bound_names`), not a write to anything outside.
+fn written_names(target: &Expr, imports: &[super::PythonImport], out: &mut Vec<SetName>) {
+    match target {
+        Expr::Tuple(tuple) => tuple
+            .elts
+            .iter()
+            .for_each(|elt| written_names(elt, imports, out)),
+        Expr::List(list) => list
+            .elts
+            .iter()
+            .for_each(|elt| written_names(elt, imports, out)),
+        Expr::Starred(starred) => written_names(&starred.value, imports, out),
+        Expr::Subscript(subscript) if is_os_environ(&subscript.value, imports) => {
+            out.push(SetName::Env(literal_text(&subscript.slice)));
+        }
+        Expr::Attribute(_) | Expr::Subscript(_) => root_name(target, out),
+        _ => {}
+    }
+}
+
 /// The leftmost name of `a.b[c].d`, if it has one.
-fn root_name(expr: &Expr, out: &mut Vec<String>) {
+fn root_name(expr: &Expr, out: &mut Vec<SetName>) {
     match expr {
-        Expr::Name(name) => out.push(name.id.to_string()),
+        Expr::Name(name) => out.push(SetName::Root(name.id.to_string())),
         Expr::Attribute(attribute) => root_name(&attribute.value, out),
         Expr::Subscript(subscript) => root_name(&subscript.value, out),
         _ => {}
     }
 }
 
-/// Whether the chain ends in `else` and every branch shows an assertion, so
-/// one of them runs whatever the conditions are.
-fn every_branch_asserts(branch: &ast::StmtIf) -> bool {
-    // Reject a chain with no final `else` before scanning any body, so a
-    // nested `if` without `else` costs no presence scan (review on #18189).
-    match branch.orelse.as_slice() {
-        [] => false,
-        [Stmt::If(next)] => every_branch_asserts(next) && shows_assertion(&branch.body),
-        other => shows_assertion(other) && shows_assertion(&branch.body),
+fn literal_text(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Constant(ast::ExprConstant {
+            value: ast::Constant::Str(text),
+            ..
+        }) => Some(text.to_string()),
+        _ => None,
+    }
+}
+
+fn is_false(expr: &Expr) -> bool {
+    matches!(expr, Expr::Constant(constant) if matches!(constant.value, ast::Constant::Bool(false)))
+}
+
+/// Whether `expr` is `os.environ`, read through a name a plain `import os`
+/// (or `import os as alias`) binds, or a name `from os import environ` binds,
+/// and that no other import rebinds.
+fn is_os_environ(expr: &Expr, imports: &[super::PythonImport]) -> bool {
+    matches!(expr, Expr::Attribute(attribute)
+        if attribute.attr.as_str() == "environ" && is_os_module(&attribute.value, imports))
+        || is_bound_only_by(expr, imports, |import| {
+            import.source_module == "os" && import.imported == "environ"
+        })
+}
+
+fn is_os_module(expr: &Expr, imports: &[super::PythonImport]) -> bool {
+    is_bound_only_by(expr, imports, |import| {
+        import.source_module.is_empty() && import.imported == "os"
+    })
+}
+
+/// Whether `expr` is a name that imports bind, all of them as `accepts` asks.
+fn is_bound_only_by(
+    expr: &Expr,
+    imports: &[super::PythonImport],
+    accepts: fn(&super::PythonImport) -> bool,
+) -> bool {
+    let Expr::Name(name) = expr else {
+        return false;
+    };
+    let mut bindings = imports
+        .iter()
+        .filter(|import| import.alias == name.id.as_str())
+        .peekable();
+    bindings.peek().is_some() && bindings.all(accepts)
+}
+
+/// Whether `name` may stand for `os` or its `environ`, bound in a way
+/// `is_os_module` does not follow (`import os.path`, a second import).
+fn may_be_os(name: &str, imports: &[super::PythonImport]) -> bool {
+    name == "os"
+        || imports.iter().any(|import| {
+            import.alias == name
+                && match import.source_module.as_str() {
+                    "" => import.imported == "os",
+                    "os" => import.imported == "environ",
+                    _ => false,
+                }
+        })
+}
+
+/// The keys `path.expanduser("~")` (`HOME`, `USERPROFILE` on Windows) and
+/// `expandvars` (any) read, through any name (`from os import path`, `import
+/// os.path as osp`).
+fn expanded_keys(call: &ast::ExprCall) -> Option<Vec<Option<String>>> {
+    let Expr::Attribute(attribute) = call.func.as_ref() else {
+        return None;
+    };
+    match attribute.attr.as_str() {
+        "expanduser" => Some(vec![
+            Some("HOME".to_string()),
+            Some("USERPROFILE".to_string()),
+        ]),
+        "expandvars" => Some(vec![None]),
+        _ => None,
+    }
+}
+
+/// The key of `os.environ.get("K")`, `os.getenv("K")` or `os.environ["K"]`,
+/// with None for one that is not a literal; None when `expr` is no such read.
+fn keyed_read(expr: &Expr, imports: &[super::PythonImport]) -> Option<Option<String>> {
+    match expr {
+        Expr::Call(call) => {
+            let Expr::Attribute(attribute) = call.func.as_ref() else {
+                return None;
+            };
+            let reads = match attribute.attr.as_str() {
+                "get" => is_os_environ(&attribute.value, imports),
+                "getenv" => is_os_module(&attribute.value, imports),
+                _ => false,
+            };
+            reads.then(|| call.args.first().and_then(literal_text))
+        }
+        Expr::Subscript(subscript) if is_os_environ(&subscript.value, imports) => {
+            Some(literal_text(&subscript.slice))
+        }
+        _ => None,
+    }
+}
+
+/// What a condition asks about one environment key.
+struct AskedKey {
+    key: String,
+    /// Whether the `if` body, not the `else`, runs when the key is unset.
+    unset_in_body: bool,
+    /// Whether the other arm runs for every value of the key. `!= "1"` sends
+    /// the other values to the unset arm too, so a removal there settles
+    /// nothing.
+    missing: bool,
+}
+
+/// The key a condition asks about: `"K" not in os.environ`, `not
+/// os.environ.get("K")`, `os.getenv("K") is None`, `os.environ.get("K", "")
+/// == ""` and `os.environ.get("K") != "1"` run the body when `K` is unset,
+/// their opposites the `else`. The default of the read is what an unset key
+/// compares as; in a truth test one that is not falsy (`os.environ.get("K",
+/// "1")`) sends an unset key the other way, so it is not read, and neither is
+/// a default that is not a literal.
+fn asked_key(condition: &Expr, imports: &[super::PythonImport]) -> Option<AskedKey> {
+    let asked = |key, unset_in_body, missing| {
+        Some(AskedKey {
+            key,
+            unset_in_body,
+            missing,
+        })
+    };
+    match condition {
+        Expr::UnaryOp(unary) if matches!(unary.op, ast::UnaryOp::Not) => {
+            asked_key(&unary.operand, imports).map(|asked| AskedKey {
+                unset_in_body: !asked.unset_in_body,
+                ..asked
+            })
+        }
+        Expr::Compare(compare) => {
+            let ([op], [right]) = (compare.ops.as_slice(), compare.comparators.as_slice()) else {
+                return None;
+            };
+            if matches!(op, ast::CmpOp::In | ast::CmpOp::NotIn) {
+                return is_os_environ(right, imports)
+                    .then(|| literal_text(&compare.left))
+                    .flatten()
+                    .and_then(|key| asked(key, matches!(op, ast::CmpOp::NotIn), true));
+            }
+            let equal = match op {
+                ast::CmpOp::Eq | ast::CmpOp::Is => true,
+                ast::CmpOp::NotEq | ast::CmpOp::IsNot => false,
+                _ => return None,
+            };
+            let key = keyed_read(&compare.left, imports)??;
+            let default = read_default(&compare.left);
+            if matches!(right, Expr::Constant(constant) if constant.value.is_none()) {
+                return match default {
+                    UnsetReads::None => asked(key, equal, true),
+                    _ => None,
+                };
+            }
+            let value = literal_text(right)?;
+            match default {
+                // An unset key reads as the value asked for.
+                UnsetReads::Text(text) if text == value => asked(key, equal, value.is_empty()),
+                UnsetReads::Unknown => None,
+                _ => asked(key, !equal, false),
+            }
+        }
+        _ => match read_default(condition) {
+            UnsetReads::Truthy | UnsetReads::Unknown => None,
+            UnsetReads::Text(text) if !text.is_empty() => None,
+            _ => asked(keyed_read(condition, imports)??, false, true),
+        },
+    }
+}
+
+/// What a keyed environment read gives for an unset key.
+enum UnsetReads {
+    /// `None`, or an error (`os.environ["K"]`).
+    None,
+    Text(String),
+    /// `False` or `0`.
+    Falsy,
+    /// Another literal, no string.
+    Truthy,
+    /// A default that is not a literal.
+    Unknown,
+}
+
+fn read_default(read: &Expr) -> UnsetReads {
+    let Expr::Call(call) = read else {
+        return UnsetReads::None;
+    };
+    let default = call
+        .args
+        .get(1)
+        .or_else(|| call.keywords.first().map(|keyword| &keyword.value));
+    match default {
+        None => UnsetReads::None,
+        Some(Expr::Constant(constant)) => match &constant.value {
+            ast::Constant::None => UnsetReads::None,
+            ast::Constant::Str(text) => UnsetReads::Text(text.to_string()),
+            ast::Constant::Bool(false) => UnsetReads::Falsy,
+            ast::Constant::Int(value) if value.to_string() == "0" => UnsetReads::Falsy,
+            _ => UnsetReads::Truthy,
+        },
+        Some(_) => UnsetReads::Unknown,
+    }
+}
+
+/// Whether a plain statement removes the environment key: `del
+/// os.environ["K"]`, `saved = os.environ.pop("K")`, `monkeypatch.delenv("K")`
+/// or `monkeypatch.delitem(os.environ, "K")`.
+fn removes_key(statement: &Stmt, key: &str, imports: &[super::PythonImport]) -> bool {
+    let value = match statement {
+        Stmt::Delete(delete) => {
+            return delete.targets.iter().any(|target| {
+                matches!(target, Expr::Subscript(subscript)
+                    if is_os_environ(&subscript.value, imports)
+                        && literal_text(&subscript.slice).as_deref() == Some(key))
+            });
+        }
+        Stmt::Expr(expr) => &expr.value,
+        Stmt::Assign(assign) => &assign.value,
+        _ => return false,
+    };
+    let Expr::Call(call) = value.as_ref() else {
+        return false;
+    };
+    let Expr::Attribute(attribute) = call.func.as_ref() else {
+        return false;
+    };
+    let first = call.args.first();
+    let removed = match attribute.attr.as_str() {
+        "pop" if is_os_environ(&attribute.value, imports) => first,
+        "delenv" => first.or_else(|| {
+            call.keywords
+                .iter()
+                .find(|keyword| keyword.arg.as_deref() == Some("name"))
+                .map(|keyword| &keyword.value)
+        }),
+        "delitem" if first.is_some_and(|mapping| is_os_environ(mapping, imports)) => {
+            call.args.get(1)
+        }
+        _ => None,
+    };
+    removed.and_then(literal_text).as_deref() == Some(key)
+}
+
+/// The environment keys a condition reads: `os.environ.get("K")`,
+/// `os.getenv("K")`, `os.environ["K"]` and `"K" in os.environ` give `K`; any
+/// other use of `os` but `os.name`, and `expandvars`, give None, a key the reader cannot name.
+fn environment_reads(expr: &Expr, imports: &[super::PythonImport], out: &mut Vec<Option<String>>) {
+    match expr {
+        _ if is_os_environ(expr, imports) => out.push(None),
+        Expr::Name(name) if may_be_os(name.id.as_str(), imports) => out.push(None),
+        Expr::Attribute(attribute)
+            if attribute.attr.as_str() == "name" && is_os_module(&attribute.value, imports) => {}
+        Expr::Call(call) => {
+            match keyed_read(expr, imports) {
+                Some(key) => out.push(key),
+                None => match expanded_keys(call) {
+                    Some(keys) => out.extend(keys),
+                    None => environment_reads(&call.func, imports, out),
+                },
+            }
+            for arg in &call.args {
+                environment_reads(arg, imports, out);
+            }
+            for keyword in &call.keywords {
+                environment_reads(&keyword.value, imports, out);
+            }
+        }
+        Expr::Subscript(subscript) if is_os_environ(&subscript.value, imports) => {
+            out.push(literal_text(&subscript.slice));
+            environment_reads(&subscript.slice, imports, out);
+        }
+        Expr::Compare(compare)
+            if matches!(compare.ops.as_slice(), [ast::CmpOp::In | ast::CmpOp::NotIn])
+                && matches!(compare.comparators.as_slice(), [environ] if is_os_environ(environ, imports)) =>
+        {
+            out.push(literal_text(&compare.left));
+            environment_reads(&compare.left, imports, out);
+        }
+        Expr::Compare(compare) => {
+            environment_reads(&compare.left, imports, out);
+            for comparator in &compare.comparators {
+                environment_reads(comparator, imports, out);
+            }
+        }
+        Expr::Attribute(attribute) => environment_reads(&attribute.value, imports, out),
+        Expr::Subscript(subscript) => {
+            environment_reads(&subscript.value, imports, out);
+            environment_reads(&subscript.slice, imports, out);
+        }
+        Expr::UnaryOp(unary) => environment_reads(&unary.operand, imports, out),
+        Expr::BinOp(binary) => {
+            environment_reads(&binary.left, imports, out);
+            environment_reads(&binary.right, imports, out);
+        }
+        Expr::BoolOp(bool_op) => bool_op
+            .values
+            .iter()
+            .for_each(|value| environment_reads(value, imports, out)),
+        Expr::Tuple(tuple) => tuple
+            .elts
+            .iter()
+            .for_each(|elt| environment_reads(elt, imports, out)),
+        Expr::List(list) => list
+            .elts
+            .iter()
+            .for_each(|elt| environment_reads(elt, imports, out)),
+        _ => {}
     }
 }
 
 fn shows_assertion(statements: &[Stmt]) -> bool {
     let mut scan = Scan {
         own: &[],
+        imports: &[],
+        set: Vec::new(),
         presence: true,
+        swallowed: 0,
+        swallowed_failed: 0,
+        caught: false,
         guarded: 0,
         unguarded: 0,
         first: None,
     };
     scan.statements(statements, false, false);
     scan.guarded + scan.unguarded > 0
-}
-
-/// Whether the condition names at least one thing and nothing the test
-/// supplies. An expression form outside the plain ones below is not read.
-fn reads_only_outside_names(condition: &Expr, own: &[String]) -> bool {
-    let mut names = Vec::new();
-    !is_settled_version_floor(condition)
-        && readable_names(condition, &mut names)
-        && !names.is_empty()
-        && !names.iter().any(|name| own.iter().any(|own| own == name))
 }
 
 /// `sys.version_info >= (3, N)` (or `>`) for a Python 3 release every
@@ -829,8 +1833,9 @@ fn target_names(target: &Expr, out: &mut Vec<String>) {
         Expr::Tuple(tuple) => tuple.elts.iter().for_each(|elt| target_names(elt, out)),
         Expr::List(list) => list.elts.iter().for_each(|elt| target_names(elt, out)),
         Expr::Starred(starred) => target_names(&starred.value, out),
-        Expr::Attribute(attribute) => target_names(&attribute.value, out),
-        Expr::Subscript(subscript) => target_names(&subscript.value, out),
+        // `sys.platform = ..` or `os.environ["K"] = ..` writes to something
+        // outside; the scan adds it from the point it runs (`written_names`,
+        // #19466).
         _ => {}
     }
 }
