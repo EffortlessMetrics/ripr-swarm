@@ -44,7 +44,7 @@
         {"stage":"observe","state":"weak","confidence":"low"},
         {"stage":"discriminate","state":"unknown","confidence":"low","basis":[{"code":"discriminator_not_established","summary":"whether a test checks this behavior is not established"}]}
       ],
-      "evidence_path": ["reach weak: 1 heuristic Python test link(s) found for owner `invalid_reason`; relation is uncertain", "infection unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python infection claim.", "propagation unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python propagation claim.", "observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)", "discriminator unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python discriminator claim.", "related test tests/test_names.py:6 test_reserved_name uses no oracle"],
+      "evidence_path": ["reach weak: 1 heuristic Python test link(s) found for owner `invalid_reason`; relation is uncertain", "infection unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python infection claim.", "propagation unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python propagation claim.", "observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)", "discriminator unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python discriminator claim.", "related test tests/test_names.py:6 test_reserved_name uses exact error variant oracle, not graded against this probe: pytest.raises(ValueError, match=\"__debug__ is reserved by Python\")"],
       "flow_sinks": [
       ],
       "evidence": ["owner: invalid_reason", "owner_kind: function", "static_limit python_transitive_reach_unresolved: related tests reach `invalid_reason` only through its callers (`check`)", "test_framework: pytest (test_reserved_name)", "test_verify_command: python -m pytest tests/test_names.py::test_reserved_name (test_reserved_name)", "related_test_relation: helper_owner_call (test_reserved_name)", "related_test_uncertain: helper_owner_call (test_reserved_name)", "helper_owner_call: check calls invalid_reason (test_reserved_name)"],
@@ -68,8 +68,10 @@
           "file": "tests/test_names.py",
           "line": 6,
           "oracle_strength": "unknown",
-          "oracle_kind": "unknown",
-          "oracle": ""
+          "oracle_kind": "exact_error_variant",
+          "oracle": "pytest.raises(ValueError, match=\"__debug__ is reserved by Python\")",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
         }
       ],
       "stop_reasons": ["transitive_reach_unresolved"],

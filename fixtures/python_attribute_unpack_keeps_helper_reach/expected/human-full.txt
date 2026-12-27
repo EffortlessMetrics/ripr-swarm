@@ -39,15 +39,15 @@ Static exposure
 
 Evidence
   - reach weak: 2 heuristic Python test link(s) found for owner `_check_lat`; relation is uncertain
-  - infection unknown: Analysis limit (python transitive reach unresolved) prevents a safe Python infection claim
-  - propagation unknown: Analysis limit (python transitive reach unresolved) prevents a safe Python propagation claim
+  - infection unknown: Analysis limit (call chain from the tests not followed) prevents a safe Python infection claim
+  - propagation unknown: Analysis limit (call chain from the tests not followed) prevents a safe Python propagation claim
   - observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)
-  - discriminator unknown: Analysis limit (python transitive reach unresolved) prevents a safe Python discriminator claim
+  - discriminator unknown: Analysis limit (call chain from the tests not followed) prevents a safe Python discriminator claim
   - related test tests/test_geo.py:7 test_boundary_ok uses exact value oracle, not graded against this probe: assert distance(0, lat) == 90; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
   - related test tests/test_geo.py:11 test_out_of_range uses broad error oracle, not graded against this probe: pytest.raises(ValueError); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
-  - Analysis limit (python transitive reach unresolved): No test calls `_check_lat` directly, but `tests/test_geo.py` uses `distance`, whose code leads to it. ripr cannot tell whether that test would notice this change. Check its assertions, or call `_check_lat` directly in a test with an exact-value assertion
+  - Analysis limit (call chain from the tests not followed): No test calls `_check_lat` directly, but `tests/test_geo.py` uses `distance`, whose code leads to it. ripr cannot tell whether that test would notice this change. Check its assertions, or call `_check_lat` directly in a test with an exact-value assertion
 
 Stop reasons:
   - ripr could not establish whether a test reaches this change through internal calls (transitive_reach_unresolved)
@@ -66,4 +66,4 @@ Note: ripr could not classify any of the 1 changed expression(s) in this diff we
   through macros, helper-call chains, or integration tests that ripr's static model does not yet
   trace; if none does, add co-located tests that observe the changed behavior.
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
