@@ -11621,6 +11621,9 @@ impl FreeOwnerBinding<'_> {
         if scopes.scope_with_stack(&child).is_some() {
             return Some((file.to_path_buf(), child));
         }
+        if scopes.only_other_modules_mount(stack, segment) {
+            return None;
+        }
         let key = (file.to_path_buf(), segment.to_string());
         syntax
             .mod_children(index)
@@ -11723,7 +11726,9 @@ impl FreeOwnerBinding<'_> {
                 continue;
             }
             let key = (file.clone(), segment.to_string());
-            if let Some(next) = syntax.mod_children(index).get(&key) {
+            if !scopes.only_other_modules_mount(&stack, segment)
+                && let Some(next) = syntax.mod_children(index).get(&key)
+            {
                 file = next.clone()?;
                 stack = Vec::new();
                 continue;
@@ -18093,6 +18098,8 @@ struct ModuleScope {
     /// offset.
     macro_args: Vec<(u32, String)>,
     macro_defs: Vec<String>,
+    /// The names of its direct out-of-line `mod name;` declarations.
+    mounts: Vec<String>,
 }
 
 impl OwnerPinSyntax {
@@ -18197,6 +18204,7 @@ impl FileScopes {
             twins: Vec::new(),
             macro_args: Vec::new(),
             macro_defs: Vec::new(),
+            mounts: Vec::new(),
         };
         let mut children = Vec::new();
         for item in container.children().filter_map(ast::Item::cast) {
@@ -18298,6 +18306,18 @@ impl FileScopes {
     fn scope_with_stack(&self, stack: &[String]) -> Option<&ModuleScope> {
         self.scopes.iter().find(|scope| scope.stack == stack)
     }
+
+    /// Whether the file declares `mod name;`, but only in other modules than
+    /// the one at `stack` (#20447): `mod clock;` at the top of a file is not
+    /// what `compat::clock` names, though both share the parent file.
+    fn only_other_modules_mount(&self, stack: &[String], name: &str) -> bool {
+        let mut mounting = self
+            .scopes
+            .iter()
+            .filter(|scope| scope.mounts.iter().any(|mount| mount == name))
+            .peekable();
+        mounting.peek().is_some() && mounting.all(|scope| scope.stack != stack)
+    }
 }
 
 impl ModuleScope {
@@ -18315,6 +18335,11 @@ impl ModuleScope {
                     self.conditional_uses.extend(imports.iter().cloned());
                 }
                 self.uses.extend(imports);
+            }
+            ast::Item::Module(item) if item.item_list().is_none() => {
+                if let Some(name) = item.name() {
+                    self.mounts.push(strip_raw(name.text()).to_string());
+                }
             }
             ast::Item::Static(item) => self.twin_name(item.name()),
             ast::Item::Const(item) => self.twin_name(item.name()),

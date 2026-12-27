@@ -287,6 +287,13 @@ fn a_test_module_helper_another_binding_may_replace_is_not_credited() -> Result<
             format!("mod rival {{\n{rival_util}}}\n"),
             "use rival::version;",
         ),
+        // `r#version` is the same name.
+        (
+            &util,
+            format!("mod rival {{\n{rival_util}}}\n"),
+            "use rival::version as r#version;",
+        ),
+        (&util, RIVAL.to_string(), "let r#version = |_: &str| Rival;"),
         (&util, RIVAL.to_string(), "let version = |_: &str| Rival;"),
         // The module's function builds another type.
         (&rival_util, String::new(), ""),
@@ -402,6 +409,17 @@ fn a_helper_whose_type_name_may_be_taken_is_not_credited() -> Result<(), String>
             plain,
             "pub mod clock;",
             "use crate::clock::*;\nuse{std::time::Duration};\n",
+        ),
+        // The root mounts `clock`, and `compat::clock` is another module.
+        (
+            plain,
+            "pub mod clock;\npub mod compat {\n    pub use std::time as clock;\n}",
+            "use crate::compat::clock::Duration;\n",
+        ),
+        (
+            plain,
+            "pub mod clock;\npub mod compat {\n    pub use std::time as clock;\n}",
+            "use crate::compat::clock::*;\n",
         ),
     ] {
         assert_ne!(

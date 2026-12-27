@@ -241,10 +241,7 @@ fn the_glob_binds(source: &str, module: &str, test_name: &str, name: &str) -> bo
 fn lone_import_is_the_module_item(source: &str, module: &str, test_name: &str, name: &str) -> bool {
     use super::super::reveal::flattened_use_paths;
     let imports = flattened_use_paths(source);
-    let binds = |import: &super::super::reveal::UsePath| {
-        import.alias.as_deref() == Some(name)
-            || (!import.path.ends_with('*') && import.path.rsplit("::").next() == Some(name))
-    };
+    let binds = |import: &super::super::reveal::UsePath| import_spells(import, name);
     let mut naming = imports.iter().filter(|import| binds(import));
     let (Some(only), None) = (naming.next(), naming.next()) else {
         return false;
@@ -278,10 +275,16 @@ fn lone_import_is_the_module_item(source: &str, module: &str, test_name: &str, n
 fn file_imports_name(source: &str, name: &str) -> bool {
     super::super::reveal::flattened_use_paths(source)
         .iter()
-        .any(|import| {
-            import.alias.as_deref() == Some(name)
-                || (!import.path.ends_with('*') && import.path.rsplit("::").next() == Some(name))
-        })
+        .any(|import| import_spells(import, name))
+}
+
+/// Whether `import` has `name` as its alias or its last segment. `r#name` is
+/// the same name.
+fn import_spells(import: &super::super::reveal::UsePath, name: &str) -> bool {
+    let name = name.strip_prefix("r#").unwrap_or(name);
+    let plain = |text: &str| text.strip_prefix("r#").unwrap_or(text) == name;
+    import.alias.as_deref().is_some_and(plain)
+        || (!import.path.ends_with('*') && import.path.rsplit("::").next().is_some_and(plain))
 }
 
 /// Whether `visibility` is `pub`, `pub(crate)` or `pub(super)`: the forms a
