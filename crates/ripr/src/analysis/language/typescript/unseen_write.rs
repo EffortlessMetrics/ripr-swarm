@@ -71,6 +71,7 @@ impl ArgumentWrite {
             || !ADDS.contains(&method)
             || !runs_nothing(arguments)
             || !runs_nothing(old_arguments)
+            || !reads_the_same_members(old_arguments, arguments)
         {
             return None;
         }
@@ -173,6 +174,20 @@ impl ArgumentWrite {
         })
     }
 
+    /// Whether the test imports `name` from the module it imports the owner
+    /// from. `build()` beside `save(m)` may call `save` itself.
+    fn shares_a_module_with(&self, test: &TypeScriptTest, name: &str) -> bool {
+        let sources = |local: &'_ str| {
+            test.imports_in_file
+                .iter()
+                .filter(move |import| import.local == local)
+                .map(|import| import.source.as_str())
+                .collect::<Vec<_>>()
+        };
+        let owner = sources(&self.owner);
+        sources(name).iter().any(|source| owner.contains(source))
+    }
+
     /// Whether `code` reads neither the container nor a result of the owner.
     fn is_elsewhere(
         &self,
@@ -188,7 +203,11 @@ impl ArgumentWrite {
                 if code[..at].trim_end().ends_with('.') || name == "new" {
                     return true;
                 }
-                if name == self.owner || Some(name) == container || name == "this" {
+                if name == self.owner
+                    || Some(name) == container
+                    || name == "this"
+                    || self.shares_a_module_with(test, name)
+                {
                     return false;
                 }
                 let declared = test
@@ -303,6 +322,60 @@ fn runs_nothing(arguments: &str) -> bool {
         && names(&code).all(|(_, name)| !matches!(name, "await" | "yield" | "new" | "delete"))
 }
 
+/// Whether both versions read the same members, in the same way. A member read
+/// can throw (`u.address.city` where `u?.address?.city` did not) or run a
+/// getter, and then any check of the test may see the change. A condition
+/// decides whether the read runs at all.
+fn reads_the_same_members(old: &str, new: &str) -> bool {
+    let (old, new) = (member_reads(old), member_reads(new));
+    old == new && !old.is_some_and(|(_, conditional)| conditional)
+}
+
+/// The member chains of `arguments`, sorted, and whether a condition is beside
+/// them. `None` without a member.
+fn member_reads(arguments: &str) -> Option<(Vec<String>, bool)> {
+    let masked = ts_mask_literals_and_comments(arguments);
+    let mut reads = Vec::new();
+    let mut end = 0;
+    for (start, _) in names(&masked) {
+        if start < end {
+            continue;
+        }
+        end = chain_end(&masked, start);
+        let written = arguments.get(start..end).unwrap_or(&masked[start..end]);
+        if written.contains(['.', '[']) {
+            reads.push(written.split_whitespace().collect());
+        }
+    }
+    reads.sort();
+    let conditional = masked.replace("?.", ".").contains(['?', '&', '|']);
+    (!reads.is_empty()).then_some((reads, conditional))
+}
+
+/// The end of the name at `start` with every `.member`, `?.member` and
+/// `[index]` behind it.
+fn chain_end(code: &str, start: usize) -> usize {
+    let is_part = |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '$');
+    let mut depth = 0usize;
+    let mut end = start;
+    for (at, ch) in code[start..].char_indices() {
+        let rest = code[start + at + ch.len_utf8()..].trim_start();
+        match ch {
+            '[' => depth += 1,
+            ']' if depth == 0 => break,
+            ']' => depth -= 1,
+            _ if depth > 0 || is_part(ch) || ch == '.' => {}
+            '?' if rest.starts_with('.') => {}
+            '!' if rest.starts_with(['.', '[']) => {}
+            _ if ch.is_whitespace() && (rest.starts_with('.') || rest.starts_with("?.")) => {}
+            _ if ch.is_whitespace() && code[..start + at].trim_end().ends_with('.') => {}
+            _ => break,
+        }
+        end = start + at + ch.len_utf8();
+    }
+    end
+}
+
 /// `new Map(..)`, `new Set(..)` or `[..]` from values that name nothing.
 fn is_container(made: &str) -> bool {
     let made = made.trim();
@@ -366,3 +439,6 @@ fn roots<'a>(code: &'a str, name: &'a str) -> impl Iterator<Item = usize> + 'a {
         (word == name && (!before.ends_with('.') || before.ends_with("..."))).then_some(at)
     })
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,7 +1,7 @@
 //! A length pin cannot distinguish the value appended by a single push, and a
 //! check that cannot reach a value written to an argument does not see it.
 use super::callback_argument::{Blind, CallbackChange};
-use super::one_value_check::SingleValueReach;
+use super::one_value_check::{OneValueMiss, SingleValueReach};
 use super::unseen_write::{Unseen, UnseenWrite};
 use super::*;
 use std::collections::HashMap;
@@ -56,6 +56,13 @@ const SAME_VALUE_WORDING: WithheldWording = WithheldWording {
     missing: "The input of the related test gives the same value with the old and the new code; add an input on which they differ.",
     observed: "An exact assertion was extracted, but its input gives the same value with the old and the new code.",
     discriminated: "TypeScript preview: the exact assertion's input gives the same value with the old and the new code; add an input on which they differ.",
+    next_step: "TypeScript preview advisory: add an input on which the old and the new code differ; no actionable repair packet is emitted.",
+};
+
+const UNKNOWN_VALUE_WORDING: WithheldWording = WithheldWording {
+    missing: "The related test checks for one value that most inputs give, and nothing shows that its input gives another value with the old code; add an input on which the old and the new code differ.",
+    observed: "An exact assertion was extracted, but nothing shows that its input gives another value with the old code.",
+    discriminated: "TypeScript preview: the exact assertion checks for one value that most inputs give, and nothing shows that the old code gives another one; add an input on which they differ.",
     next_step: "TypeScript preview advisory: add an input on which the old and the new code differ; no actionable repair packet is emitted.",
 };
 
@@ -270,11 +277,13 @@ impl PushArgumentFacts {
     pub(crate) fn with_single_value(
         mut self,
         family: &ProbeFamily,
+        line: usize,
         old: Option<&str>,
         new: &str,
         owner: &TypeScriptOwner,
+        workspace_root: Option<&Path>,
     ) -> Self {
-        self.single_value = SingleValueReach::read(family, old, new, owner);
+        self.single_value = SingleValueReach::read(family, line, old, new, owner, workspace_root);
         self
     }
 
@@ -283,11 +292,6 @@ impl PushArgumentFacts {
         &self,
         candidates: &[TypeScriptRelatedCandidate<'_>],
     ) -> &'static WithheldWording {
-        match self.single_value {
-            SingleValueReach::NotAsked => {}
-            SingleValueReach::Assignment => return &ON_THE_WAY_WORDING,
-            SingleValueReach::Return { .. } => return &SAME_VALUE_WORDING,
-        }
         let blind = candidates.iter().find_map(|candidate| {
             self.callback_blind
                 .get(&(candidate.test as *const TypeScriptTest))
@@ -297,22 +301,34 @@ impl PushArgumentFacts {
             Some(Blind::SameValue) => return &SAME_VALUE_WORDING,
             Some(Blind::NotRead) => return &CALLBACK_WORDING,
         }
-        let unseen = candidates.iter().find_map(|candidate| {
-            candidate
-                .test
-                .assertions
-                .iter()
-                .filter(|assertion| {
-                    assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
-                })
-                .find_map(|assertion| self.unseen_write.missed_by(candidate.test, assertion))
-        });
+        let exact = || {
+            candidates.iter().flat_map(|candidate| {
+                candidate
+                    .test
+                    .assertions
+                    .iter()
+                    .filter(|assertion| {
+                        assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
+                    })
+                    .map(|assertion| (candidate.test, assertion))
+            })
+        };
+        let unseen =
+            exact().find_map(|(test, assertion)| self.unseen_write.missed_by(test, assertion));
         match unseen {
+            None => {}
+            Some(Unseen::OtherKey) => return &KEYED_WORDING,
+            Some(Unseen::Size) => return &SIZE_WORDING,
+            Some(Unseen::OtherElement) => return &ELEMENT_WORDING,
+            Some(Unseen::Elsewhere) => return &ELSEWHERE_WORDING,
+        }
+        let one_value =
+            exact().find_map(|(test, assertion)| self.single_value.missed_by(test, assertion));
+        match one_value {
             None => &PUSH_WORDING,
-            Some(Unseen::OtherKey) => &KEYED_WORDING,
-            Some(Unseen::Size) => &SIZE_WORDING,
-            Some(Unseen::OtherElement) => &ELEMENT_WORDING,
-            Some(Unseen::Elsewhere) => &ELSEWHERE_WORDING,
+            Some(OneValueMiss::OnTheWay) => &ON_THE_WAY_WORDING,
+            Some(OneValueMiss::SameValue) => &SAME_VALUE_WORDING,
+            Some(OneValueMiss::Unknown) => &UNKNOWN_VALUE_WORDING,
         }
     }
 
@@ -328,7 +344,7 @@ impl PushArgumentFacts {
                 .callback_blind
                 .contains_key(&(test as *const TypeScriptTest))
             || self.unseen_write.missed_by(test, assertion).is_some()
-            || self.single_value.is_missed_by(assertion)
+            || self.single_value.missed_by(test, assertion).is_some()
         {
             return true;
         }

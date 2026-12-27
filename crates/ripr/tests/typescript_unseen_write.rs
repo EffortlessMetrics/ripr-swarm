@@ -267,13 +267,6 @@ const SEEN: &[Row] = &[
         check: "expect(m.get('b')).toBe(2)",
     },
     Row {
-        old: "m.set('a', 1);",
-        new: "m.set('b', 1);",
-        then: "",
-        setup: "save(m);",
-        check: "expect(m.get('a')).toBeUndefined()",
-    },
-    Row {
         old: "localStorage.setItem('a', '1');",
         new: "localStorage.setItem('a', '2');",
         then: "",
@@ -300,13 +293,6 @@ const SEEN: &[Row] = &[
         then: "return m;",
         setup: "const m = new Map(); const r = save(m);",
         check: "expect(first(r)).toBe(2)",
-    },
-    Row {
-        old: "localStorage.setItem('a', '1');",
-        new: "localStorage.setItem('a', '2');",
-        then: "",
-        setup: "save(m);",
-        check: "expect(localStorage.getItem('b')).toBeNull()",
     },
     Row {
         old: "m.set('X-Mode', '1');",
@@ -344,11 +330,18 @@ const SEEN: &[Row] = &[
         check: "expect(m.get('b')).toBe(2)",
     },
     Row {
-        old: "m.set('a', 1);",
-        new: "m.set('b', 1);",
+        old: "m.set('a', total.n);",
+        new: "m.set('a', total.n.valueOf);",
         then: "",
         setup: "const m = new Map(); save(m);",
-        check: "expect(m.get('a')).toBeUndefined()",
+        check: "expect(m.size).toBe(1)",
+    },
+    Row {
+        old: "m.set('a', 1);",
+        new: "m.set('a', 2);",
+        then: "",
+        setup: "const m = new Map(); save(m);",
+        check: "expect(m.size).toBe(1);\n  expect(build()).toBe(2)",
     },
 ];
 
@@ -387,6 +380,32 @@ fn classes(name: &str, rows: &[Row]) -> Result<Vec<String>, String> {
     classes_with(name, rows, import)
 }
 
+/// These read weaker than they are, as on `main` before: a check for one value
+/// says little about a changed effect (#21501).
+const ONE_VALUE: &[Row] = &[
+    Row {
+        old: "m.set('a', 1);",
+        new: "m.set('b', 1);",
+        then: "",
+        setup: "save(m);",
+        check: "expect(m.get('a')).toBeUndefined()",
+    },
+    Row {
+        old: "localStorage.setItem('a', '1');",
+        new: "localStorage.setItem('a', '2');",
+        then: "",
+        setup: "save(m);",
+        check: "expect(localStorage.getItem('b')).toBeNull()",
+    },
+    Row {
+        old: "m.set('a', 1);",
+        new: "m.set('b', 1);",
+        then: "",
+        setup: "const m = new Map(); save(m);",
+        check: "expect(m.get('a')).toBeUndefined()",
+    },
+];
+
 /// The same with `import` as one more import of every test file.
 fn classes_with(name: &str, rows: &[Row], import: &str) -> Result<Vec<String>, String> {
     let root = std::env::temp_dir().join(format!("ripr-ts-unseen-{name}-{}", std::process::id()));
@@ -403,7 +422,7 @@ fn classes_with(name: &str, rows: &[Row], import: &str) -> Result<Vec<String>, S
             root,
             &file,
             &format!(
-                "import {{ kept, next, total }} from './state';\n\nexport function save(m: any) {{\n  {new}\n  {}\n}}\n",
+                "import {{ kept, next, total }} from './state';\n\nexport function save(m: any) {{\n  {new}\n  {}\n}}\n\nexport function build() {{\n  const m = new Map();\n  save(m);\n  return m.get('a');\n}}\n",
                 row.then
             ),
         )?;
@@ -411,7 +430,7 @@ fn classes_with(name: &str, rows: &[Row], import: &str) -> Result<Vec<String>, S
             root,
             &format!("test/save{index}.test.ts"),
             &format!(
-                "import {{ expect, test }} from 'vitest';\nimport {{ save }} from '../src/save{index}';\nimport {{ add, first, kept, read, seen, total }} from '../src/state';\n{import}\n\ntest('saves', () => {{\n  {}\n  {};\n}});\n",
+                "import {{ expect, test }} from 'vitest';\nimport {{ build, save }} from '../src/save{index}';\nimport {{ add, first, kept, read, seen, total }} from '../src/state';\n{import}\n\ntest('saves', () => {{\n  {}\n  {};\n}});\n",
                 row.setup.replace("; ", ";\n  "),
                 row.check
             ),
@@ -486,6 +505,11 @@ fn a_check_that_cannot_reach_the_written_value_stays_a_gap() -> Result<(), Strin
 #[test]
 fn a_check_that_may_reach_the_written_value_keeps_its_credit() -> Result<(), String> {
     assert_all("credit", SEEN, "exposed")
+}
+
+#[test]
+fn a_check_for_one_value_stays_a_gap_beside_a_changed_effect() -> Result<(), String> {
+    assert_all("one-value", ONE_VALUE, "weakly_exposed")
 }
 
 /// `Map` is another class where the test file imports one.
