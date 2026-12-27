@@ -6,7 +6,9 @@
 //! of the test mentions, or read only by a weaker assertion
 //! (`assertIsNotNone(cache.expire(3, 3))`) places the boundary input without
 //! observing what the owner returns there, so it must not activate the
-//! boundary for the exact assertion on another call.
+//! boundary for the exact assertion on another call. The same holds for a call
+//! in an assertion's failure message (#20517), which Python evaluates only when
+//! the assertion fails.
 //!
 //! The reading is syntactic. It reads only statements of the test body
 //! itself (a call nested in a `with pytest.raises(...)`, a loop or any other
@@ -68,8 +70,9 @@ fn discards(
                 && (test.line..test.line + test.body_text.lines().count()).contains(&row.line)
         })
         .is_some_and(|test| {
-            !nested_in_a_block(test, row.line)
-                && statement_discards_result(test, row.line, statement, returns)
+            in_a_failure_message(test, row)
+                || !nested_in_a_block(test, row.line)
+                    && statement_discards_result(test, row.line, statement, returns)
         })
 }
 
@@ -77,8 +80,6 @@ fn discards(
 /// `row`: it is that assertion's only owner call, the call's result is bound to
 /// a name the assertion mentions, or the test makes no other owner call. This
 /// is stricter than `!result_is_discarded`, which keeps every unclear call.
-/// Python evaluates a failure message only when the assertion fails, so a call
-/// that only the message makes is not read.
 pub(super) fn strong_assertion_reads(
     row: &CallRow,
     owner: &PythonOwner,
@@ -110,23 +111,23 @@ pub(super) fn strong_assertion_reads(
             }
             names.sort();
             names.dedup();
-            let calls = |text: &str| owner_calls(text, &names).len();
+            let calls = |text: &str| {
+                names
+                    .iter()
+                    .flat_map(|name| text.match_indices(name.as_str()).map(move |at| (name, at)))
+                    .filter(|(name, (at, _))| {
+                        let before = text[..*at].chars().next_back();
+                        !before.is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+                            && text[at + name.len()..].trim_start().starts_with('(')
+                    })
+                    .count()
+            };
             let holds_the_row = |assertion: &PythonAssertion| {
                 let lines = assertion.text.lines().count().max(1);
                 assertion.line == row.line && first_line(&assertion.text) == first_line(statement)
                     || (assertion.line..assertion.line + lines).contains(&row.line)
                         && assertion.text.contains(statement.trim())
             };
-            if test.assertions.iter().any(|assertion| {
-                let (tested, message) = without_message(&assertion.text);
-                let tested = owner_calls(tested, &names);
-                holds_the_row(assertion)
-                    && owner_calls(message, &names)
-                        .iter()
-                        .any(|call| !tested.contains(call))
-            }) {
-                return false;
-            }
             let body = test.body_text.split_once(':').map_or("", |(_, body)| body);
             let bound = statement
                 .split_once('=')
@@ -142,7 +143,7 @@ pub(super) fn strong_assertion_reads(
                     .iter()
                     .filter(|assertion| is_strong(assertion))
                     .any(|assertion| {
-                        let tested = without_message(&assertion.text).0;
+                        let tested = without_message(&assertion.text);
                         if holds_the_row(assertion) {
                             calls(tested) == 1 || compares_every_operand(&assertion.text)
                         } else {
@@ -151,39 +152,15 @@ pub(super) fn strong_assertion_reads(
                                     if calls(tested) == 0 {
                                         mentions_word(tested, name)
                                     } else {
-                                        compares_name(&assertion.text, name)
+                                        assertion.line > row.line
+                                            && binds_only_the_call(statement, name, &names)
+                                            && mentioned_only_by(test, name, row, assertion)
+                                            && compares_name(&assertion.text, name)
                                     }
                                 })
                         }
                     })
         })
-}
-
-/// The owner calls in `text`, each from its name to its closing parenthesis.
-fn owner_calls<'a>(text: &'a str, names: &[String]) -> Vec<&'a str> {
-    let mut found = Vec::new();
-    for name in names {
-        for (at, _) in text.match_indices(name.as_str()) {
-            let before = text[..at].chars().next_back();
-            let after = at + name.len();
-            if before.is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
-                || !text[after..].trim_start().starts_with('(')
-            {
-                continue;
-            }
-            let mut depth = 0usize;
-            let end = text[after..].char_indices().find_map(|(offset, ch)| {
-                match ch {
-                    '(' => depth += 1,
-                    ')' => depth = depth.saturating_sub(1),
-                    _ => return None,
-                }
-                (depth == 0).then_some(after + offset + 1)
-            });
-            found.push(&text[at..end.unwrap_or(text.len())]);
-        }
-    }
-    found
 }
 
 /// The one `assert` the text holds, or None.
@@ -197,12 +174,64 @@ fn sole_assert(text: &str) -> Option<StmtAssert> {
     }
 }
 
-/// An assertion's text up to its failure message, and the message.
-fn without_message(text: &str) -> (&str, &str) {
+/// An assertion's text up to its failure message.
+fn without_message(text: &str) -> &str {
     let text = text.trim();
     sole_assert(text)
-        .and_then(|assertion| text.split_at_checked(usize::from(assertion.msg?.range().start())))
-        .unwrap_or((text, ""))
+        .and_then(|assertion| text.get(..usize::from(assertion.msg?.range().start())))
+        .unwrap_or(text)
+}
+
+/// Whether the call is made only by an assertion's failure message.
+fn in_a_failure_message(test: &PythonTest, row: &CallRow) -> bool {
+    let Some(call) = row.call_start else {
+        return false;
+    };
+    test.assertions.iter().any(|assertion| {
+        assertion.source_range.is_some_and(|range| {
+            let (start, end) = (usize::from(range.start()), usize::from(range.end()));
+            (start..end).contains(&call)
+                && test
+                    .body_text
+                    .get(start..end)
+                    .is_some_and(|text| call - start >= without_message(text).len())
+        })
+    })
+}
+
+/// Whether the statement is `name = pick(...)` and nothing else.
+fn binds_only_the_call(statement: &str, name: &str, owner_names: &[String]) -> bool {
+    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<call-row>"), statement.trim())
+    else {
+        return false;
+    };
+    let [Stmt::Assign(assign)] = module.body.as_slice() else {
+        return false;
+    };
+    let is_owner = |found: &str| owner_names.iter().any(|name| name == found);
+    matches!(assign.targets.as_slice(), [Expr::Name(target)] if target.id.as_str() == name)
+        && matches!(assign.value.as_ref(), Expr::Call(call) if match call.func.as_ref() {
+            Expr::Name(callee) => is_owner(callee.id.as_str()),
+            Expr::Attribute(callee) => is_owner(callee.attr.as_str()),
+            _ => false,
+        })
+}
+
+/// Whether no line but the call's and the assertion's own mentions `name`, so
+/// that nothing binds or changes it in between.
+fn mentioned_only_by(
+    test: &PythonTest,
+    name: &str,
+    row: &CallRow,
+    assertion: &PythonAssertion,
+) -> bool {
+    let lines = assertion.text.lines().count().max(1);
+    test.body_text.lines().enumerate().all(|(offset, text)| {
+        let line = test.line + offset;
+        line == row.line
+            || (assertion.line..assertion.line + lines).contains(&line)
+            || !mentions_word(text, name)
+    })
 }
 
 fn and_operands(assertion: &StmtAssert) -> &[Expr] {
@@ -212,15 +241,18 @@ fn and_operands(assertion: &StmtAssert) -> &[Expr] {
     }
 }
 
-/// Whether one `and` operand of the `assert` compares `name` itself for
-/// equality.
+/// Whether one `and` operand of the `assert` compares `name` itself with a
+/// constant for equality.
 fn compares_name(text: &str, name: &str) -> bool {
     let is_name = |side: &Expr| matches!(side, Expr::Name(found) if found.id.as_str() == name);
     sole_assert(text.trim()).is_some_and(|assertion| {
         and_operands(&assertion).iter().any(|operand| {
             matches!(operand, Expr::Compare(comparison)
-                if matches!(comparison.ops.as_slice(), [CmpOp::Eq])
-                    && is_name(&comparison.left) != comparison.comparators.iter().any(is_name))
+            if matches!(comparison.ops.as_slice(), [CmpOp::Eq])
+                && comparison.comparators.iter().any(|right| {
+                    is_name(&comparison.left) && matches!(right, Expr::Constant(_))
+                        || matches!(comparison.left.as_ref(), Expr::Constant(_)) && is_name(right)
+                }))
         })
     })
 }

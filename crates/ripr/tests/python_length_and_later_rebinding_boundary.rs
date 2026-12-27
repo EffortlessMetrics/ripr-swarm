@@ -1133,6 +1133,17 @@ fn a_call_no_exact_check_reads_is_no_witness_beside_an_unread_call() -> Result<(
             "    assert pick(5) == \"big\", f\"got {pick(5)}\"\n    assert pick(*args) == \"none\"",
             "exposed",
         ),
+        // A message that names the owner takes nothing from the call it is for.
+        (
+            "",
+            "    assert pick(5) == \"big\", \"pick(n) is wrong at 5\"\n    assert pick(*args) == \"none\"",
+            "exposed",
+        ),
+        (
+            "",
+            "    assert pick(5) == \"big\", pick(6)\n    assert pick(*args) == \"none\"",
+            "exposed",
+        ),
         // An imported alias is the same owner.
         (
             aliased,
@@ -1155,6 +1166,22 @@ fn a_call_no_exact_check_reads_is_no_witness_beside_an_unread_call() -> Result<(
             "    got = pick(5)\n    assert got and pick(*args) == \"none\"",
             "weakly_exposed",
         ),
+        // Compared with itself, bound again, or not the bare result.
+        (
+            "",
+            "    got = pick(5)\n    assert got == got and pick(*args) == \"none\"",
+            "weakly_exposed",
+        ),
+        (
+            "",
+            "    got = pick(5)\n    got = \"big\"\n    assert got == \"big\" and pick(*args) == \"none\"",
+            "weakly_exposed",
+        ),
+        (
+            "",
+            "    got = len(pick(5)) > 0\n    assert got == True and pick(*args) == \"none\"",
+            "weakly_exposed",
+        ),
     ] {
         let tests = format!("{import}def test_pick():\n{args}{body}\n\n");
         let found = finding(
@@ -1164,6 +1191,20 @@ fn a_call_no_exact_check_reads_is_no_witness_beside_an_unread_call() -> Result<(
             &tests,
         )?;
         assert_eq!(class(&found), expected, "{body}: {}", missing(&found));
+    }
+    // The same when the reader sees every call.
+    for check in [
+        "assert pick(None) == \"none\", pick(5)",
+        "assert pick(None) == \"none\", (\n        pick(5)\n    )",
+    ] {
+        let tests = format!("def test_pick():\n    {check}\n\n");
+        let found = finding(
+            source,
+            "    if flag and value > 5:",
+            "    if flag and value >= 5:",
+            &tests,
+        )?;
+        assert_eq!(class(&found), "weakly_exposed", "{check}");
     }
     Ok(())
 }

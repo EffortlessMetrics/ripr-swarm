@@ -219,6 +219,7 @@ pub(super) fn witnesses(
                 elements: Default::default(),
                 dict_keys: Default::default(),
                 lengths: Default::default(),
+                call_start: None,
             };
             let old_outcome = outcome(owner, &old_source, &old_raises, &row, &before.body, 0);
             let new_outcome = outcome(owner, &new_source, &new_raises, &row, &after.body, 0);

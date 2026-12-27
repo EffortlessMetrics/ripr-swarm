@@ -2501,6 +2501,9 @@ pub(super) struct CallRow {
     /// The item count of each owner parameter bound to a list or tuple
     /// display, whatever its items are (`length_boundary.rs`, #20255).
     pub(super) lengths: BTreeMap<String, usize>,
+    /// Where the call's arguments start in the test's body text, for a call
+    /// written there.
+    pub(super) call_start: Option<usize>,
 }
 
 /// Owner calls from related tests whose strongest assertion is strong: the
@@ -2772,6 +2775,7 @@ fn candidate_call_rows(
                             elements,
                             dict_keys,
                             lengths,
+                            call_start,
                         });
                     }
                     continue;
@@ -2842,6 +2846,7 @@ fn candidate_call_rows(
                                 &case_arguments,
                                 (index, case),
                             );
+                            row.call_start = call_start;
                             for (parameter, argname) in &measured {
                                 row.lengths.extend(
                                     case.get(argname)
@@ -2861,6 +2866,7 @@ fn candidate_call_rows(
                         elements: elements.clone(),
                         dict_keys: dict_keys.clone(),
                         lengths: lengths.clone(),
+                        call_start,
                     })),
                 }
             }
@@ -3303,6 +3309,7 @@ fn parametrize_case_row(
         elements,
         dict_keys,
         lengths: lengths.clone(),
+        call_start: None,
     }
 }
 
