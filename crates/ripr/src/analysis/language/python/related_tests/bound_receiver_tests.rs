@@ -83,6 +83,10 @@ fn an_unrebound_class_name_keeps_the_receiver_bound() -> Result<(), String> {
     assert_eq!(bound_locals_after("")?, vec!["v".to_string()]);
     let sibling = "class Other:\n    def bump_pre(self, token):\n        return 1\n";
     assert_eq!(bound_locals_after(sibling)?, vec!["v".to_string()]);
+    // A docstring that names the class is no write, also in a module that
+    // writes some namespace (#21329).
+    let docstring = "import sys\n\nsetattr(sys, \"flag\", 1)\n\n\ndef helper():\n    \"\"\"The Version is built here.\"\"\"  # noqa\n";
+    assert_eq!(bound_locals_after(docstring)?, vec!["v".to_string()]);
     Ok(())
 }
 
@@ -128,6 +132,8 @@ fn a_rebound_class_name_binds_no_receiver() -> Result<(), String> {
         "Version = lambda *args: None\n",
         "def Version():\n    return None\n",
         "globals()[\"Version\"] = dict\n",
+        "import sys\n\nsetattr(\n    sys.modules[__name__],\n    \"Version\",\n    dict,\n)\n",
+        "exec(\n    \"Version = dict\"\n)\n",
         "ver.Version = dict\n",
         "from os.path import *\n",
         "class Other:\n    pass\n\n(Version := Other)\n",

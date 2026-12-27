@@ -142,8 +142,11 @@ marker (`Cargo.toml`, `package.json`, `tsconfig.json`, `jsconfig.json` or their
 sources), whose subdirectories (at most three levels, skipping environment,
 cache, build and hidden directories) hold a `pyproject.toml`, `setup.py`,
 `setup.cfg` or `pytest.ini` is a Python monorepo root (#13618). `doctor` then
-detects Python, so a Rust-only manifest check is out of scope. The not-enabled
-Python advisory carries the package list as the typed `nested_packages` field,
+detects Python, so a Rust-only manifest check is out of scope. Unless an
+`enabled` list says otherwise, such a root also turns the Python adapter on, so
+`ripr check` at the top reads every package and its tests together, and
+`ripr first-pr` accepts the same root (#20828). When the list leaves Python
+out, the not-enabled Python advisory carries the package list as the typed `nested_packages` field,
 and the human note suggests `ripr check --root <package>` for the package that
 contains a changed file, as an absolute, shell-quoted path. That run reads
 only the chosen package's tests, so the note says the other packages' tests are
@@ -211,6 +214,20 @@ each collected receipt are persisted before later outcome assertions; a partial
 transcript remains observational evidence, not proof that all controls ran.
 Outside GitHub Actions, absent GitHub identifiers use a unique fixture filename,
 including in other CI environments; this does not create a GitHub artifact receipt.
+
+### Unparsed unchanged test files
+
+A test file outside the diff that the Python or TypeScript/JavaScript parser
+refuses contributes no tests (#21360). When its text calls the owner of a
+classified finding (`fee(` or `.fee(`, not a `def` or `function`
+declaration), the adapter emits one `language_scope_unsupported` limitation,
+detail prefix `unchanged_test_file_unparsed`, naming the file and the
+parser's reason; the outcome becomes `partial_with_limitations`. A broken test
+file that calls no finding's owner, and a broken production file outside the
+diff, change nothing. Classes and exit codes do not change. This mirrors the
+Rust `rust_lexical_test_index_partial` rule. The call check is textual: it can
+name a file whose call belongs to a different function of the same name, which
+only costs completeness, never a credit.
 
 ### Three honesty cases
 
@@ -402,6 +419,8 @@ line as printed, runs `ripr config validate`, and reruns the check),
 
 ## Test Mapping
 
+- `crates/ripr/tests/python_nested_packages_default_on.rs::packages_below_a_bare_root_are_read_together`
+- `crates/ripr/tests/python_nested_packages_default_on.rs::a_claimed_root_or_an_explicit_list_keeps_python_off`
 - `crates/ripr/tests/python_nested_packages_root_hint.rs::the_single_package_root_hint_says_sibling_package_tests_are_not_read`
 - `crates/ripr/tests/python_nested_packages_root_hint.rs::changes_in_two_packages_name_both_and_offer_no_single_root`
 - `crates/ripr/tests/preview_language_diff_reads_no_rust.rs::json_agent_and_pilot_agree_on_single_nested_package_root`

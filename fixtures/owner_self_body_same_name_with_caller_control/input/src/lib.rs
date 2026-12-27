@@ -31,3 +31,6 @@ mod tests {
         assert_eq!(other(9), 5);
     }
 }
+
+// Named without a call, so `peek` may be run from a place ripr does not see.
+pub const PEEK: fn(&Wrapper) -> u32 = Wrapper::peek;
