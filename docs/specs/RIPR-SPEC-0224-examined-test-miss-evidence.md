@@ -879,8 +879,12 @@ projects the same choice instead of the test's strongest assertion overall
 5. When an edit replaces only the thrown error, both versions throw for the
    same inputs, so a check that nothing is thrown passes on both. Its row
    reads `assertion_not_observing`, and a test that sees the error is named
-   before it. An added throw, or a check with an argument
-   (`.not.toThrow("a")`), keeps `weak_assertion`.
+   before it. This needs a check whose callback only calls the owner by
+   name, and an owner that is one plain function with no `try`, promise
+   handler or nested function: a `catch` between the two can compare the
+   message, and then the check does see the edit. Without that, for an added
+   throw, or for a check with an argument (`.not.toThrow("a")`), the row
+   keeps `weak_assertion`.
 
 Exposure verdicts and the aggregate strongest-family result are unchanged:
 the classifier already reads the same rule. Owner-level candidate ordering

@@ -287,6 +287,7 @@ mod prototype_methods;
 mod prototype_methods_tests;
 #[cfg(test)]
 mod reexport_boundary_witness_tests;
+mod uncaught_throw;
 mod value_hiding_guard;
 mod vitest_config_selection;
 pub(crate) use package::detect_framework_for_root;
