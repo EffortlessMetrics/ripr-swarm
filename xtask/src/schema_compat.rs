@@ -137,6 +137,9 @@ fn strip_annotations(value: &Value) -> Value {
                 .filter(|(key, _)| !ANNOTATIONS.contains(&key.as_str()))
                 .map(|(key, value)| {
                     let value = match value {
+                        // `const` and `enum` hold instance data, not nested
+                        // schemas: an object value's `description` key is data.
+                        payload if matches!(key.as_str(), "const" | "enum") => payload.clone(),
                         Value::Object(names) if NAME_MAPS.contains(&key.as_str()) => Value::Object(
                             names
                                 .iter()
@@ -250,6 +253,16 @@ fn supported_additive_arm(schema: &Value, remaining_depth: usize) -> bool {
 }
 
 fn compare(old: &Value, new: &Value, path: &str, out: &mut Vec<String>) {
+    compare_in_context(old, new, path, out, false);
+}
+
+fn compare_in_context(
+    old: &Value,
+    new: &Value,
+    path: &str,
+    out: &mut Vec<String>,
+    in_one_of: bool,
+) {
     // Boolean schemas: `true` accepts everything, `false` nothing.
     match (old, new) {
         (Value::Bool(true), _) | (_, Value::Bool(true)) if old != new => {
@@ -266,7 +279,10 @@ fn compare(old: &Value, new: &Value, path: &str, out: &mut Vec<String>) {
             return;
         }
     }
-    if adds_any_of_alternatives(old, new) {
+    // Inside a `oneOf`, a widened arm may overlap a sibling and make a value
+    // that used to match exactly one arm match two. The retained-arm proof is
+    // local to the schema position, so it is not enough in that context.
+    if !in_one_of && adds_any_of_alternatives(old, new) {
         return;
     }
     let (Some(old), Some(new)) = (old.as_object(), new.as_object()) else {
@@ -330,11 +346,12 @@ fn compare(old: &Value, new: &Value, path: &str, out: &mut Vec<String>) {
         let new_props = new.get("properties").and_then(Value::as_object);
         for (name, old_schema) in old_props {
             match new_props.and_then(|props| props.get(name)) {
-                Some(new_schema) => compare(
+                Some(new_schema) => compare_in_context(
                     old_schema,
                     new_schema,
                     &format!("{path}/properties/{name}"),
                     out,
+                    in_one_of,
                 ),
                 None => out.push(format!("{path}: property `{name}` removed")),
             }
@@ -349,7 +366,13 @@ fn compare(old: &Value, new: &Value, path: &str, out: &mut Vec<String>) {
             out.push(format!("{path}: additionalProperties closed"));
         }
         (Some(o), Some(n)) if o.is_object() && n.is_object() => {
-            compare(o, n, &format!("{path}/additionalProperties"), out);
+            compare_in_context(
+                o,
+                n,
+                &format!("{path}/additionalProperties"),
+                out,
+                in_one_of,
+            );
         }
         _ if accepts_everything(old_extra) && !accepts_everything(new_extra) => {
             out.push(format!("{path}: additionalProperties constrained"));
@@ -367,12 +390,15 @@ fn compare(old: &Value, new: &Value, path: &str, out: &mut Vec<String>) {
                 continue;
             }
             match old_extra {
-                Some(extra @ Value::Object(_)) if !accepts_everything(Some(extra)) => compare(
-                    extra,
-                    new_schema,
-                    &format!("{path}/properties/{name}"),
-                    out,
-                ),
+                Some(extra @ Value::Object(_)) if !accepts_everything(Some(extra)) => {
+                    compare_in_context(
+                        extra,
+                        new_schema,
+                        &format!("{path}/properties/{name}"),
+                        out,
+                        in_one_of,
+                    )
+                }
                 _ if accepts_everything(Some(new_schema)) => {}
                 _ => out.push(format!(
                     "{path}: property `{name}` added with constraints to an object that accepted extra properties"
@@ -383,7 +409,7 @@ fn compare(old: &Value, new: &Value, path: &str, out: &mut Vec<String>) {
 
     // items.
     match (old.get("items"), new.get("items")) {
-        (Some(o), Some(n)) => compare(o, n, &format!("{path}/items"), out),
+        (Some(o), Some(n)) => compare_in_context(o, n, &format!("{path}/items"), out, in_one_of),
         (None, Some(_)) => out.push(format!("{path}: items constraint added")),
         _ => {}
     }
@@ -445,7 +471,13 @@ fn compare(old: &Value, new: &Value, path: &str, out: &mut Vec<String>) {
                 ));
             }
             for (index, (o, n)) in o.iter().zip(n).enumerate() {
-                compare(o, n, &format!("{path}/{key}/{index}"), out);
+                compare_in_context(
+                    o,
+                    n,
+                    &format!("{path}/{key}/{index}"),
+                    out,
+                    in_one_of || key == "oneOf",
+                );
             }
         } else if old.get(key).is_none()
             && let Some(alternatives) = new.get(key)
@@ -478,7 +510,7 @@ fn compare(old: &Value, new: &Value, path: &str, out: &mut Vec<String>) {
             ));
         }
         for (index, (o, n)) in o.iter().zip(n).enumerate() {
-            compare(o, n, &format!("{path}/allOf/{index}"), out);
+            compare_in_context(o, n, &format!("{path}/allOf/{index}"), out, in_one_of);
         }
     } else if old.get("allOf").is_none() && new.get("allOf").is_some() {
         out.push(format!("{path}: allOf constraint added"));
@@ -490,9 +522,13 @@ fn compare(old: &Value, new: &Value, path: &str, out: &mut Vec<String>) {
             let new_defs = new.get(key).and_then(Value::as_object);
             for (name, old_schema) in old_defs {
                 match new_defs.and_then(|defs| defs.get(name)) {
-                    Some(new_schema) => {
-                        compare(old_schema, new_schema, &format!("{path}/{key}/{name}"), out)
-                    }
+                    Some(new_schema) => compare_in_context(
+                        old_schema,
+                        new_schema,
+                        &format!("{path}/{key}/{name}"),
+                        out,
+                        in_one_of,
+                    ),
                     None => out.push(format!("{path}: definition `{name}` removed")),
                 }
             }
@@ -748,6 +784,35 @@ mod tests {
         ] {
             assert!(!compare(&row, narrowed.clone()).is_empty(), "{narrowed}");
         }
+
+        // `const` and `enum` payloads are instance data. Their object keys are
+        // not schema annotations, so changing them does not retain the old arm.
+        for (old, narrowed) in [
+            (
+                json!({"const": {"description": "old"}}),
+                json!({"anyOf": [{"const": {"description": "new"}}, {"type": "integer"}]}),
+            ),
+            (
+                json!({"enum": [{"description": "old"}]}),
+                json!({"anyOf": [{"enum": [{"description": "new"}]}, {"type": "integer"}]}),
+            ),
+        ] {
+            assert!(!compare(&old, narrowed.clone()).is_empty(), "{narrowed}");
+        }
+
+        // Inside an enclosing `oneOf`, even a retained arm cannot prove the
+        // edit safe: a widened arm may overlap a sibling and make a formerly
+        // valid value match two alternatives.
+        let row = json!({"$ref": "#/$defs/row"});
+        let index = json!({"type": "integer", "minimum": 0});
+        let enclosed_old = json!({"oneOf": [row.clone(), index.clone()]});
+        let enclosed_new = json!({"oneOf": [
+            {"anyOf": [row, {"type": "integer", "minimum": 0}]},
+            index
+        ]});
+        let mut out = Vec::new();
+        super::compare(&enclosed_old, &enclosed_new, "#", &mut out);
+        assert!(!out.is_empty(), "overlapping oneOf widening accepted");
     }
 
     #[test]

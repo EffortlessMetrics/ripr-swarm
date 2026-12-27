@@ -991,17 +991,23 @@ fn terse_indexes_rows_only_when_their_table_pays_for_itself() -> Result<(), Stri
 fn terse_codes_flow_sink_text_and_repair_card_guidance_without_coding_routes() -> Result<(), String>
 {
     // #13673: explanatory flow-sink and repair-card strings repeat across
-    // findings. Commands, file names and identifiers are routes and stay
-    // verbatim even when the same string repeats.
+    // findings. Commands, file names, identifiers, discriminator expressions
+    // and assertion drafts stay verbatim even when the same string repeats.
     let guidance = "The changed branch can silently accept a boundary input because no assertion checks the returned value.";
+    // The literal E0001 flow-sink text reserves E0001, so the first legend
+    // entry is E0002. Using E0002 as a source-derived discriminator proves
+    // that field stays literal even when the same string is a legend code.
+    let discriminator = "E0002";
+    let assertion = "expect(discountedTotal(10000)).toBe(expected)";
+    let suggested = "Assert the returned value equals the expected value for the changed inputs.";
     let command = "python -m pytest tests/test_boundary.py -q";
     let card = serde_json::json!({
         "changed_behavior": guidance,
-        "missing_discriminator": guidance,
+        "missing_discriminator": discriminator,
         "current_test_evidence": guidance,
         "recommended_test_shape": guidance,
-        "suggested_assertion": guidance,
-        "assertion_shape": guidance,
+        "suggested_assertion": suggested,
+        "assertion_shape": assertion,
         "receipt": {"guidance": guidance},
         "stop_conditions": [guidance],
         "limits": [guidance],
@@ -1051,9 +1057,22 @@ fn terse_codes_flow_sink_text_and_repair_card_guidance_without_coding_routes() -
         "a literal E0001 flow-sink string reserves that code: {terse}"
     );
     assert_eq!(legend.get(code).map(String::as_str), Some(guidance));
+    assert_eq!(
+        code, discriminator,
+        "the collision case is load-bearing: one string is both a legend code and a literal discriminator"
+    );
     assert_eq!(python_card["receipt"]["guidance"], code);
     assert_eq!(python_card["stop_conditions"][0], code);
-    assert_eq!(typescript_card["assertion_shape"], code);
+    assert_eq!(python_card["missing_discriminator"], discriminator);
+    assert_eq!(python_card["suggested_assertion"], suggested);
+    assert_eq!(typescript_card["missing_discriminator"], discriminator);
+    assert_eq!(typescript_card["assertion_shape"], assertion);
+    assert!(
+        !legend
+            .values()
+            .any(|text| { [discriminator, assertion, suggested].contains(&text.as_str()) }),
+        "machine-actionable inputs are not legend prose: {terse}"
+    );
     assert_eq!(terse[FLOW_SINK_TABLE_KEY][0]["text"], code);
     assert_eq!(terse["findings"][0]["flow_sinks"][0], 0);
     assert_eq!(terse["findings"][1]["flow_sinks"][0], 0);
@@ -1084,8 +1103,10 @@ fn terse_codes_flow_sink_text_and_repair_card_guidance_without_coding_routes() -
     assert_eq!(restored, full["findings"]);
 
     // The production decoder gives the same document. The literal `E0001` is
-    // source text without a legend entry and stays as written; the same shape
-    // in a repair instruction is an unresolved reference and is refused.
+    // source text without a legend entry and stays as written; the literal
+    // discriminator `E0002` also stays as written even though explanatory
+    // guidance uses that code. Removing the legend entry is still refused
+    // through the coded explanatory surfaces.
     let mut document = terse.clone();
     restore_terse_document(&mut document)?;
     assert_eq!(document, full);

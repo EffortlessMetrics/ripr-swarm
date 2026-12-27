@@ -307,13 +307,10 @@ const OBSERVED_VALUE_TABLE: &str = "observed_value_table";
 const FLOW_SINK_TABLE: &str = "flow_sink_table";
 const STAGES: [&str; 5] = ["reach", "infect", "propagate", "observe", "discriminate"];
 const REPAIR_CARDS: [&str; 2] = ["python_repair_card", "typescript_repair_packet"];
-const REPAIR_CARD_TEXT_FIELDS: [&str; 6] = [
+const REPAIR_CARD_TEXT_FIELDS: [&str; 3] = [
     "changed_behavior",
     "current_test_evidence",
-    "missing_discriminator",
     "recommended_test_shape",
-    "suggested_assertion",
-    "assertion_shape",
 ];
 const REPAIR_CARD_TEXT_ARRAYS: [&str; 3] = ["stop_conditions", "limits", "must_not_change"];
 

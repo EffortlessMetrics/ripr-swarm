@@ -85,16 +85,14 @@ const FLOW_SINK_TABLE_KEY: &str = "flow_sink_table";
 const FLOW_SINK_TEXT: &str = "text";
 
 /// Repair-card surfaces whose repeated explanatory strings are coded (#13673).
-/// Identifiers, commands, file names, enum-like states and verification
-/// commands stay verbatim: an agent reads those as routes, not prose.
+/// Identifiers, commands, file names, enum-like states, verification commands,
+/// discriminator expressions and assertion drafts stay verbatim: an agent
+/// reads those as routes or machine-actionable test inputs, not prose.
 const REPAIR_CARDS: [&str; 2] = ["python_repair_card", "typescript_repair_packet"];
-const REPAIR_CARD_TEXT_FIELDS: [&str; 6] = [
+const REPAIR_CARD_TEXT_FIELDS: [&str; 3] = [
     "changed_behavior",
     "current_test_evidence",
-    "missing_discriminator",
     "recommended_test_shape",
-    "suggested_assertion",
-    "assertion_shape",
 ];
 const REPAIR_CARD_TEXT_ARRAYS: [&str; 3] = ["stop_conditions", "limits", "must_not_change"];
 

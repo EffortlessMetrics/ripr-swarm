@@ -235,7 +235,7 @@ changed `pattern`, or `uniqueItems`; closing or constraining
 accepted extra properties; a changed `const`; fewer `anyOf`/`oneOf`
 alternatives (compared by position, so reordering counts), an added `oneOf`
 alternative (it may overlap an existing one), or more `allOf` conjuncts; and any other keyword whose non-annotation content changed.
-Widening edits pass (an `anyOf` that keeps the old schema as one alternative is one), as does a new property on an object with
+Widening edits pass (an `anyOf` that keeps the old schema as one alternative is one outside an enclosing `oneOf`; inside one the gate fails closed because the widened arm may overlap a sibling), as does a new property on an object with
 `additionalProperties: false`, `const` widening to an `enum` that contains it,
 a dropped `pattern`, and annotation-only edits (`description`, `title`,
 `examples`, ...) at any depth. A new root `anyOf` also passes when one properties-only alternative
@@ -336,7 +336,7 @@ terse document rewrites repeated content. Exactly what differs:
 | Related-test row cores (#13673) | every finding's `related_tests` rows repeat the same test's `name`, `file`, `line`, `oracle`, `oracle_kind` and `oracle_strength` | a core that appears in two or more rows is emitted once in the document-level `related_test_table`; each row that used it omits those fields and carries `table_row`, the zero-based table index, next to its per-finding `relation_reason`, `relation_confidence`, `miss` and `why`. A core seen once stays verbatim. `table_row` is a reference only when `related_test_table` is present: if any producer row already has a `table_row` key, nothing is hoisted |
 | Observed-value rows (#13673) | exact observed-value object rows repeat within or across findings inside `activation.observed_values` | an exact object row repeated at least twice moves to the document-level `observed_value_table` when the index encoding is byte-profitable. Each use becomes that row's zero-based integer index; rows seen once stay inline as objects. The same index form may appear in the compatibility `observed_values` field while that field remains present |
 | Flow-sink rows and text (#13673) | exact flow-sink objects and their prose `text` repeat within or across findings | a repeated exact object row moves to `flow_sink_table` under the same profitable-index rule; repeated `flow_sinks[].text` strings are legend-coded whether the row is inline or tabled. Repetition already removed by exact-row indexing does not by itself justify a legend entry. `kind`, `line` and other structured fields are never legend-coded |
-| Repair-card prose (#13673) | `python_repair_card` and `typescript_repair_packet` repeat explanatory guidance across findings | repeated strings in `changed_behavior`, `current_test_evidence`, `missing_discriminator`, `recommended_test_shape`, `suggested_assertion`, `assertion_shape`, `receipt.guidance`, `stop_conditions`, `limits` and `must_not_change` are legend-coded under the same admission rule. Identifiers, routes, file names, enum-like states and verification commands stay verbatim |
+| Repair-card prose (#13673) | `python_repair_card` and `typescript_repair_packet` repeat explanatory guidance across findings | repeated strings in `changed_behavior`, `current_test_evidence`, `recommended_test_shape`, `receipt.guidance`, `stop_conditions`, `limits` and `must_not_change` are legend-coded under the same admission rule. Identifiers, routes, file names, enum-like states, verification commands, discriminator expressions and assertion drafts stay verbatim |
 | `evidence_legend` | absent | code → full template, emitted only when useful, in first-appearance order; codes avoid literal values on coded surfaces |
 | `finding_routes` | present when the CLI has navigation, the subject is not a candidate tree (#11976) and at least one finding is emitted (each finding's `explain_command`, `stub_command` and `repair` route) | not emitted; the profile keeps per-finding commands out of the token budget. Run `ripr explain <id>` or read the routes from `json` when an agent needs them. This is the one top-level member terse does not carry, and it is not listed in `dropped_aliases` because it is not an alias of another field. `canonical_next_action.stop.repair_route` is likewise absent from terse |
 | Next-action alias | both keys emitted | `suggested_next_action` is omitted only when its value equals `recommended_next_step` and is at least 24 UTF-8 bytes; the alias is listed once in `dropped_aliases` |
@@ -378,13 +378,17 @@ Guarantees and limits, stated precisely:
   (each through `--check-output`) and `ripr outcome` restore a terse file by
   these rules before reading it, so they report the same text as for `json`.
   They refuse a table index without a row, and a code without a legend entry in
-  ripr's own prose or repair-card fields. In `assertion_texts`,
-  `related_tests[].oracle` and `flow_sinks[].text`, which quote source, such a
-  string may be the original literal and stays as written.
+  ripr's own prose or a coded explanatory repair-card field. In
+  `assertion_texts`, `related_tests[].oracle` and `flow_sinks[].text`, which
+  quote source, such a string may be the original literal and stays as written.
+  Repair-card discriminator expressions and assertion drafts are likewise
+  source- or test-shaped inputs rather than coded prose, so they stay as
+  written even when they look like a legend code.
 - What terse does *not* rewrite: findings, verdicts and structured values
   outside the documented coded or indexed surfaces stay inline. In repair
-  cards in particular, identifiers, routes, file names, enum-like states and
-  verification commands stay verbatim even when repeated. (`ripr` stage
+  cards in particular, identifiers, routes, file names, enum-like states,
+  verification commands, discriminator expressions and assertion drafts stay
+  verbatim even when repeated. (`ripr` stage
   summaries joined the coded surfaces in #13673: on a four-finding
   `dtolnay/semver` diff each long stage summary appeared in `ripr` and again
   in `evidence`. Related-test `oracle` and `why` strings followed: on the

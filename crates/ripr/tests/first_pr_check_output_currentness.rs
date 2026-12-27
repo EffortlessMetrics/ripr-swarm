@@ -1257,9 +1257,33 @@ fn terse_ledger_matches_json(typescript: bool, card: &str, field: &str) -> Resul
 
     // The fixture reaches the coded instruction, or the comparison is empty.
     let mut document: Value = serde_json::from_slice(&terse).map_err(|e| e.to_string())?;
-    let coded = document["findings"][0][card][field]
+    // Machine-actionable discriminator expressions and assertion drafts stay
+    // literal in the real packets; only explanatory guidance is coded.
+    let machine_fields: &[&str] = if typescript {
+        &["missing_discriminator", "assertion_shape"]
+    } else {
+        &["missing_discriminator", "suggested_assertion"]
+    };
+    for machine_field in machine_fields {
+        if let Some(text) = document["findings"][0][card][machine_field].as_str() {
+            assert!(
+                !(text.len() == 5
+                    && text.starts_with('E')
+                    && text[1..].chars().all(|ch| ch.is_ascii_digit())),
+                "{machine_field} was legend-coded: {text}"
+            );
+        }
+    }
+    let value = &document["findings"][0][card][field];
+    let coded = value
         .as_str()
-        .ok_or_else(|| format!("first finding has no {field}"))?
+        .or_else(|| {
+            value
+                .as_array()
+                .and_then(|items| items.first())
+                .and_then(Value::as_str)
+        })
+        .ok_or_else(|| format!("first finding has no string in {field}"))?
         .to_string();
     assert!(
         document["evidence_legend"].get(&coded).is_some(),
@@ -1328,12 +1352,12 @@ fn terse_ledger_matches_json(typescript: bool, card: &str, field: &str) -> Resul
 #[test]
 #[cfg(feature = "lang-typescript")]
 fn typescript_gap_ledger_from_terse_equals_json() -> Result<(), String> {
-    terse_ledger_matches_json(true, "typescript_repair_packet", "assertion_shape")
+    terse_ledger_matches_json(true, "typescript_repair_packet", "must_not_change")
 }
 
 #[test]
 fn python_gap_ledger_from_terse_equals_json() -> Result<(), String> {
-    terse_ledger_matches_json(false, "python_repair_card", "suggested_assertion")
+    terse_ledger_matches_json(false, "python_repair_card", "recommended_test_shape")
 }
 
 #[test]
