@@ -699,6 +699,13 @@ impl FileCalls {
                         SyntaxKind::SOURCE_FILE | SyntaxKind::ITEM_LIST | SyntaxKind::MACRO_ITEMS
                     )
                 });
+            // #19630: a generic parameter named like a primitive (`fn
+            // fee<bool>`) is a declared type, not the primitive.
+            if let Some(param) = ast::TypeParam::cast(node.clone())
+                && let Some(name) = param.name()
+            {
+                types.insert(name.text().to_string());
+            }
             if let Some(function) = ast::Fn::cast(node.clone()) {
                 if let (Some(name), Some(body)) = (function.name(), function.body()) {
                     functions.push((name.text().to_string(), function, body));
