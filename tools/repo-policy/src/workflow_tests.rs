@@ -1614,10 +1614,13 @@ fn secret_and_write_token_workflows_have_no_unpinned_third_party_actions() -> Re
 fn workflow_level_contents_write_is_rejected_but_job_level_is_allowed() -> Result<(), String> {
     let text = repo_workflow("publish-extension.yml")?;
     assert!(workflow_level_write_permission_violations("p.yml", &text).is_empty());
-    assert!(
-        text.contains("\n    permissions:\n      contents: write\n"),
-        "attach-release-asset must keep its job-level write"
+    let job_level = text.replacen(
+        "    permissions:\n      contents: read\n",
+        "    permissions:\n      contents: write\n",
+        1,
     );
+    assert_ne!(job_level, text, "a job-level block must exist to mutate");
+    assert!(workflow_level_write_permission_violations("p.yml", &job_level).is_empty());
     let widened = text.replacen(
         "permissions:\n  contents: read\n",
         "permissions:\n  contents: write\n",
@@ -1895,7 +1898,8 @@ fn retired_major_is_rejected_when_a_sha_pin_comment_names_it() {
 }
 
 const PUBLISHED_COMPARE_STEP: &str = "Compare any published bytes for this version";
-const ATTACH_REQUIRE_STEP: &str = "Require the receipted VSIX before any Release write";
+const PROMOTE_STEP: &str = "Download the published VSIX and require the authorized bytes";
+const SERVER_RUN_STEP: &str = "Require the server run to be this candidate's";
 const PUBLISH_ONLY_WHEN_ABSENT: &str = "if: ${{ steps.published.outputs.state == 'absent' }}";
 
 /// The steps of one job, each starting at its `name:`/`uses:` key.
@@ -1998,53 +2002,107 @@ fn publish_duplicate_violations(text: &str, job: &str, pat: &str) -> Vec<String>
     violations
 }
 
-/// ripr#1646: the attach job checks its own subject before its Release write.
-fn attach_job_violations(text: &str) -> Vec<String> {
-    let block = job_block(text, "attach-release-asset");
-    let code = code_lines(&block);
+/// What only the release transaction may do to a GitHub Release, plus any
+/// write permission or credential that would let a job do it.
+fn release_write_violations(text: &str) -> Vec<String> {
+    let code = code_lines(text);
     let mut violations = Vec::new();
-    let needs = code
-        .lines()
-        .find_map(|line| line.strip_prefix("    needs: "))
-        .unwrap_or("");
-    for job in ["admit-dispatch", "verify-server-assets", "package"] {
-        if !needs.contains(job) {
-            violations.push(format!("attach-release-asset must need {job}"));
+    for line in code.lines() {
+        for command in ["upload", "create", "edit", "delete", "delete-asset"] {
+            if line.contains(&format!("gh release {command}")) {
+                violations.push(format!("writes the GitHub Release: `{}`", line.trim()));
+            }
+        }
+        if line.trim_end().ends_with(": write") || line.contains("write-all") {
+            violations.push(format!("holds a write permission: `{}`", line.trim()));
         }
     }
-    if code.contains("dist/*") {
-        violations.push("attach-release-asset globs dist".to_string());
+    violations
+}
+
+/// ripr#1646: the marketplace workflow promotes the VSIX the release
+/// transaction published. It never builds one or writes to the Release, and
+/// no publish job runs before the authorized bytes were checked.
+fn promoted_vsix_violations(text: &str) -> Vec<String> {
+    let mut violations = release_write_violations(text);
+    let code = code_lines(text);
+    for builder in [
+        "npm run package",
+        "npm run compile",
+        "release-bind-server-descriptor",
+        "vsce package",
+    ] {
+        if code.contains(builder) {
+            violations.push(format!("builds a VSIX with `{builder}`"));
+        }
     }
-    for line in step_execution_overrides(&code) {
-        violations.push(format!(
-            "attach-release-asset has a step execution override `{line}`"
-        ));
+    let package = code_lines(&job_block(text, "package"));
+    if !package.contains("\n    needs: verify-server-assets") {
+        violations.push("package must need verify-server-assets".to_string());
     }
-    let Some(upload_at) = code.find("gh release upload") else {
-        violations.push("attach-release-asset has no upload to guard".to_string());
-        return violations;
-    };
-    let before_upload = &code[..upload_at];
-    let require = named_step(before_upload, ATTACH_REQUIRE_STEP).unwrap_or("");
+    for line in step_execution_overrides(&package) {
+        violations.push(format!("package has a step execution override `{line}`"));
+    }
+    if !package.contains("EXPECTED_VSIX_SHA256: ${{ github.event.inputs.vsix_sha256 }}") {
+        violations.push("package must take the authorized VSIX digest input".to_string());
+    }
+    let promote = named_step(&package, PROMOTE_STEP).unwrap_or("");
     for (needle, what) in [
+        ("gh release download", "the published VSIX"),
         (
-            "MANIFEST_SHA256: ${{ github.event.inputs.manifest_sha256 }}",
-            "the receipted manifest digest input",
+            "echo \"${EXPECTED_VSIX_SHA256}  ${vsix}\" | sha256sum -c -",
+            "a VSIX digest check",
         ),
-        (
-            "EXPECTED_VSIX_SHA256: ${{ needs.package.outputs.vsix_sha256 }}",
-            "the package VSIX digest",
-        ),
-        ("sha256sum -c -", "a VSIX digest check"),
         (
             "grep -Fq \"$MANIFEST_SHA256\" serverDescriptor.js",
             "an embedded manifest digest check",
         ),
     ] {
-        if !require.contains(needle) {
-            violations.push(format!(
-                "attach-release-asset needs {what} before its Release write"
-            ));
+        if !promote.contains(needle) {
+            violations.push(format!("package needs {what}"));
+        }
+    }
+    for job in ["publish-vs-marketplace", "publish-open-vsx"] {
+        if !job_block(text, job).contains("\n    needs: package\n") {
+            violations.push(format!("{job} must need package"));
+        }
+    }
+    violations
+}
+
+/// ripr#1646: the VSIX builder keeps an artifact and can publish nothing.
+fn vsix_builder_violations(text: &str) -> Vec<String> {
+    let mut violations = release_write_violations(text);
+    let code = code_lines(text);
+    if code.contains("secrets.") {
+        violations.push("reads a secret".to_string());
+    }
+    for verb in ["vsce publish", "ovsx", "gh release", "cargo publish"] {
+        if code.contains(verb) {
+            violations.push(format!("names the publisher `{verb}`"));
+        }
+    }
+    let block = code_lines(&job_block(text, "build-vsix"));
+    for line in step_execution_overrides(&block) {
+        violations.push(format!("has a step execution override `{line}`"));
+    }
+    // Each step guards the next one, so the order is part of the contract.
+    let mut from = 0;
+    for needle in [
+        "[ \"$RUN_SHA\" = \"$SOURCE_SHA\" ]",
+        "name: Require the server run to be this candidate's",
+        "run-id: ${{ inputs.server_run_id }}",
+        "--manifest-sha256 \"$MANIFEST_SHA256\"",
+        "npm run package",
+        "cargo xtask vscode-verify-vsix",
+        "grep -Fq \"$MANIFEST_SHA256\"",
+        "name: ripr-release-vsix",
+    ] {
+        match block[from..].find(needle) {
+            Some(at) => from += at + needle.len(),
+            None => {
+                violations.push(format!("needs `{needle}` in order"));
+            }
         }
     }
     violations
@@ -2143,89 +2201,145 @@ fn publish_jobs_decide_duplicates_by_published_bytes_not_version() -> Result<(),
     Ok(())
 }
 
-#[test]
-fn attach_job_checks_the_receipted_vsix_before_its_release_write() -> Result<(), String> {
-    let text = repo_workflow("publish-extension.yml")?;
-    assert_eq!(attach_job_violations(&text), Vec::<String>::new());
-    let block = job_block(&text, "attach-release-asset");
-    let require = named_step(&block, ATTACH_REQUIRE_STEP)
-        .ok_or_else(|| "attach-release-asset has no require step".to_string())?;
-    let require_step = format!("      - {require}\n");
-    let without_require = block.replace(&require_step, "");
-    // The same check placed after the upload does not guard the write.
-    let require_after_upload = format!("{without_require}\n{require_step}");
-    for (label, mutated_block, expect) in [
-        (
-            "require step removed",
-            without_require.clone(),
-            "before its Release write",
-        ),
-        (
-            "require step moved after the upload",
-            require_after_upload,
-            "before its Release write",
-        ),
-        (
-            "manifest digest check dropped",
-            block.replace("grep -Fq \"$MANIFEST_SHA256\" serverDescriptor.js", "true"),
-            "embedded manifest digest check",
-        ),
-        (
-            "manifest digest input dropped",
-            block.replace(
-                "          MANIFEST_SHA256: ${{ github.event.inputs.manifest_sha256 }}\n",
-                "",
-            ),
-            "receipted manifest digest input",
-        ),
-        (
-            "VSIX digest check dropped",
-            block.replacen("| sha256sum -c -", "", 1),
-            "VSIX digest check",
-        ),
-        (
-            "glob upload restored",
-            block.replace("\"dist/$name\"", "dist/*.vsix"),
-            "globs dist",
-        ),
-        (
-            "guard step disabled",
-            block.replace(
-                &format!("      - name: {ATTACH_REQUIRE_STEP}\n"),
-                &format!("      - name: {ATTACH_REQUIRE_STEP}\n        if: ${{{{ false }}}}\n"),
-            ),
-            "step execution override",
-        ),
-        (
-            "guard step allowed to fail",
-            block.replace(
-                &format!("      - name: {ATTACH_REQUIRE_STEP}\n"),
-                &format!("      - name: {ATTACH_REQUIRE_STEP}\n        continue-on-error: true\n"),
-            ),
-            "step execution override",
-        ),
-        (
-            "upload runs after a failed guard",
-            block.replace(
-                "      - name: Attach VSIX to GitHub Release\n",
-                "      - name: Attach VSIX to GitHub Release\n        if: ${{ always() }}\n",
-            ),
-            "step execution override",
-        ),
-        (
-            "server asset verification no longer needed",
-            block.replace("verify-server-assets, ", ""),
-            "need verify-server-assets",
-        ),
-    ] {
-        assert_ne!(mutated_block, block, "{label} mutation must change the job");
-        let mutated = text.replace(&block, &mutated_block);
-        let violations = attach_job_violations(&mutated);
+fn assert_mutations_rejected(
+    text: &str,
+    violations: fn(&str) -> Vec<String>,
+    mutations: &[(&str, &str, &str, &str)],
+) {
+    assert_eq!(violations(text), Vec::<String>::new());
+    for (label, from, to, expect) in mutations {
+        let mutated = text.replacen(from, to, 1);
+        assert_ne!(mutated, text, "{label} mutation must change the workflow");
+        let found = violations(&mutated);
         assert!(
-            violations.iter().any(|v| v.contains(expect)),
-            "{label} must be rejected ({expect}); got {violations:?}"
+            found.iter().any(|v| v.contains(expect)),
+            "{label} must be rejected ({expect}); got {found:?}"
         );
     }
+}
+
+#[test]
+fn marketplace_workflow_promotes_the_released_vsix_and_never_writes_the_release()
+-> Result<(), String> {
+    let promote_header = format!("      - name: {PROMOTE_STEP}\n");
+    let disabled = format!("{promote_header}        if: ${{{{ false }}}}\n");
+    let tolerated = format!("{promote_header}        continue-on-error: true\n");
+    assert_mutations_rejected(
+        &repo_workflow("publish-extension.yml")?,
+        promoted_vsix_violations,
+        &[
+            (
+                "upload restored",
+                "          mkdir -p dist\n",
+                "          gh release upload \"v${version}\" dist/x.vsix\n",
+                "writes the GitHub Release",
+            ),
+            (
+                "write permission restored",
+                "    permissions:\n      contents: read\n",
+                "    permissions:\n      contents: write\n",
+                "write permission",
+            ),
+            (
+                "build restored",
+                "          cargo xtask vscode-verify-vsix",
+                "          npm run package\n          cargo xtask vscode-verify-vsix",
+                "builds a VSIX",
+            ),
+            (
+                "VSIX digest check dropped",
+                "          echo \"${EXPECTED_VSIX_SHA256}  ${vsix}\" | sha256sum -c -\n",
+                "",
+                "VSIX digest check",
+            ),
+            (
+                "manifest digest check dropped",
+                "grep -Fq \"$MANIFEST_SHA256\" serverDescriptor.js",
+                "true",
+                "embedded manifest digest check",
+            ),
+            (
+                "digest taken from elsewhere",
+                "EXPECTED_VSIX_SHA256: ${{ github.event.inputs.vsix_sha256 }}",
+                "EXPECTED_VSIX_SHA256: any",
+                "authorized VSIX digest input",
+            ),
+            (
+                "check disabled",
+                &promote_header,
+                &disabled,
+                "step execution override",
+            ),
+            (
+                "check allowed to fail",
+                &promote_header,
+                &tolerated,
+                "step execution override",
+            ),
+            (
+                "server assets not verified first",
+                "    needs: verify-server-assets\n",
+                "    needs: admit-dispatch\n",
+                "need verify-server-assets",
+            ),
+            (
+                "publish before the check",
+                "    needs: package\n",
+                "    needs: admit-dispatch\n",
+                "must need package",
+            ),
+        ],
+    );
+    Ok(())
+}
+
+#[test]
+fn vsix_builder_keeps_an_artifact_and_publishes_nothing() -> Result<(), String> {
+    let text = repo_workflow("release-vsix.yml")?;
+    let run_header = format!("      - name: {SERVER_RUN_STEP}\n");
+    let disabled = format!("{run_header}        if: ${{{{ false }}}}\n");
+    assert_mutations_rejected(
+        &text,
+        vsix_builder_violations,
+        &[
+            (
+                "write permission added",
+                "      actions: read\n",
+                "      actions: write\n",
+                "write permission",
+            ),
+            (
+                "release upload added",
+                "          npm run package\n",
+                "          npm run package\n          gh release upload v1 dist/x.vsix\n",
+                "writes the GitHub Release",
+            ),
+            (
+                "secret added",
+                "GH_TOKEN: ${{ github.token }}",
+                "GH_TOKEN: ${{ secrets.VSCE_PAT }}",
+                "reads a secret",
+            ),
+            (
+                "server run check disabled",
+                &run_header,
+                &disabled,
+                "step execution override",
+            ),
+            (
+                "digest binding dropped",
+                "--manifest-sha256 \"$MANIFEST_SHA256\"",
+                "",
+                "--manifest-sha256",
+            ),
+            (
+                "commit binding dropped",
+                "[ \"$RUN_SHA\" = \"$SOURCE_SHA\" ]",
+                "true",
+                "$RUN_SHA",
+            ),
+        ],
+    );
     Ok(())
 }
 
@@ -2270,6 +2384,25 @@ printf '%s' "$FAKE_STATUS"
 printf '%s' "$FAKE_DESCRIPTOR"
 "#;
 
+    /// Stand-in `gh`: `api` prints `FAKE_RUN`; `release download` writes
+    /// `FAKE_BODY` under the requested pattern, or fails when it is unset.
+    const FAKE_GH: &str = r#"#!/usr/bin/env bash
+if [ "$1" = api ]; then
+  printf '%s' "$FAKE_RUN"
+  exit 0
+fi
+[ "$1 $2" = "release download" ] || exit 9
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --pattern) pattern="$2"; shift ;;
+    --dir) dir="$2"; shift ;;
+  esac
+  shift
+done
+[ -n "${FAKE_BODY:-}" ] || exit 1
+printf '%s' "$FAKE_BODY" > "$dir/$pattern"
+"#;
+
     struct StepRun {
         success: bool,
         output: String,
@@ -2308,6 +2441,7 @@ printf '%s' "$FAKE_DESCRIPTOR"
         fs::create_dir_all(&bin).map_err(|err| format!("create {}: {err}", bin.display()))?;
         write_tool(&bin, crate::shell_fetch_tool_name(), FAKE_FETCH)?;
         write_tool(&bin, "unzip", FAKE_UNZIP)?;
+        write_tool(&bin, "gh", FAKE_GH)?;
         fs::write(dir.join("step.sh"), script).map_err(|err| format!("write step: {err}"))?;
         for (name, body) in files {
             let path = dir.join(name);
@@ -2424,57 +2558,96 @@ printf '%s' "$FAKE_DESCRIPTOR"
     }
 
     #[test]
-    fn attach_require_step_stops_before_the_write_on_any_mismatch() -> Result<(), String> {
+    fn promotion_stops_unless_the_released_vsix_is_the_authorized_one() -> Result<(), String> {
         let text = repo_workflow("publish-extension.yml")?;
-        let script = named_step_script(&text, "attach-release-asset", ATTACH_REQUIRE_STEP)?;
+        let script = named_step_script(&text, "package", PROMOTE_STEP)?;
         let descriptor = format!("exports.manifestSha256 = \"{MANIFEST_SHA256}\";");
-        let run = |label: &str, vsix: &str, manifest: &str, expected: &str, descriptor: &str| {
+        let run = |label: &str, released: &str, expected: &str, descriptor: &str| {
             run_step(
                 &script,
                 label,
-                &[("dist/ripr-0.11.0.vsix", vsix)],
+                &[],
                 &[
                     ("RAW_VERSION", "v0.11.0"),
-                    ("MANIFEST_SHA256", manifest),
+                    ("MANIFEST_SHA256", MANIFEST_SHA256),
                     ("EXPECTED_VSIX_SHA256", expected),
+                    ("FAKE_BODY", released),
                     ("FAKE_DESCRIPTOR", descriptor),
                 ],
             )
         };
-        let admitted = run("admitted", BODY, MANIFEST_SHA256, BODY_SHA256, &descriptor)?;
+        let admitted = run("admitted", BODY, BODY_SHA256, &descriptor)?;
         assert!(admitted.success, "{}", admitted.transcript);
-        for (label, vsix, manifest, expected, descriptor) in [
+        assert_eq!(admitted.output, format!("sha256={BODY_SHA256}\n"));
+        for (label, released, expected, descriptor, why) in [
+            (
+                "not-released",
+                "",
+                BODY_SHA256,
+                descriptor.as_str(),
+                "does not hold",
+            ),
             (
                 "other-vsix",
                 "other bytes",
-                MANIFEST_SHA256,
                 BODY_SHA256,
                 descriptor.as_str(),
+                "did NOT match",
             ),
+            ("no-digest", BODY, "", descriptor.as_str(), "sha256sum"),
             (
-                "no-manifest-digest",
+                "other-manifest",
                 BODY,
-                "",
-                BODY_SHA256,
-                descriptor.as_str(),
-            ),
-            (
-                "no-vsix-digest",
-                BODY,
-                MANIFEST_SHA256,
-                "",
-                descriptor.as_str(),
-            ),
-            (
-                "other-manifest-embedded",
-                BODY,
-                MANIFEST_SHA256,
                 BODY_SHA256,
                 "exports.manifestSha256 = \"bbbb\";",
+                "does not embed",
             ),
         ] {
-            let stopped = run(label, vsix, manifest, expected, descriptor)?;
+            let stopped = run(label, released, expected, descriptor)?;
             assert!(!stopped.success, "{label}: {}", stopped.transcript);
+            assert!(
+                stopped.transcript.contains(why),
+                "{label}: {}",
+                stopped.transcript
+            );
+            assert_eq!(stopped.output, "", "{label}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn vsix_builder_takes_only_this_candidates_successful_server_run() -> Result<(), String> {
+        let text = repo_workflow("release-vsix.yml")?;
+        let script = named_step_script(&text, "build-vsix", SERVER_RUN_STEP)?;
+        let head = "1".repeat(40);
+        let path = ".github/workflows/release-server-binaries.yml";
+        for (label, facts, admitted) in [
+            ("exact", [path, &head, "completed", "success"], true),
+            (
+                "other-workflow",
+                [".github/workflows/ci.yml", &head, "completed", "success"],
+                false,
+            ),
+            (
+                "other-commit",
+                [path, &"2".repeat(40), "completed", "success"],
+                false,
+            ),
+            ("running", [path, &head, "in_progress", ""], false),
+            ("failed", [path, &head, "completed", "failure"], false),
+        ] {
+            let result = run_step(
+                &script,
+                label,
+                &[],
+                &[
+                    ("SOURCE_SHA", &head),
+                    ("SERVER_RUN_ID", "42"),
+                    ("GITHUB_REPOSITORY", "EffortlessMetrics/ripr"),
+                    ("FAKE_RUN", &facts.join("\t")),
+                ],
+            )?;
+            assert_eq!(result.success, admitted, "{label}: {}", result.transcript);
         }
         Ok(())
     }
