@@ -62,9 +62,9 @@ bind:
   `not (X)`; the reason says each call satisfies at least one early-exit
   condition, since different calls may take different exits. Lines inside
   triple-quoted strings are not code and are never read as early exits. A
-  call that misses every exit, a non-terminating or nested-only `return`
-  body, a chained `elif`/`else`, and unreadable guards keep the existing
-  verdict.
+  call that misses every exit, a body that does not always leave, and
+  unreadable guards keep the existing verdict (nested and chained exits:
+  "Every statement form" below).
 - Enclosing exits (#17965): the same early-exit reading applies one level
   out at a time. An `if X:` exit that precedes the header of a block holding
   the changed line (an `if`, a loop, a `try` clause, a nested `def`) leaves
