@@ -125,6 +125,7 @@ pub(crate) fn witnesses(
 fn property_value_text(line: &str) -> Option<String> {
     let trimmed = line.trim();
     let (_, rest) = trimmed.split_once(':')?;
+    let rest = strip_trailing_line_comment(rest);
     let value = rest.trim().trim_end_matches(',').trim();
     if value.is_empty() {
         return None;
@@ -148,6 +149,7 @@ fn read_owner_source_text(root: &Path, owner: &TypeScriptOwner) -> Option<String
 fn field_key_from_line(line_text: &str) -> Option<String> {
     let trimmed = line_text.trim();
     let (key, rest) = trimmed.split_once(':')?;
+    let rest = strip_trailing_line_comment(rest);
     let key = key.trim().trim_matches('"').trim_matches('\'');
     if key.is_empty()
         || !key
@@ -424,10 +426,35 @@ fn owner_call_witnesses_sink(
 fn value_source_parts(text: &str) -> Option<(String, String)> {
     let text = text.trim().trim_end_matches(',');
     let (parameter, property) = text.split_once('.')?;
+    let parameter = parameter.trim_end_matches('?');
     if !is_plain_identifier(parameter) || !is_plain_identifier(property) {
         return None;
     }
     Some((parameter.to_string(), property.to_string()))
+}
+
+/// Drop a trailing `//` comment outside quotes (withholding credit only).
+fn strip_trailing_line_comment(line: &str) -> &str {
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut previous = '\0';
+    for (index, ch) in line.char_indices() {
+        if let Some(open) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == open {
+                quote = None;
+            }
+        } else if matches!(ch, '"' | '\'' | '`') {
+            quote = Some(ch);
+        } else if ch == '/' && previous == '/' {
+            return &line[..index.saturating_sub(1)];
+        }
+        previous = ch;
+    }
+    line
 }
 
 fn boolean_literal(text: &str) -> Option<bool> {
