@@ -107,15 +107,24 @@ pub(crate) fn spells_its_value(argument: &str) -> bool {
 const NAMED_CHECKS: usize = 3;
 
 /// The fact that counts the lines `sites` holding readable checks and gives the
-/// last few, from the last back: a follow-up test is usually the last one in
-/// its file, but any of them may be the one that notices the change.
+/// first few: `sites` comes closest test file first, and a file's last lines go
+/// first, since a follow-up test is usually added at the end. Any of them may
+/// be the one that notices the change.
 pub(crate) fn readable_checks_line(sites: &[String]) -> Option<String> {
     if sites.is_empty() {
         return None;
     }
-    let named: Vec<&str> = sites
+    let file = |site: &str| site.rsplit_once(':').map(|(file, _)| file.to_string());
+    let mut files = Vec::new();
+    for site in sites {
+        let file = file(site);
+        if !files.contains(&file) {
+            files.push(file);
+        }
+    }
+    let named: Vec<&str> = files
         .iter()
-        .rev()
+        .flat_map(|named| sites.iter().rev().filter(move |site| file(site) == *named))
         .take(NAMED_CHECKS)
         .map(String::as_str)
         .collect();

@@ -134,7 +134,7 @@ fn a_written_out_argument_holds_no_name_and_no_spread() {
 }
 
 #[test]
-fn the_readable_checks_are_counted_and_the_last_three_given() {
+fn the_readable_checks_are_counted_and_three_given() {
     let sites: Vec<String> = (1..=5)
         .map(|line| format!("test/a.test.ts:{line}"))
         .collect();
@@ -154,6 +154,12 @@ fn the_readable_checks_are_counted_and_the_last_three_given() {
             expected
         );
     }
+    // The closest file comes first and is not the one the limit drops.
+    let near_and_far = ["near.ts:3", "near.ts:4", "near.ts:5", "far.ts:3"].map(str::to_string);
+    assert_eq!(
+        readable_checks_line(&near_and_far).as_deref(),
+        Some("typescript_boundary_local_checks: 4 at near.ts:5, near.ts:4, near.ts:3")
+    );
 }
 
 #[test]

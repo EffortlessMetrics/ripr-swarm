@@ -841,8 +841,8 @@ boundary without changing the guards (#4104 E):
   When related exact assertions spell both the arguments of their owner call
   and their expected value, the finding lists
   `typescript_boundary_local_checks: <count> at <file>:<line>, ...` (#22023)
-  with the number of lines that hold one and the last three in file order,
-  from the last back. The safe next action then speaks
+  with the number of lines that hold one and up to three of them, closest
+  test file first and its last lines first. The safe next action then speaks
   of the related tests as a whole and lists these, instead of singling out a
   test whose input or expected value ripr cannot read (a spread, a variable).
   It asks to run the related tests on both versions before adding one. A
