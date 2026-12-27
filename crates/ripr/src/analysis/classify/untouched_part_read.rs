@@ -19,7 +19,7 @@
 //! No workspace type may act when dropped or stand for another one (`Deref`),
 //! and the changed line must be the owner's only one. The changed text must be
 //! known neither to panic nor to act later ([`is_plain`],
-//! [`fed_parts_are_inert`], [`may_have_large_input`]): such code shows in more
+//! [`fed_parts_are_inert`], [`ReturnedParts::may_have_large_input`]): such code shows in more
 //! than its own part. Anything this module cannot read keeps the previous
 //! answer.
 //! It narrows credit and never adds any.
@@ -1348,6 +1348,21 @@ fn feed(
                 .then(|| Some((resolved_type(&path, own_type), as_written())))?;
         }
         None => {
+            // `let size = |w, h| size(w, w);` hides the function `size`, and so
+            // does `use square as size;`.
+            let bound_here = value
+                .syntax()
+                .ancestors()
+                .last()?
+                .descendants()
+                .any(|node| {
+                    ast::IdentPat::cast(node)
+                        .and_then(|bound| bound.name())
+                        .is_some_and(|bound| bound.text() == name.as_str())
+                });
+            if bound_here || PartReadWorkspace::of(index).declared.contains_key(&name) {
+                return None;
+            }
             let mut declared = named(index, &name)
                 .filter(|function| function.impl_context == FunctionImplContext::Free);
             declared.next().filter(|_| declared.next().is_none())?

@@ -59,10 +59,19 @@ pub(in crate::analysis) use implicit_effect::{
 mod facade_reach;
 mod implicit_call;
 mod indirect_owner;
+mod judged_uses;
+mod sealed_assertion;
+mod unmoved_argument;
 mod unowned_literal;
 mod untouched_part_read;
 pub(in crate::analysis) use unowned_literal::withhold_unowned_literal_gap;
 pub(in crate::analysis) use untouched_part_read::ReturnedParts;
+
+// Equalities the diff itself lets hold on both versions (#21140, #20444).
+pub(in crate::analysis) use judged_uses::every_use_is_judged;
+pub(in crate::analysis) use sealed_assertion::compares_only_the_tests_own_values;
+pub(in crate::analysis) use unmoved_argument::CleanedArgument;
+
 mod infection;
 mod literal_assertion;
 pub(in crate::analysis) use literal_assertion::{
@@ -272,10 +281,10 @@ pub(in crate::analysis) use owner_pin::{
 };
 pub(in crate::analysis) use owner_shape::is_assertion_shaped_owner;
 pub(in crate::analysis) use owner_value_sink::{
-    OwnerValueFlow, bool_field_assertion, helper_ignores_its_argument,
+    OwnerValueFlow, bool_field_assertion, helper_answer, helper_ignores_its_argument,
     helper_tuple_projection_masks_kept_component, owner_field_value_flow,
     owner_record_read_masked_anywhere, owner_tuple_component_read_masked_anywhere,
-    same_file_super_glob, use_may_rebind_owner,
+    owner_value_masked_by_wrapping_helper, same_file_super_glob, use_may_rebind_owner,
 };
 pub(in crate::analysis) use pinned_shape::{
     withhold_pinned_shape_gap, withhold_result_collect_err_pin,
@@ -292,10 +301,9 @@ pub(in crate::analysis) use propagation_witness::{
     test_count_pins_pushed_collection, test_counts_pushed_collection_argument,
 };
 pub(in crate::analysis) use propagation_witness::{
-    changes_computed_whole_body_tail, changes_constant_owner_tail,
-    changes_sibling_direct_return_tail_probe, constant_tail_change_witness, constant_tail_witness,
-    early_return_literal_witness, fallible_literal_witness, format_tail_witness,
-    result_map_witness,
+    changes_constant_owner_tail, changes_sibling_direct_return_tail_probe,
+    constant_tail_change_witness, constant_tail_witness, early_return_literal_witness,
+    fallible_literal_witness, format_tail_witness, names_function_twice, result_map_witness,
 };
 pub(in crate::analysis) use reach::file_is_a_program_entry;
 #[cfg(test)]
@@ -348,11 +356,11 @@ pub(in crate::analysis) use reveal::{
     NO_ASSERTION_DISCRIMINATE_SUMMARY, NO_OBSERVING_ASSERTION_SUMMARY, oracle_crediting_relations,
 };
 pub(in crate::analysis) use reveal::{
-    NO_REACHABLE_TEST_DISCRIMINATE_SUMMARY, NO_REACHABLE_TEST_OBSERVE_SUMMARY,
+    MovedExpectations, RecordFieldLine, ReturnOracleAdmission, contains_as_whole_word,
+    owner_returns_record, predicate_initialized_field,
 };
 pub(in crate::analysis) use reveal::{
-    RecordFieldLine, ReturnOracleAdmission, contains_as_whole_word, owner_returns_record,
-    predicate_initialized_field,
+    NO_REACHABLE_TEST_DISCRIMINATE_SUMMARY, NO_REACHABLE_TEST_OBSERVE_SUMMARY,
 };
 pub(in crate::analysis) use reveal::{
     assertion_shares_only_constant_names, file_imports_foreign_callee_name_in_test_file,

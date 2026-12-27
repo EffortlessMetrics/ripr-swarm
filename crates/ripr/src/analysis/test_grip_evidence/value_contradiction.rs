@@ -2684,12 +2684,16 @@ fn let_pattern_binds_name(rest: &str, name: &str) -> bool {
 }
 
 /// How many whole-identifier occurrences of `name` the code of `text` holds:
-/// comment and string contents are erased first (#17956).
+/// comment and string contents are erased first (#17956), and so is what
+/// `stringify!` quotes, which never runs (#20189).
 fn code_name_tokens(text: &str, name: &str) -> usize {
-    count_name_tokens(
-        &crate::analysis::extract::mask_comments_and_strings(text),
-        name,
-    )
+    let masked = crate::analysis::extract::mask_comments_and_strings(text);
+    let quoted: usize = crate::analysis::extract::stringify_ranges(&masked)
+        .into_iter()
+        .filter_map(|range| masked.get(range))
+        .map(|tokens| count_name_tokens(tokens, name))
+        .sum();
+    count_name_tokens(&masked, name).saturating_sub(quoted)
 }
 
 /// How many whole-identifier occurrences of `name` the `text` holds.
@@ -3670,6 +3674,7 @@ mod call_wrapper_peel;
 mod const_argument;
 mod constructor_receiver;
 mod enum_cast_receiver;
+mod evaluated_std_call;
 mod file_shadow;
 #[cfg(test)]
 mod file_shadow_tests;
@@ -3677,6 +3682,7 @@ mod helper_call;
 mod item_receiver_change;
 pub(in crate::analysis) use constructor_receiver::ReceiverConstructors;
 pub(in crate::analysis) use enum_cast_receiver::ReceiverDiscriminants;
+pub(in crate::analysis) use evaluated_std_call::std_call_change_is_invisible;
 pub(in crate::analysis) use helper_call::FoldHelpers;
 mod let_bound_argument;
 mod literal_range_input;

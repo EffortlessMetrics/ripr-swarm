@@ -10,6 +10,7 @@ tests = [
   "crates/ripr/tests/untouched_part_read_22068.rs::a_mention_or_a_drop_that_may_show_the_change_keeps_the_credit",
   "crates/ripr/tests/untouched_part_read_22068.rs::a_shared_value_the_change_lets_go_keeps_the_credit",
   "crates/ripr/tests/untouched_part_read_22068.rs::a_part_fed_through_a_type_keeps_the_credit",
+  "crates/ripr/tests/untouched_part_read_22068.rs::a_part_built_by_another_item_of_a_functions_name_keeps_the_credit",
   "crates/ripr/tests/untouched_part_read_22068.rs::a_finding_on_a_comment_line_is_read_without_a_crash",
   "crates/ripr/tests/untouched_part_read_22068.rs::a_changed_part_that_may_panic_or_write_keeps_the_credit",
 ]

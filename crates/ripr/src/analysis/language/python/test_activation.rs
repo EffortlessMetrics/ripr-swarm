@@ -322,7 +322,8 @@ pub(super) fn only_bindings_mention(source: &str, statements: &[Stmt], name: &st
 /// Whether a fixture or setup hook `body` skips on every run before the test
 /// body could start (#17964): a direct statement of the body, ahead of any
 /// `yield`, `return` or `raise`, and after no earlier compound statement that
-/// can `return` or `yield`, that calls `pytest.skip`, `self.skipTest`
+/// can `return` or `yield`, that calls `pytest.skip`, `pytest.xfail` (it
+/// raises, so the body never runs), `self.skipTest`
 /// or `pytest.importorskip` of a module the interpreter may lack (bare,
 /// bound or returned), or raises `unittest.SkipTest`. A name the body itself
 /// takes as a parameter (`parameters`), or defines as a function that does
@@ -366,7 +367,7 @@ pub(super) fn body_skips_unconditionally(
             return false;
         };
         match resolve(value).as_deref() {
-            Some("pytest.skip" | "self.skipTest" | "cls.skipTest") => true,
+            Some("pytest.skip" | "pytest.xfail" | "self.skipTest" | "cls.skipTest") => true,
             Some("pytest.importorskip") => !imports_present_at_test_entry(call),
             _ => false,
         }

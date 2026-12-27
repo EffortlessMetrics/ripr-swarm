@@ -1567,6 +1567,7 @@ pub(super) fn collect_tests_from_statements(
                         &text_for_range(source, function.range),
                     ),
                     taken_exit,
+                    warning_may_fail: false,
                 });
             }
             Stmt::AsyncFunctionDef(function) if function.name.as_str().starts_with("test") => {
@@ -1763,6 +1764,7 @@ pub(super) fn collect_tests_from_statements(
                         &text_for_range(source, function.range),
                     ),
                     taken_exit,
+                    warning_may_fail: false,
                 });
             }
             Stmt::ClassDef(class) if local_classes.is_last_definition(class) => {

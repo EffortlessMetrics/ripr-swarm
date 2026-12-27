@@ -133,7 +133,8 @@ cannot be read as evidence for the new inputs.
 Hosted sharded form (#10507, hash layout #12777). On the GitHub-hosted route the same row runs as
 two `cargo nextest run --workspace --profile ci --partition hash:N/2` jobs in
 `rust-test-shards.yml`, started by `routed-rust.yml` in parallel with the hosted
-`rust-gates.yml` job (every other gate, doctests and PR evidence). The gates
+`rust-gates.yml` jobs: `Rust gates` (every other gate and doctests) and
+`PR evidence` (#20606). The gates
 job is called with `test-shards: 2`, so its own `rust-tests` step is skipped, the
 single `if: inputs.test-shards == 1` condition `xtask/src/product_gate_plan.rs` allows on
 that row. The self-hosted routes keep the unpartitioned step in their gates job.
@@ -214,7 +215,8 @@ schedule another test suite.
 Each named step exposes its own timing and outcome in the Actions job view and
 workflow-jobs API. `Write gate summary` runs with `always()` and records the
 workflow commit, subject head, run/attempt, route, and the actual outcomes for
-the executed producers plus PR evidence. Dependency, process and network share
+the executed producers. `Write PR evidence summary` does the same in the PR
+evidence job for the evidence and its schema rows. Dependency, process and network share
 `precommit`'s outcome; leaf reports retain diagnostics. Non-PR evidence skips.
 Skipped, cancelled and missing outcomes never count as success. A lost runner
 can prevent a summary; the summary is not independent execution proof.

@@ -549,6 +549,59 @@ fn lists() {
     Ok(())
 }
 
+/// A closure or an import hides the free function of its name and mixes the
+/// inputs.
+#[test]
+fn a_part_built_by_another_item_of_a_functions_name_keeps_the_credit() -> Result<(), String> {
+    let suite = "use demo::*;
+
+#[test]
+fn squares() {
+    assert_eq!(squared(&size(5, 2)).high, size(1, 10).high);
+}
+";
+    for hides in [
+        "let size = |wide: i64, high: i64| size(wide, if high > 0 { wide } else { high });",
+        "use squares::square as size;",
+    ] {
+        let lib = format!(
+            "pub struct Size {{
+    pub wide: i64,
+    pub high: i64,
+}}
+
+pub fn size(wide: i64, high: i64) -> Size {{
+    Size {{ wide, high }}
+}}
+
+pub mod squares {{
+    pub fn square(wide: i64, high: i64) -> super::Size {{
+        super::Size {{ wide, high: if high > 0 {{ wide }} else {{ high }} }}
+    }}
+}}
+
+pub fn squared(from: &Size) -> Size {{
+    {hides}
+    size(from.wide * 2, from.high)
+}}
+"
+        );
+        let found = findings(
+            &lib,
+            Some(("tests/sizes.rs", suite)),
+            "size(from.wide * 3",
+            "size(from.wide * 2",
+        )?;
+        if found
+            .iter()
+            .all(|finding| finding.class != ExposureClass::Exposed)
+        {
+            return Err(format!("{hides}: the height shows the change: {found:?}"));
+        }
+    }
+    Ok(())
+}
+
 /// A deleted line leaves its finding on a line that may hold only a comment.
 #[test]
 fn a_finding_on_a_comment_line_is_read_without_a_crash() -> Result<(), String> {
