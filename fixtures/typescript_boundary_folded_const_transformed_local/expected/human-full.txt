@@ -57,7 +57,7 @@ Evidence
   - related test test/format.test.ts:3 format uses strong exact value oracle: expect(...).toBe(...); unconfirmed: the preview adapter could not confirm that this assertion observes the changed behavior
 
 Weakness
-  - Related tests reach `formatShort` with a strong oracle, but no strong assertion observes a `formatShort(...)` call at the changed predicate boundary `msAbs == h`; inputs on one side of the boundary do not discriminate the changed comparison
+  - Related tests reach `formatShort` with a strong oracle, but the changed predicate boundary `msAbs == h` reads `msAbs`, which `formatShort` sets itself; ripr does not follow it back to a call argument, so it cannot say whether a test reaches that boundary
   - missing discriminator msAbs == h: changed TypeScript equality-boundary at line 7 lacks a concrete preview discriminator
 
 TypeScript preview card (advisory)
@@ -86,7 +86,7 @@ TypeScript repair packet (advisory)
   next capability needed: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints
 
 Next step
-  TypeScript preview advisory: add or strengthen a focused assertion for the missing check `msAbs == h`; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available
+  TypeScript preview advisory: `formatShort` sets `msAbs` itself, so ripr cannot tell which input makes `msAbs == h` true at the changed line. Check whether an existing test already uses such an input; if none does, add one with an exact assertion on the result. Confirm it by running the test against the old and the new code: ripr may keep reporting this change after that test is added. No repair packet is emitted
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_boundary_folded_const_transformed_local/input --diff <cwd>/fixtures/typescript_boundary_folded_const_transformed_local/diff.patch --mode fast probe:src_format.ts:typescript_preview:e9153425

@@ -20,6 +20,7 @@ pub(crate) use separator::separator_only_lines;
 pub(crate) use source::{reconstruct_old_lines_with_origins, reconstruct_old_source};
 pub mod records;
 
+pub(crate) use load::WORKING_TREE_PROBE_DEADLINE;
 #[cfg(test)]
 pub(crate) use load::bare_repository_message;
 pub(crate) use load::editor_root_remedies;
@@ -46,7 +47,7 @@ pub use load::{
     probe_working_tree_tracked_changes_within, resolve_base_commit, resolve_default_base_commit,
     resolve_effective_base, working_tree_has_tracked_changes,
 };
-pub(crate) use parse::parse_unified_diff_with_metadata;
+pub(crate) use parse::{ParsedDiff, parse_unified_diff_with_metadata};
 
 #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
 pub(crate) use model::lines_look_alike;

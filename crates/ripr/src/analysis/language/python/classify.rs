@@ -215,9 +215,10 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// a class statement over builtin exceptions, never an alias of a builtin
     /// (`exception_variant::imported_raise_class_distinct`, #15356 residual).
     pub(super) imported_raise_class_distinct: bool,
-    /// This owner's loop header changed in a multi-line diff. Without an
-    /// isolated old-body witness, sibling edits cannot borrow oracle credit.
-    pub(super) compound_loop_edit: bool,
+    /// What a multi-line diff does to this owner's loop headers. Without an
+    /// isolated old-body witness, sibling edits cannot borrow oracle credit
+    /// from a replaced header.
+    pub(super) loop_edit: super::range_activation::LoopEdit,
     /// The changed line is a deleted decorator of the function owner it is
     /// classified for (`deleted_lines::decorated_owner`, #18097).
     pub(super) removed_decorator: bool,
@@ -537,6 +538,31 @@ pub(super) fn classify_change_for_owner_with_value_origins<'a>(
     mut value_origins: Option<&mut crate::value_origins::ValueOrigins>,
     mut related: Option<&mut RelatedCandidateMemo<'a>>,
 ) -> Option<Finding> {
+    // Beside an added or moved loop, a strong oracle still observes the line,
+    // but the changed iteration leaves a gap undecided (#21212).
+    if no_behavior.loop_edit == super::range_activation::LoopEdit::AddedOrMoved {
+        let mut recorded = crate::value_origins::ValueOrigins::default();
+        let ordinary = classify_change_for_owner_with_value_origins(
+            site.clone(),
+            line_text,
+            old_line_text,
+            owners,
+            all_tests,
+            PythonNoBehaviorContext {
+                loop_edit: super::range_activation::LoopEdit::None,
+                ..no_behavior
+            },
+            owner_source,
+            Some(&mut recorded),
+            related.as_deref_mut(),
+        )?;
+        if ordinary.class == ExposureClass::Exposed {
+            if let Some(real) = value_origins {
+                real.extend(recorded);
+            }
+            return Some(ordinary);
+        }
+    }
     let mut scratch = value_origins
         .as_deref()
         .map(|_| crate::value_origins::ValueOrigins::default());
@@ -1570,7 +1596,7 @@ fn classify_change_for_owner_inner<'a>(
             line_text,
             old_line_text,
             no_behavior.sole_line_replacement,
-            no_behavior.compound_loop_edit,
+            no_behavior.loop_edit,
         )
     })
     // A pinned lambda body edit or dataclass default edit is read by the
@@ -2459,6 +2485,10 @@ fn classify_change_for_owner_inner<'a>(
             })
         })
         .flatten();
+    // An undecided loop or `match` exit names no input, so it gives way to a
+    // message-pin reading, which names the missing check (#20142).
+    let guarded_arm_gap =
+        guarded_arm_gap.filter(|gap| message_pin_gap.is_none() || !gap.passage_not_established());
     // Class-attribute text gate (#15294): a changed class-body string constant
     // is exposed only when a related assertion carries a literal that the old
     // text accepts and the new text rejects. A non-string value (#16009) is
@@ -3182,7 +3212,12 @@ fn classify_change_for_owner_inner<'a>(
         // changed line never executes under an observed input and the oracle
         // cannot discriminate a line it never runs (#7392).
         guarded_arm_downgraded = true;
-        let message = if gap.chained_receiver {
+        let message = if gap.passage_not_established() {
+            format!(
+                "A strong Python oracle reaches `{}`, but {}; whether any observed input runs the changed line is not established (observation_unverified).",
+                owner.name, gap.reason,
+            )
+        } else if gap.chained_receiver {
             format!(
                 "A strong Python oracle reaches `{}`, but every strong assertion reads its result only through a further method call, and that method does not return the edited state directly, so the edited value is not observed (observation_unverified). {}.",
                 owner.name, gap.reason,
@@ -3655,9 +3690,21 @@ fn classify_change_for_owner_inner<'a>(
         } else if guarded_arm_downgraded
             && guarded_arm_gap
                 .as_ref()
+                .is_some_and(|gap| gap.no_input_runs && gap.discriminator.is_empty())
+        {
+            "Related tests reach the changed owner, but it is left before the changed line on every input.".to_string()
+        } else if guarded_arm_downgraded
+            && guarded_arm_gap
+                .as_ref()
                 .is_some_and(|gap| gap.no_input_runs)
         {
             "Related tests reach the changed owner, but the changed line sits in a clause that runs under no input.".to_string()
+        } else if guarded_arm_downgraded
+            && guarded_arm_gap
+                .as_ref()
+                .is_some_and(|gap| gap.passage_not_established())
+        {
+            "Related tests reach the changed owner, but no strong related test input is shown to get past an earlier exit.".to_string()
         } else if guarded_arm_downgraded && other_route.is_some() {
             "Every direct call of the changed owner in a strong related test fails the guarding arm; another test may run the changed line with inputs that are not read.".to_string()
         } else if guarded_arm_downgraded {
@@ -3841,6 +3888,8 @@ fn classify_change_for_owner_inner<'a>(
             guarded_arm_gap
                 .as_ref()
                 .filter(|_| other_route.is_none())
+                // No input is invented where none can be named (#20142).
+                .filter(|gap| !gap.discriminator.is_empty())
                 .map(|gap| {
                     MissingDiscriminatorFact::equality_spelled(
                         gap.discriminator.clone(),

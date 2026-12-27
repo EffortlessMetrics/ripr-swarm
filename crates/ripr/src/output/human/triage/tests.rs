@@ -110,7 +110,7 @@ pub(super) fn test_finding(id: &str) -> Finding {
     }
 }
 
-fn test_output(findings: Vec<Finding>) -> CheckOutput {
+pub(super) fn test_output(findings: Vec<Finding>) -> CheckOutput {
     CheckOutput {
         value_origins: Default::default(),
         harness_projections: Vec::new(),
