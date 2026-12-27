@@ -107,6 +107,8 @@ mod repair_card_digest;
     )
 )]
 mod repair_guidance;
+
+mod path_text;
 // Test-only shared helpers (#3742); never part of the library surface.
 #[cfg(test)]
 pub(crate) mod testing;

@@ -1,0 +1,13 @@
+# Registers rule 17's runtime skips (#21749) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/runtime_skip_tests.rs::a_skip_reached_through_the_test_context_keeps_reach_without_credit",
+  "crates/ripr/src/analysis/language/typescript/tests/runtime_skip_tests.rs::a_name_that_is_not_the_running_tests_skip_keeps_the_assertion",
+  "crates/ripr/src/analysis/language/typescript/tests/runtime_skip_tests.rs::a_runner_skip_in_the_body_keeps_reach_without_credit",
+  "crates/ripr/src/analysis/language/typescript/tests/runtime_skip_tests.rs::a_skipping_setup_hook_takes_the_credit_of_its_suite_only",
+  "crates/ripr/src/analysis/language/typescript/tests/runtime_skip_tests.rs::a_table_that_may_hold_no_row_supplies_no_oracle",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/runtime_skip.rs",
+]

@@ -188,7 +188,13 @@ fn strict(setup: &str) -> bool {
         observed_tokens: Vec::new(),
         ok_value_observed: None,
     };
-    super::name_is_direct_owner_result("x", "own", &oracle, &test)
+    super::name_is_direct_owner_result(
+        "x",
+        "own",
+        &oracle,
+        &test,
+        super::BindingReach::DirectOwnerCall,
+    )
 }
 
 /// The same, with the assertion sharing its line with `prefix`.
@@ -204,7 +210,13 @@ fn strict_same_line(setup: &str, prefix: &str) -> bool {
         observed_tokens: Vec::new(),
         ok_value_observed: None,
     };
-    super::name_is_direct_owner_result("x", "own", &oracle, &test)
+    super::name_is_direct_owner_result(
+        "x",
+        "own",
+        &oracle,
+        &test,
+        super::BindingReach::DirectOwnerCall,
+    )
 }
 
 #[test]
@@ -556,7 +568,8 @@ fn a_generated_sweep_of_binder_shapes_and_placements_withholds_credit() {
                             None => text,
                         };
                         match reach {
-                            super::BindingReach::DirectOwnerCall => {
+                            super::BindingReach::DirectOwnerCall
+                            | super::BindingReach::WholeOwnerCall => {
                                 blank_literals_and_comments(&text)
                             }
                             super::BindingReach::OwnerCallInInitializer
@@ -794,4 +807,50 @@ fn a_macro_defined_in_the_test_withholds_credit() {
 #[test]
 fn lifetimes_and_numeric_suffixes_are_not_locals() {
     assert_eq!(super::free_identifiers("f::<'x>(0xFF, 1e5, x)"), ["x"]);
+}
+
+#[test]
+fn whole_json_value_reads_value_endings_and_collections_of_whole_results() {
+    let bound = |name: &str| name == "c";
+    for (operand, whole) in [
+        ("own(2)", true),
+        ("own(2).unwrap()", true),
+        ("own(2).expect(\"ok\")", true),
+        ("c.expect(\"ok\")", true),
+        ("own(2).expect(\"ok\") % 2", false),
+        ("own(2).expect(\"ok\", 1)", false),
+        ("own(2)?", true),
+        ("own(2).clone()", true),
+        ("own(2).await?", true),
+        ("&(own(2).unwrap())", true),
+        ("c.unwrap()", true),
+        ("c?", true),
+        ("vec![own(2), own(3)]", true),
+        ("vec![c, 1]", true),
+        ("[own(2), true]", true),
+        ("(own(2), c)", true),
+        ("c.items", true),
+        ("own(2).items", true),
+        ("c.0.items", true),
+        ("c.unwrap().items", true),
+        ("c.items % 2", false),
+        ("c.items.len()", false),
+        ("d.items", false),
+        ("(own(2) % 2).items", false),
+        ("own(2).unwrap() % 2", false),
+        ("own(2).len()", false),
+        ("c.is_some()", false),
+        ("vec![1, 2]", false),
+        ("(own(2) % 2, 1)", false),
+        ("vec![c.to_string()]", false),
+        ("vec![own(2)][0]", false),
+        ("d.unwrap()", false),
+        ("other(own(2))", false),
+    ] {
+        assert_eq!(
+            super::whole_json_value(operand, "own", &bound),
+            whole,
+            "{operand}"
+        );
+    }
 }

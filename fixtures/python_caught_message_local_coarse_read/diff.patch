@@ -1,0 +1,10 @@
+diff --git a/checks.py b/checks.py
+index c15fed3..6bf4ff8 100644
+--- a/checks.py
++++ b/checks.py
+@@ -1,4 +1,4 @@
+ def check(amount):
+     if amount < 0:
+-        raise ValueError("amount is negative")
++        raise ValueError("amount must not be negative")
+     return amount

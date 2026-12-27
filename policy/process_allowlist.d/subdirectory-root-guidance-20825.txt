@@ -1,0 +1,2 @@
+crates/ripr/tests/subdirectory_root_guidance.rs|Command::new|1|doctor-census-tests|#20825: one helper runs `git init/add/commit` and the built CLI `ripr check/doctor/init` inside an isolated temporary project to prove that no message selects a root inside a Cargo package and that each printed command analyzes the change. No shell, network, descendants, or user-repository mutation.
+crates/ripr/tests/subdirectory_root_guidance.rs|use std::process::Command|1|doctor-census-tests|#20825: the import for that single spawn site, kept beside the row above.

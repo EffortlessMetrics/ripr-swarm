@@ -1,0 +1,10 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,4 +1,4 @@
+ pub fn owner(a: u32) -> Result<u32, u32> {
+-    if a > 5 { return Err(1); }
+-    Ok(a + 1)
++    if a > 20 { return Err(1); }
++    Ok(a - 1)
+ }

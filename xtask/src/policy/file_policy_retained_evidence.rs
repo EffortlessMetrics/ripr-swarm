@@ -135,13 +135,10 @@ pub(crate) fn validate_packet_coverage_report(report: &str, host: &str) -> Resul
             ));
         }
     }
+    let native_selector = format!("`{}`", super::file_policy::PACKET_NATIVE_COMMAND);
     let native = report
         .lines()
-        .find(|line| {
-            line.ends_with(
-                "`cargo test -p ripr --locked --offline --test portable_consumer_packet`",
-            )
-        })
+        .find(|line| line.ends_with(&native_selector))
         .ok_or("native packet coverage is absent from the policy report")?;
     if packet_coverage_selected_count(common)? < 2 {
         return Err(format!(
@@ -171,10 +168,7 @@ pub(crate) fn validate_packet_coverage_report(report: &str, host: &str) -> Resul
                     "Unix native packet selector was not retained: {native}"
                 ));
             }
-            for subject in [
-                "native_packet_analyzes_a_boundary_gap_without_path_or_compiler_fallback",
-                "native_packet_pilot_consumes_the_summary_artifact",
-            ] {
+            for subject in super::file_policy::PACKET_NATIVE_SUBJECTS {
                 if !native_tests.contains(&subject) {
                     return Err(format!(
                         "Unix native packet subject missing: {subject}: {native}"
@@ -263,8 +257,8 @@ mod tests {
         } else {
             concat!(
                 "applicable; selected=2; tests=[",
-                "native_packet_analyzes_a_boundary_gap_without_path_or_compiler_fallback, ",
-                "native_packet_pilot_consumes_the_summary_artifact]",
+                "portable_consumer_packet::native_packet_analyzes_a_boundary_gap_without_path_or_compiler_fallback, ",
+                "portable_consumer_packet::native_packet_pilot_consumes_the_summary_artifact]",
             )
             .to_string()
         };
@@ -276,7 +270,7 @@ mod tests {
                 "portable_consumer::tests::packet_digest_matches_the_producer_formula]; ",
                 "`cargo test -p xtask --bin xtask --locked --offline portable_consumer`\n",
                 "- line 1; host={host}; declared=unix; {native}; ",
-                "`cargo test -p ripr --locked --offline --test portable_consumer_packet`\n",
+                "`cargo test -p ripr --locked --offline --test suite_n_p portable_consumer_packet::`\n",
             ),
             host = host,
             native = native,
@@ -360,7 +354,7 @@ mod tests {
                     "declared=unix; not_applicable;",
                 ),
                 report.replace(
-                    "native_packet_pilot_consumes_the_summary_artifact",
+                    "portable_consumer_packet::native_packet_pilot_consumes_the_summary_artifact",
                     "neighbor",
                 ),
             ] {

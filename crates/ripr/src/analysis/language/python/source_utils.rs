@@ -25,6 +25,9 @@ pub(super) struct SourceText<'a> {
     /// The names this file binds to `unittest.mock.ANY`, scanned once on
     /// first use (#17967).
     wildcard_bindings: std::cell::OnceCell<WildcardBindings>,
+    /// The names an expected value may use, scanned once on first use
+    /// (#20586).
+    expected_value_names: std::cell::OnceCell<super::oracles::follows_error::ExpectedValueNames>,
 }
 
 /// The spellings that reach `unittest.mock.ANY` in one test file: bare names
@@ -61,6 +64,7 @@ impl<'a> SourceText<'a> {
             trusted_exception_names: std::cell::OnceCell::new(),
             suppress_bindings: std::cell::OnceCell::new(),
             wildcard_bindings: std::cell::OnceCell::new(),
+            expected_value_names: std::cell::OnceCell::new(),
         }
     }
 
@@ -108,6 +112,14 @@ impl SourceText<'_> {
         scan: impl FnOnce(&str) -> WildcardBindings,
     ) -> &WildcardBindings {
         self.wildcard_bindings.get_or_init(|| scan(self.text))
+    }
+
+    /// Computed by `scan` on the first call and reused after.
+    pub(super) fn expected_value_names(
+        &self,
+        scan: impl FnOnce(&str) -> super::oracles::follows_error::ExpectedValueNames,
+    ) -> &super::oracles::follows_error::ExpectedValueNames {
+        self.expected_value_names.get_or_init(|| scan(self.text))
     }
 
     /// Computed by `scan` on the first call and reused after.
