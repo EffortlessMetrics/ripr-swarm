@@ -422,17 +422,23 @@ fn a_helper_whose_type_name_may_be_taken_is_not_credited() -> Result<(), String>
         &[("src/h.rs", &module(import)), ("tests/answer.rs", TEST)],
     )?;
     assert_ne!(repo.class()?, ExposureClass::Exposed);
-    // A child module of the crate's own name takes the path.
-    let beside = module(
-        "mod factory_receiver {\n    pub use std::time::Duration;\n}\nuse factory_receiver::Duration;\n",
-    );
-    let repo = TempRepo::create_named(
-        "src/lib.rs",
-        &as_duration,
-        "pub mod h;\n",
-        &[("src/h.rs", &beside), ("tests/answer.rs", TEST)],
-    )?;
-    assert_ne!(repo.class()?, ExposureClass::Exposed);
+    // Inside the crate, its own name can only be a module: a child, or an
+    // imported one.
+    let std_twin = "mod factory_receiver {\n    pub use std::time::Duration;\n}\n";
+    for uses in [
+        format!("{std_twin}use factory_receiver::Duration;\n"),
+        format!(
+            "mod outer {{\n    pub {std_twin}}}\nuse self::outer::factory_receiver;\nuse factory_receiver::Duration;\n"
+        ),
+    ] {
+        let repo = TempRepo::create_named(
+            "src/lib.rs",
+            &as_duration,
+            "pub mod h;\n",
+            &[("src/h.rs", &module(&uses)), ("tests/answer.rs", TEST)],
+        )?;
+        assert_ne!(repo.class()?, ExposureClass::Exposed, "{uses}");
+    }
     Ok(())
 }
 

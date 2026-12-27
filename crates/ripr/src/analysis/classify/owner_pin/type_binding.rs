@@ -261,8 +261,9 @@ impl NameWalk<'_> {
     }
 
     /// The module a `use` path's leading segments name, by the shared path walk
-    /// rooted in the declaration's crate. Inside the library its own crate name
-    /// is no path root, so a module of that name takes the path: it refuses.
+    /// rooted in the declaration's crate. A crate's own name is no path root
+    /// inside that crate, so there it can only be a module: it refuses, as it
+    /// does in another crate that has a module or an import of the name.
     fn used_module(
         self,
         first: &str,
@@ -279,11 +280,25 @@ impl NameWalk<'_> {
             && walk.krate_root_names_owner_crate(first, context.file, context.source, self.index)
         {
             let root = composed_root(context.file, self.index);
-            let holds = |file: &Path, stack: &[String]| {
-                FreeOwnerBinding::local_module_child(file, stack, first, self.index, self.syntax)
-                    .is_some()
-            };
-            if holds(context.file, context.stack) || holds(&root, &[]) {
+            let imported = self
+                .syntax
+                .file_scopes(self.index, context.file)
+                .is_none_or(|scopes| {
+                    scopes
+                        .scope_with_stack(context.stack)
+                        .is_none_or(|scope| !partition_name_uses(&scope.uses, first).0.is_empty())
+                });
+            if imported
+                || root == composed_root(&self.declaration.file, self.index)
+                || FreeOwnerBinding::local_module_child(
+                    context.file,
+                    context.stack,
+                    first,
+                    self.index,
+                    self.syntax,
+                )
+                .is_some()
+            {
                 return None;
             }
         }
