@@ -39,17 +39,21 @@ fn binding_site_is_mock(masked: &str, at: usize, mock: &str) -> bool {
     let Some(binding) = decl.strip_prefix("const").map(|rest| rest.trim_start()) else {
         return false;
     };
-    if !binding.starts_with('{') {
-        return false;
-    }
-    let Some(pattern_end) = top_level_char(binding, '}') else {
+    let Some(pattern_part) = binding.split('=').next() else {
         return false;
     };
-    let pattern = &binding[..=pattern_end];
-    if !pattern_binds_name(pattern, mock) {
+    let pattern_part = pattern_part.trim();
+    if !pattern_part.starts_with('{') {
         return false;
     }
-    let Some(property) = destructured_property_for_mock(pattern, mock) else {
+    let Some(inner) = braced_inner(pattern_part) else {
+        return false;
+    };
+    let pattern = format!("{{{inner}}}");
+    if !pattern_binds_name(&pattern, mock) {
+        return false;
+    }
+    let Some(property) = destructured_property_for_mock(&pattern, mock) else {
         return false;
     };
     hoisted_object_mock_is_exclusive(hoisted_body, property)
@@ -64,7 +68,7 @@ fn at_in_binding_region(decl: &str, decl_start: usize, at: usize) -> bool {
         Some(index) => index,
         None => return false,
     };
-    at < decl_start + "const ".len() + eq
+    at < decl_start + decl.len() - binding.len() + eq
 }
 
 fn const_declarator(masked: &str, at: usize) -> Option<(&str, usize)> {
@@ -125,25 +129,47 @@ fn destructured_property_for_mock<'a>(pattern: &'a str, mock: &str) -> Option<&'
 }
 
 fn hoisted_object_mock_is_exclusive(hoisted_body: &str, property: &str) -> bool {
-    let body = hoisted_body.trim();
-    let Some(open) = body.find("({").or_else(|| body.find('{')) else {
+    let Some(inner) = hoisted_object_literal_inner(hoisted_body) else {
         return false;
     };
-    let object = &body[open..];
-    let Some(close) = top_level_char(object, '}') else {
-        return false;
-    };
-    let object = &object[..=close];
-    let mock_factories = object.matches("vi.fn").count() + object.matches("jest.fn").count();
+    let mock_factories = inner.matches("vi.fn").count() + inner.matches("jest.fn").count();
     if mock_factories != 1 {
         return false;
     }
     let needle = format!("{property}:");
-    object.split(',').any(|entry| {
+    inner.split(',').any(|entry| {
         let entry = entry.trim();
         entry.starts_with(&needle)
             && direct_mock_factory(entry.split_once(':').map_or(entry, |(_, v)| v).trim())
     })
+}
+
+fn hoisted_object_literal_inner(hoisted_body: &str) -> Option<&str> {
+    let mut body = hoisted_body.trim();
+    while body.starts_with('(') {
+        let close = paren_group_end(body)?;
+        body = body[1..close].trim();
+    }
+    braced_inner(body)
+}
+
+fn braced_inner(text: &str) -> Option<&str> {
+    let open = text.find('{')?;
+    let mut depth = 0u32;
+    for (index, ch) in text[open..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    let end = open + index;
+                    return Some(text[open + 1..end].trim());
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 fn hoisted_callback_body(init: &str) -> Option<&str> {

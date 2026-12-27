@@ -160,6 +160,7 @@ impl ModuleScan {
                 found: Self::default(),
                 test: None,
                 factory: None,
+                const_decl: false,
             };
             scan.found.plain_functions = plain_functions(&parsed.program)
                 .iter()
@@ -305,6 +306,7 @@ struct Scanner<'s> {
     found: ModuleScan,
     test: Option<Lines>,
     factory: Option<Factory>,
+    const_decl: bool,
 }
 
 impl Scanner<'_> {
@@ -492,12 +494,10 @@ fn is_runner(name: &str) -> bool {
 }
 
 fn is_mock_factory(expr: &Expression<'_>) -> bool {
-    let expr = expr.get_inner_expression();
-    let member = match expr {
-        Expression::CallExpression(call) => named_member(&call.callee),
-        _ => named_member(expr),
+    let Expression::CallExpression(call) = expr.get_inner_expression() else {
+        return false;
     };
-    member.is_some_and(|(object, member)| is_runner(object) && member == "fn")
+    named_member(&call.callee).is_some_and(|(object, member)| is_runner(object) && member == "fn")
 }
 
 fn hoisted_return<'e>(call: &'e CallExpression<'_>) -> Option<&'e Expression<'e>> {
@@ -901,6 +901,13 @@ impl<'a> Visit<'a> for Scanner<'_> {
         walk::walk_assignment_expression(self, assignment);
     }
 
+    fn visit_variable_declaration(&mut self, declaration: &VariableDeclaration<'a>) {
+        let prev = self.const_decl;
+        self.const_decl = declaration.kind == VariableDeclarationKind::Const;
+        walk::walk_variable_declaration(self, declaration);
+        self.const_decl = prev;
+    }
+
     fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
         self.visit_binding_pattern(&declarator.id);
         let Some(value) = &declarator.init else {
@@ -920,18 +927,20 @@ impl<'a> Visit<'a> for Scanner<'_> {
             self.load(specifier, LoadKind::Import, names);
             return;
         }
-        match (&declarator.id, value.get_inner_expression()) {
-            (BindingPattern::BindingIdentifier(binding), expr) if is_mock_factory(expr) => {
-                self.found.file_mocks.push(binding.name.to_string());
-            }
-            (id, Expression::CallExpression(call)) => {
-                if let Some(body) = hoisted_return(call)
-                    && let Some(mock) = hoisted_mock_name(id, body)
-                {
-                    self.found.file_mocks.push(mock);
+        if self.const_decl {
+            match (&declarator.id, value.get_inner_expression()) {
+                (BindingPattern::BindingIdentifier(binding), expr) if is_mock_factory(expr) => {
+                    self.found.file_mocks.push(binding.name.to_string());
                 }
+                (id, Expression::CallExpression(call)) => {
+                    if let Some(body) = hoisted_return(call)
+                        && let Some(mock) = hoisted_mock_name(id, body)
+                    {
+                        self.found.file_mocks.push(mock);
+                    }
+                }
+                _ => {}
             }
-            _ => {}
         }
         let instance = match &declarator.id {
             BindingPattern::BindingIdentifier(id) => constructed(value)
