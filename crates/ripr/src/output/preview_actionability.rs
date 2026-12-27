@@ -266,6 +266,10 @@ pub(crate) fn projected_preview_actionability_evidence(finding: &Finding) -> Vec
                     "typescript_repair_file_binding: ",
                     "typescript_oracle_local_call: ",
                     "typescript_oracle_second_check: ",
+                    // What the projected shape must await; the shape shows it.
+                    "typescript_repair_call_result: ",
+                    "typescript_repair_observed_result: ",
+                    "typescript_repair_boundary_result: ",
                 ]
                 .iter()
                 .any(|prefix| line.starts_with(prefix))

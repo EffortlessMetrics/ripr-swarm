@@ -65,7 +65,8 @@ fn effective_controls(test: &PythonTest) -> impl Iterator<Item = &PythonActivati
 /// `pytest.skip(..., allow_module_level=True)` (importing the module raises),
 /// an empty parametrize table, a parametrize mark pytest refuses at
 /// collection, or a later non-loop, unaliased binding that replaces an
-/// undecorated (or marks-only) definition. Such a test cannot fail on any
+/// undecorated (or marks-only) definition, or a coroutine or generator method
+/// a plain `TestCase` calls without running. Such a test cannot fail on any
 /// edit, so it is no evidence either way and a finding reached only through
 /// it is a gap, the way an `#[ignore]`d Rust test is.
 ///
@@ -97,7 +98,15 @@ pub(super) fn never_runs(test: &PythonTest) -> Option<&str> {
         .find(|control| match (control.name.as_str(), control.site) {
             ("pytest.skip", _) => true,
             (_, DeclarationSite::Module) => false,
-            ("unittest.skip" | CASE_SKIP | LATER_BINDING, _) => true,
+            (
+                "unittest.skip"
+                | CASE_SKIP
+                | LATER_BINDING
+                | UNRUN_ASYNC
+                | UNRUN_ASYNC_GENERATOR
+                | UNRUN_GENERATOR,
+                _,
+            ) => true,
             // A class `__test__ = False` is not counted: the abstract-suite
             // idiom re-enables it in a subclass (`__test__ = True`), in this
             // file or another, which collects the inherited tests.
@@ -112,6 +121,20 @@ pub(super) fn never_runs(test: &PythonTest) -> Option<&str> {
             _ => false,
         })
         .map(|control| control.name.as_str())
+}
+
+/// What makes a test that [`never_runs`] run, for the finding's advice.
+pub(super) fn how_to_run(control: &str) -> &'static str {
+    match control {
+        UNRUN_ASYNC => {
+            "derive the class from `unittest.IsolatedAsyncioTestCase` so the body is awaited, or add"
+        }
+        UNRUN_ASYNC_GENERATOR => {
+            "remove the `yield` and derive the class from `unittest.IsolatedAsyncioTestCase` so the body is awaited, or add"
+        }
+        UNRUN_GENERATOR => "remove the `yield` so the body runs, or add",
+        _ => "remove the control or add",
+    }
 }
 
 /// A test class with a base this file does not define (other than
@@ -476,6 +499,12 @@ pub(super) fn binding_count(statements: &[Stmt], name: &str) -> usize {
 
 const EMPTY_TABLE: &str = "pytest.mark.parametrize(empty table)";
 const COLLECTION_ERROR: &str = "pytest.mark.parametrize(collection error)";
+/// A test method whose class never awaits or iterates what it returns
+/// (`plain_case_bases/unrun_bodies.rs`, #21844).
+pub(super) const UNRUN_ASYNC: &str = "async test method in unittest.TestCase";
+pub(super) const UNRUN_ASYNC_GENERATOR: &str =
+    "async test method with a yield in unittest.TestCase";
+pub(super) const UNRUN_GENERATOR: &str = "yield in a test method of unittest.TestCase";
 const LATER_BINDING: &str = "later binding of the test name";
 /// A later `for` target rebinding: the loop may bind nothing, so the earlier
 /// definition may survive and run.

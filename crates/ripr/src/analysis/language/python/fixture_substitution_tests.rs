@@ -43,6 +43,37 @@ fn assert_credited(files: &[(&str, &str)], case: &str) -> Result<(), String> {
     Ok(())
 }
 
+const KIND: &str = "def kind(text):\n    text = text.upper().strip()\n    if \"INT\" in text:\n        return \"int\"\n    return \"str\"\n";
+const KIND_TEST: &str = "from utils import kind\n\n\ndef test_kind():\n    assert kind(\"int\") == \"int\"\n    assert kind(\"text\") == \"str\"\n";
+
+/// The `if` of `kind` was `"INX" in text`.
+fn classify_kind(source: &str, test: &str, conftest: &str) -> Result<Finding, String> {
+    let (owners, tests) = workspace(&[
+        ("utils.py", source),
+        (
+            "db.py",
+            "LIMIT = 0\n\n\ndef limit(text):\n    return text\n\n\nclass Database:\n    def __init__(self):\n        self.open = True\n",
+        ),
+        ("tests/conftest.py", conftest),
+        ("tests/test_utils.py", test),
+    ]);
+    let new = "    if \"INT\" in text:";
+    let line = source
+        .lines()
+        .position(|line| line == new)
+        .ok_or_else(|| "the changed line is in the source".to_string())?;
+    classify::classify_change_with_source(
+        Path::new("utils.py"),
+        line + 1,
+        new,
+        Some("    if \"INX\" in text:"),
+        &owners,
+        &tests,
+        Some(source),
+    )
+    .ok_or_else(|| "the changed line must classify".to_string())
+}
+
 fn autouse_fixture(body: &str) -> String {
     format!(
         "import calc\nimport pytest\n\n\n@pytest.fixture(autouse=True)\ndef _m(monkeypatch):\n{body}"
@@ -89,6 +120,262 @@ fn a_harmless_body_patch_does_not_clear_a_substituting_fixture() -> Result<(), S
     let plain = read(&[("tests/test_calc.py", test)])?;
     assert_eq!(plain.static_limit_kind, None, "{:?}", plain.evidence);
     assert_eq!(plain.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+/// `conftest.py` replaces an attribute that `kind` and its test cannot reach
+/// (#20401). Each row was run with pytest before and after the edit: the
+/// credited rows notice it.
+#[test]
+fn an_attribute_store_the_owner_cannot_reach_keeps_its_credit() -> Result<(), String> {
+    for conftest in [
+        "import sqlite3\n\n\ndef pytest_configure(config):\n    real = sqlite3.connect\n\n    def logging(*args, **kwargs):\n        return real(*args, **kwargs)\n\n    sqlite3.connect = logging\n",
+        "import sqlite3\n\nsqlite3.connect = None\n",
+        "def pytest_configure(config):\n    import sqlite3\n\n    real = sqlite3.connect = None\n",
+        "import db\n\ndb.LIMIT, x = 1, 2\n",
+        "import pytest\nimport smtplib\n\n\n@pytest.fixture(autouse=True)\ndef _no_mail():\n    real = smtplib.SMTP\n    smtplib.SMTP = None\n    yield\n    smtplib.SMTP = real\n",
+    ] {
+        let finding = classify_kind(KIND, KIND_TEST, conftest)?;
+        assert_eq!(finding.static_limit_kind, None, "{conftest}");
+        assert_eq!(finding.class, ExposureClass::Exposed, "{conftest}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_attribute_store_the_owner_may_reach_keeps_the_limit() -> Result<(), String> {
+    let helper = "def norm(text):\n    return text.upper()\n\n\ndef kind(text):\n    text = norm(text)\n    if \"INT\" in text:\n        return \"int\"\n    return \"str\"\n";
+    let imported = "import sqlite3\n\n\ndef kind(text):\n    sqlite3.connect(text)\n    if \"INT\" in text:\n        return \"int\"\n    return \"str\"\n";
+    for (source, conftest) in [
+        // The owner, a function it calls, and a builtin it calls.
+        (KIND, "import utils\n\nutils.kind = lambda text: \"int\"\n"),
+        (
+            helper,
+            "import utils\n\nutils.norm = lambda text: \"INT\"\n",
+        ),
+        (KIND, "import utils\n\nutils.len = lambda text: 0\n"),
+        // The owner under another name.
+        (
+            KIND,
+            "from utils import kind as k\n\nk.__code__ = (lambda text: \"int\").__code__\n",
+        ),
+        // The module the test imports.
+        (KIND, "import pkg\n\npkg.utils = None\n"),
+        // The owner leaves its file.
+        (imported, "import sqlite3\n\nsqlite3.connect = print\n"),
+        // The store in another form (#21099).
+        (
+            KIND,
+            "def pytest_configure(config):\n    import utils\n\n    utils.kind = str\n",
+        ),
+        (
+            KIND,
+            "import pytest\n\n\n@pytest.fixture(autouse=True)\ndef _stand_in():\n    from pkg import calc\n    import utils as u\n\n    calc.x = 1\n    u.kind = str\n    yield\n",
+        ),
+        (KIND, "import utils\n\nutils.kind, x = str, 1\n"),
+        (KIND, "import utils\n\n[x, *utils.kind] = 1, str\n"),
+        (KIND, "import utils\n\nx = utils.kind = str\n"),
+        (KIND, "import utils\n\nutils.kind: object = str\n"),
+        (
+            KIND,
+            "try:\n    import utils\n\n    utils.kind = str\nexcept ImportError:\n    pass\n",
+        ),
+        (KIND, "import utils\n\nfor utils.kind in [str]:\n    pass\n"),
+        (
+            KIND,
+            "import contextlib\nimport sqlite3\nimport utils\n\nsqlite3.connect = None\nwith contextlib.nullcontext(str) as utils.kind:\n    pass\n",
+        ),
+        (
+            KIND,
+            "import sqlite3\nimport utils\n\nsqlite3.connect = None\nfor x, utils.kind in [(1, str)]:\n    pass\n",
+        ),
+        // What imports, runs or reports the test.
+        (KIND, "import sys\n\nsys.meta_path = []\n"),
+        (KIND, "import builtins\n\nbuiltins.__import__ = None\n"),
+        (
+            KIND,
+            "import pytest\n\npytest.Function.runtest = lambda self: None\n",
+        ),
+        (
+            KIND,
+            "from unittest.case import _Outcome\n\n_Outcome.testPartExecutor = None\n",
+        ),
+        (KIND, "import pluggy\n\npluggy.HookCaller = None\n"),
+        (KIND, "import requests\n\nrequests.get = None\n"),
+        (KIND, "import utils\n\nutils.__class__ = type(utils)\n"),
+        (KIND, "import db\n\ndb.sys.meta_path = []\n"),
+        (KIND, "from db import sys\n\nsys.meta_path = []\n"),
+        (KIND, "import db\n\ndb.pytest_pyfunc_call = bool\n"),
+        (KIND, "from db import Database\n\nDatabase.runtest = bool\n"),
+        (
+            KIND,
+            "import sqlite3\nimport sys as sqlite3\n\nsqlite3.meta_path = []\n",
+        ),
+        // Another substitution beside the store.
+        (
+            KIND,
+            "import sqlite3\nimport utils\n\nsqlite3.connect = None\nsetattr(utils, \"kind\", None)\n",
+        ),
+    ] {
+        let finding = classify_kind(source, KIND_TEST, conftest)?;
+        assert_eq!(
+            finding.static_limit_kind,
+            Some(StaticLimitKind::MockedModule),
+            "{conftest}"
+        );
+        assert_ne!(finding.class, ExposureClass::Exposed, "{conftest}");
+    }
+    // The class that runs the test inherits from the class the store changes.
+    let in_class = "from db import Database\nfrom utils import kind\n\n\nclass TestKind(Database):\n    def test_kind(self):\n        assert kind(\"int\") == \"int\"\n        assert kind(\"text\") == \"str\"\n";
+    let finding = classify_kind(
+        KIND,
+        in_class,
+        "from db import Database\n\nDatabase._callTestMethod = print\n",
+    )?;
+    assert_ne!(finding.class, ExposureClass::Exposed);
+    // What the test itself uses to compare.
+    let compares = "import sqlite3\n\nfrom utils import kind\n\n\ndef test_kind():\n    assert kind(\"int\") == sqlite3.threadsafety\n";
+    let finding = classify_kind(
+        KIND,
+        compares,
+        "import sqlite3\n\nsqlite3.threadsafety = \"int\"\n",
+    )?;
+    assert_ne!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+/// A stored attribute can keep the test from running, or feed what it
+/// compares with, wherever other code can read it (#21166). So can a second
+/// store beside a harmless one.
+#[test]
+fn a_store_that_other_code_can_read_keeps_the_limit() -> Result<(), String> {
+    let plain = KIND_TEST;
+    let helper = "from db import want\nfrom utils import kind\n\n\ndef test_kind():\n    assert kind(\"int\") == want()\n";
+    let own_helper = "import sqlite3\n\nfrom utils import kind\n\n\ndef want():\n    return sqlite3.connect(\"int\")\n\n\ndef test_kind():\n    assert kind(\"int\") == want()\n";
+    let requested = "from utils import kind\n\n\ndef test_kind(mail):\n    assert kind(\"int\") == \"int\"\n    assert kind(\"text\") == \"str\"\n";
+    let store = "import sqlite3\n\nsqlite3.connect = None\n";
+    for (test, conftest) in [
+        // A fixture asks another module whether to skip.
+        (
+            plain,
+            "import db\nimport pytest\n\ndb.READY = False\n\n\n@pytest.fixture(autouse=True)\ndef _need():\n    if not db.ready():\n        pytest.skip(\"no db\")\n".to_string(),
+        ),
+        (
+            plain,
+            "import db\nimport pytest\nimport sqlite3\n\nsqlite3.connect = None\n\n\n@pytest.fixture(autouse=True)\ndef _need():\n    db.ready()\n".to_string(),
+        ),
+        // A fixture and a hook read it themselves.
+        (
+            plain,
+            format!("{store}\n\ndef pytest_runtest_setup(item):\n    sqlite3.connect(\"x\")\n"),
+        ),
+        (
+            plain,
+            "import pytest\nimport sqlite3\n\nsqlite3.connect = None\nconnect = sqlite3.connect\n\n\n@pytest.fixture(autouse=True)\ndef _need():\n    connect(\"x\")\n".to_string(),
+        ),
+        // Another module may read the store in any way; a helper does.
+        (plain, "import db\n\ndb.LIMIT = 1\n".to_string()),
+        (helper, store.to_string()),
+        (own_helper, store.to_string()),
+        // A plugin's fixture may use it.
+        (requested, store.to_string()),
+        // A second store this read cannot see.
+        (
+            plain,
+            format!("{store}import utils\n\nu = utils\nu.kind = str\n"),
+        ),
+        (
+            plain,
+            format!("{store}import utils\n\nvars(utils)[\"kind\"] = str\n"),
+        ),
+        (
+            plain,
+            format!("import pytest\n{store}\n\n@pytest.fixture(autouse=True)\ndef _m(request):\n    request.module.kind = str\n"),
+        ),
+        (
+            plain,
+            format!("import utils\n{store}\n\ndef put(m):\n    m.kind = str\n\n\nput(utils)\n"),
+        ),
+    ] {
+        let finding = classify_kind(KIND, test, &conftest)?;
+        assert_ne!(finding.class, ExposureClass::Exposed, "{conftest}\n{test}");
+    }
+    // The owner's file hands the test a function that uses it.
+    let source =
+        format!("import sqlite3\n\n\ndef want():\n    return sqlite3.connect(\"x\")\n\n\n{KIND}");
+    let finding = classify_kind(&source, KIND_TEST, store)?;
+    assert_ne!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+/// A store only the syntax read sees costs no credit unless the owner may
+/// reach it (#21166). Pytest notices the edit in each row.
+#[test]
+fn a_store_in_a_hook_away_from_the_owner_keeps_the_credit() -> Result<(), String> {
+    let source = format!("import os\n\n\ndef home():\n    return os.getcwd()\n\n\n{KIND}");
+    let hook = |body: &str| {
+        format!(
+            "def pytest_configure(config):\n    import db, logging, sys, warnings\n\n    {body}\n"
+        )
+    };
+    for conftest in [
+        hook("db.LIMIT = 5"),
+        hook("db.LIMIT, x = 5, 1"),
+        hook("db.Database.close = None"),
+        hook("sys.dont_write_bytecode = True"),
+        hook("sys.path = [*sys.path, \"src\"]"),
+        hook("warnings.showwarning = print"),
+        hook("logging.raiseExceptions = False"),
+        "def pytest_configure(config):\n    import utils\n\n    utils.home = str\n".to_string(),
+        "def pytest_configure(config):\n    import os\n\n    os.getcwd = str\n".to_string(),
+    ] {
+        let finding = classify_kind(&source, KIND_TEST, &conftest)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{conftest}");
+    }
+    // The nearest stores that do meet it: a module and a library function it
+    // uses, a function of its file it calls, and its own name.
+    let uses = |import: &str, call: &str| {
+        KIND.replace("def kind", &format!("{import}\n\n\ndef kind"))
+            .replace("text.upper()", call)
+    };
+    for (source, store) in [
+        (
+            uses("from db import limit", "limit(text)"),
+            "import db\n\n    db.LIMIT = 5",
+        ),
+        (
+            uses("import os", "os.fspath(text)"),
+            "import os\n\n    os.fspath = str",
+        ),
+        (
+            uses("def norm(text):\n    return text.upper()", "norm(text)"),
+            "import utils\n\n    utils.norm = str",
+        ),
+        (source, "import utils\n\n    utils.kind = str"),
+    ] {
+        let conftest = format!("def pytest_configure(config):\n    {store}\n");
+        let finding = classify_kind(&source, KIND_TEST, &conftest)?;
+        assert_eq!(
+            finding.static_limit_kind,
+            Some(StaticLimitKind::MockedModule),
+            "{conftest}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn the_limit_names_the_conftest_line_that_stores() -> Result<(), String> {
+    let finding = classify_kind(
+        KIND,
+        KIND_TEST,
+        "import utils\n\n\ndef pytest_configure(config):\n    utils.kind = str\n",
+    )?;
+    let missing = finding.missing.join("\n");
+    assert!(
+        missing.contains("`tests/conftest.py:5` replaces `utils.kind`"),
+        "{missing}"
+    );
     Ok(())
 }
 

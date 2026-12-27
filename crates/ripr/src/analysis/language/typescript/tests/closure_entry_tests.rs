@@ -214,14 +214,17 @@ fn combinator_built_constants_reach_their_callbacks_and_combinator() -> Result<(
     Ok(())
 }
 
-#[test]
-fn an_imported_predicate_passed_to_a_call_reaches_its_private_callback() -> Result<(), String> {
-    const SOURCE: &str = "function isNullish(value: unknown) {\n  return value === null;\n}\nfunction when(fn: (value: unknown) => boolean) {\n  return fn;\n}\nexport const nullish = when(isNullish);\n";
-    let finding = |label: &str, source: &str, import: &str, setup: &str, body: &str| {
-        let test = format!(
-            "import {{ it, expect, vi }} from 'vitest';\n{import}\n{setup}\nit('checks values', () => {{\n  {body}\n}});\n"
-        );
-        finding_at(
+fn callback_product_finding(
+    label: &str,
+    source: &str,
+    import: &str,
+    setup: &str,
+    body: &str,
+) -> Result<Finding, String> {
+    let test = format!(
+        "import {{ it, expect, vi }} from 'vitest';\n{import}\n{setup}\nit('checks values', () => {{\n  {body}\n}});\n"
+    );
+    finding_at(
             label,
             &vec![
                 ("src/patterns.ts", source.to_owned()),
@@ -235,7 +238,11 @@ fn an_imported_predicate_passed_to_a_call_reaches_its_private_callback() -> Resu
             "  return value === null;",
             "isNullish",
         )
-    };
+}
+
+#[test]
+fn an_imported_predicate_passed_to_a_call_reaches_its_private_callback() -> Result<(), String> {
+    const SOURCE: &str = "function isNullish(value: unknown) {\n  return value === null;\n}\nfunction when(fn: (value: unknown) => boolean) {\n  return fn;\n}\nexport const nullish = when(isNullish);\n";
     let namespace = "import * as P from '../src/patterns';";
     let use_value = "expect([null].some(P.nullish)).toBe(true);";
     for (label, import, body) in [
@@ -261,7 +268,10 @@ fn an_imported_predicate_passed_to_a_call_reaches_its_private_callback() -> Resu
             "expect(P.nullish(null)).toBe(true);",
         ),
     ] {
-        assert_closure_related(label, &finding(label, SOURCE, import, "", body)?);
+        assert_closure_related(
+            label,
+            &callback_product_finding(label, SOURCE, import, "", body)?,
+        );
     }
     for (label, import, setup, body) in [
         (
@@ -361,7 +371,7 @@ fn an_imported_predicate_passed_to_a_call_reaches_its_private_callback() -> Resu
             use_value,
         ),
     ] {
-        let observed = finding(label, SOURCE, import, setup, body)?;
+        let observed = callback_product_finding(label, SOURCE, import, setup, body)?;
         assert!(
             !relates_through_entry(&observed),
             "{label}: {:?}",
@@ -372,7 +382,7 @@ fn an_imported_predicate_passed_to_a_call_reaches_its_private_callback() -> Resu
     let match_imports =
         "import * as P from '../src/patterns';\nimport { match } from '../src/index';";
     let match_body = "expect(match(null).with(P.nullish, () => true)).toBe(true);";
-    let pattern = finding(
+    let pattern = callback_product_finding(
         "callback-product-matcher",
         &matcher,
         match_imports,
@@ -433,7 +443,7 @@ fn an_imported_predicate_passed_to_a_call_reaches_its_private_callback() -> Resu
             match_body,
         ),
     ] {
-        let observed = finding(label, &source, import, "", body)?;
+        let observed = callback_product_finding(label, &source, import, "", body)?;
         assert!(
             !relates_through_entry(&observed),
             "{label}: {:?}",
@@ -455,11 +465,167 @@ fn an_imported_predicate_passed_to_a_call_reaches_its_private_callback() -> Resu
             SOURCE.replace("when(isNullish)", "when(() => true)"),
         ),
     ] {
-        let observed = finding(label, &source, namespace, "", use_value)?;
+        let observed = callback_product_finding(label, &source, namespace, "", use_value)?;
         assert!(
             !relates_through_entry(&observed),
             "{label}: {:?}",
             observed.related_tests
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_decorator_preserving_an_exported_predicate_keeps_the_callback_path() -> Result<(), String> {
+    let source = r#"function isNullish(value: unknown) {
+  return value === null;
+}
+function when(fn) { return fn; }
+function chainable(p) {
+  return Object.assign(p, { optional: () => p }) as typeof p;
+}
+export const nullish = chainable(when(isNullish));
+"#;
+    let import = "import { P, match } from '../src/index';";
+    let use_pattern = "expect(match(null).with(P.nullish, () => true)).toBe(true);";
+    let finding = |label: &str, source: &str, setup: &str| {
+        callback_product_finding(label, source, import, setup, use_pattern)
+    };
+    assert_closure_related(
+        "decorated-callback",
+        &finding("decorated-callback", source, "")?,
+    );
+    let matcher = source.replace("return fn;", "return { test: (value) => fn(value) };");
+    assert_closure_related(
+        "decorated-matcher",
+        &finding("decorated-matcher", &matcher, "")?,
+    );
+    for property in ["name", "length", "caller", "arguments"] {
+        let property_source = source.replace("optional: () => p", &format!("{property}: () => p"));
+        let observed = finding(property, &property_source, "")?;
+        assert!(!relates_through_entry(&observed), "{property}");
+    }
+    let replaces_matcher = matcher.replace("optional: () => p", "test: () => p");
+    let overwritten = finding("decorated-matcher-overwritten", &replaces_matcher, "")?;
+    assert!(!relates_through_entry(&overwritten));
+    let array_use = callback_product_finding(
+        "decorated-matcher-array",
+        &matcher,
+        import,
+        "",
+        "expect([null].some(P.nullish)).toBe(true);",
+    )?;
+    assert!(!relates_through_entry(&array_use));
+
+    for (label, from, to) in [
+        ("discarded", "Object.assign(p,", "Object.assign({},"),
+        ("primitive-product", "return fn;", "return fn.length;"),
+        (
+            "unrelated-product",
+            "return fn;",
+            "return { match: () => false };",
+        ),
+        ("async", "function chainable", "async function chainable"),
+        (
+            "shadowed-intrinsic",
+            "function chainable",
+            "const Object = { assign: () => ({}) };\nfunction chainable",
+        ),
+        (
+            "assigned-intrinsic",
+            "function chainable",
+            "Object.assign = () => ({});\nfunction chainable",
+        ),
+        (
+            "rebound-wrapper",
+            "export const",
+            "chainable = () => ({});\nexport const",
+        ),
+        (
+            "rebound-inner",
+            "export const",
+            "when = () => ({});\nexport const",
+        ),
+        ("computed", "optional: () => p", "[getKey()]: () => p"),
+        ("spread", "optional: () => p", "...getReplacements()"),
+        ("shadowed-input", "optional: () => p", "optional: (p) => p"),
+        (
+            "wrong-slot",
+            "chainable(when(isNullish))",
+            "chainable({}, when(isNullish))",
+        ),
+    ] {
+        let alternative = source.replace(from, to);
+        assert_ne!(alternative, source, "{label}");
+        assert!(
+            !relates_through_entry(&finding(label, &alternative, "")?),
+            "{label}"
+        );
+    }
+    for member in ["when", "chainable", "assign"] {
+        let observed = finding(
+            &format!("decorated-callback-spy-{member}"),
+            source,
+            &format!(
+                "vi.spyOn({}, '{member}').mockReturnValue(() => false);",
+                if member == "assign" { "Object" } else { "P" }
+            ),
+        )?;
+        assert!(!relates_through_entry(&observed), "{member}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_computed_matcher_key_must_resolve_to_a_symbol() -> Result<(), String> {
+    let patterns = r#"import { key } from './key';
+function isNullish(x) {
+  return x === null;
+}
+function when(fn) { return { [key]: x => fn(x) }; }
+const chainable = p => Object.assign(p, { optional: () => p });
+export const nullish = chainable(when(isNullish));
+"#;
+    let symbol = "export const key = Symbol.for('matcher');";
+    let observe = |label: &str, declaration: &str, setup: &str| {
+        let files = vec![
+            ("src/patterns.ts", patterns.to_owned()),
+            ("src/key.ts", declaration.to_owned()),
+            ("src/match.ts", "import { key } from './key';\nexport function match(x) { return { with: (p, handler) => p[key](x) && handler(x) }; }".to_owned()),
+            ("tests/guard.test.ts", format!("import {{ it, expect, vi }} from 'vitest';\nimport {{ nullish }} from '../src/patterns';\nimport {{ match }} from '../src/match';\n{setup}\nit('matches null', () => {{ expect(match(null).with(nullish, () => true)).toBe(true); }});")),
+        ];
+        finding_at(
+            label,
+            &files,
+            "src/patterns.ts",
+            "  return x === null;",
+            "isNullish",
+        )
+    };
+    assert_closure_related("computed-symbol", &observe("computed-symbol", symbol, "")?);
+    for (label, declaration, setup) in [
+        ("computed-string", "export const key = 'optional';", ""),
+        ("computed-opaque", "export const key = getKey();", ""),
+        (
+            "computed-shadowed-symbol",
+            "const Symbol = {for: () => 'optional'}; export const key = Symbol.for('matcher');",
+            "",
+        ),
+        ("computed-symbol-mocked", symbol, "vi.mock('../src/key');"),
+        (
+            "computed-symbol-spy",
+            symbol,
+            "vi.spyOn(Symbol, 'for').mockReturnValue('optional');",
+        ),
+        (
+            "computed-object-stub",
+            symbol,
+            "vi.stubGlobal('Object', { assign: () => ({}) });",
+        ),
+    ] {
+        assert!(
+            !relates_through_entry(&observe(label, declaration, setup)?),
+            "{label}"
         );
     }
     Ok(())

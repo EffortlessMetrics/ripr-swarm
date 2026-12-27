@@ -1175,6 +1175,24 @@ impl PreviewLanguageAdvisory {
         preview_family_names(&self.language, self.file_count, self.javascript_file_count)
     }
 
+    /// The detail of the `language_adapter_unavailable` limitation for this
+    /// advisory. The review comment reads the language back out of it, so its
+    /// tests take the text from here.
+    pub(crate) fn unavailable_adapter_detail(&self) -> String {
+        if self.language == "typescript" && self.javascript_file_count > 0 {
+            let (adapter, files) = self.prose_names();
+            format!(
+                "{} changed {files} file(s), but the {adapter} preview adapter was not enabled or available",
+                self.file_count
+            )
+        } else {
+            format!(
+                "{} changed {} file(s), but the preview adapter was not enabled or available",
+                self.language, self.file_count
+            )
+        }
+    }
+
     /// Returns the producer-owned non-success record for this advisory, when
     /// the adapter did not complete successfully.
     pub(crate) fn non_success_run<'a>(

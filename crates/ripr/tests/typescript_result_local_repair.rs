@@ -467,3 +467,33 @@ fn a_test_without_room_for_a_second_check_gets_no_repair() -> Result<(), String>
     }
     Ok(())
 }
+
+/// #21887: the repair of an `async` owner awaits the call behind the local.
+#[test]
+fn a_promise_held_in_a_local_gets_the_awaited_boundary_call() -> Result<(), String> {
+    let boundary = Some("expect(await area(10, 3)).toBe(expected)");
+    for (test, wanted) in [
+        (
+            "it('a', () => { const p = area(2, 3); expect(p).toBe(1); });",
+            boundary,
+        ),
+        (
+            "it('a', async () => { const r = await area(2, 3); expect(r).toBe(1); });",
+            boundary,
+        ),
+        // No plain local is asserted, so the call behind it is not read.
+        (
+            "it('a', async () => { const p = area(2, 3); expect(await p).toBe(1); });",
+            None,
+        ),
+    ] {
+        let shape = ready_shape(
+            "export async function area(w: number, h: number): Promise<number> {",
+            "if (w < 10) {",
+            "if (w <= 10) {",
+            &format!("{IMPORT}{test}\n"),
+        )?;
+        assert_eq!(shape.as_deref(), wanted, "{test}");
+    }
+    Ok(())
+}

@@ -1440,7 +1440,7 @@ pub fn routed_rust_ready_event_contract_violations(workflow: &str) -> Vec<String
         ),
         (
             "run the extension e2e as a job of this run through the reusable workflow, so no other request's result can be read (#12252)",
-            "  vscode-e2e:\n    name: vscode extension e2e\n    needs: [vscode-select]\n",
+            "  vscode-e2e:\n    name: vscode extension e2e\n    needs: [vscode-select, admission]\n",
         ),
         (
             "select the extension e2e from the admitted diff and the full-ci and vscode labels (#12252)",
@@ -1448,7 +1448,7 @@ pub fn routed_rust_ready_event_contract_violations(workflow: &str) -> Vec<String
         ),
         (
             "run the extension e2e only when selected, by calling the reusable workflow (#12252)",
-            "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (!cancelled() && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true')\n    uses: ./.github/workflows/vscode-e2e.yml\n",
+            "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (!cancelled() && needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && (github.event_name != 'merge_group' || needs.admission.outputs.request == format('{0}-{1}', github.run_id, github.run_attempt)) && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true')\n    uses: ./.github/workflows/vscode-e2e.yml\n",
         ),
         (
             "read this run's own selection and e2e results in the Result (#12252)",
@@ -1672,7 +1672,7 @@ pub fn routed_rust_workflow_contract_violations_with_reusable(
             ));
         }
     }
-    let hosted_guard = "!cancelled() && needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && needs.detect-docs-only.result == 'success' && needs.admission.outputs.docs_only != 'true'";
+    let hosted_guard = "!cancelled() && needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && (github.event_name != 'merge_group' || needs.admission.outputs.request == format('{0}-{1}', github.run_id, github.run_attempt)) && needs.detect-docs-only.result == 'success' && needs.admission.outputs.docs_only != 'true'";
     for job in ["rust-github", "rust-github-tests"] {
         let mut condition = String::new();
         let mut in_condition = false;

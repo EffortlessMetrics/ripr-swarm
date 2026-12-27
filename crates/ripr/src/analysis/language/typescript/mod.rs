@@ -157,6 +157,7 @@ mod fast_check_tests;
 mod named_object_calls;
 mod observed_local_call;
 mod passed_closure_guard;
+mod pending_promise_guard;
 mod push_argument_guard;
 mod react_hook_edit;
 mod returned_member_effect;
@@ -253,6 +254,7 @@ mod omitted_default_flow;
 #[path = "tests/omitted_default_flow_tests.rs"]
 mod omitted_default_flow_tests;
 mod prototype_write_guard;
+mod rtl_screen_query;
 pub(crate) use nested_owner_call::{NestedOwnerIdentity, nested_owner_call, whole_call};
 mod oracle;
 mod overwritten_methods;
@@ -324,6 +326,7 @@ mod row_miss_tests;
 mod runner_alias_stubs;
 mod runner_test_exclude;
 mod runner_test_include;
+mod runtime_skip;
 #[cfg(test)]
 mod self_comparing_assertion_tests;
 mod setup_file_mocks;
@@ -347,6 +350,7 @@ mod typeof_kind;
 #[cfg(test)]
 mod typeof_kind_tests;
 mod unused_default_guard;
+mod version_run;
 mod whole_owner_value;
 // Declared here, not in `tests.rs`, so #7813/#7815 do not collide with #8476.
 mod assertion_helper;
@@ -369,6 +373,7 @@ mod issue7813_alias_member_tests;
 #[path = "tests/issue7815_typeof_mixed_tests.rs"]
 mod issue7815_typeof_mixed_tests;
 mod registration_tables;
+mod result_reach;
 mod rethrow_wrapper;
 mod returned_value_witness;
 #[cfg(test)]
@@ -387,7 +392,10 @@ mod throw_boundary_tests;
 pub(crate) mod tsconfig;
 mod typed_loose_equality_guard;
 mod types;
+mod vitest_context;
 mod workspace_packages;
+
+mod vitest_reexport;
 
 // Re-export all submodule items unconditionally so that every sibling
 // submodule's `use super::*;` resolves, and so that `tests.rs` which
@@ -482,7 +490,7 @@ impl PendingFactStore {
     }
 }
 pub(crate) use collapsed_observation_guard::{
-    TypeScriptChangedReturnLiteral, ts_changed_return_literal,
+    TypeScriptChangedReturnLiteral, ts_changed_return_field, ts_changed_return_literal,
 };
 pub(crate) use table_loop_rows::*;
 pub(crate) use table_rows::*;
@@ -1871,6 +1879,19 @@ impl TypeScriptAdapter {
                         .iter()
                         .any(|(start, end)| (*start..=*end).contains(&line))
             };
+            let versions = source_by_normalized
+                .get(&normalized_path(&changed.path))
+                .and_then(|source| {
+                    let old = comment_whitespace_only::reconstruct_old_source(
+                        source,
+                        &changed.added_lines,
+                        &changed.removed_lines,
+                    )?;
+                    Some(result_reach::Versions::new(
+                        old.into(),
+                        source.as_str().into(),
+                    ))
+                });
             let removed_texts: Vec<&str> = changed
                 .removed_lines
                 .iter()
@@ -2132,6 +2153,7 @@ impl TypeScriptAdapter {
                                 (changed.added_lines.as_slice(), changed.removed_lines.as_slice()),
                                 ([added], [removed]) if added.line == removed.new_side_line
                             );
+                            context.versions.clone_from(&versions);
                             context.single_owner_replacement = replacements_only
                                 && owner.start_line <= owner.end_line
                                 && counterparts
@@ -2381,7 +2403,7 @@ impl TypeScriptAdapter {
                     .map(|source| source.as_str()),
                 &all_owners,
                 &findings,
-                |line, text, owner| {
+                |(line, old_line), text, owner| {
                     if inside_private_member_boundary(&private_boundaries, line) {
                         return None;
                     }
@@ -2425,9 +2447,11 @@ impl TypeScriptAdapter {
                             .clone_from(&removed_throw_candidates);
                         context.collection_member_scan.workspace_read_complete =
                             workspace_read_complete;
+                        context.versions.clone_from(&versions);
                         context
                     });
-                    classify_resolved_owner(
+                    context.deleted_line = Some(old_line);
+                    let finding = classify_resolved_owner(
                         &changed.path,
                         line,
                         text,
@@ -2444,7 +2468,9 @@ impl TypeScriptAdapter {
                         // Old-side text has no new-side AST fact; the
                         // classifier keeps its line-text fallback (#11250).
                         None,
-                    )
+                    );
+                    context.deleted_line = None;
+                    finding
                 },
             );
             for mut finding in deleted {
