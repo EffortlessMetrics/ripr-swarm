@@ -1,0 +1,20 @@
+{
+  "id": "python_imported_skip_mark_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_imported_skip_mark_control",
+  "vector": "imported_inert_skip_mark_keeps_credit",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}
