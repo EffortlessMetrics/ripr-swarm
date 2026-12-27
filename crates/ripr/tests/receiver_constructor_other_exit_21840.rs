@@ -61,6 +61,14 @@ const FREE: Owner = Owner {
     foot: "}\n",
 };
 
+/// No call of this owner can leave before the changed line.
+const STRAIGHT: Owner = Owner {
+    head: "impl Version {\n    pub fn make(n: u64) -> Version {\n",
+    before: "        Version::new(n, 0)\n",
+    after: "        Version::new(n % 360, 0)\n",
+    foot: "    }\n    pub fn norm(&self) -> Version { Version { major: self.major % 360, minor: 0 } }\n}\n",
+};
+
 /// The class of each finding on the changed tail, given the statements of
 /// the one test. `whole` puts the whole owner in the diff.
 fn classes(owner: &Owner, test: &str, whole: bool) -> Result<Vec<String>, String> {
@@ -229,6 +237,11 @@ fn a_test_that_reaches_the_tail_and_pins_it_stays_exposed() -> Result<(), String
             "argument",
             &FREE,
             "assert_eq!(next_of(&Version::new(1, 2)), Some(Version::new(1, 3)));",
+        ),
+        (
+            "no other exit",
+            &STRAIGHT,
+            "assert_eq!(Version::make(370).norm(), Version::make(370));",
         ),
     ] {
         let got = classes(owner, test, false)?;

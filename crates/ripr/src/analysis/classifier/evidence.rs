@@ -2331,6 +2331,9 @@ impl ClassifiedProbeEvidence {
                 owner_is_free_function: context.owner_fn.is_some_and(|owner| {
                     owner.impl_context == crate::analysis::facts::FunctionImplContext::Free
                 }),
+                owner_may_skip_change: context
+                    .owner_fn
+                    .is_some_and(|owner| crate::analysis::classify::may_skip_a_line(&owner.body)),
                 owner_return_pin: &owner_return_pin_admits,
                 agreeing_tuple_token_withhold: &agreeing_tuple_token_withhold,
                 tolerance_pins: &tolerance_pins,

@@ -826,7 +826,11 @@ one operand of a larger value (`subtotal * RATE`) still confirms as an input.
 Outside those inputs, such as on the expected side, the name confirms as
 before. When the changed text compares (`x > LIMIT`), what the test passes the
 owner still confirms, because it names the boundary. The owner's parameter and
-local names keep the rule above. Proof:
+local names keep the rule above. The rule needs an owner that may return
+without running the changed line: one with an early exit, a branch, a loop, a
+closure, a short-circuit operator or a macro it does not know. Every call of
+any other owner runs the change, so an input name confirms there. Proof:
+`only_a_straight_line_body_always_runs_its_lines`,
 `a_constructor_in_the_owner_call_input_does_not_observe_the_tail` and
 `a_test_that_reaches_the_tail_and_pins_it_stays_exposed`.
 

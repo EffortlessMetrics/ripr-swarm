@@ -55,6 +55,60 @@ pub(super) fn names_a_constant(expression: &str, name: &str) -> bool {
         })
 }
 
+/// Macros of the standard library that hand control back to the next line,
+/// or end the test.
+const PLAIN_MACROS: [&str; 16] = [
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "eprintln",
+    "format",
+    "matches",
+    "panic",
+    "println",
+    "todo",
+    "unimplemented",
+    "unreachable",
+    "vec",
+    "write",
+];
+
+/// Whether a call of the function with source `body` may return without
+/// evaluating one of its lines: an early exit, a branch, a loop, a closure,
+/// a short-circuit operator, or a macro whose expansion is not known.
+pub(in crate::analysis) fn may_skip_a_line(body: &str) -> bool {
+    let masked = mask_comments_and_strings(body);
+    if masked.contains(['?', '|']) || masked.contains("&&") {
+        return true;
+    }
+    let bytes = masked.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        if !is_word(bytes[at]) {
+            at += 1;
+            continue;
+        }
+        let end = bytes[at..]
+            .iter()
+            .position(|byte| !is_word(*byte))
+            .map_or(bytes.len(), |length| at + length);
+        let word = &masked[at..end];
+        let is_macro = bytes.get(end) == Some(&b'!') && bytes.get(end + 1) != Some(&b'=');
+        if matches!(
+            word,
+            "return" | "break" | "continue" | "if" | "match" | "else" | "while" | "for" | "loop"
+        ) || is_macro && !PLAIN_MACROS.contains(&word)
+        {
+            return true;
+        }
+        at = end;
+    }
+    false
+}
+
 /// The byte ranges of what comes before the owner's name at `at` (its
 /// receiver or path) and of its argument list. `None` when the word there is
 /// not a call that can run the owner.
@@ -221,7 +275,41 @@ fn pair_of(bracket: u8) -> Option<(u8, u8)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Callee, names_a_constant, without_owner_call_inputs};
+    use super::{Callee, may_skip_a_line, names_a_constant, without_owner_call_inputs};
+
+    #[test]
+    fn only_a_straight_line_body_always_runs_its_lines() -> Result<(), String> {
+        for (body, expected) in [
+            ("fn new(n: u64) -> Self { Num(n % 360) }", false),
+            (
+                "fn f(n: u64) -> S { assert!(n != 0, \"why? if | else\"); S::new(n) }",
+                false,
+            ),
+            (
+                "fn f(n: u64) -> Option<S> { let b = n.checked_add(1)?; Some(S::new(b)) }",
+                true,
+            ),
+            (
+                "fn f(n: u64) -> S { if n > 9 { return S::zero(); } S::new(n) }",
+                true,
+            ),
+            (
+                "fn f(n: u64) -> S { match n { 0 => S::zero(), n => S::new(n) } }",
+                true,
+            ),
+            (
+                "fn f(n: Option<u64>) -> Option<S> { n.map(|n| S::new(n)) }",
+                true,
+            ),
+            ("fn f(n: u64) -> R { ensure!(n < 9); Ok(S::new(n)) }", true),
+            ("fn f(a: bool, n: u64) -> bool { a && ok(S::new(n)) }", true),
+        ] {
+            if may_skip_a_line(body) != expected {
+                return Err(format!("{body}: expected {expected}"));
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn a_type_in_capitals_is_not_a_constant() -> Result<(), String> {

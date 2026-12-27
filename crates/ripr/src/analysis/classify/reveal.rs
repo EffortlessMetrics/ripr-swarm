@@ -69,6 +69,9 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// asserted value to the owner then requires a bare or module-qualified
     /// call.
     pub(in crate::analysis) owner_is_free_function: bool,
+    /// #21840: some call of the changed owner may end without evaluating the
+    /// changed line, so a name in the test's own input confirms nothing.
+    pub(in crate::analysis) owner_may_skip_change: bool,
     pub(in crate::analysis) owner_return_pin: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// #19602: agreeing literal operands on an operator call withhold both
     /// the owner pin and constructor-name token confirmation (rule 6).
@@ -307,6 +310,7 @@ fn reveal_evidence_closed_constant(
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
             owner_is_free_function: false,
+            owner_may_skip_change: false,
             owner_return_pin: &|_, _| false,
             agreeing_tuple_token_withhold: &|_, _| false,
             tolerance_pins: &|_| Vec::new(),
@@ -374,6 +378,7 @@ fn reveal_evidence_with_exit(
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
             owner_is_free_function: false,
+            owner_may_skip_change: false,
             owner_return_pin: &|_, _| false,
             agreeing_tuple_token_withhold: &|_, _| false,
             tolerance_pins: &|_| Vec::new(),
@@ -459,6 +464,7 @@ fn reveal_evidence_proximity_reach_pinning(
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
             owner_is_free_function: false,
+            owner_may_skip_change: false,
             owner_return_pin: &|_, _| false,
             agreeing_tuple_token_withhold: &|_, _| false,
             tolerance_pins: &|_| Vec::new(),
@@ -5648,8 +5654,9 @@ fn analyze_related_assertions(
             // owner (`V::new(1, u64::MAX).next()`) belongs to the test's own
             // input, not to the changed line's `Some(V::new(self.a, b))`.
             // Drop such tokens and ask again; every later question starts
-            // from the tokens that are left.
-            let read_tokens = if has_token_match {
+            // from the tokens that are left. An owner that always runs the
+            // changed line keeps them: every call of it reaches the change.
+            let read_tokens = if has_token_match && return_admission.owner_may_skip_change {
                 tokens_outside_owner_inputs(
                     &assertion_context,
                     &probe.expression,
@@ -7334,6 +7341,7 @@ mod twin_resolve;
 mod use_tree;
 
 mod owner_call_inputs;
+pub(in crate::analysis) use owner_call_inputs::may_skip_a_line;
 mod owner_selected_expected;
 
 #[cfg(kani)]
