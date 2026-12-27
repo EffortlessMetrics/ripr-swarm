@@ -14,7 +14,9 @@
 //! `Option<..>` or `Result<..>`, by the same authority
 //! `callee_returns_std_result_or_option` uses: the declared head spells the
 //! bare name, no workspace type takes that name, and the owner's file neither
-//! imports another item under it nor binds the constructor names as values.
+//! imports another item under it nor binds the constructor names as values,
+//! and no module-level macro call of that file may declare or import the
+//! name ([`macro_made_name`], #21901).
 //! Anything else (a custom type with its own `unwrap`, a path-qualified or
 //! aliased return) keeps the refusal.
 
@@ -22,6 +24,8 @@ use super::super::super::rust_index::RustIndex;
 use super::super::helper_transfer::file_rebinds_prelude_name;
 use super::{declared_return_type, source_binds_value_name, workspace_type_name_count};
 use std::path::Path;
+
+mod macro_made_name;
 
 /// The constructor an unwrapped pin stands for (`"Some"` or `"Ok"`) beside
 /// the one-exit owner `name` declared at `owner_start_line` of `owner_file`,
@@ -59,6 +63,7 @@ pub(super) fn wrapper(
         || [head, opposite]
             .into_iter()
             .any(|constructor| source_binds_value_name(source, constructor))
+        || macro_made_name::module_macro_may_bind(source, std_type, index)
     {
         return None;
     }

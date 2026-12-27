@@ -271,6 +271,9 @@ pub(crate) struct CallIdentityMemos {
     /// #5334: every name some `type NAME` item (alias or associated type)
     /// declares, read once per index for the sole-std-`FromStr` reading.
     type_alias_names: std::sync::OnceLock<std::collections::BTreeSet<String>>,
+    /// #21901: per standard name (`Option`, `Result`), the workspace
+    /// `macro_rules!` names whose definition holds it, read once per index.
+    naming_macros: std::sync::OnceLock<[std::collections::BTreeSet<String>; 2]>,
     /// #11613: see [`super::owner_pin::names_after_type_or_as`].
     pub(super) names_after_type_or_as: std::sync::OnceLock<std::collections::BTreeSet<String>>,
     /// Per-key boolean answers that are pure functions of the index sources
@@ -683,6 +686,14 @@ impl CallIdentityMemos {
         compute: impl FnOnce() -> bool,
     ) -> bool {
         *self.memo_flags.get_or_build(&key, compute)
+    }
+
+    /// The memoized macro names of #21901, built by `build` on first use.
+    pub(super) fn naming_macros(
+        &self,
+        build: impl FnOnce() -> [std::collections::BTreeSet<String>; 2],
+    ) -> &[std::collections::BTreeSet<String>; 2] {
+        self.naming_macros.get_or_init(build)
     }
 
     /// The memoized type-name declaration counts, built by `build` on first use.

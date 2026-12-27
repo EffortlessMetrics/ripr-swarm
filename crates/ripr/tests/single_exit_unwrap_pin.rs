@@ -73,6 +73,54 @@ const IMPORTED_RESULT: Owner = Owner {
     new_tail: "    other::Outcome(n + 2, 7)",
 };
 
+/// #21901: a type named `Option` that only a macro call declares.
+const MACRO_MADE_OPTION: Owner = Owner {
+    top: "macro_rules! mk {\n    ($n:ident) => {\n        pub struct $n<T>(pub T);\n        impl<T> $n<T> {\n            pub fn unwrap(self) -> i32 {\n                7\n            }\n        }\n    };\n}\nmk!(Option);\n",
+    signature: "pub fn bump(n: i32) -> Option<i32> {",
+    old_tail: "    Option(n + 1)",
+    new_tail: "    Option(n + 2)",
+};
+
+/// The same, with the name handed over as a raw identifier.
+const MACRO_MADE_RAW_OPTION: Owner = Owner {
+    top: "macro_rules! mk {\n    ($n:ident) => {\n        pub struct $n<T>(pub T);\n        impl<T> $n<T> {\n            pub fn unwrap(self) -> i32 {\n                7\n            }\n        }\n    };\n}\nmk!(r#Option);\n",
+    signature: "pub fn bump(n: i32) -> Option<i32> {",
+    old_tail: "    Option(n + 1)",
+    new_tail: "    Option(n + 2)",
+};
+
+/// A macro call that imports another type under the standard name.
+const MACRO_IMPORTED_OPTION: Owner = Owner {
+    top: "mod other {\n    pub struct Maybe<T>(pub T);\n    impl<T> Maybe<T> {\n        pub fn unwrap(self) -> i32 {\n            7\n        }\n    }\n}\nmacro_rules! bring {\n    ($n:ident) => {\n        use other::Maybe as $n;\n    };\n}\nbring!(Option);\n",
+    signature: "pub fn bump(n: i32) -> Option<i32> {",
+    old_tail: "    other::Maybe(n + 1)",
+    new_tail: "    other::Maybe(n + 2)",
+};
+
+/// The name stands only in a wrapper macro's definition.
+const MACRO_WRAPPED_OPTION: Owner = Owner {
+    top: "macro_rules! mk {\n    ($n:ident) => {\n        pub struct $n<T>(pub T);\n        impl<T> $n<T> {\n            pub fn unwrap(self) -> i32 {\n                7\n            }\n        }\n    };\n}\nmacro_rules! all {\n    () => {\n        mk!(Option);\n    };\n}\nall!();\n",
+    signature: "pub fn bump(n: i32) -> Option<i32> {",
+    old_tail: "    Option(n + 1)",
+    new_tail: "    Option(n + 2)",
+};
+
+/// A module-level macro call that never meets the standard name.
+const UNRELATED_MACRO: Owner = Owner {
+    top: "macro_rules! mk {\n    ($n:ident) => {\n        pub struct $n<T>(pub T);\n        impl<T> $n<T> {\n            pub fn unwrap(self) -> i32 {\n                7\n            }\n        }\n    };\n}\nmk!(Maybe);\nmacro_rules! nothing {\n    () => {};\n}\nnothing!();\n",
+    signature: "pub fn bump(n: i32) -> Option<i32> {",
+    old_tail: "    Some(n + 1)",
+    new_tail: "    Some(n + 2)",
+};
+
+/// The standard name inside a macro call of a function body.
+const BODY_MACRO: Owner = Owner {
+    top: "pub fn count() -> usize {\n    vec![Option::Some(1), Option::None].len()\n}\n",
+    signature: "pub fn bump(n: i32) -> Option<i32> {",
+    old_tail: "    Some(n + 1)",
+    new_tail: "    Some(n + 2)",
+};
+
 /// The class of the return-value finding on the changed tail line.
 fn return_value_class(name: &str, owner: &Owner, body: &str) -> Result<String, String> {
     let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
@@ -286,6 +334,37 @@ fn an_unwrap_that_is_not_the_standard_one_keeps_the_refusal() -> Result<(), Stri
             return_value_class(name, owner, body)?,
             "exposed",
             "{name}: this `unwrap` never reads the changed payload"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_macro_that_may_bind_the_standard_name_keeps_the_refusal() -> Result<(), String> {
+    // #21901: each of these `Option`s has its own `unwrap`, which returns 7
+    // whatever the changed payload is.
+    for (name, owner) in [
+        ("macro_made_option", &MACRO_MADE_OPTION),
+        ("macro_made_raw_option", &MACRO_MADE_RAW_OPTION),
+        ("macro_imported_option", &MACRO_IMPORTED_OPTION),
+        ("macro_wrapped_option", &MACRO_WRAPPED_OPTION),
+    ] {
+        assert_ne!(
+            return_value_class(name, owner, "        assert_eq!(bump(2).unwrap(), 7);")?,
+            "exposed",
+            "{name}: a macro call may have given `Option` another meaning"
+        );
+    }
+    // A macro call that never meets the name, and one inside a function
+    // body, leave the standard type in place.
+    for (name, owner) in [
+        ("unrelated_macro", &UNRELATED_MACRO),
+        ("body_macro", &BODY_MACRO),
+    ] {
+        assert_eq!(
+            return_value_class(name, owner, "        assert_eq!(bump(2).unwrap(), 4);")?,
+            "exposed",
+            "{name}: no module-level macro call meets `Option`"
         );
     }
     Ok(())

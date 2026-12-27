@@ -2332,6 +2332,17 @@ type, because a one-exit tail need not spell a constructor
    `Option` or `Result`, or an owner file that rebinds the name or binds the
    constructor (or its opposite) as a value, refuses, so a custom `unwrap`
    never reads as the standard one.
+   A macro can give the name another meaning without spelling it where those
+   scans look (`mk!(Option);` beside `macro_rules! mk { ($n:ident) => { pub
+   struct $n<T>(pub T); .. } }`, or an expansion `use other::Maybe as $n;`).
+   So a module-level macro call in the owner's file refuses too when its
+   arguments hold the name as a token, or when it calls a workspace
+   `macro_rules!` whose definition holds the name, directly or through
+   another workspace macro it calls (#21901). A macro call that never meets
+   the name keeps the reading, as does one inside a function body or an
+   `impl`. Not read: a macro defined outside the workspace that declares the
+   name without being handed it, an attribute or derive macro, and a macro
+   call in a parent module's file reached by `use super::*;`.
 2. The comparison keeps the call text it was written with, so the
    same-value fold of #8659 still reads the call's arguments through
    `.unwrap()` and `.expect("..")`: `assert_eq!(scale(0).unwrap(), 0)` beside
