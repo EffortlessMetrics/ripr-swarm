@@ -701,7 +701,10 @@ the finding reads `static_unknown` with reach, observation and discrimination
 unknown, and names the test file and the declaration it uses. A file named
 after the changed module is preferred. A use in a type is no use, and neither
 is a name that a parameter or local of the same declaration hides. A method of
-a class counts when the test file names both the class and the method. React
+a class counts when a test calls the method and either that test or the code
+around the tests names the class, as in `beforeEach(() => { s = new S(); })`
+or a `const s = new S()` or `make()` of the file that the test uses.
+React
 calls the methods of a component class itself, so a use of a class that
 extends `Component` or `PureComponent`, or that has a parent and a `render`
 method, is a use of all its members. A declaration of the test file itself,
@@ -715,8 +718,10 @@ uses its entry, so a use of the entry's whole default export does not count
 for a function behind a further module: `ky(url)` says nothing about one
 helper deep inside. The entry is a script file named `index`, `main` or `mod`,
 or one that only tests import; a re-export is no further module. A test
-file does not count when it mocks a module on the way or spies on a name on
-the way, and a module that writes `module.exports` twice exports nothing here.
+file does not count when it mocks a module on the way or replaces a name on
+the way with `spyOn`, `replaceProperty`, `stub` or `mock.method`, or when ripr
+reads no assertion directly in any of its tests, as with only
+`waitFor(() => { expect(..) })` or supertest's `.expect(200)`; and a module that writes `module.exports` twice exports nothing here.
 These tests do not count either, in the spellings listed here:
 
 - one that never runs: `skip` or `todo` in its call or its suite's, `xit` and
@@ -745,7 +750,8 @@ Some code is not followed, and its function keeps `no_static_path`: a member
 picked by a computed name (`formatters[kind](n)`), an object used whole
 (`{ ...base }`), `module.exports = require("./m")` and
 `exports = module.exports = f`, a dynamic `import()`, a statement of a source
-module that declares nothing (`app.get("/", ..)`), and a second way to the
+module that declares nothing (`app.get("/", ..)`), a `require` inside a hook,
+a namespace, and a second way to the
 function beside one that the test mocks.
 `const { a } = require("./m")` takes the member `a` of the object the module
 assigns to `module.exports`; a named import of an ES module takes no member of

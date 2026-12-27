@@ -910,8 +910,6 @@ fn module_names(file: &Path, source: &str) -> Option<ModuleNames> {
     .flatten()
 }
 
-impl ModuleNames {}
-
 impl Declared {
     /// Whether `member` is a function, given that what it uses is one.
     fn is_function(&self, member: &str, used: bool) -> bool {
@@ -949,11 +947,33 @@ impl ModuleNames {
 
     /// Whether the tests here use one of `locals`, and `member` of it, where a
     /// change could be noticed: in code around the tests, or in a test that
+    /// takes the member from what that code makes (`s = new Service()`) and
     /// asserts. What only leads to a `throw` takes a test that looks for an
     /// error. A helper may do either: any other than `locals`, or one of them
     /// that this file declares and that says so.
     fn tests_use(&self, locals: &[String], member: Option<&str>, place: &Place) -> bool {
-        let has = |uses: &Uses| uses.has(locals, member, place.function);
+        let names = |uses: &Uses| uses.has(locals, None, place.function);
+        // `const s = new Service()` or `const make = () => new Service()`.
+        // A table of such objects (`{ js, node }`) does not say which one runs.
+        let made: Vec<&Declared> = match member {
+            Some(_) => self
+                .declarations
+                .iter()
+                .filter(|it| names(&it.uses))
+                .collect(),
+            None => Vec::new(),
+        };
+        let uses_made = |uses: &Uses, it: &Declared| uses.names.contains_key(&it.name);
+        let around = member.is_some()
+            && (names(&self.loose)
+                || made
+                    .iter()
+                    .any(|it| it.function && uses_made(&self.loose, it)));
+        let has = |uses: &Uses| {
+            uses.has(locals, member, place.function)
+                || uses.has_member(member, place.function)
+                    && (around || made.iter().any(|it| uses_made(uses, it)))
+        };
         has(&self.loose)
             || self.loose.tests.iter().any(|test| {
                 let helped = test.helpers.iter().any(|(name, errors)| {
@@ -1084,6 +1104,20 @@ impl ModuleNames {
                     for name in declarator.id.get_binding_identifiers() {
                         self.declarations
                             .push(declared_value(name.name.to_string(), init));
+                    }
+                    // `const { persist } = api` reads `persist` of it.
+                    if let BindingPattern::ObjectPattern(object) = &declarator.id {
+                        for property in &object.properties {
+                            if let Some(key) = property.key.static_name()
+                                && let Some(local) = property.value.get_binding_identifier()
+                                && let Some(declared) = self
+                                    .declarations
+                                    .iter_mut()
+                                    .rfind(|it| *it.name == *local.name)
+                            {
+                                declared.uses.property(&key, true);
+                            }
+                        }
                     }
                 }
             }
@@ -1522,11 +1556,14 @@ impl Uses {
             let used = self.names.get(local);
             used.is_some_and(|used| used.run || !function)
         };
-        locals.iter().any(named)
-            && member.is_none_or(|member| {
-                let read = self.properties.get(member);
-                read.is_some_and(|run| *run || !function)
-            })
+        locals.iter().any(named) && self.has_member(member, function)
+    }
+
+    fn has_member(&self, member: Option<&str>, function: bool) -> bool {
+        member.is_none_or(|member| {
+            let read = self.properties.get(member);
+            read.is_some_and(|run| *run || !function)
+        })
     }
 }
 
@@ -1784,8 +1821,10 @@ impl<'a> Visit<'a> for Uses {
         {
             self.property("catch", true);
         }
-        if let (Some(&"spyOn" | &"replaceProperty"), [_, name, ..]) =
-            (names.first(), call.arguments.as_slice())
+        if let (
+            ["spyOn" | "replaceProperty" | "stub", ..] | ["method", "mock", ..],
+            [_, name, ..],
+        ) = (names.as_slice(), call.arguments.as_slice())
         {
             self.spied.insert(match name {
                 Argument::StringLiteral(name) => name.value.to_string(),
