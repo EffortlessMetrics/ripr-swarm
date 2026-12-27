@@ -24,13 +24,13 @@ static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// Where a `cargo metadata` probe for one analysis root runs.
 pub(crate) enum CargoMetadataRoot {
-    /// Every file Cargo reads matches `HEAD`, or no committed-history run is
-    /// active: probe the working tree.
+    /// No file Cargo reads is known to differ from `HEAD`, or no
+    /// committed-history run is active: probe the working tree.
     Worktree,
     /// Probe this copy, then [`HeadCargoRoot::relocate`] the answer.
     Head(Arc<HeadCargoRoot>),
-    /// The working tree differs and `HEAD` cannot be laid out here. A probe
-    /// would answer for another manifest, so there is no metadata.
+    /// The working tree differs and `HEAD` cannot be laid out here. A probe of
+    /// the working tree may answer for another manifest.
     Unknown,
 }
 
@@ -109,7 +109,16 @@ impl CommittedSourceOverlay {
         self.entries.iter().any(|(path, content)| {
             let moved = || content.is_none() || !self.root.join(path).exists();
             cargo_reads(path) || (path.ends_with(".rs") && moved())
-        }) || self.ignored.files.iter().any(|path| cargo_reads(path))
+        }) || (self.ignored.files.iter()).any(|path| cargo_reads(path) || path.ends_with(".rs"))
+            || (self.ignored.links.iter())
+                .any(|path| path.ends_with(".rs") || self.root.join(path).is_dir())
+            || (self.ignored.directories.iter())
+                .chain(&self.ignored.nested_repositories)
+                .any(|path| {
+                    path.split('/').any(|part| {
+                        matches!(part, ".cargo" | "src" | "tests" | "examples" | "benches")
+                    }) || self.root.join(path).join("Cargo.toml").exists()
+                })
             || member_glob_meets_a_new_directory(&self.root, |key| self.holds_files_in(key))
     }
 }
@@ -133,19 +142,37 @@ pub(super) fn member_glob_meets_a_new_directory(
         if !pattern.contains(['*', '?', '[']) {
             return false;
         }
-        // Only a glob in the last part gets a precise answer.
-        let parent = pattern.rsplit_once('/').map_or("", |(parent, _)| parent);
-        let parent = parent.trim_start_matches("./");
-        let Ok(entries) = std::fs::read_dir(root.join(parent)) else {
-            return true;
-        };
-        entries.flatten().any(|entry| {
-            let key = Path::new(parent).join(entry.file_name());
-            entry.file_name() != ".git"
-                && entry.path().is_dir()
-                && !normalized_key(&key).is_some_and(|key| at_head(&key))
-        })
+        let mut matched = vec![PathBuf::new()];
+        for part in pattern.split('/').filter(|part| *part != ".") {
+            if !part.contains(['*', '?', '[']) {
+                matched.iter_mut().for_each(|path| path.push(part));
+                continue;
+            }
+            // Every directory counts as a match: one too many costs a copy.
+            matched = (matched.iter())
+                .filter_map(|path| Some((path, std::fs::read_dir(root.join(path)).ok()?)))
+                .flat_map(|(path, entries)| {
+                    entries.flatten().map(|entry| path.join(entry.file_name()))
+                })
+                .filter(|path| root.join(path).is_dir())
+                .collect();
+        }
+        (matched.iter())
+            .filter(|path| root.join(path).is_dir())
+            .any(|path| !normalized_key(path).is_some_and(|key| at_head(&key)))
     })
+}
+
+/// Whether the committed text of a Cargo file sends Cargo to a file the copy
+/// lacks: a path that leaves the root, or an included configuration.
+fn needs_more_than_the_copy(path: &str, bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(bytes);
+    let configuration = path.contains(".cargo/");
+    // Paths in a configuration start beside its `.cargo` directory.
+    let base = path.replace(".cargo/", "");
+    configuration && text.contains("include")
+        || (text.split(['"', '\'']))
+            .any(|value| value.split('/').any(|part| part == "..") && !stays_inside(&base, value))
 }
 
 fn cargo_reads(path: &str) -> bool {
@@ -213,11 +240,13 @@ fn build(overlay: &CommittedSourceOverlay) -> Option<HeadCargoRoot> {
         // about, and every other reader uses the one on disk.
         contents.push(("Cargo.lock".to_string(), bytes));
     }
-    if governed_from_above(root, &contents) {
+    if governed_from_above(root, &contents)
+        || (contents.iter()).any(|(path, bytes)| needs_more_than_the_copy(path, bytes))
+    {
         return None;
     }
 
-    let temporary = std::env::temp_dir().canonicalize().ok()?;
+    let temporary = private_directory()?;
     let owned =
         crate::analysis::plain_drive_verbatim_path(&temporary, cfg!(windows)).join(format!(
             "ripr-head-cargo-{}-{}-{}",
@@ -261,6 +290,49 @@ fn build(overlay: &CommittedSourceOverlay) -> Option<HeadCargoRoot> {
         return None;
     }
     Some(copy)
+}
+
+/// A directory for the copy that no other user can put Cargo settings above:
+/// Cargo obeys a `.cargo/config.toml` in any parent directory, and that file
+/// can name a program to run. `/tmp` is open to every user.
+fn private_directory() -> Option<PathBuf> {
+    let cargo_home = home::cargo_home()
+        .ok()
+        .and_then(|path| path.canonicalize().ok());
+    let caches = home::home_dir().map(|home| home.join(".cache"));
+    [Some(std::env::temp_dir()), caches]
+        .into_iter()
+        .flatten()
+        .filter_map(|path| {
+            std::fs::create_dir_all(&path).ok()?;
+            path.canonicalize().ok()
+        })
+        .find(|path| {
+            path.ancestors().all(|above| {
+                let settings = above.join(".cargo");
+                let files = [
+                    settings.join("config.toml"),
+                    settings.join("config"),
+                    above.join("rust-toolchain.toml"),
+                    above.join("rust-toolchain"),
+                ];
+                !open_to_others(above)
+                    && (cargo_home.as_ref() == Some(&settings)
+                        || files.iter().all(|file| file.symlink_metadata().is_err()))
+            })
+        })
+}
+
+#[cfg(unix)]
+fn open_to_others(directory: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(directory).map_or(true, |found| found.permissions().mode() & 0o002 != 0)
+}
+
+/// The temporary directory is the user's own here.
+#[cfg(not(unix))]
+fn open_to_others(_directory: &Path) -> bool {
+    false
 }
 
 /// The tree mode of a symbolic link.

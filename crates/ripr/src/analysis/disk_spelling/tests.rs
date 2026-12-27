@@ -40,8 +40,8 @@ fn a_name_listed_only_in_another_letter_case_is_not_present() -> Result<(), Stri
     assert!(is_dir_exactly(&root.join("pkg")));
     assert!(!is_dir_exactly(&root.join("Pkg")));
     assert!(!is_dir_exactly(&root.join("pkg/__init__.py")));
-    symlink_metadata_exactly(&root.join("tests/Helper.py")).map_err(|error| error.to_string())?;
-    let folded = symlink_metadata_exactly(&root.join("tests/helper.py"));
+    entry_kind_exactly(&root.join("tests/Helper.py")).map_err(|error| error.to_string())?;
+    let folded = entry_kind_exactly(&root.join("tests/helper.py"));
     assert_eq!(
         folded.map_err(|error| error.kind()).err(),
         Some(std::io::ErrorKind::NotFound)

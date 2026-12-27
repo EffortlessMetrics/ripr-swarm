@@ -186,7 +186,7 @@ fn python_fee(by: u8) -> String {
 }
 
 /// A package whose library tests Cargo never runs, and that library.
-const UNTESTED: &str = "[package]\nname = \"sums\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n\n[lib]\ntest = false\n";
+const UNRUN: &str = "[package]\nname = \"sums\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n\n[lib]\ntest = false\n";
 
 fn sum(by: u8) -> String {
     format!(
@@ -251,19 +251,18 @@ fn uncommitted_cargo_configuration_stays_out_of_a_committed_check() -> Result<()
 /// decides that from the manifest, and it must be asked about the committed
 /// one: any uncommitted `Cargo.toml` used to give the tests their credit back.
 #[test]
-fn a_target_the_commit_never_tests_stays_untested_beside_an_edited_manifest() -> Result<(), String>
-{
+fn a_target_the_commit_never_tests_stays_unrun_beside_an_edited_manifest() -> Result<(), String> {
     let repo = TempRepo::create(
-        &[("Cargo.toml", UNTESTED), ("src/lib.rs", &sum(1))],
+        &[("Cargo.toml", UNRUN), ("src/lib.rs", &sum(1))],
         ("src/lib.rs", &sum(2)),
     )?;
-    let tested = UNTESTED.replace("test = false\n", "");
+    let tested = UNRUN.replace("test = false\n", "");
     repo.assert_edits_stay_out("no_static_path", &[("Cargo.toml", &tested)])?;
     let draft = "[package]\nname = \"draft\"\nversion = \"0.0.0\"\n[workspace]\n";
     repo.assert_committed_stays(
         "no_static_path",
         &[
-            ("Cargo.toml", Some(&format!("{UNTESTED}# draft\n"))),
+            ("Cargo.toml", Some(&format!("{UNRUN}# draft\n"))),
             ("Cargo.toml", Some("[[[\n")),
             ("Cargo.toml", None),
             ("draft/Cargo.toml", Some(draft)),
@@ -276,7 +275,7 @@ fn a_target_the_commit_never_tests_stays_untested_beside_an_edited_manifest() ->
 /// manifest, and an unknown target once kept its tests' credit.
 #[test]
 fn a_new_directory_under_a_member_glob_is_no_member_of_the_commit() -> Result<(), String> {
-    let member = UNTESTED.replace("[workspace]\n", "");
+    let member = UNRUN.replace("[workspace]\n", "");
     let repo = TempRepo::create(
         &[
             ("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n"),
@@ -343,7 +342,7 @@ fn an_uncommitted_path_dependency_edit_does_not_change_who_tests_the_commit() ->
 #[test]
 fn each_spelling_of_the_root_reads_the_commit() -> Result<(), String> {
     let repo = TempRepo::create(
-        &[("sub/Cargo.toml", UNTESTED), ("sub/src/lib.rs", &sum(1))],
+        &[("sub/Cargo.toml", UNRUN), ("sub/src/lib.rs", &sum(1))],
         ("sub/src/lib.rs", &sum(2)),
     )?;
     let absolute = repo.root.join("sub");
@@ -365,7 +364,7 @@ fn each_spelling_of_the_root_reads_the_commit() -> Result<(), String> {
     };
     let clean = read()?;
     assert!(clean.iter().all(|findings| !findings.is_empty()));
-    repo.write("sub/Cargo.toml", &UNTESTED.replace("test = false\n", ""))?;
+    repo.write("sub/Cargo.toml", &UNRUN.replace("test = false\n", ""))?;
     for ((spelling, clean), dirty) in spellings.iter().zip(clean).zip(read()?) {
         assert_eq!(dirty, clean, "{spelling:?} read the uncommitted manifest");
     }
@@ -557,7 +556,7 @@ fn a_worktree_inside_the_repository_tests_nothing_in_the_commit() -> Result<(), 
 fn uncommitted_sources_do_not_put_a_skipped_target_in_doubt() -> Result<(), String> {
     let repo = TempRepo::create(
         &[
-            ("Cargo.toml", UNTESTED),
+            ("Cargo.toml", UNRUN),
             ("src/lib.rs", &sum(1)),
             ("docs/guide.txt", "guide\n"),
         ],
@@ -588,7 +587,7 @@ fn uncommitted_sources_do_not_put_a_skipped_target_in_doubt() -> Result<(), Stri
         }
         link("docs", "doc")?;
         repo.amend("doc")?;
-        repo.write("Cargo.toml", &format!("{UNTESTED}# draft\n"))?;
+        repo.write("Cargo.toml", &format!("{UNRUN}# draft\n"))?;
         assert_eq!(repo.findings("--committed")?, clean, "a committed link");
     }
     Ok(())

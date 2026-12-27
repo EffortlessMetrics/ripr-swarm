@@ -317,11 +317,6 @@ pub(crate) fn visit_workspace_with_changed_paths(
         .iter()
         .flat_map(|parent| parent.ancestors())
         .collect();
-    let admits = |relative: &Path| {
-        !crate::config::path_matches_preview_excluded_patterns(excluded_file_patterns, relative)
-            && (!crate::config::is_detectable_excluded_typescript_path(relative)
-                || crate::config::is_declared_handwritten_typescript_path(handwritten, relative))
-    };
     let max_total_entries = ts_workspace_entry_backstop(max_entries);
     let mut out = Vec::new();
     let mut candidates = 0usize;
@@ -348,7 +343,8 @@ pub(crate) fn visit_workspace_with_changed_paths(
             && dir
                 .strip_prefix(root)
                 .is_ok_and(|p| changed_parents.contains(p));
-        let Ok(entries) = std::fs::read_dir(&dir) else {
+        // A committed-history run walks what `HEAD` holds (#21936).
+        let Ok(entries) = crate::analysis::committed_source::read_dir_at(&dir) else {
             unlisted_entries += 1;
             continue;
         };
@@ -367,7 +363,7 @@ pub(crate) fn visit_workspace_with_changed_paths(
             })
             .take(remaining.saturating_add(1))
             .collect();
-        dir_entries.sort_by_key(|entry| entry.file_name());
+        dir_entries.sort_by(|a, b| a.file_name().cmp(b.file_name()));
         let mut stop = false;
         for entry in dir_entries {
             total_entries += 1;
@@ -390,14 +386,7 @@ pub(crate) fn visit_workspace_with_changed_paths(
             {
                 continue;
             }
-            let file_type = match entry.file_type() {
-                Ok(file_type) => file_type,
-                Err(_) => {
-                    unlisted_entries += 1;
-                    continue;
-                }
-            };
-            if file_type.is_symlink() {
+            if entry.is_symlink() {
                 // Symlinks and NTFS junctions are NOT followed (fail-closed:
                 // following them risks cycles and outside-root reads), but
                 // the skip is counted so the adapter can disclose that
@@ -417,7 +406,7 @@ pub(crate) fn visit_workspace_with_changed_paths(
                 }
                 continue;
             }
-            if file_type.is_dir() {
+            if entry.is_dir() {
                 // Path-shaped reference-output trees (`baselines/reference`,
                 // `baselines/local`) share `is_detectable_excluded_typescript_path`
                 // with the diff loop (#11984 item 2). Name-table dirs already
@@ -436,27 +425,36 @@ pub(crate) fn visit_workspace_with_changed_paths(
                 } else {
                     ordinary.push(path);
                 }
-            } else if file_type.is_file()
-                && crate::analysis::committed_source::absent_at_head(&path)
-            {
-                // An uncommitted file is no source of a committed-history run
-                // (#21936).
-            } else if file_type.is_file() && is_candidate_workspace_source(&path) {
+            } else if entry.is_file() && is_candidate_workspace_source(&path) {
                 candidates += 1;
                 if candidates > max_entries {
                     truncated = true;
                     stop = true;
                     break;
                 }
-                if admits(relative) {
-                    out.push(relative.to_path_buf());
+                let relative = relative.to_path_buf();
+                if crate::config::path_matches_preview_excluded_patterns(
+                    excluded_file_patterns,
+                    &relative,
+                ) {
+                    continue;
                 }
-            } else if file_type.is_file() {
+                if !crate::config::is_detectable_excluded_typescript_path(&relative)
+                    || crate::config::is_declared_handwritten_typescript_path(
+                        handwritten,
+                        &relative,
+                    )
+                {
+                    out.push(relative);
+                }
+            } else if entry.is_file() {
                 // A regular file the filters above refused (a `*.generated.*`
                 // source, a minified bundle, or a non-source asset): excluded
                 // by policy, not a link-hidden entry, so it must not inflate
                 // the skipped-link disclosure or the candidate-source cap.
-            } else if is_special_non_link_file(&file_type) {
+            } else if std::fs::symlink_metadata(&path)
+                .is_ok_and(|metadata| is_special_non_link_file(&metadata.file_type()))
+            {
                 // FIFOs, sockets and devices (Unix) are neither directories,
                 // regular files, nor links and cannot carry TypeScript
                 // sources. Counting them as skipped links would disclose a
@@ -475,27 +473,6 @@ pub(crate) fn visit_workspace_with_changed_paths(
         if stop {
             break;
         }
-    }
-    for relative in crate::analysis::committed_source::committed_sources_missing_on_disk(root) {
-        let pruned = relative.ancestors().skip(1).any(|directory| {
-            directory
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| {
-                    is_typescript_dir_pruned_from_discovery(name)
-                        || crate::config::is_detectable_excluded_typescript_path(directory)
-                })
-                && !crate::config::declared_typescript_handwritten_under(handwritten, directory)
-        });
-        if pruned || !is_candidate_workspace_source(&relative) || !admits(&relative) {
-            continue;
-        }
-        candidates += 1;
-        if candidates > max_entries {
-            truncated = true;
-            break;
-        }
-        out.push(relative);
     }
     #[cfg(test)]
     LAST_WALK_TOTAL_ENTRIES.set(total_entries);

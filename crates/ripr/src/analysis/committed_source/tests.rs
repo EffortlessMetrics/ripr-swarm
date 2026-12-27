@@ -163,13 +163,6 @@ fn cargo_authority_uses_real_committed_overlay() -> Result<(), String> {
     let overlay =
         probe(&repo.0, DEADLINE)?.ok_or("deleted/untracked manifests must produce an overlay")?;
     with_overlay(Some(Arc::new(overlay)), || {
-        assert_eq!(
-            committed_files_missing_on_disk(&repo.0, "Cargo.toml")
-                .into_iter()
-                .map(|(path, _)| path)
-                .collect::<Vec<_>>(),
-            [PathBuf::from("app/Cargo.toml")]
-        );
         assert!(members.is_default_binary_root(bin));
         assert!(members.binary_imports_macro(bin, macro_file, "my_macros"));
     });
@@ -440,14 +433,8 @@ fn dirty_paths_read_head_bytes_and_staged_additions_read_absent() -> Result<(), 
     );
     let overlay = Some(Arc::new(overlay));
     with_overlay(overlay, || -> Result<(), String> {
-        assert_eq!(
-            committed_sources_missing_on_disk(&repo.0),
-            [PathBuf::from("src/moved.rs")],
-            "the rename source exists at HEAD but not on disk"
-        );
         let mut listed = read_dir_at(&repo.0.join("src"))
             .map_err(|error| error.to_string())?
-            .into_iter()
             .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| error.to_string())?;
@@ -1391,6 +1378,14 @@ fn cargo_metadata_runs_beside_the_committed_manifests() -> Result<(), String> {
         _ => Err("the committed layout was not laid out".to_string()),
     })?;
     let path = copy.path().to_path_buf();
+    // Cargo would obey a configuration above the copy. The checkout running
+    // this test has one, and its temporary directory is inside it.
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR"));
+    assert!(
+        checkout
+            .ancestors()
+            .all(|above| !path.starts_with(above) || !above.join(".cargo/config.toml").exists())
+    );
     let text = std::fs::read_to_string(path.join("Cargo.toml")).map_err(|e| e.to_string())?;
     assert_eq!(text, manifest);
     assert!(path.join("tests/a.rs").is_file());

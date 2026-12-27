@@ -5405,20 +5405,16 @@ fn collect_named_workspace_files_by_name(
     directory: &Path,
     files: &mut [Vec<(PathBuf, Vec<u8>)>; 2],
 ) {
-    if directory == root {
-        files[0].extend(scanned_files_missing_on_disk(root, "Cargo.toml"));
-        files[1].extend(scanned_files_missing_on_disk(root, "Cargo.lock"));
-    }
-    let Ok(entries) = std::fs::read_dir(directory) else {
+    let Ok(entries) = crate::analysis::committed_source::read_dir_at(directory) else {
         return;
     };
-    for entry in entries.flatten() {
+    for entry in entries.into_iter().flatten() {
         let path = entry.path();
         let name = path
             .file_name()
             .and_then(|value| value.to_str())
             .unwrap_or("");
-        if entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+        if entry.is_dir() {
             if WORKSPACE_SCAN_SKIPPED_DIRS.contains(&name) {
                 continue;
             }
@@ -5426,9 +5422,7 @@ fn collect_named_workspace_files_by_name(
         } else if matches!(name, "Cargo.toml" | "Cargo.lock") {
             let index = usize::from(name == "Cargo.lock");
             let relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
-            let Some(bytes) = read_workspace_input(&path, name == "Cargo.lock") else {
-                continue;
-            };
+            let bytes = read_workspace_input(&path, name == "Cargo.lock");
             files[index].push((relative, bytes));
         }
     }
@@ -5452,21 +5446,21 @@ const MAX_WORKSPACE_LOCK_BYTES: u64 = 16 * 1024 * 1024;
 /// parse error, one of its lines) into ripr's output. The analysis manifest
 /// reader refuses the same entries (`committed_source::read_cargo_manifest`).
 /// Each kind of refusal reads as its own fixed placeholder, so the identity
-/// still changes when the entry does. `None` is a file `HEAD` does not hold
-/// during a committed-history run (#21936).
-fn read_workspace_input(path: &Path, lock: bool) -> Option<Vec<u8>> {
+/// still changes when the entry does. A committed-history run reads what
+/// `HEAD` holds (#21936).
+fn read_workspace_input(path: &Path, lock: bool) -> Vec<u8> {
     let limit = if lock {
         MAX_WORKSPACE_LOCK_BYTES
     } else {
         MAX_WORKSPACE_MANIFEST_BYTES
     };
-    match crate::analysis::committed_source::committed_bytes_at(path) {
-        Some(Ok(bytes)) if bytes.len() as u64 <= limit => return Some(bytes),
-        Some(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => return None,
-        Some(_) => return Some(b"<workspace input unreadable>".to_vec()),
-        None => {}
+    if let Some(committed) = crate::analysis::committed_source::committed_bytes_at(path) {
+        return committed
+            .ok()
+            .filter(|bytes| bytes.len() as u64 <= limit)
+            .unwrap_or_else(|| b"<workspace input unreadable>".to_vec());
     }
-    Some(match std::fs::symlink_metadata(path) {
+    match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_file() => {
             crate::bounded_input::read_cache_file_with_limit(path, limit)
                 .unwrap_or_else(|_| b"<workspace input unreadable>".to_vec())
@@ -5476,7 +5470,7 @@ fn read_workspace_input(path: &Path, lock: bool) -> Option<Vec<u8>> {
         }
         Ok(_) => b"<workspace input is not a regular file>".to_vec(),
         Err(_) => b"<workspace input unreadable>".to_vec(),
-    })
+    }
 }
 
 pub(super) fn collect_named_workspace_files(
@@ -5485,28 +5479,23 @@ pub(super) fn collect_named_workspace_files(
     file_name: &str,
     files: &mut Vec<(PathBuf, Vec<u8>)>,
 ) {
-    if directory == root {
-        files.extend(scanned_files_missing_on_disk(root, file_name));
-    }
-    let Ok(entries) = std::fs::read_dir(directory) else {
+    let Ok(entries) = crate::analysis::committed_source::read_dir_at(directory) else {
         return;
     };
-    for entry in entries.flatten() {
+    for entry in entries.into_iter().flatten() {
         let path = entry.path();
         let name = path
             .file_name()
             .and_then(|value| value.to_str())
             .unwrap_or("");
-        if entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+        if entry.is_dir() {
             if WORKSPACE_SCAN_SKIPPED_DIRS.contains(&name) {
                 continue;
             }
             collect_named_workspace_files(root, &path, file_name, files);
         } else if name == file_name {
             let relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
-            let Some(bytes) = read_workspace_input(&path, name == "Cargo.lock") else {
-                continue;
-            };
+            let bytes = read_workspace_input(&path, name == "Cargo.lock");
             files.push((relative, bytes));
         }
     }
@@ -5521,63 +5510,39 @@ pub(super) fn collect_named_workspace_files(
 pub(crate) fn workspace_manifest_dir_prefixes(root: &Path) -> Vec<String> {
     let mut prefixes = Vec::new();
     collect_manifest_dir_prefixes(root, root, &mut prefixes);
-    for (manifest, _) in scanned_files_missing_on_disk(root, "Cargo.toml") {
-        prefixes.push(manifest_dir_prefix(
-            manifest.parent().unwrap_or(Path::new("")),
-        ));
-    }
     prefixes.sort();
     prefixes.dedup();
     prefixes
 }
 
-fn manifest_dir_prefix(relative: &Path) -> String {
-    let dir = relative.to_string_lossy().replace('\\', "/");
-    if dir.is_empty() {
-        String::new()
-    } else {
-        format!("{dir}/")
-    }
-}
-
-/// Committed files the workspace scans would have found, had the working tree
-/// not lost them (#21936). None outside a committed-history run.
-fn scanned_files_missing_on_disk(root: &Path, file_name: &str) -> Vec<(PathBuf, Vec<u8>)> {
-    let mut missing =
-        crate::analysis::committed_source::committed_files_missing_on_disk(root, file_name);
-    missing.retain(|(path, _)| {
-        !path.parent().is_some_and(|directory| {
-            directory.components().any(|component| {
-                WORKSPACE_SCAN_SKIPPED_DIRS
-                    .iter()
-                    .any(|skipped| component.as_os_str() == *skipped)
-            })
-        })
-    });
-    missing
-}
-
 fn collect_manifest_dir_prefixes(root: &Path, directory: &Path, prefixes: &mut Vec<String>) {
-    let Ok(entries) = std::fs::read_dir(directory) else {
+    let Ok(entries) = crate::analysis::committed_source::read_dir_at(directory) else {
         return;
     };
-    for entry in entries.flatten() {
+    for entry in entries.into_iter().flatten() {
         let path = entry.path();
         let name = path
             .file_name()
             .and_then(|value| value.to_str())
             .unwrap_or("");
-        if entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+        if entry.is_dir() {
             if WORKSPACE_SCAN_SKIPPED_DIRS.contains(&name) {
                 continue;
             }
             collect_manifest_dir_prefixes(root, &path, prefixes);
-        } else if name == "Cargo.toml" && !crate::analysis::committed_source::absent_at_head(&path)
-        {
-            let dir = path.parent().unwrap_or_else(|| Path::new(""));
-            prefixes.push(manifest_dir_prefix(
-                dir.strip_prefix(root).unwrap_or_else(|_| Path::new("")),
-            ));
+        } else if name == "Cargo.toml" {
+            let dir = path
+                .parent()
+                .unwrap_or_else(|| Path::new(""))
+                .strip_prefix(root)
+                .unwrap_or_else(|_| Path::new(""))
+                .to_string_lossy()
+                .replace('\\', "/");
+            prefixes.push(if dir.is_empty() {
+                String::new()
+            } else {
+                format!("{dir}/")
+            });
         }
     }
 }

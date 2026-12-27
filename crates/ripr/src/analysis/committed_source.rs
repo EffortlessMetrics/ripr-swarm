@@ -395,50 +395,6 @@ pub(crate) fn current_overlay() -> Option<Arc<CommittedSourceOverlay>> {
     CURRENT_OVERLAY.with(|slot| slot.borrow().clone())
 }
 
-/// Committed files named `file_name` that the working tree under `root` has
-/// lost, root-relative, with their `HEAD` bytes. A walk of the disk cannot
-/// find these.
-pub(crate) fn committed_files_missing_on_disk(
-    root: &Path,
-    file_name: &str,
-) -> Vec<(PathBuf, Vec<u8>)> {
-    CURRENT_OVERLAY.with(|slot| {
-        let borrowed = slot.borrow();
-        let Some(overlay) = borrowed.as_ref().filter(|overlay| overlay.serves(root)) else {
-            return Vec::new();
-        };
-        overlay
-            .entries
-            .iter()
-            .filter(|(path, _)| Path::new(path).file_name().is_some_and(|n| n == file_name))
-            .filter(|(path, _)| !overlay.root.join(path).exists())
-            .filter_map(|(path, bytes)| Some((PathBuf::from(path), bytes.clone()?)))
-            .collect()
-    })
-}
-
-/// Committed source files a walk of the working tree under `root` cannot
-/// find, because they are deleted there or something else took their name.
-/// Root-relative, in order; empty without an overlay for `root`.
-pub(crate) fn committed_sources_missing_on_disk(root: &Path) -> Vec<PathBuf> {
-    CURRENT_OVERLAY.with(|slot| {
-        let borrowed = slot.borrow();
-        let Some(overlay) = borrowed.as_ref().filter(|overlay| overlay.serves(root)) else {
-            return Vec::new();
-        };
-        overlay
-            .entries
-            .iter()
-            .filter(|(path, content)| content.is_some() && routed(path.as_bytes()))
-            .filter(|(path, _)| {
-                !std::fs::symlink_metadata(overlay.root.join(path))
-                    .is_ok_and(|metadata| metadata.is_file())
-            })
-            .map(|(path, _)| PathBuf::from(path))
-            .collect()
-    })
-}
-
 /// One entry of a directory at the analysed snapshot.
 #[derive(Debug)]
 pub(crate) struct SnapshotEntry {
@@ -509,17 +465,17 @@ impl From<std::fs::FileType> for EntryKind {
 /// describe stays an error in the list. Kinds do not follow links.
 pub(crate) fn read_dir_at(
     directory: &Path,
-) -> std::io::Result<Vec<std::io::Result<SnapshotEntry>>> {
+) -> std::io::Result<Box<dyn Iterator<Item = std::io::Result<SnapshotEntry>>>> {
     let disk = std::fs::read_dir(directory).map(|entries| entries.map(SnapshotEntry::on_disk));
     let Some(overlay) = current_overlay() else {
-        return Ok(disk?.collect());
+        return Ok(Box::new(disk?));
     };
     let prefix = if overlay.serves(directory) {
         String::new()
     } else if let Some(key) = overlay.joined_key(directory) {
         format!("{key}/")
     } else {
-        return Ok(disk?.collect());
+        return Ok(Box::new(disk?));
     };
     let mut committed = BTreeMap::new();
     for (path, content) in &overlay.entries {
@@ -566,7 +522,7 @@ pub(crate) fn read_dir_at(
                 })
             }),
     );
-    Ok(entries)
+    Ok(Box::new(entries.into_iter()))
 }
 
 /// What a read of `root.join(relative)` should observe under the installed

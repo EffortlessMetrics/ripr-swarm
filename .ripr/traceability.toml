@@ -10701,7 +10701,7 @@ tests = [
   "crates/ripr/src/output/human/agent_tests.rs::exposed_only_run_with_unanalyzed_files_stops_instead_of_done",
   "crates/ripr/tests/committed_config_reads.rs::uncommitted_python_test_configuration_stays_out_of_a_committed_check",
   "crates/ripr/tests/committed_config_reads.rs::uncommitted_cargo_configuration_stays_out_of_a_committed_check",
-  "crates/ripr/tests/committed_config_reads.rs::a_target_the_commit_never_tests_stays_untested_beside_an_edited_manifest",
+  "crates/ripr/tests/committed_config_reads.rs::a_target_the_commit_never_tests_stays_unrun_beside_an_edited_manifest",
   "crates/ripr/tests/committed_config_reads.rs::an_uncommitted_path_dependency_edit_does_not_change_who_tests_the_commit",
   "crates/ripr/tests/committed_config_reads.rs::each_spelling_of_the_root_reads_the_commit",
   "crates/ripr/tests/committed_config_reads.rs::uncommitted_doctest_settings_stay_out_of_a_committed_check",

@@ -845,15 +845,16 @@ fn run_workspace_cargo_metadata(workspace_root: &Path) -> Option<MetadataState> 
     METADATA_PROBE_RUNS.with(|runs| runs.set(runs.get() + 1));
     let head = match cargo_metadata_root(workspace_root) {
         // A repository toolchain `path` would make rustup run the repository's
-        // own `cargo`; fail closed like any other unavailable metadata.
-        CargoMetadataRoot::Worktree
+        // own `cargo`; fail closed like any other unavailable metadata. An
+        // unknown target keeps its tests' credit, so where the committed
+        // manifests cannot be laid out the ones on disk are the better answer.
+        CargoMetadataRoot::Worktree | CargoMetadataRoot::Unknown
             if crate::config::repository_toolchain_path_pin(workspace_root).is_some() =>
         {
             return None;
         }
-        CargoMetadataRoot::Worktree => None,
+        CargoMetadataRoot::Worktree | CargoMetadataRoot::Unknown => None,
         CargoMetadataRoot::Head(head) => Some(head),
-        CargoMetadataRoot::Unknown => return None,
     };
     let probed = head.as_ref().map_or(workspace_root, |head| head.path());
     let manifest_path = probed.join("Cargo.toml");
