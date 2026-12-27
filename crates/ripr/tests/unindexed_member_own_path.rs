@@ -426,9 +426,15 @@ fn a_crate_root_linked_to_an_indexed_file_withholds_draft_placement() -> Result<
 #[cfg(unix)]
 #[test]
 fn a_linked_licence_file_keeps_draft_placement() -> Result<(), String> {
-    let files = [("src/lib.rs", OWN_PATH), ("support.rs", SUPPORT)];
-    let found = finding_with_links(Mode::Draft, &files, &[("LICENSE-MIT", "Cargo.toml")])?;
+    let files = [
+        ("src/lib.rs", OWN_PATH),
+        ("support.rs", SUPPORT),
+        ("../LICENSE-MIT", "MIT\n"),
+    ];
+    let found = finding_with_links(Mode::Draft, &files, &[("LICENSE-MIT", "LICENSE-MIT")])?;
     assert_credited("licence linked to a file outside the member", &found);
+    let found = finding_with_links(Mode::Draft, &files, &[("LICENSE-MIT", "Cargo.toml")])?;
+    assert_withheld("a manifest under another name", &found);
     let found = finding_with_links(Mode::Draft, &files, &[("shared", "app/src")])?;
     assert_withheld("linked source directory", &found);
     let found = finding_with_links(Mode::Draft, &files, &[("LICENSE-MIT", "missing")])?;
