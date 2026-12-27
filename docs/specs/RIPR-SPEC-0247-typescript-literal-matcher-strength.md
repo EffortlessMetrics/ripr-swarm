@@ -587,7 +587,8 @@ changed call's when all of these hold:
   the same value and without the literal: the same method on an instance of the
   same class, and an argument read from the same parameter or member. Every
   condition on the module below holds for both texts, and no removed line of
-  the file names the literal. So the old code had no default to hand over;
+  the file names the literal, with escapes or without. So the old code had no
+  such default to hand over;
 - the test names the literal only in that assertion;
 - `value` is what the caller passes: a parameter, a member of one
   (`props.position`), or a name taken from one (`const { position } = props`),
@@ -604,7 +605,8 @@ changed call's when all of these hold:
   refuses the credit, because it can carry the literal to the old call too;
 - a use in another test counts as well, unless the mock is cleared in between:
   by a `beforeEach` of the file or of a plain `describe` around this test, by a
-  file-level `afterEach`, or by this test before it uses the owner. The hook is
+  file-level `afterEach`, or by this test before it uses the owner and
+  before that assertion. The hook is
   a statement of the file or of the suite, not one a branch, a helper or
   `describe.skipIf` may leave out. The clear is a plain statement in front of
   any branch or `return`, and clears every mock or this one. A spy that this

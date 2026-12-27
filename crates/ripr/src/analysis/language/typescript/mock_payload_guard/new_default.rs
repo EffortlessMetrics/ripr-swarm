@@ -78,14 +78,19 @@ impl NewDefault {
     /// with the same value and no default.
     pub(super) fn read(line: &str, owner_source: &str, owner: &OwnerModule<'_>) -> Option<Self> {
         let (receiver, method, argument) = whole_method_call(line)?;
-        let (operator, (value, literal)) = ["||", "??"]
-            .into_iter()
-            .find_map(|operator| Some((operator, argument.rsplit_once(operator)?)))?;
-        let value = value.trim();
-        let literal = string_content(literal.trim())?;
+        let (value, literal) = argument
+            .trim()
+            .split_at_checked(last_string_at(argument.trim())?)?;
+        let literal = string_content(literal)?;
+        let (operator, value) = ["||", "??"].into_iter().find_map(|operator| {
+            Some((
+                operator,
+                value.trim_end().strip_suffix(operator)?.trim_end(),
+            ))
+        })?;
         // A second place the literal comes from may satisfy the payload
         // without this line.
-        if !is_path(value) || literal.is_empty() || spellings(owner_source, literal) != 1 {
+        if !is_path(value) || spellings(owner_source, literal) != 1 {
             return None;
         }
         let changed = owner
@@ -114,6 +119,8 @@ impl NewDefault {
         let (old_class, old_call, old_loads) = read(&old_text)?;
         if (&old_class.specifier, &old_class.name) != (&class.specifier, &class.name)
             || old_call.input != call.input
+            // The same default, spelled with an escape.
+            || old_call.default.as_deref() == Some(literal)
         {
             return None;
         }
@@ -431,6 +438,12 @@ fn spellings(text: &str, content: &str) -> usize {
         .iter()
         .map(|quote| text.matches(&format!("{quote}{content}{quote}")).count())
         .sum()
+}
+
+/// Where the string that ends `text` starts.
+fn last_string_at(text: &str) -> Option<usize> {
+    let quote = text.chars().next_back()?;
+    text.strip_suffix(quote)?.rfind(quote)
 }
 
 fn string_content(literal: &str) -> Option<&str> {

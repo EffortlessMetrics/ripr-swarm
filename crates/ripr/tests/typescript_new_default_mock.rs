@@ -101,7 +101,8 @@ fn is_credited(row: &Value) -> Result<bool, String> {
         )
     };
     let imports = text("imports", IMPORTS);
-    let new = owner(&imports, &head, DEFAULTED);
+    let defaulted = text("new", DEFAULTED);
+    let new = owner(&imports, &head, &defaulted);
     let old = owner(
         &text("old_imports", &imports),
         &text("old_head", &head),
@@ -156,7 +157,7 @@ fn is_credited(row: &Value) -> Result<bool, String> {
         .map_err(|error| format!("parse ripr check JSON: {error}"))?;
     let line = new
         .lines()
-        .position(|line| line.trim() == DEFAULTED)
+        .position(|line| line.trim() == defaulted)
         .ok_or("no changed line")?
         + 1;
     let findings: Vec<&Value> = report["findings"]

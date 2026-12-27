@@ -420,6 +420,17 @@ impl Walk<'_> {
                 return None;
             };
             let (file, scans) = self.scans(&module)?;
+            if name == "default"
+                && let Some(local) = scans.first().and_then(|scan| scan.default_name.clone())
+                && scans
+                    .iter()
+                    .all(|scan| scan.default_name.as_ref() == Some(&local))
+                && scans
+                    .iter()
+                    .any(|scan| scan.classes.iter().any(|(class, _)| *class == local))
+            {
+                name = local;
+            }
             let declares =
                 |scan: &ModuleScan| scan.classes.iter().any(|(declared, _)| *declared == name);
             if scans.iter().any(declares) {

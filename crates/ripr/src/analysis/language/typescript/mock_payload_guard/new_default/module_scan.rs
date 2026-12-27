@@ -118,6 +118,8 @@ pub(super) struct ModuleScan {
     pub(super) loads: Vec<Load>,
     /// `(class, whether it extends or is decorated)`.
     pub(super) classes: Vec<(String, bool)>,
+    /// The name the module itself gives its default export.
+    pub(super) default_name: Option<String>,
     /// The functions that are module statements or `const`s of their own.
     pub(super) plain_functions: Vec<String>,
     /// The modules `vi.mock` replaces, each with the exports its factory names.
@@ -971,6 +973,13 @@ impl<'a> Visit<'a> for Scanner<'_> {
     }
 
     fn visit_export_default_declaration(&mut self, export: &ExportDefaultDeclaration<'a>) {
+        self.found.default_name = match &export.declaration {
+            ExportDefaultDeclarationKind::Identifier(id) => Some(id.name.to_string()),
+            ExportDefaultDeclarationKind::ClassDeclaration(class) => {
+                class.id.as_ref().map(|id| id.name.to_string())
+            }
+            _ => None,
+        };
         if let ExportDefaultDeclarationKind::Identifier(id) = &export.declaration {
             self.used(id.name.as_str(), Use::Exported);
         } else {

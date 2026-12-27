@@ -28,6 +28,8 @@ pub(super) enum Input {
 /// The one call of the method, and what the owner reads for its argument.
 pub(super) struct ReadCall {
     pub(super) input: Input,
+    /// The string the call falls back to.
+    pub(super) default: Option<String>,
     /// The names the owner's body gives the value or its object.
     pub(super) locals: Vec<String>,
     /// The call runs only while the caller of the owner waits for it: not in a
@@ -53,10 +55,11 @@ impl ReadCall {
                 found: None,
             };
             search.visit_function_body(function.body);
-            let (path, later) = search.found?;
+            let (path, default, later) = search.found?;
             let (input, locals) = read_input(function.params, function.body, path)?;
             Some(Self {
                 input,
+                default,
                 locals,
                 runs_at_once: !later,
             })
@@ -70,7 +73,7 @@ struct CallSearch<'s> {
     method: &'s str,
     /// Inside a function that something else calls.
     later: bool,
-    found: Option<(Vec<String>, bool)>,
+    found: Option<(Vec<String>, Option<String>, bool)>,
 }
 
 impl CallSearch<'_> {
@@ -86,9 +89,9 @@ impl<'a> Visit<'a> for CallSearch<'_> {
         if let Expression::StaticMemberExpression(member) = call.callee.get_inner_expression()
             && member.property.name == self.method
             && let [argument] = call.arguments.as_slice()
-            && let Some(path) = argument.as_expression().and_then(value_path)
+            && let Some((path, default)) = argument.as_expression().and_then(value_path)
         {
-            self.found = Some((path, self.later));
+            self.found = Some((path, default, self.later));
         }
         walk::walk_call_expression(self, call);
     }
@@ -114,16 +117,19 @@ fn runs_again(owner: &str) -> bool {
 }
 
 /// `position` or `props.position`, in front of a string default or alone.
-fn value_path(value: &Expression<'_>) -> Option<Vec<String>> {
-    let value = match value.get_inner_expression() {
-        Expression::LogicalExpression(logical)
-            if logical.operator != LogicalOperator::And
-                && matches!(&logical.right, Expression::StringLiteral(_)) =>
-        {
-            logical.left.get_inner_expression()
-        }
-        value => value,
-    };
+fn value_path(value: &Expression<'_>) -> Option<(Vec<String>, Option<String>)> {
+    let value = value.get_inner_expression();
+    if let Expression::LogicalExpression(logical) = value
+        && logical.operator != LogicalOperator::And
+        && let Expression::StringLiteral(default) = &logical.right
+    {
+        let path = member_path(logical.left.get_inner_expression())?;
+        return Some((path, Some(default.value.to_string())));
+    }
+    Some((member_path(value)?, None))
+}
+
+fn member_path(value: &Expression<'_>) -> Option<Vec<String>> {
     let member = match value {
         Expression::Identifier(id) => return Some(vec![id.name.to_string()]),
         Expression::StaticMemberExpression(member) => member,
@@ -256,7 +262,7 @@ impl<'a> Visit<'a> for Names {
                 value.get_inner_expression(),
                 Expression::LogicalExpression(_)
             )
-            && let Some(path) = value_path(value)
+            && let Some(path) = member_path(value)
         {
             self.copies.push((id.name.to_string(), path));
         }
@@ -423,6 +429,8 @@ pub(super) struct OwnerUses {
     run_at_once: bool,
     /// The test around each spy on the method.
     pub(super) spies: Vec<Option<Lines>>,
+    /// Where the file spells the default.
+    spelled: Vec<usize>,
 }
 
 impl OwnerUses {
@@ -534,7 +542,15 @@ impl OwnerUses {
                     }
                     Runs::AfterEach => true,
                     Runs::InTest(lines, at) => {
-                        lines.contains(&line) && first_use.is_some_and(|used| *at < used)
+                        lines.contains(&line)
+                            && first_use.is_some_and(|used| *at < used)
+                            // An assertion above the clear sees the calls of
+                            // earlier tests.
+                            && self
+                                .spelled
+                                .iter()
+                                .filter(|spelled| lines.contains(*spelled))
+                                .all(|spelled| at < spelled)
                     }
                 }
         })
@@ -712,6 +728,13 @@ impl UseScan<'_> {
 }
 
 impl<'a> Visit<'a> for UseScan<'_> {
+    fn visit_string_literal(&mut self, text: &StringLiteral<'a>) {
+        if text.value == self.default {
+            let line = self.line(text.span.start);
+            self.found.spelled.push(line);
+        }
+    }
+
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
         self.functions += 1;
         walk::walk_function(self, function, flags);
