@@ -911,6 +911,12 @@ pub(super) struct PythonTestRebinding {
     /// is no such helper. Another file may still call one.
     #[serde(default)]
     pub(super) names_outside_read_helpers: Option<Arc<Vec<String>>>,
+    /// Every part of a module or name that an import statement of the file
+    /// spells, at any depth, relative ones resolved: `tests`, `test_core` and
+    /// `verify` for `from .test_core import verify` in `tests/` (#22204).
+    /// Shared by every test of the module.
+    #[serde(default)]
+    pub(super) import_parts: Arc<Vec<String>>,
     /// The module's own instance globals (`SUBJECT = Target()`), bound once
     /// and never rebound (#18811). Shared by every test of the module.
     #[serde(default)]
@@ -1040,6 +1046,7 @@ pub(super) fn python_test_rebinding(
         foreign_attributes: Arc::default(),
         outside_test_names: None,
         names_outside_read_helpers: None,
+        import_parts: Arc::default(),
         module_instances: Arc::default(),
         module_subclasses: Arc::default(),
         helper_names: Arc::default(),

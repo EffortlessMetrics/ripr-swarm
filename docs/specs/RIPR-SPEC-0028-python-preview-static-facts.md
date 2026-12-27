@@ -3318,8 +3318,11 @@ The arithmetic rule needs every input the tests pass, and stands down when code
 outside the test functions names the changed function (#16973). A helper whose
 every call was replaced is not such code: its calls are read in the tests
 (#22204). It still is when some code of the file calls it, when nothing in the
-file did, or when another test file may call it: that file imports this one, a
-bare sibling module, or a module of a `test*` folder this one is in.
+file did, or when another test file may call it: an import statement of that
+file, at any depth, names this file or a folder of its path that has `test` in
+its name. A helper handed on another way, by a support module elsewhere, a
+`conftest.py` of a sibling folder or a module imported by a string, is not seen,
+and an input passed there is missed.
 
 A helper in another file (#9419), a helper with control flow, and a helper that
 returns a value (related through #15350) are not inlined.

@@ -534,32 +534,50 @@ fn runs_unread_code(test: &PythonTest, read: bool) -> bool {
 }
 
 /// Whether the test's file wrote every call of a helper into its tests and no
-/// other test file may call that helper with an input of its own: none imports
-/// this file, or a module beside it that may hand the helper on.
+/// import of another test file names this file or a `*test*` folder it is in:
+/// such a file may call the helper with an input of its own.
 fn reads_its_helpers_whole(test: &PythonTest, all_tests: &[PythonTest]) -> bool {
     if test.constant_rebinding.names_outside_read_helpers.is_none() {
         return false;
     }
-    let stem = test.file.file_stem().and_then(|stem| stem.to_str());
-    let folders: Vec<&str> = test
+    let mut own: Vec<&str> = test
         .file
         .parent()
         .into_iter()
         .flat_map(|folder| folder.components())
         .filter_map(|part| part.as_os_str().to_str())
-        .filter(|part| part.starts_with("test"))
+        .filter(|part| part.contains("test"))
         .collect();
-    !all_tests.iter().any(|other| {
-        other.file != test.file
-            && (!other.bare_sibling_modules.is_empty()
-                || other.imports.iter().any(|import| {
-                    import
-                        .source_module
-                        .split('.')
-                        .chain(import.imported.split('.'))
-                        .any(|part| Some(part) == stem || folders.contains(&part))
-                }))
-    })
+    own.extend(test.file.file_stem().and_then(|stem| stem.to_str()));
+    // The tests of a file stand together and share one list.
+    all_tests
+        .chunk_by(|one, next| one.file == next.file)
+        .filter_map(|tests| tests.first())
+        .filter(|other| other.file != test.file)
+        .all(|other| {
+            let parts = &other.constant_rebinding.import_parts;
+            !parts.iter().any(|part| own.contains(&part.as_str()))
+        })
+}
+
+/// What `PythonTestRebinding::import_parts` holds, sorted and unique.
+pub(super) fn import_parts(file: &std::path::Path, module: &[Stmt]) -> Vec<String> {
+    let mut parts = std::collections::BTreeSet::new();
+    super::module_constants::visit_statements(module, &mut |statement| {
+        if !matches!(statement, Stmt::Import(_) | Stmt::ImportFrom(_)) {
+            return;
+        }
+        let imports = super::owners_tests::collect_imports_from_statements(
+            file,
+            std::slice::from_ref(statement),
+        );
+        for import in imports {
+            let names = [&import.source_module, &import.imported];
+            let names = names.into_iter().flat_map(|name| name.split('.'));
+            parts.extend(names.filter(|part| !part.is_empty()).map(str::to_string));
+        }
+    });
+    parts.into_iter().collect()
 }
 
 /// Every name a test file spells outside its test functions and import

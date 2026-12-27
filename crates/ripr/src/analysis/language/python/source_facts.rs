@@ -1098,7 +1098,10 @@ fn extract_source_facts_with(
             source,
             &module.body,
         ));
+        let import_parts =
+            std::sync::Arc::new(super::constant_arithmetic::import_parts(file, &module.body));
         for test in &mut snapshot.tests {
+            test.constant_rebinding.import_parts = import_parts.clone();
             test.constant_rebinding.module_route_clients = route_clients.clone();
             test.constant_rebinding.helper_names = helper_names.clone();
             test.constant_rebinding.helpers_wired |= helpers_wired;

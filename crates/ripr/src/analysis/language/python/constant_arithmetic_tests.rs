@@ -161,6 +161,14 @@ fn a_helper_another_test_file_may_call_keeps_the_credit() -> Result<(), String> 
             "from shared.checks import verify",
             ExposureClass::WeaklyExposed,
         ),
+        (
+            "try:\n    from .test_lib import verify\nexcept ImportError:\n    pass",
+            ExposureClass::Exposed,
+        ),
+        (
+            "def run():\n    from tests.test_lib import verify\n    verify(137, 5)",
+            ExposureClass::Exposed,
+        ),
         ("import json", ExposureClass::WeaklyExposed),
     ];
     for (import, want) in rows {
