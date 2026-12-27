@@ -2,8 +2,10 @@
 
 #![cfg(feature = "lang-typescript")]
 
-use ripr::ExposureClass;
-use serde_json::Value;
+use ripr::app::check_workspace_with_config;
+use ripr::config::RiprConfig;
+use ripr::domain::LanguageId;
+use ripr::{CheckInput, ExposureClass};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,7 +35,9 @@ const CHANGED_NEW: &str = "    abortPipeEarly: config.abortEarly,";
 fn diff(old: &str, new: &str) -> Result<String, String> {
     let old_lines: Vec<&str> = old.lines().collect();
     let new_lines: Vec<&str> = new.lines().collect();
-    assert_eq!(old_lines.len(), new_lines.len());
+    if old_lines.len() != new_lines.len() {
+        return Err("expected equal line counts".to_string());
+    }
     let at = old_lines
         .iter()
         .zip(&new_lines)
@@ -80,40 +84,29 @@ fn class_for(label: &str, store: &str, test_body: &str) -> Result<ExposureClass,
         ),
     )?;
     write_file(root, "change.diff", &diff(&owner_old, &owner_new)?)?;
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
-        .current_dir(root)
-        .args(["check", "--quiet", "--format", "json", "--root"])
-        .arg(root)
-        .arg("--diff")
-        .arg(root.join("change.diff"))
-        .output()
-        .map_err(|error| format!("spawn ripr check: {error}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "{label}: ripr check exited {}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
-        ));
-    }
-    let report: Value =
-        serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
-    let findings = report["findings"]
-        .as_array()
-        .ok_or_else(|| format!("{label}: missing findings"))?;
-    let finding = findings
-        .iter()
+    let mut config = RiprConfig::default();
+    config.languages.enabled = vec![LanguageId::TypeScript];
+    let report = check_workspace_with_config(
+        CheckInput {
+            root: root.to_path_buf(),
+            diff_file: Some(root.join("change.diff")),
+            ..CheckInput::default()
+        },
+        &config,
+    )?;
+    let count = report.findings.len();
+    let finding = report
+        .findings
+        .into_iter()
         .find(|finding| {
-            finding["probe"]["owner"]
-                .as_str()
-                .is_some_and(|owner| owner.ends_with("::addIssue"))
+            finding
+                .probe
+                .owner
+                .as_ref()
+                .is_some_and(|owner| owner.0.contains("addIssue"))
         })
-        .ok_or_else(|| format!("{label}: missing addIssue finding"))?;
-    match finding["classification"].as_str() {
-        Some("exposed") => Ok(ExposureClass::Exposed),
-        Some("weakly_exposed") => Ok(ExposureClass::WeaklyExposed),
-        Some(class) => Err(format!("{label}: unexpected classification {class}")),
-        None => Err(format!("{label}: missing classification")),
-    }
+        .ok_or_else(|| format!("{label}: missing addIssue finding ({count})"))?;
+    Ok(finding.class)
 }
 
 #[test]
