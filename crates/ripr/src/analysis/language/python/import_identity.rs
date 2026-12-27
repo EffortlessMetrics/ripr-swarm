@@ -135,6 +135,13 @@ fn canonical_src_setting(text: &str) -> bool {
         && !module_value::sets_unread_import_path(true, &remaining)
 }
 
+/// Import roots and per-run filesystem memoization for shadow checks (#20760).
+pub(super) struct ImportShadowRoots<'probe, 'roots> {
+    pub probe: &'probe mut module_value::CompiledPackageShadowProbe,
+    pub import_roots: &'roots BTreeSet<&'roots Path>,
+    pub extension_names: Option<&'roots BTreeSet<String>>,
+}
+
 /// `foreign` is the raw per-file view, before the legacy configured-path
 /// refusal marks its overloaded module-name bit. Never clear that bit on
 /// the shared owner; only callers holding this positive fact may use it.
@@ -142,8 +149,7 @@ pub(super) fn module_import_unshadowed(
     root: &Path,
     file: &Path,
     sources: &HashMap<PathBuf, String>,
-    roots: &BTreeSet<&Path>,
-    extensions: Option<&BTreeSet<String>>,
+    shadow_roots: ImportShadowRoots<'_, '_>,
     admission: ImportPathAdmission,
     foreign: &ForeignWrites,
 ) -> bool {
@@ -153,8 +159,15 @@ pub(super) fn module_import_unshadowed(
         || !regular_path(root, file, true)
         || foreign.shares_module_name()
         || module_value::extension_beside(root, file)
-        || module_value::compiled_package_shadow(root, roots, file)
-        || extensions.is_none_or(|names| module_value::shadowed_by_extension(names, file))
+        || module_value::compiled_package_shadow(
+            shadow_roots.probe,
+            root,
+            shadow_roots.import_roots,
+            file,
+        )
+        || shadow_roots
+            .extension_names
+            .is_none_or(|names| module_value::shadowed_by_extension(names, file))
         || (admission == ImportPathAdmission::CanonicalSrc && !file.starts_with(Path::new("src")))
         || !own_package_chain(root, file, sources)
     {
@@ -165,7 +178,7 @@ pub(super) fn module_import_unshadowed(
     owner_module_paths(file).iter().all(|module| {
         !module.is_empty()
             && !module_value::names_stdlib_module(module)
-            && roots.iter().all(|base| {
+            && shadow_roots.import_roots.iter().all(|base| {
                 regular_path(root, base, false)
                     && module_route_unshadowed(root, base, module, file, sources)
             })
@@ -176,15 +189,20 @@ pub(super) fn module_import_unshadowed(
 /// the external module, including sources excluded from the workspace facts.
 pub(super) fn external_module_unshadowed(
     root: &Path,
-    import_roots: &BTreeSet<&Path>,
-    extension_names: Option<&BTreeSet<String>>,
+    shadow_roots: ImportShadowRoots<'_, '_>,
     module: &Path,
 ) -> bool {
-    import_roots.contains(Path::new(""))
-        && extension_names
+    shadow_roots.import_roots.contains(Path::new(""))
+        && shadow_roots
+            .extension_names
             .is_some_and(|names| !super::module_value::shadowed_by_extension(names, module))
-        && !super::module_value::compiled_package_shadow(root, import_roots, module)
-        && import_roots.iter().all(|directory| {
+        && !super::module_value::compiled_package_shadow(
+            shadow_roots.probe,
+            root,
+            shadow_roots.import_roots,
+            module,
+        )
+        && shadow_roots.import_roots.iter().all(|directory| {
             matches!(
                 std::fs::symlink_metadata(root.join(directory).join(module)),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound

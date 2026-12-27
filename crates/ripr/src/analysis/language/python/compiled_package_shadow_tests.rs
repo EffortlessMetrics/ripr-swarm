@@ -1,0 +1,166 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
+//! Filesystem probe memoization and semantics for [`super::module_value::compiled_package_shadow`] (#20760).
+
+use super::module_value;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+fn write_file(path: &Path, contents: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    std::fs::write(path, contents).map_err(|error| error.to_string())
+}
+
+fn import_roots<'a>(sources: &[&'a Path]) -> BTreeSet<&'a Path> {
+    sources
+        .iter()
+        .flat_map(|file| file.ancestors().skip(1))
+        .collect()
+}
+
+fn shadow(root: &Path, sources: &[&Path], file: &Path) -> Result<(bool, usize), String> {
+    let roots = import_roots(sources);
+    let (shadowed, probe) = module_value::compiled_package_shadow_for_test(root, &roots, file);
+    Ok((shadowed, probe.io_probe_count()))
+}
+
+fn nested_packages(root: &Path, depth: usize) -> Result<(PathBuf, Vec<PathBuf>), String> {
+    let mut chain = PathBuf::new();
+    let mut sources = vec![PathBuf::from("tests/test_m.py")];
+    write_file(
+        &root.join("tests/test_m.py"),
+        "def test_a():\n    assert True\n",
+    )?;
+    for _ in 0..depth {
+        chain.push("p");
+        write_file(&root.join(&chain).join("__init__.py"), "")?;
+        sources.push(chain.join("__init__.py"));
+    }
+    let module = chain.join("m.py");
+    write_file(&root.join(&module), "VALUE = 1\n")?;
+    sources.push(module.clone());
+    let source_refs: Vec<PathBuf> = sources;
+    Ok((module, source_refs))
+}
+
+#[test]
+fn sourceless_pyc_under_test_root_shadows_the_module() -> Result<(), String> {
+    let root = std::env::temp_dir().join("ripr-cpp-shadow-pyc");
+    let _ = std::fs::remove_dir_all(&root);
+    write_file(&root.join("tests/reach/ledger.pyc"), "fake")?;
+    write_file(&root.join("reach/ledger.py"), "VALUE = 1\n")?;
+    let sources = [
+        Path::new("tests/reach/ledger.pyc"),
+        Path::new("reach/ledger.py"),
+    ];
+    let (shadowed, _) = shadow(&root, &sources, Path::new("reach/ledger.py"))?;
+    assert!(
+        shadowed,
+        "ledger.pyc on an import root should shadow ledger.py"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn sibling_module_py_shadows_a_nested_package_module() -> Result<(), String> {
+    let root = std::env::temp_dir().join("ripr-cpp-shadow-sibling");
+    let _ = std::fs::remove_dir_all(&root);
+    write_file(&root.join("tests/shapes.py"), "def load():\n    return 0\n")?;
+    write_file(&root.join("shapes/rates/table.py"), "VALUE = 1\n")?;
+    write_file(&root.join("shapes/__init__.py"), "")?;
+    write_file(&root.join("shapes/rates/__init__.py"), "")?;
+    let sources = [
+        Path::new("tests/shapes.py"),
+        Path::new("shapes/rates/table.py"),
+        Path::new("shapes/__init__.py"),
+        Path::new("shapes/rates/__init__.py"),
+    ];
+    let (shadowed, _) = shadow(&root, &sources, Path::new("shapes/rates/table.py"))?;
+    assert!(
+        shadowed,
+        "tests/shapes.py on an import root should shadow shapes.rates.table"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn compiled_extension_in_parent_shadows_the_next_component() -> Result<(), String> {
+    let root = std::env::temp_dir().join("ripr-cpp-shadow-so");
+    let _ = std::fs::remove_dir_all(&root);
+    write_file(&root.join("pkg/inner.so"), "")?;
+    write_file(&root.join("pkg/inner/deep.py"), "VALUE = 1\n")?;
+    let sources = [Path::new("pkg/inner.so"), Path::new("pkg/inner/deep.py")];
+    let (shadowed, _) = shadow(&root, &sources, Path::new("pkg/inner/deep.py"))?;
+    assert!(
+        shadowed,
+        "pkg/inner.so should shadow the pkg.inner package path to deep.py"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn deep_nested_packages_without_competitors_stay_unshadowed() -> Result<(), String> {
+    let root = std::env::temp_dir().join("ripr-cpp-shadow-deep-clean");
+    let _ = std::fs::remove_dir_all(&root);
+    let (module, sources): (PathBuf, Vec<PathBuf>) = nested_packages(&root, 12)?;
+    let source_refs: Vec<&Path> = sources.iter().map(PathBuf::as_path).collect();
+    let (shadowed, _) = shadow(&root, &source_refs, module.as_path())?;
+    assert!(
+        !shadowed,
+        "a deep package chain without competing imports should not shadow itself"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn eighty_nested_packages_finish_with_linear_directory_probes() -> Result<(), String> {
+    let root = std::env::temp_dir().join("ripr-cpp-shadow-deep-80");
+    let _ = std::fs::remove_dir_all(&root);
+    let depth = 80;
+    let (module, sources) = nested_packages(&root, depth)?;
+    let source_refs: Vec<&Path> = sources.iter().map(PathBuf::as_path).collect();
+    let roots = import_roots(&source_refs);
+
+    let started = Instant::now();
+    let (shadowed, mut probe) =
+        module_value::compiled_package_shadow_for_test(&root, &roots, module.as_path());
+    let elapsed = started.elapsed();
+
+    assert!(
+        !shadowed,
+        "expected no shadow for the issue's deep nested package fixture"
+    );
+    // Without memoization this scenario drives tens of thousands of listings;
+    // each distinct directory should be listed at most once per probe kind.
+    let linear_cap = depth
+        .saturating_mul(32)
+        .saturating_add(roots.len().saturating_mul(16));
+    assert!(
+        probe.io_probe_count() <= linear_cap,
+        "probe count {} should stay near O(depth); cap was {linear_cap}",
+        probe.io_probe_count()
+    );
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "deep nested shadow probe took {:?}, expected well under 2s",
+        elapsed
+    );
+
+    let probes_after_first = probe.io_probe_count();
+    let again = module_value::compiled_package_shadow(&mut probe, &root, &roots, module.as_path());
+    assert_eq!(again, shadowed);
+    assert_eq!(
+        probe.io_probe_count(),
+        probes_after_first,
+        "a warm probe cache must not touch the filesystem again"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}

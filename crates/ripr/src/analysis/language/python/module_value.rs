@@ -46,7 +46,8 @@ use crate::analysis::disk_spelling::{is_dir_exactly, is_file_exactly};
 use crate::domain::{FlowSinkFact, FlowSinkKind, OwnerKind};
 use rayon::prelude::*;
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 /// Words that mark a file able to rewrite another module's attribute at
 /// runtime without an assignment statement.
@@ -1311,6 +1312,128 @@ pub(super) fn shadowed_by_extension(
             })
 }
 
+/// Per-run memoization for [`compiled_package_shadow`] filesystem probes
+/// (#20760). One instance is reused for every module checked in a workspace
+/// pass so each directory is listed at most once.
+#[derive(Clone, Debug, Default)]
+pub(super) struct CompiledPackageShadowProbe {
+    file_exactly: HashMap<PathBuf, bool>,
+    dir_exactly: HashMap<PathBuf, bool>,
+    plain_dir: HashMap<PathBuf, bool>,
+    directory_listings: HashMap<PathBuf, DirectoryListing>,
+    #[cfg(test)]
+    io_probe_count: usize,
+}
+
+#[derive(Clone, Debug)]
+enum DirectoryListing {
+    Unreadable,
+    Readable(Vec<String>),
+}
+
+impl CompiledPackageShadowProbe {
+    fn record_io_probe(&mut self) {
+        #[cfg(test)]
+        {
+            self.io_probe_count += 1;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn io_probe_count(&self) -> usize {
+        self.io_probe_count
+    }
+
+    fn cached_file_exactly(&mut self, path: &Path) -> bool {
+        let key = path.to_path_buf();
+        if let Some(present) = self.file_exactly.get(&key) {
+            return *present;
+        }
+        self.record_io_probe();
+        let present = is_file_exactly(path);
+        self.file_exactly.insert(key, present);
+        present
+    }
+
+    fn cached_dir_exactly(&mut self, path: &Path) -> bool {
+        let key = path.to_path_buf();
+        if let Some(present) = self.dir_exactly.get(&key) {
+            return *present;
+        }
+        self.record_io_probe();
+        let present = is_dir_exactly(path);
+        self.dir_exactly.insert(key, present);
+        present
+    }
+
+    fn cached_plain_dir(&mut self, path: &Path) -> bool {
+        let key = path.to_path_buf();
+        if let Some(present) = self.plain_dir.get(&key) {
+            return *present;
+        }
+        self.record_io_probe();
+        let present = path.is_dir();
+        self.plain_dir.insert(key, present);
+        present
+    }
+
+    fn directory_listing(&mut self, directory: &Path) -> DirectoryListing {
+        let key = directory.to_path_buf();
+        if let Some(listing) = self.directory_listings.get(&key) {
+            return listing.clone();
+        }
+        self.record_io_probe();
+        let listing = match std::fs::read_dir(directory) {
+            Ok(entries) => {
+                let mut names = Vec::new();
+                for entry in entries {
+                    match entry {
+                        Ok(entry) => names.push(entry.file_name().to_string_lossy().into_owned()),
+                        Err(_) => {
+                            let unreadable = DirectoryListing::Unreadable;
+                            self.directory_listings.insert(key, unreadable.clone());
+                            return unreadable;
+                        }
+                    }
+                }
+                DirectoryListing::Readable(names)
+            }
+            Err(_) => DirectoryListing::Unreadable,
+        };
+        self.directory_listings.insert(key, listing.clone());
+        listing
+    }
+
+    fn initializer_in(&mut self, directory: &Path) -> bool {
+        match self.directory_listing(directory) {
+            DirectoryListing::Unreadable => true,
+            DirectoryListing::Readable(names) => names.iter().any(|file_name| {
+                file_name.split('.').next() == Some("__init__")
+                    && [".py", ".pyc", ".so", ".pyd"]
+                        .iter()
+                        .any(|suffix| file_name.ends_with(suffix))
+            }),
+        }
+    }
+
+    fn compiled_entry(&mut self, directory: &Path, name: &str) -> bool {
+        match self.directory_listing(directory) {
+            DirectoryListing::Unreadable => true,
+            DirectoryListing::Readable(names) => names.iter().any(|file_name| {
+                let module = file_name.split('.').next().unwrap_or_default();
+                (module == name || module == "__init__")
+                    && (file_name.ends_with(".so")
+                        || file_name.ends_with(".pyd")
+                        || file_name.ends_with(".pyc"))
+            }),
+        }
+    }
+
+    fn initializer_in_package(&mut self, path: &Path) -> bool {
+        self.cached_dir_exactly(path) && self.initializer_in(path)
+    }
+}
+
 /// Whether a package directory below an import root, along a dotted path
 /// the owner `file` can be imported by, holds compiled code (`.so`, `.pyd`,
 /// sourceless `.pyc`) for the next component of that path or for the
@@ -1330,6 +1453,7 @@ pub(super) fn shadowed_by_extension(
 /// own compiled entries are left to `extension_names`. An unreadable
 /// directory or name counts as one (#9226).
 pub(super) fn compiled_package_shadow(
+    probe: &mut CompiledPackageShadowProbe,
     root: &Path,
     roots: &std::collections::BTreeSet<&Path>,
     file: &Path,
@@ -1360,7 +1484,7 @@ pub(super) fn compiled_package_shadow(
                 .map(|(index, _)| index + 1),
         )
         .collect();
-    let own_ancestors: Vec<std::path::PathBuf> = file
+    let own_ancestors: HashSet<PathBuf> = file
         .ancestors()
         .skip(1)
         .map(|ancestor| root.join(ancestor))
@@ -1369,12 +1493,12 @@ pub(super) fn compiled_package_shadow(
         // pytest's prepend mode inserts the first directory above a test that
         // has no `__init__.py`, so a package directory below the workspace
         // root is never an import root of its own for the prefix rule.
-        let package_base =
-            !base.as_os_str().is_empty() && is_file_exactly(&root.join(base).join("__init__.py"));
+        let package_base = !base.as_os_str().is_empty()
+            && probe.cached_file_exactly(&root.join(base).join("__init__.py"));
         (0..parts.len()).any(|start| {
             let mut directory = root.join(base);
             for (depth, name) in parts[start..].iter().enumerate() {
-                if depth > 0 && compiled_entry(&directory, name) {
+                if depth > 0 && probe.compiled_entry(&directory, name) {
                     return true;
                 }
                 if !package_base
@@ -1383,8 +1507,8 @@ pub(super) fn compiled_package_shadow(
                 {
                     let path = directory.join(name);
                     if !own_ancestors.contains(&path)
-                        && (is_file_exactly(&path.with_extension("py"))
-                            || initializer_in_package(&path))
+                        && (probe.cached_file_exactly(&path.with_extension("py"))
+                            || probe.initializer_in_package(&path))
                     {
                         return true;
                     }
@@ -1394,17 +1518,28 @@ pub(super) fn compiled_package_shadow(
                 // another root's are candidates read in Python's
                 // letter-case rules (#16385).
                 let present = if own_ancestors.contains(&directory) {
-                    directory.is_dir()
+                    probe.cached_plain_dir(&directory)
                 } else {
-                    is_dir_exactly(&directory)
+                    probe.cached_dir_exactly(&directory)
                 };
                 if !present {
                     return false;
                 }
             }
-            own_package.as_ref() != Some(&directory) && initializer_in(&directory)
+            own_package.as_ref() != Some(&directory) && probe.initializer_in(&directory)
         })
     })
+}
+
+#[cfg(test)]
+pub(super) fn compiled_package_shadow_for_test(
+    root: &Path,
+    roots: &std::collections::BTreeSet<&Path>,
+    file: &Path,
+) -> (bool, CompiledPackageShadowProbe) {
+    let mut probe = CompiledPackageShadowProbe::default();
+    let shadowed = compiled_package_shadow(&mut probe, root, roots, file);
+    (shadowed, probe)
 }
 
 /// Whether `directory` is a directory holding a package initializer of any
@@ -1431,28 +1566,6 @@ fn initializer_in(directory: &Path) -> bool {
             && [".py", ".pyc", ".so", ".pyd"]
                 .iter()
                 .any(|suffix| file_name.ends_with(suffix))
-    })
-}
-
-/// Whether `directory` holds compiled code named `name` or `__init__`, or
-/// cannot be read.
-fn compiled_entry(directory: &Path, name: &str) -> bool {
-    let Ok(entries) = std::fs::read_dir(directory) else {
-        return true;
-    };
-    entries.into_iter().any(|entry| {
-        let Ok(entry) = entry else {
-            return true;
-        };
-        let file_name = entry.file_name();
-        let Some(file_name) = file_name.to_str() else {
-            return true;
-        };
-        let module = file_name.split('.').next().unwrap_or_default();
-        (module == name || module == "__init__")
-            && (file_name.ends_with(".so")
-                || file_name.ends_with(".pyd")
-                || file_name.ends_with(".pyc"))
     })
 }
 
