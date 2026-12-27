@@ -26,18 +26,22 @@ const RESOLUTION_FILES: [&str; 8] = [
 ];
 
 /// Drop every class pin from `findings` when the change may have redirected
-/// an import. `some_files_unread` says that `changed` lacks a file of the
-/// change: one outside `--path`, one marked as generated, or a rename.
+/// an import. `without_text` are the deleted files and those that Git shows as
+/// binary. `some_files_unread` says that `changed` lacks a file of the
+/// change: one outside `--path`, one marked as generated, or a rename,
+/// for example.
 ///
 /// A change outside `--root` is not known here.
 pub(super) fn withhold_class_pins(
     findings: &mut [Finding],
     changed: &[ChangedFile],
-    deleted: &[PathBuf],
+    without_text: &[PathBuf],
     some_files_unread: bool,
 ) {
     if !some_files_unread
-        && !deleted.iter().any(|path| is_module(path) || resolves(path))
+        && !without_text
+            .iter()
+            .any(|path| is_module(path) || resolves(path))
         && !changed.iter().any(redirects)
     {
         return;

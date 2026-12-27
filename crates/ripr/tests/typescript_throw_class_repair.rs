@@ -794,6 +794,17 @@ fn no_start_when_a_name_meant_something_else_before() -> Result<(), String> {
             },
         ),
         (
+            "Git shows the index file as binary",
+            Case {
+                extra: &[
+                    ("src/index.ts", "export * from \"./legacy\"; // \0\n"),
+                    ("src/legacy.ts", legacy.as_str()),
+                ],
+                head_extra: &[("src/index.ts", "export * from \"./area\"; // \0\n")],
+                ..Case::default()
+            },
+        ),
+        (
             "the index file has a generator header",
             Case {
                 extra: &[

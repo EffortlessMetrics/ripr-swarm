@@ -1801,6 +1801,7 @@ fn run_pipeline_for_diff_text_with_language_config(
         || out_of_scope.count > 0
         || truncated_file_sections > 0
         || symlink_file_count > 0
+        || submodule_file_count > 0
         || renamed_file_count > 0;
     let analysis_changed_files = changed_files
         .iter()
@@ -2731,7 +2732,7 @@ fn run_pipeline_for_diff_text_with_language_config(
     super::import_redirect::withhold_class_pins(
         &mut findings,
         &changed_files,
-        &deleted_paths,
+        &[deleted_paths.as_slice(), binary_paths.as_slice()].concat(),
         some_files_unread,
     );
     sort::sort_findings(&mut findings);
