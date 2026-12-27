@@ -136,7 +136,9 @@ pub(in crate::analysis) fn assertion_ignores_error_variant_payload(
             continue;
         }
         found = true;
-        let payload = masked[end..].trim_start();
+        // Read payload from the original text: masking preserves byte length
+        // but clears string contents, which would look wildcard-only.
+        let payload = assertion_text[end..].trim_start();
         let ignores = payload_after_variant(payload)
             .is_some_and(|payload| payload_is_wildcard_only(&payload));
         if !ignores {
