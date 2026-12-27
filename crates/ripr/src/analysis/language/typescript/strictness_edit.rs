@@ -385,6 +385,14 @@ fn path_to_comparison(
                 read: None,
             };
             path.visit_program(&parsed.program);
+            let mut arms = SkippedArms {
+                at: at as u32,
+                found: false,
+            };
+            arms.visit_program(&parsed.program);
+            if arms.found {
+                return Some(None);
+            }
             // The outermost function body that holds the comparison.
             Some(path.read.flatten())
         });
@@ -393,6 +401,31 @@ fn path_to_comparison(
         }
     }
     None
+}
+
+/// Finds a comparison in an arm that another value of its statement chooses:
+/// `on ? d == null : false`, `cached ?? (d == null)`. The clauses of `&&` and
+/// `||` are read elsewhere (#19510).
+struct SkippedArms {
+    at: u32,
+    found: bool,
+}
+
+impl<'a> Visit<'a> for SkippedArms {
+    fn visit_conditional_expression(
+        &mut self,
+        expression: &oxc_ast::ast::ConditionalExpression<'a>,
+    ) {
+        self.found |= holds(expression.consequent.span(), self.at)
+            || holds(expression.alternate.span(), self.at);
+        oxc_ast_visit::walk::walk_conditional_expression(self, expression);
+    }
+
+    fn visit_logical_expression(&mut self, expression: &oxc_ast::ast::LogicalExpression<'a>) {
+        self.found |= expression.operator == oxc_syntax::operator::LogicalOperator::Coalesce
+            && holds(expression.right.span(), self.at);
+        oxc_ast_visit::walk::walk_logical_expression(self, expression);
+    }
 }
 
 struct PathReader<'s> {

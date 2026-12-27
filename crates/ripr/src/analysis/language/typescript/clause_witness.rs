@@ -768,7 +768,8 @@ impl CallFacts<'_> {
             return self.argument_for(operand);
         }
         if let Some(name) = operand.strip_prefix("typeof ") {
-            let kind = match self.argument_for(name.trim())? {
+            let name = name.trim();
+            let kind = match self.argument_for(name).or_else(|| self.field(name))? {
                 Literal::Bool(_) => "boolean",
                 Literal::Number(_) => "number",
                 Literal::Text(_) => "string",
@@ -791,14 +792,17 @@ impl CallFacts<'_> {
     }
 
     /// The literal a call's object holds in the field `operand` reads
-    /// (`o.kind`), for the values of a strictness edit: its reader has checked
-    /// that nothing above the comparison writes a field.
+    /// (`o.kind`), for the values of a strictness edit, when the owner writes
+    /// no field of that object and hands it to no one.
     fn field(&self, operand: &str) -> Option<Literal> {
         if !self.whole_inputs {
             return None;
         }
         let (base, field) = operand.split_once('.')?;
         let index = self.params.iter().position(|param| param == base)?;
+        if held_value(self.owner_source?, base, Some(field)) != HeldValue::Kept {
+            return None;
+        }
         let value = super::strictness_edit::field_value(self.arguments.get(index)?, field)?;
         parse_literal(value.trim())
     }
@@ -917,10 +921,15 @@ pub(super) fn held_value(source: &str, name: &str, field: Option<&str>) -> HeldV
     if !closed || name_written(&code, name, true) {
         return HeldValue::Written;
     }
+    // `arguments[0] = 3` writes a parameter without its name.
+    let mut shared = !super::mock_payload_guard::identifier_offsets(&code, "arguments").is_empty();
     let Some(field) = field else {
-        return HeldValue::Kept;
+        return if shared {
+            HeldValue::Shared
+        } else {
+            HeldValue::Kept
+        };
     };
-    let mut shared = false;
     // The first copy is the owner's own signature.
     for start in super::mock_payload_guard::identifier_offsets(&code, name)
         .into_iter()
@@ -951,9 +960,15 @@ pub(super) fn held_value(source: &str, name: &str, field: Option<&str>) -> HeldV
             || head.ends_with("++")
             || head.ends_with("--")
             || ends_with_word(head, "delete")
+            // `[o.kind] = ..`, `(o.kind) = ..`, `o.kind! = ..`
             || rest
-                .strip_prefix([']', '}'])
-                .is_some_and(|tail| starts_with_assignment(tail.trim_start()));
+                .strip_prefix([']', '}', ')', '!'])
+                .is_some_and(|tail| starts_with_assignment(tail.trim_start()))
+            // `(o.kind as any) = ..`
+            || (starts_with_word(rest, "as")
+                && rest
+                    .split_once(')')
+                    .is_some_and(|(_, tail)| starts_with_assignment(tail.trim_start())));
         match fields.as_slice() {
             [first] if written && *first == field => return HeldValue::Written,
             // Another field: a clause may read it (`o.id = 1; if (o.id || ..)`).

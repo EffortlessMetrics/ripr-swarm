@@ -699,11 +699,13 @@ A call witnesses the edit when all of these are read:
   cast (`undefined as any`) is looked through.
 - Nothing above the comparison writes that parameter. For a field, nothing
   above it writes a field of the object or hands it on (`fill(o)`,
-  `o.init()`, `const p = o`).
+  `o.init()`, `const p = o`). A field another condition reads is held to the
+  same rule.
 - The call reaches the comparison: each `if` above it that may leave the
   function, and each `if` around it, has a test these arguments decide the
   right way. A loop, `switch`, `try` or nested function around the comparison,
-  and any other exit above it, is not read. A call above the line that throws
+  an arm of `?:` or the right side of `??` that holds it, and any other exit
+  above it, is not read. A call above the line that throws
   is not seen, as for every other boundary.
 - In a joined condition, every other clause permits it (#19510).
 
@@ -716,8 +718,10 @@ another clause of the line is known to answer for it on both versions
 them out (`strictNullChecks`) is not read.
 The boundary is withheld, and the change reads weak, when no input is left, for
 a `.length`, for two values that both come from the call, and when another line
-of the file was also edited. A `typeof` comparison and a returned equality
-(`return a == null`) keep the reading they have without this rule.
+of the file was also edited. A `typeof` comparison, a returned equality
+(`return a == null`) and one inside a larger returned value
+(`return a ?? (b == null ? 1 : 2)`) keep the reading they have without this
+rule.
 `crates/ripr/tests/typescript_strictness_edit.rs` checks these readings.
 
 A test can also observe a changed comparison through a mutable argument

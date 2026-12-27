@@ -427,8 +427,39 @@ fn defaults_and_object_fields_are_read_as_the_body_sees_them() -> Result<(), Str
         &["expect(isBlank({})).toBe(1);"],
     )?;
     assert!(!reading.exposed, "{reading:?}");
+    for above in [
+        "e.on = true; if (e.on) return 9;",
+        "Object.assign(e, { on: true }); if (e.on) return 9;",
+    ] {
+        let check = "expect(isBlank(undefined, { on: false })).toBe(9);";
+        let reading = read_after(above, "d: any, e: any", nullish.0, nullish.1, &[check])?;
+        assert!(!reading.exposed, "{above}: {reading:?}");
+    }
+    for write in [
+        "(d.kind) = 3;",
+        "d.kind! = 3;",
+        "(d.kind as any) = 3;",
+        "arguments[0].kind = 3;",
+    ] {
+        let check = "expect(isBlank({})).toBe(2);";
+        let reading = read_after(write, "d: any", kind.0, kind.1, &[check])?;
+        assert!(!reading.exposed, "{write}: {reading:?}");
+    }
+    let reading = read(
+        "d: any, e?: any",
+        "e ? d == null : false",
+        "e ? d === null : false",
+        &["expect(isBlank(undefined, false)).toBe(2);"],
+    )?;
+    assert!(!reading.exposed, "{reading:?}");
     // Only one version passes each of these.
     for (above, signature, edit, check) in [
+        (
+            "if (e.on) return 9;",
+            "d: any, e: any",
+            nullish,
+            "expect(isBlank(undefined, { on: false })).toBe(2);",
+        ),
         (
             "if (m !== 'on') return 9;",
             "d?: any, m = 'on'",
@@ -474,6 +505,7 @@ fn defaults_and_object_fields_are_read_as_the_body_sees_them() -> Result<(), Str
     // No input is named when an earlier line answers for it or replaces it.
     for (above, edit) in [
         ("if (d.kind === undefined) return 9;", kind),
+        ("if (typeof d.kind === 'undefined') return 9;", kind),
         ("d = d ?? 5;", nullish),
     ] {
         let reading = read_after(
