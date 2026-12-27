@@ -369,10 +369,6 @@ fn untracked_source_reads_absent_and_only_source_paths_raise_the_note() -> Resul
         vec!["tests/new.rs".to_string()],
         "the untracked test file is named; the tracked README edit is not in the set"
     );
-    assert!(
-        overlay.committed_paths_missing_on_disk().is_empty(),
-        "an untracked file has no HEAD content to miss"
-    );
     with_overlay(Some(Arc::new(overlay)), || {
         assert_eq!(
             lookup(&repo.0, Path::new("tests/new.rs")),
@@ -436,13 +432,21 @@ fn dirty_paths_read_head_bytes_and_staged_additions_read_absent() -> Result<(), 
         ],
         "both sides of a staged rename and the staged addition are dirty"
     );
-    assert_eq!(
-        overlay.committed_paths_missing_on_disk(),
-        vec!["src/moved.rs".to_string()],
-        "the rename source exists at HEAD but not on disk"
-    );
     let overlay = Some(Arc::new(overlay));
     with_overlay(overlay, || -> Result<(), String> {
+        assert_eq!(
+            committed_sources_missing_on_disk(&repo.0),
+            [PathBuf::from("src/moved.rs")],
+            "the rename source exists at HEAD but not on disk"
+        );
+        let mut listed = read_dir_at(&repo.0.join("src"))
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())?;
+        listed.sort();
+        assert_eq!(listed, ["clean.rs", "lib.rs", "moved.rs"]);
         assert_eq!(
             read_source_bytes(&repo.0, Path::new("src/lib.rs")).map_err(|e| e.to_string())?,
             Some(b"pub fn committed() -> u8 { 1 }\n".to_vec()),

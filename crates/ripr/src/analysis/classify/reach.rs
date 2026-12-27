@@ -799,7 +799,9 @@ pub(in crate::analysis) fn out_of_root_member_identity(root: &Path) -> Option<St
         // The bounded metadata reader, like every other manifest read: a
         // manifest that is not a regular file or is over the metadata ceiling
         // is "unreadable" here, never an unbounded read while keying.
-        let manifest = crate::bounded_input::read_metadata_toml(directory.join("Cargo.toml")).ok();
+        let manifest =
+            crate::analysis::committed_source::read_metadata_toml_at(directory.join("Cargo.toml"))
+                .ok();
         let mut traits: Vec<String> = member_trait_names(std::slice::from_ref(&directory))
             .into_iter()
             .collect();

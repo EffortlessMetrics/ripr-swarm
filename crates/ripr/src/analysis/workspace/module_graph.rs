@@ -1547,7 +1547,7 @@ fn declared_test_entry_points_at_file(
         return false;
     }
     let twin = if file == flat { &nested } else { &flat };
-    !twin.is_file()
+    !crate::analysis::committed_source::is_file_at(twin)
 }
 
 /// Whether a declared `[[test]]` entry runs through libtest under the
@@ -2022,13 +2022,13 @@ fn root_present(workspace_root: &Path, file: &Path) -> Option<bool> {
 /// Cargo's autodiscovery shapes under one directory: `<dir>/<name>.rs` and
 /// `<dir>/<name>/main.rs`.
 fn autodiscovered(dir: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = crate::analysis::committed_source::read_dir_at(dir) else {
         return Vec::new();
     };
     let mut roots = Vec::new();
-    for entry in entries.flatten() {
+    for entry in entries.into_iter().flatten() {
         let path = entry.path();
-        if path.is_dir() {
+        if entry.is_dir() || (entry.is_symlink() && path.is_dir()) {
             roots.push(path.join("main.rs"));
         } else if path.extension().and_then(|ext| ext.to_str()) == Some("rs") {
             roots.push(path);
@@ -2572,7 +2572,10 @@ pub(super) fn declared_library_modules(
                     };
                     let flat = stem.with_extension("rs");
                     let nested = stem.join("mod.rs");
-                    match (flat.is_file(), nested.is_file()) {
+                    match (
+                        crate::analysis::committed_source::is_file_at(&flat),
+                        crate::analysis::committed_source::is_file_at(&nested),
+                    ) {
                         (true, false) => pending.push((flat, ChildAnchor::Stem)),
                         (false, true) => pending.push((nested, ChildAnchor::Directory)),
                         _ => {}
@@ -2580,7 +2583,7 @@ pub(super) fn declared_library_modules(
                 }
                 LibraryModulePath::Literal(file) => {
                     if let Some(resolved) = library_child_path(package, &file)
-                        && file.is_file()
+                        && crate::analysis::committed_source::is_file_at(&file)
                     {
                         pending.push((resolved, ChildAnchor::Directory));
                     }
@@ -2599,7 +2602,11 @@ pub(super) fn library_child_path(package: &Path, path: &Path) -> Option<PathBuf>
         match component {
             std::path::Component::Normal(name) => {
                 dir.push(name);
-                if !std::fs::symlink_metadata(&dir).ok()?.is_dir() {
+                let real = std::fs::symlink_metadata(&dir).map_or_else(
+                    |_| crate::analysis::committed_source::is_dir_at(&dir),
+                    |metadata| metadata.is_dir(),
+                );
+                if !real {
                     return None;
                 }
             }

@@ -472,13 +472,13 @@ fn hidden_leaf_is_inert(workspace_root: &Path, package: &Path, target: &Path) ->
     let mut cursor = package.to_path_buf();
     for component in below.components() {
         cursor.push(component);
-        let regular = std::fs::symlink_metadata(workspace_root.join(&cursor)).is_ok_and(|meta| {
-            if cursor == target {
-                meta.is_file()
-            } else {
-                meta.is_dir()
-            }
-        });
+        let path = workspace_root.join(&cursor);
+        let regular = match std::fs::symlink_metadata(&path) {
+            Ok(meta) if cursor == target => meta.is_file(),
+            Ok(meta) => meta.is_dir(),
+            Err(_) if cursor == target => committed_source::is_file_at(&path),
+            Err(_) => committed_source::is_dir_at(&path),
+        };
         if !regular {
             return false;
         }

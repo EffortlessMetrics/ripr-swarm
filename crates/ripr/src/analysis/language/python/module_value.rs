@@ -1399,7 +1399,7 @@ pub(super) fn compiled_package_shadow(
                 // another root's are candidates read in Python's
                 // letter-case rules (#16385).
                 let present = if own_ancestors.contains(&directory) {
-                    directory.is_dir()
+                    crate::analysis::committed_source::is_dir_at(&directory)
                 } else {
                     is_dir_exactly(&directory)
                 };

@@ -1677,9 +1677,12 @@ fn unindexed_include_fragments(index: &RustIndex) -> Vec<(PathBuf, usize, PathBu
 /// are read from (`HEAD` for a dirty path under `--committed`) and drops a
 /// leading byte-order mark, as rustc does.
 fn read_fragment(workspace_root: &Path, fragment: &Path) -> Option<String> {
-    let metadata = std::fs::metadata(workspace_root.join(fragment)).ok()?;
-    if !metadata.is_file() || metadata.len() > MAX_UNINDEXED_FRAGMENT_BYTES {
-        return None;
+    let full = workspace_root.join(fragment);
+    if crate::analysis::committed_source::committed_bytes_at(&full).is_none() {
+        let metadata = std::fs::metadata(&full).ok()?;
+        if !metadata.is_file() || metadata.len() > MAX_UNINDEXED_FRAGMENT_BYTES {
+            return None;
+        }
     }
     let bytes =
         crate::analysis::committed_source::read_source_bytes(workspace_root, fragment).ok()??;

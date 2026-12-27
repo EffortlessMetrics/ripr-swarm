@@ -116,7 +116,7 @@ fn excluded_probe_path(root: &Path, file: &Path) -> bool {
         let skipped = matches!(component, std::path::Component::ParentDir)
             || component_is_named(component.as_os_str(), ".git", cfg!(windows))
             || (component_is_named(component.as_os_str(), "target", cfg!(windows))
-                && parent.join("Cargo.toml").is_file());
+                && crate::analysis::committed_source::is_file_at(&parent.join("Cargo.toml")));
         parent.push(component);
         skipped
     })

@@ -140,7 +140,7 @@ pub(crate) fn leaf_listed_exactly(path: &Path) -> bool {
     } else {
         parent
     };
-    let Ok(entries) = std::fs::read_dir(parent) else {
+    let Ok(entries) = crate::analysis::committed_source::read_dir_at(parent) else {
         return true;
     };
     let mut readable = true;
@@ -167,19 +167,19 @@ pub(crate) fn in_snapshot(path: &Path) -> bool {
 /// [`Path::exists`] in the modeled tools' letter-case rules: a path present
 /// only under another letter case does not exist.
 pub(crate) fn exists_exactly(path: &Path) -> bool {
-    in_snapshot(path) && path.exists() && leaf_listed_exactly(path)
+    crate::analysis::committed_source::exists_at(path) && leaf_listed_exactly(path)
 }
 
 #[cfg(feature = "lang-python")]
 /// [`Path::is_file`] in the modeled tools' letter-case rules.
 pub(crate) fn is_file_exactly(path: &Path) -> bool {
-    in_snapshot(path) && path.is_file() && leaf_listed_exactly(path)
+    crate::analysis::committed_source::is_file_at(path) && leaf_listed_exactly(path)
 }
 
 #[cfg(feature = "lang-python")]
 /// [`Path::is_dir`] in the modeled tools' letter-case rules.
 pub(crate) fn is_dir_exactly(path: &Path) -> bool {
-    in_snapshot(path) && path.is_dir() && leaf_listed_exactly(path)
+    crate::analysis::committed_source::is_dir_at(path) && leaf_listed_exactly(path)
 }
 
 #[cfg(feature = "lang-python")]

@@ -1028,10 +1028,11 @@ fn workspace_member_directories(root: &Path) -> Vec<PathBuf> {
     let mut members: Vec<(String, bool)> = Vec::new();
     for pattern in patterns("members") {
         if let Some(parent) = pattern.strip_suffix("/*") {
-            let Ok(entries) = std::fs::read_dir(root.join(parent)) else {
+            let Ok(entries) = crate::analysis::committed_source::read_dir_at(&root.join(parent))
+            else {
                 continue;
             };
-            for entry in entries.flatten() {
+            for entry in entries.into_iter().flatten() {
                 // A glob does not reach a member HEAD has no manifest for.
                 if crate::analysis::committed_source::absent_at_head(
                     &entry.path().join("Cargo.toml"),
