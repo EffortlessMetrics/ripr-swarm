@@ -1,7 +1,12 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::{MAX_PYTHON_DECIMAL_INTEGER_DIGITS, decimal_integer_budget_reason};
 use crate::analysis::language::python::module_parse::uncached_module_parses;
-use crate::analysis::language::python::source_facts::{extract_source_facts, parse_module_result};
+use crate::analysis::language::python::rustpython_substrate::{
+    reset_substrate_lex_invocations, substrate_lex_invocations,
+};
+use crate::analysis::language::python::source_facts::{
+    extract_source_facts, extract_workspace_source_facts, parse_module_result,
+};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -124,6 +129,63 @@ fn long_decimal_digits_inside_strings_comments_and_floats_do_not_trip() -> Check
     )?;
     let hex = format!("MASK = 0x{}\nVALUE = 1\n", "f".repeat(digits));
     assert_admitted("hex literal", &hex)?;
+    Ok(())
+}
+
+#[test]
+fn oversized_decimal_integer_inside_an_fstring_field_is_refused() -> Check {
+    let digits = MAX_PYTHON_DECIMAL_INTEGER_DIGITS + 1;
+    let source = format!("TEXT = f\"{{{} }}\"\n", "9".repeat(digits));
+    assert_refused("f-string field oversized literal", &source)
+}
+
+#[test]
+fn long_decimal_digits_in_fstring_literal_text_are_not_integer_literals() -> Check {
+    let nines = "9".repeat(10_000);
+    assert_admitted(
+        "f-string literal text",
+        &format!("TEXT = f\"prefix {nines} suffix\"\nVALUE = 1\n"),
+    )
+}
+
+#[test]
+fn trailing_dot_float_imaginary_forms_do_not_trip_the_integer_budget() -> Check {
+    let digits = MAX_PYTHON_DECIMAL_INTEGER_DIGITS + 500;
+    let nines = "9".repeat(digits);
+    assert_admitted(
+        "trailing dot float",
+        &format!("RATIO = {nines}.\nVALUE = 1\n"),
+    )?;
+    assert_admitted(
+        "dot exponent float",
+        &format!("RATIO = {nines}.e-4300\nVALUE = 1\n"),
+    )?;
+    assert_admitted("imaginary suffix", &format!("UNIT = {nines}j\nVALUE = 1\n"))?;
+    assert_admitted(
+        "imaginary uppercase suffix",
+        &format!("UNIT = {nines}J\nVALUE = 1\n"),
+    )?;
+    Ok(())
+}
+
+#[test]
+fn workspace_source_facts_withhold_foreign_lexes_without_lexing() -> Check {
+    reset_substrate_lex_invocations();
+    let source = format!(
+        "BIG = {}\n",
+        "9".repeat(MAX_PYTHON_DECIMAL_INTEGER_DIGITS + 1)
+    );
+    let facts = extract_workspace_source_facts(Path::new("shop.py"), &source);
+    if facts.foreign_lexes.is_some() {
+        return Err("foreign lexes must stay unavailable when the substrate refuses".to_string());
+    }
+    if substrate_lex_invocations() != 0 {
+        return Err(format!(
+            "rustpython lexer must not run, saw {} invocations",
+            substrate_lex_invocations()
+        ));
+    }
+    assert_refused("workspace facts path", &source)?;
     Ok(())
 }
 

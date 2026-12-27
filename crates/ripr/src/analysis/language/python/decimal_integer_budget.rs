@@ -32,19 +32,42 @@ enum ScanMode {
         quote: u8,
         triple: bool,
         raw: bool,
+        format: bool,
         escaped: bool,
+        field: Option<FStringField>,
     },
+}
+
+/// An open f-string replacement field.
+#[derive(Clone, Copy)]
+struct FStringField {
+    start: usize,
+    braces: usize,
+    quote: Option<u8>,
+}
+
+enum FieldStep {
+    Literal(usize),
+    Open(Option<FStringField>),
+    Closed(usize),
 }
 
 /// Maximum decimal digits in any code-mode integer literal.
 fn scan_decimal_digits(bytes: &[u8]) -> usize {
+    scan_decimal_digits_range(bytes, 0, bytes.len())
+}
+
+fn scan_decimal_digits_range(bytes: &[u8], start: usize, end: usize) -> usize {
+    let Some(slice) = bytes.get(start..end) else {
+        return 0;
+    };
     let mut index = 0usize;
     let mut mode = ScanMode::Code;
     let mut max_digits = 0usize;
-    while index < bytes.len() {
+    while index < slice.len() {
         match mode {
             ScanMode::Comment => {
-                if byte_ends_line(bytes, index) {
+                if byte_ends_line(slice, index) {
                     mode = ScanMode::Code;
                 }
                 index += 1;
@@ -53,74 +76,112 @@ fn scan_decimal_digits(bytes: &[u8]) -> usize {
                 quote,
                 triple,
                 raw,
+                format,
                 escaped,
+                field,
             } => {
                 if !raw && escaped {
                     mode = ScanMode::String {
                         quote,
                         triple,
                         raw,
+                        format,
                         escaped: false,
+                        field,
                     };
                     index += 1;
                     continue;
                 }
-                if !raw && bytes[index] == b'\\' {
+                if !raw && slice[index] == b'\\' {
                     mode = ScanMode::String {
                         quote,
                         triple,
                         raw,
+                        format,
                         escaped: true,
+                        field,
                     };
                     index += 1;
                     continue;
                 }
-                if bytes[index] == quote && raw_quote_can_terminate(bytes, index, raw) {
+                if slice[index] == quote && raw_quote_can_terminate(slice, index, raw) {
                     let closing = if triple { 3 } else { 1 };
-                    if bytes
+                    if slice
                         .get(index..index + closing)
                         .is_some_and(|run| run.iter().all(|&next| next == quote))
                     {
+                        if let Some(open) = field {
+                            let field_max =
+                                scan_decimal_digits_range(bytes, start + open.start, start + index);
+                            max_digits = max_digits.max(field_max);
+                            if max_digits > MAX_PYTHON_DECIMAL_INTEGER_DIGITS {
+                                return max_digits;
+                            }
+                        }
                         mode = ScanMode::Code;
                         index += closing;
                         continue;
+                    }
+                }
+                let mut step = 1usize;
+                let mut field = field;
+                if format {
+                    match fstring_byte(slice, index, field) {
+                        FieldStep::Literal(consumed) => step = consumed,
+                        FieldStep::Open(next) => field = next,
+                        FieldStep::Closed(field_start) => {
+                            let field_max = scan_decimal_digits_range(
+                                bytes,
+                                start + field_start,
+                                start + index,
+                            );
+                            max_digits = max_digits.max(field_max);
+                            if max_digits > MAX_PYTHON_DECIMAL_INTEGER_DIGITS {
+                                return max_digits;
+                            }
+                            field = None;
+                        }
                     }
                 }
                 mode = ScanMode::String {
                     quote,
                     triple,
                     raw,
+                    format,
                     escaped: false,
+                    field,
                 };
-                index += 1;
+                index += step;
             }
             ScanMode::Code => {
-                if bytes[index] == b'#' {
+                if slice[index] == b'#' {
                     mode = ScanMode::Comment;
                     index += 1;
                     continue;
                 }
-                if bytes[index] == b'\'' || bytes[index] == b'"' {
-                    let triple = index + 2 < bytes.len()
-                        && bytes[index + 1] == bytes[index]
-                        && bytes[index + 2] == bytes[index];
-                    let (raw, _) = string_prefix(bytes, index);
+                if slice[index] == b'\'' || slice[index] == b'"' {
+                    let triple = index + 2 < slice.len()
+                        && slice[index + 1] == slice[index]
+                        && slice[index + 2] == slice[index];
+                    let (raw, format) = string_prefix(slice, index);
                     mode = ScanMode::String {
-                        quote: bytes[index],
+                        quote: slice[index],
                         triple,
                         raw,
+                        format,
                         escaped: false,
+                        field: None,
                     };
                     index += if triple { 3 } else { 1 };
                     continue;
                 }
-                if bytes[index].is_ascii_digit()
-                    || (bytes[index] == b'.'
-                        && bytes
+                if slice[index].is_ascii_digit()
+                    || (slice[index] == b'.'
+                        && slice
                             .get(index + 1)
                             .is_some_and(|next| next.is_ascii_digit()))
                 {
-                    let token = scan_numeric_token(bytes, index);
+                    let token = scan_numeric_token(slice, index);
                     if let Some(run) = token.plain_decimal_digits {
                         max_digits = max_digits.max(run);
                         if max_digits > MAX_PYTHON_DECIMAL_INTEGER_DIGITS {
@@ -135,6 +196,33 @@ fn scan_decimal_digits(bytes: &[u8]) -> usize {
         }
     }
     max_digits
+}
+
+fn fstring_byte(bytes: &[u8], index: usize, field: Option<FStringField>) -> FieldStep {
+    let byte = bytes[index];
+    let Some(mut open) = field else {
+        return match byte {
+            b'{' | b'}' if bytes.get(index + 1) == Some(&byte) => FieldStep::Literal(2),
+            b'{' => FieldStep::Open(Some(FStringField {
+                start: index + 1,
+                braces: 1,
+                quote: None,
+            })),
+            _ => FieldStep::Literal(1),
+        };
+    };
+    match (open.quote, byte) {
+        (Some(inner), _) if byte == inner => {
+            open.quote = None;
+        }
+        (Some(_), _) => {}
+        (None, b'\'' | b'"') => open.quote = Some(byte),
+        (None, b'{') => open.braces += 1,
+        (None, b'}') if open.braces == 1 => return FieldStep::Closed(open.start),
+        (None, b'}') => open.braces -= 1,
+        (None, _) => {}
+    }
+    FieldStep::Open(Some(open))
 }
 
 struct NumericToken {
@@ -171,11 +259,15 @@ fn scan_numeric_token(bytes: &[u8], start: usize) -> NumericToken {
             };
         }
     };
-    if bytes.get(index) == Some(&b'.') && next_is_digit(bytes, index + 1) {
+    if bytes.get(index) == Some(&b'.') {
         index += 1;
-        let end = skip_fraction_and_exponent(bytes, index);
+        if next_is_digit(bytes, index) {
+            index = skip_fraction_and_exponent(bytes, index);
+        } else if matches!(bytes.get(index), Some(b'e' | b'E')) {
+            index = skip_exponent(bytes, index + 1);
+        }
         return NumericToken {
-            consumed: end - start,
+            consumed: index - start,
             plain_decimal_digits: None,
         };
     }
@@ -183,6 +275,12 @@ fn scan_numeric_token(bytes: &[u8], start: usize) -> NumericToken {
         let end = skip_exponent(bytes, index + 1);
         return NumericToken {
             consumed: end - start,
+            plain_decimal_digits: None,
+        };
+    }
+    if matches!(bytes.get(index), Some(b'j' | b'J')) {
+        return NumericToken {
+            consumed: index + 1 - start,
             plain_decimal_digits: None,
         };
     }

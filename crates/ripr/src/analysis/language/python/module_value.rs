@@ -630,6 +630,15 @@ pub(super) struct ForeignLexes {
 }
 
 impl ForeignLexes {
+    /// Lex the source for the foreign index, or withhold lexes when the
+    /// substrate budget refuses the file (#20754).
+    pub(super) fn for_workspace(source: &str) -> Option<Self> {
+        if super::rustpython_substrate::rustpython_substrate_refusal(source).is_some() {
+            return None;
+        }
+        Some(Self::of(source))
+    }
+
     pub(super) fn of(source: &str) -> Self {
         let lexed = LexedSource::new(source);
         Self {
@@ -992,6 +1001,9 @@ pub(super) fn names_may_differ(source: &str) -> bool {
 
 fn spells_non_ascii_name(source: &str) -> bool {
     use rustpython_parser::{Mode, Tok, lexer::lex};
+    if super::rustpython_substrate::rustpython_substrate_refusal(source).is_some() {
+        return true;
+    }
     !source.is_ascii()
         && lex(source, Mode::Module).any(|token| match token {
             Err(_) => true,

@@ -671,7 +671,7 @@ pub(super) fn source_facts_syntax_parse_error(
 /// also lexes the source as written for that index (#10914).
 pub(super) fn extract_workspace_source_facts(file: &Path, source: &str) -> PythonSourceFacts {
     let mut facts = extract_source_facts_with(file, source, true);
-    facts.foreign_lexes = Some(super::module_value::ForeignLexes::of(source));
+    facts.foreign_lexes = super::module_value::ForeignLexes::for_workspace(source);
     facts
 }
 
