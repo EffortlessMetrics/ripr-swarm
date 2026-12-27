@@ -2457,6 +2457,35 @@ test can pass on the same version. The reader supports bounded integers,
 booleans, printable ASCII strings and simple f-strings over those values. A row
 with an unreadable return or assertion cannot establish a witness (#18448).
 
+In any other function, a comparison whose operator alone changes (`n <= 1` to
+`n == 1`, `level == "minor"` to `level >= "minor"`) reads `weakly_exposed` when
+every related call gives both comparisons the same answer (#20411). The missing
+input is the side on which they differ, `n < 1` here. The comparison may be an
+`if`, `elif` or `while` condition or a returned value, alone or as one term of
+an `and`, `or` or `not`. Its operands are literals, module constants or
+parameters that the function never binds again, so a call decides the answer
+wherever the line runs. The rule only withholds credit. An input that tells the
+operators apart, an argument it cannot read, a decorated or recursive function
+and another caller of the function leave the finding to the other rules. A
+change that differs at equality alone (`<` to `<=`) stays with the boundary
+rule above. So does an edit that also changes the statement (`elif` to `if`), and
+a comparison with a constant that another module may write (`demo.LIMIT = 2`).
+
+The calls of the tests are taken for every call only when no file of the
+workspace uses the function in a way the caller walk does not follow. Such a use
+is the function as a value (`REG = {"f": f}`, `map(f, ns)`, `def run(n, fn=f)`), an
+import under another name, a call at import time, in a class body or one of its
+methods, in a decorated function, or in a nested function or `lambda`. In a test
+file it is the function as a value (`parametrize("g", [f])`, `G = f`), a test
+method that pytest does not collect in its own file, which a subclass elsewhere may
+inherit, and a call in a file that holds no test (`tests/util.py`), whose helpers
+the tests of other files call. In both it is the function fetched by its name as text
+(`getattr(core, "f")`, `globals()["f"]`) or from `import_module(...)`; a name put
+together from parts is not seen. An import counts only where it may give this
+function: not one from a module that defines or takes another function of the same
+name, nor one from outside the workspace. A test file that imports the function
+under another name is read under that name too.
+
 Static-limit findings must fail closed. They keep any observed reachability and
 oracle facts, but their infection and propagation stages remain `unknown`, the
 finding class is `static_unknown`, a typed stop reason is emitted, and no
