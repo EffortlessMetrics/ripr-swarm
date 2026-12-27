@@ -493,7 +493,7 @@ fn boundary_evidence_from_test_calls(
         match constructor_rows::constructor_call_rows(
             owner,
             source,
-            (&condition, old_line_text),
+            (line_text, old_line_text),
             &constants,
             &strong,
         ) {

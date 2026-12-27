@@ -192,16 +192,15 @@ fn init_inputs(owner: &PythonOwner, owner_source: &str, class: &str) -> Option<C
 /// parameter, or the store of the checked parameter itself after the check.
 /// None when the body reads any `self` attribute that is not a plain copy of a
 /// parameter, when a comparison in it is not by itself the test of a top-level
-/// `if` or `while`, when it returns or defines a function, when the changed
-/// line holds `and` or `or` before or after the edit, or when `condition`
-/// holds a call, a subscript, `in` or a local the body computes. A name from
-/// outside the method (`LIMIT`, `Cache.LIMIT`) is left to the rows, as in a
-/// plain function.
+/// `if` or `while`, when it returns or defines a function, or when either
+/// version of the changed line is not a plain check (`is_plain_check`). A name
+/// from outside the method (`LIMIT`, `Cache.LIMIT`) is left to the rows, as in
+/// a plain function.
 fn plain_check_inputs(
     owner: &PythonOwner,
     owner_source: &str,
     class: &str,
-    (condition, old_line): (&str, Option<&str>),
+    (line_text, old_line): (&str, Option<&str>),
 ) -> Option<ConstructorInputs> {
     let parameters: Vec<PythonParameter> = owner.parameters.iter().skip(1).cloned().collect();
     let (body, stored) = method_stores(owner, owner_source, class)?;
@@ -246,9 +245,9 @@ fn plain_check_inputs(
         }
     }
     let aliased = |target: &String| aliases.iter().any(|(_, attribute)| attribute == target);
-    // `condition` is the changed line alone. A stored flag may be read on
+    // `line_text` is the changed line alone. A stored flag may be read on
     // another line of the same condition, or by an `if` around it, so a read
-    // of one anywhere in the body refuses, not only one in `condition`. The
+    // of one anywhere in the body refuses, not only one on that line. The
     // visitor skips a lambda's defaults, so a lambda with one refuses too.
     let mut reads_other_store = false;
     // Only a comparison that is by itself the whole test of a top-level `if`
@@ -267,12 +266,11 @@ fn plain_check_inputs(
             )
         })
         .count();
-    // The old line is not in `body`: `strict and ttl < 0` may have lost an
-    // operand.
-    let mut call_may_miss_check = [Some(condition), old_line]
-        .into_iter()
-        .flatten()
-        .any(|line| mentions_identifier(line, "and") || mentions_identifier(line, "or"));
+    // The old line is not in `body`, so it is read by itself: `strict and
+    // ttl < 0`, `not ttl == 0` or an `elif` may have become the plain check.
+    // The new line too: `ttl < 0):` may end a longer test.
+    let mut call_may_miss_check = !is_plain_check(line_text, &stored)
+        || old_line.is_some_and(|line| !is_plain_check(line, &stored));
     visit_statements(&body, &mut |statement| {
         // A `return` may take the call away first, and a nested function may
         // store a field `method_stores` does not see.
@@ -289,6 +287,7 @@ fn plain_check_inputs(
         for ast::ExceptHandler::ExceptHandler(handler) in handlers {
             if let Some(kind) = handler.type_.as_deref() {
                 walk_expr(kind, &mut |expression| {
+                    compared += usize::from(matches!(expression, Expr::Compare(_)));
                     reads_other_store |= self_attribute(expression).is_some();
                 });
             }
@@ -304,18 +303,52 @@ fn plain_check_inputs(
                 && self_attribute(expression)
                     .is_some_and(|name| !aliased(&format!("self.{name}"))));
     });
-    // A local computed from an input (`size = len(xs)`) may follow a store
-    // that changed the input (`self.first = xs.pop()`), and so may a call, a
-    // subscript or `in` in the check itself.
-    let compares_computed = condition.contains(['(', '[', '{'])
-        || mentions_identifier(condition, "in")
-        || stored
-            .iter()
-            .any(|target| !target.starts_with("self.") && mentions_identifier(condition, target));
-    if reads_other_store || call_may_miss_check || compared != whole_tests || compares_computed {
+    if reads_other_store || call_may_miss_check || compared != whole_tests {
         return None;
     }
     Some((parameters, aliases))
+}
+
+/// Whether `line` is by itself an `if` or `while` header over one comparison
+/// of names, dotted names, literals and arithmetic on them. A call, a
+/// subscript, `in` and a local the body computes (one of `stored`) are not
+/// plain: a store before the check may have changed the input they read
+/// (`self.first = xs.pop()`, then `size = len(xs)`).
+fn is_plain_check(line: &str, stored: &[String]) -> bool {
+    fn plain(expression: &Expr, stored: &[String]) -> bool {
+        match expression {
+            Expr::Constant(_) => true,
+            Expr::Name(name) => stored.iter().all(|target| target != name.id.as_str()),
+            Expr::Attribute(attribute) => plain(&attribute.value, stored),
+            Expr::UnaryOp(unary) => {
+                !matches!(unary.op, ast::UnaryOp::Not) && plain(&unary.operand, stored)
+            }
+            Expr::BinOp(arithmetic) => {
+                plain(&arithmetic.left, stored) && plain(&arithmetic.right, stored)
+            }
+            _ => false,
+        }
+    }
+    let header = format!("{}\n    pass\n", line.trim());
+    let Ok(Mod::Module(module)) = parse_module_result(std::path::Path::new("check.py"), &header)
+    else {
+        return false;
+    };
+    let [Stmt::If(ast::StmtIf { test, .. }) | Stmt::While(ast::StmtWhile { test, .. })] =
+        module.body.as_slice()
+    else {
+        return false;
+    };
+    let Expr::Compare(compare) = test.as_ref() else {
+        return false;
+    };
+    matches!(
+        (compare.ops.as_slice(), compare.comparators.as_slice()),
+        ([operator], [right])
+            if !matches!(operator, ast::CmpOp::In | ast::CmpOp::NotIn)
+                && plain(&compare.left, stored)
+                && plain(right, stored)
+    )
 }
 
 /// The annotated fields of a plain `@dataclass` class body, as constructor

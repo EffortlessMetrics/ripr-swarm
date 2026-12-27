@@ -3983,6 +3983,37 @@ fn a_constructor_check_before_its_store_reads_the_call_argument() -> Result<(), 
         let (class, source) = grade(before, read, after, &at)?;
         assert_eq!(class, ExposureClass::WeaklyExposed, "{source}");
     }
+    // The old line decides too: a test at the new value of these edits passes
+    // before and after them.
+    let raised_at_one = "def test_one():\n    with pytest.raises(ValueError, match=\"retries must be non-negative\"):\n        Config(retries=1)\n\n\ndef test_zero():\n    assert Config(retries=0).retries == 0\n";
+    let equal = |old: &str, new: &str, tests: &str| {
+        let source = class("", "retries", store).replace("if retries <= 0:", new);
+        classify_finding_with_source(
+            &source,
+            3,
+            &format!("        {old}"),
+            &test_module(imports, tests),
+            false,
+            Some(&source),
+        )
+        .map(|finding| finding.class)
+    };
+    for (old, new) in [
+        ("if not retries == 0:", "if retries == 1:"),
+        ("elif retries == 0:", "if retries == 1:"),
+        ("if retries == 0 and retries:", "if retries == 1:"),
+    ] {
+        let class = equal(old, new, raised_at_one)?;
+        assert_eq!(class, ExposureClass::WeaklyExposed, "{old} -> {new}");
+    }
+    // A word inside a literal is not an operator.
+    let quoted = raised_at_one
+        .replace("retries=1", "retries=\"in\"")
+        .replace("retries=0", "retries=\"off\"");
+    assert_eq!(
+        equal("if retries == \"out\":", "if retries == \"in\":", &quoted)?,
+        ExposureClass::Exposed
+    );
     Ok(())
 }
 

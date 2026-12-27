@@ -2402,8 +2402,9 @@ one of those forms, still fail closed (#21868). So does a body where some
 comparison is not by itself the whole test of a top-level `if` or `while`
 (`if strict and ttl < 0`, `"a" if ttl < 0 else "b"`, a check inside another
 block or an `elif`), since the call on the boundary may not run it or the test
-may not look at what it decides; an edit that drops an `and` or `or` operand; a
-body that returns or defines a function; and a parenthesized `if (ttl < 0):`. One rebinding is read
+may not look at what it decides; an edit whose old line was not such a check by
+itself (`strict and ttl < 0`, `not ttl == 0`, an `elif`); and a body that
+returns or defines a function. One rebinding is read
 through: when the owner's first statement is `name = float(name)` or
 `name = int(name)`, it is the only binding of that parameter, and every strong
 call binds it to a numeric literal the conversion leaves equal (integers for
