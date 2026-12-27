@@ -760,6 +760,13 @@ impl ClassifiedProbeEvidence {
             context.workspace_complete,
             context.test_value_facts,
         );
+        crate::analysis::classify::drop_receivers_built_by_changed_code(
+            context.boundary_probe(),
+            context.owner_fn,
+            context.owner_file_diff.zip(context.changed_files),
+            context.index,
+            &mut gathered.activation,
+        );
         crate::analysis::classify::refine_slice_boundary(
             context,
             pin_syntax,
@@ -1609,6 +1616,18 @@ impl ClassifiedProbeEvidence {
                     context.owner_old_body.as_deref(),
                     context.owner_suffix_unchanged,
                 )
+            })
+            // A bare-call closed reading takes the owner's other lines from
+            // the old owner, not the new one.
+            .map(|pin| match context.owner_fn {
+                Some(owner) => pin.reading_closed_old_owner(
+                    context.owner_sole_change.is_some(),
+                    context.owner_old_whole_body.as_deref(),
+                    context.probe.before.is_some(),
+                    owner,
+                    context.index,
+                ),
+                None => pin,
             })
             // #18826: a Display rendering reads the same swapped-back owner.
             .map(|pin| {

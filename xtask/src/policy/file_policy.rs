@@ -359,15 +359,15 @@ struct TestCoverageObservation {
 
 const PACKET_COMMON_COMMAND: &str =
     "cargo test -p xtask --bin xtask --locked --offline portable_consumer";
-const PACKET_NATIVE_COMMAND: &str =
-    "cargo test -p ripr --locked --offline --test portable_consumer_packet";
+pub(super) const PACKET_NATIVE_COMMAND: &str =
+    "cargo test -p ripr --locked --offline --test suite_n_p portable_consumer_packet::";
 const PACKET_COMMON_SUBJECTS: [&str; 2] = [
     "portable_consumer::tests::consumer_source_does_not_search_path_or_open_a_network_client",
     "portable_consumer::tests::packet_digest_matches_the_producer_formula",
 ];
-const PACKET_NATIVE_SUBJECTS: [&str; 2] = [
-    "native_packet_analyzes_a_boundary_gap_without_path_or_compiler_fallback",
-    "native_packet_pilot_consumes_the_summary_artifact",
+pub(super) const PACKET_NATIVE_SUBJECTS: [&str; 2] = [
+    "portable_consumer_packet::native_packet_analyzes_a_boundary_gap_without_path_or_compiler_fallback",
+    "portable_consumer_packet::native_packet_pilot_consumes_the_summary_artifact",
 ];
 
 /// The coverage this run observed: `Some` after an accepted enumeration,
@@ -428,12 +428,30 @@ fn accept_file_policy_coverage(
     Ok(coverage)
 }
 
+// The canonical command is mandatory. Whitespace and Cargo's network/lock
+// flags cannot turn a second copy into a different test selection.
+fn same_packet_selection(command: &str, packet: &str) -> bool {
+    fn words(command: &str) -> impl Iterator<Item = &str> {
+        command
+            .split_whitespace()
+            .filter(|word| !matches!(*word, "--locked" | "--offline"))
+    }
+    words(command).eq(words(packet))
+}
+
 fn validate_packet_coverage(coverage: &[TestCoverageObservation]) -> Result<(), String> {
     let observation = |command: &str| -> Result<&TestCoverageObservation, String> {
-        coverage
+        let mut matching = coverage
             .iter()
-            .find(|row| row.selector.command == command)
-            .ok_or_else(|| format!("packet coverage selector absent: {command}"))
+            .filter(|row| same_packet_selection(&row.selector.command, command));
+        let row = matching
+            .next()
+            .filter(|row| row.selector.command == command)
+            .ok_or_else(|| format!("packet coverage selector absent: {command}"))?;
+        if matching.next().is_some() {
+            return Err(format!("duplicate packet coverage selector: {command}"));
+        }
+        Ok(row)
     };
     let common = observation(PACKET_COMMON_COMMAND)?;
     if common.selector.host.is_some() {
@@ -1639,7 +1657,7 @@ mod tests {
             },
             crate::FilePolicyTestCommand {
                 line: 2,
-                command: "cargo test -p ripr --locked --offline --test portable_consumer_packet"
+                command: "cargo test -p ripr --locked --offline --test suite_n_p portable_consumer_packet::"
                     .to_string(),
                 host: Some(crate::FilePolicyHost::Unix),
             },
@@ -1649,8 +1667,8 @@ mod tests {
     fn packet_listing(native: bool) -> String {
         if native {
             concat!(
-                "native_packet_analyzes_a_boundary_gap_without_path_or_compiler_fallback: test\n",
-                "native_packet_pilot_consumes_the_summary_artifact: test\n",
+                "portable_consumer_packet::native_packet_analyzes_a_boundary_gap_without_path_or_compiler_fallback: test\n",
+                "portable_consumer_packet::native_packet_pilot_consumes_the_summary_artifact: test\n",
             )
             .to_string()
         } else {
@@ -1666,7 +1684,7 @@ mod tests {
         host: crate::FilePolicyHost,
     ) -> Result<Vec<super::TestCoverageObservation>, String> {
         super::validate_test_covered_by_with("policy.toml", &packet_commands(), host, |args| {
-            let native = args.iter().any(|arg| arg == "portable_consumer_packet");
+            let native = args.iter().any(|arg| arg == "suite_n_p");
             if host == crate::FilePolicyHost::Windows && native {
                 return Err("Windows attempted native packet enumeration".to_string());
             }
@@ -1723,8 +1741,7 @@ mod tests {
                                 &packet_commands(),
                                 host,
                                 |args| {
-                                    let native =
-                                        args.iter().any(|arg| arg == "portable_consumer_packet");
+                                    let native = args.iter().any(|arg| arg == "suite_n_p");
                                     let listing = packet_listing(native);
                                     let listing = if native == changed_native {
                                         listing
@@ -1755,6 +1772,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn packet_coverage_rejects_a_second_host_copy() -> Result<(), String> {
+        for index in 0..2 {
+            let mut rows = packet_observations(crate::FilePolicyHost::Unix)?;
+            let mut copy = packet_observations(crate::FilePolicyHost::Unix)?.remove(index);
+            copy.selector.host = Some(crate::FilePolicyHost::Windows);
+            copy.selector.command = copy
+                .selector
+                .command
+                .replace("--locked --offline", "--offline  --locked");
+            rows.push(copy);
+            assert!(
+                super::validate_packet_coverage(&rows)
+                    .is_err_and(|e| e.contains("duplicate packet"))
+            );
+        }
+        Ok(())
     }
 
     #[test]
@@ -1797,7 +1833,7 @@ mod tests {
                             rows[1].selector.command = rows[1]
                                 .selector
                                 .command
-                                .replace("--test portable_consumer_packet", "--test neighbor");
+                                .replace("--test suite_n_p", "--test neighbor");
                         }
                         _ => rows[1].selector.host = Some(crate::FilePolicyHost::Windows),
                     }
@@ -1830,8 +1866,7 @@ mod tests {
                             &packet_commands(),
                             host,
                             |args| {
-                                let native =
-                                    args.iter().any(|arg| arg == "portable_consumer_packet");
+                                let native = args.iter().any(|arg| arg == "suite_n_p");
                                 let mut listing = packet_listing(native);
                                 if native == changed_native {
                                     listing.push_str(&format!("{extra}: test\n"));
