@@ -1866,7 +1866,8 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
     {
         stop_conditions.push(format!(
             "`{owner}` is `async`, so the assertion awaits its promise. Stop if the test \
-             callback that would hold it cannot be `async`."
+             callback that would hold it cannot be `async`, or if the call rejects: then assert \
+             the rejection instead."
         ));
     }
     if bare_variant.is_some() {

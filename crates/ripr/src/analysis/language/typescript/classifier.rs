@@ -7667,8 +7667,8 @@ fn assertion_observed_use_offsets(
 
 /// The single `const`/`let` initializer of `ident` in the body, or `None`
 /// when the name is not declared exactly once through a single `=`.
-pub(super) struct SingleLocalInitializer {
-    pub(super) initializer: String,
+struct SingleLocalInitializer {
+    initializer: String,
     observer: Option<(usize, usize)>,
     /// Byte offset of the declared name token — the position whose enclosing
     /// brace scope decides lexical visibility (#4213 thread
@@ -7676,10 +7676,7 @@ pub(super) struct SingleLocalInitializer {
     name_start: usize,
 }
 
-pub(super) fn single_local_initializer(
-    test: &TypeScriptTest,
-    ident: &str,
-) -> Option<SingleLocalInitializer> {
+fn single_local_initializer(test: &TypeScriptTest, ident: &str) -> Option<SingleLocalInitializer> {
     let body = test.body_text.as_str();
     let body_bytes = body.as_bytes();
     let mut declarations: Vec<SingleLocalInitializer> = Vec::new();
@@ -11842,10 +11839,10 @@ fn classify_resolved_owner_once(
         alias_map,
         workspace_root,
     );
-    if !oracle_metadata_lines.is_empty()
+    let boundary_may_reject = !oracle_metadata_lines.is_empty()
         && probe_shape.family == ProbeFamily::Predicate
-        && super::pending_promise_guard::boundary_call_may_reject(owner, line, sources)
-    {
+        && super::pending_promise_guard::boundary_call_may_reject(owner, line, sources);
+    if boundary_may_reject {
         oracle_metadata_lines.push("typescript_repair_boundary_result: may_reject".to_string());
     }
     let has_oracle_eligible_relation = related_candidates
@@ -14097,6 +14094,13 @@ fn classify_resolved_owner_once(
             "TypeScript preview advisory: add a test that exercises the changed behavior with an exact-value assertion (`toBe` / `toEqual` / `toStrictEqual`); no actionable repair packet is emitted until the target shape is explicit.".to_string()
         }
         }
+    };
+    // RIPR-SPEC-0243 rule 9c (#21887): asking for an exact value where the call
+    // may reject sends a reader after a test that cannot pass.
+    let recommended = if boundary_may_reject && class == ExposureClass::WeaklyExposed {
+        super::pending_promise_guard::ts_may_reject_next_step(owner)
+    } else {
+        recommended
     };
     let confidence_value = if matches!(class, ExposureClass::Exposed) {
         0.6

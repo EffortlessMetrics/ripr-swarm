@@ -70,11 +70,14 @@ fn check(case: &Case<'_>, format: &str) -> Result<String, String> {
     )?;
     let extension = file.rsplit('.').next().unwrap_or("ts");
     write_file(root, &format!("tests/lib.test.{extension}"), case.test)?;
+    // The guard follows `open`, which may hold more than the owner's first line.
+    let last = open.lines().last().unwrap_or(open);
+    let start = open.lines().count();
     write_file(
         root,
         "change.diff",
         &format!(
-            "diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n@@ -1,3 +1,3 @@\n {open}\n-  if ({old}) {{\n+  if ({new}) {{\n     {action}\n"
+            "diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n@@ -{start},3 +{start},3 @@\n {last}\n-  if ({old}) {{\n+  if ({new}) {{\n     {action}\n"
         ),
     )?;
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
@@ -317,7 +320,6 @@ fn a_promise_held_in_a_local_is_awaited_in_the_shape() -> Result<(), String> {
     let method = "import { expect, test } from 'vitest';\nimport { Store } from '../src/lib';\ntest('case', async () => {\n  const store = new Store();\n  const p = store.load(50);\n  expect(p).toBe('ok');\n});\n";
     let named = vitest("const p = load(50); expect(p).toBe('ok');");
     let through_resolves = vitest("const p = load(49); await expect(p).resolves.toBe('ok');");
-    let settled = vitest("const p = await load(49); expect(p).toBe('ok');");
     let store = "export class Store { async load(n: number) {";
     for (label, open, close, test, wanted) in [
         ("named", ASYNC, "}", named.as_str(), "expect(await p)"),
@@ -330,7 +332,6 @@ fn a_promise_held_in_a_local_is_awaited_in_the_shape() -> Result<(), String> {
             through_resolves.as_str(),
             "expect(await p)",
         ),
-        ("settled", ASYNC, "}", settled.as_str(), "expect(p)"),
     ] {
         let (class, ready, shape) = reading(&Case {
             open,
@@ -344,6 +345,54 @@ fn a_promise_held_in_a_local_is_awaited_in_the_shape() -> Result<(), String> {
     Ok(())
 }
 
+/// A local that holds an awaited value is compared as written, however the
+/// test spells the binding. One that may still hold the promise is not used.
+#[test]
+fn only_a_local_that_awaited_the_owner_is_compared_as_written() -> Result<(), String> {
+    for (body, ready) in [
+        ("const p = await load(49); expect(p).toBe('ok');", true),
+        (
+            "const p: string = await load(49); expect(p).toBe('ok');",
+            true,
+        ),
+        ("const p = (await load(49)); expect(p).toBe('ok');", true),
+        (
+            "const p = /* now */ await load(49); expect(p).toBe('ok');",
+            true,
+        ),
+        ("let p; p = await load(49); expect(p).toBe('ok');", true),
+        (
+            "const n = 49, p = await load(n); expect(p).toBe('ok');",
+            true,
+        ),
+        ("const [p] = [await load(49)]; expect(p).toBe('ok');", true),
+        (
+            "const q = await load(49); const p = q; expect(p).toBe('ok');",
+            true,
+        ),
+        (
+            "const q = load(49); const p = q; await expect(p).resolves.toBe('ok');",
+            false,
+        ),
+        (
+            "let p; p = load(49); await expect(p).resolves.toBe('ok');",
+            false,
+        ),
+        (
+            "const f = async () => await load(49); const p = f(); await expect(p).resolves.toBe('ok');",
+            false,
+        ),
+    ] {
+        let test = vitest(body);
+        let (_, complete, shape) = reading(&vitest_case(ASYNC, &test))?;
+        assert_eq!(complete, ready, "{body}: {shape:?}");
+        if ready {
+            assert_eq!(shape.as_deref(), Some("expect(p).toBe(expected)"), "{body}");
+        }
+    }
+    Ok(())
+}
+
 /// The issue's own owner: the boundary call rejects, so no value comparison
 /// can pass and the packet is not complete. The mirrored edit, where the
 /// boundary call returns, keeps its packet.
@@ -351,28 +400,53 @@ fn a_promise_held_in_a_local_is_awaited_in_the_shape() -> Result<(), String> {
 fn a_boundary_that_may_reject_gets_no_complete_packet() -> Result<(), String> {
     let test = vitest("await expect(load(49)).resolves.toBe('ok');");
     let one_throw = "throw new RangeError('big');";
-    for (old, new, action, ready) in [
-        ("n > 50", "n >= 50", one_throw, false),
-        ("n >= 50", "n > 50", one_throw, true),
-        // A second throw leaves the boundary call undecided.
+    let below = "// one\n\n";
+    let on_line_three = format!("{below}{ASYNC}");
+    let with = |statement: &str| format!("{ASYNC}\n  {statement}");
+    let named = with("const rejected = 'throwaway';");
+    let rejecting = with("const low = () => Promise.reject(new Error('low'));");
+    let up = ("n > 50", "n >= 50");
+    let down = ("n >= 50", "n > 50");
+    for (open, (old, new), action, ready) in [
+        (ASYNC, up, one_throw, false),
+        (ASYNC, down, one_throw, true),
+        (on_line_three.as_str(), up, one_throw, false),
+        (on_line_three.as_str(), down, one_throw, true),
+        // A second throw, or a throw in the `else` branch, leaves the
+        // boundary call undecided.
         (
-            "n >= 50",
-            "n > 50",
+            ASYNC,
+            down,
             "if (n > 90) { throw n; } throw new Error('big');",
             false,
         ),
+        (
+            ASYNC,
+            down,
+            "return 'big'; } else { throw new Error('small');",
+            false,
+        ),
+        (rejecting.as_str(), up, ACTION, false),
+        // A name or a string that spells the words does not reject.
+        (named.as_str(), up, ACTION, true),
     ] {
         let case = Case {
             guard: (old, new),
             action,
-            ..vitest_case(ASYNC, &test)
+            ..vitest_case(open, &test)
         };
         let (_, complete, shape) = reading(&case)?;
-        assert_eq!(complete, ready, "{old} -> {new}: {shape:?}");
+        assert_eq!(complete, ready, "{open} {old} -> {new} {action}: {shape:?}");
         assert_eq!(
             check(&case, "human")?.contains("`load` may reject at this boundary"),
             !ready,
-            "{old} -> {new}"
+            "{open} {old} -> {new} {action}"
+        );
+        // Every surface asks for the rejection check, not for an exact value.
+        assert_eq!(
+            check(&case, "json")?.contains("await expect(load(..)).rejects.toThrow(..)"),
+            !ready,
+            "{open} {old} -> {new} {action}"
         );
         if ready {
             assert_eq!(
@@ -380,7 +454,7 @@ fn a_boundary_that_may_reject_gets_no_complete_packet() -> Result<(), String> {
                 Some("expect(await load(50)).toBe(expected)")
             );
         } else {
-            assert_eq!(shape, None, "{old} -> {new}");
+            assert_eq!(shape, None, "{open} {old} -> {new} {action}");
         }
     }
     Ok(())

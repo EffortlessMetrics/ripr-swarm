@@ -21,11 +21,15 @@
 use super::parse::parse_on_worker;
 use super::related_tests::{default_import_owner_locals, method_call_receivers};
 use super::*;
-use oxc_ast::ast::{ChainElement, ClassElement, IfStatement, MethodDefinitionKind, ObjectProperty};
+use oxc_ast::ast::{
+    ArrowFunctionExpression, AssignmentExpression, AwaitExpression, CallExpression, ChainElement,
+    ClassElement, Function, IdentifierName, IdentifierReference, IfStatement, ImportExpression,
+    MethodDefinitionKind, ObjectProperty, StringLiteral, ThrowStatement, VariableDeclarator,
+};
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::GetSpan;
-use oxc_syntax::operator::BinaryOperator;
-use std::collections::HashMap;
+use oxc_syntax::{operator::BinaryOperator, scope::ScopeFlags};
+use std::collections::{HashMap, HashSet};
 
 /// What a call of a function declared `async` returns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -325,7 +329,7 @@ fn pins_a_literal(assertion: &TypeScriptAssertion) -> bool {
 /// What the value `assertion` reads holds, for the shape a repair suggests:
 /// `pending` for the un-awaited result of `owner`, in the assertion or in a
 /// local (`.resolves` waits inside the matcher, so the local itself is still a
-/// promise), and `settled` for a local whose initializer awaits. `None` when
+/// promise), and `settled` for a local that holds an awaited value. `None` when
 /// neither is read. The caller has read the owner as `async`.
 pub(super) fn observed_value_state(
     candidate: &TypeScriptRelatedCandidate<'_>,
@@ -336,9 +340,8 @@ pub(super) fn observed_value_state(
     workspace_root: Option<&Path>,
 ) -> Option<&'static str> {
     let test = candidate.test;
-    if OwnerCallNames::read(candidate, owner, reexport_index, alias_map, workspace_root)
-        .observes_pending_call(test, assertion, owner)
-    {
+    let calls = OwnerCallNames::read(candidate, owner, reexport_index, alias_map, workspace_root);
+    if calls.observes_pending_call(test, assertion, owner) {
         return Some("pending");
     }
     // `result` and `result.total` both read the local `result`.
@@ -346,18 +349,162 @@ pub(super) fn observed_value_state(
         .observed_expression
         .as_deref()?
         .trim()
-        .split('.')
+        .split(['.', '['])
         .next()?;
-    classifier::single_local_initializer(test, root)?
-        .initializer
-        .trim_start()
-        .strip_prefix("await")
-        .is_some_and(|rest| rest.starts_with(|c: char| c.is_whitespace() || c == '('))
-        .then_some("settled")
+    let mut owner_names = calls.names;
+    owner_names.push(owner.name.clone());
+    local_is_settled(test, root, owner_names).then_some("settled")
+}
+
+/// Whether the test-body local `root` holds a value and not a promise of the
+/// owner: it is written in the body, and nothing written to it, directly or
+/// through another local, mentions the owner outside an `await`.
+///
+/// `const { total }: Bill = (await load(5));` and `let r; r = await load(5);`
+/// are settled. A local whose value comes from a helper or an `async` callback
+/// that is not awaited, and one that is never written here, are not decided.
+fn local_is_settled(test: &TypeScriptTest, root: &str, owner_names: Vec<String>) -> bool {
+    let root = root.to_string();
+    parse_on_worker(&test.file, &test.body_text, move |file, body, arena| {
+        let tree = Parser::new(arena, body, source_type_for(file)).parse();
+        if tree.panicked || !tree.errors.is_empty() {
+            return false;
+        }
+        let mut writes = LocalWrites::default();
+        writes.visit_program(&tree.program);
+        let mut seen = HashSet::new();
+        let mut pending = vec![root.as_str()];
+        while let Some(local) = pending.pop() {
+            if !seen.insert(local) {
+                continue;
+            }
+            let mut written = false;
+            for (_, value) in writes.values.iter().filter(|(name, _)| *name == local) {
+                written = true;
+                if value.undecided
+                    || value
+                        .calls
+                        .iter()
+                        .any(|callee| !writes.binds(callee) && !SYNCHRONOUS_CALLS.contains(callee))
+                    || value
+                        .mentions
+                        .iter()
+                        .any(|name| owner_names.iter().any(|owner| owner == name))
+                {
+                    return false;
+                }
+                pending.extend(value.mentions.iter().filter(|name| writes.binds(name)));
+            }
+            if !written {
+                return false;
+            }
+        }
+        true
+    })
+    .unwrap_or(false)
+}
+
+/// Global functions that return a plain value for any argument.
+const SYNCHRONOUS_CALLS: [&str; 7] = [
+    "String",
+    "Number",
+    "Boolean",
+    "BigInt",
+    "parseInt",
+    "parseFloat",
+    "structuredClone",
+];
+
+/// What one written value mentions outside an `await`.
+#[derive(Clone, Default)]
+struct UnawaitedMentions<'a> {
+    /// Identifiers and member names.
+    mentions: Vec<&'a str>,
+    /// Functions called by their bare name.
+    calls: Vec<&'a str>,
+    /// An `async` callback, a dynamic `import(..)` or a computed member.
+    undecided: bool,
+}
+
+impl<'a> Visit<'a> for UnawaitedMentions<'a> {
+    fn visit_await_expression(&mut self, _: &AwaitExpression<'a>) {}
+
+    fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+        self.mentions.push(id.name.as_str());
+    }
+
+    fn visit_identifier_name(&mut self, name: &IdentifierName<'a>) {
+        self.mentions.push(name.name.as_str());
+    }
+
+    fn visit_string_literal(&mut self, name: &StringLiteral<'a>) {
+        // `lib["load"](50)`. The same text as plain data only withholds.
+        self.mentions.push(name.value.as_str());
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if let Expression::Identifier(id) = call.callee.get_inner_expression() {
+            self.calls.push(id.name.as_str());
+        }
+        walk::walk_call_expression(self, call);
+    }
+
+    fn visit_import_expression(&mut self, _: &ImportExpression<'a>) {
+        self.undecided = true;
+    }
+
+    fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+        self.undecided |= function.r#async;
+        walk::walk_function(self, function, flags);
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        self.undecided |= arrow.r#async;
+        walk::walk_arrow_function_expression(self, arrow);
+    }
+}
+
+/// Every name the test body writes, with what is written to it.
+#[derive(Default)]
+struct LocalWrites<'a> {
+    values: Vec<(&'a str, UnawaitedMentions<'a>)>,
+}
+
+impl<'a> LocalWrites<'a> {
+    fn binds(&self, name: &str) -> bool {
+        self.values.iter().any(|(bound, _)| *bound == name)
+    }
+
+    fn record(&mut self, names: Vec<&'a str>, value: &UnawaitedMentions<'a>) {
+        self.values
+            .extend(names.into_iter().map(|name| (name, value.clone())));
+    }
+}
+
+impl<'a> Visit<'a> for LocalWrites<'a> {
+    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+        if let Some(init) = &declarator.init {
+            let mut value = UnawaitedMentions::default();
+            value.visit_expression(init);
+            let names = declarator.id.get_binding_identifiers();
+            self.record(names.iter().map(|id| id.name.as_str()).collect(), &value);
+        }
+        walk::walk_variable_declarator(self, declarator);
+    }
+
+    fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
+        let mut value = UnawaitedMentions::default();
+        value.visit_expression(&assignment.right);
+        let mut target = UnawaitedMentions::default();
+        target.visit_assignment_target(&assignment.left);
+        self.record(target.mentions, &value);
+        walk::walk_assignment_expression(self, assignment);
+    }
 }
 
 /// Whether a call of the `async` `owner` at the changed predicate's boundary
-/// may reject, so that no awaited value exists to compare there.
+/// may reject, so that no awaited value exists to compare there. Only the
+/// owner's own text is read: a rejection that a called helper raises is not.
 ///
 /// `if (n >= 50) { throw .. }` rejects for `n == 50`. An owner that throws or
 /// rejects anywhere reads `true`, except the one form that is decided: its
@@ -371,86 +518,119 @@ pub(super) fn boundary_call_may_reject(
     let Some(text) = owner.source_text.as_deref() else {
         return false;
     };
-    let code = ts_mask_literals_and_comments(text);
-    if !code.contains("throw") && !code.contains("reject") {
+    // A quick look only; the parsed owner decides.
+    if !text.contains("throw") && !text.contains("reject") {
         return false;
     }
     if owner_async_result(owner, sources).is_none() {
         return false;
     }
-    let changed = line.checked_sub(owner.source_start_line());
-    let decided = !code.contains("reject")
-        && code.matches("throw").count() == 1
-        && changed.is_some_and(|changed| strict_guard_of_the_throw(owner, text, changed));
-    !decided
+    let Some(changed) = line.checked_sub(owner.source_start_line()) else {
+        return true;
+    };
+    rejections(owner, text, changed).is_none_or(|found| {
+        let decided =
+            found.throws == 1 && found.rejects == 0 && found.guards == 1 && found.guarded_strictly;
+        found.throws + found.rejects > 0 && !decided
+    })
 }
 
-/// Whether the `if` whose condition stands on line `changed` of the owner is
-/// one strict comparison, has no `else`, and holds a throw.
-fn strict_guard_of_the_throw(owner: &TypeScriptOwner, text: &str, changed: usize) -> bool {
-    struct Guard {
-        line: std::ops::Range<u32>,
-        ifs: usize,
-        strict: bool,
+/// How an owner's own text can reject.
+struct Rejections {
+    /// The changed line of the parsed text.
+    line: std::ops::Range<u32>,
+    throws: usize,
+    /// Calls of `reject(..)` and `Promise.reject(..)`.
+    rejects: usize,
+    /// `if` statements whose condition stands on the changed line.
+    guards: usize,
+    /// The guard is one strict comparison, has no `else`, and holds a throw.
+    guarded_strictly: bool,
+}
+
+impl<'a> Visit<'a> for Rejections {
+    fn visit_throw_statement(&mut self, statement: &ThrowStatement<'a>) {
+        self.throws += 1;
+        walk::walk_throw_statement(self, statement);
     }
-    impl<'a> Visit<'a> for Guard {
-        fn visit_if_statement(&mut self, statement: &IfStatement<'a>) {
-            let condition = statement.test.span();
-            if condition.start < self.line.end && condition.end > self.line.start {
-                self.ifs += 1;
-                let throws = match &statement.consequent {
-                    Statement::ThrowStatement(_) => true,
-                    Statement::BlockStatement(block) => block
-                        .body
-                        .iter()
-                        .any(|inner| matches!(inner, Statement::ThrowStatement(_))),
-                    _ => false,
-                };
-                self.strict = throws
-                    && statement.alternate.is_none()
-                    && matches!(
-                        statement.test.get_inner_expression(),
-                        Expression::BinaryExpression(comparison) if matches!(
-                            comparison.operator,
-                            BinaryOperator::LessThan
-                                | BinaryOperator::GreaterThan
-                                | BinaryOperator::Inequality
-                                | BinaryOperator::StrictInequality
-                        )
-                    );
-            }
-            walk::walk_if_statement(self, statement);
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        let name = match call.callee.get_inner_expression() {
+            Expression::Identifier(id) => Some(id.name.as_str()),
+            Expression::StaticMemberExpression(access) => Some(access.property.name.as_str()),
+            _ => None,
+        };
+        self.rejects += usize::from(name == Some("reject"));
+        walk::walk_call_expression(self, call);
+    }
+
+    fn visit_if_statement(&mut self, statement: &IfStatement<'a>) {
+        let condition = statement.test.span();
+        if condition.start < self.line.end && condition.end > self.line.start {
+            self.guards += 1;
+            let throws = match &statement.consequent {
+                Statement::ThrowStatement(_) => true,
+                Statement::BlockStatement(block) => block
+                    .body
+                    .iter()
+                    .any(|inner| matches!(inner, Statement::ThrowStatement(_))),
+                _ => false,
+            };
+            self.guarded_strictly = throws
+                && statement.alternate.is_none()
+                && matches!(
+                    statement.test.get_inner_expression(),
+                    Expression::BinaryExpression(comparison) if matches!(
+                        comparison.operator,
+                        BinaryOperator::LessThan
+                            | BinaryOperator::GreaterThan
+                            | BinaryOperator::Inequality
+                            | BinaryOperator::StrictInequality
+                    )
+                );
         }
+        walk::walk_if_statement(self, statement);
     }
+}
+
+/// The throws and rejections `text` holds, and the guard on its line
+/// `changed`. `None` when the text does not parse by itself.
+fn rejections(owner: &TypeScriptOwner, text: &str, changed: usize) -> Option<Rejections> {
     let is_method = matches!(owner.owner_kind, OwnerKind::Method | OwnerKind::ClassMethod);
     let wrapped = wrapped_owner(text, is_method);
     // The wrapper puts one line before the owner.
-    let Some(start) = wrapped
+    let start: usize = wrapped
         .split_inclusive('\n')
         .take(changed + 1)
         .map(str::len)
-        .reduce(|sum, length| sum + length)
-    else {
-        return false;
-    };
+        .sum();
     let length = wrapped[start..].find('\n').unwrap_or(0);
-    let (Ok(start), Ok(end)) = (u32::try_from(start), u32::try_from(start + length)) else {
-        return false;
-    };
+    let line = u32::try_from(start).ok()?..u32::try_from(start + length).ok()?;
     parse_on_worker(&owner.file, &wrapped, move |file, source, arena| {
         let tree = Parser::new(arena, source, source_type_for(file)).parse();
         if tree.panicked || !tree.errors.is_empty() {
-            return false;
+            return None;
         }
-        let mut guard = Guard {
-            line: start..end,
-            ifs: 0,
-            strict: false,
+        let mut found = Rejections {
+            line,
+            throws: 0,
+            rejects: 0,
+            guards: 0,
+            guarded_strictly: false,
         };
-        guard.visit_program(&tree.program);
-        guard.ifs == 1 && guard.strict
+        found.visit_program(&tree.program);
+        Some(found)
     })
-    .unwrap_or(false)
+    .ok()
+    .flatten()
+}
+
+/// The next step for a boundary where the call of `owner` may reject.
+pub(super) fn ts_may_reject_next_step(owner: &TypeScriptOwner) -> String {
+    format!(
+        "TypeScript preview advisory: test `{0}` at the changed boundary. If the call rejects there, assert the rejection with `await expect({0}(..)).rejects.toThrow(..)`; ripr does not credit that check yet, so if a test already has it there is nothing to add. If the call returns there, compare the awaited value exactly.",
+        owner.name
+    )
 }
 
 /// Per-change copies of the related tests that compare the owner's promise

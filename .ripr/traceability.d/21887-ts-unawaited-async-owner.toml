@@ -14,6 +14,7 @@ tests = [
   "crates/ripr/tests/typescript_unawaited_async_owner.rs::other_assertion_libraries_and_owner_forms_read_the_same",
   "crates/ripr/tests/typescript_unawaited_async_owner.rs::an_async_iterator_gets_no_complete_packet",
   "crates/ripr/tests/typescript_unawaited_async_owner.rs::a_promise_held_in_a_local_is_awaited_in_the_shape",
+  "crates/ripr/tests/typescript_unawaited_async_owner.rs::only_a_local_that_awaited_the_owner_is_compared_as_written",
   "crates/ripr/tests/typescript_unawaited_async_owner.rs::a_boundary_that_may_reject_gets_no_complete_packet",
   "fixtures/typescript_vitest_unawaited_async_owner",
   "fixtures/typescript_vitest_awaited_async_owner_control",
