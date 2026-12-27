@@ -139,7 +139,7 @@ pub(super) const VALUE_METHODS: &[&str] = &[
 /// Visit every expression of `body` that running it can evaluate. The shared
 /// walk leaves out the types of `except` clauses, `case` guards, parameter
 /// annotations and lambda defaults.
-pub(super) fn every_expr(body: &[Stmt], visit: &mut impl FnMut(&Expr)) {
+pub(in super::super) fn every_expr(body: &[Stmt], visit: &mut impl FnMut(&Expr)) {
     walk_every(body, |_| true, visit);
 }
 

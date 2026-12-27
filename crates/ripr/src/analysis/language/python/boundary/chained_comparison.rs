@@ -242,7 +242,8 @@ pub(super) fn integer_kept_by_rebinding(source: &str, owner: &PythonOwner, name:
 }
 
 /// The bindings a line read misses: `int: object = bool`, `int, x = bool, 1`
-/// and a star import. No standard library module exports `int` or `float`.
+/// and a star import. No standard library module, known by its name (#9226),
+/// exports another `int` or `float`.
 fn binds_in_syntax(body: &[Stmt], name: &str) -> bool {
     let mut binds = false;
     visit_exprs_in_statements(body, &mut |expr| {

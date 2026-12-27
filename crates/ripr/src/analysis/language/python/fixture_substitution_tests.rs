@@ -281,6 +281,10 @@ fn a_store_that_other_code_can_read_keeps_the_limit() -> Result<(), String> {
         ),
         (
             plain,
+            format!("{store}def run(code: exec):\n    pass\n"),
+        ),
+        (
+            plain,
             format!("{store}cached = lambda conn=sqlite3.connect(\"x\"): conn\n"),
         ),
         (
