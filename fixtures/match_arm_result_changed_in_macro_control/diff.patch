@@ -1,0 +1,13 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 0000000..1111111 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -2,7 +2,7 @@
+ 
+ pub fn rate(kind: Option<u8>) -> Cell<u32> {
+     match kind {
+-        None => Cell::new(1),
++        None => Cell::new(2),
+         Some(_) => Cell::new(7),
+     }
+ }

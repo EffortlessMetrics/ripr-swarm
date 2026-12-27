@@ -74,10 +74,17 @@ fn exposed_beside(source: &str, items: &str, body: &str) -> Result<bool, String>
     if output.findings.is_empty() {
         return Err(format!("no finding for {source} {body}"));
     }
-    Ok(output
+    let exposed = output
         .findings
         .iter()
-        .all(|finding| finding.class == ExposureClass::Exposed))
+        .filter(|finding| finding.class == ExposureClass::Exposed)
+        .count();
+    // One finding that differs from the others would hide a wrong credit.
+    if exposed != 0 && exposed != output.findings.len() {
+        let classes: Vec<_> = output.findings.iter().map(|f| f.class.as_str()).collect();
+        return Err(format!("the findings disagree, {classes:?}: {body}"));
+    }
+    Ok(exposed != 0)
 }
 
 #[test]
