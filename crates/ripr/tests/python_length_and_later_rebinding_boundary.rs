@@ -589,28 +589,36 @@ fn a_length_that_stays_out_and_raises_is_not_asked_for_again() -> Result<(), Str
         let found = finding(&source, "", line, &(five.clone() + &raising(&body)))?;
         assert_eq!(class(&found), "exposed", "{unread}: {}", missing(&found));
     }
-    // A step that may raise leaves the bound of `<` unsettled.
-    let early = format!("def pick(xs):\n    total = int(\"1\")\n{RAISES}").replace("<= 5", "< 6");
-    let bare = "with pytest.raises(ValueError):\n    CALL";
-    let found = finding(
-        &early,
-        "",
-        "    if len(xs) < 6:",
-        &(five.clone() + &raising(bare)),
-    )?;
-    assert_eq!(class(&found), "weakly_exposed");
-    // The bound of `<` stays out, and raises here.
-    let strict = format!("def pick(xs):\n{RAISES}").replace("<= 5", "< 6");
+    // The bound of `<` stays out too, and still needs a strong assertion: a
+    // call whose exception is swallowed shows nothing.
+    let strict = source.replace("<= 5", "< 6");
+    for loose in [
+        "with contextlib.suppress(Exception):\n    CALL",
+        "try:\n    CALL\nexcept Exception:\n    pass",
+        "# never raises\nCALL",
+    ] {
+        let tests = five.clone() + &raising(loose);
+        let found = finding(&strict, "", "    if len(xs) < 6:", &tests)?;
+        assert_eq!(class(&found), "weakly_exposed", "{loose}");
+    }
+    let pinned = raising("with pytest.raises(ValueError, match=\"too many\"):\n    CALL");
     let found = finding(
         &strict,
         "",
         "    if len(xs) < 6:",
-        &(five.clone() + &raising(bare)),
+        &(five.clone() + &pinned),
     )?;
     assert_eq!(class(&found), "exposed", "{}", missing(&found));
-    let seven = raising(&bare.replace("CALL", "pick([1, 2, 3, 4, 5, 6, 7])"));
-    let found = finding(&strict, "", "    if len(xs) < 6:", &(five.clone() + &seven))?;
-    assert_eq!(class(&found), "weakly_exposed");
+    // An empty result is asserted without a comparison.
+    let empty = source.replace("raise ValueError(\"too many\")", "return None");
+    for (body, expected) in [
+        ("assert CALL is None", "exposed"),
+        ("assert not CALL", "exposed"),
+        ("assert CALL is not False", "weakly_exposed"),
+    ] {
+        let found = finding(&empty, "", line, &(five.clone() + &raising(body)))?;
+        assert_eq!(class(&found), expected, "{body}: {}", missing(&found));
+    }
     // The exception expected here is another call's.
     let source = format!("def pick(xs):\n{RAISES}");
     let other = "def test_other():\n    with pytest.raises(ValueError):\n        int(\"x\")\n\n\n";

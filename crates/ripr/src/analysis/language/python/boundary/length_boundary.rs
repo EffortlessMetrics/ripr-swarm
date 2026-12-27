@@ -27,7 +27,7 @@
 //! Unless the diff inserts the whole arm or function, the body may be old code,
 //! so a length that gets to the condition and stays out is needed too: it alone
 //! may read differently. The bound of `<` and `>` is one. A call passing one in
-//! a test that may expect an exception settles it. Every missing length is
+//! a test that may expect an exception, or asserted empty, settles it. Every missing length is
 //! named at once (#21998).
 //! When the diff inserts the whole arm and the comparison is strict, the length
 //! at the bound runs the old code, so only one that enters is needed (#21929).
@@ -221,12 +221,13 @@ struct LengthGuard {
     /// The diff adds the arm or its whole function, so no old code is behind
     /// the condition.
     arm_is_new: bool,
-    /// The lengths calls pass in tests that may expect an exception, when old
-    /// code may be behind the condition. What such a test pins is not read, and
-    /// a length that raises has no other test, so it is not asked for again.
-    raising: Vec<usize>,
-    /// Such a call passes a length the reader cannot see.
-    raising_unread: bool,
+    /// The lengths of calls that settle the side that stays out without a
+    /// strong assertion: in a test that may expect an exception, or asserted
+    /// empty (`assert f(x) is None`). Such a length often has no other test.
+    /// They waive only that requirement, never the bound or an entering length.
+    settled: Vec<usize>,
+    /// A test that may expect an exception passes a length that is not read.
+    settled_unread: bool,
 }
 
 /// The condition text of a line that is exactly one `if` / `elif` header.
@@ -367,8 +368,8 @@ impl LengthGuard {
             may_raise_first,
             entering_is_enough: false,
             arm_is_new: false,
-            raising: Vec::new(),
-            raising_unread: false,
+            settled: Vec::new(),
+            settled_unread: false,
         })
     }
 
@@ -438,9 +439,6 @@ impl LengthGuard {
                 if !self.entering_is_enough
                     && self.reached(self.new.bound)
                     && !seen.contains(&self.new.bound)
-                    && !(self.stays_out(self.new.bound)
-                        && !self.may_raise_first
-                        && self.raising.contains(&self.new.bound))
                 {
                     lacking.push(self.new.bound);
                 }
@@ -448,11 +446,11 @@ impl LengthGuard {
                     lacking.push(enters);
                 }
                 if !self.arm_is_new
-                    && !self.raising_unread
+                    && !self.settled_unread
                     && !seen
                         .iter()
                         .chain(&lacking)
-                        .chain(&self.raising)
+                        .chain(&self.settled)
                         .any(stays_out)
                 {
                     lacking.extend(self.candidates().into_iter().find(stays_out));
@@ -621,6 +619,15 @@ pub(super) fn expects_an_exception(
                 && (test.line..test.line + test.body_text.lines().count()).contains(&row.line)
         })
         .any(may_expect_an_exception)
+}
+
+/// Whether the call's own statement asserts an empty result.
+fn asserted_empty(row: &CallRow) -> bool {
+    let text = row.text.trim();
+    text.starts_with("assert not ")
+        || (text.starts_with("assert ") && text.contains(") is None"))
+        || text.starts_with("self.assertIsNone(")
+        || text.starts_with("self.assertFalse(")
 }
 
 fn may_expect_an_exception(test: &PythonTest) -> bool {
@@ -822,16 +829,15 @@ pub(super) fn evidence(
         && let Some((method_call, skip)) = call_form(owner)
     {
         for candidate in related_candidates {
-            if !may_expect_an_exception(candidate.test) {
-                continue;
-            }
+            let raises = may_expect_an_exception(candidate.test);
             let (rows, _, unread) =
                 candidate_call_rows(owner, &constants, candidate, method_call, skip, false);
-            guard.raising_unread |= unread;
+            guard.settled_unread |= raises && unread;
             for row in &rows {
                 match row_length(row, &guard.parameter) {
-                    Some(length) => guard.raising.push(length),
-                    None => guard.raising_unread = true,
+                    Some(length) if raises || asserted_empty(row) => guard.settled.push(length),
+                    None if raises => guard.settled_unread = true,
+                    _ => {}
                 }
             }
         }
