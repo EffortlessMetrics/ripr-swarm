@@ -706,3 +706,54 @@ fn weak_oracle_pointer_is_withheld_when_the_boundary_input_may_come_from_another
     }
     Ok(())
 }
+
+/// #21814: with the old condition named, the stub suggests an input that
+/// tells it from the new one, and the command it prints keeps the condition.
+#[test]
+fn a_stated_old_condition_moves_the_suggested_input() -> Result<(), String> {
+    let source = "pub fn grade(value: i64) -> bool {\n    11 <= value\n}\n";
+    let scratch = Scratch::create("stated", source)?;
+    for (was, input) in [
+        (None, "value = 11"),
+        (Some("10 <= value"), "value = 10"),
+        (Some("12 <= value"), "value = 11"),
+    ] {
+        let mut command = ripr_command();
+        command
+            .args(["agent", "stub", "--root"])
+            .arg(&scratch.0)
+            .args(["--at", "src/lib.rs:2", "--kind", "predicate"]);
+        if let Some(was) = was {
+            command.args(["--was", was]);
+        }
+        let output = command
+            .output()
+            .map_err(|error| format!("spawn ripr agent stub: {error}"))?;
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        let line = format!("Inputs from the changed code: {input}\n");
+        assert!(text.contains(&line), "{was:?}: {text}");
+        assert_eq!(
+            text.contains("--kind predicate --was "),
+            was.is_some(),
+            "{was:?}: {text}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_bare_location_keeps_the_refusal_of_its_own_condition() -> Result<(), String> {
+    let source = "pub fn owner(x: i64) -> i64 {\n    if x >= 10 {\n        return 1;\n    }\n    if x < 100 {\n        return 2;\n    }\n    3\n}\n";
+    let scratch = Scratch::create("bare", source)?;
+    // Line 8 is a return value, and the stub for it says that `--was` is unused.
+    for (at, said) in [(2, "same_condition"), (8, "this gap is not a condition")] {
+        let mut command = ripr_command();
+        command.args(["agent", "stub", "--was", "x > 9", "--root"]);
+        command.arg(&scratch.0).arg(format!("--at=src/lib.rs:{at}"));
+        let output = command.output();
+        let output = output.map_err(|error| format!("spawn ripr agent stub: {error}"))?;
+        let text = format!("{output:?}");
+        assert!(text.contains(said), "{at}: {text}");
+    }
+    Ok(())
+}

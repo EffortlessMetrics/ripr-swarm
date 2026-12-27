@@ -811,6 +811,11 @@ pub(crate) struct FindingNavigation {
     finding_routes_withheld: bool,
 }
 
+/// The ` --was CONDITION` a stub command ends with, or nothing.
+pub(crate) fn stub_was_args(was: Option<&str>) -> String {
+    was.map_or_else(String::new, |was| format!(" --was {}", shell_arg(was)))
+}
+
 impl FindingNavigation {
     pub(crate) fn legacy() -> Self {
         Self {

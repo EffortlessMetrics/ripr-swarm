@@ -730,6 +730,15 @@ field are unchanged, and consumers dispatch on `state: refused` plus an open
 `refusal.kind` string; consumers must treat an unrecognized kind as a generic
 refusal (exit `3`, reason as prose).
 
+With `--was CONDITION` (#21814) a refusal can also be `same_condition` (the
+old condition and the selected one agree for every value) or `same_old_output` (the owner
+returns the same value either way for every input tried). When the selected
+condition is one part of a longer condition, `warnings` names it, because
+another part may be what changed; so do `true` or `false` given for a whole
+`&&`/`||` condition, and a `--was` that leaves the inputs unchanged. Without `--was`, a
+predicate-boundary document's `warnings` says that its `derived_inputs` sit on
+the new condition's boundary, which may not separate the two versions.
+
 A relational boundary can also produce `same_boundary_output` when the
 proposed input returns the same known value under the selected operator and
 its strict or inclusive neighbor. A return-value assertion on that input
