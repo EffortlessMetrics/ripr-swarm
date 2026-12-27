@@ -1980,6 +1980,33 @@ is counted and named with changed test files. `benchmark_dir` defaults to
 configuration that does not parse, and a directory that is the configuration's
 own or leaves it stay production code.
 
+A changed file under an `examples` folder is example code (#21428), with no
+probe and counted and named the same way, when all of these hold:
+
+- the folder sits beside a `pyproject.toml`, `setup.py` or `setup.cfg` and has
+  no `__init__.py`;
+- no test file, `conftest.py` or `def test` lies in it, and no link from
+  outside leads into it;
+- no Python file outside the folder, and no doctest in it, imports the changed
+  module, itself or through another example. An import counts at any place in a
+  line, under the folder's name or under any tail of the module's path below
+  the folder (`app`, `shop.app`, or the package `shop`, for
+  `examples/x/src/shop/app.py`). A relative import that finds its module
+  outside the folder does not count;
+- no Python file outside names the folder on a line with `sys.path`,
+  `PYTHONPATH` or `addsitedir` or in a string that opens with a file or module
+  of it (`"examples/app.py"`, `"examples.app"`), and no test file or `conftest.py` names it as a
+  path or pattern, a dotted module name (also one built from parts), a whole
+  string or in a shell command;
+- no setting names it in the `pytest.toml`, `.pytest.toml`, `pytest.ini`,
+  `.pytest.ini`, `tox.ini`, `pyproject.toml` or `setup.cfg` of a folder above
+  it or above a test file, nor does the `setup.py` ship it. Linter settings,
+  exclusions, dependency sets and descriptions do not count. A
+  `--doctest-glob` setting counts, whatever it names;
+- the run read every Python source it discovered.
+
+If any of them fails, the file stays production code.
+
 When the adapter cannot classify, it emits one of the `static_limit_kind`
 values defined in RIPR-SPEC-0026:
 
