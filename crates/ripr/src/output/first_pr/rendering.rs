@@ -86,7 +86,18 @@ pub(super) fn start_here_cli_summary(
     let state = string_path(selected, &["state"]).unwrap_or_else(|| "unknown".to_string());
     let mut out = String::new();
     out.push_str(&format!("Start here: {}\n", display_path(markdown_path)));
-    let label = cli_state_label(&state);
+    let label = if state == "manual_review" {
+        "manual review needed"
+    } else if matches!(
+        selected["reason_code"].as_str(),
+        Some("changed_gaps_without_repair_start" | "source_currentness_unavailable")
+    ) {
+        // Legacy `blocked_artifact` packets and preview currentness limits still
+        // read as manual review on the CLI (#21854, #20681).
+        "manual review needed"
+    } else {
+        cli_state_label(&state)
+    };
     out.push_str(&format!("State: {label}\n"));
     // The snake_case `output_state` token stays in the JSON and Markdown packet
     // (#10696); the `State:` line above already says the same in words.
