@@ -673,7 +673,10 @@ fn owner_reads_callers_values(
     };
     // Rust reads two spellings of an accented letter as one name, so a `let`
     // before the condition can shadow a parameter this comparison misses.
-    crate::analysis::extract::mask_comments_and_strings(body).is_ascii()
+    // The head is masked whole: a comment on the signature may hold a brace.
+    crate::analysis::extract::mask_comments_and_strings(&head)
+        .split_once('{')
+        .is_some_and(|(_, code)| code.is_ascii())
         && !mentions(signature, "self")
         && !mentions(signature, "mut")
         && names.iter().all(|name| !mentions(body, name))

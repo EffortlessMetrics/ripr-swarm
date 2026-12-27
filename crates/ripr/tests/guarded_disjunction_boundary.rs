@@ -138,6 +138,9 @@ const FALSE_BELOW_OWNER: &str = "pub fn cut(price: u32, flag: bool) -> u32 {\n  
 // The `let` writes the parameter's U+00E9 as `e` and U+0301, one name in Rust.
 const RESPELLED_SHADOW_OWNER: &str = "pub fn cut(price: u32, \u{e9}: bool) -> u32 {\n    let e\u{301} = false;\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
 
+// The same, below a comment whose brace and quote are not code.
+const BRACE_COMMENT_SHADOW_OWNER: &str = "pub fn cut(price: u32, \u{e9}: bool) -> u32 // {5\" pipe}\n{\n    let e\u{301} = false;\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+
 // Text outside ASCII before the condition that is not code.
 const ACCENTED_COMMENT_OWNER: &str = "pub fn cut(price: u32, \u{e9}: bool) -> u32 {\n    // caf\u{e9}\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
 
@@ -405,6 +408,7 @@ fn a_parameter_shadowed_under_another_spelling_keeps_the_verdict() -> Result<(),
         )
     };
     expect_class(&[row(RESPELLED_SHADOW_OWNER)], "exposed")?;
+    expect_class(&[row(BRACE_COMMENT_SHADOW_OWNER)], "exposed")?;
     expect_class(&[row(ACCENTED_COMMENT_OWNER)], "infection_unknown")
 }
 
