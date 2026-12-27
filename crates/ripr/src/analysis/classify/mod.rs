@@ -298,10 +298,7 @@ pub(in crate::analysis) use pinned_shape::{
 };
 pub(in crate::analysis) use propagation_witness::owned_text_return_witness;
 pub(in crate::analysis) use propagation_witness::{
-    ENTERED_EXIT_LIMITATION, PathCompleteness, changes_constant_owner_tail,
-    changes_sibling_direct_return_tail_probe, constant_tail_change_witness, constant_tail_witness,
-    early_return_literal_witness, entered_exit_witness, fallible_literal_witness,
-    format_tail_witness, names_function_twice, result_map_witness,
+    ENTERED_EXIT_LIMITATION, PathCompleteness, entered_exit_witness,
 };
 pub(in crate::analysis) use propagation_witness::{
     PropagationWitnessV1, VectorPushComparison, assertion_compares_hand_built_field,
@@ -312,6 +309,11 @@ pub(in crate::analysis) use propagation_witness::{
     pushed_payload_agrees_at_every_call, pushed_payload_lacks_separating_input,
     retain_returned_ledger, returned_ledger_witness, sole_pushed_buffer_at,
     test_count_pins_pushed_collection, test_counts_pushed_collection_argument,
+};
+pub(in crate::analysis) use propagation_witness::{
+    changes_constant_owner_tail, changes_sibling_direct_return_tail_probe,
+    constant_tail_change_witness, constant_tail_witness, early_return_literal_witness,
+    fallible_literal_witness, format_tail_witness, names_function_twice, result_map_witness,
 };
 pub(in crate::analysis) use reach::file_is_a_program_entry;
 #[cfg(test)]
