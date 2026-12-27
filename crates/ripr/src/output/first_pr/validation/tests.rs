@@ -1,5 +1,7 @@
 #![cfg(not(ripr_lib_test_skip = "output"))]
-use super::{validate_preflight, validate_start_here_packet};
+use super::validate_preflight;
+#[cfg(unix)]
+use super::validate_start_here_packet;
 use serde_json::{Value, json};
 
 fn preflight_with(recovery: Value) -> Value {

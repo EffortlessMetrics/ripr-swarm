@@ -1588,6 +1588,22 @@ fn classify_change_for_owner_inner<'a>(
         .filter(|_| super::no_behavior::is_literal_keyword_argument_line(line_text))
         .unwrap_or(line_text);
     let static_limit = removed_decorator_limit(no_behavior.removed_decorator, line_text, owner)
+        // With no related test there is no path to either definition, which is
+        // what the finding already says.
+        .or_else(|| {
+            super::static_limits::other_branch_method_limit(owner)
+                .filter(|_| !related_candidates.is_empty())
+        })
+        .or_else(|| {
+            super::static_limits::replaced_method_limit(owner).filter(|_| alignment.observes())
+        })
+        .or_else(|| {
+            super::static_limits::skipped_method_limit(
+                owner,
+                alignment.credited.as_ref(),
+                &related_candidates,
+            )
+        })
         .or_else(|| {
             static_limit_for_focused_change(
                 limit_text,
@@ -1999,7 +2015,7 @@ fn classify_change_for_owner_inner<'a>(
                 && let Some(gap) = super::boundary::predicate_edit::comparison_evidence(
                     (line, line_text, old),
                     no_behavior.sole_line_replacement,
-                    owner,
+                    (owner, owners),
                     source,
                     &related_candidates,
                     &focus,
@@ -2056,6 +2072,30 @@ fn classify_change_for_owner_inner<'a>(
             }
         })
         .flatten()
+    });
+    // A returned `n <= 1` changed to `n == 1` is a return-value probe, which
+    // the boundary readers above do not take (#20411).
+    let boundary = boundary.or_else(|| {
+        if static_limit.is_some()
+            || !no_behavior.sole_line_replacement
+            || !matches!(family, ProbeFamily::ReturnValue)
+        {
+            return None;
+        }
+        super::boundary::predicate_edit::same_order::evidence(
+            (line_text, old_line_text?),
+            owner,
+            owners,
+            &related_candidates,
+        )
+        .filter(|_| {
+            super::constant_arithmetic::owner_paths_enumerated(
+                owner,
+                owner_source,
+                &related_candidates,
+                (owners, all_tests),
+            )
+        })
     });
     let loop_boundary_unknown = boundary.as_ref().is_some_and(|e| {
         matches!(

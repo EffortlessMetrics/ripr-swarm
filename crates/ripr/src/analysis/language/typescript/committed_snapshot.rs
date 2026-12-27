@@ -1123,7 +1123,7 @@ pub(super) fn directories_above_root(root: &Path, limit: usize) -> Option<Vec<Pa
 /// itself is a gitlink. Old-form submodules keep their own Git directory.
 /// A standalone vendored clone remains independent (RIPR-SPEC-0258
 /// known limits).
-fn is_repository_boundary(directory: &Path) -> bool {
+pub(crate) fn is_repository_boundary(directory: &Path) -> bool {
     let marker = directory.join(".git");
     if !marker.exists() {
         return false;
@@ -1263,6 +1263,10 @@ pub(super) fn runner_configs_within(
     directory: &Path,
     above_root_limit: usize,
 ) -> Option<RunnerConfigs> {
+    // An unverified superproject may hold a runner config this walk cannot see.
+    if crate::analysis::committed_source::superproject_unverified(root) {
+        return None;
+    }
     let mut configs = RunnerConfigs {
         mentions_vitest: false,
     };

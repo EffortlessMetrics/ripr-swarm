@@ -3976,14 +3976,11 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
         (with_new, 7),
         (own_init, 13),
         (assigned_init, 15),
-        (rebound_init, 8),
         (default_before_store, 5),
         (init_alias, 6),
         (post_init_alias, 11),
         (marker_alias, 11),
-        (conditional_init, 8),
         (conditional_new, 8),
-        (conditional_redefinition, 4),
         (field_unpacked.as_str(), 9),
         (field_reannotated.as_str(), 9),
         (field_annotated_twice.as_str(), 9),
@@ -4034,6 +4031,30 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
                 true,
             ),
             "{owner}"
+        );
+    }
+    // #21803: another branch of the class body, or a later statement of it,
+    // replaces `__init__`, so the finding names that instead of the inputs.
+    let other_branch = "another branch of the class body also defines `Config.__init__`";
+    let later = "a later statement of the class body binds the name of `Config.__init__` again";
+    for (owner, line, named) in [
+        (conditional_init, 8, other_branch),
+        (conditional_redefinition, 4, other_branch),
+        (rebound_init, 8, later),
+    ] {
+        let finding = classify_finding_with_source(
+            owner,
+            line,
+            old,
+            &test_module(imports, off_boundary),
+            false,
+            Some(owner),
+        )?;
+        assert_eq!(finding.class, ExposureClass::StaticUnknown, "{owner}");
+        assert!(
+            finding.missing.iter().any(|line| line.contains(named)),
+            "{owner}: {:?}",
+            finding.missing
         );
     }
     // An `object` base, an empty base class and a base of plain methods of
