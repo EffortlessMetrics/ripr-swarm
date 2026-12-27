@@ -989,17 +989,34 @@ fn functions_apart_from(
     owner: &str,
     is_project_module: impl Fn(&str) -> bool,
 ) -> Vec<String> {
-    const BY_NAME: [&str; 9] = [
+    const BY_NAME: [&str; 19] = [
         "__import__",
+        "attrgetter",
         "eval",
         "exec",
+        "gc",
         "getattr",
         "globals",
         "import_module",
+        "inspect",
         "locals",
+        "marshal",
+        "methodcaller",
+        "modules",
+        "pickle",
+        "resolve_name",
+        "runpy",
         "setattr",
+        "shelve",
         "vars",
     ];
+    // `module.__dict__`, `f.__globals__`, but not `super().__init__`.
+    let is_reflective = |line: &[Tok], name: &str| {
+        matches!(line, [.., Tok::Dot, Tok::Name { .. }])
+            && name.starts_with("__")
+            && name.ends_with("__")
+            && !matches!(name, "__init__" | "__name__" | "__doc__")
+    };
     let Ok(Mod::Module(module)) = parse(source, Mode::Module, "<owner>") else {
         return Vec::new();
     };
@@ -1043,7 +1060,7 @@ fn functions_apart_from(
         }
         match tok {
             Tok::Name { name } => {
-                if BY_NAME.contains(&name.as_str()) {
+                if BY_NAME.contains(&name.as_str()) || is_reflective(&line, &name) {
                     names.insert(owner.to_string());
                 }
                 names.insert(name);

@@ -284,6 +284,34 @@ fn a_test_of_another_function_is_read_when_it_stays_apart() -> Result<(), String
             "def other(size):\n    return globals()['size_' + 'of'](size, 5)\n",
             ExposureClass::Exposed,
         ),
+        (
+            "def other(size):\n    return sys.modules[__name__].__dict__['size_' + 'of'](size, 5)\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "def other(size):\n    return core.__dict__['size_' + 'of'](size, 5)\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "def other(size):\n    return operator.attrgetter('size_' + 'of')(core)(size, 5)\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "def other(size):\n    return operator.methodcaller('size_' + 'of', size, 5)(core)\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "def other(size):\n    return dict(inspect.getmembers(core))['size_' + 'of'](size, 5)\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "def other(size):\n    return runpy.run_path(__file__)['size_' + 'of'](size, 5)\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "def other(size):\n    return size - len(other.__name__) + 3\n",
+            ExposureClass::WeaklyExposed,
+        ),
     ] {
         assert_class(&format!("{GUARDED}\n\n{other}"), body, class)?;
     }
