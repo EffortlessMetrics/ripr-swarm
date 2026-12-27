@@ -3355,13 +3355,14 @@ fn spawned_thread_assertion_matched_static_and_runtime_controls() -> Result<(), 
             true,
         ),
         (
+            // #20595: the handle is joined and unwrapped in a later statement.
             "bound_handle",
             "",
             "",
             format!(
                 "let handle = std::thread::spawn(|| {assertion});\n        handle.join().unwrap();"
             ),
-            false,
+            true,
             true,
         ),
     ] {
