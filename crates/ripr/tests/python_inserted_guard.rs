@@ -304,6 +304,10 @@ fn an_entered_arm_the_result_does_not_show_earns_no_credit() -> Result<(), Strin
     for (name, guard) in [
         ("log", "if count < 0:\n    logger.warning(\"negative\")"),
         ("an unread local", "if count < 0:\n    seen = True"),
+        (
+            "an assertion",
+            "if count < 0:\n    assert count > -5, \"low\"",
+        ),
         ("a module table", "if count < 0:\n    TABLE[\"n\"] = 7"),
     ] {
         let edit = plain(guard);
@@ -326,7 +330,9 @@ fn an_entered_arm_the_result_does_not_show_earns_no_credit() -> Result<(), Strin
     };
     grown.reads("a grown local", "assert pick(-1) == [-1, 9]", EXPOSED)?;
     let raises = plain("if count < 0:\n    raise ValueError(\"negative\")");
-    raises.reads("an exception", RAISES, EXPOSED)
+    raises.reads("an exception", RAISES, EXPOSED)?;
+    let asserts = plain("if count < 0:\n    assert count > -5, \"negative\"");
+    asserts.reads("an assertion", &RAISES.replace("-1", "-9"), EXPOSED)
 }
 
 #[test]
@@ -399,20 +405,10 @@ fn a_guard_that_replaces_old_code_keeps_the_boundary() -> Result<(), String> {
         ),
     ];
     for (name, before, after, past, boundary) in rows {
-        let past = finding(before, after, past)?;
-        assert_eq!(
-            read(&past).0,
-            "weakly_exposed",
-            "{name}: {}",
-            past["missing"]
-        );
-        let boundary = finding(before, after, boundary)?;
-        assert_eq!(
-            read(&boundary).0,
-            "exposed",
-            "{name}: {}",
-            boundary["missing"]
-        );
+        for (tests, class) in [(past, "weakly_exposed"), (boundary, "exposed")] {
+            let found = finding(before, after, tests)?;
+            assert_eq!(read(&found).0, class, "{name}: {}", found["missing"]);
+        }
     }
     Ok(())
 }
@@ -437,15 +433,11 @@ fn a_guard_in_a_with_or_try_block_or_a_new_chain_is_read() -> Result<(), String>
         ),
     ];
     for (name, before, after) in rows {
-        let bound = finding(before, after, "assert pick(0) == 0")?;
-        assert_eq!(
-            read(&bound),
-            weak("count == -1"),
-            "{name}: {}",
-            bound["missing"]
-        );
-        let past = finding(before, after, "assert pick(-1) == 7")?;
-        assert_eq!(read(&past), EXPOSED, "{name}: {}", past["missing"]);
+        let (bound, past) = ("assert pick(0) == 0", "assert pick(-1) == 7");
+        for (tests, expected) in [(bound, weak("count == -1")), (past, EXPOSED)] {
+            let found = finding(before, after, tests)?;
+            assert_eq!(read(&found), expected, "{name}: {}", found["missing"]);
+        }
     }
     Ok(())
 }
@@ -586,12 +578,7 @@ fn an_operand_rebound_above_the_guard_is_not_the_argument() -> Result<(), String
     ] {
         let edit = Edit { setup, ..PLAIN };
         let found = edit.finding("assert pick(-1) == 8")?;
-        assert_ne!(
-            read(&found).1,
-            "count == -1",
-            "{setup}: {}",
-            found["missing"]
-        );
+        assert_ne!(read(&found).1, "count == -1", "{setup}: {found}");
         let limited = found["activation"].to_string().contains("unresolved")
             || found.to_string().contains("boundary_activation");
         assert!(

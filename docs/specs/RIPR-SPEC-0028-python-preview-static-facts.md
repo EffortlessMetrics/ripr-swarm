@@ -2205,7 +2205,7 @@ The comparison is the whole condition or an operand of its `and` / `or`. There
   call in a test that expects no exception. In a test that expects one, a
   statement above the header that may raise leaves the call unread, unless
   `match=` names text that the inserted body has and the code above it lacks;
-- the result shows the body. The body returns, raises, asserts or yields, or it
+- the result shows the body. The body returns, raises or yields, or it
   changes a name, attribute or constant-key item that a later `return`, `raise`,
   condition or loop reads, directly or through what is computed from it. A value
   that is only printed or logged, or bound again before it is read, does not
@@ -2215,7 +2215,9 @@ The comparison is the whole condition or an operand of its `and` / `or`. There
   changes an object already returned or an exception passes through on the way
   to an outer handler is not followed, nor is what a nested function changes
   through `nonlocal` or when it is called for no result. A `raise` in a `try`
-  body may pass its handlers. A `with` body is taken to finish. A body that leaves an attribute changed (`self.total = 0`) shows in a
+  body may pass its handlers. An `assert` that holds shows nothing, so an
+  added one, or one that reads the value, shows only to a call under
+  `pytest.raises` or `assertRaises`. A `with` body is taken to finish. A body that leaves an attribute changed (`self.total = 0`) shows in a
   test that asserts on the call's result and, from the call on, on that
   attribute (`assert cart.total == 0`);
 - the new and the old result are not computed to be equal. They are computed
