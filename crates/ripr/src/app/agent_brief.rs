@@ -383,11 +383,15 @@ impl AgentBriefSelection<'_> {
     }
 }
 
-/// Reason PR guidance names for an [`AgentBriefWithheldChangedGap`].
+/// Reason PR guidance names for an [`AgentBriefWithheldChangedGap`] ripr could
+/// not judge.
 pub(crate) const WITHHELD_CHANGED_GAP_REASON: &str = "static_limitation";
+/// Reason for one that severity settings switched off (#21216).
+pub(crate) const SEVERITY_OFF_CHANGED_GAP_REASON: &str = "severity_off";
 
 /// A gap-class seam on a changed line or in a changed owner that selection
-/// withheld as a static limitation (#13892).
+/// withheld as a static limitation (#13892) or because severity settings
+/// switched its class off (#21216).
 ///
 /// `ripr check` can still list the changed behavior (for example an owner no
 /// test calls whose boundary operand is computed), so PR guidance must not
@@ -405,6 +409,7 @@ pub(crate) struct AgentBriefWithheldChangedGap {
     /// vocabulary the gate's policy eligibility reads. User-facing text maps
     /// it to exposure words through `gap_vocabulary::present_exposure_class`.
     pub(crate) class: String,
+    pub(crate) reason: &'static str,
     pub(crate) message: String,
 }
 
@@ -421,7 +426,35 @@ impl AgentBriefWithheldChangedGap {
         if !on_changed_line && matching_changed_owner(&entry.seam, working_set).is_none() {
             return None;
         }
+        let gap = |class: SeamGripClass, reason, message| Self {
+            on_changed_line,
+            owner: entry.seam.owner().to_string(),
+            seam_id: entry.seam.id().as_str().to_string(),
+            file: entry.seam.file().to_path_buf(),
+            line: entry.seam.display_line(),
+            class: class.as_str().to_string(),
+            reason,
+            message,
+        };
         let class = match omission {
+            // Only a class that names a gap. `strongly_gripped` is off by
+            // default, and a class ripr could not judge names no gap.
+            AgentBriefOmission::ConfiguredOff(class)
+                if class.is_headline_eligible() && !class.is_static_limitation() =>
+            {
+                return Some(gap(
+                    class,
+                    SEVERITY_OFF_CHANGED_GAP_REASON,
+                    format!(
+                        "Changed {} seam in {} is not reported because severity settings in \
+                         ripr.toml switch {} seams off here. The gap is still there; a review \
+                         can show it again once the setting is removed.",
+                        crate::output::gap_vocabulary::present_exposure_class(class.as_str()),
+                        entry.seam.owner(),
+                        class.as_str()
+                    ),
+                ));
+            }
             AgentBriefOmission::EvidenceLimited(class)
             | AgentBriefOmission::PanicOutcomeUnresolved(class)
             | AgentBriefOmission::FrameworkOracleUnresolved(class) => class,
@@ -439,21 +472,17 @@ impl AgentBriefWithheldChangedGap {
         } else {
             categories.join(", ")
         };
-        Some(Self {
-            on_changed_line,
-            owner: entry.seam.owner().to_string(),
-            seam_id: entry.seam.id().as_str().to_string(),
-            file: entry.seam.file().to_path_buf(),
-            line: entry.seam.display_line(),
-            class: class.as_str().to_string(),
-            message: format!(
+        Some(gap(
+            class,
+            WITHHELD_CHANGED_GAP_REASON,
+            format!(
                 "Changed {} seam in {} is withheld from repair guidance as a static \
                  limitation ({categories}). Its absence from comments is not evidence the gap \
                  is resolved; `ripr check` can still list this changed behavior.",
                 crate::output::gap_vocabulary::present_exposure_class(class.as_str()),
                 entry.seam.owner()
             ),
-        })
+        ))
     }
 }
 

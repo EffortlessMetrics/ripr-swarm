@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a function that only other production functions call now reads as having no test path when nothing runs those functions either, and the reach sentence names where a test can enter ("Only functions that no test runs call it; a test can reach it through select_nth_unstable"). It used to read as maybe reached, with the advice to inspect existing tests. A caller that a test, doctest, macro, foreign trait or attribute may run still keeps the answer undecided (#21356).

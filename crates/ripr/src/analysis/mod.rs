@@ -112,13 +112,14 @@ mod workspace;
 
 pub(crate) use diff::root_is_outside_git;
 pub(crate) use diff::{
-    is_ripr_artifact_path_under, parse_unified_diff_bounded_with_metadata_core,
+    ParsedDiff, is_ripr_artifact_path_under, parse_unified_diff_bounded_with_metadata_core,
     parse_unified_diff_with_metadata,
 };
 pub(crate) use diff_scope_filter::DiffIntake;
 pub use diff_scope_filter::DiffScopeFilter;
 
 pub(crate) use diff::LoadedDiff;
+pub(crate) use diff::WORKING_TREE_PROBE_DEADLINE;
 #[cfg(test)]
 pub(crate) use diff::bare_repository_message;
 /// Shared pinned PR-evidence diff assembly (#3930, #4004): the one named

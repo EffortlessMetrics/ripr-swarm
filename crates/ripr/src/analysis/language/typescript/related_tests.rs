@@ -3658,27 +3658,26 @@ fn build_entry_call(
     None
 }
 
+/// What decides the order of related tests before any tie-break: how the test
+/// is related to the owner, then its strongest assertion.
+pub(super) fn candidate_rank(candidate: &TypeScriptRelatedCandidate<'_>) -> (u8, u8) {
+    (
+        candidate.relation.rank(),
+        strongest_assertion(&candidate.test.assertions)
+            .map_or(0, |assertion| assertion.oracle_strength.rank()),
+    )
+}
+
 pub(crate) fn sort_related_candidates(
     candidates: &mut [TypeScriptRelatedCandidate<'_>],
     owner_file: &Path,
 ) {
     candidates.sort_by(|left, right| {
-        right
-            .relation
-            .rank()
-            .cmp(&left.relation.rank())
-            .then_with(|| {
-                // Candidate ordering has no changed line here, so it keeps
-                // the strength-only rank (#5525 changes the row projection,
-                // not the related-test ranking).
-                let left_rank = strongest_assertion(&left.test.assertions)
-                    .map(|assertion| assertion.oracle_strength.rank())
-                    .unwrap_or(0);
-                let right_rank = strongest_assertion(&right.test.assertions)
-                    .map(|assertion| assertion.oracle_strength.rank())
-                    .unwrap_or(0);
-                right_rank.cmp(&left_rank)
-            })
+        // Candidate ordering has no changed line here, so it keeps the
+        // strength-only rank (#5525 changes the row projection, not the
+        // related-test ranking).
+        candidate_rank(right)
+            .cmp(&candidate_rank(left))
             // #15626: among equally related, equally strong tests, the
             // owner's own module directory comes before a sibling module's
             // tests, so the first row and the `verify:` target name the
@@ -5585,9 +5584,10 @@ fn factory_built_getter_read(
 
 /// Ordinary method owner called on a receiver a factory of the owner's class
 /// built (#15924): `const c = makeCart(); c.apply(...)` or `const c =
-/// Cart.make(); c.apply(...)`. Every identity gate is
-/// [`factory_built_receivers`]'s; the call may sit anywhere in the test body,
-/// as it may for a receiver bound to `new Class(...)`.
+/// Cart.make(); c.apply(...)`, or called directly on the factory call
+/// (`makeCart().apply(...)`, `match<T>(x)\n.with(...)`, #18389). Every
+/// identity gate is [`factory_built_receivers`]'s; the call may sit anywhere
+/// in the test body, as it may for a receiver bound to `new Class(...)`.
 fn factory_built_method_call(
     test: &TypeScriptTest,
     owner: &TypeScriptOwner,
@@ -5598,9 +5598,29 @@ fn factory_built_method_call(
         return false;
     }
     let masked = super::classifier::ts_mask_literals_and_comments(&test.body_text);
-    factory_built_receivers(test, owner, &masked, alias_map, workspace_root)
+    let callees = owner_factory_callees(test, owner, &masked, alias_map, workspace_root);
+    if factory_receivers_for_callees(test, &masked, &callees)
         .iter()
         .any(|receiver| contains_member_call_name(&masked, receiver, &owner.name))
+    {
+        return true;
+    }
+    // The method called straight on the factory call (#18389): `match(1)
+    // .with(...)` reads as `const m = match(1); m.with(...)` does, through the
+    // same callee gates.
+    // Type arguments exist only in a TypeScript test file: in JavaScript
+    // `makeCart < limit > (other).apply()` compares values.
+    let type_arguments = test
+        .file
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| matches!(extension, "ts" | "tsx" | "mts" | "cts"));
+    super::inline_new_receiver::contains_inline_factory_member_call(
+        &masked,
+        &callees,
+        &owner.name,
+        type_arguments,
+    )
 }
 
 /// Whether the owner's module establishes any factory of the owner's class.
@@ -5617,6 +5637,42 @@ fn has_instance_factory(owner: &TypeScriptOwner) -> bool {
 /// test body with literals and comments masked. See
 /// [`factory_built_getter_read`] for the gates.
 fn factory_built_receivers(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    body: &str,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Vec<String> {
+    let callees = owner_factory_callees(test, owner, body, alias_map, workspace_root);
+    factory_receivers_for_callees(test, body, &callees)
+}
+
+/// The unshadowed locals `body` binds once to a bare call of one of
+/// `callees` (see [`factory_built_receivers`]).
+fn factory_receivers_for_callees(
+    test: &TypeScriptTest,
+    body: &str,
+    callees: &[String],
+) -> Vec<String> {
+    if callees.is_empty() {
+        return Vec::new();
+    }
+    factory_receiver_names(body, callees)
+        .into_iter()
+        .filter(|receiver| {
+            !enclosing_scope_shadows(test, receiver)
+                && !body_binds_shadow_identifier(&test.body_text, receiver)
+                && !method_parameter_binds(body, receiver)
+        })
+        .collect()
+}
+
+/// The callee spellings (`makeCart`, `build`, `shop.makeCart`, `Cart.make`)
+/// by which the test calls a factory of the owner's class, after every
+/// identity, replacement and rebinding gate of [`factory_built_receivers`].
+/// Empty when the test may replace the owner member or no factory is reached.
+/// `body` is the test body with literals and comments masked.
+fn owner_factory_callees(
     test: &TypeScriptTest,
     owner: &TypeScriptOwner,
     body: &str,
@@ -5701,17 +5757,7 @@ fn factory_built_receivers(
                 source_is_owner_module(test, source, owner, alias_map, workspace_root)
             })
     });
-    if callees.is_empty() {
-        return Vec::new();
-    }
-    factory_receiver_names(body, &callees)
-        .into_iter()
-        .filter(|receiver| {
-            !enclosing_scope_shadows(test, receiver)
-                && !body_binds_shadow_identifier(&test.body_text, receiver)
-                && !method_parameter_binds(body, receiver)
-        })
-        .collect()
+    callees
 }
 
 /// `true` when any `spyOn(` call (call-through included, accessor spies such as
@@ -5983,13 +6029,18 @@ pub(crate) fn owner_method_receiver_names(
             for constructor in &constructor_names {
                 push_unique_string(&mut receivers, format!("new {constructor}"));
             }
-            // A receiver a factory of the owner's class built (#15924).
+            // A receiver a factory of the owner's class built (#15924), and
+            // an inline `factory(...).method()` call, listed as `factory()`
+            // (#18389).
             if owner.method_kind == TypeScriptMethodKind::Ordinary && has_instance_factory(owner) {
                 let masked = super::classifier::ts_mask_literals_and_comments(&test.body_text);
-                for receiver in
-                    factory_built_receivers(test, owner, &masked, alias_map, workspace_root)
-                {
+                let callees =
+                    owner_factory_callees(test, owner, &masked, alias_map, workspace_root);
+                for receiver in factory_receivers_for_callees(test, &masked, &callees) {
                     push_unique_string(&mut receivers, receiver);
+                }
+                for callee in &callees {
+                    push_unique_string(&mut receivers, format!("{callee}()"));
                 }
             }
             receivers

@@ -1,0 +1,20 @@
+# RIPR-SPEC-0028: decorators that hand the function back (#21266) and
+# `@overload` stubs (#21265).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/overload_stub_tests.rs::a_changed_stub_line_yields_no_finding",
+  "crates/ripr/src/analysis/language/python/overload_stub_tests.rs::a_definition_that_may_run_is_not_a_stub",
+  "crates/ripr/src/analysis/language/python/overload_stub_tests.rs::stubs_before_the_definition_that_replaces_them_are_read",
+  "crates/ripr/src/analysis/language/python/returned_function_tests.rs::a_decorator_that_may_replace_the_function_keeps_the_limit",
+  "crates/ripr/src/analysis/language/python/returned_function_tests.rs::a_decorator_that_returns_the_function_is_read",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/overload_stub.rs",
+  "crates/ripr/src/analysis/language/python/returned_function.rs",
+]
+fixtures = [
+  "fixtures/python_decorator_returns_function",
+  "fixtures/python_decorator_wraps_in_registry",
+  "fixtures/python_overload_stub_edit",
+]
