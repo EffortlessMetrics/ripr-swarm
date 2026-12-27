@@ -649,6 +649,10 @@ fn doctor_json_gives_an_uncompiled_language_its_build_route_without_a_config() -
     );
 
     std::fs::remove_file(root.join("ripr.toml")).map_err(|error| error.to_string())?;
+    // With no `ripr.toml`, a Python marker makes a build without `lang-python`
+    // refuse the config, and no row then has an enabled set to report. Perl is
+    // the subject here, so the same Perl-and-Rust project runs in every build.
+    std::fs::remove_file(root.join("pyproject.toml")).map_err(|error| error.to_string())?;
     // The fixture sits under the checkout's `target/`; a `.git` entry bounds
     // config discovery so this checkout's own `ripr.toml` is not picked up.
     std::fs::create_dir(root.join(".git")).map_err(|error| error.to_string())?;

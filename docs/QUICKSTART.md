@@ -41,6 +41,11 @@ curl -fsSLO "$b/$f" && curl -fsSLO "$b/$f.sha256" && \
   && export PATH="$PWD/ripr-bin:$PATH"   # ripr-bin/ripr is now first on PATH for this shell
 ```
 
+The Linux 0.10.0 archives require glibc 2.39 or newer; `ldd --version` prints
+the host's glibc version. Ubuntu 22.04 ships glibc 2.35, so its loader rejects
+the archive with `GLIBC_2.39 not found`; on Linux hosts with older glibc,
+use `cargo install ripr` instead.
+
 Windows (PowerShell):
 
 <!-- prebuilt-snippet:powershell -->
@@ -630,7 +635,9 @@ characters) and your root.
    without a receipt, with two exceptions, so the focused test can run now.
    Python: interpreter and tool caches (`__pycache__/*.pyc`, `.pytest_cache`,
    `.mypy_cache`, `.ruff_cache`, `.hypothesis`, `htmlcov`, a root `.coverage`
-   or `coverage.xml`). TypeScript: Vitest's cache under a Git-ignored
+   or `coverage.xml`, and Git-ignored `.tox/<env>/log/*.log` step logs at the
+   root; creating or reinstalling an environment during the attempt, including
+   tox reinstalling your own package, still counts). TypeScript: Vitest's cache under a Git-ignored
    `node_modules/` (`node_modules/.vite`, `node_modules/.vitest-cache`), which
    is why `node_modules/` must already be ignored. Hold other JavaScript runners,
    and anything that writes elsewhere, until after `continue`.
@@ -887,10 +894,30 @@ change it. A step past its bound is terminated and reported as
 `timed out after <N> second(s)`; a value that is not a whole number is refused. It cannot be combined with `--check` or `--check-output`.
 The packet JSON (`selected.also_missing`) still carries every later step with
 its literal command. Commit your test first, because the
-committed diff does not include uncommitted edits. After a successful repair
-the final state `no actionable gap` is expected: the gap is already addressed.
-It also appears when no repairable PR-local gap was selected; read the printed
-`Reason:` line to tell which.
+committed diff does not include uncommitted edits.
+
+After a repair, delete the earlier run's `repo-exposure.json`,
+`gap-decision-ledger.json` and `gap-decision-ledger.md` in
+`target/ripr/reports`, and `target/ripr/review/comments.json`, before you run
+`first-pr` again. Keep `target/ripr/reports/agent-receipt.json`: it is the
+repair receipt to include in review. For Rust, `first-pr` reuses those
+artifacts without checking that they predate your edit, and repeats the old
+`top gap` (tracked in
+[#21572](https://github.com/EffortlessMetrics/ripr-swarm/issues/21572)). Once
+the artifacts are regenerated, a repaired Rust gap can end in the state
+`no actionable gap`. That state means the fresh selection found no repairable
+PR-local gap, which is also what a change with nothing to repair gives; it
+does not compare the result with the gap you repaired, and a repair can bring
+another gap to the top instead. Read the printed `Reason:` line, and judge the
+repair from its receipt.
+
+In a Python or TypeScript project with no Rust crate at its root, `first-pr`
+currently ends in `blocked artifact` whenever no repairable gap is selected,
+including after a successful repair. After a repair the printed reason in our
+runs was `source_corpus_provenance_unavailable`: `first-pr` cannot bind
+preview evidence to the workspace. A change with no findings instead says the
+ledger parsed but projected no records. Follow the printed reason and
+recovery, run the test you added, then confirm with `ripr check`.
 
 ## Troubleshooting
 

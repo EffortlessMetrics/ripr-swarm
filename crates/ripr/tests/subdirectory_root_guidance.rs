@@ -1,0 +1,298 @@
+//! #20825: a root inside a Cargo package analyzes nothing, so no message may
+//! send the user there, and every command printed instead must analyze the
+//! changed function when replayed.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const RIPR: &str = env!("CARGO_BIN_EXE_ripr");
+
+/// Run `program` in `dir`; returns stdout followed by stderr.
+fn run(program: &str, dir: &Path, args: &[&str]) -> Result<String, String> {
+    let output = Command::new(program)
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_AUTHOR_NAME", "a")
+        .env("GIT_AUTHOR_EMAIL", "a@b")
+        .env("GIT_COMMITTER_NAME", "a")
+        .env("GIT_COMMITTER_EMAIL", "a@b")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .output()
+        .map_err(|error| format!("spawn {program}: {error}"))?;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    if output.status.success() {
+        Ok(text)
+    } else {
+        Err(format!("{program} {args:?} failed:\n{text}"))
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) -> Result<(), String> {
+    let mut full = vec![
+        "-c",
+        "commit.gpgSign=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+    ];
+    full.extend_from_slice(args);
+    run("git", dir, &full).map(|_| ())
+}
+
+fn write(path: &Path, text: &str) -> Result<(), String> {
+    let parent = path.parent().ok_or("fixture path has no parent")?;
+    std::fs::create_dir_all(parent).map_err(|error| format!("create {parent:?}: {error}"))?;
+    std::fs::write(path, text).map_err(|error| format!("write {path:?}: {error}"))
+}
+
+/// A fixture repository, removed on drop.
+struct Fixture(PathBuf);
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A committed repository with one changed predicate in `package`, which is
+/// either the repository root or a member of a workspace at the root.
+fn fixture(name: &str, package: &str) -> Result<Fixture, String> {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("subdirectory-root-guidance")
+        .join(format!(
+            "{name}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|error| format!("create {dir:?}: {error}"))?;
+    let guard = Fixture(dir);
+    let root = std::fs::canonicalize(&guard.0)
+        .map_err(|error| format!("canonicalize {:?}: {error}", guard.0))?;
+    let member = root.join(package);
+    if !package.is_empty() {
+        write(
+            &root.join("Cargo.toml"),
+            &format!("[workspace]\nmembers = [\"{package}\"]\nresolver = \"2\"\n"),
+        )?;
+    }
+    write(
+        &member.join("Cargo.toml"),
+        "[package]\nname = \"fees\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )?;
+    let source = "pub fn fee(t: u32) -> u32 {\n    if t > 100 { 0 } else { 5 }\n}\n";
+    write(&member.join("src/lib.rs"), source)?;
+    write(
+        &member.join("tests/t.rs"),
+        "#[test]\nfn t() {\n    assert_eq!(fees::fee(500), 0);\n}\n",
+    )?;
+    git(&root, &["init", "-q", "-b", "main"])?;
+    git(&root, &["add", "-A"])?;
+    git(&root, &["commit", "-q", "-m", "init"])?;
+    write(
+        &member.join("src/lib.rs"),
+        &source.replace("> 100", ">= 100"),
+    )?;
+    Ok(guard)
+}
+
+/// `path` as ripr prints it: on Windows with `/` and without the verbatim
+/// prefix `canonicalize` adds.
+fn shown(path: &Path) -> Result<String, String> {
+    let text = path.to_str().ok_or_else(|| format!("non-UTF-8 {path:?}"))?;
+    if cfg!(windows) {
+        let text = text.replace('\\', "/");
+        return Ok(text.strip_prefix("//?/").unwrap_or(&text).to_string());
+    }
+    Ok(text.to_string())
+}
+
+fn canonical(fixture: &Fixture) -> Result<PathBuf, String> {
+    std::fs::canonicalize(&fixture.0)
+        .map_err(|error| format!("canonicalize {:?}: {error}", fixture.0))
+}
+
+/// The argv of a printed command: whitespace separates words outside quotes,
+/// and `\'` is a literal quote.
+fn words(command: &str) -> Result<Vec<String>, String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote = None;
+    let mut chars = command.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(open), _) if c == open => quote = None,
+            (Some(_), _) => word.get_or_insert_default().push(c),
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                word.get_or_insert_default();
+            }
+            (None, '\\') => word
+                .get_or_insert_default()
+                .push(chars.next().ok_or("trailing backslash")?),
+            (None, _) if c.is_whitespace() => words.extend(word.take()),
+            (None, _) => word.get_or_insert_default().push(c),
+        }
+    }
+    if quote.is_some() {
+        return Err(format!("unterminated quote in `{command}`"));
+    }
+    words.extend(word);
+    Ok(words)
+}
+
+/// Every `ripr check --root ...` or `ripr doctor --root ...` in `text`, from
+/// backticked commands and doctor's recommendation line.
+fn printed_commands(text: &str) -> Vec<String> {
+    let backticked = text.split('`').skip(1).step_by(2);
+    let recommended = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("- Recommended first command: "));
+    backticked
+        .chain(recommended)
+        .filter(|command| {
+            command.starts_with("ripr check --root ") || command.starts_with("ripr doctor --root ")
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+/// No printed command selects `subdirectory`, every one selects `expected`,
+/// and each check among them analyzes the change.
+fn assert_commands(text: &str, subdirectory: &Path, expected: &Path) -> Result<(), String> {
+    let commands = printed_commands(text);
+    if !commands.iter().any(|c| c.starts_with("ripr check ")) {
+        return Err(format!("no rooted check command in:\n{text}"));
+    }
+    let expected = shown(expected)?;
+    for command in &commands {
+        let words = words(command)?;
+        if words.get(3) != Some(&expected) {
+            return Err(format!(
+                "`{command}` does not select {expected} (not {subdirectory:?}):\n{text}"
+            ));
+        }
+        let arguments: Vec<&str> = words.iter().skip(1).map(String::as_str).collect();
+        let replay = run(RIPR, subdirectory, &arguments)?;
+        if arguments.first() == Some(&"check") {
+            assert_analyzed(&replay)?;
+        }
+    }
+    Ok(())
+}
+
+fn assert_analyzed(output: &str) -> Result<(), String> {
+    if output.contains("Summary: ") && !output.contains("Summary: 0 ") {
+        return Ok(());
+    }
+    Err(format!("the change was not analyzed:\n{output}"))
+}
+
+fn assert_contains(text: &str, needle: &str) -> Result<(), String> {
+    if text.contains(needle) {
+        return Ok(());
+    }
+    Err(format!("missing `{needle}` in:\n{text}"))
+}
+
+fn assert_absent(text: &str, needle: &str) -> Result<(), String> {
+    if !text.contains(needle) {
+        return Ok(());
+    }
+    Err(format!("unexpected `{needle}` in:\n{text}"))
+}
+
+/// The walk from the issue, for one package layout. `expected` is the root
+/// that plain `ripr check` resolves from the subdirectory.
+fn walk(name: &str, package: &str) -> Result<(), String> {
+    let repository = fixture(name, package)?;
+    let root = canonical(&repository)?;
+    let member = if package.is_empty() {
+        root.clone()
+    } else {
+        root.join(package)
+    };
+    let source = member.join("src");
+    let named_package = format!("inside the Cargo package at `{}`", shown(&member)?);
+
+    let selected_source = shown(&source)?;
+    for selected in [".", selected_source.as_str()] {
+        let check = run(RIPR, &source, &["check", "--root", selected])?;
+        assert_contains(&check, &named_package)?;
+        assert_absent(&check, "no local Cargo.toml manifest was found")?;
+        assert_commands(&check, &source, &root)?;
+        let json = run(RIPR, &source, &["check", "--root", selected, "--json"])?;
+        assert_contains(&json, "Run `ripr check --root ")?;
+        assert_commands(&json, &source, &root)?;
+    }
+
+    let doctor = run(RIPR, &source, &["doctor", "--root", &selected_source])?;
+    assert_contains(
+        &doctor,
+        &format!("inside the Cargo package at {}", shown(&member)?),
+    )?;
+    assert_commands(&doctor, &source, &root)?;
+
+    let init = run(RIPR, &source, &["init"])?;
+    assert_contains(&init, &format!("the analysis root is `{}`", shown(&root)?))?;
+    assert_absent(&init, "--root .`")?;
+    assert_commands(&init, &source, &root)?;
+
+    // The recommended command does not load the file init just wrote.
+    let configured = run(RIPR, &source, &["doctor", "--root", &selected_source])?;
+    assert_contains(
+        &configured,
+        &format!(
+            "that command does not load {}, so move its settings to {}",
+            shown(&source.join("ripr.toml"))?,
+            shown(&root.join("ripr.toml"))?
+        ),
+    )?;
+    assert_absent(&doctor, "that command does not load")?;
+
+    // The file init just wrote is now a closer config that plain check skips.
+    let plain = run(RIPR, &source, &["check"])?;
+    assert_contains(&plain, "it cannot be a `--root`")?;
+    assert_absent(&plain, "Pass `--root .`")?;
+    assert_analyzed(&plain)
+}
+
+#[test]
+fn single_crate_subdirectory_is_sent_to_the_package_root() -> Result<(), String> {
+    walk("single crate", "")
+}
+
+#[test]
+fn workspace_member_subdirectory_is_sent_to_the_workspace_root() -> Result<(), String> {
+    walk("member", "crates/fees")
+}
+
+#[test]
+fn roots_with_their_own_manifest_are_unchanged() -> Result<(), String> {
+    let repository = fixture("control", "crates/fees")?;
+    let root = canonical(&repository)?;
+    for selected in [root.clone(), root.join("crates/fees")] {
+        let selected = shown(&selected)?;
+        let selected = selected.as_str();
+        let doctor = run(RIPR, &root, &["doctor", "--root", selected])?;
+        assert_contains(
+            &doctor,
+            &format!("Recommended first command: ripr check --root {selected}"),
+        )?;
+        assert_absent(&doctor, "inside the Cargo package")?;
+        let check = run(RIPR, &root, &["check", "--root", selected])?;
+        assert_absent(&check, "inside the Cargo package")?;
+        assert_analyzed(&check)?;
+        let init = run(RIPR, &root, &["init", "--root", selected, "--dry-run"])?;
+        assert_absent(&init, "this is a subdirectory of a")?;
+    }
+    Ok(())
+}

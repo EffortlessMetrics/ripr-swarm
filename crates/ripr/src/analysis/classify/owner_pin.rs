@@ -63,6 +63,7 @@ pub(super) mod float_tail;
 mod helper_arguments;
 pub(in crate::analysis::classify) mod path_value;
 mod persisted_macro_scan;
+pub(super) use persisted_macro_scan::stored_macro_binding_sites;
 mod refusal_memo;
 pub(super) mod result_map;
 pub(super) mod returned_closure;
@@ -73,6 +74,7 @@ mod single_exit_unwrap;
 mod tuple_receiver;
 mod type_name_counts;
 mod unseen_member;
+mod unseen_rebinding;
 mod value_collapse;
 pub(in crate::analysis) use fallible_check::{FallibleCheckReceipt, fallible_check_receipt};
 use shared_macro_scan::ScanPart;
@@ -662,6 +664,21 @@ pub(in crate::analysis) struct OwnerPinSyntax {
     projected_collection_workspace: SyncMemo<ProjectedCollectionWorkspaceMemo>,
     /// #7097: bare-call binding verdicts per [`BareCallKey`].
     bare_call_memo: SyncMemo<BTreeMap<BareCallKey, bool>>,
+    /// #21514: what a library name is bound to, per scope, name and owner.
+    rebound_memo: SyncMemo<unseen_rebinding::ReboundMemo>,
+    /// #21514: whether the module such a name leads to hands out another
+    /// item of the owner's name.
+    twin_memo: SyncMemo<unseen_rebinding::TwinMemo>,
+    /// #21514: every `mod` declaration that mounts a file, per (parent
+    /// file, name), with its line; unlike `mod_children` it keeps a file
+    /// that is mounted more than once.
+    mounts: OnceLock<unseen_rebinding::Mounts>,
+    /// #21514: per file, the (parent, child) pairs of the `mod`
+    /// declarations above it.
+    ancestry: SyncMemo<BTreeMap<PathBuf, unseen_rebinding::Ancestry>>,
+    /// #21514: per file, whether its first line or a mounting file's
+    /// hides an inner `cfg`.
+    first_line_memo: SyncMemo<BTreeMap<PathBuf, bool>>,
     /// #7097: out-of-line module children per (parent file, `mod` name):
     /// the composed child file, or `None` when declarations conflict.
     /// Built once per run; the index is immutable.
@@ -835,6 +852,16 @@ pub(in crate::analysis) struct WithheldMacroBindings {
 }
 
 impl WithheldMacroBindings {
+    /// The stored macro-site scans of the workspace `drop_ins` reads, for
+    /// [`Self::absorb_with_stored_scans`]; `None` without a workspace root.
+    pub(in crate::analysis) fn stored_scans(
+        drop_ins: &DropInManifests,
+    ) -> Option<Arc<crate::analysis::seam_cache::RepoMacroSiteScanCache>> {
+        drop_ins
+            .root()
+            .map(persisted_macro_scan::macro_site_scan_cache)
+    }
+
     /// Record one workspace-wide withheld site: an expansion-only
     /// core-prelude site goes to `expansion` (#16197), anything else
     /// refuses `name` for every test as before.
@@ -869,6 +896,7 @@ impl WithheldMacroBindings {
         self.absorb_with_members(path, source, packages, drop_ins, &Default::default())
     }
 
+    #[cfg(test)]
     pub(in crate::analysis) fn absorb_with_members(
         &mut self,
         path: &Path,
@@ -876,6 +904,25 @@ impl WithheldMacroBindings {
         packages: &BTreeSet<String>,
         drop_ins: &DropInManifests,
         members: &crate::analysis::facts::member_crates::MemberCrates,
+    ) -> bool {
+        self.absorb_with_stored_scans(path, source, packages, drop_ins, members, None)
+    }
+
+    /// Fold one withheld file in, reading its binding sites from `stored`
+    /// when a stored scan of the same text replays exactly (#11613) and
+    /// parsing the file otherwise. Returns `true` once nothing further can
+    /// change the result, so the caller can stop reading. The fold visits
+    /// every withheld file of a narrowed run, and a repeat run or an editor
+    /// save withholds the same unchanged files, so without the store each
+    /// run parsed all of them again (#13754).
+    pub(in crate::analysis) fn absorb_with_stored_scans(
+        &mut self,
+        path: &Path,
+        source: &str,
+        packages: &BTreeSet<String>,
+        drop_ins: &DropInManifests,
+        members: &crate::analysis::facts::member_crates::MemberCrates,
+        stored: Option<&crate::analysis::seam_cache::RepoMacroSiteScanCache>,
     ) -> bool {
         if self.any_name {
             return true;
@@ -889,12 +936,31 @@ impl WithheldMacroBindings {
         };
         let root = withheld_crate_root(path);
         let binary_root = OnceCell::new();
-        for (name, site) in macro_binding_scan(
-            source,
-            packages,
-            &assertion_context_macros(),
-            &drop_in_verified,
-        ) {
+        let sites = match stored {
+            // The stored scan is the unfiltered one `macro_binding_scan`
+            // filters: the same names, no module declaration resolved, the
+            // same drop-in questions (recorded and asked again on replay).
+            Some(stored) => persisted_macro_scan::trusted_macro_binding_site_sets_reused(
+                Some(stored),
+                source,
+                packages,
+                &assertion_context_macros(),
+                &[],
+                &|_, _| false,
+                &drop_in_verified,
+            )
+            .0
+            .into_iter()
+            .filter(|(_, site)| site.scope.is_none())
+            .collect(),
+            None => macro_binding_scan(
+                source,
+                packages,
+                &assertion_context_macros(),
+                &drop_in_verified,
+            ),
+        };
+        for (name, site) in sites {
             let binary = *binary_root.get_or_init(|| members.is_non_importable_target_root(path));
             let local_root = if binary {
                 Some(path)
@@ -1127,22 +1193,18 @@ impl OwnerPinSyntax {
         }
         let mut nesting = indexed_item_nesting(index, file, name, line, false);
         // #17464: a gate every default `cargo test` build satisfies (the
-        // `cfg(not(feature = "x"))` twin when nothing may enable `x`)
+        // `cfg(not(feature = "x"))` twin when nothing may enable `x`, or
+        // `cfg(feature = "x")` when the package enables it by default, #20462)
         // compiles the function in, so no complementary item replaces it.
         if let Some(found) = nesting.as_mut().filter(|found| found.cfg_gated)
             && index.files().get(file).is_some_and(|facts| {
-                index
-                    .member_crates
-                    .features_possibly_enabled(file)
-                    .is_some_and(|enabled| {
-                        crate::analysis::diff::function_gates_provably(
-                            &facts.source,
-                            name,
-                            line,
-                            &enabled,
-                            true,
-                        )
-                    })
+                crate::analysis::diff::function_gates_hold_by_default(
+                    &facts.source,
+                    name,
+                    line,
+                    index.member_crates.features_possibly_enabled(file).as_ref(),
+                    index.member_crates.default_test_features(file).as_ref(),
+                )
             })
         {
             found.cfg_gated = false;
@@ -5006,6 +5068,8 @@ impl AssertionRefusal {
                 | AssertionContextRefusal::DuplicateSpelling
                 | AssertionContextRefusal::DuplicateSpellingOneRuns
                 | AssertionContextRefusal::ModelCheckClosure
+                | AssertionContextRefusal::HelperPath { .. }
+                | AssertionContextRefusal::UnreadMacro(_)
                 | AssertionContextRefusal::StaleSource => true,
                 AssertionContextRefusal::TestAttribute(attribute) => {
                     !attribute_settles_test_outcome(attribute)
@@ -5179,7 +5243,8 @@ impl AssertionRefusal {
                 AssertionContextRefusal::GatedItem(attribute) => format!(
                     "an enclosing module carries `{attribute}`, which ripr cannot evaluate for test builds"
                 ),
-                AssertionContextRefusal::OpaqueMacro(name) => format!(
+                AssertionContextRefusal::OpaqueMacro(name)
+                | AssertionContextRefusal::UnreadMacro(name) => format!(
                     "the test calls `{name}!`, whose expansion ripr cannot see, so a hidden `return` or `?` could skip the assertion"
                 ),
                 AssertionContextRefusal::MacroOperandExit(name) => format!(
@@ -5198,6 +5263,9 @@ impl AssertionRefusal {
                 AssertionContextRefusal::ConditionalPath(construct) => {
                     format!("the assertion is inside {construct}")
                 }
+                AssertionContextRefusal::HelperPath { helper, construct } => format!(
+                    "the assertion is inside {construct} in the helper `{helper}`, which ripr does not follow"
+                ),
                 AssertionContextRefusal::ModelCheckClosure => {
                     "the assertion is inside a closure a model-checking runner (`loom::model`, `shuttle::check_*`) calls, and ripr does not read how often the runner calls it".into()
                 }
@@ -5768,6 +5836,17 @@ fn is_uncompiled_lexical_source(facts: FileFactsView<'_>) -> bool {
     facts.used_lexical_fallback && facts.role_provenance.outside_module_tree
 }
 
+/// The stored macro-site scans of `index`'s workspace (#11613); `None` for an
+/// index built without a workspace root.
+pub(super) fn stored_macro_scans(
+    index: &RustIndex,
+) -> Option<Arc<crate::analysis::seam_cache::RepoMacroSiteScanCache>> {
+    index
+        .drop_in_manifests
+        .root()
+        .map(persisted_macro_scan::macro_site_scan_cache)
+}
+
 /// One parse per candidate file in the bounded pass. Singleton queries share
 /// that tree/index, and stored candidates prune impossible names.
 fn scan_macro_sites(
@@ -5791,10 +5870,7 @@ fn scan_macro_sites(
     }
     let names = assertion_context_macros();
     // #11613: a stored scan of the same text replays instead of reparsing.
-    let reuse = index
-        .drop_in_manifests
-        .root()
-        .map(persisted_macro_scan::macro_site_scan_cache);
+    let reuse = stored_macro_scans(index);
     let scan_file = |(path, source, candidates): &MacroScanFile<'_>| {
         // Composition established that this parser-refused text cannot be
         // compiled. Its fallback cannot make a real test's macro ambiguous.
@@ -10575,6 +10651,7 @@ impl OwnerReturnPin {
 
     fn binding(&self, doctest: bool) -> FreeOwnerBinding<'_> {
         FreeOwnerBinding {
+            body_binds_head: false,
             doctest,
             name: &self.name,
             owner_file: &self.owner_file,
@@ -10854,6 +10931,9 @@ fn declared_plain_pub(before: &str) -> bool {
 /// Identity-only view shared by return pins and targeted owner selection.
 /// It carries no return-value probe, expected-value oracle or pin credit.
 struct FreeOwnerBinding<'a> {
+    /// #21514: the test body's own block binds the head of its `use`,
+    /// so the module scope's binding of that name is shadowed.
+    body_binds_head: bool,
     doctest: bool,
     name: &'a String,
     owner_file: &'a PathBuf,
@@ -10918,7 +10998,9 @@ impl FreeOwnerBinding<'_> {
         if let Some(known) = syntax.path_memo.borrow().verdicts.get(&key) {
             return *known;
         }
-        let verdict = self.path_reaches_owner_uncached(prefix, test, test_source, index, syntax);
+        let verdict =
+            !unseen_rebinding::first_line_hides_file(index, syntax, &test.file, test_source)
+                && self.path_reaches_owner_uncached(prefix, test, test_source, index, syntax);
         syntax.path_memo.borrow_mut().verdicts.insert(key, verdict);
         verdict
     }
@@ -11068,8 +11150,10 @@ impl FreeOwnerBinding<'_> {
         if let Some(known) = syntax.bare_call_memo.borrow().get(&key) {
             return *known;
         }
+        // #21514: a first line the compiler reads as an inner `cfg`.
         let verdict =
-            self.bare_call_reaches_owner_uncached(test, test_source, index, syntax, false);
+            !unseen_rebinding::first_line_hides_file(index, syntax, &test.file, test_source)
+                && self.bare_call_reaches_owner_uncached(test, test_source, index, syntax, false);
         syntax.bare_call_memo.borrow_mut().insert(key, verdict);
         verdict
     }
@@ -11126,8 +11210,38 @@ impl FreeOwnerBinding<'_> {
                 source: test_source,
                 stack: &scope.stack,
             };
-            return body_bindings.len() == 1
-                && self.use_names_owner(body_bindings[0], context, &owner_inline, index, syntax);
+            // #21514: an import in the body that gives the path's head to
+            // a module (`use common::fx; use fx::scale;`).
+            let head = split_binding_use(body_bindings[0], self.name).map_or(
+                unseen_rebinding::BodyHead::Free,
+                |(first, middle)| {
+                    unseen_rebinding::body_head(
+                        &test.body,
+                        (first, &middle),
+                        self.name,
+                        context,
+                        self.owner_file,
+                        index,
+                        syntax,
+                    )
+                },
+            );
+            let binding = FreeOwnerBinding {
+                body_binds_head: matches!(head, unseen_rebinding::BodyHead::Bound),
+                doctest: self.doctest,
+                name: self.name,
+                owner_file: self.owner_file,
+                owner_start_line: self.owner_start_line,
+            };
+            return !matches!(head, unseen_rebinding::BodyHead::Twin)
+                && body_bindings.len() == 1
+                && binding.use_names_owner(
+                    body_bindings[0],
+                    context,
+                    &owner_inline,
+                    index,
+                    syntax,
+                );
         }
         if !body_globs.is_empty() {
             let context = ScopeContext {
@@ -11446,6 +11560,19 @@ impl FreeOwnerBinding<'_> {
                     );
                 }
                 self.resolve_module_path(index, syntax, scope, &root, &[], segments, reexport_hops)
+                    // #21514: the name may be bound to something that hands
+                    // out another item of the owner's name.
+                    .filter(|_| {
+                        self.body_binds_head
+                            || !unseen_rebinding::crate_name_rebound(
+                                (first, segments),
+                                self.name,
+                                scope,
+                                self.owner_file,
+                                index,
+                                syntax,
+                            )
+                    })
             }
         }
     }
@@ -11754,6 +11881,7 @@ pub(in crate::analysis) fn integration_test_relative_import_delivers_entry(
         return false;
     };
     let binding = FreeOwnerBinding {
+        body_binds_head: false,
         doctest: false,
         name: &entry.name,
         owner_file: &entry.file,
@@ -12891,7 +13019,13 @@ fn has_cfg_that_may_drop(node: &impl ast::HasAttrs) -> bool {
         Some(ast::Meta::CfgAttrMeta(meta)) => {
             cfg_attr_payload_may_drop(&meta.syntax().text().to_string())
         }
-        _ => false,
+        // #21514: `#[r#cfg(..)]` and `#[r#cfg_attr(..)]` are the same
+        // attributes under a raw spelling.
+        _ => attr
+            .path()
+            .and_then(|path| path.segment())
+            .and_then(|segment| segment.name_ref())
+            .is_some_and(|name| name.text() == "r#cfg" || name.text() == "r#cfg_attr"),
     })
 }
 
@@ -13893,6 +14027,7 @@ fn owner_macro_binding_sites(index: &RustIndex) -> &[OwnerMacroBindingSite] {
             let resolved = resolved_module_edges(index);
             let files: Vec<(&PathBuf, crate::analysis::rust_index::FileFactsView<'_>)> =
                 index.files().iter().collect();
+            let reuse = stored_macro_scans(index);
             map_scans(&files, |(file, facts)| {
                 if facts.macro_candidates.as_deref().is_some_and(|candidates| {
                     !NON_RETURNING_MACROS
@@ -13904,7 +14039,8 @@ fn owner_macro_binding_sites(index: &RustIndex) -> &[OwnerMacroBindingSite] {
                 let module_resolved = |line: usize, declaration: &str| {
                     module_declaration_resolved(&resolved, index, file, line, declaration)
                 };
-                trusted_macro_binding_sites(
+                stored_macro_binding_sites(
+                    reuse.as_deref(),
                     &facts.source,
                     index.macro_scope_crates(),
                     NON_RETURNING_MACROS,
@@ -17613,6 +17749,7 @@ fn free_call_reaches_definition(
         return false;
     };
     let binding = FreeOwnerBinding {
+        body_binds_head: false,
         doctest: index.doctest_source(test).is_some(),
         name: &owner.name,
         owner_file: &owner.file,
@@ -17738,6 +17875,7 @@ pub(in crate::analysis) fn same_file_free_helper_call_reaches_owner(
         return false;
     };
     let binding = FreeOwnerBinding {
+        body_binds_head: false,
         doctest: false,
         name: &helper.name,
         owner_file: &helper.file,
@@ -18663,19 +18801,90 @@ fn impl_receiver_type(function: &FunctionSummary, index: &RustIndex) -> Option<S
     // `as` rename of that name anywhere in the workspace, may denote another
     // type (`type Line = super::Square; impl Line { .. }`), so it is not
     // established and the caller keeps the rival competing.
-    let raw = format!("r#{name}");
-    let rebinds = index.files().values().any(|facts| {
-        let source = facts.source.as_ref();
-        file_aliases_type(source, &name)
-            || file_aliases_type(source, &raw)
-            || file_renames_to(source, &name)
-            || file_renames_to(source, &raw)
-    });
+    let rebinds = workspace_rebinds_type_name(&name, index);
     let generic_in_file = index
         .files()
         .get(&function.file)
         .is_some_and(|facts| impl_generics_name(&facts.source, &name));
     (!rebinds && !generic_in_file).then_some(name)
+}
+
+/// Whether a `type` alias or `as` rename anywhere in the workspace may give
+/// `name` (or `r#name`) to another type.
+///
+/// A method such as `run` may be defined on hundreds of types, and each of
+/// them asks this about its own name (#11613). Most names never follow a
+/// `type` or an `as`, so one pass over the files answers for them; the others
+/// are read file by file, once per name.
+fn workspace_rebinds_type_name(name: &str, index: &RustIndex) -> bool {
+    let memos = &index.call_identity_memos;
+    if is_plain_identifier(name)
+        && !memos
+            .names_after_type_or_as
+            .get_or_init(|| names_after_type_or_as(index))
+            .contains(name)
+    {
+        return false;
+    }
+    memos.memo_flag(format!("rebinds-type-name {name}"), || {
+        #[cfg(test)]
+        REBOUND_TYPE_NAME_SCANS.with(|scans| scans.set(scans.get() + 1));
+        let raw = format!("r#{name}");
+        index.files().values().any(|facts| {
+            let source = facts.source.as_ref();
+            file_aliases_type(source, name)
+                || file_aliases_type(source, &raw)
+                || file_renames_to(source, name)
+                || file_renames_to(source, &raw)
+        })
+    })
+}
+
+// Names [`workspace_rebinds_type_name`] read every file for on this thread.
+#[cfg(test)]
+thread_local! {
+    static REBOUND_TYPE_NAME_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Every identifier written after the word `type` or `as` in an indexed file,
+/// without its `r#`. Read from the raw source, so it also holds words from
+/// comments and strings: a name that is absent is aliased and renamed to
+/// nowhere, a name that is present may be.
+///
+/// A probe being classified fills this memo, so the scan goes through
+/// [`map_scans`]: a nested fan-out there could steal a sibling probe that
+/// waits for the same memo (#8756).
+fn names_after_type_or_as(index: &RustIndex) -> BTreeSet<String> {
+    let files: Vec<_> = index.files().values().collect();
+    map_scans(&files, |facts| identifiers_after_type_or_as(&facts.source))
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+fn identifiers_after_type_or_as(source: &str) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    let mut commented = false;
+    let mut collect = |text: &str| {
+        for keyword in ["type", "as"] {
+            for offset in whole_word_offsets(text, keyword) {
+                let rest = text[offset + keyword.len()..].trim_start();
+                // A comment or string between the two reads as blank space
+                // once masked, so what follows it is the word.
+                commented |= rest.starts_with(['/', '"', '\'']);
+                let word = word_after_as(rest);
+                let word = word.strip_prefix("r#").unwrap_or(word);
+                if !names.contains(word) {
+                    names.insert(word.to_string());
+                }
+            }
+        }
+        commented
+    };
+    if collect(source) {
+        collect(&mask_comments_and_strings(source));
+    }
+    names
 }
 
 /// Whether any `impl<..>` header in `source` lists `name` among its generic
@@ -19261,7 +19470,10 @@ pub(in crate::analysis::classify) fn receiver_parameter_is_type(
 /// The text after the name in every `let [mut] receiver [: T] = ..;` of the
 /// test body (the optional annotation and the initializer), or `None` when
 /// the name may be bound some other way ripr does not read.
-fn receiver_let_bindings<'a>(test: &'a TestSummary, receiver: &str) -> Option<Vec<&'a str>> {
+pub(in crate::analysis::classify) fn receiver_let_bindings<'a>(
+    test: &'a TestSummary,
+    receiver: &str,
+) -> Option<Vec<&'a str>> {
     use crate::analysis::syntax::run_memo::{Product, memoize_with};
     // A pure function of the body text and the receiver name, asked again for
     // every seam and every expected operand of a naming test, so the run scope
@@ -20251,7 +20463,7 @@ fn declares_static_with(index: &RustIndex, file: &Path, name: &str, require_mut:
 
 /// The initializer of the one in-scope workspace constant named `name`.
 /// An item read from text (`: T = init`) yields the text after its `=`.
-fn single_constant_value(
+pub(in crate::analysis::classify) fn single_constant_value(
     index: &RustIndex,
     name: &str,
     in_scope: &dyn Fn(&Path) -> bool,
@@ -20325,7 +20537,7 @@ fn assigned_value_offset(text: &str) -> Option<usize> {
 /// A constant from a package the test neither belongs to, tests, nor names
 /// (`test_kit::EXPECTED` from `crates/test-kit/`) cannot be the one the
 /// test reads; unscopable paths keep every match.
-fn constant_scope(
+pub(in crate::analysis::classify) fn constant_scope(
     index: &RustIndex,
     test: &TestSummary,
     owner_file: &Path,

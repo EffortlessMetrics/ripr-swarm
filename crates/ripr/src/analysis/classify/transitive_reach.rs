@@ -2047,7 +2047,7 @@ impl OwnerReach<'_, '_> {
                         &Default::default(),
                     )
                 })
-                && (path != name || !super::reveal::test_body_shadows_owner(test, name))
+                && (path != name || !super::arm_selection::test_shadows_owner(test, name))
         }) && (super::literal_assertion::is_unconditional_statement(test, assertion)
             || !assertion_admitted())
     }
