@@ -303,7 +303,7 @@ struct Arm<'a> {
     /// The statement a call that skips the arm runs next, in the same block.
     next: Option<&'a Stmt>,
     /// What a call that falls out of the arm goes on with, block by block.
-    after: Vec<&'a [Stmt]>,
+    after: Vec<flow::After<'a>>,
     /// The conditions decided before the header. None when an earlier
     /// statement may leave in a way not read.
     path: Option<Vec<Step<'a>>>,
@@ -325,14 +325,14 @@ fn find_arm<'a>(
     body: &'a [Stmt],
     line: usize,
     text: &SourceText<'_>,
-    after: &mut Vec<&'a [Stmt]>,
+    after: &mut Vec<flow::After<'a>>,
 ) -> Option<(&'a ast::StmtIf, Option<&'a Stmt>)> {
     for (index, stmt) in body.iter().enumerate() {
         let rest = &body[index + 1..];
         let inner = match stmt {
             Stmt::If(found) => {
                 if text.line_for_offset(start_of(found.test.as_ref())) == line {
-                    after.push(rest);
+                    after.push(flow::After::Block(rest));
                     return Some((found, rest.first().filter(|_| found.orelse.is_empty())));
                 }
                 find_arm(&found.body, line, text, after)
@@ -340,20 +340,23 @@ fn find_arm<'a>(
             }
             Stmt::With(with) => find_arm(&with.body, line, text, after),
             Stmt::Try(tried) => {
-                let inner = find_arm(&tried.body, line, text, after);
-                if inner.is_some() {
-                    after.push(&tried.orelse);
+                let outside = after.len();
+                if let Some(inner) = find_arm(&tried.body, line, text, after) {
+                    let body = after.split_off(outside);
+                    after.push(flow::After::Try(body, tried));
+                    Some(inner)
+                } else {
+                    let inner = find_arm(&tried.orelse, line, text, after);
+                    if inner.is_some() {
+                        after.push(flow::After::Block(&tried.finalbody));
+                    }
+                    inner
                 }
-                let inner = inner.or_else(|| find_arm(&tried.orelse, line, text, after));
-                if inner.is_some() {
-                    after.push(&tried.finalbody);
-                }
-                inner
             }
             _ => None,
         };
         if inner.is_some() {
-            after.push(rest);
+            after.push(flow::After::Block(rest));
             return inner;
         }
     }

@@ -703,13 +703,27 @@ fn a_default_a_failed_try_leaves_in_place_shows() -> Result<(), String> {
         };
         edit.reads(rest, "assert pick('x', -5) == 0", EXPOSED)?;
     }
+    // The guard stands in the `try` body itself.
+    for rest in [
+        "    size = int(text)\nexcept ValueError:\n    print('bad')\nreturn size",
+        "    return int(text)\nexcept ValueError:\n    return size",
+        "    got = int(text)\nexcept ValueError:\n    return size\nelse:\n    return got",
+    ] {
+        let edit = Edit {
+            parameters: "text, count",
+            setup: "size = count\ntry:",
+            guard: "    if count < 0:\n        size = 0",
+            rest,
+        };
+        edit.reads(rest, "assert pick('x', -5) == 0", EXPOSED)?;
+    }
     let bound = Edit {
         setup: "size = 0",
         guard: "if count < 0:\n    size = 1",
-        rest: "try:\n    size = 2\n    check(count)\nexcept ValueError:\n    pass\nreturn size",
+        rest: "try:\n    size = -2\n    check(count)\nexcept ValueError:\n    pass\nreturn size",
         ..PLAIN
     };
-    bound.reads("bound first", "assert pick(-1) == 2", weak(""))
+    bound.reads("bound first", "assert pick(-1) == -2", weak(""))
 }
 
 /// `rest` for each group: the setup, the one-statement body of

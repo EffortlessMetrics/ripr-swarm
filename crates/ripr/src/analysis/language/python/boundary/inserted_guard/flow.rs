@@ -61,8 +61,27 @@ const LOGGING: [&str; 9] = [
     "warning",
 ];
 
-/// Runs `body`, then `after`, the blocks a call goes on with, innermost first.
-pub(super) fn shown(source: &str, own: &[String], body: &[Stmt], after: &[&[Stmt]]) -> Shown {
+/// Code that follows the arm, innermost first.
+pub(super) enum After<'a> {
+    /// The rest of a block.
+    Block(&'a [Stmt]),
+    /// The rest of the `try` body the arm stands in, and that `try`.
+    Try(Vec<After<'a>>, &'a ast::StmtTry),
+}
+
+/// `size = 0`, `size = -1`, `sizes = []`: nothing in it can fail.
+fn binds_a_constant(stmt: &Stmt) -> bool {
+    matches!(stmt, Stmt::Assign(assign) if match assign.value.as_ref() {
+        Expr::Constant(_) => true,
+        Expr::UnaryOp(unary) => matches!(unary.operand.as_ref(), Expr::Constant(_)),
+        Expr::List(list) => list.elts.is_empty(),
+        Expr::Dict(dict) => dict.keys.is_empty(),
+        _ => false,
+    })
+}
+
+/// Runs `body`, then `after`.
+pub(super) fn shown(source: &str, own: &[String], body: &[Stmt], after: &[After<'_>]) -> Shown {
     let mut flow = Flow {
         source,
         own,
@@ -72,9 +91,7 @@ pub(super) fn shown(source: &str, own: &[String], body: &[Stmt], after: &[&[Stmt
         ended: false,
     };
     flow.body(body);
-    for block in after {
-        flow.rest(block);
-    }
+    flow.go_on(after);
     let attributes = flow
         .left
         .iter()
@@ -509,47 +526,9 @@ impl Flow<'_> {
                     self.rest(&with.body);
                 }
                 Stmt::Try(tried) => {
-                    // What the body binds first, from a constant, is bound
-                    // when a handler runs. The rest may not be.
-                    let certain = tried
-                        .body
-                        .iter()
-                        .take_while(|stmt| {
-                            matches!(stmt, Stmt::Assign(assign)
-                                if matches!(assign.value.as_ref(), Expr::Constant(_)))
-                        })
-                        .count();
-                    let mut caught = self.clone();
-                    caught.rest(&tried.body[..certain]);
                     let mut body = self.clone();
                     body.rest(&tried.body);
-                    let mut paths: Vec<Self> = tried
-                        .handlers
-                        .iter()
-                        .map(|handler| {
-                            let ast::ExceptHandler::ExceptHandler(handler) = handler;
-                            let mut path = body.clone();
-                            path.changed.extend(caught.changed.iter().cloned());
-                            path.ended = false;
-                            path.rest(&handler.body);
-                            path
-                        })
-                        .collect();
-                    body.rest(&tried.orelse);
-                    paths.push(body);
-                    let leaving: BTreeSet<Place> = paths
-                        .iter()
-                        .flat_map(|path| path.changed.iter().cloned())
-                        .collect();
-                    self.join(paths);
-                    // `finally` runs on the way out too.
-                    let ended = self.ended;
-                    if ended {
-                        self.changed = leaving;
-                        self.ended = false;
-                    }
-                    self.rest(&tried.finalbody);
-                    self.ended |= ended;
+                    self.tried(tried, &tried.body, body);
                 }
                 Stmt::Match(choice) => {
                     if self.reads_expr(&choice.subject) {
@@ -603,6 +582,65 @@ impl Flow<'_> {
                     self.rest(&repeated.orelse);
                 }
                 _ => self.result = self.reads_all(std::slice::from_ref(stmt)),
+            }
+        }
+    }
+
+    /// The handlers, `else` and `finally` of `tried`. `self` stands before
+    /// `rest`, the statements of its body still to run, and `body` after them.
+    fn tried(&mut self, tried: &ast::StmtTry, rest: &[Stmt], mut body: Self) {
+        // What they bind first, from a constant, is bound when a handler runs.
+        // The others may not be.
+        let certain = rest
+            .iter()
+            .take_while(|stmt| binds_a_constant(stmt))
+            .count();
+        let mut caught = self.clone();
+        caught.rest(&rest[..certain]);
+        let mut paths: Vec<Self> = tried
+            .handlers
+            .iter()
+            .map(|handler| {
+                let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                let mut path = body.clone();
+                path.changed.extend(caught.changed.iter().cloned());
+                path.ended = false;
+                path.rest(&handler.body);
+                path
+            })
+            .collect();
+        body.rest(&tried.orelse);
+        paths.push(body);
+        let leaving: BTreeSet<Place> = paths
+            .iter()
+            .flat_map(|path| path.changed.iter().cloned())
+            .collect();
+        self.join(paths);
+        // `finally` runs on the way out too.
+        let ended = self.ended;
+        if ended {
+            self.changed = leaving;
+            self.ended = false;
+        }
+        self.rest(&tried.finalbody);
+        self.ended |= ended;
+    }
+
+    /// What a call that falls out of the arm goes on with.
+    fn go_on(&mut self, after: &[After<'_>]) {
+        for part in after {
+            match part {
+                After::Block(block) => self.rest(block),
+                After::Try(inside, tried) if !self.result && !self.ended => {
+                    let mut body = self.clone();
+                    body.go_on(inside);
+                    let rest = match inside.first() {
+                        Some(After::Block(rest)) => rest,
+                        _ => &[][..],
+                    };
+                    self.tried(tried, rest, body);
+                }
+                After::Try(..) => {}
             }
         }
     }
