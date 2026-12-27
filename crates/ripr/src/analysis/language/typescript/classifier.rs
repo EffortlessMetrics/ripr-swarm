@@ -12151,6 +12151,11 @@ fn classify_resolved_owner_once(
     } else {
         (probe_shape, related_candidates)
     };
+    // #21405: tests that call the inner function holding the changed line lead
+    // equally related, equally strong tests that only reach the outer owner.
+    let callers_first =
+        super::enclosing_member::callers_first(owner, line, related_candidates, workspace_root);
+    let related_candidates = callers_first.as_ref().unwrap_or(related_candidates);
     let mut row_evidence: Vec<_> = related_candidates
         .iter()
         .map(|&candidate| row_evidence::RowEvidence::new(candidate, Some(&probe_shape.family)))
@@ -14547,6 +14552,13 @@ fn classify_resolved_owner_once(
             } else {
                 crate::domain::STRONG_CHECK_UNTIED_NEXT_STEP.to_string()
             }
+        }
+        // `toBe` / `toEqual` check a returned value, and a changed `throw` or
+        // rejection returns none (#21212).
+        _ if matches!(family, ProbeFamily::ErrorPath) => {
+            super::oracle::throws_advice::error_path_recommendation(
+                matches!(strongest_kind, OracleKind::BroadError).then_some(error_advice_form),
+            )
         }
         _ => {
             "TypeScript preview advisory: add a test that exercises the changed behavior with an exact-value assertion (`toBe` / `toEqual` / `toStrictEqual`); no actionable repair packet is emitted until the target shape is explicit.".to_string()
