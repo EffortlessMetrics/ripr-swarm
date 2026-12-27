@@ -115,3 +115,22 @@ return Err(format!("{path} schema uses non-local ref {reference}"));
     }
     Ok(())
 }
+
+#[test]
+fn result_error_payload_numeric_literals_read_assertion_text() -> Result<(), String> {
+    let payloads = error_result_payload_numeric_literals("assert_eq!(next(7), Err(404));");
+    if payloads != vec!["404".to_string()] {
+        return Err(format!("unexpected numeric payloads: {payloads:?}"));
+    }
+    let suffixed = error_result_payload_numeric_literals("assert_eq!(step(3), Err(9u8));");
+    if suffixed != vec!["9u8".to_string()] {
+        return Err(format!("unexpected suffixed payloads: {suffixed:?}"));
+    }
+    let variants = error_result_payload_numeric_literals("assert_eq!(check(30), Err(E::Heavy));");
+    if !variants.is_empty() {
+        return Err(format!(
+            "enum variants must not read as numeric: {variants:?}"
+        ));
+    }
+    Ok(())
+}

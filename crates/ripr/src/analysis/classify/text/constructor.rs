@@ -45,6 +45,82 @@ pub(in crate::analysis) fn error_result_payload_literal_sets(text: &str) -> Vec<
     payloads
 }
 
+/// Numeric payloads inside `Err(..)` on assertion or owner text (`404`, `9u8`).
+pub(in crate::analysis) fn error_result_payload_numeric_literals(text: &str) -> Vec<String> {
+    let mut payloads = result_error_open_indices(text)
+        .into_iter()
+        .filter_map(|open| {
+            let arguments = delimited_contents_at(text, open)?;
+            numeric_err_payload_literal(arguments.trim())
+        })
+        .collect::<Vec<_>>();
+    payloads.sort();
+    payloads.dedup();
+    payloads
+}
+
+fn numeric_err_payload_literal(arguments: &str) -> Option<String> {
+    if arguments.is_empty() {
+        return None;
+    }
+    let mut token = arguments;
+    let negative = token.starts_with('-');
+    if negative {
+        token = token.trim_start_matches('-');
+    }
+    let compact: String = token.chars().filter(|ch| !ch.is_whitespace()).collect();
+    if compact.is_empty() || compact.contains("::") || compact.contains('(') {
+        return None;
+    }
+    if !numeric_literal_token(&compact) {
+        return None;
+    }
+    Some(if negative {
+        format!("-{compact}")
+    } else {
+        compact
+    })
+}
+
+fn numeric_literal_token(text: &str) -> bool {
+    let (int, rest) = text.split_at(
+        text.find(|ch: char| !(ch.is_ascii_digit() || ch == '_'))
+            .unwrap_or(text.len()),
+    );
+    if int.is_empty() || !int.starts_with(|ch: char| ch.is_ascii_digit()) {
+        return false;
+    }
+    let suffix = match rest.strip_prefix('.') {
+        Some(fraction) => {
+            let digits = fraction
+                .find(|ch: char| !(ch.is_ascii_digit() || ch == '_'))
+                .unwrap_or(fraction.len());
+            if digits == 0 {
+                return false;
+            }
+            &fraction[digits..]
+        }
+        None => rest,
+    };
+    suffix.is_empty()
+        || matches!(
+            suffix,
+            "u8" | "u16"
+                | "u32"
+                | "u64"
+                | "u128"
+                | "usize"
+                | "i8"
+                | "i16"
+                | "i32"
+                | "i64"
+                | "i128"
+                | "isize"
+                | "f32"
+                | "f64"
+        )
+}
+
 pub(in crate::analysis) fn rust_string_literals(text: &str) -> Vec<String> {
     string_literals(text)
 }
