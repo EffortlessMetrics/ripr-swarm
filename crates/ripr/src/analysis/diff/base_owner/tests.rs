@@ -1455,7 +1455,7 @@ fn parallel_declaring_read_matches_serial_read() -> Result<(), String> {
     );
     // Fields from several files at once, so dropping one of these fields from
     // the merge fails here even though serial and parallel share the merge.
-    // The exhaustive destructure in `merge_declaring` guards the rest.
+    // The exhaustive destructure in `merge_part` guards the rest.
     for name in ["plain", "gated", "moved", "inner", "f1", "f2", "f3"] {
         assert!(serial.declared.contains(name), "declared {name}");
     }
@@ -1468,6 +1468,72 @@ fn parallel_declaring_read_matches_serial_read() -> Result<(), String> {
         ModuleDeclarations::read_with(reversed, changed_files(), &omitted, true),
         serial
     );
+    Ok(())
+}
+
+/// #13577: both sides of every changed file are read on a worker pool, and
+/// the reading is the serial one. Each fact below comes from one side of one
+/// file, so skipping a side, reading the wrong text or lines for it, or
+/// keeping only one part loses a name.
+#[test]
+fn parallel_changed_side_read_matches_serial_read() -> Result<(), String> {
+    let sources = [
+        ("mod kept;\nmod gone;\n", "mod kept;\nmod added;\n"),
+        (
+            "#[cfg(unix)]\nuse crate::a::old_name;\npub fn f() {}\n",
+            "#[cfg(unix)]\nuse crate::a::new_name;\npub fn f() {}\n",
+        ),
+        (
+            "pub fn g() {}\n",
+            "pub fn g() {}\ninclude!(env!(\"GENERATED\"));\n",
+        ),
+        (
+            "use crate::paths as core;\npub fn h() {}\n",
+            "pub fn h() {}\n",
+        ),
+    ];
+    let diffs = sources
+        .iter()
+        .map(|(old, new)| changed(old, new).map(|diff| (diff, *new)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let read = |count: usize, parallel: bool| {
+        ModuleDeclarations::read_with(
+            [],
+            diffs
+                .iter()
+                .take(count)
+                .map(|(diff, new)| (diff, Some(*new))),
+            &OmittedGateSources::default(),
+            parallel,
+        )
+    };
+    let serial = read(diffs.len(), false);
+    for name in ["added", "gone"] {
+        assert!(serial.changed.contains(name), "{name}");
+    }
+    assert!(!serial.changed.contains("kept"), "an untouched mod");
+    for name in ["old_name", "new_name"] {
+        assert!(serial.changed_names.contains(name), "{name}");
+    }
+    assert!(serial.changed_retarget, "the added include! is opaque");
+    assert!(serial.changed_binds_sysroot, "the removed use bound core");
+    assert!(!serial.unreadable, "fixture premise: every side parses");
+    assert_eq!(serial, read(diffs.len(), true));
+
+    // An unparseable side is unreadable on both paths.
+    let new = "mod kept;\nmod added {\n";
+    let broken = changed("mod kept;\nmod gone;\n", new)?;
+    let read_broken = |parallel| {
+        ModuleDeclarations::read_with(
+            [],
+            [(&broken, Some(new))],
+            &OmittedGateSources::default(),
+            parallel,
+        )
+    };
+    let serial = read_broken(false);
+    assert!(serial.unreadable && serial.changed.contains("gone"));
+    assert_eq!(serial, read_broken(true));
     Ok(())
 }
 
@@ -1557,9 +1623,12 @@ fn an_enclosing_attribute_gate_stays_linear_in_the_file() -> Result<(), String> 
         let (old, new) = (file("a", items), file("b", items));
         let touched = changed(&old, &new)?;
         let _ = ATTR_GATE_STEPS.with(|steps| steps.replace(0));
-        let modules = ModuleDeclarations::read(
+        // Serial: the step count is per thread.
+        let modules = ModuleDeclarations::read_with(
             [(Path::new("src/lib.rs"), new.as_str())],
             [(&touched, Some(new.as_str()))],
+            &OmittedGateSources::default(),
+            false,
         );
         Ok((modules, ATTR_GATE_STEPS.with(|steps| steps.replace(0))))
     };

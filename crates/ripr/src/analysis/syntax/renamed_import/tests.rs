@@ -1,5 +1,6 @@
 use super::{
-    Alias, aliases_of_fn, rewrite_alias_calls, spells_a_renaming_import, unambiguous_aliases,
+    Alias, aliases_of_fn, may_call_by_name, names_after_as, rewrite_alias_calls,
+    spells_a_renaming_import, unambiguous_aliases,
 };
 use crate::analysis::syntax::name_scope::name_scopes_for_fn;
 use ra_ap_syntax::AstNode as _;
@@ -299,4 +300,69 @@ fn a_body_local_macro_rules_that_may_emit_a_binding_of_the_alias_drops_it() {
     ] {
         assert!(keeps_dt(body), "{body}");
     }
+}
+
+/// What the scope read alone decides: whether some alias of `fn t` on
+/// `line` changes `body`. The text gate must never refuse such a body.
+fn scopes_rewrite(source: &str, line: usize, body: &str) -> Result<bool, String> {
+    let scopes = name_scopes_for_fn(source, line, "t").ok_or("no scopes for t")?;
+    Ok(rewrite_alias_calls(body, &unambiguous_aliases(&scopes)) != body)
+}
+
+fn text_gate_admits(source: &str, body: &str) -> bool {
+    names_after_as(source).is_none_or(|names| names.iter().any(|name| may_call_by_name(body, name)))
+}
+
+#[test]
+fn the_text_gate_admits_every_body_the_scope_read_rewrites() -> Result<(), String> {
+    let imports = [
+        "use crate::pricing::owner as dt;",
+        "use crate::pricing::owner as r#dt;",
+        "use crate::pricing::{other, owner as\tdt};",
+        "use crate::pricing::owner as /* short */ dt;",
+        "use crate::pricing::owner as dt/* short */;",
+        "use crate::pricing::owner as dt\u{85};",
+        "use crate::pricing::owner as d\u{e9}t;",
+    ];
+    let bodies = [
+        "dt(100);",
+        "dt (100);",
+        "dt\n(100);",
+        "dt/* why */(100);",
+        "dt // why\n(100);",
+        "d\u{e9}t(100);",
+        "let s = \"dt(1)\";",
+        "h.dt; let f = dt;",
+        "other(1);",
+    ];
+    let mut rewritten = 0;
+    let mut skipped = 0;
+    for import in imports {
+        for body in bodies {
+            let source = format!("{import}\nfn t() {{\n{body}\n}}\n");
+            let needed = scopes_rewrite(&source, 2, body)?;
+            let admitted = text_gate_admits(&source, body);
+            assert!(admitted || !needed, "{source}");
+            rewritten += usize::from(needed);
+            skipped += usize::from(!admitted);
+        }
+    }
+    // Both answers occur: the gate is neither always open nor never needed.
+    assert!(rewritten >= 15, "{rewritten}");
+    assert!(skipped >= 5, "{skipped}");
+    Ok(())
+}
+
+#[test]
+fn names_after_as_are_whole_words_and_unknown_beside_a_comment() {
+    let names = |source: &str| -> Option<Vec<String>> {
+        names_after_as(source).map(|names| names.iter().map(|name| name.to_string()).collect())
+    };
+    assert_eq!(
+        names("use a::{b as c, d as r#e}; use f as _; x as u8; assert(asx, bias, has_as);"),
+        Some(vec!["c".to_string(), "e".to_string(), "u8".to_string()])
+    );
+    assert_eq!(names("use a::b as /* c */ d;"), None);
+    assert_eq!(names("use a::b as\u{85}d;"), None);
+    assert_eq!(names("use a::b as d\u{e9};"), None);
 }
