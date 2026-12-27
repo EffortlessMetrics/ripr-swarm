@@ -949,6 +949,7 @@ fn an_edit_that_leaves_the_name_alone_keeps_the_credit() -> Result<(), String> {
             "// The rates.\nmod rates; // here\nmod tw;\n\n/// Scales.\npub use rates::{scale};\n"
                 .to_string(),
         ),
+        ("a glob re-export written out by name", &glob, named.clone()),
         (
             "another name in the re-export",
             &named,
