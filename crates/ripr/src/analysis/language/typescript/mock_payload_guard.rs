@@ -42,32 +42,34 @@ pub(crate) enum OwnerRemoval {
 }
 
 impl OwnerRemoval {
-    pub(crate) fn read(
-        owner: &TypeScriptOwner,
-        removed: &[crate::analysis::diff::ChangedLine],
-    ) -> Self {
-        let taken: Vec<_> = removed
+    pub(crate) fn read(owner: &TypeScriptOwner, changed: &ChangedFile) -> Self {
+        // A removed line carries the place where the added lines of its block
+        // start, and a new comment above the owner can start the block.
+        let added = |at: usize| changed.added_lines.iter().any(|line| line.line == at);
+        let mut start = owner.start_line;
+        if added(start) {
+            while start > 1 && added(start - 1) {
+                start -= 1;
+            }
+        }
+        let taken: Vec<_> = changed
+            .removed_lines
             .iter()
             .filter(|line| {
                 let text = line.text.trim();
-                (owner.start_line..=owner.end_line + 1).contains(&line.new_side_line)
+                let comment = text.starts_with("//")
+                    || text.starts_with("/*") && text.find("*/") == Some(text.len() - 2);
+                (start..=owner.end_line + 1).contains(&line.new_side_line)
                     && !text.is_empty()
-                    && !text.starts_with("//")
+                    && !comment
             })
             .collect();
-        // `function f(n, cb) {`, and no more than that: the call itself could
-        // follow on the same line.
-        let is_head = |text: &str| {
-            text.contains(owner.name.as_str())
-                && text.trim_end().ends_with('{')
-                && text.matches('{').count() == text.matches('}').count() + 1
-        };
         match taken.as_slice() {
             [] if owner.start_line < owner.end_line => Self::Nothing,
             [line]
                 if owner.start_line < owner.end_line
-                    && line.new_side_line == owner.start_line
-                    && is_head(&line.text) =>
+                    && line.new_side_line <= owner.start_line
+                    && is_old_head(owner, &line.text) =>
             {
                 Self::Nothing
             }
@@ -75,6 +77,26 @@ impl OwnerRemoval {
             _ => Self::More,
         }
     }
+}
+
+/// `function f(n) {`, and no more than that: a call could follow on the same
+/// line. The parameters it names are the first ones of the new head, so a
+/// callback that is new there does not take the place of another one.
+fn is_old_head(owner: &TypeScriptOwner, text: &str) -> bool {
+    let Some((_, params)) = text.split_once(owner.name.as_str()) else {
+        return false;
+    };
+    let places: Vec<_> = owner
+        .params
+        .iter()
+        .map_while(|name| identifier_offsets(params, name).first().copied())
+        .collect();
+    text.trim_end().ends_with('{')
+        && text.matches('{').count() == text.matches('}').count() + 1
+        && places.is_sorted()
+        && owner.params[places.len()..]
+            .iter()
+            .all(|name| identifier_offsets(params, name).is_empty())
 }
 
 /// The tests whose call of the owner is shown to hand the parameter another
@@ -119,7 +141,21 @@ impl MockCallFacts {
         if self.calls.is_empty() {
             return;
         }
-        if removed == OwnerRemoval::Nothing && old.is_none() {
+        // `// send(n);` can be the old call.
+        let commented_out = |call: &ParameterCall| {
+            let source = owner.source_text.as_deref().unwrap_or_default();
+            let uses = |code: &str| {
+                identifier_offsets(code, &call.parameter)
+                    .into_iter()
+                    .filter(|at| code[at + call.parameter.len()..].starts_with(['(', '.', '?']))
+                    .count()
+            };
+            uses(source) != uses(&ts_mask_literals_and_comments(source))
+        };
+        if removed == OwnerRemoval::Nothing
+            && old.is_none()
+            && !self.calls.iter().any(commented_out)
+        {
             // The old version never called the parameter.
             self.separated = SeparatedTests::All;
         } else if let Some(change) = callback_argument::CallbackChange::read(
@@ -148,8 +184,9 @@ impl MockCallFacts {
     /// `toHaveBeenCalledWith` passes when ANY recorded call matches, so the
     /// changed call must be the only way the owner reaches the parameter:
     /// the parameter appears exactly twice in the owner (its declaration and
-    /// this call), or else only to ask whether it is there (`if (p)`). A second call, `p.call(...)`, an alias, passing `p` on, or
-    /// an inner parameter shadowing it all add a mention and refuse. A loop or
+    /// this call), or else only to ask whether it is there (`if (p)`). A second call,
+    /// `p.call(...)`, an alias, passing `p` on, or an inner parameter
+    /// shadowing it all add a mention and refuse. A loop or
     /// recursion could run the changed call more than once (or never), so
     /// an owner body with either credits nothing. A nested function (arrow,
     /// `function`, method shorthand or class member) refuses too, unless

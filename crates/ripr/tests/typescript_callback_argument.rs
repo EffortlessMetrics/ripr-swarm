@@ -298,6 +298,27 @@ fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String>
     std::fs::write(&path, contents).map_err(|error| format!("write {}: {error}", path.display()))
 }
 
+/// The JSON report of `ripr check` on `change.diff` in `root`.
+fn check(root: &Path) -> Result<Value, String> {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .env("RIPR_CHECK_FINDINGS_BYTES", "0")
+        .args(["check", "--quiet", "--format", "json", "--root"])
+        .arg(root)
+        .arg("--diff")
+        .arg(root.join("change.diff"))
+        .output()
+        .map_err(|error| format!("run ripr: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "ripr check failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("parse ripr check JSON: {error}"))
+}
+
 /// The class of the changed line of every row, or what is wrong with it.
 fn classes(name: &str, rows: &[Row]) -> Result<Vec<String>, String> {
     let root = std::env::temp_dir().join(format!("ripr-ts-callback-{name}-{}", std::process::id()));
@@ -330,23 +351,7 @@ fn classes(name: &str, rows: &[Row]) -> Result<Vec<String>, String> {
         ));
     }
     write_file(root, "change.diff", &diff)?;
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
-        .current_dir(root)
-        .env("RIPR_CHECK_FINDINGS_BYTES", "0")
-        .args(["check", "--quiet", "--format", "json", "--root"])
-        .arg(root)
-        .arg("--diff")
-        .arg(root.join("change.diff"))
-        .output()
-        .map_err(|error| format!("run ripr: {error}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "ripr check failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        ));
-    }
-    let report: Value = serde_json::from_slice(&output.stdout)
-        .map_err(|error| format!("parse ripr check JSON: {error}"))?;
+    let report = check(root)?;
     let findings = report["findings"].as_array().ok_or("no findings")?;
     (0..rows.len())
         .map(|index| {
@@ -390,4 +395,95 @@ fn a_check_that_cannot_see_the_changed_argument_stays_a_gap() -> Result<(), Stri
 #[test]
 fn a_check_that_sees_the_changed_argument_is_credited() -> Result<(), String> {
     assert_all("credit", SEEN, "exposed")
+}
+
+/// Runs `ripr check` on one change of the whole of `src/m.ts`, and returns the
+/// class of the line that calls `send`.
+fn class_of_change(name: &str, old: &str, new: &str, body: &str) -> Result<String, String> {
+    let root = std::env::temp_dir().join(format!("ripr-ts-callback-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&root).map_err(|error| format!("mkdir {}: {error}", root.display()))?;
+    let workspace = Workspace(root);
+    let root = &workspace.0;
+    write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
+    write_file(root, "src/m.ts", &format!("{new}}}\n"))?;
+    write_file(
+        root,
+        "test/m.test.ts",
+        &format!(
+            "import {{ expect, test, vi }} from 'vitest';\nimport {{ f }} from '../src/m';\n\ntest('sends', () => {{\n  {body}\n}});\n"
+        ),
+    )?;
+    let lines = |text: &str, sign: &str| -> String {
+        text.lines().map(|line| format!("{sign}{line}\n")).collect()
+    };
+    let diff = format!(
+        "diff --git a/src/m.ts b/src/m.ts\n--- a/src/m.ts\n+++ b/src/m.ts\n@@ -1,{} +1,{} @@\n{}{} }}\n",
+        old.lines().count() + 1,
+        new.lines().count() + 1,
+        lines(old, "-"),
+        lines(new, "+")
+    );
+    write_file(root, "change.diff", &diff)?;
+    let report = check(root)?;
+    let line = new
+        .lines()
+        .position(|line| line.trim_start().starts_with("send("))
+        .ok_or("no call of send")?;
+    report["findings"]
+        .as_array()
+        .ok_or("no findings")?
+        .iter()
+        .find(|finding| finding["probe"]["line"].as_u64() == Some(line as u64 + 1))
+        .and_then(|finding| Some(finding["classification"].as_str()?.to_string()))
+        .ok_or_else(|| format!("no finding on line {}", line + 1))
+}
+
+/// What else the diff takes out of the function decides whether the old call
+/// is known, also when the block starts with a comment above it.
+#[test]
+fn other_removed_lines_of_the_function_leave_the_old_call_unknown() -> Result<(), String> {
+    let test = "const out = vi.fn(); f(3, out); expect(out).toHaveBeenCalledWith(6);";
+    let head = "export function f(n: number, send: any) {\n";
+    let typed = "/** Sends. */\nexport function f(n: number, send: (x: number) => void) {\n";
+    let rows = [
+        // The call is new.
+        (
+            head.to_string(),
+            format!("{typed}  send(n * 2);\n"),
+            "exposed",
+        ),
+        (
+            "export function f(n: number) {\n".to_string(),
+            format!("{head}  send(n * 2);\n"),
+            "exposed",
+        ),
+        // The call was there in another form, or on another input.
+        (
+            format!("{head}  send(\n    n * 2,\n  );\n"),
+            format!("{typed}  send(n * 2);\n"),
+            "weakly_exposed",
+        ),
+        (
+            format!("{head}  n = n * 2;\n  send(n);\n"),
+            format!("{typed}  send(n * 2);\n"),
+            "weakly_exposed",
+        ),
+        (
+            "export function f(n: number, a: any, send: any) {\n".to_string(),
+            "export function f(n: number, send: any, a: any) {\n  send(n * 2);\n".to_string(),
+            "weakly_exposed",
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (index, (old, new, expected)) in rows.iter().enumerate() {
+        let class = class_of_change(&format!("change{index}"), old, new, test)?;
+        if class != *expected {
+            wrong.push(format!("{old}->\n{new}reads {class}, not {expected}"));
+        }
+    }
+    if wrong.is_empty() {
+        Ok(())
+    } else {
+        Err(wrong.join("\n"))
+    }
 }

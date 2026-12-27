@@ -2045,8 +2045,7 @@ impl TypeScriptAdapter {
                                     .take(2)
                                     .count()
                                     == 1;
-                            context.removed_in_owner =
-                                OwnerRemoval::read(owner, &changed.removed_lines);
+                            context.removed_in_owner = OwnerRemoval::read(owner, changed);
                             context.named_object_sites = named_object_calls::sites_for(
                                 &named_object_sites,
                                 owner,

@@ -13,8 +13,10 @@ code = [
 [[extend]]
 id = "RIPR-SPEC-0247"
 tests = [
+  "crates/ripr/tests/typescript_callback_argument.rs::other_removed_lines_of_the_function_leave_the_old_call_unknown",
   "crates/ripr/tests/typescript_callback_argument.rs::a_check_that_sees_the_changed_argument_is_credited",
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/callback_argument.rs::CallbackChange::is_separated_by",
+  "crates/ripr/src/analysis/language/typescript/mock_payload_guard.rs::OwnerRemoval::read",
 ]

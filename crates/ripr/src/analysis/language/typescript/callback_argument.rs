@@ -560,20 +560,11 @@ fn keeps_its_input(source: &str, name: &str) -> bool {
         && uses.iter().all(|at| {
             let before = code[..*at].trim_end();
             let after = code[at + name.len()..].trim_start();
-            let operator: String = after
-                .chars()
-                .take_while(|ch| "=+-*/%&|^<>?!".contains(*ch))
-                .collect();
-            let writes = operator == "++"
-                || operator == "--"
-                || operator.ends_with('=')
-                    && !matches!(operator.as_str(), "==" | "===" | "!=" | "!==" | "<=" | ">=")
-                || before.ends_with("++")
-                || before.ends_with("--");
+            let writes = is_write(after) || before.ends_with("++") || before.ends_with("--");
             let declares = ["const", "let", "var", "function", "class", "catch ("]
                 .iter()
                 .any(|keyword| before.ends_with(keyword))
-                || operator.starts_with("=>")
+                || after.starts_with("=>")
                 // `const { name } = o`, `[a, name, b] = list`
                 || patterns
                     && before.ends_with(['{', '[', ',', ':'])
@@ -586,17 +577,29 @@ fn keeps_its_input(source: &str, name: &str) -> bool {
 /// `(n as any) = 0`, `(n)++`.
 fn writes_a_group(code: &str) -> bool {
     let compact: String = code.split_whitespace().collect();
-    ["++(", "--(", ")++", ")--"]
+    compact.contains("++(")
+        || compact.contains("--(")
+        || compact
+            .match_indices(')')
+            .any(|(at, _)| is_write(&compact[at + 1..]))
+}
+
+/// Whether `after`, the code behind a target, writes it: `= 0`, `+= 1`, `++`,
+/// and `! = 0` behind a non-null assertion.
+fn is_write(after: &str) -> bool {
+    let after = match after.strip_prefix('!') {
+        Some(rest) if !rest.starts_with('=') => rest.trim_start(),
+        _ => after,
+    };
+    let assigned = ["**", "<<", ">>>", ">>", "&&", "||", "??"]
         .iter()
-        .any(|text| compact.contains(text))
-        || compact.match_indices(')').any(|(at, _)| {
-            let operator: String = compact[at + 1..]
-                .chars()
-                .take_while(|ch| "=+-*/%&|^<>?!".contains(*ch))
-                .collect();
-            operator.ends_with('=')
-                && !matches!(operator.as_str(), "==" | "===" | "!=" | "!==" | "<=" | ">=")
-        })
+        .chain(&["+", "-", "*", "/", "%", "&", "|", "^"])
+        .find_map(|operator| after.strip_prefix(operator))
+        .map_or_else(
+            || after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>"),
+            |rest| rest.starts_with('='),
+        );
+    assigned || after.starts_with("++") || after.starts_with("--")
 }
 
 /// Whether masked `code` binds or assigns a list or object pattern somewhere.
