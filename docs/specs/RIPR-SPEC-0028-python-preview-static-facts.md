@@ -3115,7 +3115,7 @@ before:
   `**kwargs` and only literal defaults. Its class is the only one of its name
   and has no decorator but `pytest.mark`, and neither it nor a base of this file
   spells `__dict__`, `__getattribute__` or `vars(` or takes a keyword such as
-  `metaclass=`, nor is a base a name the module assigns; a base class in another
+  `metaclass=`, nor is a base a name the module assigns or a call of its function; a base class in another
   file that replaces its methods is not seen. A test that a class of another file
   inherits keeps its `self.` calls, since that class may define the method
   again. The file defines the name once, and

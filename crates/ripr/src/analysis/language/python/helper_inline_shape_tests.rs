@@ -524,6 +524,16 @@ fn what_surrounds_a_call_is_read_before_it_is_replaced() -> Result<(), String> {
         ),
         (format!("{fake}\n\nBase = Fake\n"), "self.verify(0)"),
         (
+            format!(
+                "{fake}\n\ndef pick():\n    return Fake\n\n\nclass Base(pick()):\n    size = 0\n"
+            ),
+            "self.verify(0)",
+        ),
+        (
+            format!("{fake}\n\nBase = object\n\n\ndef pick():\n    global Base\n    Base = Fake\n"),
+            "self.verify(0)",
+        ),
+        (
             format!("{fake}\n\nmatch 1:\n    case _:\n        Base = Fake\n"),
             "self.verify(0)",
         ),

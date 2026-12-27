@@ -124,13 +124,10 @@ pub(super) fn collect_helpers(source: &str, body: &[Stmt]) -> Helpers {
             {
                 finders.insert(class.name.to_string());
             }
-        } else if !matches!(
-            stmt,
-            Stmt::Import(_)
-                | Stmt::ImportFrom(_)
-                | Stmt::FunctionDef(_)
-                | Stmt::AsyncFunctionDef(_)
-        ) {
+        } else if let Stmt::FunctionDef(function) = stmt {
+            // `class TestTotal(pick()):`
+            finders.insert(function.name.to_string());
+        } else if !matches!(stmt, Stmt::Import(_) | Stmt::ImportFrom(_)) {
             // A name the module computes (`Base = Fake`) may be any class.
             match super::names_bound_by(std::slice::from_ref(stmt)) {
                 Some(names) => finders.extend(names),
@@ -138,6 +135,9 @@ pub(super) fn collect_helpers(source: &str, body: &[Stmt]) -> Helpers {
             }
         }
     }
+    let mut declared = Vec::new();
+    collect_global_declarations(body, &mut declared);
+    finders.extend(declared);
     if unread {
         finders.extend(bases.values().flatten().cloned());
     }
