@@ -1,0 +1,18 @@
+# RIPR-SPEC-0260: an earlier exit in any statement form (#20142).
+[[extend]]
+id = "RIPR-SPEC-0260"
+tests = [
+  "crates/ripr/src/analysis/language/python/guard_activation/earlier_exit_tests.rs::an_earlier_exit_an_input_takes_withholds_credit_and_names_the_input",
+  "crates/ripr/src/analysis/language/python/guard_activation/earlier_exit_tests.rs::an_input_that_gets_past_the_earlier_exit_keeps_credit",
+  "crates/ripr/src/analysis/language/python/guard_activation/earlier_exit_tests.rs::an_exit_every_input_takes_names_no_input",
+  "crates/ripr/src/analysis/language/python/guard_activation/earlier_exit_tests.rs::a_try_statement_exit_is_read_only_when_the_body_raises",
+  "crates/ripr/src/analysis/language/python/guard_activation/earlier_exit_tests.rs::an_exit_no_input_is_shown_to_pass_is_not_exposed",
+  "crates/ripr/src/analysis/language/python/guard_activation/earlier_exit_tests.rs::an_exit_beside_the_changed_line_keeps_credit",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/guard_activation/earlier_exits.rs",
+]
+fixtures = [
+  "fixtures/python_earlier_loop_return_takes_the_input",
+  "fixtures/python_earlier_loop_return_empty_input",
+]

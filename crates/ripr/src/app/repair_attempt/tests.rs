@@ -888,6 +888,58 @@ fn manifest_write_is_atomic_and_round_trips() -> Result<(), String> {
     Ok(())
 }
 
+/// #20775: the before commitment is written ahead of the manifest. A
+/// failed (or interrupted) commitment write leaves no manifest, so the
+/// inventory never holds a row missing its commitment, which made every
+/// later `ripr continue` refuse.
+#[test]
+fn a_failed_commitment_write_leaves_no_manifest() -> Result<(), String> {
+    let root = test_root("commitment-first")?;
+    let manifest = sample_manifest(&root)?;
+    let store = prepared_store(&root)?;
+    let directory = store.attempt_directory(&manifest.repair_attempt_id);
+    // A directory where the commitment file goes makes its read fail.
+    std::fs::create_dir_all(directory.join(REPAIR_ATTEMPT_COMMITMENT))
+        .map_err(|error| format!("plant commitment directory failed: {error}"))?;
+    let written = write_repair_attempt_manifest(&store, &manifest);
+    let manifest_left = directory.join(REPAIR_ATTEMPT_MANIFEST).exists();
+    let inventory = inventory_repair_attempts_in(&store)?;
+    std::fs::remove_dir_all(&root)
+        .map_err(|error| format!("remove {} failed: {error}", root.display()))?;
+    if written.is_ok() {
+        return Err("the manifest write must refuse an unreadable commitment".to_string());
+    }
+    if manifest_left {
+        return Err("a manifest was published without its commitment".to_string());
+    }
+    if !inventory.is_empty() {
+        return Err(format!(
+            "a commitment-only directory must stay out of the inventory, got {inventory:?}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_written_awaiting_attempt_carries_its_commitment() -> Result<(), String> {
+    let root = test_root("commitment-written")?;
+    let manifest = sample_manifest(&root)?;
+    let store = prepared_store(&root)?;
+    write_repair_attempt_manifest(&store, &manifest)?;
+    let directory = store.attempt_directory(&manifest.repair_attempt_id);
+    let commitment = std::fs::read_to_string(directory.join(REPAIR_ATTEMPT_COMMITMENT));
+    let manifest_present = directory.join(REPAIR_ATTEMPT_MANIFEST).is_file();
+    std::fs::remove_dir_all(&root)
+        .map_err(|error| format!("remove {} failed: {error}", root.display()))?;
+    let commitment = commitment.map_err(|error| format!("read commitment failed: {error}"))?;
+    if !manifest_present || commitment.trim() != sha256_bytes(&manifest_before_bytes(&manifest)?) {
+        return Err(
+            "an awaiting attempt must hold its manifest and matching commitment".to_string(),
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn staged_artifacts_are_isolated_and_digest_bound() -> Result<(), String> {
     let root = test_root("artifacts")?;
@@ -2522,6 +2574,37 @@ fn race_two_finishes_at(root: &Path, label: &str) -> Result<RaceOutcome, String>
 
 /// A commit attempted while another holder owns the attempt lock is
 /// refused as contention without touching the manifest (#5287).
+/// The lock is opened for writing inside the repository's `target/`, so a link
+/// planted at its name must not create or open the file it points at.
+#[cfg(unix)]
+#[test]
+fn manifest_commit_lock_does_not_follow_a_link() -> Result<(), String> {
+    let root = test_repo_root("commit-lock-link")?;
+    let prepared = prepare_sample_attempt(&root, "seam:sample", "commit-lock-link")?;
+    let attempt_id = prepared.manifest.repair_attempt_id.clone();
+    let (_store, manifest_path, _manifest) = open_attempt(&root, None, &attempt_id)?;
+    let attempt_dir = manifest_path
+        .parent()
+        .ok_or_else(|| "manifest path has no parent".to_string())?;
+    let outside = root.join("linked-elsewhere");
+    let link = attempt_dir.join(super::REPAIR_ATTEMPT_COMMIT_LOCK);
+    std::os::unix::fs::symlink(&outside, &link)
+        .map_err(|error| format!("link {} failed: {error}", link.display()))?;
+    let refused = lock_manifest_for_commit(attempt_dir, &attempt_id).is_err();
+    let created = outside.exists();
+    std::fs::remove_file(&link)
+        .map_err(|error| format!("remove {} failed: {error}", link.display()))?;
+    let regular = lock_manifest_for_commit(attempt_dir, &attempt_id).map(|_| ());
+    std::fs::remove_dir_all(&root)
+        .map_err(|error| format!("remove {} failed: {error}", root.display()))?;
+    if !refused || created {
+        return Err(format!(
+            "lock through a link: refused {refused}, target created {created}"
+        ));
+    }
+    regular
+}
+
 #[test]
 fn manifest_commit_under_a_held_lock_is_refused_as_contention() -> Result<(), String> {
     let root = test_repo_root("commit-contention")?;

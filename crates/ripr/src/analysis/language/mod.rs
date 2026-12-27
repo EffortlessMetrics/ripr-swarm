@@ -21,6 +21,8 @@
 //! per RIPR-SPEC-0027 and RIPR-SPEC-0028.
 
 pub(crate) mod adapter;
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+mod first_test;
 mod id;
 #[cfg(feature = "lang-perl")]
 mod perl;
@@ -37,6 +39,8 @@ pub(in crate::analysis) use rust::oracles::apply_complete_proximity_macro_limit;
 pub(crate) use rust::{producer_gap_names_seam_shape, rust_gap_id_for_seam_shape};
 #[cfg(feature = "lang-typescript")]
 mod typescript;
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+mod unparsed_test_files;
 #[cfg(all(test, feature = "lang-typescript"))]
 pub(crate) use typescript::{
     BUN_ARRAY_BUFFER_COPY_TO_UNSHARED_BRIDGE_PROFILE, BUN_BLOB_ARRAY_BUFFER_BRIDGE_PROFILE,
@@ -93,8 +97,8 @@ pub use rust::{
 pub(crate) use typescript::TypeScriptAdapter;
 #[cfg(feature = "lang-typescript")]
 pub(crate) use typescript::{
-    TsPackageConfidence, detect_framework_for_root, file_has_node_test_registration, is_test_file,
-    resolve_package_discovery, verify_command_for_test_file,
+    TsPackageConfidence, detect_framework_for_root, file_has_node_test_registration,
+    file_names_node_test, is_test_file, resolve_package_discovery, verify_command_for_test_file,
 };
 
 #[cfg(test)]

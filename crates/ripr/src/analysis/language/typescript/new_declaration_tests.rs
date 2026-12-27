@@ -330,10 +330,11 @@ fn wrapped_signature_of_a_new_function_is_not_probed() -> Result<(), String> {
     Ok(())
 }
 
-/// A default value anywhere in the wrapped signature is behavior a test can
-/// discriminate, so the header fails closed and its lines keep their probes.
+/// A default value in the wrapped signature is behavior a test can
+/// discriminate, so its line keeps its probe. The other lines hold none
+/// (vite's `function svg(` with `attrs = {},`, #21212).
 #[test]
-fn wrapped_signature_with_a_default_value_keeps_probes() -> Result<(), String> {
+fn wrapped_signature_with_a_default_value_keeps_the_probe_of_that_line() -> Result<(), String> {
     let source = WRAPPED_TS.replacen("  years: number,", "  years = 3,", 1);
     let findings = analyze(
         "wrapped-default",
@@ -341,8 +342,34 @@ fn wrapped_signature_with_a_default_value_keeps_probes() -> Result<(), String> {
         &[1, 2, 3, 4, 5, 6, 7, 8, 9],
         Vec::new(),
     )?;
-    assert_eq!(classes_on(&findings, 3).len(), 1, "{findings:?}");
-    assert_eq!(classes_on(&findings, 1).len(), 1, "{findings:?}");
+    for (header_line, probes) in [(1, 0), (2, 0), (3, 1), (4, 0)] {
+        assert_eq!(
+            classes_on(&findings, header_line).len(),
+            probes,
+            "line {header_line}: {findings:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A default that spans lines cannot be told from the parameters around it,
+/// so every header line keeps its probe.
+#[test]
+fn wrapped_signature_with_a_wrapped_default_value_keeps_probes() -> Result<(), String> {
+    let source = "export function f(\n  a: number,\n  b = [\n    1,\n  ],\n): number {\n  return a + b[0];\n}\n";
+    assert_eq!(
+        probed_lines("wrapped-long-default", source)?,
+        [1, 2, 3, 4, 6, 7]
+    );
+    Ok(())
+}
+
+/// An `@` in a comment line is no decorator (remeda's
+/// `// eslint-disable-next-line @typescript-eslint/...`, #21212).
+#[test]
+fn a_comment_line_in_a_wrapped_signature_does_not_keep_probes() -> Result<(), String> {
+    let source = "function part(\n  // eslint-disable-next-line @scope/rule -- (kept\n  a: number,\n  b: number,\n): number {\n  return a + b;\n}\n";
+    assert_eq!(probed_lines("wrapped-comment", source)?, [6]);
     Ok(())
 }
 
