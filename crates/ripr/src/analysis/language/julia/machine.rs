@@ -396,7 +396,18 @@ impl<'a> Machine<'a> {
                         None => Val::Unknown,
                     },
                     ("!", _, Some(value)) => Val::Bool(!value),
-                    ("-", Some(Num::Int(value)), _) => self.negated(&inner_value, Num::Int(-value)),
+                    ("-", Some(Num::Int(value)), _) => {
+                        // The lowest fixed-width value has no negation, and an
+                        // unsigned one wraps.
+                        let ty = inner_value.ty().unwrap_or_else(|| Ty::of("?"));
+                        match value.checked_neg().filter(|v| value::fits(&ty.name, *v)) {
+                            Some(value) => self.negated(&inner_value, Num::Int(value)),
+                            None => match inner_value.trace() {
+                                Some((id, carry)) => Val::Typed(ty).traced(id, carry),
+                                None => Val::Typed(ty),
+                            },
+                        }
+                    }
                     ("-", Some(Num::Float(value)), _) => {
                         self.negated(&inner_value, Num::Float(-value))
                     }
@@ -586,7 +597,7 @@ impl<'a> Machine<'a> {
         }
         let found = match (base.plain(), args.as_slice()) {
             (Val::Vector(items) | Val::Tuple(items), [index]) => match index.num() {
-                Some(Num::Int(at)) => usize::try_from(at - 1)
+                Some(Num::Int(at)) => usize::try_from(at.saturating_sub(1))
                     .ok()
                     .and_then(|at| items.get(at).cloned())
                     .unwrap_or(Val::Unknown),

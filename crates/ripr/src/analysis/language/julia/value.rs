@@ -135,7 +135,7 @@ impl Val {
         match self.plain() {
             Val::Tuple(items) | Val::Vector(items) if items.len() <= limit => Some(items.clone()),
             Val::Range(first, last) => {
-                let count = usize::try_from((last - first + 1).max(0)).ok()?;
+                let count = range_len(*first, *last)?;
                 (count <= limit).then(|| {
                     (*first..=*last)
                         .map(|v| Val::Num(Ty::of("Int64"), Num::Int(v)))
@@ -409,14 +409,44 @@ pub(super) fn convert(ty: &Ty, value: &Val) -> Val {
             },
             _ => Val::Typed(ty.clone()),
         },
-        (None, true, Some(Num::Int(value))) => Val::Num(ty.clone(), Num::Int(value)),
+        (None, true, Some(Num::Int(value))) if fits(&ty.name, value) => {
+            Val::Num(ty.clone(), Num::Int(value))
+        }
         (None, true, Some(Num::Float(value)))
-            if value.fract().abs() <= 0.0 && value.abs() < 1e15 =>
+            if value.fract().abs() <= 0.0
+                && value.abs() < 1e15
+                && fits(&ty.name, value as i128) =>
         {
             Val::Num(ty.clone(), Num::Int(value as i128))
         }
         _ => Val::Typed(ty.clone()),
     }
+}
+
+/// Whether an integer type can hold a value without wrapping.
+pub(super) fn fits(name: &str, value: i128) -> bool {
+    match name {
+        "Bool" => (0..=1).contains(&value),
+        "Int8" => i8::try_from(value).is_ok(),
+        "Int16" => i16::try_from(value).is_ok(),
+        "Int32" => i32::try_from(value).is_ok(),
+        "UInt8" => u8::try_from(value).is_ok(),
+        "UInt16" => u16::try_from(value).is_ok(),
+        "UInt32" => u32::try_from(value).is_ok(),
+        "UInt64" | "UInt" => u64::try_from(value).is_ok(),
+        "UInt128" => value >= 0,
+        "Int128" | "BigInt" => true,
+        _ => i64::try_from(value).is_ok(),
+    }
+}
+
+/// Number of elements in `first:last`, when it can be counted.
+fn range_len(first: i128, last: i128) -> Option<usize> {
+    if last < first {
+        return Some(0);
+    }
+    let count = last.checked_sub(first)?.checked_add(1)?;
+    usize::try_from(count).ok()
 }
 
 /// `a op b` on numbers. `None` when the operator is not modelled.
@@ -452,8 +482,7 @@ pub(super) fn arithmetic(op: &str, a: &Val, b: &Val) -> Option<Val> {
                 _ => u32::try_from(y).ok().and_then(|y| x.checked_pow(y)),
             };
             // Fixed-width integers wrap; do not guess past their range.
-            let fits = |value: &i128| ty.name == "BigInt" || i64::try_from(*value).is_ok();
-            value.filter(fits).map(Num::Int)
+            value.filter(|value| fits(&ty.name, *value)).map(Num::Int)
         }
         _ => {
             let (x, y) = (x.float(), y.float());
@@ -585,7 +614,7 @@ pub(super) fn builtin(name: &str, args: &[Val]) -> Val {
         },
         ("length", 1) => match one.map(Val::plain) {
             Some(Val::Vector(items) | Val::Tuple(items)) => int(items.len()),
-            Some(Val::Range(a, b)) => usize::try_from((b - a + 1).max(0)).map_or(Val::Unknown, int),
+            Some(Val::Range(a, b)) => range_len(*a, *b).map_or(Val::Unknown, int),
             Some(_) => Val::Typed(Ty::of("Int64")),
             None => Val::Unknown,
         },

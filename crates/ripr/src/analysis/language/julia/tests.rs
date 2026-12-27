@@ -502,3 +502,26 @@ fn shapes_other_julia_parsers_misread_are_read_correctly() -> Result<(), String>
     with_verdict(source, "@test m(1, 2) ≈ 2.0 atol=1e-3", Verdict::Exposed)?;
     Ok(())
 }
+
+#[test]
+fn numbers_at_the_edge_of_their_type_are_not_guessed() {
+    use super::types::Ty;
+    use super::value::{self, Num, Val};
+    let num = |ty: &str, value: i128| Val::Num(Ty::of(ty), Num::Int(value));
+    // `UInt8(200) + UInt8(100)` is 44 in Julia, not 300.
+    let sum = value::arithmetic("+", &num("UInt8", 200), &num("UInt8", 100));
+    assert!(matches!(sum, Some(Val::Typed(_))));
+    assert!(matches!(
+        value::convert(&Ty::of("UInt8"), &num("Int64", -1)),
+        Val::Typed(_)
+    ));
+    assert!(matches!(
+        value::convert(&Ty::of("UInt8"), &num("Int64", 7)),
+        Val::Num(..)
+    ));
+    // A range too long to count is neither listed nor measured.
+    let all = Val::Range(i128::MIN, i128::MAX);
+    assert!(all.items(8).is_none());
+    assert!(matches!(value::builtin("length", &[all]), Val::Unknown));
+    assert_eq!(Val::Range(3, 2).items(8).map(|items| items.len()), Some(0));
+}

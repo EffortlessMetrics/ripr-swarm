@@ -218,7 +218,7 @@ fn edited(line: &str, before: Option<&str>, start: usize) -> Span {
         .take_while(same)
         .map(|(c, _)| c.len_utf8())
         .sum();
-    let room = line.len().min(before.len()) - head.min(line.len().min(before.len()));
+    let room = line.len().min(before.len()) - head;
     let mut tail = 0;
     for (a, b) in line.chars().rev().zip(before.chars().rev()) {
         if a != b || tail + a.len_utf8() > room {
@@ -1042,7 +1042,11 @@ fn suggest(id: usize, evidence: &Evidence<'_>, machine: &Machine<'_>) -> Suggest
         let near: Vec<Num> = values
             .iter()
             .flat_map(|v| match v {
-                Num::Int(v) => vec![Num::Int(v + 1), Num::Int(v - 1), Num::Int(-v)],
+                Num::Int(v) => [v.checked_add(1), v.checked_sub(1), v.checked_neg()]
+                    .into_iter()
+                    .flatten()
+                    .map(Num::Int)
+                    .collect(),
                 Num::Float(v) => vec![Num::Float(-v)],
             })
             .collect();

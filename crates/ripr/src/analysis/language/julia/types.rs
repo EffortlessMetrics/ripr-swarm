@@ -165,7 +165,7 @@ impl SourceIndex {
                 let Some(base) = base_name(base) else {
                     return Tri::Unknown;
                 };
-                self.accepts_curly(arg, &base, params, vars, fuel)
+                self.accepts_applied(arg, &base, params, vars, fuel)
             }
             _ => Tri::Unknown,
         }
@@ -212,7 +212,7 @@ impl SourceIndex {
         self.below(&arg.name, name)
     }
 
-    fn accepts_curly(
+    fn accepts_applied(
         &self,
         arg: &Ty,
         base: &str,
