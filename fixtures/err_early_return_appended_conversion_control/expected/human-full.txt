@@ -1,0 +1,177 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/err_early_return_appended_conversion_control/input
+
+Summary: 5 changed behavior(s) checked: 0 exposed, 4 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 1 infection_unknown, 0 propagation_unknown, 0 static_unknown; 5 of 5 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 4 changed line(s), 3 candidate line(s), 5 changed behavior(s) checked, 5 finding(s)
+
+Shared evidence and guidance
+  E1 [findings 2, 3, 4, 5]: reach yes: Related tests appear to reach parse_amount: a_leading_minus_is_refused_at_zero
+  E2 [findings 2, 3, 4, 5]: infection yes: Reachable tests can plausibly activate this changed behavior
+  E3 [findings 2, 3]: propagation yes: Complete propagation witness reaches error variant: Result::Err(AmountError::Negative)
+  E4 [findings 2, 3, 4, 5]: observation yes: A related test observes a value or effect near the changed behavior
+  E5 [findings 2, 3, 4, 5]: discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression
+  E6 [findings 2, 3]: local flow reaches error variant: Result::Err(AmountError::Negative) (line 9)
+  E7 [findings 2, 3, 4, 5]: related test tests/amount.rs:4 a_leading_minus_is_refused_at_zero uses strong exact error variant oracle: assert_eq!(parse_amount("-1"), Err(AmountError::Negative(0))); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
+  E8 [findings 2, 3, 4, 5]: source assertion argument value 0 at line 5
+  E9 [findings 2, 3, 4, 5]: source enum variant value AmountError::Negative at line 5
+  E10 [findings 2, 3, 4, 5]: source function argument value text = "-1" at line 5
+  N1 [findings 4, 5]: Typed static limitation (wrapper_error_binding_unresolved): ripr cannot statically establish that this boxed wrapper conversion carries the callee's error variant, so an existing exact downcast witness is not statically creditable. Verify via real mutation testing or deeper conversion modeling
+
+Finding 1: WARNING ./src/lib.rs:8
+  id: probe:src_lib.rs:predicate:e99cf1f0
+Changed
+  after:  text.starts_with('-')
+Change type
+  a condition or comparison changed
+  family: predicate
+  delta:  control (changes which code path runs)
+  owner:  src/lib.rs::parse_amount
+  gap id (for scripts): gap:rust:src/lib.rs:parse_amount:predicate_boundary:predicate:text.starts_with_lit2d
+Static exposure
+  infection_unknown (warning, confidence 0.66)
+Evidence
+  - reach yes: Related tests appear to reach parse_amount: a_leading_minus_is_refused_at_zero
+  - infection unknown: The only literals ripr reads in related tests are numeric literals [0], which ripr does not compare with the changed char boundary ['-']; activation/infection is unknown
+  - propagation yes: Changed behavior appears to influence error variant: Result::Err(AmountError::Negative)
+  - observation yes: A related test observes a value or effect near the changed behavior
+  - discriminator not established (infection_unknown); related oracle: Strong oracle found: exact error variant assertion
+  - local flow reaches error variant: Result::Err(AmountError::Negative) (line 9)
+  - related test tests/amount.rs:4 a_leading_minus_is_refused_at_zero uses strong exact error variant oracle: assert_eq!(parse_amount("-1"), Err(AmountError::Negative(0)));
+  - source assertion argument value 0 at line 5
+  - source enum variant value AmountError::Negative at line 5
+  - source function argument value text = "-1" at line 5
+Weakness
+  - No detected boundary input for the changed predicate
+  - The only literals ripr reads in related tests are numeric literals [0], which ripr does not compare with the changed char boundary ['-']; activation/infection is unknown
+Stop reasons:
+  - ripr could not tell whether a test input reaches a value that makes the change matter (infection_evidence_unknown)
+    Next: Add a test input that reaches the changed value, such as a boundary value, then assert on the result.
+Next step
+  - Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see which side of the changed condition they exercise, then name an input that would exercise the other side. ripr.toml does not support fixture/builder value mappings. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/err_early_return_appended_conversion_control/input --diff <cwd>/fixtures/err_early_return_appended_conversion_control/diff.patch --mode fast probe:src_lib.rs:predicate:e99cf1f0
+  ripr context --root <cwd>/fixtures/err_early_return_appended_conversion_control/input --diff <cwd>/fixtures/err_early_return_appended_conversion_control/diff.patch --mode fast --at probe:src_lib.rs:predicate:e99cf1f0
+
+Finding 2: WARNING ./src/lib.rs:9
+  id: probe:src_lib.rs:error_path:7a992e1d
+Changed
+  after:  return Err(AmountError::Negative(0))
+Change type
+  error handling changed
+  family: error_path
+  delta:  value (changes a computed value)
+  owner:  src/lib.rs::parse_amount
+  gap id (for scripts): gap:rust:src/lib.rs:parse_amount:error_variant:error_path:err_amounterror_negative_0
+Static exposure
+  weakly_exposed (warning, confidence 0.92)
+Evidence
+  shared evidence: E1, E2, E3, E4, E5, E6, E7, E8, E9, E10
+Weakness
+  - No exact error variant discriminator was detected
+Next step
+  - Assert the exact error variant or payload instead of only is_err()
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/err_early_return_appended_conversion_control/input --diff <cwd>/fixtures/err_early_return_appended_conversion_control/diff.patch --mode fast probe:src_lib.rs:error_path:7a992e1d
+  ripr context --root <cwd>/fixtures/err_early_return_appended_conversion_control/input --diff <cwd>/fixtures/err_early_return_appended_conversion_control/diff.patch --mode fast --at probe:src_lib.rs:error_path:7a992e1d
+
+Finding 3: WARNING ./src/lib.rs:9
+  id: probe:src_lib.rs:return_value:396422e4
+Changed
+  after:  return Err(AmountError::Negative(0))
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  src/lib.rs::parse_amount
+  gap id (for scripts): gap:rust:src/lib.rs:parse_amount:return_value:return_value:err_amounterror_negative_0
+Static exposure
+  weakly_exposed (warning, confidence 0.92)
+Evidence
+  shared evidence: E1, E2, E3, E4, E5, E6, E7, E8, E9, E10
+Weakness
+  - No strong discriminator was detected
+Next step
+  - Add a test input that reaches the changed error path and assert the exact error variant it returns
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/err_early_return_appended_conversion_control/input --diff <cwd>/fixtures/err_early_return_appended_conversion_control/diff.patch --mode fast probe:src_lib.rs:return_value:396422e4
+  ripr context --root <cwd>/fixtures/err_early_return_appended_conversion_control/input --diff <cwd>/fixtures/err_early_return_appended_conversion_control/diff.patch --mode fast --at probe:src_lib.rs:return_value:396422e4
+
+Finding 4: WARNING ./src/lib.rs:13
+  id: probe:src_lib.rs:error_path:d16c7ff6
+Changed
+  after:  .map_err(|_| AmountError::NotANumber)
+Change type
+  error handling changed
+  family: error_path
+  delta:  value (changes a computed value)
+  owner:  src/lib.rs::parse_amount
+Static exposure
+  weakly_exposed (warning, confidence 0.66)
+Evidence
+  shared evidence: E1, E2
+  - propagation weak: No complete owner-bound propagation witness found for error variant: .map_err(|_| AmountError::NotANumber)
+  shared evidence: E4, E5
+  - local flow reaches error variant: .map_err(|_| AmountError::NotANumber) (line 13)
+  shared evidence: E7, E8, E9, E10
+Weakness
+  - Typed static limitation (wrapper_error_binding_unresolved): the wrapper error conversion's variant binding is not statically established
+Static limitation
+  wrapper_error_binding_unresolved — The changed line converts a callee's error through a boxed wrapper (`map_err(Into::into)`), so whether the wrapper faithfully carries the callee's error variant is not statically established; ripr cannot credit a downcast witness to this conversion.
+  Next: Assert the specific error variant the callee returns (`matches!` or a `match` arm), not only that an error occurred.
+Limitation detail
+  last established edge: changed wrapper conversion maps the converted callee's error into the boxed error channel
+  first unresolved edge: whether `Into`/`From` through `Box<dyn Error>` carries the callee's error variant to the wrapper's callers
+  analyzer route: analysis/wrapper-error-binding
+  non-claim: named analyzer limitation only; ripr does not confirm coverage or prescribe a repair test
+Next step
+  shared guidance: N1
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/err_early_return_appended_conversion_control/input --diff <cwd>/fixtures/err_early_return_appended_conversion_control/diff.patch --mode fast probe:src_lib.rs:error_path:d16c7ff6
+  ripr context --root <cwd>/fixtures/err_early_return_appended_conversion_control/input --diff <cwd>/fixtures/err_early_return_appended_conversion_control/diff.patch --mode fast --at probe:src_lib.rs:error_path:d16c7ff6
+
+Finding 5: WARNING ./src/lib.rs:13
+  id: probe:src_lib.rs:return_value:f2753287
+Changed
+  after:  .map_err(|_| AmountError::NotANumber)
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  src/lib.rs::parse_amount
+Static exposure
+  weakly_exposed (warning, confidence 0.66)
+Evidence
+  shared evidence: E1, E2
+  - propagation weak: No complete owner-bound propagation witness found for returned value: .map_err(|_| AmountError::NotANumber)
+  shared evidence: E4, E5
+  - local flow reaches returned value: .map_err(|_| AmountError::NotANumber) (line 13)
+  shared evidence: E7, E8, E9, E10
+Weakness
+  - Typed static limitation (wrapper_error_binding_unresolved): the wrapper error conversion's variant binding is not statically established
+Static limitation
+  wrapper_error_binding_unresolved — The changed line converts a callee's error through a boxed wrapper (`map_err(Into::into)`), so whether the wrapper faithfully carries the callee's error variant is not statically established; ripr cannot credit a downcast witness to this conversion.
+  Next: Assert the specific error variant the callee returns (`matches!` or a `match` arm), not only that an error occurred.
+Limitation detail
+  last established edge: changed wrapper conversion maps the converted callee's error into the boxed error channel
+  first unresolved edge: whether `Into`/`From` through `Box<dyn Error>` carries the callee's error variant to the wrapper's callers
+  analyzer route: analysis/wrapper-error-binding
+  non-claim: named analyzer limitation only; ripr does not confirm coverage or prescribe a repair test
+Next step
+  shared guidance: N1
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/err_early_return_appended_conversion_control/input --diff <cwd>/fixtures/err_early_return_appended_conversion_control/diff.patch --mode fast probe:src_lib.rs:return_value:f2753287
+  ripr context --root <cwd>/fixtures/err_early_return_appended_conversion_control/input --diff <cwd>/fixtures/err_early_return_appended_conversion_control/diff.patch --mode fast --at probe:src_lib.rs:return_value:f2753287

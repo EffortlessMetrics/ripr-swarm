@@ -753,6 +753,14 @@ fn scopes_around_fn(
                     // every other binding shadows to the end of the function.
                     let end_line =
                         closure_param_body_end(&pattern, line_index).filter(|end| *end >= line);
+                    // A `let` binding is in scope only after its statement:
+                    // `let owner = owner(..);` still calls the function in
+                    // its initializer (#20199).
+                    let line = end_line
+                        .is_none()
+                        .then(|| let_binding_scope_start(&pattern, line_index))
+                        .flatten()
+                        .unwrap_or(line);
                     let closure_fn_arity = end_line
                         .is_some()
                         .then(|| closure_param_fn_arity(&pattern))
@@ -1110,6 +1118,43 @@ fn closure_param_body_end(pattern: &ast::IdentPat, line_index: &LineIndex) -> Op
     let closure = ast::ClosureExpr::cast(list.parent()?)?;
     let body = closure.body()?;
     Some(line_index.line(body.syntax().text_range().end()))
+}
+
+/// First line a `let` statement's own binding `pattern` can shadow a call
+/// on: the line after the statement's `;` when nothing but whitespace or a
+/// comment follows it there, else the `;` line itself, so a call written
+/// after the `;` on the same line stays shadowed (#20199). `None` for any
+/// pattern that is not the binding of a `let` statement with a `;` (a
+/// closure parameter, `if let`, a match arm), which keeps its own line.
+fn let_binding_scope_start(pattern: &ast::IdentPat, line_index: &LineIndex) -> Option<usize> {
+    use ra_ap_syntax::SyntaxKind;
+    let stmt = pattern.syntax().ancestors().find_map(ast::LetStmt::cast)?;
+    if !stmt.pat().is_some_and(|pat| {
+        pat.syntax()
+            .text_range()
+            .contains_range(pattern.syntax().text_range())
+    }) {
+        return None;
+    }
+    let semicolon = stmt.semicolon_token()?;
+    let line = line_index.line(semicolon.text_range().start());
+    let mut next = semicolon.next_token();
+    while let Some(token) = next {
+        match token.kind() {
+            SyntaxKind::WHITESPACE if token.text().contains('\n') => {
+                return Some(line + 1);
+            }
+            SyntaxKind::WHITESPACE => {}
+            SyntaxKind::COMMENT => {
+                if line_index.line_for_range_end(token.text_range().end()) > line {
+                    return Some(line);
+                }
+            }
+            _ => return Some(line),
+        }
+        next = token.next_token();
+    }
+    Some(line + 1)
 }
 
 /// Declared `fn`-pointer arity of `pattern`'s type ascription when `pattern`

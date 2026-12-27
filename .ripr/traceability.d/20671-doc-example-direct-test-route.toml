@@ -1,0 +1,7 @@
+# Registers the doc-example refusal of the direct-test route (#20671).
+[[extend]]
+id = "RIPR-SPEC-0114"
+tests = [
+  "crates/ripr/tests/agent_static_trace_limit.rs::a_doc_example_is_not_offered_as_the_place_for_a_direct_test",
+  "crates/ripr/tests/agent_static_trace_limit.rs::an_ordinary_test_beside_the_doc_example_is_the_one_named",
+]

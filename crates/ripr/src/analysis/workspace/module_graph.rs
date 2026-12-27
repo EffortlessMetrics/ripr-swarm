@@ -334,7 +334,7 @@ where
         // can reach a file no layout or owning manifest attributes to it:
         // below the root's directory, or anywhere through `#[path]` and
         // `include!`. Such packages are rare, so each one is asked.
-        let listing = listing.get_or_insert_with(|| list_workspace(workspace_root));
+        let listing = listing.get_or_insert_with(|| list_workspace_at_head(workspace_root));
         let (declarers, declarers_listed) = external_declarers
             .get_or_insert_with(|| external_root_declarers(workspace_root, listing.as_ref()))
             .clone();
@@ -693,6 +693,48 @@ fn list_workspace(workspace_root: &Path) -> Option<WorkspaceListing> {
     list_workspace_including_targets(workspace_root, false)
 }
 
+/// [`list_workspace`] for the orphan verdict, which reads every listed file
+/// through the committed-source view: under a committed-source overlay, a
+/// Rust file or manifest that exists at `HEAD` but was deleted from the
+/// working tree is listed from `HEAD` instead of leaving the listing
+/// incomplete (#20777). An uncommitted delete in an unrelated package then no
+/// longer decides whether a file is compiled. A path inside a directory the
+/// walk skips stays out, as it would on disk.
+fn list_workspace_at_head(workspace_root: &Path) -> Option<WorkspaceListing> {
+    let missing = crate::analysis::committed_source::committed_workspace_paths_missing_on_disk(
+        workspace_root,
+    );
+    if missing.is_empty() {
+        return list_workspace(workspace_root);
+    }
+    let root = lexical(&normalize(workspace_root));
+    let mut listing = list_workspace_walk(false, vec![root.clone()])?;
+    for relative in missing {
+        let relative = Path::new(&relative);
+        let skipped = relative
+            .ancestors()
+            .skip(1)
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .any(|dir| escaping_scan_skips(&root.join(dir)));
+        if skipped {
+            continue;
+        }
+        let path = lexical(&normalize(&root.join(relative)));
+        if relative
+            .file_name()
+            .is_some_and(|name| name == "Cargo.toml")
+        {
+            let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+            if !listing.manifest_dirs.contains(&dir) {
+                listing.manifest_dirs.push(dir);
+            }
+        } else if !listing.rust_files.contains(&path) {
+            listing.rust_files.push(path);
+        }
+    }
+    Some(listing)
+}
+
 fn list_workspace_including_targets(
     workspace_root: &Path,
     include_targets: bool,
@@ -707,13 +749,22 @@ fn list_workspace_including_targets(
 fn list_workspace_from(
     workspace_root: &Path,
     include_targets: bool,
-    mut pending: Vec<PathBuf>,
+    pending: Vec<PathBuf>,
 ) -> Option<WorkspaceListing> {
     if !crate::analysis::committed_source::committed_workspace_paths_missing_on_disk(workspace_root)
         .is_empty()
     {
         return None;
     }
+    list_workspace_walk(include_targets, pending)
+}
+
+/// The working-tree walk behind [`list_workspace_from`], without its
+/// committed-source guard.
+fn list_workspace_walk(
+    include_targets: bool,
+    mut pending: Vec<PathBuf>,
+) -> Option<WorkspaceListing> {
     let mut listing = WorkspaceListing {
         rust_files: Vec::new(),
         manifest_dirs: Vec::new(),
@@ -857,7 +908,11 @@ impl EscapingReach {
         for file in &listing.rust_files {
             let source = match read_source(workspace_root, file) {
                 SourceRead::Text(source) => source,
-                SourceRead::Absent => continue,
+                // rustc refuses a source file that is not UTF-8, so the file
+                // compiles nothing and declares no edge, wherever it is
+                // loaded from (#20777). An unrelated package's stray file no
+                // longer decides whether another package's file is compiled.
+                SourceRead::Absent | SourceRead::NotUtf8 => continue,
                 SourceRead::Unreadable => return None,
             };
             // Without a macro call, a `path` or an `include`, a file can
@@ -2840,6 +2895,8 @@ impl ScanStore {
 enum SourceRead {
     Text(String),
     Absent,
+    /// Read, but not UTF-8 (after any byte-order mark).
+    NotUtf8,
     Unreadable,
 }
 
@@ -2867,7 +2924,9 @@ fn read_module(workspace_root: &Path, file: &Path) -> ModuleRead {
     match read_source(workspace_root, file) {
         SourceRead::Text(source) => ModuleRead::Scanned(scan_store(workspace_root).scan(&source)),
         SourceRead::Absent => ModuleRead::Absent,
-        SourceRead::Unreadable => ModuleRead::Unreadable,
+        // A package walk keeps a non-UTF-8 module as doubt: it is still a
+        // file the walk could not read as its target compiles it.
+        SourceRead::NotUtf8 | SourceRead::Unreadable => ModuleRead::Unreadable,
     }
 }
 
@@ -2911,7 +2970,7 @@ fn read_source(workspace_root: &Path, file: &Path) -> SourceRead {
     }
     match String::from_utf8(bytes) {
         Ok(text) => SourceRead::Text(text),
-        Err(_) => SourceRead::Unreadable,
+        Err(_) => SourceRead::NotUtf8,
     }
 }
 

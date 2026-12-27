@@ -52,7 +52,7 @@ fn gate_line_round_trips_and_rejects_other_lines() {
 #[test]
 fn declarations_resolve_default_and_path_spellings() -> Result<(), String> {
     let source = "#[cfg(test)]\nmod tests;\n#[cfg(test)]\n#[path = \"check_tests.rs\"]\nmod check_tests;\nmod production;\n#[cfg(all(test, unix))]\nmod unix_only;\n#[cfg(test)]\nmod inline {\n}\n";
-    let declared = declared_test_module_files("cli/commands.rs", source)?;
+    let declared = declared_test_module_files("cli/commands.rs", &parse(source)?);
     assert_eq!(
         declared,
         vec![
@@ -63,7 +63,7 @@ fn declarations_resolve_default_and_path_spellings() -> Result<(), String> {
             vec!["cli/check_tests.rs".to_string()],
         ]
     );
-    let from_mod = declared_test_module_files("lsp/mod.rs", "#[cfg(test)]\nmod tests;\n")?;
+    let from_mod = declared_test_module_files("lsp/mod.rs", &parse("#[cfg(test)]\nmod tests;\n")?);
     assert_eq!(
         from_mod,
         vec![vec![
@@ -73,8 +73,8 @@ fn declarations_resolve_default_and_path_spellings() -> Result<(), String> {
     );
     let parent = declared_test_module_files(
         "a/b.rs",
-        "#[cfg(test)]\n#[path = \"../shared_tests.rs\"]\nmod shared;\n",
-    )?;
+        &parse("#[cfg(test)]\n#[path = \"../shared_tests.rs\"]\nmod shared;\n")?,
+    );
     assert_eq!(parent, vec![vec!["shared_tests.rs".to_string()]]);
     Ok(())
 }

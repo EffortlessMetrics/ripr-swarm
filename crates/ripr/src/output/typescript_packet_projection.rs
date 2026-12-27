@@ -1817,7 +1817,17 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
     };
     // #17346: paste-ready only in the related test's own assertion style.
     let style = assertion_style::assertion_style(finding, related_test.oracle.as_deref());
-    let assertion_shape = assertion_shape.map(|shape| assertion_style::respell(&shape, style));
+    let rejection = related_test
+        .oracle
+        .as_deref()
+        .is_some_and(assertion_style::is_rejection_assertion);
+    let assertion_shape = assertion_shape.map(|shape| {
+        if rejection {
+            assertion_style::respell_rejection(&shape, style)
+        } else {
+            assertion_style::respell(&shape, style)
+        }
+    });
     let mut stop_conditions = vec![
         "Stop if the gap record is no longer present or loses agent-packet eligibility."
             .to_string(),

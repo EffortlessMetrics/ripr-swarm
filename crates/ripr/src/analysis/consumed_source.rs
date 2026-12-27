@@ -59,6 +59,14 @@ impl ConsumedRustSources {
         }
     }
 
+    /// Whether this producer attempted to capture the path as an analyzed
+    /// source, including failed or conflicting reads; a gate-only read does not
+    /// count. Distinguishes an unavailable capture from a file outside this
+    /// analysis when binding optional semantic enrichment.
+    pub(crate) fn was_observed(&self, relative: &Path) -> bool {
+        self.paths.contains_key(relative)
+    }
+
     /// Resolve an observed relative key of an analyzed source. The consumer
     /// owns admission under the snapshot root; this carrier never reads or
     /// canonicalizes the filesystem.
