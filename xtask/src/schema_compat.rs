@@ -252,8 +252,169 @@ fn supported_additive_arm(schema: &Value, remaining_depth: usize) -> bool {
     })
 }
 
+fn escape_pointer_segment(segment: &str) -> String {
+    segment.replace('~', "~0").replace('/', "~1")
+}
+
+fn unescape_pointer_segment(segment: &str) -> String {
+    // JSON Pointer unescaping must resolve `~1` before `~0`, so `~01`
+    // becomes the literal two-character text `~1` rather than `/`.
+    segment.replace("~1", "/").replace("~0", "~")
+}
+
+fn percent_decode(segment: &str) -> Option<String> {
+    let bytes = segment.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            if index + 2 >= bytes.len() {
+                return None;
+            }
+            let hex = |byte| match byte {
+                b'0'..=b'9' => Some(byte - b'0'),
+                b'a'..=b'f' => Some(byte - b'a' + 10),
+                b'A'..=b'F' => Some(byte - b'A' + 10),
+                _ => None,
+            };
+            decoded.push(hex(bytes[index + 1])? * 16 + hex(bytes[index + 2])?);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(decoded).ok()
+}
+
+/// Canonical form of a local JSON-pointer reference (`#/a/b`), or `None`
+/// for anchors, external documents and invalid fragments. Canonical escaping
+/// lets use sites, referenced targets and comparison paths compare exactly.
+fn local_ref_target(reference: &str) -> Option<String> {
+    let fragment = reference.strip_prefix('#')?;
+    if fragment.is_empty() {
+        return Some("#".to_string());
+    }
+    if !fragment.starts_with('/') {
+        return None;
+    }
+    let mut target = String::from("#");
+    for encoded in fragment.split('/').skip(1) {
+        let decoded = percent_decode(encoded)?;
+        let segment = unescape_pointer_segment(&decoded);
+        target.push('/');
+        target.push_str(&escape_pointer_segment(&segment));
+    }
+    Some(target)
+}
+
+fn collect_local_ref_targets(value: &Value, targets: &mut BTreeSet<String>) {
+    match value {
+        Value::Object(map) => {
+            if let Some(reference) = map.get("$ref").and_then(Value::as_str)
+                && let Some(target) = local_ref_target(reference)
+            {
+                targets.insert(target);
+            }
+            for child in map.values() {
+                collect_local_ref_targets(child, targets);
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                collect_local_ref_targets(child, targets);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_one_of_ref_targets(value: &Value, in_one_of: bool, targets: &mut BTreeSet<String>) {
+    match value {
+        Value::Object(map) => {
+            if in_one_of
+                && let Some(reference) = map.get("$ref").and_then(Value::as_str)
+                && let Some(target) = local_ref_target(reference)
+            {
+                targets.insert(target);
+            }
+            for (key, child) in map {
+                if key == "oneOf"
+                    && let Some(arms) = child.as_array()
+                {
+                    for arm in arms {
+                        collect_one_of_ref_targets(arm, true, targets);
+                    }
+                } else {
+                    collect_one_of_ref_targets(child, in_one_of, targets);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                collect_one_of_ref_targets(child, in_one_of, targets);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn resolve_pointer<'a>(schema: &'a Value, path: &str) -> Option<&'a Value> {
+    if path == "#" {
+        return Some(schema);
+    }
+    let mut current = schema;
+    for encoded in path.strip_prefix("#/")?.split('/') {
+        let segment = unescape_pointer_segment(encoded);
+        current = match current {
+            Value::Object(map) => map.get(&segment)?,
+            Value::Array(items) => items.get(segment.parse::<usize>().ok()?)?,
+            _ => return None,
+        };
+    }
+    Some(current)
+}
+
+/// Local reference targets whose meaning participates in exactly-one
+/// `oneOf` matching. The transitive walk is conservative: a reference from a
+/// sensitive target makes its own target sensitive too.
+fn sensitive_one_of_ref_paths(old: &Value, new: &Value) -> BTreeSet<String> {
+    let mut sensitive = BTreeSet::new();
+    for schema in [old, new] {
+        collect_one_of_ref_targets(schema, false, &mut sensitive);
+    }
+    loop {
+        let mut added = false;
+        let current: Vec<String> = sensitive.iter().cloned().collect();
+        for schema in [old, new] {
+            for path in &current {
+                let Some(target) = resolve_pointer(schema, path) else {
+                    continue;
+                };
+                let mut nested = BTreeSet::new();
+                collect_local_ref_targets(target, &mut nested);
+                for nested_path in nested {
+                    added |= sensitive.insert(nested_path);
+                }
+            }
+        }
+        if !added {
+            return sensitive;
+        }
+    }
+}
+
+struct ComparisonContext {
+    /// Canonical local JSON-pointer paths referenced from a `oneOf`
+    /// alternative, directly or through other referenced schemas.
+    sensitive_paths: BTreeSet<String>,
+}
+
 fn compare(old: &Value, new: &Value, path: &str, out: &mut Vec<String>) {
-    compare_in_context(old, new, path, out, false);
+    let context = ComparisonContext {
+        sensitive_paths: sensitive_one_of_ref_paths(old, new),
+    };
+    compare_in_context(old, new, path, out, false, &context);
 }
 
 fn compare_in_context(
@@ -262,7 +423,9 @@ fn compare_in_context(
     path: &str,
     out: &mut Vec<String>,
     in_one_of: bool,
+    context: &ComparisonContext,
 ) {
+    let in_one_of = in_one_of || context.sensitive_paths.contains(path);
     // Boolean schemas: `true` accepts everything, `false` nothing.
     match (old, new) {
         (Value::Bool(true), _) | (_, Value::Bool(true)) if old != new => {
@@ -279,9 +442,16 @@ fn compare_in_context(
             return;
         }
     }
-    // Inside a `oneOf`, a widened arm may overlap a sibling and make a value
-    // that used to match exactly one arm match two. The retained-arm proof is
-    // local to the schema position, so it is not enough in that context.
+    // Inside a `oneOf`, even an ordinary widening may overlap a sibling and
+    // make a value that used to match exactly one arm match two. Without a
+    // disjointness proof, only annotation-only edits are safe there. The same
+    // rule is applied at local-reference targets reachable from `oneOf`.
+    if in_one_of && strip_annotations(old) != strip_annotations(new) {
+        out.push(format!(
+            "{path}: schema changed inside oneOf; overlap with sibling alternatives cannot be ruled out"
+        ));
+        return;
+    }
     if !in_one_of && adds_any_of_alternatives(old, new) {
         return;
     }
@@ -349,9 +519,10 @@ fn compare_in_context(
                 Some(new_schema) => compare_in_context(
                     old_schema,
                     new_schema,
-                    &format!("{path}/properties/{name}"),
+                    &format!("{path}/properties/{}", escape_pointer_segment(name)),
                     out,
                     in_one_of,
+                    context,
                 ),
                 None => out.push(format!("{path}: property `{name}` removed")),
             }
@@ -372,6 +543,7 @@ fn compare_in_context(
                 &format!("{path}/additionalProperties"),
                 out,
                 in_one_of,
+                context,
             );
         }
         _ if accepts_everything(old_extra) && !accepts_everything(new_extra) => {
@@ -394,9 +566,13 @@ fn compare_in_context(
                     compare_in_context(
                         extra,
                         new_schema,
-                        &format!("{path}/properties/{name}"),
+                        &format!(
+                            "{path}/properties/{}",
+                            escape_pointer_segment(name)
+                        ),
                         out,
                         in_one_of,
+                        context,
                     )
                 }
                 _ if accepts_everything(Some(new_schema)) => {}
@@ -409,7 +585,9 @@ fn compare_in_context(
 
     // items.
     match (old.get("items"), new.get("items")) {
-        (Some(o), Some(n)) => compare_in_context(o, n, &format!("{path}/items"), out, in_one_of),
+        (Some(o), Some(n)) => {
+            compare_in_context(o, n, &format!("{path}/items"), out, in_one_of, context)
+        }
         (None, Some(_)) => out.push(format!("{path}: items constraint added")),
         _ => {}
     }
@@ -477,6 +655,7 @@ fn compare_in_context(
                     &format!("{path}/{key}/{index}"),
                     out,
                     in_one_of || key == "oneOf",
+                    context,
                 );
             }
         } else if old.get(key).is_none()
@@ -510,7 +689,14 @@ fn compare_in_context(
             ));
         }
         for (index, (o, n)) in o.iter().zip(n).enumerate() {
-            compare_in_context(o, n, &format!("{path}/allOf/{index}"), out, in_one_of);
+            compare_in_context(
+                o,
+                n,
+                &format!("{path}/allOf/{index}"),
+                out,
+                in_one_of,
+                context,
+            );
         }
     } else if old.get("allOf").is_none() && new.get("allOf").is_some() {
         out.push(format!("{path}: allOf constraint added"));
@@ -525,9 +711,10 @@ fn compare_in_context(
                     Some(new_schema) => compare_in_context(
                         old_schema,
                         new_schema,
-                        &format!("{path}/{key}/{name}"),
+                        &format!("{path}/{key}/{}", escape_pointer_segment(name)),
                         out,
                         in_one_of,
+                        context,
                     ),
                     None => out.push(format!("{path}: definition `{name}` removed")),
                 }
@@ -951,6 +1138,111 @@ mod tests {
             return Err("null cache receipt became invalid without a compatibility refusal".into());
         }
         Ok(())
+    }
+
+    fn validation_errors(schema: &Value, instance: &Value) -> Vec<String> {
+        let mut errors = Vec::new();
+        crate::verification_contracts::validate_value_against_schema(
+            instance,
+            schema,
+            schema,
+            "instance".into(),
+            &mut errors,
+        );
+        errors
+    }
+
+    /// Even a pure type widening inside `oneOf` can overlap a sibling and
+    /// invalidate a formerly valid instance through exactly-one matching.
+    #[test]
+    fn ordinary_widening_inside_one_of_fails_closed() {
+        let old = json!({"oneOf":[{"type":"string"},{"type":"number"}]});
+        let new = json!({"oneOf":[{"type":["string","number"]},{"type":"number"}]});
+        assert!(
+            matches!(assess(&old, &new), Compat::Violations(_)),
+            "{:?}",
+            assess(&old, &new)
+        );
+        let instance = json!(1);
+        assert!(
+            validation_errors(&old, &instance).is_empty(),
+            "counterexample instance was not valid before the edit"
+        );
+        assert!(
+            !validation_errors(&new, &instance).is_empty(),
+            "counterexample instance still matched exactly one arm after the edit"
+        );
+    }
+
+    /// A definition referenced from `oneOf` inherits exactly-one sensitivity:
+    /// widening it through a retained `anyOf` arm can overlap the sibling arm.
+    #[test]
+    fn ref_indirect_one_of_widening_fails_closed() {
+        let old_a = json!({
+            "type":"object",
+            "required":["kind"],
+            "properties":{"kind":{"const":"a"}}
+        });
+        let sibling = json!({
+            "type":"object",
+            "required":["kind"],
+            "properties":{"kind":{"const":"b"}}
+        });
+        let old = json!({
+            "$defs":{"a":old_a.clone(),"sibling":sibling.clone()},
+            "oneOf":[{"$ref":"#/$defs/a"},{"$ref":"#/$defs/sibling"}]
+        });
+        let mut new = old.clone();
+        new["$defs"]["a"] = json!({"anyOf":[old_a,sibling]});
+        assert!(
+            matches!(assess(&old, &new), Compat::Violations(_)),
+            "{:?}",
+            assess(&old, &new)
+        );
+        let instance = json!({"kind":"b"});
+        assert!(
+            validation_errors(&old, &instance).is_empty(),
+            "counterexample instance was not valid before the edit"
+        );
+        assert!(
+            !validation_errors(&new, &instance).is_empty(),
+            "counterexample instance still matched exactly one arm after the edit"
+        );
+    }
+
+    /// Sensitivity closes through references inside the referenced schema:
+    /// the `oneOf` arm reaches `inner` through `a`, so widening `inner` can
+    /// still overlap the sibling arm.
+    #[test]
+    fn transitive_ref_indirect_one_of_widening_fails_closed() {
+        let old_inner = json!({
+            "type":"object",
+            "required":["kind"],
+            "properties":{"kind":{"const":"a"}}
+        });
+        let sibling = json!({
+            "type":"object",
+            "required":["kind"],
+            "properties":{"kind":{"const":"b"}}
+        });
+        let old = json!({
+            "$defs":{
+                "a":{"$ref":"#/$defs/inner"},
+                "inner":old_inner.clone(),
+                "sibling":sibling.clone()
+            },
+            "oneOf":[{"$ref":"#/$defs/a"},{"$ref":"#/$defs/sibling"}]
+        });
+        let mut new = old.clone();
+        new["$defs"]["inner"] = json!({"anyOf":[old_inner,sibling]});
+        assert!(
+            matches!(assess(&old, &new), Compat::Violations(_)),
+            "{:?}",
+            assess(&old, &new)
+        );
+        let instance = json!({"kind":"b"});
+        assert!(validation_errors(&old, &instance).is_empty());
+        assert!(!validation_errors(&new, &instance).is_empty());
     }
 
     #[test]
