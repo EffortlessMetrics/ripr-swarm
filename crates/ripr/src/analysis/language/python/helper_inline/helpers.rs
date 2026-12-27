@@ -63,6 +63,8 @@ pub(super) struct Place<'a> {
     pub(super) source: &'a str,
     /// Names the test binds.
     pub(super) bound: &'a BTreeSet<String>,
+    /// Those it may bind only after the call.
+    pub(super) late: &'a BTreeSet<String>,
     /// Whether a `with`, `try` or decorator around the call may handle what it
     /// raises.
     pub(super) guarded: bool,
@@ -93,13 +95,28 @@ pub(super) fn collect_helpers(source: &str, body: &[Stmt]) -> Helpers {
     let mut fixed_roots = BTreeSet::new();
     let mut candidates: Vec<(HelperScope, &ast::StmtFunctionDef)> = Vec::new();
     let mut classes: BTreeMap<&str, usize> = BTreeMap::new();
-    // Classes that decide how their attributes are found.
+    // Classes that decide how their attributes are found, and the names each
+    // class is built on.
     let mut finders: BTreeSet<&str> = BTreeSet::new();
+    let mut bases: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for stmt in body {
         if let Stmt::ClassDef(class) = stmt {
             *classes.entry(class.name.as_str()).or_default() += 1;
             let (start, end) = span(class);
             let text = source.get(start..end).unwrap_or_default();
+            let named = bases.entry(class.name.as_str()).or_default();
+            for base in &class.bases {
+                any_expr(base, |part| {
+                    if let Expr::Name(name) = part {
+                        named.push(name.id.to_string());
+                    }
+                    false
+                });
+            }
+            // A keyword such as `metaclass=` may build another class.
+            if !class.keywords.is_empty() {
+                finders.insert(class.name.as_str());
+            }
             if ["__dict__", "__getattribute__", "vars("]
                 .iter()
                 .any(|finder| text.contains(finder))
@@ -123,13 +140,7 @@ pub(super) fn collect_helpers(source: &str, body: &[Stmt]) -> Helpers {
                 fixed_roots.insert(class.name.to_string());
                 // Such a class, here or as a base, may give `self` another
                 // method.
-                let inherits = class.bases.iter().any(|base| {
-                    any_expr(base, |part| {
-                        matches!(part, Expr::Name(name) if classes.contains_key(name.id.as_str()))
-                    })
-                });
-                if finders.contains(class.name.as_str())
-                    || (inherits && !finders.is_empty())
+                if reaches(class.name.as_str(), &bases, &finders)
                     || !class.decorator_list.iter().all(is_pytest_mark)
                 {
                     continue;
@@ -202,6 +213,21 @@ pub(super) fn collect_helpers(source: &str, body: &[Stmt]) -> Helpers {
         global: global.into_iter().collect(),
         assigned,
     }
+}
+
+/// Whether `class` or a class of the file it is built on is among `wanted`.
+fn reaches(class: &str, bases: &BTreeMap<&str, Vec<String>>, wanted: &BTreeSet<&str>) -> bool {
+    let mut pending = vec![class];
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    while let Some(class) = pending.pop() {
+        if wanted.contains(class) {
+            return true;
+        }
+        if seen.insert(class) {
+            pending.extend(bases.get(class).into_iter().flatten().map(String::as_str));
+        }
+    }
+    false
 }
 
 /// `@pytest.mark.NAME`, called or not: it leaves the class as it is.
@@ -955,7 +981,7 @@ impl Helpers {
                 let name = name.id.as_str();
                 self.global.contains(name)
                     || (place.guarded
-                        && !place.bound.contains(name)
+                        && (place.late.contains(name) || !place.bound.contains(name))
                         && !self.assigned.contains(name)
                         && !self.fixed_roots.contains(name))
             }

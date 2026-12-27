@@ -511,12 +511,40 @@ fn what_surrounds_a_call_is_read_before_it_is_replaced() -> Result<(), String> {
         );
         assert_eq!(body_after(&source)?, "self.verify(0)", "{source}");
     }
+    // The rule follows the bases, not every class of the file.
+    let fake = "class Fake:\n    def __init__(self, **kw):\n        self.__dict__.update(kw)\n";
+    for (classes, wanted) in [
+        (
+            format!("{fake}\n\nclass Base:\n    size = 0\n"),
+            "assert total(0)",
+        ),
+        (
+            "class Base(metaclass=Quiet):\n    size = 0\n".to_string(),
+            "self.verify(0)",
+        ),
+        (
+            // pytest collects no class with its own `__init__`.
+            format!(
+                "{}\n\nclass Base(Fake):\n    size = 0\n",
+                fake.replace("__init__(self, **kw)", "fill(self, **kw)")
+            ),
+            "self.verify(0)",
+        ),
+    ] {
+        let source = module(&classes, &format!("class TestTotal(Base):\n{method}"));
+        assert_eq!(body_after(&source)?, wanted, "{source}");
+    }
     let helper = "def verify(size, extra):\n    assert total(size) == False\n    assert extra\n";
     check(&[
         (
             &format!("{helper}\n\ndef test_other():\n    key = 1\n    assert key\n"),
             "def test_total():\n    with raises(NameError):\n        verify(0, key)\n",
             "with raises(NameError):|verify(0, key)",
+        ),
+        (
+            helper,
+            "def test_total():\n    with raises(NameError):\n        verify(0, late)\n    late = 1\n",
+            "with raises(NameError):|verify(0, late)|late = 1",
         ),
         (
             &format!("KEY = 1\n\n\n{helper}"),

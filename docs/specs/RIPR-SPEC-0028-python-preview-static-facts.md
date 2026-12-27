@@ -3114,7 +3114,8 @@ before:
   the test's class called on the test's own `self`, with no `*args` or
   `**kwargs` and only literal defaults. Its class is the only one of its name
   and has no decorator but `pytest.mark`, and neither it nor a base of this file
-  spells `__dict__`, `__getattribute__` or `vars(`; a base class in another file
+  spells `__dict__`, `__getattribute__` or `vars(` or takes a keyword such as
+  `metaclass=`; a base class in another file
   that replaces its methods is not seen. The file defines the name once, and
   mentions it otherwise only in direct calls, comments and docstrings;
 - the helper's body, after an optional docstring, only binds plain names, each
@@ -3144,8 +3145,12 @@ before:
   helper runs anything. The result of a call must also be asserted on as it is.
   Inside a `with` or `try` block, or under a decorator other than a plain
   `pytest.mark`, which may handle the error, that last rule also holds for every
-  call and attribute, a name bound neither in the test nor in the module, and a
+  call and attribute, a name bound neither earlier in the test nor in the module, and a
   dict key or set element that is not a literal.
+
+The names that a helper's kept bindings leave in the test are read with the
+rest of its bindings: `first = f(n)` and `assert f(n) == first` compare the
+function with itself, and stay a weak check.
 
 A helper that calls nothing but builtins and assertions, such as
 `assert obj.writes == want`, takes literal arguments only: `helper_assertions`

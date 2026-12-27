@@ -79,10 +79,7 @@ pub(super) fn demote_derived_expectations<'a, 'b, 'o>(
                 let bindings = if let Some(stored) = stored_bindings(&file) {
                     Bindable::Stored(stored)
                 } else {
-                    let Mod::Module(module) = parse_module_result(&file, source).ok()? else {
-                        return None;
-                    };
-                    Bindable::Read(FileBindings::read(&module.body))
+                    Bindable::Read(FileBindings::read_file(&file, source)?)
                 };
                 let has_indexed_writes = bindings.get().has_indexed_writes();
                 Some((source, bindings, has_indexed_writes))
@@ -710,6 +707,10 @@ pub(super) struct FileBindings {
     functions: BTreeMap<String, Vec<Vec<Span>>>,
     /// Test function body assignments, by qualified test name.
     locals: BTreeMap<String, Bindings>,
+    /// The text the spans point into, when it is not the file as written: a
+    /// helper call read as the helper's statements binds names in the test.
+    #[serde(default)]
+    inlined: Option<String>,
 }
 
 /// A file's bindings: persisted by the source-fact pass, or read here.
@@ -734,6 +735,29 @@ impl FileBindings {
             .chain(self.locals.values())
             .chain(self.classes.values().map(|(attrs, _)| attrs))
             .any(|bindings| bindings.by_name.keys().any(|key| key.ends_with("[]")))
+    }
+
+    /// The bindings of a test file whose helper calls were written out as
+    /// `text`, which parses as `body`.
+    pub(super) fn read_inlined(body: &[Stmt], text: String) -> Self {
+        Self {
+            inlined: Some(text),
+            ..Self::read(body)
+        }
+    }
+
+    /// The bindings of the file as its tests were extracted from it.
+    fn read_file(file: &Path, source: &str) -> Option<Self> {
+        let Mod::Module(module) = parse_module_result(file, source).ok()? else {
+            return None;
+        };
+        if super::is_test_file(file)
+            && let Some(text) = super::helper_inline::inline_test_helpers(source, &module.body)
+            && let Ok(Mod::Module(inlined)) = parse_module_result(file, &text)
+        {
+            return Some(Self::read_inlined(&inlined.body, text));
+        }
+        Some(Self::read(&module.body))
     }
 
     pub(super) fn read(body: &[Stmt]) -> Self {
@@ -1060,6 +1084,8 @@ impl<'a> TestScope<'a> {
         file: Option<(&'a str, &'a FileBindings)>,
         has_indexed_writes: bool,
     ) -> Self {
+        // The bindings may point into the text with helper calls written out.
+        let file = file.map(|(source, file)| (file.inlined.as_deref().unwrap_or(source), file));
         let mut classes = Vec::new();
         if let Some((_, file)) = file {
             let mut pending: Vec<String> = test

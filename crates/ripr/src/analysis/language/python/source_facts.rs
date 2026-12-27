@@ -743,7 +743,7 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         && let Some(inlined) = super::helper_inline::inline_test_helpers(source, &module.body)
         // Defence in depth: a rewrite that fails to parse degrades to the
         // original source (unknown), never to a file with no tests.
-        && matches!(parse_module_result(file, &inlined), Ok(Mod::Module(_)))
+        && let Ok(Mod::Module(inlined_module)) = parse_module_result(file, &inlined)
     {
         let mut rewritten = extract_source_facts(file, &inlined);
         // A test whose helper call was inlined no longer spells the helper;
@@ -765,8 +765,13 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
                 Some(&module.body),
                 &mut rewritten.exported_mixin_tests,
             );
+            // The names a helper's statements bind in a test are in the
+            // rewritten source alone.
             rewritten.derived_bindings =
-                Some(super::derived_expectation::FileBindings::read(&module.body));
+                Some(super::derived_expectation::FileBindings::read_inlined(
+                    &inlined_module.body,
+                    inlined,
+                ));
         }
         return rewritten;
     }

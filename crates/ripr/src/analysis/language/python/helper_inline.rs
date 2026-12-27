@@ -191,6 +191,9 @@ fn inline_test(
                     if matches!(name.id.as_str(), "staticmethod" | "classmethod"))
             })
     });
+    // Names that nothing up to the current statement has bound yet.
+    let mut late = assigned.clone();
+    late.retain(|name| !parameter_names(args).any(|parameter| parameter == *name));
     let bound = assigned.into_iter().chain(parameter_names(args)).collect();
     let (start, end) = span(function);
     let spelled: BTreeSet<&str> = source
@@ -208,7 +211,16 @@ fn inline_test(
         ) {
             guarded.push(span(statement));
         }
-        let Stmt::Expr(expr) = statement else { return };
+        let Stmt::Expr(expr) = statement else {
+            visit_statement_exprs(statement, &mut |target| {
+                if let Expr::Name(name) = target
+                    && matches!(name.ctx, ExprContext::Store)
+                {
+                    late.remove(name.id.as_str());
+                }
+            });
+            return;
+        };
         let Expr::Call(call) = &*expr.value else {
             return;
         };
@@ -229,6 +241,7 @@ fn inline_test(
         let place = Place {
             source,
             bound: &bound,
+            late: &late,
             guarded: guarded
                 .iter()
                 .any(|(from, to)| *from <= start && end <= *to)
