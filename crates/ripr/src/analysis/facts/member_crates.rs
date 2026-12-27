@@ -2020,10 +2020,8 @@ impl MemberCrates {
                     .iter()
                     .any(|target| !off(target) && is_at_path(target))
                 && tests.iter().filter(|target| off(target)).any(|target| {
-                    let path = text(target, "path").unwrap_or_default();
-                    let beside = Path::new(&path)
-                        .parent()
-                        .filter(|dir| *dir != Path::new(""));
+                    let path = lexical(Path::new(&text(target, "path").unwrap_or_default()));
+                    let beside = path.parent().filter(|dir| *dir != Path::new(""));
                     own.starts_with("tests") || beside.is_some_and(|dir| own.starts_with(dir))
                 })
             || ["test", "bin"]

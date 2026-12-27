@@ -471,7 +471,8 @@ from syntax:
   that field, and so does a method of the owner's own type that reads only other
   fields. The list of discarding methods is not complete, so a test can run the
   line and compare a value that no longer depends on it. A std type
-  that another file re-exports through a renamed module is not recognised. Nor
+  reached through a std module that another file imports or renames is not
+  recognised. Nor
   does the rule see a process that ends inside a helper or through another name for `exit`.
 
 The finding becomes `static_unknown` under the existing
