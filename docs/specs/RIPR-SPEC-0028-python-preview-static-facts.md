@@ -3148,8 +3148,9 @@ before:
   Inside a `with` or `try` block, or under a decorator other than a plain
   `pytest.mark`, which may handle the error, that last rule also holds for every
   call and attribute, a dict key or set element that is not a literal, and a
-  name bound neither in the module nor earlier in the test, by a statement of
-  the call's own block or one around it.
+  name bound neither in the module nor earlier in the test, by an assignment,
+  loop or `with` of the call's own block or one around it. A name that the test
+  deletes, or binds with `except ... as`, does not count.
 
 The names that a helper's kept bindings leave in the test are read with the
 rest of its bindings: `first = f(n)` and `assert f(n) == first` compare the

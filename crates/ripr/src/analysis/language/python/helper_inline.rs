@@ -205,6 +205,8 @@ fn inline_test(
     // block seen.
     let mut stores: Vec<(String, Block)> = Vec::new();
     let mut blocks: Vec<Block> = Vec::new();
+    let lost = names_unbound_by(body);
+    let parameters: Vec<String> = parameter_names(args).collect();
     let assigned_names = assigned.clone();
     let bound = assigned.into_iter().chain(parameter_names(args)).collect();
     let (start, end) = span(function);
@@ -232,16 +234,15 @@ fn inline_test(
                 Stmt::AsyncFor(stmt) => block(&stmt.body),
                 _ => blocks.iter().rev().find(|block| holds(block, at)).copied(),
             };
-            visit_statement_exprs(statement, &mut |target| {
-                let Expr::Name(name) = target else { return };
-                match name.ctx {
-                    ExprContext::Store => {
+            for target in targets_of(statement) {
+                walk_expr(target, &mut |target| {
+                    if let Expr::Name(name) = target
+                        && matches!(name.ctx, ExprContext::Store)
+                    {
                         stores.push((name.id.to_string(), within.unwrap_or((0, usize::MAX))));
                     }
-                    ExprContext::Del => stores.retain(|(stored, _)| stored != name.id.as_str()),
-                    ExprContext::Load => {}
-                }
-            });
+                });
+            }
             return;
         };
         let Expr::Call(call) = &*expr.value else {
@@ -264,12 +265,15 @@ fn inline_test(
         let sure: BTreeSet<&str> = stores
             .iter()
             .filter(|(_, block)| holds(block, (start, end)))
-            .map(|(name, _)| name.as_str())
+            .map(|(name, _)| name)
+            .chain(&parameters)
+            .filter(|name| !lost.contains(*name))
+            .map(String::as_str)
             .collect();
         let late = assigned_names
             .iter()
+            .chain(&parameters)
             .filter(|name| !sure.contains(name.as_str()))
-            .filter(|name| !parameter_names(args).any(|parameter| parameter == **name))
             .cloned()
             .collect();
         let place = Place {
@@ -293,6 +297,51 @@ fn inline_test(
             calls_helpers: helper.calls_helpers,
         });
     });
+}
+
+/// What a statement binds whenever it finishes.
+fn targets_of(stmt: &Stmt) -> Vec<&Expr> {
+    match stmt {
+        Stmt::Assign(stmt) => stmt.targets.iter().collect(),
+        Stmt::AnnAssign(stmt) if stmt.value.is_some() => vec![&stmt.target],
+        Stmt::AugAssign(stmt) => vec![&stmt.target],
+        Stmt::For(stmt) => vec![&stmt.target],
+        Stmt::AsyncFor(stmt) => vec![&stmt.target],
+        Stmt::With(stmt) => entered(&stmt.items),
+        Stmt::AsyncWith(stmt) => entered(&stmt.items),
+        _ => Vec::new(),
+    }
+}
+
+fn entered(items: &[ast::WithItem]) -> Vec<&Expr> {
+    items
+        .iter()
+        .filter_map(|item| item.optional_vars.as_deref())
+        .collect()
+}
+
+/// Names some statement of the body takes away again: `del`, or the end of an
+/// `except ... as name`.
+fn names_unbound_by(body: &[Stmt]) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    visit_statements(body, &mut |stmt| {
+        let handlers: &[ast::ExceptHandler] = match stmt {
+            Stmt::Try(stmt) => &stmt.handlers,
+            Stmt::TryStar(stmt) => &stmt.handlers,
+            _ => &[],
+        };
+        for ast::ExceptHandler::ExceptHandler(handler) in handlers {
+            names.extend(handler.name.iter().map(ToString::to_string));
+        }
+        visit_statement_exprs(stmt, &mut |expr| {
+            if let Expr::Name(name) = expr
+                && matches!(name.ctx, ExprContext::Del)
+            {
+                names.insert(name.id.to_string());
+            }
+        });
+    });
+    names
 }
 
 /// Where the statements of one block start and end.

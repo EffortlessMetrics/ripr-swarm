@@ -524,6 +524,10 @@ fn what_surrounds_a_call_is_read_before_it_is_replaced() -> Result<(), String> {
         ),
         (format!("{fake}\n\nBase = Fake\n"), "self.verify(0)"),
         (
+            format!("{fake}\n\nmatch 1:\n    case _:\n        Base = Fake\n"),
+            "self.verify(0)",
+        ),
+        (
             // pytest collects no class with its own `__init__`.
             format!(
                 "{}\n\nclass Base(Fake):\n    size = 0\n",
@@ -551,6 +555,26 @@ fn what_surrounds_a_call_is_read_before_it_is_replaced() -> Result<(), String> {
             helper,
             "def test_total():\n    key = 1\n    del key\n    with raises(NameError):\n        verify(0, key)\n",
             "key = 1|del key|with raises(NameError):|verify(0, key)",
+        ),
+        (
+            helper,
+            "def test_total(key):\n    with raises(NameError):\n        verify(0, key)\n    del key\n",
+            "with raises(NameError):|verify(0, key)|del key",
+        ),
+        (
+            helper,
+            "def test_total():\n    key: int\n    with raises(NameError):\n        verify(0, key)\n",
+            "key: int|with raises(NameError):|verify(0, key)",
+        ),
+        (
+            helper,
+            "def test_total():\n    ok = 0 and (key := 1)\n    with raises(NameError):\n        verify(0, key)\n",
+            "ok = 0 and (key := 1)|with raises(NameError):|verify(0, key)",
+        ),
+        (
+            helper,
+            "def test_total():\n    key = 1\n    try:\n        run()\n    except ValueError as key:\n        pass\n    with raises(NameError):\n        verify(0, key)\n",
+            "key = 1|try:|run()|except ValueError as key:|pass|with raises(NameError):|verify(0, key)",
         ),
         (
             helper,

@@ -99,6 +99,7 @@ pub(super) fn collect_helpers(source: &str, body: &[Stmt]) -> Helpers {
     // class is built on.
     let mut finders: BTreeSet<String> = BTreeSet::new();
     let mut bases: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    let mut unread = false;
     for stmt in body {
         if let Stmt::ClassDef(class) = stmt {
             *classes.entry(class.name.as_str()).or_default() += 1;
@@ -123,10 +124,22 @@ pub(super) fn collect_helpers(source: &str, body: &[Stmt]) -> Helpers {
             {
                 finders.insert(class.name.to_string());
             }
-        } else if !matches!(stmt, Stmt::Import(_) | Stmt::ImportFrom(_)) {
+        } else if !matches!(
+            stmt,
+            Stmt::Import(_)
+                | Stmt::ImportFrom(_)
+                | Stmt::FunctionDef(_)
+                | Stmt::AsyncFunctionDef(_)
+        ) {
             // A name the module computes (`Base = Fake`) may be any class.
-            finders.extend(super::names_bound_by(std::slice::from_ref(stmt)).unwrap_or_default());
+            match super::names_bound_by(std::slice::from_ref(stmt)) {
+                Some(names) => finders.extend(names),
+                None => unread = true,
+            }
         }
+    }
+    if unread {
+        finders.extend(bases.values().flatten().cloned());
     }
     for stmt in body {
         match stmt {
