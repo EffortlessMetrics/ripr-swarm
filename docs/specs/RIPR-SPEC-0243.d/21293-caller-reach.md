@@ -1,30 +1,28 @@
 # RIPR-SPEC-0243 addendum: a function that tested code leads to is unknown
 
-Adds rule 21b-2 after rule 21b (#21293).
-
-**Rule 21b-2. A function that tested code leads to is unknown, not unreached (#21293).**
-The related-test graph follows a caller only over steps it can name. When it
-relates no test to a changed top-level function, and no unresolved import seems
-to name it, ripr walks back from the function over every top-level declaration
-whose code names it (as a value, a callback, a call or a member of an object
-literal), then over whatever names that declaration, through imports, re-exports
-and barrels. When the walk meets a file with an asserting test that uses one of
-those declarations, the finding reads `static_unknown` with reach, observation
-and discrimination unknown, and names the test file and the declaration it uses.
-A file named after the changed module is preferred. A use in a type is no use,
-and neither is a name that a parameter or local of the same declaration hides. A
-method of a class or object counts when a test takes it from the class or object
-itself, from a value made from it (`s = new S()`, `s = make()`, `s =
-module.get(S)`, `const { s } = setup()`), or from a parameter or loop variable
-where the test or the code around the tests names the class. The same name on
-another object, as in `repo.save` or `new Map().get`, does not count, nor on
-what a method of the made value returns; what a method of the class or object
-itself returns does (`S.create().save()`). All that a `setup()` returns counts
-as made from the class. A declaration of the test file itself, such as `function
-Probe() { useLabel("a") }`, counts when the file's tests use it, also for the
-changed function's own name; the finding then names it. When only a default
-export as a whole leads to the function, as with `export default create(deps)`,
-the test file has to use that export itself, as in `lib(1)` or `mount(Lib)`:
+**Rule 21b-2, after rule 21b (#21293).** The related-test graph follows a caller
+only over steps it can name. When it relates no test to a changed top-level
+function, and no unresolved import seems to name it, ripr walks back from the
+function over every top-level declaration whose code names it (as a value, a
+callback, a call or a member of an object literal), then over whatever names
+that declaration, through imports, re-exports and barrels. When the walk meets a
+file with an asserting test that uses one of those declarations, the finding
+reads `static_unknown` with reach, observation and discrimination unknown, and
+names the test file and the declaration it uses. A file named after the changed
+module is preferred. A use in a type is no use, and neither is a name that a
+parameter or local of the same declaration hides. A method of a class or object
+counts when a test takes it from the class or object itself, from a value made
+from it (`s = new S()`, `s = make()`, `s = module.get(S)`, `const { s } =
+setup()`), or from a parameter or loop variable where the test or the code
+around the tests names the class. The same name on another object, as in
+`repo.save` or `new Map().get`, does not count, nor on what a method of the made
+value returns; what a method of the class or object itself returns does
+(`S.create().save()`). All that a `setup()` returns counts as made from the
+class. A declaration of the test file itself, such as `function Probe() {
+useLabel("a") }`, counts when the file's tests use it, also for the changed
+function's own name; the finding then names it. When only a default export as a
+whole leads to the function, as with `export default create(deps)`, the test
+file has to use that export itself, as in `lib(1)` or `mount(Lib)`:
 `lib.parse()` runs one member, and which member leads to the function is not
 known. Nearly every test of a package uses its entry, so a use of the entry's
 whole default export does not count for a function behind a further module:
@@ -65,7 +63,7 @@ as `[Symbol.iterator]`, leads to it.
 Some code is not followed, and its function keeps `no_static_path`: a member
 picked by a computed name (`formatters[kind]`), an object used whole (`{ ...base
 }`), what a module assigns to `module.exports` or `exports`, a method that React
-calls on a component class, one that only a constructor or a field calls, a
+calls on a component class, a method that only a constructor or a field calls, a
 dynamic `import()`, a statement of a source module that declares nothing
 (`app.get("/", ..)`), a `require` inside a hook, a namespace, an object that a
 source module makes from the class (`export const s = new S()`), one from a

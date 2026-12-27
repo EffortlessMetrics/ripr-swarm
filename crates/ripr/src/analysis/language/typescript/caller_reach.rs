@@ -3,13 +3,7 @@
 //! The related-test graph follows a caller only when every step is a call it
 //! can name, because a test it relates can earn credit. What it cannot follow
 //! (a member of an exported object, a callback, a factory, a long chain) used
-//! to end in "no test found", also for functions a whole suite runs:
-//!
-//! ```ts
-//! // utils.js                          // AxiosError.js
-//! const toJSONObject = (obj) => ...;   import utils from "./utils.js";
-//! export default { toJSONObject };     class AxiosError { toJSON() { return utils.toJSONObject(..) } }
-//! ```
+//! to end in "no test found", also for functions a whole suite runs.
 //!
 //! This reading walks back from the changed function over every top-level
 //! declaration that names it, or names a declaration found before, through
