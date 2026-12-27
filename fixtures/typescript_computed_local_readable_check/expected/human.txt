@@ -30,7 +30,7 @@ Start here:
   Language status: preview
   Static exposure: weak (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.
-  Why weak: a related test reaches this change but does not observe the exact changed value
+  Why weak: a related test reaches this change, but ripr could not tell whether it would notice it
   Changed behavior: if (depth > 0) {
   Missing check (1 of 2): Related tests reach `side` with a strong oracle, but the changed predicate
     boundary `depth == 0` reads `depth`, which `side` sets itself; ripr does not follow it back to a
@@ -50,7 +50,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_computed_local_readable_check/input --diff <cwd>/fixtures/typescript_computed_local_readable_check/diff.patch --mode fast probe:src_join.ts:typescript_preview:c38f50fe
   ripr context --root <cwd>/fixtures/typescript_computed_local_readable_check/input --diff <cwd>/fixtures/typescript_computed_local_readable_check/diff.patch --mode fast --at probe:src_join.ts:typescript_preview:c38f50fe
-  no repair start offered: ripr has no complete repair packet for this TypeScript finding (ripr cannot tell whether an existing test covers this change: `side` sets `depth` itself, and ripr does not follow a test's input to that value; the exact check it can read is at `test/join.test.ts:17`); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
+  no repair start offered: ripr has no complete repair packet for this TypeScript finding (ripr cannot tell whether an existing test covers this change: `side` sets `depth` itself, and ripr does not follow a test's input to that value; the exact check it can read is at `test/join.test.ts:17`); whether a test notices this change is not established, so check it by hand as the Next step above says before adding or strengthening a test, then rerun `ripr check`
 
 More:
   Full evidence: rerun with --format human-full
