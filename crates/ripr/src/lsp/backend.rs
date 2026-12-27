@@ -4436,7 +4436,12 @@ impl Backend {
                         .filter(|other| other.id != finding.id)
                         .collect();
                     return Some(with_status(
-                        super::hover::finding_hover_response_among(finding, diagnostic, &others),
+                        super::hover::finding_hover_response_among(
+                            &snapshot.root,
+                            finding,
+                            diagnostic,
+                            &others,
+                        ),
                         &snapshot,
                     ));
                 }
