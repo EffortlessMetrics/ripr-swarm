@@ -169,10 +169,16 @@ fn any_may_change(
             walk::walk_simple_assignment_target(self, target);
         }
 
-        // `delete row.h`.
+        // `delete row.h` and `delete row?.h`.
         fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
             if unary.operator == UnaryOperator::Delete {
-                self.write_to(&unary.argument, unary.span.start);
+                let mut target = unary.argument.get_inner_expression();
+                if let Expression::ChainExpression(chain) = target
+                    && let Some(member) = chain.expression.as_member_expression()
+                {
+                    target = member.object();
+                }
+                self.write_to(target, unary.span.start);
             }
             walk::walk_unary_expression(self, unary);
         }
