@@ -19,8 +19,8 @@ use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode};
 
 use super::unseen_rebinding::{ancestry, gated, macro_use_mount_offset, module_items};
 use super::{
-    OwnerPinSyntax, RustIndex, flattened_use_paths, mask_comments_and_strings, names_by_path,
-    strip_raw, unindexed_fragment, whole_word_offsets,
+    OwnerPinSyntax, RustIndex, flattened_use_paths, mask_comments_and_strings, strip_raw,
+    unindexed_fragment, whole_word_offsets,
 };
 use crate::analysis::facts::repository_relative_target;
 use crate::analysis::syntax::parse_clean_source_file;
@@ -136,12 +136,18 @@ impl Reading<'_> {
     }
 
     /// Whether `item` declares the name for something else. An item whose
-    /// own text names the function by a path (`fn scale(n: u32) -> u32 {
-    /// fx::scale(n) }`) may hand the call on to it, so it does not count.
+    /// own text spells the name again (`fn scale(n: u32) -> u32 {
+    /// fx::scale(n) }`, `{ use fx::{scale as real}; real(n) }`) may hand
+    /// the call on to the function, so it does not count.
     fn takes_name(&self, item: &impl HasName) -> bool {
         item.name()
             .is_some_and(|name| strip_raw(name.text()) == self.name)
-            && !names_by_path(&item.syntax().text().to_string(), self.name)
+            && whole_word_offsets(
+                &mask_comments_and_strings(&item.syntax().text().to_string()),
+                self.name,
+            )
+            .len()
+                == 1
     }
 
     fn call_writes_twin(&self, call: &ast::MacroCall, origin: &Path, hops: usize) -> bool {

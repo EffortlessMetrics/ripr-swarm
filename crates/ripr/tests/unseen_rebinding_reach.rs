@@ -813,6 +813,16 @@ fn an_item_written_beside_a_glob_takes_the_name() -> Result<(), String> {
             "pub fn scale(n: u32) -> u32 { fx::scale(n) }\n",
         ),
         (
+            "pasted wrapper that imports the function in braces",
+            true,
+            "pub fn scale(n: u32) -> u32 { use fx::{scale as real}; real(n) }\n",
+        ),
+        (
+            "pasted wrapper that imports the function by glob",
+            true,
+            "pub fn scale(n: u32) -> u32 { use fx::*; scale(n) }\n",
+        ),
+        (
             "pasted static that holds the function",
             true,
             "#[doc(hidden)]\npub static scale: fn(u32) -> u32 = fx::scale;\n",
