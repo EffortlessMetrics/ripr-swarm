@@ -3394,7 +3394,8 @@ impl<'a> TransitiveReachIndex<'a> {
     /// owner toward `entry_name` (#18010): the callers of the lowest function
     /// it resolved, with the resolver's own reason. `None` when the owner is
     /// not indexed, the chain does reach the entry (a later gate declined, so
-    /// no edge failed here), or no stop is recorded. Display only; the
+    /// no edge failed here), or no stop is recorded. A link that shows reach
+    /// but carries no value counts as not followed. Display only; the
     /// lexical candidate walk is unchanged.
     pub(in crate::analysis) fn first_failing_edge(
         &self,
@@ -3406,7 +3407,8 @@ impl<'a> TransitiveReachIndex<'a> {
             .functions()
             .iter()
             .find(|function| &function.id == owner_id)?;
-        let chain = super::resolve_chain_for(owner, self.index, true, &[]);
+        let chain = super::LinkReading::Settled
+            .within(|| super::resolve_chain_for(owner, self.index, true, &[]));
         if chain.hops.iter().any(|hop| hop.caller.name == entry_name) {
             return None;
         }
