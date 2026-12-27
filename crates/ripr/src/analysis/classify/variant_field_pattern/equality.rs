@@ -24,13 +24,16 @@
 //!   literal is one of them, so the test cannot pass on both versions
 //!   (equivalent at the input) or fail on both;
 //! - the same variant-name head and test-build gates as the #6578 pattern
-//!   rule.
+//!   rule, except that the owner may return the variant from other places too
+//!   (#20616) when each of them gives the field, at the call's literal
+//!   arguments, a value the expected literal does not hold. The compared
+//!   value then came from the changed literal and no other.
 //!
 //! Anything the gates cannot read leaves the missing-field fact in place.
 
 use super::{
-    field_pinned_to_literal, initialized_field, is_value_literal, literal_heads, path_before,
-    single_variant_group,
+    field_pinned_to_literal, initialized_field, is_value_literal, literal_head_offsets,
+    literal_heads, path_before, single_variant_group,
 };
 use crate::analysis::classify::value_transfer::{EvalOutcome, ExactInputs, evaluate_initializer};
 use crate::analysis::extract::mask_comments_and_strings;
@@ -116,7 +119,10 @@ pub(in crate::analysis::classify) fn equality_pins_constructed_field(
     let Some(pinned) = pinned_literal(group, field) else {
         return false;
     };
-    let Some(inputs) = call_inputs(constructed, call, &[before_value, after_value]) else {
+    let Some(rivals) = rival_returns(constructed.owner_body, last, site.open, field) else {
+        return false;
+    };
+    let Some(inputs) = call_inputs(constructed, call, &[before_value, after_value], &rivals) else {
         return false;
     };
     let (Some(old), Some(new)) = (
@@ -131,7 +137,48 @@ pub(in crate::analysis::classify) fn equality_pins_constructed_field(
         && compares_strictly(&site.path.join("::"))
         && compares_strictly(&written.join("::"))
         && !builds_outside_compared_literals(test_body, last)
-        && production_heads(last) == 1
+        // Every other place the owner returns the variant from gives the field
+        // another value at this input, so the equality cannot hold there.
+        && rivals
+            .iter()
+            .all(|rival| exact_render(rival.value, &inputs).is_some_and(|value| value != pinned))
+        && production_heads(last) == 1 + rivals.len()
+}
+
+/// What another returned literal of the owner gives the changed field.
+struct RivalField<'b> {
+    /// The whole entry (`index: idx`, or a shorthand `index`).
+    entry: &'b str,
+    value: &'b str,
+}
+
+/// The entry for `field` in each literal of the owner that spells `last {`,
+/// other than the changed one opening at `changed_open`. None when one of them
+/// is not itself returned as it is written, or does not spell the field.
+fn rival_returns<'b>(
+    owner_body: &'b str,
+    last: &str,
+    changed_open: usize,
+    field: &str,
+) -> Option<Vec<RivalField<'b>>> {
+    let masked = mask_comments_and_strings(owner_body);
+    literal_head_offsets(&masked, last)
+        .filter_map(|at| Some(at + masked[at..].find('{')?))
+        .filter(|open| *open != changed_open)
+        .map(|open| {
+            literal_site(&masked, open)?;
+            let group = owner_body.get(open + 1..matching_close(&masked, open)?)?;
+            group_entries(group).into_iter().find_map(|range| {
+                let entry = group[range].trim();
+                let value = if entry == field {
+                    entry
+                } else {
+                    initialized_value(entry, field)?
+                };
+                Some(RivalField { entry, value })
+            })
+        })
+        .collect()
 }
 
 /// The value text of a `field: value` initializer, without a trailing comma.
@@ -143,6 +190,8 @@ fn initialized_value<'t>(expression: &'t str, field: &str) -> Option<&'t str> {
 
 /// The owner-side literal: its path and the one constructor around it.
 struct LiteralSite {
+    /// The byte offset of the literal's `{` in the owner's body.
+    open: usize,
     path: Vec<String>,
     wrapper: Option<&'static str>,
 }
@@ -177,14 +226,20 @@ fn returned_literal_site(owner_body: &str, offset: usize, expression: &str) -> O
             _ => {}
         }
     }
-    let open = open?;
+    literal_site(&masked, open?)
+}
+
+/// The literal whose `{` is at `open` in the masked owner body, when it (bare
+/// or directly inside one `Err`/`Ok`/`Some`) is a `return` value or the
+/// owner's tail.
+fn literal_site(masked: &str, open: usize) -> Option<LiteralSite> {
     let path = path_before(&masked[..open])?;
     let head_text = masked[..open].trim_end();
     let head_start = head_text.len().checked_sub(path.join("::").len())?;
     if !head_text[head_start..].eq(path.join("::").as_str()) {
         return None;
     }
-    let close = matching_close(&masked, open)?;
+    let close = matching_close(masked, open)?;
     let before_head = masked[..head_start].trim_end();
     let after_literal = &masked[close + 1..];
     let (wrapper, before_exit, after_exit) = match WRAPPERS.iter().find(|wrapper| {
@@ -211,7 +266,11 @@ fn returned_literal_site(owner_body: &str, offset: usize, expression: &str) -> O
         && (after_exit.starts_with(';') || after_exit.starts_with('}'));
     // The owner's tail: only the function's own closing brace follows.
     let tail = after_exit == "}" && before_exit.ends_with(['{', ';', '}']);
-    (returned || tail).then_some(LiteralSite { path, wrapper })
+    (returned || tail).then_some(LiteralSite {
+        open,
+        path,
+        wrapper,
+    })
 }
 
 fn is_boundary(ch: char) -> bool {
@@ -339,6 +398,15 @@ fn whole_literal_path(masked: &str) -> Option<Vec<String>> {
 
 /// The literal text the group gives `field`, when it gives it a literal.
 fn pinned_literal<'g>(group: &'g str, field: &str) -> Option<&'g str> {
+    group_entries(group).into_iter().find_map(|range| {
+        let (name, value) = group[range].split_once(':')?;
+        let value = value.trim();
+        (name.trim() == field && super::is_literal(value)).then_some(value)
+    })
+}
+
+/// The comma-separated top-level entries of a literal's braces.
+fn group_entries(group: &str) -> Vec<std::ops::Range<usize>> {
     let masked = mask_comments_and_strings(group);
     let mut depth = 0usize;
     let mut start = 0;
@@ -355,21 +423,18 @@ fn pinned_literal<'g>(group: &'g str, field: &str) -> Option<&'g str> {
         }
     }
     entries.push(start..group.len());
-    entries.into_iter().find_map(|range| {
-        let (name, value) = group[range].split_once(':')?;
-        let value = value.trim();
-        (name.trim() == field && super::is_literal(value)).then_some(value)
-    })
+    entries
 }
 
 /// The owner's parameters bound to the call's literal arguments, when every
-/// parameter the changed initializers read is a plain, non-`mut` name that
-/// the owner's body names on the changed line only (no rebinding or write
-/// can change it before the literal).
+/// parameter the changed and `rivals` initializers read is a plain, non-`mut`
+/// name that the owner's body names on the changed line and in the rival
+/// initializers only (no rebinding or write can change it before a literal).
 fn call_inputs(
     constructed: &super::ConstructedField<'_>,
     call: &str,
     values: &[&str],
+    rivals: &[RivalField<'_>],
 ) -> Option<ExactInputs> {
     let owner_body = constructed.owner_body;
     let masked = mask_comments_and_strings(owner_body);
@@ -414,6 +479,8 @@ fn call_inputs(
     for (name, argument) in names.into_iter().zip(arguments) {
         let read = values
             .iter()
+            .copied()
+            .chain(rivals.iter().map(|rival| rival.value))
             .any(|value| super::super::operand_pin::whole_word_count(value, name) > 0);
         if !read {
             continue;
@@ -423,6 +490,10 @@ fn call_inputs(
             || !is_value_literal(argument)
             || super::super::operand_pin::whole_word_count(body, name)
                 != super::super::operand_pin::whole_word_count(probe_line, name)
+                    + rivals
+                        .iter()
+                        .map(|rival| super::super::operand_pin::whole_word_count(rival.entry, name))
+                        .sum::<usize>()
         {
             return None;
         }

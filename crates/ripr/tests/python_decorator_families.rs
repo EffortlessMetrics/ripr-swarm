@@ -218,7 +218,7 @@ fn lookalike_validator_is_not_reached_by_construction() -> Result<(), String> {
 #[test]
 fn permission_decorated_view_names_a_request_test() -> Result<(), String> {
     let views = "from flask import Flask\nfrom app.auth import admins_only\n\napp = Flask(__name__)\n\n\n@app.route(\"/flags\")\n@admins_only\ndef flags():\n    return {\"count\": 4}\n";
-    let auth = "def admins_only(fn):\n    return fn\n";
+    let auth = "from functools import wraps\nfrom flask import abort, session\n\n\ndef admins_only(fn):\n    @wraps(fn)\n    def guarded(*args, **kwargs):\n        if session.get(\"role\") != \"admin\":\n            abort(403)\n        return fn(*args, **kwargs)\n\n    return guarded\n";
     let tests = "from app.views import app\n\n\ndef test_flags():\n    client = app.test_client()\n    assert client.get(\"/flags\").json == {\"count\": 3}\n";
     let diff = one_line_diff(
         "app/views.py",

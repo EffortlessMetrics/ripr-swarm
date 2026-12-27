@@ -35,6 +35,9 @@ use super::{
 use crate::domain::{OracleStrength, OwnerKind, PYTHON_PYTEST_COLLECTION_LIMIT, StaticLimitKind};
 use rustpython_parser::ast::{self, Expr};
 
+mod module_import_use;
+pub(super) use module_import_use::{is_module_import_use_limit, module_import_use_limit};
+
 pub(super) const IMPORTED_NAME_LIMIT_EVIDENCE: &str =
     "static_limit missing_import_graph: changed line uses an imported name";
 
@@ -226,6 +229,7 @@ pub(super) fn static_limit_for_focused_change(
     if let Some(decorator) = owner.decorators.iter().find(|decorator| {
         !is_transparent_owner_decorator_for_owner(decorator, owner)
             && !is_forwarding_decorator(decorator, owner, owner_source)
+            && !owner.returned_by_decorators.contains(*decorator)
             && !is_template_registration_decorator(decorator, owner, owner_source)
             && reached_subcommand_decorator.as_ref() != Some(*decorator)
             && (!read_property || decorator.as_str() != "property")
@@ -299,6 +303,14 @@ pub(super) fn static_limit_for_focused_change(
     // A test that provably never runs (`never_runs`) is no evidence either
     // way, so it does not raise the limit: with no other relation the
     // finding is a gap, like an `#[ignore]`d Rust test.
+    // #17646: neither does a controlled test whose own relation, read as if
+    // it ran, lends no oracle, while an active test also reaches the owner.
+    // Running, it would be one more uncertain link beside that one, so
+    // whether it runs cannot change the reading. With no active link the
+    // reading would rest on the controlled tests alone, so they keep it.
+    let active_link = related_candidates
+        .iter()
+        .any(|candidate| super::test_activation::activation_control(candidate.test).is_none());
     if !related_candidates
         .iter()
         .any(|candidate| candidate.relation.uses_oracle())
@@ -306,8 +318,11 @@ pub(super) fn static_limit_for_focused_change(
             if super::test_activation::never_runs(candidate.test).is_some() {
                 return None;
             }
-            super::test_activation::activation_control(candidate.test)
-                .map(|decorator| (candidate.test, decorator))
+            let decorator = super::test_activation::activation_control(candidate.test)?;
+            (!active_link
+                || super::related_tests::related_test_relation(candidate.test, owner)
+                    .is_some_and(PythonRelationKind::uses_oracle))
+            .then_some((candidate.test, decorator))
         })
     {
         if decorator == super::test_activation::UNRESOLVED_CASE_ID {
@@ -381,6 +396,12 @@ pub(super) fn static_limit_for_focused_change(
                 || candidate.test.constant_rebinding.fixture_substitution
         })
     {
+        // The readings below cover the test's own body. A fixture that
+        // substitutes is not in it, so the test keeps the limit (#20841).
+        if candidate.test.constant_rebinding.fixture_substitution {
+            mocked = true;
+            continue;
+        }
         match literal_patch_calls(
             candidate.test,
             owner,
@@ -1802,13 +1823,14 @@ pub(super) fn approx_call_has_band(assertion: &str) -> bool {
                     if argument.starts_with('*') {
                         return true;
                     }
-                    if index == 0 {
-                        return false;
-                    }
+                    // Only a positional first argument must be the expected
+                    // value. A tolerance keyword can precede `expected=`.
                     if let Some((name, value)) = argument.split_once('=') {
-                        matches!(name.trim(), "rel" | "abs") && value.trim() != "None"
+                        matches!(name.trim(), "rel" | "abs")
+                            && !value.starts_with('=')
+                            && value.trim() != "None"
                     } else {
-                        argument != "None"
+                        index > 0 && argument != "None"
                     }
                 })
         })
@@ -2218,6 +2240,7 @@ pub(super) fn line_uses_imported_symbol(text: &str, imports: &[PythonImport]) ->
     imports.iter().any(|import| {
         !is_known_mock_constructor_import(import)
             && !line_uses_known_static_cli_symbol(text, import)
+            && !calls_only_a_pure_standard_function(text, import)
             && (names_imported_alias(text, &import.alias, '(')
                 || names_imported_alias(text, &import.alias, '.'))
     })
@@ -2237,6 +2260,21 @@ fn names_imported_alias(text: &str, alias: &str, next: char) -> bool {
 pub(super) fn is_known_mock_constructor_import(import: &PythonImport) -> bool {
     matches!(import.imported.as_str(), "Mock" | "MagicMock")
         || matches!(import.alias.as_str(), "Mock" | "MagicMock")
+}
+
+/// `from keyword import iskeyword` and `from typing import cast` bind
+/// standard-library functions whose result depends only on their arguments
+/// (#21212 cause 11). A changed line that calls one, and uses the name in no
+/// other way, needs no import graph: the arguments are read on the line itself,
+/// like any other call. Environment readers (`os`, `sys`, `platform`) and
+/// project imports keep the limit.
+fn calls_only_a_pure_standard_function(text: &str, import: &PythonImport) -> bool {
+    let pure = match import.source_module.as_str() {
+        "keyword" => matches!(import.imported.as_str(), "iskeyword" | "issoftkeyword"),
+        "typing" | "typing_extensions" => import.imported == "cast",
+        _ => false,
+    };
+    pure && !names_imported_alias(text, &import.alias, '.')
 }
 
 fn line_uses_known_static_cli_symbol(text: &str, import: &PythonImport) -> bool {

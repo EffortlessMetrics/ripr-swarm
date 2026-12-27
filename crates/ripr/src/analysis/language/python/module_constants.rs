@@ -281,6 +281,45 @@ pub(super) fn module_rebound_names(source: &str, statements: &[Stmt]) -> Vec<Str
     names
 }
 
+/// Callback names in `setattr(obj, "field", callback)` that still have one
+/// module binding (#19110). For value-reference disclosure only, treat a
+/// literal store as `obj.field = callback`. The ordinary credit checks still
+/// see `setattr` as a dynamic writer.
+pub(super) fn literal_setattr_callbacks(source: &str, statements: &[Stmt]) -> BTreeSet<String> {
+    let mut callbacks = BTreeSet::new();
+    if !source.contains("setattr") {
+        return callbacks;
+    }
+    let mut scanned = source.as_bytes().to_vec();
+    let mut attributes = Vec::new();
+    visit_exprs_in_statements(statements, &mut |expr| {
+        if let Expr::Call(call) = expr
+            && let Expr::Name(func) = call.func.as_ref()
+            && func.id.as_str() == "setattr"
+            && call.keywords.is_empty()
+            && let [Expr::Name(_), field, Expr::Name(callback)] = call.args.as_slice()
+            && let Some(attribute) = string_constant(field)
+            && !attribute.starts_with("__")
+            && let Some(bytes) = scanned.get_mut(usize::from(func.start())..usize::from(func.end()))
+        {
+            // Mask only this parsed callee. Every other writer, including
+            // setattr with an unknown attribute, still makes the scan opaque.
+            bytes.fill(b'_');
+            attributes.push(attribute);
+            callbacks.insert(callback.id.to_string());
+        }
+    });
+    if !callbacks.is_empty() {
+        let Ok(scanned) = std::str::from_utf8(&scanned) else {
+            return BTreeSet::new();
+        };
+        let mut facts = ModuleBindingFacts::of(scanned, statements);
+        facts.attributes.extend(attributes);
+        callbacks.retain(|name| facts.unbound("setattr") && facts.bound_once(name));
+    }
+    callbacks
+}
+
 /// A module-scope `NAME = <value>` binding nothing in the module rebinds,
 /// with the byte offset where its statement starts.
 #[derive(Clone, Copy, Debug)]
@@ -1971,6 +2010,8 @@ pub(super) fn assigned_attribute_names(statements: &[Stmt]) -> Vec<String> {
 /// Every word the source spells inside a string literal, and every name it
 /// spells as a keyword argument or assignment target: the names a dynamic
 /// namespace write can carry as data (`globals()["Stats"]`, `update(Stats=...)`).
+/// A string that is a whole statement, such as a docstring, is data to no
+/// call: a docstring naming the class says nothing about a write (#21329).
 fn names_spelled_as_data(source: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     for result in lex(source, Mode::Module) {
@@ -1985,9 +2026,25 @@ fn names_spelled_as_data(source: &str) -> Vec<String> {
             }
         }
     }
+    // The lexer drops comments and the line breaks inside brackets, so a
+    // `Newline` always ends a statement.
+    let starts = |before: Option<&Tok>| {
+        matches!(
+            before,
+            None | Some(Tok::Newline | Tok::Indent | Tok::Dedent)
+        )
+    };
+    let whole_statement = |index: usize| {
+        starts(index.checked_sub(1).and_then(|before| tokens.get(before)))
+            && matches!(
+                tokens.get(index + 1),
+                None | Some(Tok::Newline | Tok::EndOfFile)
+            )
+    };
     let mut names = Vec::new();
     for (index, token) in tokens.iter().enumerate() {
         match token {
+            Tok::String { .. } if whole_statement(index) => {}
             Tok::String { value, .. } => names.extend(
                 value
                     .split(|c: char| !(c.is_alphanumeric() || c == '_'))

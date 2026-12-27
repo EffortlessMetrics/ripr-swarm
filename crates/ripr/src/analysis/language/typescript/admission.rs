@@ -265,6 +265,18 @@ impl TypeScriptAdmissionContext {
         context
             .registration_imports
             .extend(aliases.into_iter().map(|(alias, _)| alias));
+        // #11137: `const Dates = suite("Date")` registers like uvu's `test`.
+        context.registration_imports.extend(
+            super::uvu_suites::run_suites(statements)
+                .into_iter()
+                .flatten()
+                .map(|local| TypeScriptImport {
+                    source: "uvu".to_string(),
+                    imported: Some("test".to_string()),
+                    local,
+                    namespace: false,
+                }),
+        );
         let mut helpers = BTreeSet::new();
         let mut enclosing = BTreeSet::new();
         let file_import_locals = context

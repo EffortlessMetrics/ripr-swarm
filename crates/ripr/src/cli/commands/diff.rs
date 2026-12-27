@@ -143,7 +143,9 @@ pub(in crate::cli) fn diff(args: &[String]) -> Result<(), String> {
     let diff_file = crate::app::temp_diff::write_temporary_diff_file(&diff_text)
         .map_err(|err| refuse(crate::core_error::CoreError::from(err)))?;
 
-    let check_result = run_diff_check_from_file(&options, &base, &config, &diff_file);
+    let check_result = analysis::with_git_range_input(&base, &options.head, || {
+        run_diff_check_from_file(&options, &base, &config, &diff_file)
+    });
     let _ = std::fs::remove_file(&diff_file);
     // The temporary diff lives in a per-invocation private directory
     // (#2102); remove it too so runs do not accumulate empty dirs.
