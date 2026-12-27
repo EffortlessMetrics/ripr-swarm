@@ -26,6 +26,7 @@ use super::conditional_expression;
 use super::dataclass_default::dataclass_default_credits;
 use super::discriminators::{
     python_missing_discriminators, python_multiline_return_dict_entry_discriminator,
+    python_raised_message_discriminator,
 };
 use super::dunder_truthiness;
 use super::effect_alignment;
@@ -57,6 +58,7 @@ use super::related_tests::{
 };
 use super::row_miss::{RowMissChange, annotate_row_misses};
 use super::self_container_reader;
+use super::sink_alignment::field_apart::FieldsApart;
 use super::sink_alignment::{
     AlignmentPrep, AlignmentSite, ChangedLineFacts, CreditedAssertion, SinkAlignment,
     SinkAlignmentChange, classify_sink_alignment_prepared, enclosing_literal_pair,
@@ -194,6 +196,9 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     pub(super) sole_line_replacement: bool,
     /// The only changed line in this file was inserted or deleted.
     pub(super) sole_unpaired_line: bool,
+    /// The changed line is the header of an `if` / `elif` arm the diff
+    /// inserts whole (`boundary/inserted_guard.rs`, #21929).
+    pub(super) inserted_guard: bool,
     /// The complete unpaired literal case that contains this probe, on its own side.
     pub(super) whole_match_arm: Option<super::match_alternatives::WholeArmEdit>,
     /// The current per-file import check used the raw workspace write view
@@ -1215,6 +1220,8 @@ fn classify_change_for_owner_inner<'a>(
     let result_unread_effect = owner_source.is_some_and(|source| {
         effect_alignment::result_cannot_read_effect(owner, source, line, line_text, old_line_text)
     });
+    let fields_apart =
+        owner_source.and_then(|source| FieldsApart::of(source, owner, line, old_line_text));
     let changed_local_unread = owner_source.is_some_and(|source| {
         super::dead_local_store::changed_local_rebound_unread(
             source,
@@ -1288,6 +1295,7 @@ fn classify_change_for_owner_inner<'a>(
             feeds_return,
             unreturned_field_store,
             self_returned_fields,
+            fields_apart: fields_apart.as_ref(),
             unread_store: unread_store.is_some(),
         },
         SinkAlignmentChange {
@@ -1588,6 +1596,22 @@ fn classify_change_for_owner_inner<'a>(
         .filter(|_| super::no_behavior::is_literal_keyword_argument_line(line_text))
         .unwrap_or(line_text);
     let static_limit = removed_decorator_limit(no_behavior.removed_decorator, line_text, owner)
+        // With no related test there is no path to either definition, which is
+        // what the finding already says.
+        .or_else(|| {
+            super::static_limits::other_branch_method_limit(owner)
+                .filter(|_| !related_candidates.is_empty())
+        })
+        .or_else(|| {
+            super::static_limits::replaced_method_limit(owner).filter(|_| alignment.observes())
+        })
+        .or_else(|| {
+            super::static_limits::skipped_method_limit(
+                owner,
+                alignment.credited.as_ref(),
+                &related_candidates,
+            )
+        })
         .or_else(|| {
             static_limit_for_focused_change(
                 limit_text,
@@ -1999,7 +2023,7 @@ fn classify_change_for_owner_inner<'a>(
                 && let Some(gap) = super::boundary::predicate_edit::comparison_evidence(
                     (line, line_text, old),
                     no_behavior.sole_line_replacement,
-                    owner,
+                    (owner, owners),
                     source,
                     &related_candidates,
                     &focus,
@@ -2021,6 +2045,7 @@ fn classify_change_for_owner_inner<'a>(
                     owner_source,
                     candidates,
                     &focus,
+                    no_behavior.inserted_guard.then_some(line),
                 )
             };
             let evidence = read(&related_candidates);
@@ -2054,8 +2079,47 @@ fn classify_change_for_owner_inner<'a>(
                 }
                 (evidence, _) => evidence,
             }
+            .or_else(|| {
+                super::boundary::predicate_edit::whole_condition_gap(
+                    (line, line_text, old_line_text?),
+                    owner,
+                    &related_candidates,
+                )
+                .filter(|_| {
+                    super::constant_arithmetic::owner_paths_enumerated(
+                        owner,
+                        owner_source,
+                        &related_candidates,
+                        (owners, all_tests),
+                    )
+                })
+            })
         })
         .flatten()
+    });
+    // A returned `n <= 1` changed to `n == 1` is a return-value probe, which
+    // the boundary readers above do not take (#20411).
+    let boundary = boundary.or_else(|| {
+        if static_limit.is_some()
+            || !no_behavior.sole_line_replacement
+            || !matches!(family, ProbeFamily::ReturnValue)
+        {
+            return None;
+        }
+        super::boundary::predicate_edit::same_order::evidence(
+            (line_text, old_line_text?),
+            owner,
+            owners,
+            &related_candidates,
+        )
+        .filter(|_| {
+            super::constant_arithmetic::owner_paths_enumerated(
+                owner,
+                owner_source,
+                &related_candidates,
+                (owners, all_tests),
+            )
+        })
     });
     let loop_boundary_unknown = boundary.as_ref().is_some_and(|e| {
         matches!(
@@ -2495,6 +2559,18 @@ fn classify_change_for_owner_inner<'a>(
                     )
                 })?
             })
+            .or_else(|| {
+                // #21288: an added or multi-line `raise` whose message no
+                // related `match=` pattern can match.
+                message_pin::other_raise::python_other_raise_gap(
+                    old_line_text,
+                    owner,
+                    owner_source,
+                    line,
+                    &related_candidates,
+                    &focus,
+                )
+            })
         })
         .flatten();
     // An undecided loop or `match` exit names no input, so it gives way to a
@@ -2840,13 +2916,14 @@ fn classify_change_for_owner_inner<'a>(
         let missing = match never_run.as_slice() {
             [(test, control), ..] if never_run.len() == related_candidates.len() => {
                 format!(
-                    "Related test `{test}`{} never runs (`{control}`), so no test can notice this change to `{}`; remove the control or add an active pytest or unittest test with an exact-value assertion.",
+                    "Related test `{test}`{} never runs (`{control}`), so no test can notice this change to `{}`; {} an active pytest or unittest test with an exact-value assertion.",
                     if others == 0 {
                         String::new()
                     } else {
                         format!(" and {others} other related test(s)")
                     },
-                    owner.name
+                    owner.name,
+                    super::test_activation::how_to_run(control)
                 )
             }
             // #18015: every related test reaches the owner only through a
@@ -3525,6 +3602,7 @@ fn classify_change_for_owner_inner<'a>(
                 feeds_return,
                 unreturned_field_store,
                 self_returned_fields,
+                fields_apart: fields_apart.as_ref(),
                 unread_store: unread_store.is_some(),
             },
             SinkAlignmentChange {
@@ -3797,6 +3875,7 @@ fn classify_change_for_owner_inner<'a>(
             owner_source,
             &related_candidates,
             &focus,
+            no_behavior.inserted_guard.then_some(line),
         )
     })
     .flatten();
@@ -3890,7 +3969,13 @@ fn classify_change_for_owner_inner<'a>(
                             value: value.clone(),
                             reason: gap.reason.clone(),
                             flow_sink: flow_sink.clone(),
-                            shape: DiscriminatorShape::Boundary,
+                            // An inserted strict guard can name its condition
+                            // (`a < b`), which is no equality (#21929).
+                            shape: if no_behavior.inserted_guard && value.contains(['<', '>']) {
+                                DiscriminatorShape::Other
+                            } else {
+                                DiscriminatorShape::Boundary
+                            },
                             drafted_boundary: None,
                         })
                 })
@@ -4119,10 +4204,50 @@ fn classify_change_for_owner_inner<'a>(
             flow_sink.as_ref(),
         ) {
             vec![fact]
+        } else if let Some(fact) = matches!(focus.observed_family(), ProbeFamily::ErrorPath)
+            .then(|| {
+                python_raised_message_discriminator(
+                    line,
+                    line_text,
+                    old_line_text,
+                    owner_source,
+                    flow_sink.as_ref(),
+                )
+            })
+            .flatten()
+        {
+            vec![fact]
         } else if focus.feeds_only_a_raise() {
             // The line's own shape would name a returned value, a call effect
             // or a boundary; `missing` already asks for the exception (#20284).
             Vec::new()
+        } else if let Some(asked) = owner_source
+            .filter(|_| no_behavior.inserted_guard && matches!(family, ProbeFamily::Predicate))
+            .and_then(|source| {
+                super::boundary::inserted_guard::asked_input(
+                    line,
+                    source,
+                    owner,
+                    &related_candidates,
+                )
+            })
+        {
+            // The boundary of an inserted strict guard does not enter it
+            // (#21929). Nothing is asked for when no result shows its body.
+            let ask = |asked: String| {
+                MissingDiscriminatorFact::equality_spelled(
+                    asked,
+                    format!(
+                        "changed predicate at line {line} is a guard this change adds; a test needs an input that enters it"
+                    ),
+                    flow_sink.clone(),
+                )
+            };
+            Some(asked)
+                .filter(|asked| !asked.is_empty())
+                .map(ask)
+                .into_iter()
+                .collect()
         } else {
             python_missing_discriminators(
                 &family,
@@ -4199,6 +4324,9 @@ fn classify_change_for_owner_inner<'a>(
 
     let repair_family = if module_read.is_some() {
         ProbeFamily::ReturnValue
+    } else if focus.feeds_only_a_raise() {
+        // The card asks for the exception the value ends up in (#20284).
+        ProbeFamily::ErrorPath
     } else {
         family.clone()
     };
@@ -4540,6 +4668,7 @@ fn classify_change_for_owner_inner<'a>(
             result_selectors: result_selectors.as_deref(),
             unreturned_field_store,
             self_returned_fields,
+            fields_apart: fields_apart.as_ref(),
             unread_store: unread_store.is_some(),
             focus: &focus,
             boundary_fact: crate::domain::input_boundary_fact(
@@ -4862,7 +4991,18 @@ fn classify_change_for_owner_inner<'a>(
         source_currentness,
         base_line: None,
     };
-    if presentation_allowed && finding.canonical_gap.is_some() {
+    if focus.feeds_only_a_raise() && finding.canonical_gap.is_some() {
+        // One name whether or not a check is missing. A gap that changes its
+        // name once a test closes it can never be verified as closed.
+        finding.canonical_gap = Some(canonical_python_gap_for(
+            file,
+            owner,
+            &ProbeFamily::ErrorPath,
+            line_text,
+        ));
+        finding.probe.family = ProbeFamily::ErrorPath;
+        finding.probe.delta = crate::domain::DeltaKind::Control;
+    } else if presentation_allowed && finding.canonical_gap.is_some() {
         let (presented_family, presented_delta) = super::probe_shape::presented_python_shape(
             owner,
             &finding.probe.family,

@@ -18,7 +18,7 @@ use super::owner_pin::closure_adaptor::{
     AdaptorTail, admitted_owner_adaptor_tail, argument_sequences, owner_adaptor_tail,
 };
 use super::reveal::assertion_comparison_operands;
-use super::slice_boundary::literal_slice_length;
+use super::slice_boundary::{literal_slice_length, pairs_empty_vec_argument};
 use super::text::delimited_contents_at;
 use crate::analysis::syntax::HelperLoan;
 use crate::domain::*;
@@ -1436,8 +1436,9 @@ fn assertion_observes_boundary_owner_call(
         && !crate::analysis::extract::line_at_call_budget(test.calls.iter(), site_line)
         && line_owner_call_count(test, site_line, owner) <= 1
         && assertion_activation_marks_boundary_call(activation, test, assertion, &boundary_call);
+    // #20375: an owner that compares the field with a parameter has arguments;
+    // the reader has already set them against the stored value.
     let receiver_boundary = lists.len() == 1
-        && lists[0].is_empty()
         && owner_call_sites(&assertion.text, owner).len() == 1
         && !crate::analysis::extract::line_at_call_budget(test.calls.iter(), site_line)
         && line_owner_call_count(test, site_line, owner) <= 1
@@ -2909,6 +2910,7 @@ fn owner_call_arguments_admit_activation_fallback(
                     right.as_str(),
                 )
                 || (slice_len_operand && literal_slice_length(argument).is_some())
+                || pairs_empty_vec_argument(owner, &probe.expression, argument)
         })
     })
 }

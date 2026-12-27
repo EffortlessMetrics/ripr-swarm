@@ -73,6 +73,15 @@
       "type": "string",
       "description": "A completed or partial report names a nonempty root. A typed refusal can echo an explicitly empty --root argument."
     },
+    "subject": {
+      "description": "The ripr build that wrote the artifact. Present only for --candidate-tree runs.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["analyzer_version"],
+      "properties": {
+        "analyzer_version": { "type": "string", "minLength": 1 }
+      }
+    },
     "config_path": { "type": "string", "minLength": 1 },
     "base": { "$ref": "#/$defs/nullable_string" },
     "base_commit": { "type": "string", "minLength": 1 },

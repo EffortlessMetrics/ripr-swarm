@@ -1869,6 +1869,208 @@ fn a_bound_exception_compared_by_value_pins_the_error() -> Result<(), String> {
     Ok(())
 }
 
+/// #20586: the read of the raised error is kept in a local first.
+#[test]
+fn a_raised_error_kept_in_a_local_and_compared_pins_the_error() -> Result<(), String> {
+    for body in [
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    message = str(exc.value)\n    assert message == \"'empty'\"\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    message = str(exc.value)\n    assert message\n    assert \"'empty'\" == message, \"text\"\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    error = exc.value\n    assert str(error) == \"'empty'\"\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    error = exc.value\n    assert error.args == (\"empty\",)\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    text = exc.value.args[0]\n    assert isinstance(text, str) and text == \"empty\"\n",
+        "class ParseTest(unittest.TestCase):\n    def test_parse(self):\n        with self.assertRaises(KeyError) as cm:\n            parse(\"\")\n        message = str(cm.exception)\n        self.assertEqual(message, \"'empty'\")\n",
+    ] {
+        assert_eq!(message_class(body)?, ExposureClass::Exposed, "{body}");
+    }
+    // A coarser read, a rebound local, a changed error or a comparison with
+    // the error itself does not pin the message.
+    for body in [
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    message = str(exc.value)\n    assert message\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    message = str(exc.value)\n    assert \"e\" in message\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    message = str(exc.value)\n    assert len(message) == 7\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    message = str(exc.value)\n    message = \"'empty'\"\n    assert message == \"'empty'\"\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    message = str(exc.value)\n    for message in [\"'empty'\"]:\n        pass\n    assert message == \"'empty'\"\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    message = str(exc.value)\n    assert message == str(exc.value)\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    message = str(exc.value)\n    other = str(exc.value)\n    assert message == other\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    message = str(exc.value)[:0]\n    assert message + \"'empty'\" == \"'empty'\"\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    error = exc.value\n    error.args = (\"empty\",)\n    assert error.args == (\"empty\",)\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    error = exc.value\n    error.__init__(\"empty\")\n    assert str(error) == \"'empty'\"\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    message, error = str(exc.value), \"'empty'\"\n    assert error == \"'empty'\"\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    exc = other\n    message = str(exc.value)\n    assert message == \"'empty'\"\n",
+        "def test_parse():\n    message = \"'empty'\"\n    with pytest.raises(KeyError):\n        parse(\"\")\n    assert message == \"'empty'\"\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n        message = str(exc.value)\n    message = \"'empty'\"\n    assert message == \"'empty'\"\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    if False:\n        message = str(exc.value)\n        assert message == \"'empty'\"\n",
+        // Another call, or an operand that is not a literal.
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    message = str(exc.value)\n    pytest.skip(\"later\")\n    assert message == \"'empty'\"\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    message = str(exc.value)\n    assert pytest.xfail(\"later\") or message == \"'empty'\"\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    message = str(exc.value)\n    assert message == ANY\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    message = str(exc.value)\n    assert message == parse_message(\"\")\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    str = lambda error: \"'empty'\"\n    message = str(exc.value)\n    assert message == \"'empty'\"\n",
+    ] {
+        assert_ne!(message_class(body)?, ExposureClass::Exposed, "{body}");
+    }
+    Ok(())
+}
+
+/// #21947: the class of `raise ValueError(<old>)` changed to `<new>`, in a
+/// function that raises `"neg"` too, under `check` after the `with`.
+fn local_error_class(
+    old: &str,
+    new: &str,
+    before: &str,
+    check: &str,
+) -> Result<ExposureClass, String> {
+    classify_with_owner_source(
+        &format!(
+            "def f(x):\n    if x > 9:\n        raise ValueError({new})\n    if x < 0:\n        raise ValueError(\"neg\")\n    return x\n"
+        ),
+        3,
+        &format!("        raise ValueError({old})"),
+        &format!(
+            "import enum\nimport pytest\nfrom textwrap import dedent\n\nfrom src.shop import f\n\n\n{before}def test_f():\n    with pytest.raises(ValueError) as caught:\n        f(10)\n    {check}\n"
+        ),
+    )
+}
+
+#[test]
+fn a_local_read_of_the_error_pins_only_the_part_that_changed() -> Result<(), String> {
+    for (old, new, check) in [
+        // The unchanged first argument.
+        (
+            "404, \"bad\"",
+            "404, \"wrong\"",
+            "err = caught.value\n    assert err.args[0] == 404",
+        ),
+        (
+            "404, \"bad\"",
+            "404, \"wrong\"",
+            "code = caught.value.args[0]\n    assert code == 404",
+        ),
+        // The text of the function's other raise.
+        (
+            "\"bad\"",
+            "\"wrong\"",
+            "text = str(caught.value)\n    assert text == \"neg\"",
+        ),
+        // The literal run that did not change.
+        (
+            "f\"{x} bad\"",
+            "f\"{x}  bad\"",
+            "text = str(caught.value)\n    assert text == \"neg\"",
+        ),
+    ] {
+        assert_ne!(
+            local_error_class(old, new, "", check)?,
+            ExposureClass::Exposed,
+            "{old} {check}"
+        );
+    }
+    for (old, new, check) in [
+        (
+            "404, \"bad\"",
+            "404, \"wrong\"",
+            "err = caught.value\n    assert err.args[1] == \"bad\"",
+        ),
+        (
+            "404, \"bad\"",
+            "404, \"wrong\"",
+            "err = caught.value\n    assert err.args == (404, \"bad\")",
+        ),
+        // The second comparison is the one that pins.
+        (
+            "404, \"bad\"",
+            "404, \"wrong\"",
+            "err = caught.value\n    assert err.args[0] == 404\n    assert err.args[1] == \"bad\"",
+        ),
+        (
+            "\"bad\"",
+            "\"wrong\"",
+            "text = str(caught.value)\n    assert text == \"bad\"",
+        ),
+        (
+            "f\"bad {x}\"",
+            "f\"wrong {x}\"",
+            "text = str(caught.value)\n    assert text == \"bad 10\"",
+        ),
+    ] {
+        assert_eq!(
+            local_error_class(old, new, "", check)?,
+            ExposureClass::Exposed,
+            "{old} {check}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_expected_text_built_without_the_owner_pins_the_error() -> Result<(), String> {
+    let class =
+        |before: &str, check: &str| local_error_class("\"bad 1\"", "\"wrong 1\"", before, check);
+    let helper = "def text(value):\n    \"\"\"The text.\"\"\"\n    value = value.strip()\n    return dedent(value)\n\n\n";
+    for (before, check) in [
+        ("", "assert str(caught.value) == dedent(\"bad 1\")"),
+        (
+            "",
+            "expected = dedent(\"bad 1\")\n    assert str(caught.value) == expected",
+        ),
+        ("", "assert str(caught.value) == f\"bad {abs(-1)}\""),
+        ("", "assert str(caught.value) == f\"bad {min(1, 2)}\""),
+        (
+            "",
+            "code = Code.A\n    assert str(caught.value) == f\"bad {code.value}\"",
+        ),
+        (helper, "assert str(caught.value) == text(\"bad 1\")"),
+    ] {
+        assert_eq!(class(before, check)?, ExposureClass::Exposed, "{check}");
+    }
+    for (before, check) in [
+        // A helper that may run the owner, and one that is given a function.
+        (
+            "def text(value):\n    return again(value)\n\n\n",
+            "assert str(caught.value) == text(10)",
+        ),
+        (
+            "def text(run):\n    return run(10)\n\n\n",
+            "assert str(caught.value) == text(again)",
+        ),
+        (
+            "",
+            "with pytest.raises(ValueError) as other:\n        f(10)\n    assert str(caught.value) == str(other.value)",
+        ),
+    ] {
+        assert_ne!(class(before, check)?, ExposureClass::Exposed, "{check}");
+    }
+    Ok(())
+}
+
+/// #20586: the expected value may change with the error, or the comparison
+/// never runs.
+#[test]
+fn a_caught_error_compared_with_a_value_that_follows_it_pins_nothing() -> Result<(), String> {
+    for body in [
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    assert str(exc.value) == \"'{}'\".format(\"empty\")\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    assert str(exc.value) == str(KeyError(\"empty\"))\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    expected = str(KeyError(\"empty\"))\n    assert str(exc.value) == expected\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    assert exc.value.args[0] == Message.EMPTY.value\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    log(\"raised\")\n    assert str(exc.value) == \"'empty'\"\n",
+    ] {
+        assert_eq!(message_class(body)?, ExposureClass::Exposed, "{body}");
+    }
+    for body in [
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    assert str(exc.value) == parse_message(\"\")\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    expected = parse_message(\"\")\n    assert str(exc.value) == expected\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    with pytest.raises(KeyError) as other:\n        parse(\"\")\n    assert str(exc.value) == str(other.value)\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    pytest.skip(\"later\")\n    assert str(exc.value) == \"'empty'\"\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    pytest.xfail(\"later\")\n    assert str(exc.value) == \"'empty'\"\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    return\n    assert str(exc.value) == \"'empty'\"\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    str = lambda error: \"'empty'\"\n    assert str(exc.value) == \"'empty'\"\n",
+        "class ParseTest(unittest.TestCase):\n    def test_parse(self):\n        with self.assertRaises(KeyError) as cm:\n            parse(\"\")\n        self.skipTest(\"later\")\n        self.assertEqual(str(cm.exception), \"'empty'\")\n",
+    ] {
+        assert_ne!(message_class(body)?, ExposureClass::Exposed, "{body}");
+    }
+    Ok(())
+}
+
 const QUOTE: &str = "FREE_SHIPPING_CENTS = 5000\n\n\ndef shipping_fee(subtotal_cents):\n    \"\"\"Orders at or above the threshold ship free.\"\"\"\n    if subtotal_cents >= FREE_SHIPPING_CENTS:\n        return 0\n    return 499\n\n\ndef handling_fee(subtotal_cents):\n    return subtotal_cents // 100\n\n\ndef quote(subtotal_cents):\n    return {\"total_cents\": subtotal_cents}\n";
 const QUOTE_OLD_SHIPPING: &str =
     "    return {\"total_cents\": subtotal_cents + shipping_fee(subtotal_cents)}";
@@ -3976,14 +4178,11 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
         (with_new, 7),
         (own_init, 13),
         (assigned_init, 15),
-        (rebound_init, 8),
         (default_before_store, 5),
         (init_alias, 6),
         (post_init_alias, 11),
         (marker_alias, 11),
-        (conditional_init, 8),
         (conditional_new, 8),
-        (conditional_redefinition, 4),
         (field_unpacked.as_str(), 9),
         (field_reannotated.as_str(), 9),
         (field_annotated_twice.as_str(), 9),
@@ -4034,6 +4233,30 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
                 true,
             ),
             "{owner}"
+        );
+    }
+    // #21803: another branch of the class body, or a later statement of it,
+    // replaces `__init__`, so the finding names that instead of the inputs.
+    let other_branch = "another branch of the class body also defines `Config.__init__`";
+    let later = "a later statement of the class body binds the name of `Config.__init__` again";
+    for (owner, line, named) in [
+        (conditional_init, 8, other_branch),
+        (conditional_redefinition, 4, other_branch),
+        (rebound_init, 8, later),
+    ] {
+        let finding = classify_finding_with_source(
+            owner,
+            line,
+            old,
+            &test_module(imports, off_boundary),
+            false,
+            Some(owner),
+        )?;
+        assert_eq!(finding.class, ExposureClass::StaticUnknown, "{owner}");
+        assert!(
+            finding.missing.iter().any(|line| line.contains(named)),
+            "{owner}: {:?}",
+            finding.missing
         );
     }
     // An `object` base, an empty base class and a base of plain methods of

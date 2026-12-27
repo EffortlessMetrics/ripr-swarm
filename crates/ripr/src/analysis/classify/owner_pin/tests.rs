@@ -101,6 +101,7 @@ mod standard_pin_pass_through;
 mod standard_wrapper_disclosure;
 mod tokio_select_pass_through;
 mod tuple_projection;
+mod withheld_stored_scans;
 #[test]
 fn module_shadow_snapshot_shares_facts_and_complete_answers() -> Result<(), String> {
     let source = "mod production {\nstruct Widget;\nimpl Widget { fn read() {} }\n#[test] fn subject() {}\nmod nested { struct Widget; trait Render {}\n#[test] fn subject() {}\n}\n}\nmod peer { struct Widget;\n#[test] fn subject() {}\n}\n";
@@ -6459,7 +6460,7 @@ fn a_withheld_first_glob_cannot_certify_field_macro_safety() {
 #[test]
 fn unchanged_index_reuse_refreshes_a_warmed_field_macro_blocker() -> Result<(), String> {
     use crate::analysis::facts::{
-        build_analysis_index_from_loaded_files, index_build_probe,
+        build_extensible_analysis_index_from_loaded_files, index_build_probe,
         reuse_cached_index_with_loaded_files,
     };
     let manifest = "[package]\nname='consumer'\nversion='0.0.0'\nedition='2024'\n[dev-dependencies]\nother={path='target/other'}\n";
@@ -6487,7 +6488,7 @@ fn unchanged_index_reuse_refreshes_a_warmed_field_macro_blocker() -> Result<(), 
             test_source.as_bytes().to_vec(),
         ),
     ];
-    let mut cached = build_analysis_index_from_loaded_files(&root, &files, &[])?;
+    let mut cached = build_extensible_analysis_index_from_loaded_files(&root, &files, &[])?;
     let blocked = |index: &RustIndex| {
         assert_eq!(index.tests().len(), 1, "the query must reach a real test");
         index
@@ -16808,6 +16809,64 @@ fn a_converted_exit_the_diff_touches_is_not_established() -> Result<(), String> 
         &index
     ));
     Ok(())
+}
+
+/// #21248: `rstest` hands an attribute written before a `#[case(..)]` to
+/// that case alone, and one after the last case to every case.
+#[test]
+fn a_per_case_ignore_does_not_cover_the_running_cases() {
+    let attrs = |list: &[&str]| list.iter().map(|attr| attr.to_string()).collect::<Vec<_>>();
+    for covered in [
+        &["#[test]", "#[ignore]"][..],
+        &["#[test]", "#[cfg_attr(test, ignore)]"],
+        &["#[rstest]", "#[case(1)]", "#[case(2)]", "#[ignore]"],
+        &[
+            "#[rstest]",
+            "#[case::one(1)]",
+            "#[case::two(2)]",
+            "#[ignore = \"slow\"]",
+        ],
+        &[
+            "#[rstest]",
+            "#[ignore]",
+            "#[case(1)]",
+            "#[ignore]",
+            "#[case(2)]",
+        ],
+        &[
+            "#[rstest::rstest]",
+            "#[rstest::case(1)]",
+            "#[cfg_attr(test, ignore)]",
+        ],
+    ] {
+        assert!(
+            every_generated_case_is_ignored(&attrs(covered)),
+            "{covered:?}"
+        );
+    }
+    for running in [
+        &["#[rstest]", "#[ignore]", "#[case(1)]", "#[case(2)]"][..],
+        &["#[ignore]", "#[rstest]", "#[case(1)]", "#[case(2)]"],
+        &["#[rstest]", "#[case(1)]", "#[ignore]", "#[case(2)]"],
+        &[
+            "#[rstest]",
+            "#[doc = \"ignore\"]",
+            "#[case::one(1)]",
+            "#[ignore]",
+            "#[case::two(2)]",
+        ],
+        &[
+            "#[rstest]",
+            "#[cfg_attr(test, ignore)]",
+            "#[rstest::case(1)]",
+            "#[case(2)]",
+        ],
+    ] {
+        assert!(
+            !every_generated_case_is_ignored(&attrs(running)),
+            "{running:?}"
+        );
+    }
 }
 
 /// #15274: the parameter's `str` is the primitive only while nothing in the

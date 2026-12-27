@@ -561,8 +561,7 @@ pub(super) fn credit_same_file_assertion_helpers(index: &mut RustIndex) {
                 continue;
             }
             credited_helpers.push(&helper.name);
-            // Idempotent credit (#8547): a reused index has already been
-            // through this pass once, so a helper fact already on the test
+            // Idempotent credit (#8547): a helper fact already on the test
             // must not be appended again. The helper's calls sit on the
             // helper's lines, outside the test's span, so an exact fact
             // already present can only be this credit.

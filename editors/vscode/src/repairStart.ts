@@ -260,6 +260,42 @@ export function blockedRepairStartReason(actions: unknown): string | undefined {
 export interface BlockedRepairStart {
   actionName: string;
   reason: string;
+  /** The server's machine reason (`data.disabled_reason`), when it sent one. */
+  reasonCode?: string;
+}
+
+/**
+ * The server's reason code for a repair start that the current settings can
+ * never offer: the default actionable profile, or spot diagnostics off
+ * (`ActionDisabledReason::SeamInventoryNotEnabled`).
+ */
+export const REPAIR_START_NEEDS_SETTINGS_REASON = 'seam_inventory_not_enabled';
+
+/**
+ * The test name in a finding diagnostic's fix-site related-information row
+ * ("Fix site: related test `name` has ..."), or `undefined` for any other
+ * row (an examined-test row, a row with an empty name).
+ */
+export function fixSiteTestName(message: string): string | undefined {
+  const prefix = 'Fix site: related test `';
+  if (!message.startsWith(prefix)) {
+    return undefined;
+  }
+  const rest = message.slice(prefix.length);
+  const end = rest.indexOf('`');
+  const name = end > 0 ? rest.slice(0, end).trim() : '';
+  return name === '' ? undefined : name;
+}
+
+/**
+ * What Start Current Repair says after it opened the finding's related test
+ * because the settings offer no guided start (#21633). The context copy
+ * reports its own result, so this makes no claim about the clipboard.
+ */
+export function settingsFallbackStartMessage(testName: string | undefined): string {
+  return `ripr opened the related test${testName ? `, ${testName},` : ''} for this finding. `
+    + 'Check what the test asserts, then add the missing check the finding names. '
+    + 'A guided repair start needs ripr.diagnosticProfile "full" and ripr.seamDiagnostics on.';
 }
 
 /**
@@ -281,7 +317,8 @@ export function blockedRepairStart(actions: unknown): BlockedRepairStart | undef
       }
       const reason = nonEmptyString(action['disabled']['reason']);
       if (reason) {
-        return { actionName: name, reason };
+        const reasonCode = nonEmptyString(action['data']['disabled_reason']);
+        return reasonCode ? { actionName: name, reason, reasonCode } : { actionName: name, reason };
       }
     }
   }

@@ -815,6 +815,63 @@ fn a_renamed_registration_root_keeps_exposed_when_entered_or_unread() -> Result<
     Ok(())
 }
 
+/// #21149: the guard is read after an earlier statement that ends at its
+/// line break, as it is after one that ends in a semicolon.
+#[test]
+fn a_guard_after_a_semicolon_free_statement_is_read() -> Result<(), String> {
+    let source = PRICE.replace(";\n", "\n").replace("total / 3", "total / 2");
+    for (label, call, expected, class) in [
+        (
+            "nosemi-miss",
+            "price(6, 'NO')",
+            "60",
+            ExposureClass::ReachableUnrevealed,
+        ),
+        (
+            "nosemi-hit",
+            "price(6, 'HALF')",
+            "30",
+            ExposureClass::Exposed,
+        ),
+        (
+            "nosemi-computed",
+            "price(6, pick())",
+            "60",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let finding = finding_at(
+            label,
+            &source,
+            4,
+            "    total = total / 3",
+            "    total = total / 2",
+            &test_with(&[(call, expected)]),
+        )?;
+        assert_eq!(finding.class, class, "{label}: {:?}", finding.missing);
+    }
+    // A parameter written by the earlier statement is not read from the call.
+    let rebound = source.replace(
+        "let total = qty * 10",
+        "let total = qty * 10\n  coupon = 'HALF'",
+    );
+    let finding = finding_at(
+        "nosemi-rebound",
+        &rebound,
+        5,
+        "    total = total / 3",
+        "    total = total / 2",
+        &test_with(&[("price(6, 'NO')", "30")]),
+    )?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::Exposed,
+        "{:?}",
+        finding.missing
+    );
+    Ok(())
+}
+
 #[test]
 fn entry_typeof_member_credits_only_possible_calls() -> Result<(), String> {
     let source = "export function price(opts: { kind?: unknown }): number {\n  if (typeof opts.kind === 'string') {\n    return opts.kind.length + 1;\n  }\n  return 2;\n}\n";
@@ -1071,6 +1128,14 @@ fn first_level_guard_reads_members_and_derived_locals_after_inert_declarations()
             "{ kind: 'a' }",
         ),
         (
+            "derived-without-semicolons",
+            "x: any",
+            "  const n = x && x.kind\n  let m = 3\n  let scratch: number\n",
+            "n === 'a'",
+            "{ kind: 'b' }",
+            "{ kind: 'a' }",
+        ),
+        (
             "derived-typeof",
             "x: any",
             "  const v: unknown = x.value;\n",
@@ -1160,6 +1225,72 @@ fn entry_member_guards_keep_exposed_when_anything_could_run_first() -> Result<()
             "asi-write",
             "opts: any",
             "  const n = opts.kind\n  opts.kind = 'a'\n",
+            "{ kind: 'b' }",
+        ),
+        (
+            "asi-typed-write",
+            "opts: any",
+            "  let scratch: number\n  opts.kind = 'a'\n",
+            "{ kind: 'b' }",
+        ),
+        (
+            "asi-bare-write",
+            "opts: any",
+            "  let scratch\n  opts.kind = 'a'\n",
+            "{ kind: 'b' }",
+        ),
+        (
+            "asi-alias-write",
+            "opts: any",
+            "  const o = opts\n  opts.kind = 'a'\n",
+            "{ kind: 'b' }",
+        ),
+        (
+            "asi-generic-annotation-write",
+            "opts: any",
+            "  let seen: Array<string>\n  opts.kind = 'a'\n",
+            "{ kind: 'b' }",
+        ),
+        (
+            "asi-void-annotation-write",
+            "opts: any",
+            "  let seen: void\n  opts.kind = 'a'\n",
+            "{ kind: 'b' }",
+        ),
+        (
+            "asi-object-annotation-write",
+            "opts: any",
+            "  let seen: { a: number }\n  opts.kind = 'a'\n",
+            "{ kind: 'b' }",
+        ),
+        (
+            "asi-annotation-then-call",
+            "opts: any",
+            "  let seen: Array<string>\n  mutate(opts)\n",
+            "{ kind: 'b' }",
+        ),
+        (
+            "asi-block-comment-break-then-call",
+            "opts: any",
+            "  let seen: string /* note\n  */ mutate(opts)\n",
+            "{ kind: 'b' }",
+        ),
+        (
+            "asi-block-comment-break-then-write",
+            "opts: any",
+            "  let seen: string /* note\n  */ opts.kind = 'a'\n",
+            "{ kind: 'b' }",
+        ),
+        (
+            "asi-initializer-then-parenthesized-write",
+            "opts: any",
+            "  const n = 1\n  ;(opts.kind = 'a')\n",
+            "{ kind: 'b' }",
+        ),
+        (
+            "asi-call",
+            "opts: any",
+            "  let scratch: number\n  Object.assign(opts, { kind: 'a' })\n",
             "{ kind: 'b' }",
         ),
         (

@@ -1,0 +1,21 @@
+{
+  "id": "python_async_test_in_isolated_testcase",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_async_test_in_isolated_testcase",
+  "vector": "A changed return checked only by an async test method. The class awaits it (#21844).",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

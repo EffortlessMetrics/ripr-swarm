@@ -1,0 +1,15 @@
+{
+  "id": "20422-rust-literal-expected-slice-view",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/literal_expected_slice_view",
+  "vector": "literal_expected_value_read_through_a_slice",
+  "control": "must_stay_exposed",
+  "probe_family": "side_effect",
+  "assertions": [
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}
