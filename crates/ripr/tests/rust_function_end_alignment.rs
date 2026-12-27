@@ -293,6 +293,8 @@ fn an_added_impl_and_match_report_only_what_they_open() -> Result<(), String> {
     assert_lines(KIND, &format!("{KIND}{method}"), &[9, 10])?;
     let test = "\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn codes() {\n        assert_eq!(V::Red.code(), 2);\n        assert_eq!(V::Blue.code(), 9);\n    }\n}\n";
     assert_lines(KIND, &format!("{KIND}{method}{test}"), &[9, 10])?;
+    let by_value = method.replace("match self", "match *self");
+    assert_lines(KIND, &format!("{KIND}{by_value}"), &[9, 10])?;
     // One `match` inside another, each on a line of its own.
     let nested = "pub fn pick(a: u8, b: u8) -> u8 {\n    match a {\n        0 => {\n            match b {\n                0 => 1,\n                _ => 2,\n            }\n        }\n        _ => 3,\n    }\n}\n";
     assert_lines(KIND, &format!("{KIND}{nested}"), &[8, 10, 11, 14])
@@ -342,6 +344,11 @@ fn an_opening_line_that_can_change_a_result_is_still_reported() -> Result<(), St
     assert_reports(&before, &after, 8)?;
     // It computes something.
     assert_reports(KIND, &format!("{KIND}{}", chosen("a / 2")), 7)?;
+    let through = "pub fn f(a: Box<u8>) -> u8 {\n    match *a {\n        0 => 1,\n        _ => 2,\n    }\n}\n";
+    assert_reports(KIND, &format!("{KIND}{through}"), 7)?;
+    let sized = "pub struct Buffer<const N: usize>;\n";
+    let block = "impl Buffer<{ 2 * 3 }> {\n    pub fn one(&self) -> u32 {\n        1\n    }\n}\n";
+    assert_reports(sized, &format!("{sized}{block}"), 2)?;
     // The block implements a trait, or wraps a function that was there.
     let dropped =
         "impl Drop for V {\n    fn drop(&mut self) {\n        println!(\"x\");\n    }\n}\n";

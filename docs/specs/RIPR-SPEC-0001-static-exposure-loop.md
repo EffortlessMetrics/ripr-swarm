@@ -1529,11 +1529,11 @@ helper that holds it keeps its own rule (#17432).
 An added line that only opens a container whose contents carry their own probes
 gets no finding for its opening text (#22053, #22051). There are two:
 
-- the header of an inherent `impl` block with no attribute but doc comments,
-  when every line of the block is added;
+- the header of an inherent `impl` block with no attribute but doc comments and
+  no computed const argument, when every line of the block is added;
 - the opening line of a `match` that is a statement or the last value of a
-  block, whose scrutinee only names a value (a path or a field read, behind `&`,
-  `*` or parentheses, with no type or const argument), when every line of the
+  block, whose scrutinee only names a value (`*self`, or a path or a field read,
+  behind `&` or parentheses, with no type or const argument), when every line of the
   enclosing function is added and the old file neither declares a function of
   that name nor spells the same arms. Git can match an edited function's old text
   with a copy beside it, so an added function is not new when either was there.
@@ -1550,7 +1550,8 @@ An `impl Trait for V {` header, a scrutinee that computes something and an
 opening line with an old text keep their probes. So does a `match` that something
 around it uses (`total += match k {`, `let x = match k {`, `0 => match k {`,
 `match k { .. }?`), because that probe can be the only one the rest of the line
-has. Limits: a function moved from another file with its scrutinee edited on the
+has. Limits: a field read through a type's own `Deref` counts as naming a value;
+a function moved from another file with its scrutinee edited on the
 way reads as new here, and so does one in this file that was renamed, with its
 scrutinee edited and any difference in the text of its arms, beside a copy of
 the old one.

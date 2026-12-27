@@ -25,8 +25,9 @@
 //!   (`total += match k {`, `let x = match k {`, `0 => match k {`,
 //!   `match k { .. }?`): the probe on that line can be the only one the rest
 //!   of the line has;
-//! - a scrutinee that computes something (`match self.size / 2 {`), and a line
-//!   with an old text.
+//! - a scrutinee or an `impl` type that computes something
+//!   (`match self.size / 2 {`, `match *wrapper {`, `impl Buffer<{ 2 * 3 }> {`),
+//!   and a line with an old text.
 
 use super::SeededProbe;
 use crate::analysis::diff::{ChangedFile, reconstruct_old_source};
@@ -294,6 +295,17 @@ impl<'a> Source<'a> {
             .start()
             .into();
         let items = item.assoc_item_list()?;
+        // `impl Buffer<{ 2 * 3 }> {` computes which type it extends.
+        let computes = item
+            .syntax()
+            .children()
+            .filter(|part| part != items.syntax())
+            .flat_map(|part| part.descendants())
+            .filter_map(ast::Expr::cast)
+            .any(|part| !matches!(part, ast::Expr::Literal(_) | ast::Expr::PathExpr(_)));
+        if computes {
+            return None;
+        }
         // `#![cfg(..)]` inside the braces is on the block too.
         if items
             .syntax()
@@ -336,8 +348,9 @@ impl<'a> Source<'a> {
     }
 }
 
-/// `self`, `kind`, `self.kind.0`, and those behind `&`, `*` or parentheses. A
-/// path with a type or const argument (`N::<{ 2 + 1 }>::V`) can compute.
+/// `self`, `kind`, `self.kind.0`, and those behind `&` or parentheses. A path
+/// with a type or const argument (`N::<{ 2 + 1 }>::V`) can compute, and so can
+/// `*wrapper`, through its type's `Deref`; `*self` reads a reference.
 fn only_names_a_value(expression: &ast::Expr) -> bool {
     match expression {
         ast::Expr::PathExpr(path) => !path.syntax().descendants().any(|node| {
@@ -348,7 +361,9 @@ fn only_names_a_value(expression: &ast::Expr) -> bool {
         ast::Expr::RefExpr(inner) => inner.expr().is_some_and(|inner| only_names_a_value(&inner)),
         ast::Expr::PrefixExpr(inner) => {
             inner.op_kind() == Some(ast::UnaryOp::Deref)
-                && inner.expr().is_some_and(|inner| only_names_a_value(&inner))
+                && inner
+                    .expr()
+                    .is_some_and(|inner| inner.syntax().text() == "self")
         }
         _ => false,
     }
