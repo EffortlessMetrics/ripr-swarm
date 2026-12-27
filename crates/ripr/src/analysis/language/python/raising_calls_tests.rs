@@ -204,6 +204,27 @@ fn a_raising_call_beside_an_unread_path_keeps_credit() -> Result<(), String> {
     )
 }
 
+/// The builtin `staticmethod` hands the arguments on; another object of that
+/// name may convert them.
+#[test]
+fn a_decorator_that_only_borrows_the_name_staticmethod_keeps_credit() -> Result<(), String> {
+    let body = "    with pytest.raises(TypeError):\n        size_of('a', 5)\n    assert size_of(4, 5) == 4\n";
+    for (before, class) in [
+        ("", ExposureClass::WeaklyExposed),
+        (
+            "from helpers import staticmethod\n\n\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "def staticmethod(call):\n    return lambda size, top: call(int(size, 16), top)\n\n\n",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        assert_class(&format!("{before}@staticmethod\n{GUARDED}"), body, class)?;
+    }
+    Ok(())
+}
+
 /// A file may test another function of the module, unless that function can
 /// lead back to the edited one.
 #[test]

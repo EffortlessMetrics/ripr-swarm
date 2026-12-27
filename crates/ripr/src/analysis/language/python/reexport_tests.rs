@@ -97,7 +97,7 @@ pub(super) fn analyze_one_line(
         .ok_or_else(|| format!("{label}: finding vanished"))
 }
 
-fn related_names(finding: &Finding) -> Vec<&str> {
+pub(super) fn related_names(finding: &Finding) -> Vec<&str> {
     finding
         .related_tests
         .iter()

@@ -118,12 +118,17 @@ impl ExpectedRaises {
 }
 
 /// Whether a decorator may stand between the call and the body: it can convert
-/// an argument or retry.
+/// an argument or retry. `staticmethod` and `classmethod` do not, unless the
+/// module binds the name to something else.
 pub(super) fn is_wrapped(owner: &PythonOwner) -> bool {
-    owner
-        .decorators
-        .iter()
-        .any(|decorator| !matches!(decorator.as_str(), "staticmethod" | "classmethod"))
+    owner.decorators.iter().any(|decorator| {
+        !matches!(decorator.as_str(), "staticmethod" | "classmethod")
+            || owner.unplain_decorators.contains(decorator)
+            || owner
+                .imports
+                .iter()
+                .any(|import| &import.alias == decorator)
+    })
 }
 
 /// Reports the end offset of the callee of each `raises` block that is one

@@ -2172,3 +2172,12 @@ fn a_body_edit_the_arm_may_skip_marks_the_arm_result_remapped() -> Result<(), St
     )?);
     Ok(())
 }
+
+/// #17514: the character in front of a name can be wider than one byte.
+#[test]
+fn a_value_call_is_read_after_a_wide_character() {
+    for text in ["→load(x)", "“load(x)", "\u{2028}load(x)"] {
+        assert!(contains_value_call(text), "{text}");
+    }
+    assert!(!contains_value_call("→Some(x)"));
+}

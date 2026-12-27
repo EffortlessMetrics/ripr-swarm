@@ -560,10 +560,10 @@ fn guarded_arm_gap(
     let exiting_rows = rows.iter().filter(|row| exits_early(row)).count();
     let every_row_exits = exiting_rows == rows.len();
     // The calls set aside are strong inputs that no sentence below describes.
-    let each = if raising_lines.is_empty() {
-        "each"
+    let (each, no) = if raising_lines.is_empty() {
+        ("each", "no")
     } else {
-        "each other"
+        ("each other", "no other")
     };
     let mut parts = Vec::new();
     let mut guards_named = false;
@@ -617,7 +617,7 @@ fn guarded_arm_gap(
             }
             let observed = condition_observed_values(condition, &rows);
             parts.push(format!(
-                "no strong related test input satisfies `{condition}`{}",
+                "{no} strong related test input satisfies `{condition}`{}",
                 if observed.is_empty() {
                     String::new()
                 } else {

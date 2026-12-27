@@ -1,0 +1,8 @@
+# A root whose Python packages all sit below it turns Python on (#20828).
+[[extend]]
+id = "RIPR-SPEC-0082"
+tests = [
+  "crates/ripr/tests/python_nested_packages_default_on.rs::packages_below_a_bare_root_are_read_together",
+  "crates/ripr/tests/python_nested_packages_default_on.rs::a_claimed_root_or_an_explicit_list_keeps_python_off",
+  "crates/ripr/src/cli/commands/doctor_tests.rs::doctor_has_no_tip_for_python_packages_that_are_already_on",
+]
