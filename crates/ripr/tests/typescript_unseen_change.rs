@@ -441,6 +441,74 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
             ],
         ),
         (
+            "a caller that throws",
+            &BLOCK,
+            "import { f } from \"./m\";\n",
+            "",
+            vec![
+                (
+                    "src/g.ts",
+                    "import { f } from \"./m\";\nexport function g(n: number) { if (f(n) !== n * 2) throw new Error(\"bad\"); }\n",
+                ),
+                (
+                    "src/g.test.ts",
+                    "import { expect, it, vi } from \"vitest\";\nimport { g } from \"./g\";\nit(\"b\", () => {\n  g(5);\n});\n",
+                ),
+            ],
+        ),
+        (
+            "a caller that must not throw",
+            &BLOCK,
+            "import { f } from \"./m\";\n",
+            "",
+            vec![
+                ("src/g.ts", caller),
+                (
+                    "src/g.test.ts",
+                    "import { expect, it, vi } from \"vitest\";\nimport { g } from \"./g\";\nit(\"b\", () => { expect(() => {\n  g(5);\n}).not.toThrow(); });\n",
+                ),
+            ],
+        ),
+        (
+            "a check in a callback of the caller",
+            &BLOCK,
+            "import { f } from \"./m\";\n",
+            "",
+            vec![
+                (
+                    "src/g.ts",
+                    "import { f } from \"./m\";\nexport function g(n: number, done: any) { done(f(n) + 1); }\n",
+                ),
+                (
+                    "src/g.test.ts",
+                    "import { expect, it, vi } from \"vitest\";\nimport { g } from \"./g\";\nit(\"b\", () => {\n  g(3, (r) => { expect(r).toBe(7); });\n});\n",
+                ),
+            ],
+        ),
+        (
+            "a mock whose factory calls a helper",
+            &BLOCK,
+            "import { f } from \"./m\";\n",
+            "",
+            vec![
+                ("src/g.ts", caller),
+                (
+                    "src/g.test.ts",
+                    "import { expect, it, vi } from \"vitest\";\nimport { g } from \"./g\";\nvi.mock(\"./m\", () => real());\nit(\"b\", () => { expect(g(3)).toBe(7); });\n",
+                ),
+            ],
+        ),
+        (
+            "a directory that ends in a slash",
+            &FACTOR,
+            "import { f } from \"./m\";\nimport { g } from \"./lib/\";\n",
+            "it(\"b\", () => { expect(g(3)).toBe(7); });\n",
+            vec![(
+                "src/lib/index.ts",
+                "import { f } from \"../m\";\nexport function g(n: number) { return f(n) + 1; }\n",
+            )],
+        ),
+        (
             "a hook",
             &FACTOR,
             "import { beforeEach } from \"vitest\";\nimport { f } from \"./m\";\n",

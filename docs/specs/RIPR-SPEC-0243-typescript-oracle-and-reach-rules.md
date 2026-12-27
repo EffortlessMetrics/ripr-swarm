@@ -4275,8 +4275,9 @@ that function on the inputs that the related assertions write. The finding reads
   require("./g")`, `exports.u = require("./g")`). Credit stays, wrongly at
   times, for a caller that the test mocks, and where the callers are too many
   to follow. A test file that only runs the caller (`g(5);`) and checks nothing
-  it names does not count, and neither does one that replaces the owner's module
-  with a mock that cannot reach the original. A relative path names the one file it leads to, also where others
+  it names does not count, unless a file that holds the owner or a caller throws
+  or asserts by name; neither does one that replaces the owner's module with a
+  mock made only of literals and mock functions. A relative path names the one file it leads to, also where others
   share its name. Rule 18 asks this last question too, except beside a tested
   caller, where it reads `static_unknown` (Tested callers, #21048);
 - some input near a tested one gives different values on the two versions.

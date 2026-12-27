@@ -35,6 +35,7 @@ pub(super) struct HandedOn<'a> {
     files: Vec<HandedFile>,
     by_stem: HashMap<String, Vec<usize>>,
     places: HashSet<String>,
+    may_throw: bool,
     packages: LocalPackages<'a>,
 }
 
@@ -165,6 +166,25 @@ impl<'a> Text<'a> {
             let code = identifiers(self.code()).map(String::from);
             code.chain(quoted_words(self.raw).map(String::from))
                 .collect()
+        })
+    }
+
+    /// Whether it throws, rejects or asserts by name.
+    fn may_throw(&self) -> bool {
+        self.words().iter().any(|word| {
+            let word = word.to_ascii_lowercase();
+            [
+                "throw",
+                "reject",
+                "assert",
+                "invariant",
+                "expect",
+                "check",
+                "verify",
+                "ensure",
+            ]
+            .iter()
+            .any(|check| word.contains(check))
         })
     }
 
@@ -360,6 +380,10 @@ impl<'a> HandedOn<'a> {
                 }
             }
         }
+        // A file whose text was not read may do anything.
+        let may_throw = files.iter().enumerate().any(|(at, file)| {
+            !file.names.is_empty() && loaders.get(at).is_none_or(|(_, text)| text.may_throw())
+        });
         let mut by_stem: HashMap<String, Vec<usize>> = HashMap::new();
         for (at, file) in files.iter().enumerate() {
             if !file.names.is_empty() || file.by_default || file.unread {
@@ -372,8 +396,15 @@ impl<'a> HandedOn<'a> {
             files,
             by_stem,
             places,
+            may_throw,
             packages,
         })
+    }
+
+    /// Whether a file that holds the owner or one of its callers checks
+    /// something itself, so that only running it can fail a test.
+    pub(super) fn a_caller_may_throw(&self) -> bool {
+        self.may_throw
     }
 
     /// Every name in `text` that a file it loads gives it.
@@ -922,7 +953,14 @@ fn loaded_by_path(file: &Path, text: &str) -> (BTreeSet<String>, Vec<Relative>) 
         let mut start = None;
         let mut in_path = false;
         for (at, found) in line.match_indices(['\'', '"', '`', '/']) {
-            if let Some(part) = start.and_then(|start| line.get(start..at))
+            let mut part = start.and_then(|start| line.get(start..at));
+            if part == Some("") && in_path && found.starts_with(QUOTES) {
+                // `from "../lib/"` names the directory.
+                part = opened
+                    .and_then(|quote| line.get(quote + 1..at))
+                    .and_then(|path| path.trim_end_matches('/').rsplit('/').next());
+            }
+            if let Some(part) = part
                 && found.starts_with(QUOTES)
                 && !part.is_empty()
                 && (in_path

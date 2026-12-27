@@ -125,7 +125,9 @@ pub(super) fn another_test_may_run_owner(
         if !super::super::discovery::is_test_file(path) || *path == owner.file {
             return false;
         }
-        if super::super::returned_literal_pin_guard::loads_an_undiscovered_path(text) {
+        if super::super::returned_literal_pin_guard::loads_an_undiscovered_path(text)
+            || loads_a_worked_out_path(text)
+        {
             return true;
         }
         let given = handed.given_to(path, text);
@@ -136,7 +138,7 @@ pub(super) fn another_test_may_run_owner(
             callers::Given::Names(names) => match reads {
                 None => {
                     !names.is_empty()
-                        && !only_runs(text, &names)
+                        && !(only_runs(text, &names) && !handed.a_caller_may_throw())
                         && !replaces_module(owner, &path, text, sources)
                 }
                 Some((_, reads)) => {
@@ -148,21 +150,56 @@ pub(super) fn another_test_may_run_owner(
     })
 }
 
+/// `` import(`./${name}`) ``.
+fn loads_a_worked_out_path(source: &str) -> bool {
+    source.match_indices("(`").any(|(at, open)| {
+        let before = source.get(..at).unwrap_or_default().trim_end();
+        let path = source.get(at + open.len()..).unwrap_or_default();
+        (before.ends_with("import") || before.ends_with("require"))
+            && path
+                .split_once('`')
+                .is_none_or(|(path, _)| path.contains("${"))
+    })
+}
+
 /// `true` when `source` calls `names` only in statements that drop the value
 /// (`g(5);`) and holds nothing else that could notice what they did: beside
-/// them stand only imports and the words of a test that names nothing
+/// them stand only named imports and the words of a test that names nothing
 /// (`expect(1 + 1).toBe(2)`). The reading of tested callers (#21048) leaves
-/// such a test out too.
+/// such a test out too. A call still notices an error that it throws.
 fn only_runs(source: &str, names: &BTreeSet<String>) -> bool {
     const TEST_WORDS: [&str; 11] = [
         "describe", "suite", "it", "test", "expect", "async", "await", "not", "true", "false",
         "null",
     ];
     let code = ts_mask_keeping_byte_offsets(source);
+    let names_something = |text: &str| {
+        text.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+            .any(|word| word.starts_with(|c: char| !c.is_ascii_digit()))
+    };
+    // The arguments of the call that `after` starts with name nothing:
+    // `g(3, (r) => check(r))` hands the value on.
+    let is_plain_call = |after: &str| {
+        after_brackets(after)
+            .and_then(|rest| after.get(..after.len() - rest.len()))
+            .is_some_and(|arguments| arguments.starts_with('(') && !names_something(arguments))
+    };
+    let expects_plainly = identifier_offsets(&code, "expect").into_iter().all(|at| {
+        code.get(at + "expect".len()..)
+            .is_some_and(|after| !after.starts_with('(') || is_plain_call(after))
+    });
     let mut harmless: Vec<Range<usize>> = import_spans(&code)
         .into_iter()
         .map(|(start, end)| start..end)
         .collect();
+    // `import "./after"` may add a hook that checks.
+    let imports_names = harmless.iter().all(|span| {
+        code.get(span.clone())
+            .is_some_and(|text| !identifier_offsets(text, "from").is_empty())
+    });
+    if !expects_plainly || !imports_names {
+        return false;
+    }
     for name in names {
         for at in identifier_offsets(&code, name) {
             if harmless.iter().any(|span| span.contains(&at)) {
@@ -174,7 +211,7 @@ fn only_runs(source: &str, names: &BTreeSet<String>) -> bool {
             let before = before.trim_end();
             let before = before.strip_suffix("await").unwrap_or(before).trim_end();
             let is_statement = before.ends_with(['{', '}', ';'])
-                && after.starts_with('(')
+                && is_plain_call(after)
                 && ends_its_expression(after);
             match after_brackets(after) {
                 Some(rest) if is_statement => harmless.push(at..code.len() - rest.len()),
@@ -205,7 +242,7 @@ fn only_runs(source: &str, names: &BTreeSet<String>) -> bool {
 
 /// `true` when the test file at `path` replaces the module of `owner` for
 /// everything it loads: `vi.mock("./m", () => ({ f: () => 1 }))`. A factory
-/// that can reach the original, and a manual mock beside the module, may
+/// that names anything of its own, and a manual mock beside the module, may
 /// still run the owner.
 fn replaces_module(
     owner: &TypeScriptOwner,
@@ -242,12 +279,54 @@ fn replaces_module(
             };
             let rest = rest.trim_start();
             let is_whole = match rest.strip_prefix(',') {
-                Some(factory) => factory.trim_start().starts_with("()"),
+                Some(factory) => {
+                    let mock = code.get(at + call.len() - 1..).unwrap_or_default();
+                    let length = after_brackets(mock).map_or(0, |rest| mock.len() - rest.len());
+                    factory.trim_start().starts_with("()")
+                        && length > 0
+                        && is_made_of_mocks(mock.get(..length).unwrap_or_default())
+                }
                 None => rest.starts_with(')') && !has_manual_mock(),
             };
             at_margin && is_whole && callers::leads_to(Path::new(path), target, &owner.file)
         })
     })
+}
+
+/// Whether every word of `code` is a key (`{ f: `), a literal or part of the
+/// mock library, so nothing of the original comes through it.
+fn is_made_of_mocks(code: &str) -> bool {
+    const LIBRARY: [&str; 13] = [
+        "vi",
+        "jest",
+        "fn",
+        "mockReturnValue",
+        "mockResolvedValue",
+        "mockImplementation",
+        "mockReturnThis",
+        "async",
+        "return",
+        "true",
+        "false",
+        "null",
+        "undefined",
+    ];
+    let mut rest = code;
+    while let Some(start) = rest.find(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$')) {
+        let text = rest.get(start..).unwrap_or_default();
+        let Some(word) = first_word(text) else {
+            return false;
+        };
+        rest = text.get(word.len()..).unwrap_or_default();
+        let is_key = rest.trim_start().starts_with(':');
+        if !is_key
+            && !word.starts_with(|c: char| c.is_ascii_digit())
+            && !LIBRARY.contains(&word.as_str())
+        {
+            return false;
+        }
+    }
+    true
 }
 
 /// The byte offsets of `name` in `code` as a whole identifier.
