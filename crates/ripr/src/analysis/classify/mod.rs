@@ -35,7 +35,9 @@ mod discarded_owner_value;
 mod display_text_flow;
 pub(in crate::analysis) use display_text_flow::{DisplayTextFlow, evaluate_display_text_flow};
 mod disjunction_boundary;
-pub(in crate::analysis) use disjunction_boundary::seam_boundary_no_call_decides;
+pub(in crate::analysis) use disjunction_boundary::{
+    refine_changed_guard, seam_boundary_no_call_decides,
+};
 pub(in crate::analysis) mod drafted_boundary;
 mod effect_carrier;
 mod element_field_pin;
@@ -315,6 +317,7 @@ pub(in crate::analysis) use propagation_witness::{
 pub(in crate::analysis) use reach::file_is_a_program_entry;
 #[cfg(test)]
 pub(in crate::analysis) use reach::take_external_docs_parse_count;
+pub(in crate::analysis) use reach::unchained_language_dispatch_caller;
 pub(in crate::analysis) use reach::{
     ProximityMacros, UnseenReachNames, chain_language_dispatch_caller, includes_external_docs_with,
     invokes_opaque_macro, is_proximity_only, is_trait_impl_method,
@@ -362,6 +365,7 @@ pub(in crate::analysis) use reveal::{
     ASSERTIONS_NOT_OBSERVING_DISCRIMINATE_SUMMARY, FileUseStatements,
     NO_ASSERTION_DISCRIMINATE_SUMMARY, NO_OBSERVING_ASSERTION_SUMMARY, oracle_crediting_relations,
 };
+pub(in crate::analysis) use reveal::{LineReach, line_reach};
 pub(in crate::analysis) use reveal::{
     MovedExpectations, RecordFieldLine, ReturnOracleAdmission, contains_as_whole_word,
     owner_returns_record, predicate_initialized_field,

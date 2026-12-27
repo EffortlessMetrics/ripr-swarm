@@ -305,6 +305,19 @@ Test discovery:
   participates, so the modern ESM/CJS suffixes `.mts`, `.cts`, `.mjs`, and
   `.cjs` are test files by the same `.test`/`.spec` convention rather than
   an unrouted gap.
+- files that only a type checker reads (#21412) are not test files, and a
+  change in one gets no finding because nothing runs it. They are sources under
+  tsd's default directory `test-d/` and the common variants (`test-dts/`,
+  `dts-test/`, `type-tests/`, `typetests/`, `__typetests__/`), and an
+  `errors.ts` or `errors.tsx` that holds a line starting with `// THROWS `, the
+  comment `check-dts` reads. A `test()` or `expect()` in one earns no credit,
+  since no runner is known to collect it. A file that any workspace file
+  outside this group may import stays a production file. An import that cannot
+  be resolved counts when its last segment names the file (`@/errors`), or when
+  it has no path (`#errors`, `@err`) and is neither a declared dependency nor a
+  Node built-in; a computed load counts for every such file in its package. A
+  pathless name and a package name count only where the parsed file imports
+  them, and a computed load inside a comment does not count. A workspace that was not read completely keeps every finding.
 
 Assertions / oracles the adapter must recognise:
 
@@ -333,8 +346,9 @@ Assertions / oracles the adapter must recognise:
   `==`) â†’ relational and chai `assert.deepEqual` (strict deep equality) â†’
   exact-value; `notStrictEqual` / `notDeepStrictEqual` / `notEqual` /
   `notDeepEqual` / `match`, `node:assert` `doesNotMatch`, and chai `notMatch`
-  / `include` / `notInclude` / `lengthOf` â†’ relational; `ok`, chai `isTrue` /
-  `isFalse` / `isOk` / `isNotOk` / `isNull` / `isUndefined` / `isDefined`,
+  / `include` / `notInclude` / `lengthOf` â†’ relational; chai
+  `isTrue` / `isFalse` / `isNull` / `isUndefined` â†’ exact-value of the value
+  they name; `ok`, chai `isOk` / `isNotOk` / `isDefined`,
   and the bare callable `assert(value)` â†’ smoke; `throws` / `doesNotThrow`
   and `node:assert` `rejects` / `doesNotReject` â†’ broad error-path oracle. A
   method the bound API does not have (a chai-only method on `node:assert`, or
@@ -346,7 +360,8 @@ Assertions / oracles the adapter must recognise:
   chai
   `expect(x).to.equal(y)` / `.to.eql(y)` /
   `.to.deep.equal(y)` â†’ exact-value (relational under `.not`);
-  `.to.be.true` / `.false` / `.ok` / `.null` / `.undefined` â†’ smoke;
+  `.to.be.true` / `.false` / `.null` / `.undefined` â†’ exact-value of the value
+  they name; `.ok` â†’ smoke;
   `.to.throw(...)` â†’ broad error; `.include` / `.contain` / `.match` /
   `.above` / `.below` / `.lengthOf` â†’ relational. The observed expression is
   the first (actual) argument. A same-named local helper and a Jest/Vitest
