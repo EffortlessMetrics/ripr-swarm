@@ -213,6 +213,11 @@ const OPAQUE_STATE_MARKERS: &[&str] = &[
     "unsafe",
 ];
 
+/// Whether a call of `name` can change a collection or shared state.
+pub(in crate::analysis) fn call_name_changes_state(name: &str) -> bool {
+    COLLECTION_MUTATORS.contains(&name) || OPAQUE_STATE_MARKERS.contains(&name)
+}
+
 /// Macros that neither write state nor perform I/O.
 const PURE_MACROS: &[&str] = &[
     "assert",

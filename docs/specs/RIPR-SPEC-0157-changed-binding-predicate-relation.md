@@ -130,6 +130,14 @@ generic syntax reason.
   be at least one read, and no later pattern may rebind the name. A read on
   another such binding's line counts as covered. Anything else keeps the
   probe.
+  An initializer that changes something else keeps the probe too, because no
+  read of the binding shows that change: an assignment, a `&mut` borrow, a
+  `&mut` parameter passed on by name, `mem::replace` and `mem::take`,
+  `Option`'s `take()` and `replace(x)`, a `fetch_*` call, a call whose name is
+  a collection mutator or a shared-state marker (`drain`, `pop`, `lock`,
+  `swap` and the rest of both lists in `classify/effect_carrier.rs`), and
+  `next` or `nth` on a named iterator. A workspace method that writes through
+  `&mut self` is not recognized.
 
 ## Acceptance Examples
 

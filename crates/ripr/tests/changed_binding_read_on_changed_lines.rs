@@ -152,3 +152,55 @@ fn an_inline_format_capture_on_an_unchanged_line_keeps_the_finding() -> Result<(
     );
     Ok(())
 }
+
+/// Each initializer changes state that no read of the binding shows; its
+/// neighbour only computes a value and stays covered (#21332 review).
+#[test]
+fn an_initializer_that_changes_something_else_keeps_the_finding() -> Result<(), String> {
+    for (parameters, initializer, kept) in [
+        ("c: &AtomicU32", "c.fetch_add(2, Ordering::SeqCst)", true),
+        ("c: &AtomicU32", "c.load(Ordering::SeqCst)", false),
+        ("v: &mut Vec<u32>", "v.drain(..2).count() as u32", true),
+        ("v: &mut Vec<u32>", "v.iter().count() as u32", false),
+        ("v: &Mutex<Vec<u32>>", "v.lock().map_or(0, |v| v[0])", true),
+        ("v: &mut u32", "std::mem::replace(v, 7)", true),
+        ("v: &mut u32", "std::cmp::max(*v, 7)", false),
+        ("v: &mut Vec<u32>", "std::mem::take(v).len() as u32", true),
+        ("v: &mut Option<u32>", "v.take().unwrap_or(1)", true),
+        ("v: &[u32]", "v.iter().take(2).sum::<u32>()", false),
+        ("v: &mut Option<u32>", "v.replace(3).unwrap_or(1)", true),
+        ("v: &str", "v.replace(\"a\", \"b\").len() as u32", false),
+        ("v: &mut u32", "step(v)", true),
+        ("v: u32", "step(&mut v.clone())", true),
+        ("v: u32", "same(v)", false),
+        (
+            "v: &mut std::vec::IntoIter<u32>",
+            "v.next().unwrap_or(1)",
+            true,
+        ),
+        ("v: &[u32]", "v.iter().next().map_or(0, |x| *x)", false),
+    ] {
+        let source = |tail: &str| {
+            format!(
+                "use std::sync::Mutex;\nuse std::sync::atomic::{{AtomicU32, Ordering}};\n\nfn step(v: &mut u32) -> u32 {{\n    *v += 1;\n    7\n}}\n\nfn same(v: u32) -> u32 {{\n    v\n}}\n\npub fn read({parameters}) -> u32 {{\n{tail}}}\n"
+            )
+        };
+        let old = "    0\n";
+        let new = source(&format!("    let got = {initializer};\n    got + 1\n"));
+        let line = new
+            .lines()
+            .position(|text| text.starts_with("    let got = "))
+            .map(|at| at + 1)
+            .ok_or("premise: the binding is in the new file")?;
+        let diff = format!(
+            "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -{line},1 +{line},2 @@\n-{old}+    let got = {initializer};\n+    got + 1\n"
+        );
+        let found = findings_with_patch(&new, &diff)?;
+        assert_eq!(
+            static_unknown_lines(&found).contains(&line),
+            kept,
+            "{parameters}: {initializer}\n{found:?}"
+        );
+    }
+    Ok(())
+}

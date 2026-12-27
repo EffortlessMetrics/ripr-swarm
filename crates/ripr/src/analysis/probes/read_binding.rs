@@ -9,11 +9,16 @@
 //! analyzer limit. A read on an unchanged or unclassified line, a pattern
 //! other than plain or tuple names, a block-shaped initializer, a binding
 //! with no later read, or an owner that does not parse cleanly keeps the
-//! probe. A read on the line of another such binding counts as covered: that
+//! probe. So does an initializer that changes something else (`c.fetch_add(2,
+//! ..)`, `v.drain(..n)`): no read of the binding shows that change. A read on the line of another such binding counts as covered: that
 //! binding's own reads are the classified ones.
 
+use crate::analysis::classify::call_name_changes_state;
 use crate::analysis::rust_index::FunctionSummary;
-use ra_ap_syntax::{AstNode, SyntaxKind, ast, ast::HasName};
+use ra_ap_syntax::{
+    AstNode, SyntaxKind, ast,
+    ast::{HasArgList, HasName},
+};
 use std::collections::BTreeSet;
 
 /// Whether the `static_unknown` probe on `line` belongs to a `let` statement
@@ -61,6 +66,7 @@ pub(super) fn binding_read_only_on_classified_lines(
                     | SyntaxKind::MACRO_CALL
             )
         })
+        || changes_other_state(&initializer)
     {
         return false;
     }
@@ -110,6 +116,87 @@ pub(super) fn binding_read_only_on_classified_lines(
         }
     }
     !read_lines.is_empty()
+}
+
+/// Whether evaluating `initializer` can change something besides the binding:
+/// an assignment, a `&mut` borrow, a `&mut` parameter passed on by name, or a
+/// call whose name changes a collection, shared state or an iterator. A
+/// workspace method that writes through `&mut self` is not recognized.
+fn changes_other_state(initializer: &ast::Expr) -> bool {
+    let arguments = |list: Option<ast::ArgList>| -> Vec<ast::Expr> {
+        list.map(|list| list.args().collect()).unwrap_or_default()
+    };
+    initializer.syntax().descendants().any(|node| {
+        if let Some(binary) = ast::BinExpr::cast(node.clone()) {
+            return matches!(binary.op_kind(), Some(ast::BinaryOp::Assignment { .. }));
+        }
+        if let Some(reference) = ast::RefExpr::cast(node.clone()) {
+            return reference.mut_token().is_some();
+        }
+        if let Some(call) = ast::MethodCallExpr::cast(node.clone()) {
+            let Some(name) = call.name_ref() else {
+                return true;
+            };
+            let name = name.text().to_string();
+            let count = arguments(call.arg_list()).len();
+            return call_name_changes_state(&name)
+                || name.starts_with("fetch_")
+                // `Option::take()` and `Option::replace(x)`, not
+                // `Iterator::take(n)` or `str::replace(a, b)`.
+                || (name == "take" && count == 0)
+                || (name == "replace" && count == 1)
+                // `rest.next()` advances an iterator that lives on;
+                // `text.chars().next()` drops its own.
+                || (matches!(name.as_str(), "next" | "next_back" | "nth" | "nth_back")
+                    && call.receiver().is_some_and(|receiver| {
+                        matches!(receiver, ast::Expr::PathExpr(_) | ast::Expr::FieldExpr(_))
+                    }))
+                || passes_mutable_parameter(initializer, &arguments(call.arg_list()));
+        }
+        if let Some(call) = ast::CallExpr::cast(node) {
+            let Some(ast::Expr::PathExpr(callee)) = call.expr() else {
+                return false;
+            };
+            let name = callee
+                .path()
+                .and_then(|path| path.segment())
+                .and_then(|segment| segment.name_ref())
+                .map(|name| name.text().to_string())
+                .unwrap_or_default();
+            // `mem::replace(slot, ..)` and `mem::take(slot)` need no `&mut`
+            // when `slot` is a reference already.
+            return call_name_changes_state(&name)
+                || matches!(name.as_str(), "replace" | "take")
+                || passes_mutable_parameter(initializer, &arguments(call.arg_list()));
+        }
+        false
+    })
+}
+
+/// Whether an argument is, by its bare name, a `&mut` parameter of the
+/// function that holds `initializer`: the call may write through it.
+fn passes_mutable_parameter(initializer: &ast::Expr, arguments: &[ast::Expr]) -> bool {
+    let Some(parameters) = initializer
+        .syntax()
+        .ancestors()
+        .find_map(ast::Fn::cast)
+        .and_then(|function| function.param_list())
+    else {
+        return false;
+    };
+    let by_mutable_reference: Vec<String> = parameters
+        .params()
+        .filter(|parameter| {
+            matches!(parameter.ty(), Some(ast::Type::RefType(ty)) if ty.mut_token().is_some())
+        })
+        .filter_map(|parameter| parameter.pat())
+        .map(|pattern| pattern.syntax().text().to_string())
+        .collect();
+    arguments.iter().any(|argument| {
+        by_mutable_reference
+            .iter()
+            .any(|name| argument.syntax().text() == name.as_str())
+    })
 }
 
 /// Whether `text` holds `{name}` or `{name:`, an inline format capture of
