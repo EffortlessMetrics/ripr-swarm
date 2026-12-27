@@ -10,8 +10,11 @@ import (
 	"go/constant"
 	"go/parser"
 	"go/printer"
+	"go/scanner"
 	"go/token"
 	"go/types"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -24,6 +27,7 @@ const (
 	siteValue   siteKind = "value"           // a returned, assigned or passed value reads differently
 	siteNewStmt siteKind = "added_statement" // a statement that did not exist
 	siteOpaque  siteKind = "unmodelled"      // a change this producer cannot evaluate both ways
+	siteBody    siteKind = "body"            // a whole function, only for putting back the old one
 )
 
 type site struct {
@@ -35,6 +39,74 @@ type site struct {
 	line  int
 	end   int
 	newFn bool
+	same  bool // only the name of a constant changed
+
+	was     *ast.FuncDecl // the function the old expression comes from
+	loop    bool          // the condition of a for statement
+	rewrote bool          // added, while the change took code out of the function
+	beside  bool          // added, while the change altered other code of the function
+
+	imports map[string]string // what package names meant in the old file
+	inLit   bool              // an element of a literal, which gives it its type
+	rest    []int             // lines of other changed elements of the same literal
+}
+
+// otherNames says whether a name in an old expression now stands for something
+// else than it did: a local variable that was renamed may leave its name to a
+// package variable, and parameters may have changed places.
+func (s *site) otherNames(old ast.Expr) bool {
+	bad := false
+	was, is := params(s.was), params(s.owner.decl)
+	ast.Inspect(old, func(n ast.Node) bool {
+		id, ok := n.(*ast.Ident)
+		if !ok {
+			return true
+		}
+		o := s.owner.u.info.Uses[id]
+		if o == nil || o.Parent() == nil {
+			return true
+		}
+		if p, ok := o.(*types.PkgName); ok && s.imports != nil && s.imports[id.Name] != p.Imported().Path() {
+			bad = true
+		}
+		if s.was == nil {
+			return true
+		}
+		_, isPkg := o.(*types.PkgName)
+		local := !isPkg && o.Pkg() != nil && o.Parent() != o.Pkg().Scope()
+		wasLocal := id.Obj != nil && s.was.Pos() <= id.Obj.Pos() && id.Obj.Pos() < s.was.End()
+		i := slices.Index(was, id.Name)
+		bad = bad || local != wasLocal || local && i >= 0 && len(is) == len(was) && is[i] != id.Name
+		return true
+	})
+	return bad
+}
+
+func params(d *ast.FuncDecl) (names []string) {
+	if d != nil {
+		for _, f := range d.Type.Params.List {
+			for _, id := range f.Names {
+				names = append(names, id.Name)
+			}
+		}
+	}
+	return names
+}
+
+// otherType says whether the old value cannot stand where the new one does, or
+// could give the variable it initialises another type.
+func (s *site) otherType() bool {
+	x, ok := s.node.(ast.Expr)
+	info := s.owner.u.info
+	was, is := info.Types[s.old].Type, info.Types[x].Type
+	if !ok || was == nil || is == nil {
+		return false
+	}
+	isFloat := func(t types.Type) bool {
+		b, ok := types.Default(t).Underlying().(*types.Basic)
+		return ok && b.Info()&types.IsFloat != 0
+	}
+	return !types.AssignableTo(was, is) && !types.AssignableTo(is, was) || !s.inLit && !isTyped(was) && isFloat(was) != isFloat(is)
 }
 
 func text(fset *token.FileSet, n ast.Node) string {
@@ -48,12 +120,248 @@ func text(fset *token.FileSet, n ast.Node) string {
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
+// anyType is the token form of the type that `any` is another name for.
+const anyType = "interface { } "
+
+// tokens writes source as its tokens, without comments, layout and the commas
+// and semicolons that only layout asks for.
+func tokens(src string) string {
+	return strings.ReplaceAll(rawTokens(src), anyType, "any ")
+}
+
+func rawTokens(src string) string {
+	var b strings.Builder
+	var sc scanner.Scanner
+	fs := token.NewFileSet()
+	sc.Init(fs.AddFile("", fs.Base(), len(src)), []byte(src), func(token.Position, string) {}, 0)
+	held := ""
+	for {
+		_, tok, lit := sc.Scan()
+		switch tok {
+		case token.EOF:
+			return b.String()
+		case token.COMMA, token.SEMICOLON:
+			held = tok.String() + " "
+			continue
+		case token.RPAREN, token.RBRACK, token.RBRACE:
+			held = ""
+		}
+		b.WriteString(held)
+		held = ""
+		if !tok.IsLiteral() {
+			lit = tok.String()
+		}
+		b.WriteString(lit + " ")
+	}
+}
+
+func flat(fs *token.FileSet, n ast.Node) string { return tokens(text(fs, n)) }
+
 type differ struct {
 	g     *graph
 	old   *token.FileSet
 	owner *fn
-	added map[int]bool
 	out   []*site
+	was   *ast.FuncDecl
+	from  *account // the file the old version was in
+	cut   bool     // some old statement has no counterpart
+	acc   *account
+	gone  []ast.Stmt      // old statements with no counterpart
+	fresh map[string]bool // statements inside inserted code
+	deep  int             // inserted branches around the current statement
+}
+
+// account records which changed lines of one file the reported changes speak
+// for. A line that is neither settled nor covered by a change is reported as
+// not evaluated.
+type account struct {
+	path     string
+	dir      string // of the package, in full
+	fs, old  *token.FileSet
+	file     *ast.File
+	oldFile  *ast.File
+	was      map[string]part // its declarations
+	unparsed bool
+	added    map[int]bool
+	removed  map[int]bool
+	lines    map[int]string // tokens of each new line, and of the old ones
+	oldLines map[int]string
+	total    int          // lines of the new file
+	ok, bad  map[int]bool // new lines, by number
+	oldOK    map[int]bool // old lines, by number
+	oldBad   map[int]bool
+	values   []*site           // changed initialisers of package variables
+	whole    map[int]bool      // old lines of functions that are gone altogether
+	open     map[int]bool      // new lines with a difference that no change speaks for, whatever else is there
+	names    map[string]string // what package names mean in the new file, and in the old one
+	oldNames map[string]string
+	loud     map[int]bool // lines of imports that change what the program does
+	oldLoud  map[int]bool
+}
+
+func span(fs *token.FileSet, set map[int]bool, from, to token.Pos) {
+	for l := fs.Position(from).Line; l <= fs.Position(to).Line; l++ {
+		set[l] = true
+	}
+}
+
+func (a *account) settle(o, n ast.Node) {
+	if o != nil {
+		span(a.old, a.oldOK, o.Pos(), o.End())
+	}
+	if n != nil {
+		span(a.fs, a.ok, n.Pos(), n.End())
+	}
+}
+
+func newAccount(f changedFile, fs *token.FileSet, file *ast.File, src []byte) *account {
+	oldSrc := previous(src, f)
+	a := &account{path: f.Path, dir: filepath.Dir(fs.Position(file.Package).Filename), fs: fs, old: token.NewFileSet(), file: file, added: map[int]bool{}, removed: map[int]bool{},
+		lines: lineTokens(src), oldLines: lineTokens(oldSrc), total: max(1, bytes.Count(src, []byte("\n"))),
+		ok: map[int]bool{}, bad: map[int]bool{}, oldOK: map[int]bool{}, oldBad: map[int]bool{}, whole: map[int]bool{}, open: map[int]bool{}, loud: map[int]bool{}, oldLoud: map[int]bool{}}
+	if len(oldSrc) > 0 {
+		var err error
+		a.oldFile, err = parser.ParseFile(a.old, "old.go", oldSrc, parser.ParseComments)
+		a.unparsed = err != nil
+	}
+	a.was = declsOf(a.old, a.oldFile)
+	for _, l := range f.Added {
+		a.added[l] = true
+	}
+	for _, r := range f.Removed {
+		a.removed[r.Line] = true
+	}
+	return a
+}
+
+// directive reports whether a comment changes what the program is.
+func directive(c string) bool {
+	for _, p := range []string{"//go:build ", "// +build ", "//go:embed ", "//go:linkname ", "//go:debug ", "//go:wasmimport ", "//go:wasmexport ", "//export "} {
+		if strings.HasPrefix(c, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// lineTokens gives the tokens on each line. Lines that hold only comments,
+// brackets or an opening keyword say nothing and are left out.
+func lineTokens(src []byte) map[int]string {
+	out, says := map[int]string{}, map[int]bool{}
+	var sc scanner.Scanner
+	fs := token.NewFileSet()
+	file := fs.AddFile("", fs.Base(), len(src))
+	sc.Init(file, src, func(token.Position, string) {}, scanner.ScanComments)
+	for {
+		pos, tok, lit := sc.Scan()
+		if tok == token.EOF {
+			break
+		}
+		at := fs.PositionFor(pos, false)
+		l := at.Line
+		switch tok {
+		case token.COMMENT:
+			if at.Column == 1 && directive(lit) {
+				out[l], says[l] = strings.TrimSpace(lit), true
+			}
+		case token.SEMICOLON, token.COMMA:
+		case token.LPAREN, token.RPAREN, token.LBRACE, token.RBRACE, token.LBRACK, token.RBRACK, token.ELSE, token.CONST, token.VAR, token.TYPE:
+			out[l] += tok.String() + " "
+		default:
+			if !tok.IsLiteral() {
+				lit = tok.String()
+			}
+			for i, part := range strings.Split(lit, "\n") {
+				out[l+i] += part + " "
+				says[l+i] = says[l+i] || part != ""
+			}
+		}
+	}
+	for l := range out {
+		out[l] = strings.ReplaceAll(out[l], anyType, "any ")
+		if !says[l] {
+			delete(out, l)
+		}
+	}
+	return out
+}
+
+// part is one package-level declaration: a function, or one name or list of
+// names of a type, const or var declaration.
+type part struct {
+	node ast.Node
+	tok  token.Token
+	text string
+}
+
+// declsOf indexes the declarations of a file. A constant that takes its value
+// from its place in the list carries that place in its text.
+func declsOf(fs *token.FileSet, f *ast.File) map[string]part {
+	out := map[string]part{}
+	put := func(key string, p part) {
+		for i := 2; out[key].node != nil; i++ {
+			key = strings.SplitN(key, "#", 2)[0] + "#" + strconv.Itoa(i)
+		}
+		out[key] = p
+	}
+	if f == nil {
+		return out
+	}
+	for _, d := range f.Decls {
+		switch d := d.(type) {
+		case *ast.FuncDecl:
+			put("func "+declKey(d), part{d, token.FUNC, flat(fs, d)})
+		case *ast.GenDecl:
+			above := ""
+			for i, s := range d.Specs {
+				switch s := s.(type) {
+				case *ast.TypeSpec:
+					put("type "+s.Name.Name, part{s, token.TYPE, flat(fs, s)})
+				case *ast.ValueSpec:
+					var names []string
+					for _, n := range s.Names {
+						names = append(names, n.Name)
+					}
+					if len(names) > 1 && len(names) == len(s.Values) && (d.Tok == token.VAR || !repeats(d)) {
+						for i, n := range s.Names {
+							one := &ast.ValueSpec{Names: []*ast.Ident{n}, Type: s.Type, Values: s.Values[i : i+1]}
+							key := d.Tok.String() + " " + n.Name
+							if n.Name == "_" {
+								key += " " + flat(fs, one)
+							}
+							put(key, part{one, d.Tok, flat(fs, one)})
+						}
+						continue
+					}
+					txt := flat(fs, s)
+					if d.Tok == token.CONST {
+						if len(s.Values) > 0 {
+							above = txt[len(strings.Join(names, " , ")):]
+						} else {
+							txt += above
+						}
+						if slices.Contains(strings.Fields(txt), "iota") {
+							txt += "#" + strconv.Itoa(i)
+						}
+					}
+					key := d.Tok.String() + " " + strings.Join(names, ",")
+					if key == "var _" {
+						key += " " + txt
+					}
+					put(key, part{s, d.Tok, txt})
+				}
+			}
+		}
+	}
+	return out
+}
+
+// repeats says whether a constant of the list takes its value from its place.
+func repeats(d *ast.GenDecl) bool {
+	return slices.ContainsFunc(d.Specs, func(s ast.Spec) bool {
+		vs, ok := s.(*ast.ValueSpec)
+		return ok && len(vs.Values) == 0
+	}) || slices.Contains(strings.Fields(tokens(text(token.NewFileSet(), d))), "iota")
 }
 
 func declKey(d *ast.FuncDecl) string {
@@ -82,55 +390,927 @@ func declKey(d *ast.FuncDecl) string {
 	}
 }
 
-// changedSites pairs the functions of one file with their previous version.
-func changedSites(g *graph, file string, oldSrc []byte, added map[int]bool) ([]*site, bool) {
-	oldSet := token.NewFileSet()
-	oldDecls := map[string]*ast.FuncDecl{}
-	parsedOld := true
-	if len(oldSrc) > 0 {
-		f, err := parser.ParseFile(oldSet, "old.go", oldSrc, parser.SkipObjectResolution)
-		if err != nil {
-			parsedOld = false
+// before finds the previous version of a declaration: in the same file, in
+// another changed file of the package, or as a function of another name.
+func (a *account) before(g *graph, files []*account, key string, n part) (*account, part) {
+	if o := a.was[key]; o.node != nil {
+		return a, o
+	}
+	for _, f := range files {
+		if o := f.was[key]; o.node != nil && f.dir == a.dir {
+			return f, o
 		}
-		if f != nil {
-			keepImports(g, file, f)
-			for _, d := range f.Decls {
-				switch d := d.(type) {
-				case *ast.FuncDecl:
-					oldDecls[declKey(d)] = d
-				case *ast.GenDecl:
-					keepConsts(g, file, d)
+	}
+	code := func(fs *token.FileSet, d *ast.FuncDecl) string { return flat(fs, d.Type) + flat(fs, d.Body) }
+	if nd, ok := n.node.(*ast.FuncDecl); ok && nd.Body != nil {
+		for _, f := range files {
+			for _, k := range sortedKeys(f.was) {
+				od, ok := f.was[k].node.(*ast.FuncDecl)
+				if ok && f.dir == a.dir && od.Body != nil && !g.p.declares(a.dir, k) && code(f.old, od) == code(a.fs, nd) {
+					if od.Recv == nil {
+						return f, part{od, token.FUNC, n.text}
+					}
+					return f, f.was[k] // an interface may ask for the name
 				}
 			}
 		}
 	}
-	var out []*site
-	for _, id := range sortedKeys(g.fns) {
-		n := g.fns[id]
-		if n.test || n.decl.Body == nil || g.p.fset.Position(n.decl.Pos()).Filename != file {
-			continue
-		}
-		from, to := g.p.fset.Position(n.decl.Pos()).Line, g.p.fset.Position(n.decl.End()).Line
-		touched := false
-		for l := from; l <= to; l++ {
-			if added[l] {
-				touched = true
-				break
+	return a, part{}
+}
+
+// changedSites pairs the declarations of one file with their previous version,
+// which any of the changed files may hold.
+func changedSites(g *graph, a *account, files []*account) []*site {
+	file := g.p.fset.Position(a.file.Package).Filename
+	if a.oldFile != nil {
+		keepImports(g, file, a.oldFile)
+		for _, d := range a.oldFile.Decls {
+			if gd, ok := d.(*ast.GenDecl); ok {
+				keepConsts(g, file, gd)
 			}
 		}
-		if !touched {
+	}
+	a.imports(g)
+	is := declsOf(a.fs, a.file)
+	touched := func(fs *token.FileSet, n ast.Node, changed map[int]bool) bool {
+		for l := fs.Position(n.Pos()).Line; l <= fs.Position(n.End()).Line; l++ {
+			if changed[l] {
+				return true
+			}
+		}
+		return false
+	}
+	fns := map[ast.Node]*fn{}
+	for _, n := range g.fns {
+		fns[n.decl] = n
+	}
+	var out []*site
+	for _, key := range sortedKeys(is) {
+		n := is[key]
+		from, o := a.before(g, files, key, n)
+		if o.node != nil && o.text == n.text {
+			from.settle(o.node, nil)
+			a.settle(nil, n.node)
+			if from != a && a.elsewhere(g, from, key, n) {
+				a.open[a.fs.Position(n.node.Pos()).Line] = true
+			}
 			continue
 		}
-		d := &differ{g: g, old: oldSet, owner: n, added: added}
-		od := oldDecls[declKey(n.decl)]
+		if !touched(a.fs, n.node, a.added) && (o.node == nil || !touched(from.old, o.node, from.removed)) {
+			continue
+		}
+		if n.tok != token.FUNC {
+			open := false
+			switch {
+			case o.node == nil:
+				if a.onlyAdds(g, files, n) {
+					a.settle(nil, n.node)
+				} else {
+					open = true
+				}
+			case from != a:
+				open = true
+			case a.sameValues(g, o, n):
+				a.settle(o.node, n.node)
+			default:
+				a.shuffled(o.node, n.node)
+				open = !a.initialisers(g, o, n)
+			}
+			if _, ok := n.node.(*ast.ValueSpec); ok && open {
+				a.bad[a.fs.Position(n.node.Pos()).Line] = true // another name on the line may be settled
+			}
+			continue
+		}
+		own, nd := fns[n.node], n.node.(*ast.FuncDecl)
+		if own == nil || own.test || nd.Body == nil {
+			continue
+		}
+		d := &differ{g: g, old: from.old, owner: own, acc: a, from: from, fresh: map[string]bool{}}
+		od, _ := o.node.(*ast.FuncDecl)
 		if od == nil || od.Body == nil {
-			d.inserted(n.decl.Body.List, true)
+			d.inserted(nd.Body.List, true)
+			if len(d.out) > 0 {
+				a.settle(nil, nd)
+			}
 		} else {
-			d.stmts(od.Body.List, n.decl.Body.List)
+			d.was = od
+			d.rename(od, nd)
+			d.function(od, nd)
+		}
+		isNew := func(s *site) bool { return s.kind == siteNewStmt || s.kind == siteNewCond }
+		altered := slices.ContainsFunc(d.out, func(s *site) bool { return !isNew(s) })
+		for _, s := range d.out {
+			s.rewrote, s.beside = isNew(s) && d.cut, isNew(s) && altered
+			s.imports = from.oldNames
 		}
 		out = append(out, d.out...)
 	}
-	return out, parsedOld
+	for _, key := range sortedKeys(a.was) {
+		o := a.was[key]
+		if is[key].node != nil {
+			continue
+		}
+		if g.p.declares(a.dir, key) || o.tok == token.TYPE && types.Universe.Lookup(strings.TrimPrefix(key, "type ")) == nil || o.tok == token.CONST {
+			// It is in another file, or every line that used it changed too.
+			a.settle(o.node, nil)
+		} else if o.tok == token.FUNC {
+			span(a.old, a.whole, o.node.Pos(), o.node.End())
+		}
+	}
+	a.initOrder(g, is)
+	return out
+}
+
+// shuffled settles the lines that a changed declaration only moved or
+// realigned. The order of anything but interface methods can matter.
+func (a *account) shuffled(o, n ast.Node) {
+	ts, ok := n.(*ast.TypeSpec)
+	if ok {
+		_, ok = ts.Type.(*ast.InterfaceType)
+	}
+	if !ok && !sameOrder(linesOf(a.old, a.oldLines, o), linesOf(a.fs, a.lines, n)) {
+		return
+	}
+	left := map[string][]int{}
+	for l := a.old.Position(o.Pos()).Line; l <= a.old.Position(o.End()).Line; l++ {
+		if t := a.oldLines[l]; a.removed[l] && t != "" {
+			left[t] = append(left[t], l)
+		}
+	}
+	for l := a.fs.Position(n.Pos()).Line; l <= a.fs.Position(n.End()).Line; l++ {
+		if ls := left[a.lines[l]]; a.added[l] && len(ls) > 0 {
+			a.ok[l], a.oldOK[ls[0]], left[a.lines[l]] = true, true, ls[1:]
+		}
+	}
+}
+
+func linesOf(fs *token.FileSet, lines map[int]string, n ast.Node) (out []string) {
+	for l := fs.Position(n.Pos()).Line; l <= fs.Position(n.End()).Line; l++ {
+		if lines[l] != "" {
+			out = append(out, lines[l])
+		}
+	}
+	return out
+}
+
+// sameOrder says whether what two lists share is in the same order in both.
+func sameOrder(xs, ys []string) bool {
+	common := func(xs, ys []string) (out []string) {
+		left := map[string]int{}
+		for _, y := range ys {
+			left[y]++
+		}
+		for _, x := range xs {
+			if left[x] > 0 {
+				left[x]--
+				out = append(out, x)
+			}
+		}
+		return out
+	}
+	return slices.Equal(common(xs, ys), common(ys, xs))
+}
+
+// sameValues reports whether constants are only written another way.
+func (a *account) sameValues(g *graph, o, n part) bool {
+	i := slices.IndexFunc(g.p.units, func(u *unit) bool { return slices.Contains(u.files, a.file) })
+	if n.tok != token.CONST || i < 0 || strings.Contains(o.text+n.text, "#") {
+		return false
+	}
+	u := g.p.units[i]
+	ov, nv := o.node.(*ast.ValueSpec), n.node.(*ast.ValueSpec)
+	if len(ov.Values) != len(nv.Values) || len(nv.Values) != len(nv.Names) || flat(a.old, ov.Type) != flat(a.fs, nv.Type) {
+		return false
+	}
+	for i, x := range nv.Values {
+		y := ov.Values[i]
+		if types.CheckExpr(a.fs, u.pkg, x.Pos(), y, u.info) != nil {
+			return false
+		}
+		was, is := u.info.Types[y], u.info.Types[x]
+		if was.Value == nil || is.Value == nil || !constant.Compare(was.Value, token.EQL, is.Value) || nv.Type == nil && u.info.Defs[nv.Names[i]].Type() != was.Type {
+			return false
+		}
+	}
+	return true
+}
+
+// initialisers makes a site of each changed value of a package variable. It is
+// kept only when a test notices the old value; see run. It says whether the
+// sites stand for the whole difference.
+func (a *account) initialisers(g *graph, o, n part) bool {
+	if n.tok != token.VAR {
+		return false
+	}
+	ov, nv := o.node.(*ast.ValueSpec), n.node.(*ast.ValueSpec)
+	if len(nv.Values) != len(nv.Names) || len(ov.Values) != len(nv.Values) || flat(a.old, ov.Type) != flat(a.fs, nv.Type) {
+		return false
+	}
+	var sites []*site
+	for i, x := range nv.Values {
+		if flat(a.old, ov.Values[i]) == flat(a.fs, x) {
+			continue
+		}
+		var own *fn
+		for id, v := range g.vars {
+			if strings.HasSuffix(id, "::var "+nv.Names[i].Name) && v.file == a.file {
+				own = &fn{id: id, u: v.u, file: v.file, decl: &ast.FuncDecl{Name: nv.Names[i],
+					Type: &ast.FuncType{Func: nv.Pos(), Params: &ast.FieldList{}}, Body: &ast.BlockStmt{}}}
+			}
+		}
+		lit := false
+		ast.Inspect(ov.Values[i], func(x ast.Node) bool {
+			_, isLit := x.(*ast.FuncLit)
+			lit = lit || isLit
+			return true
+		})
+		if own == nil || lit {
+			return false
+		}
+		for _, l := range a.elements(a, own.u, ov.Values[i], x) {
+			sites = append(sites, &site{kind: siteValue, owner: own, node: l.new, old: l.old, inLit: l.new != x, rest: l.rest, imports: a.oldNames,
+				line: a.fs.Position(l.new.Pos()).Line, end: a.fs.Position(l.new.End()).Line})
+		}
+	}
+	a.values = append(a.values, sites...)
+	return true
+}
+
+// element is a changed part of a literal and its previous version.
+type element struct {
+	old, new ast.Expr
+	rest     []int // lines of the other changes, when they could not be told apart
+}
+
+const maxElements = 40
+
+// elements splits a changed value into the elements of its composite literals
+// that changed, so that a test which looks at one does not speak for another.
+// A value with one change stays whole. to is the account of the new version.
+func (a *account) elements(to *account, u *unit, o, n ast.Expr) []element {
+	var out []element
+	if !a.split(to, u, o, n, &out) {
+		return []element{{o, n, a.unlike(to, o, n)}}
+	}
+	if len(out) > maxElements {
+		var rest []int
+		for _, e := range out[1:] {
+			rest = append(append(rest, to.fs.Position(e.new.Pos()).Line), e.rest...)
+		}
+		return []element{{o, n, rest}}
+	}
+	if len(out) == 1 {
+		if out[0].rest == nil {
+			return []element{{o, n, nil}}
+		}
+		return out
+	}
+	if len(out) == 0 && runsCode(u.info, n) {
+		return []element{{o, n, nil}} // the same elements in another order
+	}
+	return out
+}
+
+func inLiteral(x ast.Expr) (*ast.CompositeLit, bool) {
+	x = ast.Unparen(x)
+	if p, ok := x.(*ast.UnaryExpr); ok && p.Op == token.AND {
+		x = ast.Unparen(p.X)
+	}
+	c, ok := x.(*ast.CompositeLit)
+	return c, ok
+}
+
+// split adds the changed elements of n to out. It gives up when one of them
+// cannot be written on its own.
+func (a *account) split(to *account, u *unit, o, n ast.Expr, out *[]element) bool {
+	if flat(a.old, o) == flat(to.fs, n) {
+		return true
+	}
+	if oc, ok := ast.Unparen(o).(*ast.CallExpr); ok {
+		nc, ok := ast.Unparen(n).(*ast.CallExpr)
+		if ok && len(oc.Args) == len(nc.Args) && flat(a.old, oc.Fun) == flat(to.fs, nc.Fun) && oc.Ellipsis.IsValid() == nc.Ellipsis.IsValid() {
+			deep := true
+			for i := range nc.Args {
+				_, lit := inLiteral(nc.Args[i])
+				deep = deep && (lit || flat(a.old, oc.Args[i]) == flat(to.fs, nc.Args[i]))
+			}
+			for i := 0; deep && i < len(nc.Args); i++ {
+				if !a.split(to, u, oc.Args[i], nc.Args[i], out) {
+					return false
+				}
+			}
+			if deep {
+				return true
+			}
+		}
+	}
+	ol, ok1 := inLiteral(o)
+	nl, ok2 := inLiteral(n)
+	if !ok1 || !ok2 {
+		*out = append(*out, element{o, n, nil})
+		return true
+	}
+	pairs := pairElements(a.old, to.fs, ol, nl)
+	if flat(a.old, ol.Type) != flat(to.fs, nl.Type) || pairs == nil {
+		if nl.Type == nil {
+			if o = typed(u, ol, nl); o == nil {
+				return false
+			}
+		}
+		*out = append(*out, element{o, n, a.unlike(to, ol, nl)})
+		return true
+	}
+	quiet := !runsCode(u.info, n)
+	for _, p := range pairs {
+		if quiet && flat(a.old, p[0]) == flat(to.fs, p[1]) {
+			a.settle(p[0], nil)
+			to.settle(nil, p[1])
+		}
+		if !a.split(to, u, value(p[0]), value(p[1]), out) {
+			return false
+		}
+	}
+	return true
+}
+
+func value(x ast.Expr) ast.Expr {
+	if kv, ok := x.(*ast.KeyValueExpr); ok {
+		return kv.Value
+	}
+	return x
+}
+
+// pairElements pairs the elements of two literals by key or by place, or is
+// nil when they do not have the same ones.
+func pairElements(old, new *token.FileSet, o, n *ast.CompositeLit) [][2]ast.Expr {
+	if len(o.Elts) != len(n.Elts) || len(n.Elts) == 0 {
+		return nil
+	}
+	keys := map[string]ast.Expr{}
+	for _, x := range o.Elts {
+		if kv, ok := x.(*ast.KeyValueExpr); ok {
+			keys[flat(old, kv.Key)] = x
+		}
+	}
+	if len(keys) != 0 && len(keys) != len(o.Elts) {
+		return nil
+	}
+	pairs := [][2]ast.Expr{}
+	for i, x := range n.Elts {
+		y := o.Elts[i]
+		if kv, ok := x.(*ast.KeyValueExpr); ok || len(keys) > 0 {
+			if !ok || keys[flat(new, kv.Key)] == nil {
+				return nil
+			}
+			y = keys[flat(new, kv.Key)]
+			delete(keys, flat(new, kv.Key))
+		}
+		pairs = append(pairs, [2]ast.Expr{y, x})
+	}
+	return pairs
+}
+
+// typed writes the old version of an element whose literal leaves out its type.
+func typed(u *unit, o, n *ast.CompositeLit) ast.Expr {
+	t := u.info.Types[n].Type
+	if t == nil {
+		return nil
+	}
+	p, isPtr := types.Unalias(t).(*types.Pointer)
+	if isPtr {
+		t = p.Elem()
+	}
+	x, err := parser.ParseExpr(types.TypeString(t, func(p *types.Package) string {
+		if p == u.pkg {
+			return ""
+		}
+		return p.Name()
+	}))
+	if err != nil {
+		return nil
+	}
+	lit := &ast.CompositeLit{Type: x, Lbrace: o.Lbrace, Elts: o.Elts, Rbrace: o.Rbrace}
+	if isPtr {
+		return &ast.UnaryExpr{OpPos: o.Lbrace, Op: token.AND, X: lit}
+	}
+	return lit
+}
+
+// unlike lists the lines of all changed elements of a literal but the first,
+// or nothing when at most one changed.
+func (a *account) unlike(to *account, o, n ast.Expr) (lines []int) {
+	ol, ok1 := inLiteral(o)
+	nl, ok2 := inLiteral(n)
+	if !ok1 || !ok2 {
+		return nil
+	}
+	left, lost := map[string]int{}, 0
+	for _, x := range ol.Elts {
+		left[flat(a.old, x)]++
+		lost++
+	}
+	for _, x := range nl.Elts {
+		if t := flat(to.fs, x); left[t] > 0 {
+			left[t]--
+			lost--
+		} else {
+			lines = append(lines, to.fs.Position(x.Pos()).Line)
+		}
+	}
+	for len(lines) < lost { // elements that are gone have no line of their own
+		lines = append(lines, to.fs.Position(nl.End()).Line)
+	}
+	if len(lines) < 2 {
+		return nil
+	}
+	return lines[1:]
+}
+
+// onlyAdds says whether a new constant, type or variable changes nothing by
+// itself: no line that was there before uses it, and nothing runs for it. The
+// lines that do use it are changes of their own.
+func (a *account) onlyAdds(g *graph, files []*account, n part) bool {
+	var names []*ast.Ident
+	switch s := n.node.(type) {
+	case *ast.TypeSpec:
+		names = []*ast.Ident{s.Name}
+	case *ast.ValueSpec:
+		names = s.Names
+		for _, u := range g.p.units {
+			if slices.Contains(u.files, a.file) && runsCode(u.info, s.Values...) {
+				return false
+			}
+		}
+	}
+	added := map[string]map[int]bool{}
+	for _, f := range files {
+		added[f.fs.Position(f.file.Package).Filename] = f.added
+	}
+	return !slices.ContainsFunc(names, func(name *ast.Ident) bool {
+		return slices.ContainsFunc(g.uses()[a.fs.Position(name.Pos())], func(at token.Position) bool {
+			return !strings.HasSuffix(at.Filename, "_test.go") && !added[at.Filename][at.Line]
+		})
+	})
+}
+
+// elsewhere says whether an unchanged declaration means something else in the
+// file it moved to: its package names, or when it is initialised.
+func (a *account) elsewhere(g *graph, from *account, key string, n part) bool {
+	if key == "func init" || strings.HasPrefix(key, "func init#") {
+		return true
+	}
+	if vs, ok := n.node.(*ast.ValueSpec); ok && n.tok == token.VAR && len(g.runners(a.dir)) > 1 && a.runner(g, vs) {
+		return true
+	}
+	other := false
+	ast.Inspect(n.node, func(x ast.Node) bool {
+		if s, ok := x.(*ast.SelectorExpr); ok {
+			if id, ok := s.X.(*ast.Ident); ok && from.oldNames[id.Name] != "" && a.names[id.Name] != from.oldNames[id.Name] {
+				other = true
+			}
+		}
+		return !other
+	})
+	return other
+}
+
+// runner says whether initialising a package variable runs code that may do
+// more than give its value.
+func (a *account) runner(g *graph, vs *ast.ValueSpec) bool {
+	return slices.ContainsFunc(g.runners(a.dir), func(s *ast.ValueSpec) bool { return s.Pos() <= vs.Pos() && vs.Pos() < s.End() })
+}
+
+// initOrder notes package variables that changed places while initialising
+// them runs code, as each may see what another did.
+func (a *account) initOrder(g *graph, is map[string]part) {
+	type place struct{ was, line, pos int }
+	var vars []place
+	for key, n := range is {
+		vs, ok := n.node.(*ast.ValueSpec)
+		o := a.was[key]
+		if ok && n.tok == token.VAR && o.node != nil && a.runner(g, vs) {
+			vars = append(vars, place{int(o.node.Pos()), a.fs.Position(vs.Pos()).Line, int(vs.Pos())})
+		}
+	}
+	slices.SortFunc(vars, func(x, y place) int { return x.pos - y.pos })
+	at := 0
+	for i, v := range vars {
+		for j, w := range vars {
+			if (i < j) != (v.was < w.was) && i != j && (at == 0 || !a.added[at] && a.added[v.line]) {
+				at = v.line
+			}
+		}
+	}
+	if at > 0 {
+		a.open[at] = true
+	}
+}
+
+// imports notes what the package names of both versions stand for, and the
+// lines of imports that change what the program does without a change where
+// they are used.
+func (a *account) imports(g *graph) {
+	type imported struct {
+		spec *ast.ImportSpec
+		path string
+		name string
+	}
+	read := func(f *ast.File) (out []imported) {
+		if f == nil {
+			return nil
+		}
+		for _, s := range f.Imports {
+			path, err := strconv.Unquote(s.Path.Value)
+			if err != nil {
+				continue
+			}
+			i := imported{s, path, path[strings.LastIndex(path, "/")+1:]}
+			if s.Name != nil {
+				i.name = s.Name.Name
+			} else if path != "C" {
+				if pkg, err := (mapImporter{g.p, nil}).Import(path); err == nil && pkg != nil {
+					i.name = pkg.Name()
+				}
+			}
+			out = append(out, i)
+		}
+		return out
+	}
+	names := func(list []imported) map[string]string {
+		out := map[string]string{}
+		for _, i := range list {
+			out[i.name] = i.path
+		}
+		return out
+	}
+	was, is := read(a.oldFile), read(a.file)
+	a.oldNames, a.names = names(was), names(is)
+	var info *types.Info
+	for _, u := range g.p.units {
+		if slices.Contains(u.files, a.file) {
+			info = u.info
+		}
+	}
+	// A line that did not change and still names the package.
+	kept := func(name string) bool {
+		found := false
+		ast.Inspect(a.file, func(n ast.Node) bool {
+			if s, ok := n.(*ast.SelectorExpr); ok {
+				if id, ok := s.X.(*ast.Ident); ok && id.Name == name && !a.added[a.fs.Position(id.Pos()).Line] {
+					o := info.Uses[id]
+					_, isPkg := o.(*types.PkgName)
+					found = found || isPkg || o != nil && o.Pkg() != nil && o.Parent() == o.Pkg().Scope()
+				}
+			}
+			return !found
+		})
+		return found
+	}
+	silent := func(i imported, others []imported) bool {
+		return i.path == "embed" || slices.ContainsFunc(others, func(o imported) bool { return o.path == i.path })
+	}
+	for _, i := range is {
+		if (i.name == "_" || i.name == "." && a.oldFile != nil) && !silent(i, was) ||
+			a.oldNames[i.name] != "" && a.oldNames[i.name] != i.path && i.name != "_" && i.name != "." && kept(i.name) {
+			span(a.fs, a.loud, i.spec.Pos(), i.spec.End())
+		}
+	}
+	for _, i := range was {
+		if (i.name == "_" || i.name == ".") && !silent(i, is) || a.names[i.name] == "" && kept(i.name) {
+			span(a.old, a.oldLoud, i.spec.Pos(), i.spec.End())
+		}
+	}
+	if a.oldFile != nil && a.oldFile.Name.Name != a.file.Name.Name {
+		span(a.fs, a.loud, a.file.Package, a.file.Name.End())
+	}
+}
+
+// uncovered lists the new-file lines of changes that no reported change
+// covers, one for each run of neighbouring lines of a declaration.
+func (a *account) uncovered(changes []change) []int {
+	covered := func(l int, gone bool) bool {
+		for _, c := range changes {
+			if c.File == a.path && c.Line <= l && l <= c.EndLine && (!gone || c.Verdict == "unknown") {
+				return true
+			}
+		}
+		return false
+	}
+	// Such a change already says that its whole function was not evaluated.
+	rewritten := func(unit int) bool {
+		return unit >= 0 && slices.ContainsFunc(changes, func(c change) bool {
+			return c.rewritten && c.File == a.path && c.OwnerLine == a.fs.Position(a.file.Decls[unit].Pos()).Line
+		})
+	}
+	skip := func(fs *token.FileSet, f *ast.File) map[int]bool {
+		out := map[int]bool{}
+		if f == nil {
+			return out
+		}
+		span(fs, out, f.Package, f.Name.End())
+		for _, d := range f.Decls {
+			if gd, ok := d.(*ast.GenDecl); ok && gd.Tok == token.IMPORT {
+				span(fs, out, gd.Pos(), gd.End())
+			}
+		}
+		return out
+	}
+	type event struct{ line, unit int }
+	var events []event
+	unit := func(l int) int {
+		for i, d := range a.file.Decls {
+			from := d.Pos()
+			if fd, ok := d.(*ast.FuncDecl); ok && fd.Doc != nil {
+				from = fd.Doc.Pos()
+			} else if gd, ok := d.(*ast.GenDecl); ok && gd.Doc != nil {
+				from = gd.Doc.Pos()
+			}
+			if a.fs.Position(from).Line <= l && l <= a.fs.Position(d.End()).Line {
+				return i
+			}
+		}
+		return -1
+	}
+	// A directive that only moved is on both sides.
+	marks := map[string]int{}
+	for l := range a.removed {
+		if t := a.oldLines[l]; directive(t + " ") {
+			marks[t]++
+		}
+	}
+	for l := range a.added {
+		if t := a.lines[l]; directive(t+" ") && marks[t] > 0 {
+			marks[t]--
+			a.ok[l] = true
+		}
+	}
+	for l := range a.open {
+		events = append(events, event{l, unit(l)})
+	}
+	noise := skip(a.fs, a.file)
+	for l := range a.added {
+		if a.lines[l] == "" || noise[l] && !a.loud[l] || a.open[l] || a.ok[l] && !a.bad[l] || covered(l, false) {
+			continue
+		}
+		events = append(events, event{l, unit(l)})
+	}
+	if a.oldFile != nil {
+		kept := []int{}
+		for l := 1; l <= a.total; l++ {
+			if !a.added[l] {
+				kept = append(kept, l)
+			}
+		}
+		noise = skip(a.old, a.oldFile)
+		gone := make([]int, 0, len(a.removed))
+		for l := range a.removed {
+			gone = append(gone, l)
+		}
+		slices.Sort(gone)
+		for i, l := range gone {
+			t := a.oldLines[l]
+			if t == "" || noise[l] && !a.oldLoud[l] || a.oldOK[l] && !a.oldBad[l] {
+				continue
+			}
+			if directive(t + " ") {
+				if marks[t] == 0 {
+					continue
+				}
+				marks[t]--
+			}
+			at := 1
+			if k := l - 1 - i; k > 0 && k <= len(kept) {
+				at = kept[k-1] + 1
+			}
+			// The lines of a replaced run answer to each other in order.
+			for j := i; j > 0 && gone[j-1] == gone[j]-1 && a.added[at] && a.added[at+1]; j-- {
+				at++
+			}
+			for at = min(at, a.total); at < a.total && a.added[at] && a.lines[at] == ""; at++ {
+			}
+			u := unit(at)
+			if a.whole[l] {
+				for j, d := range a.oldFile.Decls {
+					if a.old.Position(d.Pos()).Line <= l && l <= a.old.Position(d.End()).Line {
+						u = -2 - j
+					}
+				}
+			}
+			if !covered(at, true) {
+				events = append(events, event{at, u})
+			}
+		}
+	}
+	slices.SortStableFunc(events, func(x, y event) int {
+		if x.line != y.line {
+			return x.line - y.line
+		}
+		return y.unit - x.unit
+	})
+	var out []int
+	for i, e := range events {
+		if rewritten(e.unit) || len(out) > 0 && out[len(out)-1] == e.line {
+			continue
+		}
+		if i > 0 && events[i-1].unit == e.unit {
+			next := true
+			for l := events[i-1].line + 1; l < e.line; l++ {
+				next = next && a.lines[l] == ""
+			}
+			if next {
+				continue
+			}
+		}
+		out = append(out, e.line)
+	}
+	return out
+}
+
+// function compares two versions of one function.
+func (d *differ) function(o, n *ast.FuncDecl) {
+	d.stmts(o.Body.List, n.Body.List)
+	head := func(f *ast.FuncDecl) *ast.FuncDecl { return &ast.FuncDecl{Recv: f.Recv, Name: f.Name, Type: f.Type} }
+	if d.same(head(o), head(n)) || d.sameSignature(o, n) {
+		d.header(o, o.Body, n, n.Body)
+	} else {
+		d.acc.bad[d.acc.fs.Position(n.Pos()).Line] = true
+	}
+	for _, s := range d.gone {
+		d.lost(s)
+	}
+}
+
+// rename gives the parameters of the old version the names they have in the new
+// one, where that is only another word for the same thing.
+func (d *differ) rename(o, n *ast.FuncDecl) {
+	names := func(f *ast.FuncDecl) (out []*ast.Ident) {
+		for _, l := range []*ast.FieldList{f.Recv, f.Type.Params, f.Type.Results} {
+			if l != nil {
+				for _, p := range l.List {
+					out = append(out, p.Names...)
+				}
+			}
+		}
+		return out
+	}
+	was, is := names(o), names(n)
+	if len(was) != len(is) {
+		return
+	}
+	used, keys := map[string]bool{}, map[*ast.Ident]bool{}
+	ast.Inspect(o, func(x ast.Node) bool {
+		switch x := x.(type) {
+		case *ast.Ident:
+			used[x.Name] = true
+		case *ast.KeyValueExpr:
+			if id, ok := x.Key.(*ast.Ident); ok {
+				keys[id] = true // it may name a field
+			}
+		}
+		return true
+	})
+	to := map[*ast.Object]string{}
+	for i, id := range was {
+		if id.Name == is[i].Name || id.Name == "_" || is[i].Name == "_" || id.Obj == nil {
+			continue
+		}
+		if used[is[i].Name] || d.owner.u.pkg.Scope().Lookup(id.Name) != nil {
+			return
+		}
+		to[id.Obj] = is[i].Name
+	}
+	ast.Inspect(o, func(x ast.Node) bool {
+		if id, ok := x.(*ast.Ident); ok && !keys[id] && to[id.Obj] != "" {
+			id.Name = to[id.Obj]
+		}
+		return true
+	})
+	for obj, name := range to {
+		obj.Name = name // its position is looked up by name
+	}
+}
+
+// sameSignature says whether two versions take and give the same types under
+// the same names, however these are written.
+func (d *differ) sameSignature(o, n *ast.FuncDecl) bool {
+	if n.Type.TypeParams != nil || o.Type.TypeParams != nil || (o.Recv == nil) != (n.Recv == nil) || o.Name.Name != n.Name.Name {
+		return false
+	}
+	type param struct {
+		name string
+		typ  ast.Expr
+	}
+	list := func(l *ast.FieldList) (out []param) {
+		if l == nil {
+			return nil
+		}
+		for _, f := range l.List {
+			for _, id := range f.Names {
+				out = append(out, param{id.Name, f.Type})
+			}
+			if len(f.Names) == 0 {
+				out = append(out, param{"", f.Type})
+			}
+		}
+		return out
+	}
+	u := d.owner.u
+	for i, l := range []*ast.FieldList{o.Recv, o.Type.Params, o.Type.Results} {
+		was, is := list(l), list([]*ast.FieldList{n.Recv, n.Type.Params, n.Type.Results}[i])
+		if len(was) != len(is) {
+			return false
+		}
+		for i := range is {
+			x, y := was[i].typ, is[i].typ
+			if was[i].name != is[i].name {
+				return false
+			}
+			if d.same(x, y) {
+				continue
+			}
+			ex, ok1 := x.(*ast.Ellipsis)
+			ey, ok2 := y.(*ast.Ellipsis)
+			if ok1 != ok2 {
+				return false
+			}
+			if ok1 {
+				x, y = ex.Elt, ey.Elt
+			}
+			s := &site{owner: d.owner, imports: d.from.oldNames}
+			if types.CheckExpr(d.acc.fs, u.pkg, n.Pos(), x, u.info) != nil || s.otherNames(x) {
+				return false
+			}
+			a, b := u.info.Types[x].Type, u.info.Types[y].Type
+			if a == nil || b == nil || !types.Identical(a, b) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// header settles the lines from the start of a statement to its body, once
+// everything between them was compared.
+func (d *differ) header(o ast.Node, ob *ast.BlockStmt, n ast.Node, nb *ast.BlockStmt) {
+	span(d.old, d.from.oldOK, o.Pos(), ob.Lbrace)
+	span(d.acc.fs, d.acc.ok, n.Pos(), nb.Lbrace)
+}
+
+func (d *differ) settle(o, n ast.Node) {
+	d.from.settle(o, nil)
+	d.acc.settle(nil, n)
+}
+
+// missed marks a place whose difference no site stands for.
+func (d *differ) missed(n ast.Node) { d.acc.bad[d.acc.fs.Position(n.Pos()).Line] = true }
+
+// lost accounts for an old statement with no counterpart: parts that appear
+// again in inserted code moved, the rest is gone.
+func (d *differ) lost(s ast.Stmt) {
+	if d.fresh[flat(d.old, s)] {
+		d.settle(s, nil)
+		return
+	}
+	mine := map[int]bool{}
+	span(d.old, mine, s.Pos(), s.End())
+	for _, c := range inner(s) {
+		from, to := d.old.Position(c.Pos()).Line, d.old.Position(c.End()).Line
+		for l := from; l <= to; l++ {
+			if l != d.old.Position(s.Pos()).Line {
+				delete(mine, l)
+			}
+		}
+		d.lost(c)
+	}
+	for l := range mine {
+		d.from.oldBad[l] = true
+	}
+}
+
+// inner lists the statements directly inside a compound statement.
+func inner(s ast.Stmt) []ast.Stmt {
+	switch s := s.(type) {
+	case *ast.BlockStmt:
+		return s.List
+	case *ast.IfStmt:
+		if s.Else != nil {
+			return append(slices.Clone(s.Body.List), s.Else)
+		}
+		return s.Body.List
+	case *ast.ForStmt:
+		return s.Body.List
+	case *ast.RangeStmt:
+		return s.Body.List
+	case *ast.SwitchStmt:
+		return s.Body.List
+	case *ast.TypeSwitchStmt:
+		return s.Body.List
+	case *ast.CaseClause:
+		return s.Body
+	case *ast.LabeledStmt:
+		return []ast.Stmt{s.Stmt}
+	}
+	return nil
 }
 
 // keepImports makes packages that the change stopped importing known again, so
@@ -220,18 +1400,26 @@ func folded(fs *token.FileSet, info *types.Info, x ast.Expr) string {
 			s += folded(fs, info, a) + ","
 		}
 		return s + ")"
+	case *ast.CompositeLit:
+		s := flat(fs, x.Type) + "{"
+		for _, e := range x.Elts {
+			s += folded(fs, info, e) + ","
+		}
+		return s + "}"
+	case *ast.KeyValueExpr:
+		return folded(fs, info, x.Key) + ":" + folded(fs, info, x.Value)
 	}
-	return oneLine(text(fs, x))
+	return flat(fs, x)
 }
 
 func (d *differ) add(k siteKind, n ast.Node, old ast.Expr, newFn bool) {
 	p := d.g.p.fset
-	s := &site{kind: k, owner: d.owner, node: n, old: old, line: p.Position(n.Pos()).Line, end: p.Position(n.End()).Line, newFn: newFn}
+	s := &site{kind: k, owner: d.owner, node: n, old: old, line: p.Position(n.Pos()).Line, end: p.Position(n.End()).Line, newFn: newFn, was: d.was}
 	d.out = append(d.out, s)
 }
 
 func (d *differ) same(o, n ast.Node) bool {
-	return oneLine(text(d.old, o)) == oneLine(text(d.g.p.fset, n))
+	return flat(d.old, o) == flat(d.g.p.fset, n)
 }
 
 // stmts aligns two statement lists on their unchanged members and pairs what
@@ -239,10 +1427,10 @@ func (d *differ) same(o, n ast.Node) bool {
 func (d *differ) stmts(old, new []ast.Stmt) {
 	ot, nt := make([]string, len(old)), make([]string, len(new))
 	for i, s := range old {
-		ot[i] = oneLine(text(d.old, s))
+		ot[i] = flat(d.old, s)
 	}
 	for i, s := range new {
-		nt[i] = oneLine(text(d.g.p.fset, s))
+		nt[i] = flat(d.g.p.fset, s)
 	}
 	m, k := len(old), len(new)
 	lcs := make([][]int, m+1)
@@ -265,6 +1453,7 @@ func (d *differ) stmts(old, new []ast.Stmt) {
 		switch {
 		case i < m && j < k && ot[i] == nt[j]:
 			flush()
+			d.settle(old[i], new[j])
 			i, j = i+1, j+1
 		case j < k && (i == m || lcs[i][j+1] >= lcs[i+1][j]):
 			rn = append(rn, new[j])
@@ -309,7 +1498,19 @@ func shape(s ast.Stmt) string {
 }
 
 func (d *differ) pairRun(old, new []ast.Stmt) {
+	if len(new) == 1 && len(old) > 0 {
+		if f, ok := new[0].(*ast.IfStmt); ok && f.Init == nil && d.same(&ast.BlockStmt{List: old}, f.Body) {
+			// These statements ran always before.
+			d.settle(&ast.BlockStmt{Lbrace: old[0].Pos(), List: old, Rbrace: old[len(old)-1].End() - 1}, f)
+			d.add(siteCond, f.Cond, &ast.Ident{NamePos: f.Cond.Pos(), Name: "true"}, false)
+			if f.Else != nil {
+				d.nested([]ast.Stmt{f.Else}, false)
+			}
+			return
+		}
+	}
 	i := 0
+	var gone, added []ast.Stmt
 	for _, n := range new {
 		k := -1
 		for j := i; j < len(old); j++ {
@@ -319,11 +1520,31 @@ func (d *differ) pairRun(old, new []ast.Stmt) {
 			}
 		}
 		if k < 0 {
+			before := len(d.out)
 			d.inserted([]ast.Stmt{n}, false)
+			if len(d.out) > before {
+				added = append(added, n)
+			}
 			continue
 		}
+		gone = append(gone, old[i:k]...)
 		i = k + 1
 		d.stmt(old[k], n)
+	}
+	gone = append(gone, old[i:]...)
+	d.cut = d.cut || len(gone) > 0
+	// The report of an inserted statement also stands for one like it that was
+	// there before.
+	for _, o := range gone {
+		j := slices.IndexFunc(added, func(n ast.Stmt) bool {
+			return shape(o) == shape(n) || inner(o) == nil && inner(n) == nil
+		})
+		if j < 0 {
+			d.gone = append(d.gone, o)
+			continue
+		}
+		added = slices.Delete(added, j, j+1)
+		d.settle(o, nil)
 	}
 }
 
@@ -358,29 +1579,38 @@ func idents(n ast.Node) map[string]bool {
 	return m
 }
 
+// clause compares a simple statement in the head of a compound one.
+func (d *differ) clause(o, n ast.Stmt, whole ast.Node) {
+	switch {
+	case o == nil && n == nil:
+	case n == nil:
+		d.missed(whole)
+	case o == nil || shape(o) != shape(n):
+		d.add(siteOpaque, n, nil, false)
+	case !d.same(o, n):
+		d.stmt(o, n)
+	}
+}
+
 func (d *differ) stmt(o, n ast.Stmt) {
 	switch n := n.(type) {
 	case *ast.IfStmt:
 		o := o.(*ast.IfStmt)
-		if (o.Init == nil) != (n.Init == nil) || (o.Init != nil && !d.same(o.Init, n.Init)) {
-			if n.Init != nil {
-				if o.Init != nil && shape(o.Init) == shape(n.Init) {
-					d.stmt(o.Init, n.Init)
-				} else {
-					d.add(siteOpaque, n.Init, nil, false)
-				}
-			}
-		}
+		d.clause(o.Init, n.Init, n)
 		if d.swapped(o, n) {
 			// The branches changed places, so the old condition is the opposite.
 			d.add(siteCond, n.Cond, &ast.UnaryExpr{OpPos: n.Cond.Pos(), Op: token.NOT, X: &ast.ParenExpr{X: o.Cond}}, false)
+			d.settle(o, n)
 			return
 		}
 		if !d.same(o.Cond, n.Cond) {
 			d.add(siteCond, n.Cond, o.Cond, false)
 		}
+		d.header(o, o.Body, n, n.Body)
 		d.stmts(o.Body.List, n.Body.List)
 		switch {
+		case n.Else == nil && o.Else != nil:
+			d.gone, d.cut = append(d.gone, o.Else), true
 		case n.Else == nil:
 		case o.Else == nil:
 			d.inserted([]ast.Stmt{n.Else}, false)
@@ -391,6 +1621,7 @@ func (d *differ) stmt(o, n ast.Stmt) {
 		d.stmts(o.(*ast.BlockStmt).List, n.List)
 	case *ast.ReturnStmt:
 		o := o.(*ast.ReturnStmt)
+		d.settle(o, n)
 		if len(o.Results) != len(n.Results) {
 			d.add(siteOpaque, n, nil, false)
 			if len(o.Results) > 0 && len(n.Results) > 0 {
@@ -404,6 +1635,7 @@ func (d *differ) stmt(o, n ast.Stmt) {
 		}
 	case *ast.AssignStmt:
 		o := o.(*ast.AssignStmt)
+		d.settle(o, n)
 		if len(o.Rhs) != len(n.Rhs) || len(o.Lhs) != len(n.Lhs) || o.Tok != n.Tok {
 			d.add(siteOpaque, n, nil, false)
 			return
@@ -418,17 +1650,26 @@ func (d *differ) stmt(o, n ast.Stmt) {
 			d.expr(o.Rhs[i], n.Rhs[i])
 		}
 	case *ast.ExprStmt:
+		d.settle(o, n)
 		d.expr(o.(*ast.ExprStmt).X, n.X)
 	case *ast.ForStmt:
 		o := o.(*ast.ForStmt)
 		if o.Cond != nil && n.Cond != nil && !d.same(o.Cond, n.Cond) {
 			d.add(siteCond, n.Cond, o.Cond, false)
+			d.out[len(d.out)-1].loop = true
 		} else if (o.Cond == nil) != (n.Cond == nil) {
 			d.add(siteOpaque, n, nil, false)
 		}
+		d.clause(o.Init, n.Init, n)
+		d.clause(o.Post, n.Post, n)
+		d.header(o, o.Body, n, n.Body)
 		d.stmts(o.Body.List, n.Body.List)
 	case *ast.RangeStmt:
 		o := o.(*ast.RangeStmt)
+		if o.Tok != n.Tok || !d.same(o.Key, n.Key) || !d.same(o.Value, n.Value) {
+			d.missed(n)
+		}
+		d.header(o, o.Body, n, n.Body)
 		if !d.same(o.X, n.X) {
 			d.expr(o.X, n.X)
 		}
@@ -437,15 +1678,25 @@ func (d *differ) stmt(o, n ast.Stmt) {
 		o := o.(*ast.SwitchStmt)
 		if (o.Tag == nil) != (n.Tag == nil) {
 			d.add(siteOpaque, n, nil, false)
+			d.settle(o, n)
 			return
 		}
+		d.clause(o.Init, n.Init, n)
+		d.header(o, o.Body, n, n.Body)
 		if n.Tag != nil && !d.same(o.Tag, n.Tag) {
 			d.expr(o.Tag, n.Tag)
 		}
 		d.clauses(o.Body.List, n.Body.List)
 	case *ast.TypeSwitchStmt:
-		d.clauses(o.(*ast.TypeSwitchStmt).Body.List, n.Body.List)
+		o := o.(*ast.TypeSwitchStmt)
+		d.clause(o.Init, n.Init, n)
+		if !d.same(o.Assign, n.Assign) {
+			d.missed(n)
+		}
+		d.header(o, o.Body, n, n.Body)
+		d.clauses(o.Body.List, n.Body.List)
 	default:
+		d.settle(o, n)
 		d.add(siteOpaque, n, nil, false)
 	}
 }
@@ -481,20 +1732,133 @@ func (d *differ) clauses(old, new []ast.Stmt) {
 		}
 		return b.String()
 	}
-	prev := map[string]*ast.CaseClause{}
+	prev, left := map[string]*ast.CaseClause{}, map[*ast.CaseClause]bool{}
 	for _, s := range old {
 		c := s.(*ast.CaseClause)
-		prev[key(d.old, c)] = c
+		prev[key(d.old, c)], left[c] = c, true
 	}
+	var fresh []*ast.CaseClause
+	var kept []*ast.CaseClause // cases in both, in the old and the new order
+	var ranks []int
 	for _, s := range new {
 		c := s.(*ast.CaseClause)
 		if o := prev[key(d.g.p.fset, c)]; o != nil {
+			kept, ranks = append(kept, c), append(ranks, slices.Index(old, ast.Stmt(o)))
+			delete(left, o)
+			span(d.old, d.from.oldOK, o.Case, o.Colon)
+			span(d.acc.fs, d.acc.ok, c.Case, c.Colon)
 			d.stmts(o.Body, c.Body)
 			continue
 		}
+		fresh = append(fresh, c)
 		d.add(siteNewCond, c, nil, false)
 		d.nested(c.Body, false)
+		d.settle(nil, c)
+		d.remember(c)
 	}
+	for _, s := range old {
+		o := s.(*ast.CaseClause)
+		if !left[o] {
+			continue
+		}
+		replaced := false
+		for _, c := range fresh {
+			replaced = replaced || o.List != nil && c.List != nil && d.sameCase(o, c)
+		}
+		if replaced {
+			d.settle(o, nil)
+		} else {
+			d.gone = append(d.gone, o)
+		}
+	}
+	d.cut = d.cut || len(left) > 0
+	d.reordered(kept, ranks, old, new)
+}
+
+// reordered notes the first case that changed places with another, unless no
+// value can select more than one of the cases.
+func (d *differ) reordered(cases []*ast.CaseClause, ranks []int, old, new []ast.Stmt) {
+	fell := slices.ContainsFunc(slices.Concat(old, new), func(s ast.Stmt) bool {
+		b := s.(*ast.CaseClause).Body
+		if len(b) == 0 {
+			return false
+		}
+		f, ok := b[len(b)-1].(*ast.BranchStmt)
+		return ok && f.Tok == token.FALLTHROUGH
+	})
+	if !fell { // the default case waits for the others wherever it stands
+		if i := slices.IndexFunc(cases, func(c *ast.CaseClause) bool { return c.List == nil }); i >= 0 {
+			cases, ranks = slices.Delete(slices.Clone(cases), i, i+1), slices.Delete(slices.Clone(ranks), i, i+1)
+		}
+	}
+	if slices.IsSorted(ranks) || !fell && d.apart(cases) {
+		return
+	}
+	line := func(i int) int { return d.acc.fs.Position(cases[i].Pos()).Line }
+	first := -1
+	for i := range cases {
+		moved := false
+		for j := range cases {
+			moved = moved || (i < j) != (ranks[i] < ranks[j]) && i != j
+		}
+		if moved && (first < 0 || !d.acc.added[first] && d.acc.added[line(i)]) {
+			first = line(i)
+		}
+	}
+	d.acc.open[first] = true
+}
+
+// apart says whether no two of the cases can match the same value: they are
+// distinct constants, or distinct types that are not interfaces.
+func (d *differ) apart(cases []*ast.CaseClause) bool {
+	info, seen := d.owner.u.info, map[string]bool{}
+	if sig := d.owner.obj.Type().(*types.Signature); sig.TypeParams().Len()+sig.RecvTypeParams().Len() > 0 {
+		return false // two types may turn out to be one
+	}
+	for _, c := range cases {
+		for _, x := range c.List {
+			tv := info.Types[x]
+			id := ""
+			switch {
+			case tv.IsNil():
+				id = "nil"
+			case tv.IsType() && !types.IsInterface(tv.Type):
+				id = "type " + types.TypeString(tv.Type, nil)
+			case tv.Value != nil && tv.Value.Kind() != constant.Bool:
+				id = tv.Value.ExactString() + " " + types.TypeString(types.Default(tv.Type), nil)
+			}
+			if id == "" || seen[id] {
+				return false
+			}
+			seen[id] = true
+		}
+	}
+	return true
+}
+
+// sameCase says whether a new case is an old one with other values.
+func (d *differ) sameCase(o, n *ast.CaseClause) bool {
+	if len(o.Body) > 0 && d.same(&ast.BlockStmt{List: o.Body}, &ast.BlockStmt{List: n.Body}) {
+		return true
+	}
+	for _, x := range o.List {
+		for _, y := range n.List {
+			if d.same(x, y) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// remember notes the statements of inserted code, to find moved ones.
+func (d *differ) remember(n ast.Node) {
+	ast.Inspect(n, func(x ast.Node) bool {
+		if s, ok := x.(ast.Stmt); ok {
+			d.fresh[flat(d.g.p.fset, s)] = true
+		}
+		return true
+	})
 }
 
 // expr descends to a closure body when only that changed; otherwise the whole
@@ -505,6 +1869,9 @@ func (d *differ) expr(o, n ast.Expr) {
 	}
 	if of, ok := o.(*ast.FuncLit); ok {
 		if nf, ok := n.(*ast.FuncLit); ok {
+			if !d.same(of.Type, nf.Type) {
+				d.missed(nf)
+			}
 			d.stmts(of.Body.List, nf.Body.List)
 			return
 		}
@@ -525,12 +1892,24 @@ func (d *differ) expr(o, n ast.Expr) {
 			}
 		}
 	}
-	d.add(siteValue, n, o, false)
+	for _, l := range d.from.elements(d.acc, d.owner.u, o, n) {
+		before := len(d.out)
+		if _, isFunc := l.new.(*ast.FuncLit); isFunc && l.new != n {
+			d.expr(l.old, l.new)
+			continue
+		}
+		d.add(siteValue, l.new, l.old, false)
+		d.out[before].inLit, d.out[before].rest = l.new != n, l.rest
+	}
 }
 
 // inserted records statements with no counterpart in the old version.
 func (d *differ) inserted(list []ast.Stmt, newFn bool) {
 	for _, s := range list {
+		found := len(d.out)
+		if !newFn {
+			d.remember(s)
+		}
 		switch s := s.(type) {
 		case *ast.IfStmt:
 			d.add(siteNewCond, s.Cond, nil, newFn)
@@ -558,9 +1937,16 @@ func (d *differ) inserted(list []ast.Stmt, newFn bool) {
 				d.add(siteNewCond, cc, nil, newFn)
 				d.nested(cc.Body, newFn)
 			}
-		case *ast.DeclStmt, *ast.EmptyStmt, *ast.BranchStmt, *ast.LabeledStmt:
+		case *ast.LabeledStmt:
+			d.inserted([]ast.Stmt{s.Stmt}, newFn)
+		case *ast.DeclStmt, *ast.EmptyStmt, *ast.BranchStmt:
 		default:
 			d.add(siteNewStmt, s, nil, newFn)
+		}
+		if len(d.out) > found {
+			d.settle(nil, s)
+		} else if _, block := s.(*ast.BlockStmt); !block && !newFn && d.deep == 0 {
+			d.missed(s)
 		}
 	}
 }
@@ -569,7 +1955,9 @@ func (d *differ) inserted(list []ast.Stmt, newFn bool) {
 // statements run exactly when the branch does.
 func (d *differ) nested(list []ast.Stmt, newFn bool) {
 	keep := len(d.out)
+	d.deep++
 	d.inserted(list, newFn)
+	d.deep--
 	out := d.out[:keep]
 	for _, s := range d.out[keep:] {
 		if s.kind == siteNewCond {

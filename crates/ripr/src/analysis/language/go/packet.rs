@@ -14,6 +14,9 @@ pub(super) struct Packet {
 #[derive(Debug, Deserialize)]
 pub(super) struct Limit {
     pub(super) file: String,
+    /// The changed line, or 0 when the whole file is meant.
+    #[serde(default)]
+    pub(super) line: usize,
     pub(super) kind: String,
 }
 
@@ -83,10 +86,22 @@ pub(super) struct TestObservation {
     pub(super) file: String,
     pub(super) line: usize,
     pub(super) package_dir: String,
+    /// The test was followed into the changed place.
+    #[serde(default)]
+    pub(super) reaches: bool,
     pub(super) differs: bool,
     pub(super) observes: bool,
     #[serde(default)]
     pub(super) values: String,
+    /// The test itself calls the changed function, not only through a helper.
+    #[serde(default)]
+    pub(super) direct: bool,
+    /// The kind of check that fails with the old behavior.
+    #[serde(default)]
+    pub(super) check: String,
+    /// Something the test runs may report a failure.
+    #[serde(default)]
+    pub(super) asserts: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]

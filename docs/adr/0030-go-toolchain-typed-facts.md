@@ -72,6 +72,7 @@ Bounds:
 - The helper is non-Rust source inside the product crate. It needs a reviewed
   file-policy entry.
 - The default build is unchanged: `lang-go` stays off by default.
-- Facts for tests are tied to one build context, the host's.
+- Facts are tied to one build context, the host's `GOOS` and `GOARCH` with cgo
+  off and no custom tags. A changed file outside it is named as not read.
 - If this decision is rejected, only `crates/ripr/src/analysis/language/go/`
   and its feature go away. No shared schema depends on it.

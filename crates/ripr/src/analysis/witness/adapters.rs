@@ -144,7 +144,11 @@ pub(crate) fn from_finding_with_input(
     if matches!(
         finding.language,
         Some(
-            LanguageId::TypeScript | LanguageId::JavaScript | LanguageId::Python | LanguageId::Perl
+            LanguageId::TypeScript
+                | LanguageId::JavaScript
+                | LanguageId::Python
+                | LanguageId::Perl
+                | LanguageId::Go
         )
     ) {
         limitations.push("cross_language_limit".to_string());

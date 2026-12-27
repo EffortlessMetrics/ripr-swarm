@@ -44,12 +44,14 @@ type cell struct{ v val }
 
 type structV struct {
 	f   []*cell
-	buf *cell // text accumulated by strings.Builder and bytes.Buffer
+	buf *cell     // text accumulated by strings.Builder and bytes.Buffer
+	out []*sliceV // what Bytes returned since the last write
 }
 type sliceV struct {
 	a        []*cell
 	off, len int
 	cap      int
+	spare    bool // the real capacity may be larger: how append grows is not specified
 }
 type mapV struct{ c *cell } // cell holds a val whose ref is *mapData
 type mapData struct {
@@ -70,7 +72,13 @@ type errV struct {
 	wrap     []val
 	sentinel string // package and name, for an error variable of the standard library
 }
-type testV struct{ name string }
+type testV struct {
+	name  string // the full name, or empty when it is not known
+	used  map[string]bool
+	clean []val    // functions given to Cleanup
+	later []func() // parallel subtests, which run once the test's own body is done
+	early bool     // a subtest that did not wait for its parent
+}
 
 func unknown(t types.Type) val { return val{k: kUnknown, t: t} }
 func constV(c constant.Value, t types.Type) val {
@@ -371,9 +379,31 @@ func isNil(v val) tri {
 	return no
 }
 
-// equal compares two values; deep follows pointers, slices and maps the way
-// reflect.DeepEqual does.
+// was holds what the previous version of a changed expression had written, which
+// is undone by the time its value is compared with the new one.
+var was map[*cell]val
+
+func (c *cell) past() val {
+	if v, ok := was[c]; ok {
+		return v
+	}
+	return c.v
+}
+
+// equal compares two values, where was applies to b; deep follows pointers,
+// slices and maps the way reflect.DeepEqual does. Values of different types are
+// never the same.
 func equal(a, b val, deep bool, depth int) tri {
+	r := sameValue(a, b, deep, depth)
+	if r == yes && a.k == b.k && (a.k == kConst || a.k == kStruct || a.k == kSlice || a.k == kMap || a.k == kPtr) &&
+		a.t != nil && b.t != nil && isTyped(a.t) && isTyped(b.t) && !types.IsInterface(a.t) && !types.IsInterface(b.t) &&
+		!types.Identical(a.t, b.t) && types.TypeString(a.t, nil) != types.TypeString(b.t, nil) {
+		return maybe
+	}
+	return r
+}
+
+func sameValue(a, b val, deep bool, depth int) tri {
 	work++
 	if depth <= 0 {
 		return maybe
@@ -392,6 +422,9 @@ func equal(a, b val, deep bool, depth int) tri {
 		return maybe
 	}
 	if a.k == kUnknown || b.k == kUnknown || a.k == kHost || b.k == kHost {
+		if s, ok := b.asStr(); ok && s == "" && a.ref == (someText{}) {
+			return no
+		}
 		return maybe
 	}
 	if deep && a.k == kConst && b.k == kConst && a.t != nil && b.t != nil &&
@@ -437,10 +470,10 @@ func equal(a, b val, deep bool, depth int) tri {
 		}
 		r := yes
 		for i := range x.f {
-			r = min(r, equal(x.f[i].v, y.f[i].v, deep, depth-1))
+			r = min(r, equal(x.f[i].v, y.f[i].past(), deep, depth-1))
 		}
 		if x.buf != nil && y.buf != nil {
-			r = min(r, equal(x.buf.v, y.buf.v, deep, depth-1))
+			r = min(r, equal(x.buf.v, y.buf.past(), deep, depth-1))
 		}
 		return r
 	case kPtr:
@@ -450,7 +483,7 @@ func equal(a, b val, deep bool, depth int) tri {
 		if !deep {
 			return no
 		}
-		return equal(a.ref.(*cell).v, b.ref.(*cell).v, true, depth-1)
+		return equal(a.ref.(*cell).v, b.ref.(*cell).past(), true, depth-1)
 	case kSlice:
 		_, arr := arrayOf(a.t)
 		if !deep && !arr {
@@ -462,12 +495,12 @@ func equal(a, b val, deep bool, depth int) tri {
 		}
 		r := yes
 		for i := 0; i < x.len; i++ {
-			r = min(r, equal(x.a[x.off+i].v, y.a[y.off+i].v, deep, depth-1))
+			r = min(r, equal(x.a[x.off+i].v, y.a[y.off+i].past(), deep, depth-1))
 		}
 		return r
 	case kMap:
 		x, ok1 := a.ref.(*mapV).c.v.ref.(*mapData)
-		y, ok2 := b.ref.(*mapV).c.v.ref.(*mapData)
+		y, ok2 := b.ref.(*mapV).c.past().ref.(*mapData)
 		if !ok1 || !ok2 || !deep {
 			return maybe
 		}
@@ -494,6 +527,9 @@ func equal(a, b val, deep bool, depth int) tri {
 				return no
 			}
 			return maybe
+		}
+		if thirdParty(a.ref.(*errV).sentinel) && thirdParty(b.ref.(*errV).sentinel) {
+			return maybe // two names may stand for one error
 		}
 		return no
 	}
@@ -530,7 +566,7 @@ func fit(c constant.Value, t types.Type) val {
 		if b.Kind() == types.Float32 {
 			f = float64(float32(f))
 		}
-		if math.IsInf(f, 0) || math.IsNaN(f) {
+		if math.IsInf(f, 0) || math.IsNaN(f) || f == 0 && math.Signbit(f) {
 			return unknown(t)
 		}
 		return constV(constant.MakeFloat64(f), t)
@@ -563,3 +599,9 @@ func intRange(k types.BasicKind) (lo, hi constant.Value) {
 	}
 	return constant.MakeInt64(0), constant.BinaryOp(constant.Shift(one, token.SHL, uint(bits)), token.SUB, one)
 }
+
+// stdoutV is os.Stdout, which an Example's output comes from.
+type stdoutV struct{}
+
+// someText is all that is known of a text that is not empty.
+type someText struct{}

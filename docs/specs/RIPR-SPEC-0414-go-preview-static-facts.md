@@ -79,6 +79,41 @@ Rules for the slice:
 - The before and after findings for one place share one `canonical_gap`, so a
   recheck can show that the gap closed.
 - Go findings carry no repair packet and no gate authority.
+- A run is partial when work was not done: a changed file was not read
+  (generated, cgo, left out by the build context, outside a module, missing from
+  the worktree), a changed line in a read file has no evaluated change
+  (`go_change_not_evaluated`), or a place stayed undecided because a test that
+  reaches it is left out of the build or a time or step limit stopped a test.
+  When several reasons keep one place undecided, these come first. Places are
+  grouped by reason; each group is one limitation with their number and the
+  first few of them by file and line. A place
+  that was followed to the end and stayed undecided is an ordinary
+  `static_unknown`: it keeps the run complete, and it still rules out any
+  statement that every changed behavior is noticed.
+- A change that no single expression shows is `go_change_not_evaluated` too:
+  `switch` cases in another order when both could match, another import path or
+  package name, struct fields in another order, package variables whose
+  initialisers run code in another order, and entries of a literal other than
+  the one a test notices. New types and constants, `interface{}` written as
+  `any`, regrouped declarations and a renamed parameter change nothing and are
+  not reported.
+- `exposed` names the test that notices the change. Without one the place is
+  undecided.
+- A test whose package does not type-check cannot run, so it notices nothing
+  (`go_package_does_not_type_check`). A module that is missing from the module
+  cache is a separate reason (`go_dependency_missing`).
+- Deleted non-test Go files, and changed or deleted `go.mod`, `go.work` and
+  assembly files in a module, are not compared. Each group is a limitation. Code
+  that moved out of a deleted file is compared as new code.
+- When the analysis of one module fails, the results of the others are kept and
+  the failure is a limitation with the module and its changed files. When every
+  module fails, the Go part of the run fails.
+- A related test is a direct call only when its own body calls the changed
+  function. The check that fails sets the oracle kind of the
+  [Oracle model](#oracle-model); an unnamed check is `unknown`.
+- The slice reads one build context, the host's `GOOS` and `GOARCH` with cgo off
+  and no tags. Configured contexts, and the rules below that depend on them, are
+  not implemented yet.
 
 The slice follows calls by their resolved target, with concrete values, within
 step and time limits. The two-call-edge bound in [Related-test reach](#related-test-reach)
@@ -707,6 +742,10 @@ wire bytes, description predicates and strict rejection of aliases.
 
 - `crates/ripr/src/analysis/language/go/tests.rs` runs the real helper on small
   modules for the first slice; the other acceptance examples follow;
+- `crates/ripr/src/analysis/language/go/projection_tests.rs` feeds hand-written
+  packets to the projection and needs no Go;
+- `crates/ripr/src/output/go_findings_tests.rs` checks what the human, agent and
+  JSON output say about such packets;
 - `fixtures/go-preview-static-facts/` golden check output (#5536);
 - `cargo xtask check-fixture-contracts` and `cargo xtask goldens check` once
   adapter code exists.

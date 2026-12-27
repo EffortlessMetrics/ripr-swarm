@@ -1721,6 +1721,9 @@ modules and prints at most two gaps, each naming a test and the missing input or
 check. Everything it could not decide is counted in one more finding. It runs no
 code from your repository and downloads nothing, so run `go mod download` first
 if dependencies are missing. cgo, `GOFLAGS` and custom build tags are not used.
+Changed Go files that could not be read, changed lines that were not compared,
+deleted Go files, and changes to `go.mod`, `go.work` or assembly make the run
+partial. Each reason gives the number of places and names the first few.
 Repo mode has no Go findings. The findings are advisory and carry no repair
 packet.
 

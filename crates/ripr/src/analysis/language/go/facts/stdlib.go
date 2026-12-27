@@ -8,9 +8,11 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"go/ast"
 	"go/constant"
 	"go/types"
 	"net/http"
+	"net/http/httptest"
 	"net/textproto"
 	"net/url"
 	"strconv"
@@ -153,9 +155,22 @@ func (in *interp) multimap(name string, m val, args []val, canon bool, t types.T
 	return val{}, false
 }
 
-func (in *interp) urlValue(raw string, t types.Type) (val, bool) {
-	u, err := url.Parse(raw)
-	if err != nil || u.User != nil {
+// realRequest makes the request itself, to copy what the library decides.
+func realRequest(method, raw string, server bool) (r *http.Request, ok bool) {
+	defer func() {
+		if recover() != nil {
+			ok = false
+		}
+	}()
+	if server {
+		return httptest.NewRequest(method, raw, nil), true
+	}
+	r, err := http.NewRequest(method, raw, nil)
+	return r, err == nil
+}
+
+func (in *interp) urlValue(u *url.URL, t types.Type) (val, bool) {
+	if u.User != nil {
 		return val{}, false
 	}
 	p, ok := newStruct(t)
@@ -200,19 +215,19 @@ func (in *interp) request(name string, args []val, t types.Type) (val, bool) {
 	if fu == nil || fh == nil || fm == nil {
 		return val{}, false
 	}
-	u, ok := in.urlValue(raw, fieldType(rt, "URL"))
+	real, ok := realRequest(m, raw, strings.Contains(name, "httptest"))
+	if !ok {
+		return val{}, false
+	}
+	u, ok := in.urlValue(real.URL, fieldType(rt, "URL"))
 	if !ok {
 		return val{}, false
 	}
 	taint := args[0].taint || args[1].taint
 	fu.v, fm.v = u.withT(taint), strV(m).withT(taint)
 	fh.v = emptyMap(fieldType(rt, "Header"))
-	host := field(u, "Host").v
 	if c := field(r, "Host"); c != nil {
-		c.v = host
-		if h, _ := host.asStr(); h == "" && strings.Contains(name, "httptest") {
-			c.v = strV("example.com")
-		}
+		c.v = strV(real.Host).withT(taint)
 	}
 	st := rt.Underlying().(*types.Pointer).Elem().Underlying().(*types.Struct)
 	for i := 0; i < st.NumFields(); i++ {
@@ -222,7 +237,7 @@ func (in *interp) request(name string, args []val, t types.Type) (val, bool) {
 			if strings.Contains(name, "httptest") {
 				v := strV("192.0.2.1:1234")
 				if f.Name() == "RequestURI" {
-					v = strV(raw).withT(taint)
+					v = strV(real.RequestURI).withT(taint)
 				}
 				field(r, f.Name()).v = v
 			}
@@ -231,7 +246,11 @@ func (in *interp) request(name string, args []val, t types.Type) (val, bool) {
 			if strings.HasSuffix(name, "WithContext") {
 				field(r, "ctx").v = ctx
 			}
-		case "Form", "PostForm", "MultipartForm", "TLS", "Response", "TransferEncoding", "Trailer":
+		case "TLS":
+			if real.TLS != nil {
+				field(r, "TLS").v = val{k: kUnknown, t: f.Type(), nn: true, taint: taint}
+			}
+		case "Form", "PostForm", "MultipartForm", "Response", "TransferEncoding", "Trailer":
 		case "Body":
 			if args[2].k == kNil && !strings.Contains(name, "httptest") {
 				continue
@@ -283,24 +302,53 @@ func (in *interp) recorder(name string, r val, args []val, t types.Type) (val, b
 		return hdr.v, true
 	case "WriteHeader":
 		if !w {
+			n, ok := args[0].asInt()
+			if ok && (n < 100 || n > 999) {
+				panic(unwind{cPanic})
+			}
 			in.set(code, args[0])
 			in.set(wrote, boolV(true))
 		}
 		return in.none(), true
 	case "Write", "WriteString":
-		if !w {
-			in.set(code, intV(200))
-			in.set(wrote, boolV(true))
-		}
 		txt := args[0]
 		if name == "Write" {
 			txt = in.conversion(txt, types.Typ[types.String])
+		}
+		if !w {
+			// The first write settles the content type from the text.
+			if hdr.v.k == kNil {
+				in.set(hdr, emptyMap(hdr.v.t))
+			}
+			te, ok1 := in.multimap("Get", hdr.v, []val{strV("Transfer-Encoding")}, true, nil)
+			has, ok2 := in.multimap("Has", hdr.v, []val{strV("Content-Type")}, true, nil)
+			enc, ok3 := te.asStr()
+			set, ok4 := has.asBool()
+			if !ok1 || !ok2 || !ok3 || !ok4 {
+				return val{}, false
+			}
+			if !set && enc == "" {
+				ct := unknown(types.Typ[types.String])
+				if s, ok := txt.asStr(); ok {
+					ct = strV(http.DetectContentType([]byte(s)))
+				}
+				in.multimap("Set", hdr.v, []val{strV("Content-Type"), ct.withT(txt.taint || has.taint || te.taint)}, true, nil)
+			}
+			in.set(code, intV(200))
+			in.set(wrote, boolV(true))
 		}
 		if !in.write(body.v, txt) {
 			return val{}, false
 		}
 		return in.opaque(nil, false, t, false), true
 	case "Flush":
+		if !w {
+			in.set(code, intV(200))
+			in.set(wrote, boolV(true))
+		}
+		if c := field(r, "Flushed"); c != nil {
+			in.set(c, boolV(true))
+		}
 		return in.none(), true
 	}
 	return val{}, false
@@ -309,6 +357,10 @@ func (in *interp) recorder(name string, r val, args []val, t types.Type) (val, b
 // writeTo sends text to a writer the evaluator models.
 func (in *interp) writeTo(w, text val) bool {
 	if in.write(w, text) {
+		return true
+	}
+	if _, ok := w.ref.(stdoutV); ok {
+		in.set(in.stdout, concat(in.stdout.v, text))
 		return true
 	}
 	if isPtrTo(&w, "net/http/httptest", "ResponseRecorder") {
@@ -383,6 +435,53 @@ func (in *interp) encoder(name string, r *encV, args []val) (val, bool) {
 	return val{}, false
 }
 
+// number finds the first number inside a struct.
+func number(v val) *cell {
+	for _, c := range parts(v) {
+		if _, ok := c.v.asInt(); ok {
+			return c
+		}
+		if d := number(c.v); d != nil {
+			return d
+		}
+	}
+	return nil
+}
+
+// isGlobal says whether a cell is a package-level variable or a field of one.
+func (in *interp) isGlobal(c *cell) bool {
+	for _, g := range in.globals {
+		if g == c {
+			return true
+		}
+		for _, f := range parts(g.v) {
+			if f == c {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// captures says whether a closure uses variables of the function around it.
+func captures(f val) bool {
+	fv, ok := f.ref.(*funcV)
+	if !ok || fv.lit == nil {
+		return ok && fv.recv != nil
+	}
+	found := false
+	ast.Inspect(fv.lit.Body, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok {
+			if v, ok := fv.u.info.Uses[id].(*types.Var); ok && !v.IsField() && v.Pkg() != nil && v.Parent() != v.Pkg().Scope() &&
+				(v.Pos() < fv.lit.Pos() || v.Pos() > fv.lit.End()) {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
+}
+
 func (in *interp) stdlib(name string, recv *val, args []val, t types.Type) (val, bool) {
 	short := name[strings.LastIndex(name, ".")+1:]
 	if recv != nil {
@@ -413,20 +512,25 @@ func (in *interp) stdlib(name string, recv *val, args []val, t types.Type) (val,
 			}
 			return m.withT(taint), true
 		case isPtrTo(recv, "sync", "Once") && short == "Do":
-			// The first field that is not known to be set marks the Once done.
-			c := recv.ref.(*cell)
-			if in.once[c] {
-				return in.none(), true
-			}
-			if in.maybe > 0 {
+			// The number inside says whether it is done, so that copying or
+			// assigning a sync.Once does what it does in the program.
+			done := number(recv.ref.(*cell).v)
+			if done == nil {
 				return val{}, false
 			}
-			in.once[c] = true
+			if n, ok := done.v.asInt(); !ok || n != 0 {
+				return in.none(), ok
+			}
+			if in.maybe > 0 || in.isGlobal(recv.ref.(*cell)) && captures(args[0]) {
+				return val{}, false // another test may have been the first to call it
+			}
+			in.set(done, constV(constant.MakeInt64(1), done.v.t))
 			in.callFunc(args[0])
 			return in.none(), true
 		case isPtrTo(recv, "sync", "Mutex"), isPtrTo(recv, "sync", "RWMutex"):
 			switch short {
 			case "Lock", "Unlock", "RLock", "RUnlock":
+				in.effect(short) // one lock too many would block for ever
 				return in.none(), true
 			}
 		}
@@ -460,9 +564,6 @@ func (in *interp) stdlib(name string, recv *val, args []val, t types.Type) (val,
 		if s, ok := args[0].asStr(); ok {
 			return strV(textproto.CanonicalMIMEHeaderKey(s)).withT(args[0].taint), true
 		}
-	case "sync.OnceValue", "sync.OnceFunc", "sync.OnceValues":
-		// Lazy initialisation: computing it again gives the same value.
-		return args[0], args[0].k == kFunc
 	case "net/http/httptest.NewRequest", "net/http.NewRequest", "net/http.NewRequestWithContext", "net/http/httptest.NewRequestWithContext":
 		return in.request(name, args, t)
 	case "net/http/httptest.NewRecorder":

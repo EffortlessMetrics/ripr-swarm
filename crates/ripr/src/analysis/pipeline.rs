@@ -1,4 +1,4 @@
-#[cfg(any(feature = "lang-perl", feature = "lang-python"))]
+#[cfg(any(feature = "lang-perl", feature = "lang-python", feature = "lang-go"))]
 use super::language::LanguageAdapter;
 #[cfg(feature = "lang-perl")]
 use super::language::PerlAdapter;
@@ -2082,7 +2082,12 @@ fn run_pipeline_for_diff_text_with_language_config(
                 analyze_perl_diff(options, oracle_policy, preview_changed_files)
             }),
             LanguageId::Go => contain_adapter_panic(options, *language, || {
-                analyze_go_diff(options, oracle_policy, preview_changed_files)
+                let deleted: Vec<PathBuf> = deleted_paths
+                    .iter()
+                    .filter(|path| diff_scope.admits(path))
+                    .cloned()
+                    .collect();
+                analyze_go_diff(options, oracle_policy, preview_changed_files, &deleted)
             }),
             LanguageId::Rust => {
                 continue;
@@ -2120,9 +2125,12 @@ fn run_pipeline_for_diff_text_with_language_config(
                     LanguageId::JavaScript => LanguageId::TypeScript,
                     other => *other,
                 };
-                let diff_touches_language = preview_changed_files
-                    .iter()
-                    .any(|file| route(&file.path) == Some(adapter_language));
+                // The Go adapter reads nothing but what the diff names, which
+                // may be a deleted file or a `go.mod`.
+                let diff_touches_language = matches!(language, LanguageId::Go)
+                    || preview_changed_files
+                        .iter()
+                        .any(|file| route(&file.path) == Some(adapter_language));
                 let keeps_limitations =
                     reads_only_supplied_evidence || diff_touches_language || produced_findings;
                 // Unreadable (for example non-UTF-8) unchanged sources are
@@ -3421,7 +3429,7 @@ const PREVIEW_LANGUAGE_ORDER: &[LanguageId] = &[
 /// of whether the adapter is enabled.
 ///
 /// Each path is routed via `analysis::language::route`. Files that route to a
-/// compiled preview language (TypeScript/JavaScript, Python, or Perl) are
+/// compiled preview language (TypeScript/JavaScript, Python, Perl, or Go) are
 /// grouped by language. For each preview language with at least one file, one
 /// advisory is emitted. Perl is disclosed even when its optional adapter is
 /// not compiled in, because routing Perl files is required for the honesty
@@ -4089,8 +4097,16 @@ fn analyze_go_diff(
     options: &AnalysisOptions,
     oracle_policy: &OraclePolicy,
     changed_files: &[diff::ChangedFile],
+    deleted_paths: &[PathBuf],
 ) -> Result<LanguageDiffResult, String> {
-    super::language::GoAdapter.analyze_diff(options, oracle_policy, changed_files)
+    let mut result =
+        super::language::GoAdapter.analyze_diff(options, oracle_policy, changed_files)?;
+    result.limitations.extend(super::language::unread_go_inputs(
+        &options.root,
+        changed_files,
+        deleted_paths,
+    )?);
+    Ok(result)
 }
 
 #[cfg(not(feature = "lang-go"))]
@@ -4098,6 +4114,7 @@ fn analyze_go_diff(
     _options: &AnalysisOptions,
     _oracle_policy: &OraclePolicy,
     _changed_files: &[diff::ChangedFile],
+    _deleted_paths: &[PathBuf],
 ) -> Result<LanguageDiffResult, String> {
     unavailable_language(LanguageId::Go)
 }

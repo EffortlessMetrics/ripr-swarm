@@ -252,7 +252,13 @@ fn root_with_no_source_is_limited_not_a_clean_pass() -> Result<(), String> {
 fn go_only_root_is_limited_not_a_clean_pass() -> Result<(), String> {
     let fx = Fixture::new("go")?;
     fx.write("go.mod", "module fx\n")?;
-    fx.write("main.go", "package main\n\nfunc main() {}\n")?;
+    // Go, or Java in a build whose `lang-go` adapter reads Go.
+    let file = if cfg!(feature = "lang-go") {
+        "Main.java"
+    } else {
+        "main.go"
+    };
+    fx.write(file, "package main\n\nfunc main() {}\n")?;
     assert_limited(&fx, "limited_no_analyzable_source", "no source file")
 }
 

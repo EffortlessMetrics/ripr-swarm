@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/constant"
+	"go/token"
 	"go/types"
 	"html"
 	"math"
@@ -50,6 +51,9 @@ func (in *interp) builtin(name string, args []val, x *ast.CallExpr, t types.Type
 		case *sliceV:
 			n := r.len
 			if name == "cap" {
+				if r.spare {
+					return unknown(t).withT(v.taint)
+				}
 				n = r.cap
 			}
 			return constV(constant.MakeInt64(int64(n)), t).withT(v.taint)
@@ -74,7 +78,10 @@ func (in *interp) builtin(name string, args []val, x *ast.CallExpr, t types.Type
 				c, ok2 = arg(2).asInt()
 				ok = ok && ok2
 			}
-			if !ok || n < 0 || c > 1<<13 {
+			if arg(1).k == kConst && n < 0 || ok && c < n {
+				panic(unwind{cPanic})
+			}
+			if !ok || c > 1<<13 {
 				return val{k: kUnknown, t: t, nn: true, taint: arg(1).taint}
 			}
 			s := &sliceV{len: n, cap: c}
@@ -101,10 +108,10 @@ func (in *interp) builtin(name string, args []val, x *ast.CallExpr, t types.Type
 			n := min(dr.len, sr.len)
 			tmp := make([]val, n)
 			for i := range tmp {
-				tmp[i] = sr.a[sr.off+i].v
+				tmp[i] = copyVal(sr.a[sr.off+i].v)
 			}
 			for i := range tmp {
-				in.set(dr.a[dr.off+i], tmp[i].withT(s.taint))
+				in.put(dr.a[dr.off+i], tmp[i].withT(s.taint))
 			}
 			return intV(int64(n)).withT(d.taint || s.taint)
 		}
@@ -141,6 +148,9 @@ func (in *interp) builtin(name string, args []val, x *ast.CallExpr, t types.Type
 		panic(unwind{cPanic})
 	case "recover":
 		v := in.panicV
+		if in.depth != in.recDepth {
+			return val{k: kNil} // only the deferred function itself can recover
+		}
 		if v.k != kNil {
 			in.recov = true
 			in.panicV = val{k: kNil}
@@ -161,7 +171,12 @@ func (in *interp) builtin(name string, args []val, x *ast.CallExpr, t types.Type
 			}
 		}
 		return best
-	case "print", "println", "close":
+	case "close":
+		in.effect("close")
+		if in.tctl > 0 || deepTaint(arg(0)) {
+			in.leak = true
+		}
+	case "print", "println":
 	default:
 		return unknown(t).withT(deepTaint(tuple(args)))
 	}
@@ -187,6 +202,10 @@ func (in *interp) appendTo(base val, args []val, x *ast.CallExpr, t types.Type) 
 			return val{k: kUnknown, t: t, taint: taint}
 		}
 		s = &sliceV{}
+	}
+	var end *cell
+	if s.spare && s.len > 0 {
+		end = s.a[s.off+s.len-1]
 	}
 	var add []val
 	if x.Ellipsis.IsValid() && len(args) == 2 {
@@ -219,18 +238,29 @@ func (in *interp) appendTo(base val, args []val, x *ast.CallExpr, t types.Type) 
 	}
 	if s.len+len(add) <= s.cap && s.off+s.len+len(add) <= len(s.a) {
 		for i, a := range add {
-			in.set(s.a[s.off+s.len+i], copyVal(in.convert(a, el.Elem())))
+			in.put(s.a[s.off+s.len+i], in.convert(a, el.Elem()))
 		}
-		return val{k: kSlice, t: t, taint: taint, ref: &sliceV{a: s.a, off: s.off, len: s.len + len(add), cap: s.cap}}
+		return val{k: kSlice, t: t, taint: taint, ref: &sliceV{a: s.a, off: s.off, len: s.len + len(add), cap: s.cap, spare: s.spare}}
 	}
-	n := &sliceV{}
+	n := &sliceV{spare: true}
 	for i := 0; i < s.len; i++ {
-		n.a = append(n.a, &cell{s.a[s.off+i].v})
+		c := &cell{copyVal(s.a[s.off+i].v)}
+		n.a = append(n.a, c)
+		if s.spare { // it may as well be the same memory
+			in.older[c], in.newer[s.a[s.off+i]] = s.a[s.off+i], c
+		}
 	}
 	for _, a := range add {
 		n.a = append(n.a, &cell{copyVal(in.convert(a, el.Elem()))})
 	}
 	n.len, n.cap = len(n.a), len(n.a)
+	if end != nil {
+		// Both results of growing one slice twice may use the same memory.
+		if c := in.twice[end]; c != nil {
+			in.set(c, unknown(c.v.t).withT(deepTaint(c.v) || taint))
+		}
+		in.twice[end] = n.a[s.len]
+	}
 	return val{k: kSlice, t: t, taint: taint, ref: n}
 }
 
@@ -370,7 +400,7 @@ func fromNative(r reflect.Value, t types.Type) val {
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
 		return constV(constant.MakeUint64(r.Uint()), t)
 	case reflect.Float64:
-		if f := r.Float(); math.IsNaN(f) || math.IsInf(f, 0) {
+		if f := r.Float(); math.IsNaN(f) || math.IsInf(f, 0) || f == 0 && math.Signbit(f) {
 			return unknown(t)
 		}
 		return fit(constant.MakeFloat64(r.Float()), t)
@@ -378,7 +408,7 @@ func fromNative(r reflect.Value, t types.Type) val {
 		if r.IsNil() {
 			return val{k: kNil, t: t}
 		}
-		s := &sliceV{len: r.Len(), cap: r.Len()}
+		s := &sliceV{len: r.Len(), cap: r.Len(), spare: true}
 		for i := 0; i < r.Len(); i++ {
 			s.a = append(s.a, &cell{fromNative(r.Index(i), t.Underlying().(*types.Slice).Elem())})
 		}
@@ -432,86 +462,157 @@ func callNative(f any, args []val, t types.Type) (out val, ok bool) {
 	return tuple(vals), true
 }
 
-// format renders fmt verbs over values whose text is certain.
+// fmtArg stands for a value with an Error or String method, whose text only
+// some verbs print.
+type fmtArg struct {
+	text  string
+	under any // what the other verbs print, or nil when that is not known
+	bad   *bool
+}
+
+func (a *fmtArg) Error() string { return a.text }
+
+func (a *fmtArg) Format(s fmt.State, verb rune) {
+	x := a.under
+	if strings.ContainsRune("vsxXq", verb) {
+		x = a.text
+	}
+	if x == nil || s.Flag('#') {
+		*a.bad = true
+		return
+	}
+	fmt.Fprintf(s, fmt.FormatString(s, verb), x)
+}
+
+// plainArg gives fmt a number, string or boolean the way the program would.
+func plainArg(v val) (any, bool) {
+	switch v.c.Kind() {
+	case constant.String:
+		return constant.StringVal(v.c), true
+	case constant.Bool:
+		return constant.BoolVal(v.c), true
+	case constant.Int:
+		if b, ok := orNil(v.t).Underlying().(*types.Basic); !ok || b.Info()&types.IsInteger != 0 {
+			i, ok := constant.Int64Val(v.c)
+			return i, ok
+		}
+	case constant.Float:
+	default:
+		return nil, false
+	}
+	f, _ := constant.Float64Val(constant.ToFloat(v.c))
+	if b, ok := orNil(v.t).Underlying().(*types.Basic); ok && b.Kind() == types.Float32 {
+		return float32(f), true
+	}
+	return f, true
+}
+
+// format renders fmt verbs over values whose text is certain. The second
+// result lists the errors that %w wraps.
 func (in *interp) format(f string, args val, ln int) (val, []val) {
 	var xs []any
-	var wraps []val
+	errs := map[error]val{}
 	taint := deepTaint(args)
 	bad := false
 	if s, ok := args.ref.(*sliceV); ok {
 		for i := 0; i < s.len; i++ {
 			v := s.a[s.off+i].v
-			if v.k != kErr {
+			a := &fmtArg{bad: &bad}
+			known, isErr := false, false
+			switch {
+			case v.k == kErr:
+				isErr = true
+				a.text, known = v.ref.(*errV).msg.asStr()
+			default:
+				if m, _ := in.method(v, "Format"); m != nil {
+					break
+				}
 				for _, name := range []string{"Error", "String"} {
-					if m, r := in.method(v, name); m != nil {
-						if name == "Error" {
-							wraps = append(wraps, v)
-						}
-						txt, _ := in.callMethod(m, r, nil)
-						taint = taint || txt.taint
-						v = txt
-						break
+					m, r := in.method(v, name)
+					if m == nil {
+						continue
 					}
+					isErr = name == "Error"
+					var txt val
+					if in.guard(func() ctl { txt, _ = in.callMethod(m, r, nil); return cNext }) == cNext {
+						a.text, known = txt.asStr()
+					}
+					taint = taint || txt.taint
+					if v.k == kConst {
+						a.under, _ = plainArg(v)
+					}
+					break
 				}
 			}
 			switch {
-			case v.k == kErr:
-				wraps = append(wraps, v)
-				if m, ok := v.ref.(*errV).msg.asStr(); ok {
-					xs = append(xs, errors.New(m))
-				} else {
-					bad = true
-				}
-			case v.k == kConst && plain(v.t):
-				var x any
-				switch v.c.Kind() {
-				case constant.String:
-					x = constant.StringVal(v.c)
-				case constant.Bool:
-					x = constant.BoolVal(v.c)
-				case constant.Int:
-					i, ok := constant.Int64Val(v.c)
-					bad = bad || !ok
-					x = i
-				default:
-					x, _ = constant.Float64Val(v.c)
-				}
+			case known:
+				xs = append(xs, a)
+			case v.k == kConst && plain(v.t) && !isErr:
+				x, ok := plainArg(v)
+				bad = bad || !ok
 				xs = append(xs, x)
 			case v.k == kNil && v.t == nil:
 				xs = append(xs, nil)
 			default:
-				if v.k == kUnknown && v.t != nil && types.IsInterface(v.t) {
-					wraps = append(wraps, v)
+				if v.k != kErr {
+					in.lostText(v)
 				}
-				in.lostText(v)
+				if v.k != kErr && v.k != kNil && v.t != nil {
+					isErr = types.Implements(v.t, types.Universe.Lookup("error").Type().Underlying().(*types.Interface))
+				}
 				bad = true
+				xs = append(xs, a)
+			}
+			if isErr {
+				errs[a] = v
 			}
 		}
 	} else if args.k != kNil {
 		bad = true
 	}
-	if bad || strings.Contains(f, "%T") || strings.Contains(f, "%#") || strings.Contains(f, "%p") {
-		return unknown(types.Typ[types.String]).withT(taint), wraps
+	var wraps []val
+	if strings.Contains(f, "%T") || strings.Contains(f, "%#") || strings.Contains(f, "%p") {
+		in.lostText(args)
+		bad = true
 	}
+	if ln == 3 {
+		err := fmt.Errorf(f, xs...)
+		ws := []error{errors.Unwrap(err)}
+		if m, ok := err.(interface{ Unwrap() []error }); ok {
+			ws = m.Unwrap()
+		}
+		for _, w := range ws {
+			if v, ok := errs[w]; ok {
+				wraps = append(wraps, v)
+			} else if w != nil {
+				wraps = append(wraps, unknown(nil))
+			}
+		}
+		f, xs = "%s", []any{err}
+	}
+	out := ""
 	switch ln {
 	case 1:
-		return strV(fmt.Sprintln(xs...)).withT(taint), wraps
+		out = fmt.Sprintln(xs...)
 	case 2:
-		return strV(fmt.Sprint(xs...)).withT(taint), wraps
+		out = fmt.Sprint(xs...)
+	default:
+		out = fmt.Sprintf(f, xs...)
 	}
-	return strV(fmt.Sprintf(strings.ReplaceAll(f, "%w", "%v"), xs...)).withT(taint), wraps
+	if bad || strings.Contains(out, "%!") {
+		// The text of a misused verb names the type of the operand.
+		return unknown(types.Typ[types.String]).withT(taint), wraps
+	}
+	return strV(out).withT(taint), wraps
 }
 
-// lostText accounts for String and Error methods that formatting may call.
+// lostText accounts for the methods that formatting may call on a value and on
+// everything inside it.
 func (in *interp) lostText(v val) {
-	if n := namedOf(orNil(v.t)); n != nil && n.Obj().Pkg() != nil {
-		calls, bounded := in.calls, in.bounded
-		in.calls, in.bounded = []string{"String", "Error", "Format", "GoString"}, true
-		in.loseType(n)
-		in.calls, in.bounded = calls, bounded
-	} else if v.k == kUnknown {
-		in.lostDyn["String"], in.lostDyn["Error"] = true, true
-	}
+	name, held := in.callName, in.escaped
+	in.callName, in.escaped = "fmt.", map[*cell]bool{}
+	in.spec(func() val { in.escape(v); return v }) // formatting changes nothing
+	in.callName, in.escaped = name, held
 }
 
 func plain(t types.Type) bool {
@@ -562,8 +663,26 @@ func (in *interp) native(f *types.Func, recv *val, args []val, t types.Type) (va
 		return unknown(nil)
 	}
 	if recv == nil {
+		if n, ok := arg(1).asInt(); ok && n < 0 && name == "strings.Repeat" {
+			panic(unwind{cPanic})
+		}
 		if fn := natives[name]; fn != nil {
 			if v, ok := callNative(fn, args, t); ok {
+				if s, ok := arg(0).ref.(*sliceV); ok && (name == "bytes.TrimSpace" || name == "bytes.TrimPrefix" || name == "bytes.TrimSuffix") {
+					if r, ok := v.ref.(*sliceV); ok {
+						n := 0
+						if name == "bytes.TrimPrefix" {
+							n = s.len - r.len
+						} else if name == "bytes.TrimSpace" {
+							for ; n < s.len-r.len; n++ {
+								if b, _ := s.a[s.off+n].v.asInt(); b > 127 || !unicode.IsSpace(rune(b)) {
+									break
+								}
+							}
+						}
+						v.ref = &sliceV{a: s.a, off: s.off + n, len: r.len, cap: s.cap - n}
+					}
+				}
 				return v, true
 			}
 			return in.opaque(args, false, t, false), true
@@ -583,24 +702,28 @@ func (in *interp) native(f *types.Func, recv *val, args []val, t types.Type) (va
 	if v, ok := in.higher(name, recv, args, t); ok {
 		return v, true
 	}
+	before := in.answered
+	in.answered = false
 	if v, ok := in.stdlib(name, recv, args, t); ok {
+		in.answered = in.answered || before
 		return v, true
 	}
+	in.leak = in.leak || in.answered // it stopped on an answer that depends on the change
+	in.answered = in.answered || before
 	switch name {
 	case "errors.New":
 		return errOf(arg(0), nil), true
 	case "fmt.Errorf":
 		s, ok := arg(0).asStr()
-		msg, wraps := in.format(s, arg(1), 0)
+		msg, wraps := in.format(s, arg(1), 3)
 		if !ok {
 			msg = unknown(types.Typ[types.String]).withT(arg(0).taint)
-		}
-		if !strings.Contains(s, "%w") {
-			wraps = nil
+			wraps = []val{unknown(nil)}
 		}
 		return errOf(msg.withT(arg(0).taint), wraps), true
 	case "errors.Is":
-		return triVal(in.errIs(arg(0), arg(1), 6), deepTaint(arg(0)) || deepTaint(arg(1))), true
+		r, taint := in.isErr(arg(0), arg(1))
+		return triVal(r, taint), true
 	case "os.IsNotExist", "os.IsExist", "os.IsPermission":
 		// These look inside one standard error type and compare directly.
 		if v, ok := in.osErr(arg(0), strings.TrimPrefix(name, "os.Is")); ok {
@@ -668,6 +791,12 @@ func (in *interp) native(f *types.Func, recv *val, args []val, t types.Type) (va
 		if arg(2).k != kNil {
 			r = maybe
 		}
+		for _, a := range []val{arg(0), arg(1)} {
+			if cmpSpecial(a.t, map[types.Type]bool{}) {
+				r = maybe
+				in.lostDyn["Equal"] = true
+			}
+		}
 		if f.Name() == "Equal" {
 			return triVal(r, taint), true
 		}
@@ -675,11 +804,12 @@ func (in *interp) native(f *types.Func, recv *val, args []val, t types.Type) (va
 		case yes:
 			return strV("").withT(taint), true
 		case no:
-			return strV("(a difference)").withT(taint), true
+			return val{k: kUnknown, t: types.Typ[types.String], ref: someText{}, taint: taint}, true
 		}
 		return unknown(types.Typ[types.String]).withT(taint), true
 	case "os.Exit", "log.Fatal", "log.Fatalf", "log.Fatalln", "runtime.Goexit":
-		panic(unwind{cStop})
+		in.decided = append(in.decided, decided{}) // no check of the test
+		in.fail(true, checkUnknown)                // the test binary reports each of these as a failure
 	case "sort.Strings", "sort.Ints", "slices.Sort":
 		return in.sortPlain(arg(0))
 	case "slices.Contains", "slices.Index":
@@ -710,6 +840,39 @@ func (in *interp) native(f *types.Func, recv *val, args []val, t types.Type) (va
 	return val{}, false
 }
 
+// cmpSpecial says whether go-cmp does more with a type than compare its
+// parts: it calls an Equal method and panics on an unexported field.
+func cmpSpecial(t types.Type, seen map[types.Type]bool) bool {
+	if t == nil || seen[t] {
+		return false
+	}
+	seen[t] = true
+	if m, _, _ := types.LookupFieldOrMethod(t, true, nil, "Equal"); m != nil {
+		if _, ok := m.(*types.Func); ok {
+			return true
+		}
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Interface:
+		return true
+	case *types.Pointer:
+		return cmpSpecial(u.Elem(), seen)
+	case *types.Slice:
+		return cmpSpecial(u.Elem(), seen)
+	case *types.Array:
+		return cmpSpecial(u.Elem(), seen)
+	case *types.Map:
+		return cmpSpecial(u.Elem(), seen)
+	case *types.Struct:
+		for i := 0; i < u.NumFields(); i++ {
+			if !u.Field(i).Exported() || cmpSpecial(u.Field(i).Type(), seen) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func sliceEq(a, b val) tri {
 	x, ok1 := a.ref.(*sliceV)
 	y, ok2 := b.ref.(*sliceV)
@@ -722,12 +885,22 @@ func sliceEq(a, b val) tri {
 	if !ok1 || !ok2 {
 		return maybe
 	}
-	return equal(val{k: kSlice, ref: x}, val{k: kSlice, ref: y}, true, 6)
+	if x.len != y.len {
+		return no
+	}
+	r := yes
+	for i := 0; i < x.len; i++ {
+		r = min(r, equal(x.a[x.off+i].v, y.a[y.off+i].v, false, 6))
+	}
+	return r
 }
 
 // sentinelName gives one name to an error variable that two packages export.
 func sentinelName(pkg, name string) string {
 	if pkg == "os" && (name == "ErrNotExist" || name == "ErrExist" || name == "ErrPermission" || name == "ErrInvalid" || name == "ErrClosed") {
+		pkg = "io/fs"
+	}
+	if pkg == "path/filepath" && (name == "SkipDir" || name == "SkipAll") {
 		pkg = "io/fs"
 	}
 	return pkg + "." + name
@@ -741,8 +914,10 @@ func sameErr(a, b val) bool {
 // nativeErr describes an error a standard function returned.
 func nativeErr(err error) *errV {
 	e := &errV{msg: strV(err.Error())}
-	for sentinel, name := range map[error]string{strconv.ErrRange: "strconv.ErrRange", strconv.ErrSyntax: "strconv.ErrSyntax", path.ErrBadPattern: "path.ErrBadPattern"} {
-		if errors.Is(err, sentinel) {
+	for sentinel, name := range map[error]string{filepath.ErrBadPattern: "path/filepath.ErrBadPattern", strconv.ErrRange: "strconv.ErrRange", strconv.ErrSyntax: "strconv.ErrSyntax", path.ErrBadPattern: "path.ErrBadPattern"} {
+		if err == sentinel {
+			e.sentinel = name
+		} else if errors.Is(err, sentinel) {
 			e.wrap = []val{{k: kErr, t: types.Universe.Lookup("error").Type(), ref: &errV{msg: strV(sentinel.Error()), sentinel: name}}}
 		}
 	}
@@ -751,8 +926,10 @@ func nativeErr(err error) *errV {
 
 func (in *interp) osErr(err val, kind string) (val, bool) {
 	taint := deepTaint(err)
-	if inner, ok := wrapped(err); ok {
-		err = inner
+	if n := namedOf(orNil(err.t)); n != nil && (pathOf(n) == "io/fs" || pathOf(n) == "os") {
+		if inner, ok := wrapped(err); ok {
+			err = inner
+		}
 	}
 	if isNil(err) == yes {
 		return boolV(false).withT(taint), true
@@ -768,6 +945,27 @@ func (in *interp) osErr(err val, kind string) (val, bool) {
 	return boolV(false).withT(taint), e.msg.k == kConst
 }
 
+// isErr is errors.Is. When the answer is open, the methods it may have called
+// count as called with unknown arguments.
+func (in *interp) isErr(err, target val) (tri, bool) {
+	before := in.answered
+	in.answered = false
+	r := in.errIs(err, target, 6)
+	taint := in.answered || deepTaint(err) || deepTaint(target)
+	in.answered = in.answered || before
+	if r == maybe {
+		in.lostDyn["Is"], in.lostDyn["Unwrap"] = true, true
+	}
+	return r, taint
+}
+
+// thirdParty says whether an error variable comes from outside the standard
+// library, where two names may stand for one error.
+func thirdParty(sentinel string) bool {
+	first, _, ok := strings.Cut(sentinel, "/")
+	return ok && strings.Contains(first, ".")
+}
+
 // errIs follows the chain errors.Is follows.
 func (in *interp) errIs(err, target val, depth int) tri {
 	if isNil(err) == yes {
@@ -781,6 +979,9 @@ func (in *interp) errIs(err, target val, depth int) tri {
 			return yes
 		}
 		r := no
+		if thirdParty(err.ref.(*errV).sentinel) {
+			r = maybe // it may wrap the target or be another name for it
+		}
 		for _, w := range err.ref.(*errV).wrap {
 			r = max(r, in.errIs(w, target, depth-1))
 		}
@@ -857,6 +1058,17 @@ func (in *interp) buffer(name string, r val, args []val, t types.Type) (val, boo
 		return val{}, false
 	}
 	switch name {
+	case "String", "Bytes", "Len", "Grow":
+	default:
+		// What Bytes gave out earlier shares memory with the buffer.
+		for _, b := range s.out {
+			for i := 0; i < b.len; i++ {
+				in.set(b.a[b.off+i], unknown(b.a[b.off+i].v.t).withT(s.buf.v.taint))
+			}
+		}
+		s.out = nil
+	}
+	switch name {
 	case "WriteString":
 		in.set(s.buf, concat(s.buf.v, args[0]))
 	case "WriteByte", "WriteRune":
@@ -873,7 +1085,14 @@ func (in *interp) buffer(name string, r val, args []val, t types.Type) (val, boo
 	case "String":
 		return s.buf.v, true
 	case "Bytes":
-		return in.conversion(s.buf.v, t), true
+		b := in.conversion(s.buf.v, t)
+		if sl, ok := b.ref.(*sliceV); ok && sl.len > 0 {
+			s.out = append(s.out, sl)
+			for _, c := range sl.a {
+				in.older[c] = s.buf
+			}
+		}
+		return b, true
 	case "Len":
 		if x, ok := s.buf.v.asStr(); ok {
 			return intV(int64(len(x))).withT(s.buf.v.taint), true
@@ -892,19 +1111,283 @@ func (in *interp) buffer(name string, r val, args []val, t types.Type) (val, boo
 }
 
 // fail records a reported test failure at this point.
-func (in *interp) fail(stop bool) {
+func (in *interp) fail(stop bool, kind checkKind) {
 	in.sawFail = true
 	if in.maybe == 0 {
 		if !in.failed {
 			in.failAt = append(append([]string{}, in.trail...), strings.Join(in.kase, "/"))
 		}
 		in.failed = true
+		if kind == checkUnknown {
+			kind = in.failing()
+		}
+		in.check = max(in.check, kind)
 	} else if in.tctl > 0 {
 		in.mayFail = true
 	}
 	if stop {
 		panic(unwind{cFail})
 	}
+}
+
+// checkKind grades what a failing check looks at, weakest first.
+type checkKind uint8
+
+const (
+	checkUnknown checkKind = iota
+	checkErrExists
+	checkRelation
+	checkErrIdentity
+	checkExact
+)
+
+func checkName(k checkKind) string {
+	return [...]string{"unknown", "error_exists", "relation", "error_identity", "exact_value"}[k]
+}
+
+// decided is an if condition that depends on the change and led to the code
+// that runs now.
+type decided struct {
+	x     ast.Expr // nil when the choice was not made by a plain condition
+	truth bool
+	e     *env
+	fr    *frame
+}
+
+// failing grades the innermost such condition around a reported failure.
+func (in *interp) failing() checkKind {
+	if len(in.decided) == 0 {
+		return checkUnknown
+	}
+	d := in.decided[len(in.decided)-1]
+	if d.x == nil {
+		return checkUnknown
+	}
+	fr := in.fr
+	in.fr = d.fr
+	k := in.compares(d.x, d.truth, d.e, 6)
+	in.fr = fr
+	return k
+}
+
+// asserted grades a testify assertion.
+func (in *interp) asserted(name string, method bool) checkKind {
+	var arg ast.Expr
+	if x, i := in.callExpr, 1; x != nil {
+		if method {
+			i = 0
+		}
+		if i < len(x.Args) {
+			arg = x.Args[i]
+		}
+	}
+	switch name {
+	case "Equal", "EqualValues", "Exactly", "JSONEq", "YAMLEq", "EqualError":
+		return checkExact
+	case "True", "False":
+		if arg != nil {
+			return in.compares(arg, name == "False", in.callEnv, 6)
+		}
+	case "NoError", "Error":
+		return checkErrExists
+	case "Nil", "NotNil":
+		if arg != nil && isError(in.typeOf(arg)) {
+			return checkErrExists
+		}
+		if name == "NotNil" {
+			return checkRelation
+		}
+	case "ErrorIs", "NotErrorIs":
+		return checkErrIdentity
+	case "NotEqual", "NotEqualValues", "ErrorContains", "Empty", "NotEmpty", "NotZero", "Len", "Contains", "NotContains",
+		"Greater", "GreaterOrEqual", "Less", "LessOrEqual":
+		return checkRelation
+	}
+	return checkUnknown
+}
+
+func isError(t types.Type) bool {
+	return t != nil && types.Implements(t, types.Universe.Lookup("error").Type().Underlying().(*types.Interface))
+}
+
+// predicates grades library calls that compare their arguments.
+var predicates = map[string]checkKind{
+	"errors.Is": checkErrIdentity, "errors.As": checkErrIdentity, "os.IsNotExist": checkErrIdentity, "os.IsExist": checkErrIdentity, "os.IsPermission": checkErrIdentity,
+	"reflect.DeepEqual": checkExact, "bytes.Equal": checkExact, "slices.Equal": checkExact, "maps.Equal": checkExact, "github.com/google/go-cmp/cmp.Equal": checkExact,
+	"strings.Contains": checkRelation, "strings.ContainsAny": checkRelation, "strings.ContainsRune": checkRelation, "strings.HasPrefix": checkRelation, "strings.HasSuffix": checkRelation,
+	"strings.EqualFold": checkRelation, "bytes.Contains": checkRelation, "bytes.HasPrefix": checkRelation, "bytes.HasSuffix": checkRelation, "slices.Contains": checkRelation,
+	"strings.Index": checkRelation, "strings.LastIndex": checkRelation, "strings.Count": checkRelation, "bytes.Index": checkRelation, "bytes.Count": checkRelation,
+}
+
+// compares grades a condition that has the given outcome when the test fails.
+func (in *interp) compares(x ast.Expr, truth bool, e *env, depth int) checkKind {
+	if depth == 0 {
+		return checkUnknown
+	}
+	switch x := ast.Unparen(x).(type) {
+	case *ast.UnaryExpr:
+		if x.Op == token.NOT {
+			return in.compares(x.X, !truth, e, depth-1)
+		}
+	case *ast.BinaryExpr:
+		switch x.Op {
+		case token.LAND, token.LOR:
+			l := in.spec(func() val { return in.raw(x.X, e) })
+			b, ok := l.asBool()
+			if !ok {
+				return checkUnknown
+			}
+			if b == (x.Op == token.LOR) { // the left side alone decided
+				return in.compares(x.X, b, e, depth-1)
+			}
+			r := in.spec(func() val { return in.raw(x.Y, e) })
+			if truth == (x.Op == token.LOR) || !l.taint {
+				return in.compares(x.Y, truth, e, depth-1)
+			}
+			if !r.taint {
+				return in.compares(x.X, b, e, depth-1)
+			}
+			if k := in.compares(x.X, b, e, depth-1); k == in.compares(x.Y, truth, e, depth-1) {
+				return k
+			}
+			return checkUnknown
+		case token.LSS, token.LEQ, token.GTR, token.GEQ:
+			return checkRelation
+		case token.EQL, token.NEQ:
+			return in.equality(x, (x.Op == token.NEQ) == truth, e, depth)
+		}
+	case *ast.CallExpr:
+		f := calledFunc(in.info(), x)
+		if f == nil || f.Pkg() == nil {
+			return checkUnknown
+		}
+		if sig := f.Type().(*types.Signature); sig.Recv() == nil {
+			if k, ok := predicates[f.Pkg().Path()+"."+f.Name()]; ok {
+				return k
+			}
+		}
+		return in.production(f)
+	case *ast.SelectorExpr:
+		return checkExact // a boolean field, read as it is
+	case *ast.Ident:
+		return in.assignedFrom(x, truth, e, depth)
+	}
+	return checkUnknown
+}
+
+// production grades the result of a module function used as a condition: a
+// test that branches on it checks its exact value.
+func (in *interp) production(f *types.Func) checkKind {
+	n := in.g.fns[funcID(f)]
+	if f.Pkg() != nil && in.g.p.list[f.Pkg().Path()] != nil && (n == nil || !n.test) {
+		return checkExact
+	}
+	return checkUnknown
+}
+
+// equality grades `==` and `!=`. differs says that the test fails because the
+// two sides are not equal.
+func (in *interp) equality(x *ast.BinaryExpr, differs bool, e *env, depth int) checkKind {
+	info := in.info()
+	kind := checkExact
+	for i, a := range []ast.Expr{x.X, x.Y} {
+		a = ast.Unparen(a)
+		b := ast.Unparen([]ast.Expr{x.Y, x.X}[i])
+		if info.Types[a].IsNil() {
+			if isError(in.typeOf(b)) {
+				return checkErrExists
+			}
+			continue
+		}
+		t := in.typeOf(a)
+		if t == nil {
+			return checkUnknown
+		}
+		if isErrorIface(t) && !info.Types[b].IsNil() {
+			kind = min(kind, checkErrIdentity)
+		}
+		if bt, ok := t.Underlying().(*types.Basic); ok && bt.Info()&types.IsBoolean != 0 && info.Types[a].Value == nil {
+			// `(err != nil) != tt.wantErr` is still only a check for an error.
+			if k := in.compares(a, true, e, depth-1); k != checkUnknown {
+				kind = min(kind, k)
+			}
+			continue
+		}
+		if c, ok := a.(*ast.CallExpr); ok {
+			if id, ok := ast.Unparen(c.Fun).(*ast.Ident); ok {
+				if b, ok := info.Uses[id].(*types.Builtin); ok && (b.Name() == "len" || b.Name() == "cap") {
+					return checkRelation
+				}
+			}
+			if f := calledFunc(info, c); f != nil && f.Pkg() != nil && f.Type().(*types.Signature).Recv() == nil {
+				if k, ok := predicates[f.Pkg().Path()+"."+f.Name()]; ok {
+					kind = min(kind, k)
+				}
+			}
+		}
+	}
+	if t := in.typeOf(x.X); !differs && t != nil && !types.Identical(t.Underlying(), types.Typ[types.Bool]) {
+		return min(kind, checkRelation) // any other value passes
+	}
+	return kind
+}
+
+// assignedFrom grades a boolean variable by the one place that sets it.
+func (in *interp) assignedFrom(id *ast.Ident, truth bool, e *env, depth int) checkKind {
+	info, o := in.info(), in.info().ObjectOf(id)
+	if o == nil || in.fr.own == nil || in.fr.own.decl == nil || in.fr.own.decl.Body == nil {
+		return checkUnknown
+	}
+	var from ast.Expr
+	sets, whole := 0, false
+	ast.Inspect(in.fr.own.decl.Body, func(n ast.Node) bool {
+		var lhs, rhs []ast.Expr
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			lhs, rhs = n.Lhs, n.Rhs
+		case *ast.ValueSpec:
+			for _, name := range n.Names {
+				lhs = append(lhs, name)
+			}
+			rhs = n.Values
+		case *ast.RangeStmt:
+			lhs = []ast.Expr{n.Key, n.Value}
+		case *ast.UnaryExpr:
+			if v, ok := ast.Unparen(n.X).(*ast.Ident); ok && n.Op == token.AND && info.ObjectOf(v) == o {
+				sets += 2 // written through a pointer
+			}
+		}
+		for i, l := range lhs {
+			if v, ok := l.(*ast.Ident); ok && info.ObjectOf(v) == o {
+				sets++
+				switch {
+				case len(rhs) == len(lhs):
+					from, whole = rhs[i], true
+				case len(rhs) == 1:
+					from, whole = rhs[0], false
+				}
+			}
+		}
+		return true
+	})
+	if sets != 1 || from == nil {
+		return checkUnknown
+	}
+	from = ast.Unparen(from)
+	if whole {
+		return in.compares(from, truth, e, depth-1)
+	}
+	switch from := from.(type) {
+	case *ast.CallExpr:
+		if f := calledFunc(info, from); f != nil {
+			return in.production(f)
+		}
+	case *ast.TypeAssertExpr:
+		if isErrorIface(in.typeOf(from.X)) {
+			return checkErrIdentity
+		}
+	}
+	return checkUnknown
 }
 
 // failCall handles testing.TB used through an interface.
@@ -920,18 +1403,31 @@ func (in *interp) failCall(f *types.Func, recv *val, args []val) bool {
 }
 
 func (in *interp) testing(f *types.Func, recv *val, args []val, t types.Type) (val, bool) {
+	if recv != nil && (recv.k == kPtr || recv.k == kStruct) {
+		// A testing.T the test made itself does not report to `go test`.
+		return in.opaque(append(args, *recv), false, t, true), true
+	}
 	switch f.Name() {
 	case "Error", "Errorf", "Fail":
-		in.fail(false)
+		in.fail(false, checkUnknown)
 	case "Fatal", "Fatalf", "FailNow":
-		in.fail(true)
+		in.fail(true, checkUnknown)
 	case "Skip", "Skipf", "SkipNow":
 		panic(unwind{cStop})
-	case "Log", "Logf", "Helper", "Parallel", "Setenv", "Chdir", "ReportAllocs", "ResetTimer", "StopTimer", "StartTimer":
+	case "Parallel":
+		if recv != nil && recv.k == kT && recv.ref.(*testV).early {
+			in.unsupported("t.Parallel after the start of a subtest")
+		}
+	case "Log", "Logf", "Helper", "Setenv", "Chdir", "ReportAllocs", "ResetTimer", "StopTimer", "StartTimer":
 	case "Cleanup":
-		in.loseFunc(args[0])
+		if in.maybe > 0 || recv == nil || recv.k != kT {
+			in.loseFunc(args[0])
+		} else {
+			tv := recv.ref.(*testV)
+			tv.clean = append(tv.clean, args[0])
+		}
 	case "Name":
-		if recv != nil && recv.k == kT {
+		if recv != nil && recv.k == kT && recv.ref.(*testV).name != "" {
 			return strV(recv.ref.(*testV).name), true
 		}
 		return unknown(t), true
@@ -947,23 +1443,45 @@ func (in *interp) testing(f *types.Func, recv *val, args []val, t types.Type) (v
 		if !ok {
 			return val{}, false
 		}
-		in.kase = append(in.kase, "t.Run "+strconv.Quote(name))
-		c := in.guard(func() ctl {
-			sub := []val{{k: kT, t: recvType(recv), ref: &testV{name}}}
-			sig, _ := args[1].t.Underlying().(*types.Signature)
-			if fv.lit != nil {
-				in.invoke(fv.own, fv.u, fv.lit.Type, nil, fv.lit.Body, fv.env, nil, sub, sig)
-			} else if n := in.g.fns[funcID(fv.fn)]; n != nil {
-				in.invoke(n, n.u, n.decl.Type, n.decl.Recv, n.decl.Body, nil, fv.recv, sub, sig)
-			} else {
-				in.lose(funcID(fv.fn), "t.Run")
-			}
-			return cNext
-		})
-		in.kase = in.kase[:len(in.kase)-1]
-		if c == cPanic {
-			panic(unwind{c})
+		st, up := &testV{early: true}, &testV{}
+		if recv != nil && recv.k == kT {
+			up = recv.ref.(*testV)
 		}
+		if up.name != "" && ok && name != "" && !up.used[name] && strconv.Quote(name) == `"`+name+`"` {
+			st.name = up.name + "/" + strings.ReplaceAll(name, " ", "_")
+		}
+		if up.used == nil {
+			up.used = map[string]bool{}
+		}
+		up.used[name] = true
+		run := func() {
+			in.kase = append(in.kase, "t.Run "+strconv.Quote(name))
+			c := in.guard(func() ctl {
+				sub := []val{{k: kT, t: recvType(recv), ref: st}}
+				sig, _ := args[1].t.Underlying().(*types.Signature)
+				if fv.lit != nil {
+					in.invoke(fv.own, fv.u, fv.lit.Type, nil, fv.lit.Body, fv.env, nil, sub, sig)
+				} else if n := in.g.fns[funcID(fv.fn)]; n != nil {
+					in.invoke(n, n.u, n.decl.Type, n.decl.Recv, n.decl.Body, nil, fv.recv, sub, sig)
+				} else {
+					in.lose(funcID(fv.fn), "t.Run")
+				}
+				return cNext
+			})
+			if c == cPanic {
+				panic(unwind{c})
+			}
+			in.finish(st)
+			in.kase = in.kase[:len(in.kase)-1]
+		}
+		if in.maybe == 0 && startsParallel(fv) {
+			// It waits until its parent is done, deferred calls included.
+			st.early = false
+			kase := slices.Clone(in.kase)
+			up.later = append(up.later, func() { in.kase = kase; run() })
+			return unknown(t), true
+		}
+		run()
 		return unknown(t), true
 	case "Add":
 		if recv != nil && recv.k == kT {
@@ -977,6 +1495,37 @@ func (in *interp) testing(f *types.Func, recv *val, args []val, t types.Type) (v
 		return in.opaque(args, false, t, true), true
 	}
 	return in.none(), true
+}
+
+// startsParallel says whether the first thing a subtest does is t.Parallel().
+func startsParallel(f *funcV) bool {
+	if f.lit == nil || len(f.lit.Body.List) == 0 {
+		return false
+	}
+	if x, ok := f.lit.Body.List[0].(*ast.ExprStmt); ok {
+		if c, ok := x.X.(*ast.CallExpr); ok {
+			m := calledFunc(f.u.info, c)
+			return m != nil && m.FullName() == "(*testing.T).Parallel"
+		}
+	}
+	return false
+}
+
+// finish runs what is left when a test function has returned: its parallel
+// subtests, and then its cleanups in reverse order.
+func (in *interp) finish(tv *testV) {
+	kase := in.kase
+	for ; len(tv.later) > 0; tv.later = tv.later[1:] {
+		tv.later[0]()
+	}
+	in.kase = kase
+	for len(tv.clean) > 0 {
+		f := tv.clean[len(tv.clean)-1]
+		tv.clean = tv.clean[:len(tv.clean)-1]
+		if _, ok := in.callFunc(f); !ok {
+			in.loseFunc(f)
+		}
+	}
 }
 
 func recvType(r *val) types.Type {
@@ -1003,7 +1552,7 @@ func (in *interp) fuzz(args []val) val {
 		if !ok {
 			continue
 		}
-		vals := []val{{k: kT, ref: &testV{"seed"}}}
+		vals := []val{{k: kT, ref: &testV{}}}
 		for j := 0; j < s.len; j++ {
 			vals = append(vals, s.a[s.off+j].v)
 		}
@@ -1027,6 +1576,16 @@ func (in *interp) testify(f *types.Func, recv *val, args []val, t types.Type) va
 		return val{k: kUnknown, t: t, nn: true}
 	}
 	if recv == nil && len(args) > 0 {
+		if k := args[0].k; k == kPtr || k == kStruct {
+			// Another implementation of TestingT: what it does with a failure
+			// is its own business.
+			taint := false
+			for _, a := range args {
+				taint = taint || deepTaint(a)
+			}
+			in.mayFail = in.mayFail || taint
+			return in.opaque(args, false, t, true)
+		}
 		args = args[1:]
 	}
 	if n := len(args); n > 0 && f.Type().(*types.Signature).Variadic() {
@@ -1058,6 +1617,9 @@ func (in *interp) testify(f *types.Func, recv *val, args []val, t types.Type) va
 		return n.asInt()
 	}
 	switch name {
+	case "Fail", "FailNow":
+		in.fail(stop || name == "FailNow", checkUnknown)
+		return boolV(false)
 	case "Equal", "EqualValues", "Exactly", "JSONEq", "YAMLEq":
 		r, taint = equal(at(0), at(1), true, 10), deep(0) || deep(1)
 		if name != "Equal" && r == no {
@@ -1073,12 +1635,19 @@ func (in *interp) testify(f *types.Func, recv *val, args []val, t types.Type) va
 		r, taint = flip(b(at(0))), at(0).taint
 	case "Nil", "NoError":
 		r, taint = isNil(at(0)), at(0).taint
+		if name == "Nil" && at(0).k == kUnknown {
+			r = maybe // a nil pointer in an interface counts as nil here
+		}
 	case "NotNil", "Error":
 		r, taint = flip(isNil(at(0))), at(0).taint
+		if name == "NotNil" && at(0).k == kUnknown {
+			r = maybe
+		}
 	case "ErrorIs":
-		r, taint = in.errIs(at(0), at(1), 6), deep(0) || deep(1)
+		r, taint = in.isErr(at(0), at(1))
 	case "NotErrorIs":
-		r, taint = flip(in.errIs(at(0), at(1), 6)), deep(0) || deep(1)
+		r, taint = in.isErr(at(0), at(1))
+		r = flip(r)
 	case "EqualError", "ErrorContains":
 		taint = deep(0) || deep(1)
 		if ev, ok := at(0).ref.(*errV); ok {
@@ -1089,10 +1658,22 @@ func (in *interp) testify(f *types.Func, recv *val, args []val, t types.Type) va
 			}
 		} else if at(0).k == kNil {
 			r = no
+		} else if m, recv := in.method(at(0), "Error"); m != nil {
+			txt, _ := in.callMethod(m, recv, nil)
+			taint = taint || txt.taint
+			s, ok1 := txt.asStr()
+			w, ok2 := at(1).asStr()
+			if ok1 && ok2 {
+				r = triOf(s == w || name == "ErrorContains" && strings.Contains(s, w))
+			}
+		} else {
+			in.lostDyn["Error"] = true
 		}
 	case "Empty", "NotEmpty", "Zero", "NotZero":
 		taint = deep(0)
-		if n, ok := size(at(0)); ok && !strings.HasSuffix(name, "Zero") {
+		if _, isArr := arrayOf(at(0).t); isArr {
+			// An array is empty when all its elements are zero.
+		} else if n, ok := size(at(0)); ok && !strings.HasSuffix(name, "Zero") {
 			r = triOf(n == 0)
 		} else if at(0).k == kNil {
 			r = yes
@@ -1135,7 +1716,7 @@ func (in *interp) testify(f *types.Func, recv *val, args []val, t types.Type) va
 	}
 	switch {
 	case r == no:
-		in.fail(stop)
+		in.fail(stop, in.asserted(name, recv != nil))
 	case r == maybe && taint:
 		in.mayFail = true
 	}
@@ -1180,8 +1761,10 @@ func (in *interp) higher(name string, recv *val, args []val, t types.Type) (val,
 			return val{}, false
 		}
 		re, err := regexp.Compile(s)
-		if err != nil {
-			return val{}, false
+		if err != nil && name == "regexp.MustCompile" {
+			panic(unwind{cPanic})
+		} else if err != nil {
+			return tuple([]val{{k: kNil, t: t.(*types.Tuple).At(0).Type()}, {k: kErr, t: types.Universe.Lookup("error").Type(), taint: args[0].taint, ref: nativeErr(err)}}).withT(args[0].taint), true
 		}
 		v := val{k: kHost, t: t, ref: re, taint: args[0].taint}
 		if name == "regexp.Compile" {
@@ -1264,7 +1847,7 @@ func (in *interp) higher(name string, recv *val, args []val, t types.Type) (val,
 		vals := make([]val, s.len)
 		rank := make([]int, s.len)
 		for i := range vals {
-			vals[i] = s.a[s.off+i].v
+			vals[i] = copyVal(s.a[s.off+i].v)
 			for j := 0; j < s.len; j++ {
 				if i == j {
 					continue
@@ -1287,7 +1870,7 @@ func (in *interp) higher(name string, recv *val, args []val, t types.Type) (val,
 			return val{}, false
 		}
 		for i, v := range vals {
-			in.set(s.a[s.off+rank[i]], v.withT(taint))
+			in.put(s.a[s.off+rank[i]], v.withT(taint))
 		}
 		return in.none(), true
 	}

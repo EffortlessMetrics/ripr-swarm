@@ -12,6 +12,15 @@ const LEADING_GAPS: usize = 2;
 const LISTED_PLACES: usize = 8;
 const VERIFY_LANGUAGE: &str = "go";
 
+/// A changed place, or with line 0 a whole changed file, that the packet
+/// reports without an answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Undecided {
+    pub(super) file: PathBuf,
+    pub(super) line: usize,
+    pub(super) kind: String,
+}
+
 struct Site<'a> {
     module: &'a Path,
     change: &'a Change,
@@ -19,10 +28,7 @@ struct Site<'a> {
     gap: FindingCanonicalGap,
 }
 
-pub(super) fn project(
-    changes: &[(&PathBuf, Change)],
-    undecided: &[(PathBuf, String)],
-) -> Vec<Finding> {
+pub(super) fn project(changes: &[(PathBuf, Change)], undecided: &[Undecided]) -> Vec<Finding> {
     let sites = identify(changes);
     let mut gaps: Vec<&Site> = sites
         .iter()
@@ -40,8 +46,7 @@ pub(super) fn project(
     findings.extend(
         sites
             .iter()
-            .filter(|site| site.change.verdict == Verdict::Observed)
-            .map(observed_finding),
+            .filter_map(|site| vouching(site.change).map(|test| observed_finding(site, test))),
     );
     let withheld: Vec<&&Site> = gaps
         .iter()
@@ -49,7 +54,12 @@ pub(super) fn project(
         .collect();
     let unknown: Vec<&Site> = sites
         .iter()
-        .filter(|site| site.change.verdict == Verdict::Unknown || is_wording(site.change))
+        .filter(|site| match site.change.verdict {
+            Verdict::Unknown => true,
+            // Without a test to name, "noticed" has nothing to stand on.
+            Verdict::Observed => vouching(site.change).is_none(),
+            _ => is_wording(site.change),
+        })
         .collect();
     findings.extend(remainder_finding(&withheld, &unknown, undecided));
     findings
@@ -63,6 +73,16 @@ fn same_owner(left: &Site, right: &Site) -> bool {
 /// on purpose, so it is never put forward as a gap.
 fn is_wording(change: &Change) -> bool {
     change.wording && change.verdict == Verdict::NotObserved
+}
+
+/// The test that vouches for a noticed change: the most precise check first,
+/// and a direct call between equals.
+fn vouching(change: &Change) -> Option<&TestObservation> {
+    change
+        .tests
+        .iter()
+        .filter(|test| change.verdict == Verdict::Observed && test.observes)
+        .min_by_key(|test| (check(test).1 != OracleStrength::Strong, !test.direct))
 }
 
 /// Position in the queue for the leading gaps; `None` when the change is not a
@@ -81,7 +101,7 @@ fn rank(change: &Change) -> Option<u8> {
 
 /// Names each site by the production change alone, so that the same gap keeps
 /// its id once a test closes it, and numbers repeats inside one function.
-fn identify<'a>(changes: &'a [(&'a PathBuf, Change)]) -> Vec<Site<'a>> {
+fn identify<'a>(changes: &'a [(PathBuf, Change)]) -> Vec<Site<'a>> {
     let mut repeats: BTreeMap<String, usize> = BTreeMap::new();
     changes
         .iter()
@@ -131,7 +151,15 @@ fn identify<'a>(changes: &'a [(&'a PathBuf, Change)]) -> Vec<Site<'a>> {
         .collect()
 }
 
-fn slashed(path: &Path) -> String {
+/// A place as `file:line`, or the file alone when all of it is meant.
+pub(super) fn place_text(file: &Path, line: usize) -> String {
+    match line {
+        0 => slashed(file),
+        line => format!("{}:{line}", slashed(file)),
+    }
+}
+
+pub(super) fn slashed(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
@@ -139,7 +167,8 @@ fn slashed(path: &Path) -> String {
 struct Gap {
     class: ExposureClass,
     miss: RelatedTestMiss,
-    cap: ConfidenceCap,
+    /// The evidence that is missing. `None` for a definite answer.
+    cap: Option<ConfidenceCap>,
     confidence: f32,
     /// The input or check that no test has.
     value: String,
@@ -182,7 +211,7 @@ fn describe(change: &Change) -> Gap {
             Gap {
                 class: ExposureClass::WeaklyExposed,
                 miss: RelatedTestMiss::MissingInput,
-                cap: ConfidenceCap::BoundaryInputNotMatched,
+                cap: Some(ConfidenceCap::BoundaryInputNotMatched),
                 confidence: 0.85,
                 reason: format!(
                     "the tests that reach {owner} never use {input}{seen}.{effect} Old and new code act the same for every input they use"
@@ -197,7 +226,7 @@ fn describe(change: &Change) -> Gap {
         Verdict::BoundaryNotUsed => Gap {
             class: ExposureClass::WeaklyExposed,
             miss: RelatedTestMiss::MissingInput,
-            cap: ConfidenceCap::BoundaryInputNotMatched,
+            cap: Some(ConfidenceCap::BoundaryInputNotMatched),
             confidence: 0.8,
             reason: format!(
                 "tests notice `{}`, but none uses exactly {input}{seen}, so a limit that is off by one would pass",
@@ -212,7 +241,7 @@ fn describe(change: &Change) -> Gap {
         Verdict::NoInputReaches => Gap {
             class: ExposureClass::WeaklyExposed,
             miss: RelatedTestMiss::MissingInput,
-            cap: ConfidenceCap::BoundaryInputNotMatched,
+            cap: Some(ConfidenceCap::BoundaryInputNotMatched),
             confidence: 0.8,
             reason: format!(
                 "tests call {owner}, but none of their inputs{seen} gets as far as `{}`",
@@ -241,14 +270,24 @@ fn describe(change: &Change) -> Gap {
                 .filter(|test| !test.case.is_empty())
                 .map(|test| format!(" ({})", test.case))
                 .unwrap_or_default();
+            let asserts = chosen.as_ref().is_some_and(|test| test.asserts);
             Gap {
                 class: ExposureClass::ReachableUnrevealed,
-                miss: RelatedTestMiss::AssertionNotObserving,
-                cap: ConfidenceCap::ObservationNotConfirmed,
+                miss: if asserts {
+                    RelatedTestMiss::AssertionNotObserving
+                } else {
+                    RelatedTestMiss::NoAssertion
+                },
+                cap: None,
                 confidence: 0.8,
                 reason: format!(
-                    "{test}{case} runs `{}` and gets a different value than before the change, but none of its checks can tell",
-                    change.new
+                    "{test}{case} runs `{}` and gets a different value than before the change, but {}",
+                    change.new,
+                    if asserts {
+                        "none of its checks can tell"
+                    } else {
+                        "it has no check that can fail"
+                    }
                 ),
                 next: format!("In {test}{case}, {how}."),
                 value: check,
@@ -258,7 +297,7 @@ fn describe(change: &Change) -> Gap {
         _ => Gap {
             class: ExposureClass::NoStaticPath,
             miss: RelatedTestMiss::NoCallPath,
-            cap: ConfidenceCap::NoRelatedTest,
+            cap: Some(ConfidenceCap::NoRelatedTest),
             confidence: 0.75,
             value: format!("any test that runs {owner}"),
             reason: format!("no test in this module leads to {owner}"),
@@ -298,7 +337,7 @@ fn gap_finding(site: &&Site) -> Finding {
     );
     let at_limit = change.verdict == Verdict::BoundaryNotUsed;
     let stage = |state, summary: &str| StageEvidence::new(state, Confidence::High, summary);
-    finding.confidence_basis = vec![gap.cap];
+    finding.confidence_basis = gap.cap.into_iter().collect();
     finding.ripr = RiprEvidence {
         reach: stage(
             match (unreached, reached) {
@@ -399,8 +438,18 @@ fn gap_finding(site: &&Site) -> Finding {
     finding
 }
 
-fn observed_finding(site: &Site) -> Finding {
-    let mut finding = base_finding(site, ExposureClass::Exposed, 0.9);
+fn observed_finding(site: &Site, test: &TestObservation) -> Finding {
+    let strength = check(test).1;
+    let confidence = if strength == OracleStrength::Strong {
+        0.9
+    } else {
+        0.8
+    };
+    let mut finding = base_finding(site, ExposureClass::Exposed, confidence);
+    // A check of a kind the packet does not name is not known to be weak.
+    if strength == OracleStrength::Weak {
+        finding.confidence_basis = vec![ConfidenceCap::OracleBelowStrong];
+    }
     let yes = |summary: &str| StageEvidence::new(StageState::Yes, Confidence::High, summary);
     finding.ripr = RiprEvidence {
         reach: yes("a test runs the changed place"),
@@ -411,13 +460,7 @@ fn observed_finding(site: &Site) -> Finding {
             discriminate: yes("a check would report a failure with the old behavior"),
         },
     };
-    finding.related_tests = site
-        .change
-        .tests
-        .iter()
-        .find(|test| test.observes)
-        .map(|test| vec![related(site, test, None)])
-        .unwrap_or_default();
+    finding.related_tests = vec![related(site, test, None)];
     finding
 }
 
@@ -426,15 +469,15 @@ fn observed_finding(site: &Site) -> Finding {
 fn remainder_finding(
     withheld: &[&&Site],
     unknown: &[&Site],
-    limits: &[(PathBuf, String)],
+    limits: &[Undecided],
 ) -> Option<Finding> {
-    let place = |site: &Site| format!("{}:{}", site.gap.file, site.change.line);
+    let place = |site: &Site| place_text(&site.file, site.change.line);
     let mut evidence = Vec::new();
     if !withheld.is_empty() {
         let places: Vec<String> = withheld.iter().map(|site| place(site)).collect();
         evidence.push(format!(
-            "{} more possible gaps, not listed as findings: {}",
-            withheld.len(),
+            "{}: {}",
+            withheld_text(withheld.len()),
             listed(&places)
         ));
     }
@@ -443,15 +486,18 @@ fn remainder_finding(
         let reason = if is_wording(site.change) {
             "only the text of a message changed, and no test pins it"
         } else {
-            reason_text(&site.change.reason)
+            match site.change.verdict {
+                Verdict::Observed => "a test notices it, but ripr could not name which one",
+                _ => reason_text(&site.change.reason),
+            }
         };
         reasons.entry(reason).or_default().push(place(site));
     }
-    for (file, kind) in limits {
+    for limit in limits {
         reasons
-            .entry(reason_text(kind))
+            .entry(reason_text(&limit.kind))
             .or_default()
-            .push(slashed(file));
+            .push(place_text(&limit.file, limit.line));
     }
     evidence.extend(
         reasons
@@ -467,14 +513,29 @@ fn remainder_finding(
         .or(withheld.first().map(|site| **site));
     let (file, line, column) = match anchor {
         Some(site) => (site.file.clone(), site.change.line, site.change.column),
-        None => (limits.first()?.0.clone(), 1, 1),
+        None => {
+            let limit = limits.first()?;
+            (limit.file.clone(), limit.line.max(1), 1)
+        }
     };
-    let undecided = unknown.len() + limits.len();
-    let missing = if undecided == 0 {
-        evidence.join("; ")
-    } else {
-        format!("ripr could not decide {undecided} changed places in this diff")
-    };
+    let whole_files = limits.iter().filter(|limit| limit.line == 0).count();
+    let places = unknown.len() + limits.len() - whole_files;
+    let mut parts = Vec::new();
+    if places > 0 {
+        parts.push(counted(places, "changed place", "changed places"));
+    }
+    if whole_files > 0 {
+        parts.push(counted(whole_files, "changed file", "changed files"));
+    }
+    let undecided = (!parts.is_empty())
+        .then(|| format!("ripr could not decide {} in this diff", parts.join(" and ")));
+    // Gaps left out of the list are part of the summary too, so that no
+    // reader takes the short list for the whole.
+    let missing = undecided
+        .into_iter()
+        .chain((!withheld.is_empty()).then(|| withheld_text(withheld.len())))
+        .collect::<Vec<_>>()
+        .join("; ");
     let id = format!("probe:go:remainder:{}", slashed(&file));
     let mut finding = empty_finding(
         id,
@@ -489,15 +550,29 @@ fn remainder_finding(
     if unknown.is_empty() && withheld.is_empty() {
         finding.static_limit_kind = shared_limit_kind(limits);
     }
-    finding.recommended_next_step = Some(
-        "Nothing to fix here: this counts what the Go analysis left open. Check the listed places by hand if they matter."
-            .to_string(),
-    );
+    let step = if parts.is_empty() {
+        "ripr lists two gaps at a time; close those first, or add tests for these places too."
+    } else {
+        "ripr did not decide these places; check that a test covers them."
+    };
+    finding.recommended_next_step = Some(step.to_string());
     Some(finding)
 }
 
+fn counted(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
+fn withheld_text(count: usize) -> String {
+    format!(
+        "{}, not listed as {}",
+        counted(count, "more possible gap", "more possible gaps"),
+        if count == 1 { "a finding" } else { "findings" }
+    )
+}
+
 /// The canonical limit, when one alone explains every file left out.
-fn shared_limit_kind(limits: &[(PathBuf, String)]) -> Option<StaticLimitKind> {
+fn shared_limit_kind(limits: &[Undecided]) -> Option<StaticLimitKind> {
     let kind = |name: &str| match name {
         "go_cgo_boundary" => Some(StaticLimitKind::GoCgoBoundary),
         "go_excluded_by_context" => Some(StaticLimitKind::GoExcludedByContext),
@@ -507,10 +582,10 @@ fn shared_limit_kind(limits: &[(PathBuf, String)]) -> Option<StaticLimitKind> {
         "go_package_does_not_parse" => Some(StaticLimitKind::UnsupportedSyntax),
         _ => None,
     };
-    let first = kind(&limits.first()?.1)?;
+    let first = kind(&limits.first()?.kind)?;
     limits
         .iter()
-        .all(|(_, name)| kind(name) == Some(first))
+        .all(|limit| kind(&limit.kind) == Some(first))
         .then_some(first)
 }
 
@@ -523,24 +598,44 @@ fn listed(places: &[String]) -> String {
     text
 }
 
-fn reason_text(kind: &str) -> &'static str {
+pub(super) fn reason_text(kind: &str) -> &'static str {
     match kind {
         "called_from_code_not_read" => {
             "a test may reach it through a call that could not be resolved"
         }
-        "change_not_evaluated" => "this kind of change is not compared yet",
+        "change_not_evaluated" | "go_change_not_evaluated" => {
+            "this kind of change is not compared yet"
+        }
         "budget" => "the time or step limit was reached",
         "too_large_to_follow" => "a test that reaches it is too large to follow",
+        "go_package_does_not_type_check" => {
+            "a package it needs does not type-check in this build, so its tests cannot run"
+        }
+        "go_dependency_missing" => "a module that a package needs is not in the module cache",
+        "go_module_failed" => "the Go analysis of its module failed",
         "test_not_followed_exactly" => "a test that reaches it could not be followed exactly",
+        "tests_left_out_of_build" => {
+            "tests that reach it are left out of this build by build tags or file names"
+        }
         "input_value_unknown" => "a test input could not be worked out",
         "unknown_reference_written" => "a test writes through a value that could not be identified",
         "effect_not_followed" => "the effect of the change could not be followed to the checks",
         "new_function_effect" => "it is in a new function and no check clearly depends on it",
+        "fuzz_corpus_not_read" => "a fuzz test that reaches it has saved inputs that are not read",
+        "test_starts_a_program" => "a test starts another program, which may run the changed code",
+        "tests_share_state" => "an earlier test may change what a later test sees",
+        "unsupported_feature" => "the code uses a Go feature that is not followed",
         "may_be_equivalent" => "old and new code may do the same thing",
         "go_module_not_found" => "no go.mod was found for the file",
-        _ => {
-            "the file is outside this build (build tags, cgo, generated code or a package that does not compile)"
+        "go_cgo_boundary" => "the file uses cgo",
+        "go_excluded_by_context" => "build tags or the file name leave the file out of this build",
+        "go_generated_source" => "the file is generated",
+        "go_package_unresolved" => "`go list` does not name a package for the file",
+        "go_package_does_not_parse" => "a file of the package does not parse",
+        "go_previous_version_unparsed" => {
+            "the previous version of the file could not be rebuilt from the diff"
         }
+        _ => "the Go analysis left it open",
     }
 }
 
@@ -550,26 +645,58 @@ fn related(site: &Site, test: &TestObservation, miss: Option<RelatedTestMiss>) -
     } else {
         format!("{} ({})", test.test, test.case)
     };
+    let relation = if test.direct {
+        RelationReason::DirectOwnerCall
+    } else {
+        RelationReason::HelperOwnerCall
+    };
+    // A test that was followed into the change is certain to run the
+    // function; one known only from the call graph is not.
+    let confidence = if test.direct || test.reaches {
+        relation.confidence()
+    } else {
+        RelationConfidence::Medium
+    };
+    let (oracle_kind, oracle_strength) = match (&miss, test.asserts) {
+        (None, _) => check(test),
+        (Some(_), true) => (OracleKind::Unknown, OracleStrength::Unknown),
+        (Some(_), false) => (OracleKind::Unknown, OracleStrength::None),
+    };
+    // The packet has no source text of a check, only that there is one.
+    let oracle = (miss.is_none() || test.asserts).then(|| {
+        match test.check.as_str() {
+            "exact_value" => "a check of the exact value",
+            "error_identity" => "a check of which error it is",
+            "error_exists" => "a check that there is an error, or none",
+            "relation" => "a comparison that other values pass too",
+            _ => "a check in this test",
+        }
+        .to_string()
+    });
     RelatedTest {
         name,
         file: site.module.join(&test.file),
         line: test.line,
-        oracle: None,
-        oracle_kind: if miss.is_none() {
-            OracleKind::ExactValue
-        } else {
-            OracleKind::Unknown
-        },
-        oracle_strength: if miss.is_none() {
-            OracleStrength::Strong
-        } else {
-            OracleStrength::Unknown
-        },
-        relation_reason: Some(RelationReason::DirectOwnerCall),
-        relation_confidence: Some(RelationConfidence::High),
+        oracle,
+        oracle_kind,
+        oracle_strength,
+        relation_reason: Some(relation),
+        relation_confidence: Some(confidence),
         miss,
         miss_support: None,
         role: RelatedTestRole::default(),
+    }
+}
+
+/// The check that fails with the old behavior, graded as in Spec 0414's
+/// oracle model. A check the packet does not name earns no grade.
+fn check(test: &TestObservation) -> (OracleKind, OracleStrength) {
+    match test.check.as_str() {
+        "exact_value" => (OracleKind::ExactValue, OracleStrength::Strong),
+        "error_identity" => (OracleKind::ExactErrorVariant, OracleStrength::Strong),
+        "error_exists" => (OracleKind::BroadError, OracleStrength::Weak),
+        "relation" => (OracleKind::RelationalCheck, OracleStrength::Weak),
+        _ => (OracleKind::Unknown, OracleStrength::Unknown),
     }
 }
 
@@ -632,11 +759,12 @@ fn base_finding(site: &Site, class: ExposureClass, confidence: f32) -> Finding {
     finding.probe.expression = change.new.clone();
     finding.probe.expected_sinks = vec![sink.to_string()];
     finding.canonical_gap = Some(site.gap.clone());
-    finding.owner_kind = Some(if change.owner_kind == "method" {
-        OwnerKind::Method
-    } else {
-        OwnerKind::Function
-    });
+    finding.owner_kind = match change.owner_kind.as_str() {
+        "function" => Some(OwnerKind::Function),
+        "method" => Some(OwnerKind::Method),
+        // A package variable: the shared vocabulary has no word for it.
+        _ => None,
+    };
     finding
         .evidence
         .push(format!("changed code is in {}", site.gap.owner));

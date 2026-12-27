@@ -712,7 +712,107 @@ fn eol_only_disclosure_counts_only_the_eol_only_files() -> Result<(), String> {
     Ok(())
 }
 
-const SAMPLE_GO_DIFF: &str = "diff --git a/pkg/calc.go b/pkg/calc.go\n--- a/pkg/calc.go\n+++ b/pkg/calc.go\n@@ -1,1 +1,1 @@\n-func f(x int) bool { return x > 1 }\n+func f(x int) bool { return x >= 1 }\n";
+use crate::analysis::language::UNREAD_LANGUAGE_FOR_TESTS;
+
+/// A one-line change to `pkg/calc.<extension>` in a language this build does
+/// not read.
+fn unread_language_diff() -> String {
+    let path = unread_language_path();
+    format!(
+        "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,1 +1,1 @@\n-func f(x int) bool {{ return x > 1 }}\n+func f(x int) bool {{ return x >= 1 }}\n"
+    )
+}
+
+fn unread_language_path() -> String {
+    format!("pkg/calc.{}", UNREAD_LANGUAGE_FOR_TESTS.0)
+}
+
+/// With its adapter compiled but not enabled, a Go change is still named and
+/// still leaves the run partial.
+#[cfg(feature = "lang-go")]
+#[test]
+fn a_go_change_with_go_not_enabled_is_partial_and_named() -> Result<(), String> {
+    let diff = "diff --git a/pkg/calc.go b/pkg/calc.go\n--- a/pkg/calc.go\n+++ b/pkg/calc.go\n@@ -1,1 +1,1 @@\n-func f(x int) bool { return x > 1 }\n+func f(x int) bool { return x >= 1 }\n";
+    let result = run_pipeline_for_diff_text(
+        &sample_rust_diff_options(temp_root("outcome-go-not-enabled")?),
+        &OraclePolicy::default(),
+        &[LanguageId::Rust],
+        &crate::config::RustLanguageConfig::default(),
+        diff,
+    )?;
+    let outcome = result.analysis_outcome.ok_or("outcome must be projected")?;
+    assert_eq!(outcome.kind, AnalysisOutcomeKind::PartialWithLimitations);
+    assert!(
+        outcome.limitations.iter().any(|limitation| {
+            limitation.kind == AnalysisLimitationKind::LanguageAdapterUnavailable
+                && limitation
+                    .bounded_detail
+                    .as_deref()
+                    .is_some_and(|detail| detail.starts_with("go changed 1 file(s)"))
+        }),
+        "{outcome:?}"
+    );
+    Ok(())
+}
+
+/// A deleted Go file, and a change to `go.mod` or to assembly in a module, can
+/// alter what the Go code does. ripr compares none of them and says so.
+#[cfg(feature = "lang-go")]
+#[test]
+fn go_inputs_that_are_not_compared_are_named() -> Result<(), String> {
+    let edit = |path: &str| {
+        format!(
+            "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,1 +1,1 @@\n-a\n+b\n"
+        )
+    };
+    let delete = |path: &str| {
+        format!(
+            "diff --git a/{path} b/{path}\ndeleted file mode 100644\n--- a/{path}\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-package svc\n"
+        )
+    };
+    let root = temp_root("outcome-go-inputs")?;
+    std::fs::create_dir_all(root.join("svc")).map_err(|error| error.to_string())?;
+    for path in ["svc/go.mod", "svc/add.s", "boot.s"] {
+        std::fs::write(root.join(path), "b\n").map_err(|error| error.to_string())?;
+    }
+    let details = |diff: String| -> Result<Vec<String>, String> {
+        let result = run_pipeline_for_diff_text(
+            &sample_rust_diff_options(root.clone()),
+            &OraclePolicy::default(),
+            &[LanguageId::Go],
+            &crate::config::RustLanguageConfig::default(),
+            &diff,
+        )?;
+        let outcome = result.analysis_outcome.ok_or("outcome must be projected")?;
+        Ok(outcome
+            .limitations
+            .iter()
+            .filter_map(|limitation| limitation.bounded_detail.clone())
+            .filter(|detail| detail.starts_with("go.mod") || detail.starts_with("Go files"))
+            .collect())
+    };
+    let named = |paths: &str| {
+        format!(
+            "go.mod, go.work and assembly files changed, and ripr does not compare them: {paths}"
+        )
+    };
+    let gone = "Go files were deleted, and ripr does not compare the code they held: svc/old.go";
+    assert_eq!(
+        details(format!(
+            "{}{}{}{}{}",
+            edit("boot.s"),
+            edit("svc/add.s"),
+            edit("svc/go.mod"),
+            delete("svc/old.go"),
+            delete("svc/old_test.go")
+        ))?,
+        [gone.to_string(), named("svc/add.s, svc/go.mod")]
+    );
+    assert_eq!(details(delete("svc/old.go"))?, [gone]);
+    // Assembly outside a Go module belongs to another language.
+    assert!(details(edit("boot.s"))?.is_empty());
+    Ok(())
+}
 
 fn unanalyzed_language_limitation(outcome: &AnalysisOutcome) -> Option<&AnalysisLimitation> {
     outcome.limitations.iter().find(|limitation| {
@@ -734,7 +834,7 @@ fn unsupported_language_diff_is_a_non_claim_not_a_complete_analysis() -> Result<
         &OraclePolicy::default(),
         &[LanguageId::Rust],
         &crate::config::RustLanguageConfig::default(),
-        SAMPLE_GO_DIFF,
+        &unread_language_diff(),
     )?;
     let outcome = result
         .analysis_outcome
@@ -750,7 +850,8 @@ fn unsupported_language_diff_is_a_non_claim_not_a_complete_analysis() -> Result<
     assert_eq!(limitation.affected_items, Some(1));
     let detail = limitation.bounded_detail.as_deref().unwrap_or_default();
     assert!(
-        detail.contains("Go: 1") && detail.contains("pkg/calc.go"),
+        detail.contains(&format!("{}: 1", UNREAD_LANGUAGE_FOR_TESTS.1))
+            && detail.contains(&unread_language_path()),
         "{detail}"
     );
     // #17623: nothing failed, so the recovery names another check rather
@@ -772,7 +873,7 @@ fn mixed_rust_and_go_diff_names_the_unanalyzed_go_half() -> Result<(), String> {
         &OraclePolicy::default(),
         &[LanguageId::Rust],
         &crate::config::RustLanguageConfig::default(),
-        &format!("{SAMPLE_RUST_DIFF}{SAMPLE_GO_DIFF}"),
+        &format!("{SAMPLE_RUST_DIFF}{}", unread_language_diff()),
     )?;
     let outcome = result
         .analysis_outcome
@@ -790,8 +891,10 @@ fn mixed_rust_and_go_diff_names_the_unanalyzed_go_half() -> Result<(), String> {
 fn many_unanalyzed_languages_with_long_paths_stay_within_text_bounds() -> Result<(), String> {
     // Review finding: 28 languages under a deep path overflowed the
     // 512-character recovery bound and failed the whole analysis.
+    // `lang-go` reads Go, which is then no unanalyzed source.
     let files = super::super::language::UNANALYZED_SOURCE_LANGUAGES_FOR_TESTS
         .iter()
+        .filter(|(extension, _)| *extension != "go" || !LanguageId::Go.is_available())
         .map(|(extension, _)| {
             changed_file(&format!(
                 "services/payments/internal/processor/very/deep/tree/handler.{extension}"
@@ -852,7 +955,7 @@ fn rust_and_shell_script_diff_stays_complete_and_names_the_script() -> Result<()
 fn go_beside_a_script_is_still_partial_and_counts_only_go() -> Result<(), String> {
     let files = vec![
         changed_file("src/lib.rs"),
-        changed_file("pkg/calc.go"),
+        changed_file(&unread_language_path()),
         changed_file("scripts/ci.sh"),
         changed_file("tools/Build.PS1"),
     ];
@@ -860,7 +963,10 @@ fn go_beside_a_script_is_still_partial_and_counts_only_go() -> Result<(), String
         .ok_or_else(|| "Go must still be a limitation".to_string())?;
     assert_eq!(limitation.affected_items, Some(1));
     let detail = limitation.bounded_detail.as_deref().unwrap_or_default();
-    assert!(detail.contains("Go: 1"), "{detail}");
+    assert!(
+        detail.contains(&format!("{}: 1", UNREAD_LANGUAGE_FOR_TESTS.1)),
+        "{detail}"
+    );
     assert!(
         !detail.contains("ci.sh") && !detail.contains("Shell"),
         "{detail}"
@@ -948,12 +1054,16 @@ fn rust_and_docs_diff_records_no_unanalyzed_language() -> Result<(), String> {
 
 #[test]
 fn unsupported_language_disclosure_never_calls_the_empty_result_correct() -> Result<(), String> {
-    let files = vec![changed_file("pkg/calc.go"), changed_file("README.md")];
+    let files = vec![
+        changed_file(&unread_language_path()),
+        changed_file("README.md"),
+    ];
     let message = non_source_disclosure_message(&files)
         .ok_or_else(|| "a Go-only diff must disclose".to_string())?;
     assert!(!message.contains("Nothing was analyzed"), "{message}");
     assert!(
-        message.contains("(Go)") && message.contains("not a clean pass"),
+        message.contains(&format!("({})", UNREAD_LANGUAGE_FOR_TESTS.1))
+            && message.contains("not a clean pass"),
         "{message}"
     );
     Ok(())
@@ -4067,19 +4177,22 @@ fn diff_pipeline_aggregate_rust_with_unsupported_go_is_incomplete() -> Result<()
         &root.join("src/lib.rs"),
         "pub fn discount(price: u32) -> u32 { price / 2 }\n",
     )?;
+    let (extension, language) = UNREAD_LANGUAGE_FOR_TESTS;
     let diff_file = root.join("mixed.diff");
     write(
         &diff_file,
-        "diff --git a/src/lib.rs b/src/lib.rs\n\
+        &format!(
+            "diff --git a/src/lib.rs b/src/lib.rs\n\
              --- /dev/null\n\
              +++ b/src/lib.rs\n\
              @@ -0,0 +1 @@\n\
-             +pub fn discount(price: u32) -> u32 { price / 2 }\n\
-             diff --git a/cmd/main.go b/cmd/main.go\n\
+             +pub fn discount(price: u32) -> u32 {{ price / 2 }}\n\
+             diff --git a/cmd/main.{extension} b/cmd/main.{extension}\n\
              --- /dev/null\n\
-             +++ b/cmd/main.go\n\
+             +++ b/cmd/main.{extension}\n\
              @@ -0,0 +1 @@\n\
-             +package main\n",
+             +package main\n"
+        ),
     )?;
     let analysis = run_diff_pipeline_with_oracle_policy(
         &aggregate_options(root.clone(), diff_file),
@@ -4089,7 +4202,10 @@ fn diff_pipeline_aggregate_rust_with_unsupported_go_is_incomplete() -> Result<()
     .map_err(|error| error.to_string())?;
     let aggregate = captured_aggregate(&root)?;
     assert_eq!(aggregate.validate(), Ok(()));
-    assert_eq!(aggregate.blockers(), vec![("go", "unsupported")]);
+    assert_eq!(
+        aggregate.blockers(),
+        vec![(language.to_ascii_lowercase().as_str(), "unsupported")]
+    );
     let rust = aggregate.outcomes.get("rust").ok_or("rust child missing")?;
     assert_eq!(rust.finding_count(), analysis.findings.len());
     assert!(

@@ -424,7 +424,7 @@ pub(crate) fn limitations_for_unreadable_unchanged_paths(
 }
 
 /// Discover files in the workspace that route to a preview-language
-/// adapter (TypeScript/JavaScript, Python, or Perl), by path extension only.
+/// adapter (TypeScript/JavaScript, Python, Perl, or Go), by path extension only.
 ///
 /// Routing is `analysis::language::route`, the same predicate adapter dispatch
 /// uses. This does not require the adapter to be enabled; it is used so the
@@ -721,6 +721,7 @@ pub(crate) fn has_inspectable_source_file(root: &Path) -> bool {
                         | LanguageId::JavaScript
                         | LanguageId::Python
                         | LanguageId::Perl
+                        | LanguageId::Go
                 )
             })
             || (!in_vendored && unanalyzed_source_language(path).is_some())

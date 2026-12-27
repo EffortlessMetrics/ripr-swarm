@@ -108,6 +108,9 @@ Additive optional fields:
   The stable codes start with `preview_stages_not_modeled` followed by
   `syntax_first_no_type_resolution`. When a direct comparison establishes
   both intermediate stages (RIPR-SPEC-0243), only the syntax cap applies.
+  Neither applies to a producer that has type information and follows the
+  test's values to the assertion (`go`, RIPR-SPEC-0414): it lists the one
+  evidence reason that fits, or none when nothing lowers the score.
   At most one additional evidence reason follows, in order of precedence.
   The choices are `discriminator_not_established`
   (`static_unknown`), `infection_not_established` (`infection_unknown`),
@@ -169,9 +172,9 @@ Repo configuration adds a `[languages]` section to `ripr.toml`:
 ```toml
 [languages]
 enabled = ["rust"]
-# Preview adapters are opt-in. Adding "typescript", "python", or "perl" enables
-# the corresponding preview surface when the binary supports it. "julia" and
-# "go" are rejected as unknown until their adapters land.
+# Preview adapters are opt-in. Adding "typescript", "python", "perl", or "go"
+# enables the corresponding preview surface when the binary supports it. "julia"
+# is rejected as unknown until its adapter lands.
 ```
 
 The default `enabled` value is `["rust"]`. Preview adapters do not run
@@ -374,8 +377,7 @@ Follow-up fixtures and tests cover:
 - Repo configuration parsing rejects `julia` with a clear `lang-julia` message
   when the current binary lacks the Julia preview feature.
 - Repo configuration parsing rejects `go` with a clear `lang-go` message when the
-  current binary lacks the Go preview feature (planned with RIPR-SPEC-0414; the
-  `go` value is rejected as unknown until the scaffold lands).
+  current binary lacks the Go preview feature (RIPR-SPEC-0414).
 - Generated CI fixtures for Rust-default and language-grouped advisory
   summaries.
 - Rust discovery floor (#8547): under Instant, Draft and Fast a diff with no

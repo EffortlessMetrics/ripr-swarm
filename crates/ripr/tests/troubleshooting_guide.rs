@@ -238,8 +238,14 @@ const SITUATIONS: &[Situation] = &[
         exit: 0,
         reproduce: || {
             let repo = Scratch::repo()?;
-            repo.write("main.go", "package main\n\nfunc main() {}\n")?;
-            repo.git(&["add", "main.go"])?;
+            // Go, or Java in a build whose `lang-go` adapter reads Go.
+            let file = if cfg!(feature = "lang-go") {
+                "Main.java"
+            } else {
+                "main.go"
+            };
+            repo.write(file, "package main\n\nfunc main() {}\n")?;
+            repo.git(&["add", file])?;
             repo.ripr(&["check"]).map(Some)
         },
     },

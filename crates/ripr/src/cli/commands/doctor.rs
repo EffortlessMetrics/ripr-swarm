@@ -1709,7 +1709,7 @@ fn enable_before_first_command_line(
 /// Language-to-status mapping used by the doctor first-run diagnosis.
 ///
 /// Only Rust is `Stable`. All preview surfaces (TypeScript, JavaScript,
-/// Python, Perl) carry `Preview` per `LanguageStatus::as_str()` and
+/// Python, Perl, Go) carry `Preview` per `LanguageStatus::as_str()` and
 /// RIPR-SPEC-0026.
 fn language_status(id: LanguageId) -> LanguageStatus {
     match id {
@@ -1745,6 +1745,8 @@ fn add_language_runtime_probes<F>(
             (status, evidence)
         } else if tool == NODE_MODULES_PROBE {
             node_modules_runtime_probe(root)
+        } else if language == LanguageId::Go.as_str() {
+            go_toolchain_probe(root, std::env::var_os("PATH").unwrap_or_default())
         } else {
             probe(tool)
         };
@@ -1761,8 +1763,9 @@ fn add_language_runtime_probes<F>(
         } else {
             hint
         };
-        // Neither profile requires a language runtime: analysis never runs
-        // one, and building RIPR from source does not need one either.
+        // Neither profile requires a language runtime: building RIPR from
+        // source needs none, and only the Go analysis runs one. A missing `go`
+        // fails that analysis with its own message; the other checks stand.
         report.add_runtime_probe(language, tool, status, &evidence, false, hint);
         if let Some(probe) = report.runtime_probes.last_mut() {
             probe.elapsed_ms = Some(probe_elapsed.as_millis() as u64);
@@ -2048,13 +2051,41 @@ fn probe_runtime(tool: &str) -> (output::doctor::DoctorStatus, String) {
 
 /// The primary runtime probe per language. Python's command name and install
 /// hint depend on the host ([`python_runtime_for_os`]).
-fn primary_runtime_probes() -> [(&'static str, &'static str, &'static str); 3] {
+fn primary_runtime_probes() -> [(&'static str, &'static str, &'static str); 4] {
     let (python_tool, python_hint) = python_runtime_for_os(std::env::consts::OS);
     [
         ("typescript", "node", "install Node.js"),
         ("javascript", "node", "install Node.js"),
         ("python", python_tool, python_hint),
+        ("go", "go", "install Go 1.22 or newer and put `go` on PATH"),
     ]
+}
+
+/// Whether the Go adapter would find a `go` to run. It looks `go` up the way
+/// the adapter does and starts nothing.
+fn go_toolchain_probe(
+    root: &Path,
+    path: impl AsRef<std::ffi::OsStr>,
+) -> (output::doctor::DoctorStatus, String) {
+    use crate::process_owner::program_path::{ProgramResolution, resolve_program_outside_root_in};
+    let pathext = std::env::var("PATHEXT").ok();
+    match resolve_program_outside_root_in("go", path, pathext.as_deref(), root, false) {
+        Ok(go) => (
+            output::doctor::DoctorStatus::Pass,
+            output::path::human_path(&go),
+        ),
+        Err(ProgramResolution::NotFound) => (
+            output::doctor::DoctorStatus::Fail,
+            "no `go` command on PATH".to_string(),
+        ),
+        Err(ProgramResolution::InsideRoot(go)) => (
+            output::doctor::DoctorStatus::Fail,
+            format!(
+                "the `go` on PATH is inside this repository ({}), so ripr does not run it",
+                output::path::human_path(&go)
+            ),
+        ),
+    }
 }
 
 /// The Python command doctor probes and the install hint it prints, for a
@@ -2123,6 +2154,16 @@ fn is_node_language(language: &str) -> bool {
 fn language_runtime_probe_display_line(probe: &output::doctor::DoctorRuntimeProbe) -> String {
     let evidence = display_text(&probe.evidence);
     let hint = display_text(&probe.hint);
+    if probe.language == LanguageId::Go.as_str() {
+        // Unlike the other runtimes, the analysis itself runs `go`.
+        return if probe.status == output::doctor::DoctorStatus::Pass {
+            format!("✓ go toolchain: {evidence}")
+        } else {
+            format!(
+                "! go toolchain: {evidence} — `ripr check` cannot read Go files without it; {hint}"
+            )
+        };
+    }
     if probe.status == output::doctor::DoctorStatus::Fail
         && !probe.required
         && primary_runtime_probe(probe)

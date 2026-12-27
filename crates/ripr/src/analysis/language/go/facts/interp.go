@@ -11,8 +11,10 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"go/version"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -99,6 +101,7 @@ type interp struct {
 	lostDyn   map[string]bool
 	lostSig   map[string]bool
 	leak      bool
+	hits      int  // how often the previous behaviour was put in place
 	failed    bool // an assertion failed for certain
 	mayFail   bool // an assertion depending on the change may fail
 	sawFail   bool
@@ -114,9 +117,8 @@ type interp struct {
 	quiet     int
 	labelFor  string
 	callName  string
-	once      map[*cell]bool // sync.Once values already run
-	epoch     int            // counts marks and rollbacks of the undo log
-	asked     bool           // the changed call surely got different arguments
+	epoch     int  // counts marks and rollbacks of the undo log
+	asked     bool // the changed call surely got different arguments
 	clock     int
 	deferring int // deferred calls up the stack that might recover
 	first     []string
@@ -129,13 +131,32 @@ type interp struct {
 	escaped   map[*cell]bool  // memory that unseen code may still hold
 	panicV    val             // what recover returns while a panic unwinds
 	dropped   map[string]bool // element types of references that a join forgot
+	unordered bool            // ranged over a map with several entries
+	reverse   bool            // range over maps the other way round
+	recDepth  int             // call depth at which recover works
+	effects   uint64          // digest of the calls with unseen effects, in order
+	dirty     []string        // package variables left depending on the change
+	left      []string        // package variables left depending on it, or just different
+	before    map[string]val  // operands of the changed expression, taken before it ran
+	undone    map[*cell]val   // what the last spec had written
+	older     map[*cell]*cell // elements append copied, or left where they were
+	newer     map[*cell]*cell
+	twice     map[*cell]*cell // last element of a grown slice -> what append put after it
 	wild      bool            // wrote through an unknown reference to such a type
+	beyond    bool            // met something that unsupported names
+	late      bool            // stopped because the time was up
+	ran       bool            // TestMain got to the tests
+	answered  bool            // a method that a modelled call used gave a tainted answer
+	check     checkKind       // the strongest check that surely failed
+	decided   []decided       // conditions depending on the change around this point
+	callExpr  *ast.CallExpr   // the library call being modelled, and its scope
+	callEnv   *env
 }
 
 func newInterp(g *graph, sites map[ast.Node]*site, limit int, deadline time.Time) *interp {
 	return &interp{g: g, sites: sites, epoch: 1, globals: map[string]*cell{}, limit: limit, deadline: deadline,
 		lost: map[string]bool{}, lostDyn: map[string]bool{}, lostSig: map[string]bool{},
-		why: map[string]bool{}, dropped: map[string]bool{}, losing: map[any]bool{}, escaped: map[*cell]bool{}, once: map[*cell]bool{}, panicV: val{k: kNil}, obs: map[*site][]obs{}, stdout: &cell{strV("")}}
+		why: map[string]bool{}, dropped: map[string]bool{}, losing: map[any]bool{}, escaped: map[*cell]bool{}, twice: map[*cell]*cell{}, older: map[*cell]*cell{}, newer: map[*cell]*cell{}, panicV: val{k: kNil}, obs: map[*site][]obs{}, stdout: &cell{strV("")}}
 }
 
 func (in *interp) tick() {
@@ -147,6 +168,7 @@ func (in *interp) tick() {
 	if in.steps >= in.clock {
 		in.clock = in.steps + 1024
 		if time.Now().After(in.deadline) {
+			in.late = true
 			in.abort("time budget")
 		}
 		var m runtime.MemStats
@@ -160,6 +182,20 @@ func (in *interp) abort(why string) {
 	in.aborted = true
 	in.why["stopped: "+why] = true
 	panic(unwind{cAbort})
+}
+
+// abortForm stops at a form of statement that the walk does not follow.
+func (in *interp) abortForm(what string) {
+	in.beyond = true
+	in.abort(what)
+}
+
+// unsupported notes a feature of the program that the walk only recognises, so
+// that nothing is claimed from it.
+func (in *interp) unsupported(what string) {
+	in.wild = true
+	in.beyond = true
+	in.why[what] = true
 }
 
 func (in *interp) lose(id, why string) {
@@ -187,7 +223,7 @@ func (in *interp) set(c *cell, v val) {
 
 // guard turns an unwinding expression into an ordinary control result.
 func (in *interp) guard(f func() ctl) (c ctl) {
-	maybe, tctl, depth, deferring, fr, nk := in.maybe, in.tctl, in.depth, in.deferring, in.fr, len(in.kase)
+	maybe, tctl, depth, deferring, fr, nk, nd := in.maybe, in.tctl, in.depth, in.deferring, in.fr, len(in.kase), len(in.decided)
 	defer func() {
 		if r := recover(); r != nil {
 			u, ok := r.(unwind)
@@ -199,6 +235,7 @@ func (in *interp) guard(f func() ctl) (c ctl) {
 				in.panicV = val{k: kUnknown, nn: true, taint: in.tctl > 0} // a runtime panic
 			}
 			in.maybe, in.tctl, in.depth, in.deferring, in.fr, in.kase = maybe, tctl, depth, deferring, fr, in.kase[:nk]
+			in.decided = in.decided[:nd]
 			if c == cAbort {
 				panic(r)
 			}
@@ -330,7 +367,7 @@ func (in *interp) spec(f func() val) (v val) {
 	if c != cNext {
 		v = unknown(nil)
 	}
-	in.rollback(mark)
+	in.undone = in.rollback(mark)
 	in.leak, in.failed, in.mayFail, in.sawFail = leak, fail, may, saw
 	return v
 }
@@ -479,6 +516,7 @@ func (in *interp) stmt(s ast.Stmt, e *env) ctl {
 	in.tick()
 	if st := in.sites[s]; st != nil && st.kind == siteNewStmt {
 		if in.override == st {
+			in.hits++
 			in.shadow(func() { in.stmt1(s, e) })
 			in.tctl++ // everything later in this frame may differ
 			return cNext
@@ -496,7 +534,23 @@ func (in *interp) shadow(f func()) {
 	fail, may, saw := in.failed, in.mayFail, in.sawFail
 	in.quiet++
 	in.tctl++
-	in.guard(func() ctl { f(); return cNext })
+	fr, maybe, tctl, deferring := in.fr, in.maybe, in.tctl, in.deferring
+	saved, loops := *fr, make([]loop, len(fr.loops))
+	for i, l := range fr.loops {
+		loops[i] = *l
+	}
+	in.guard(func() ctl {
+		f()
+		for i := len(fr.defers) - 1; i >= len(saved.defers); i-- {
+			fr.defers[i]() // what it deferred belongs to it
+		}
+		return cNext
+	})
+	*fr = saved
+	for i, l := range fr.loops {
+		*l = loops[i]
+	}
+	in.maybe, in.tctl, in.deferring = maybe, tctl, deferring
 	in.tctl--
 	in.quiet--
 	leaked := in.leak
@@ -573,13 +627,13 @@ func (in *interp) stmt1(s ast.Stmt, e *env) ctl {
 	case *ast.AssignStmt:
 		in.assign(s, e)
 	case *ast.IncDecStmt:
-		c := in.addr(s.X, e)
-		v := in.eval(s.X, e)
+		p := in.place(s.X, e)
+		v := in.read(p, s.X, e)
 		op := token.ADD
 		if s.Tok == token.DEC {
 			op = token.SUB
 		}
-		in.store(c, in.binop(op, v, constV(constant.MakeInt64(1), v.t), v.t), s.X, e)
+		in.storeAt(p, in.binop(op, v, constV(constant.MakeInt64(1), v.t), v.t), s.X, e)
 	case *ast.IfStmt:
 		e = newEnv(e)
 		if s.Init != nil {
@@ -598,6 +652,7 @@ func (in *interp) stmt1(s ast.Stmt, e *env) ctl {
 		if b, ok := v.asBool(); ok {
 			if v.taint {
 				in.tctl++
+				in.decided = append(in.decided, decided{s.Cond, b, e, in.fr})
 			}
 			var c ctl
 			if b {
@@ -607,6 +662,9 @@ func (in *interp) stmt1(s ast.Stmt, e *env) ctl {
 			}
 			if v.taint && in.tctl > 0 {
 				in.tctl--
+			}
+			if v.taint {
+				in.decided = in.decided[:len(in.decided)-1]
 			}
 			return c
 		}
@@ -646,14 +704,18 @@ func (in *interp) stmt1(s ast.Stmt, e *env) ctl {
 			case st == nil || st.olds == nil:
 				fr.ret = results(s.Results)
 			case in.override == st:
+				in.hits++
 				fr.ret = results(st.olds)
 				for i := range fr.ret {
 					fr.ret[i].taint = true
 				}
 			default:
 				old := in.spec(func() val { return val{k: kTuple, ref: results(st.olds)} })
+				undone := in.undone
 				fr.ret = results(s.Results)
+				was = undone
 				in.see(st, val{k: kTuple, ref: fr.ret}, old, e)
+				was = nil
 			}
 		}
 		return cReturn
@@ -671,7 +733,7 @@ func (in *interp) stmt1(s ast.Stmt, e *env) ctl {
 		case token.FALLTHROUGH:
 			return cNext
 		}
-		in.abort("goto")
+		in.abortForm("goto")
 	case *ast.LabeledStmt:
 		in.labelFor = s.Label.Name
 		return in.stmt(s.Stmt, e)
@@ -686,10 +748,24 @@ func (in *interp) stmt1(s ast.Stmt, e *env) ctl {
 		// Order against the rest is unknown: run it as something that may
 		// have happened, then forget the state it touched.
 		mark := in.mark()
+		if in.inOld {
+			// A check in the goroutine sees what is there when it runs.
+			ast.Inspect(s.Call, func(n ast.Node) bool {
+				if c, ok := n.(*ast.CallExpr); ok && isFailMethod(calledFunc(in.info(), c)) {
+					in.mayFail = true
+				}
+				return true
+			})
+		}
 		in.branch(false, func() ctl { in.eval(s.Call, e); return cNext }, func() ctl { return cNext })
 		in.havocSince(mark, false)
 	case *ast.SendStmt:
-		in.escape(in.eval(s.Value, e))
+		in.effect("send")
+		v := in.eval(s.Value, e)
+		if in.tctl > 0 || deepTaint(v) || deepTaint(in.eval(s.Chan, e)) {
+			in.leak = true // what a receiver gets depends on the change
+		}
+		in.escape(v)
 		in.eval(s.Chan, e)
 	case *ast.SelectStmt:
 		alts := []func() ctl{}
@@ -707,7 +783,7 @@ func (in *interp) stmt1(s ast.Stmt, e *env) ctl {
 		}
 		return in.breakable(func() ctl { return in.anyOf(alts, false) })
 	default:
-		in.abort("statement form")
+		in.abortForm("statement form")
 	}
 	return cNext
 }
@@ -824,17 +900,26 @@ func (in *interp) forLoop(s *ast.ForStmt, e *env) ctl {
 			if c, stop := run(func() ctl { return in.block(s.Body.List, newEnv(e)) }); stop {
 				return c, true
 			}
+			if !in.sharedLoops() {
+				// Each iteration has its own copy of the loop variables,
+				// made before the post statement changes them.
+				ne := newEnv(e.up)
+				for o, c := range e.m {
+					ne.m[o] = &cell{copyVal(c.v)}
+				}
+				e = ne
+			}
 			if s.Post != nil {
 				in.stmt(s.Post, e)
 			}
-			// Each iteration has its own copy of the loop variables.
-			ne := newEnv(e.up)
-			for o, c := range e.m {
-				ne.m[o] = &cell{c.v}
-			}
-			e = ne
 		}
 	})
+}
+
+// sharedLoops says whether all iterations of a loop have the same variables,
+// as before language version 1.22.
+func (in *interp) sharedLoops() bool {
+	return version.Compare(in.info().FileVersions[in.fr.own.file], "go1.22") < 0
 }
 
 // loop handles labels, break and continue around a loop driver.
@@ -904,6 +989,10 @@ func (in *interp) rangeLoop(s *ast.RangeStmt, e *env) ctl {
 	label := in.labelFor
 	in.labelFor = ""
 	x := in.eval(s.X, e)
+	if _, arr := arrayOf(x.t); arr && s.Value != nil {
+		x = copyVal(x) // the loop goes over a copy of the array
+	}
+	vars := map[types.Object]*cell{}
 	bind := func(ne *env, k, v val) {
 		for i, lhs := range []ast.Expr{s.Key, s.Value} {
 			if lhs == nil {
@@ -918,10 +1007,16 @@ func (in *interp) rangeLoop(s *ast.RangeStmt, e *env) ctl {
 			}
 			if s.Tok == token.DEFINE {
 				if o := in.info().Defs[lhs.(*ast.Ident)]; o != nil {
-					ne.m[o] = &cell{copyVal(in.convert(w, o.Type()))}
+					w = copyVal(in.convert(w, o.Type()))
+					if vars[o] == nil || !in.sharedLoops() {
+						vars[o] = &cell{w}
+					} else {
+						in.put(vars[o], w)
+					}
+					ne.m[o] = vars[o]
 				}
 			} else {
-				in.store(in.addr(lhs, e), w, lhs, e)
+				in.storeAt(in.place(lhs, e), w, lhs, e)
 			}
 		}
 	}
@@ -952,8 +1047,26 @@ func (in *interp) rangeLoop(s *ast.RangeStmt, e *env) ctl {
 			return cNext, true
 		case *mapV:
 			if md, ok := r.c.v.ref.(*mapData); ok {
+				if len(md.keys) > 1 {
+					in.unordered = true
+					if in.reverse {
+						md = &mapData{keys: slices.Clone(md.keys), m: md.m}
+						slices.Reverse(md.keys)
+					}
+				}
 				for i, k := range append([]string{}, md.keys...) {
-					ent := md.m[k]
+					now, known := r.c.v.ref.(*mapData)
+					if !known {
+						return in.fuzzyLoop(t, func() ctl {
+							ne := newEnv(e)
+							bind(ne, unknown(keyT).withT(t), unknown(valT).withT(t))
+							return in.block(s.Body.List, ne)
+						}), true
+					}
+					ent, has := now.m[k]
+					if !has {
+						continue // removed before it was reached
+					}
 					if c, stop := iter(i, ent[0].withT(t), ent[1].withT(t)); stop {
 						return c, true
 					}
@@ -1080,8 +1193,17 @@ func (in *interp) switchStmt(s *ast.SwitchStmt, e *env) ctl {
 // clauses tries each case in order; def is the default clause seen so far.
 func (in *interp) clauses(list []ast.Stmt, i int, hit func(*ast.CaseClause) val, bind func(*ast.CaseClause, *env), e *env) ctl {
 	body := func(j int) ctl {
+		fell := false
 		for ; j < len(list); j++ {
 			c := list[j].(*ast.CaseClause)
+			if st := in.sites[c]; st != nil && fell {
+				if in.override == st {
+					in.hits++
+					continue // the clause above fell into the one after this
+				}
+				in.see(st, boolV(true), boolV(false), e)
+			}
+			fell = false
 			ne := newEnv(e)
 			if bind != nil {
 				bind(c, ne)
@@ -1089,6 +1211,7 @@ func (in *interp) clauses(list []ast.Stmt, i int, hit func(*ast.CaseClause) val,
 			r := in.block(c.Body, ne)
 			if n := len(c.Body); r == cNext && n > 0 {
 				if b, ok := c.Body[n-1].(*ast.BranchStmt); ok && b.Tok == token.FALLTHROUGH {
+					fell = true
 					continue
 				}
 			}
@@ -1104,6 +1227,7 @@ func (in *interp) clauses(list []ast.Stmt, i int, hit func(*ast.CaseClause) val,
 		v := hit(c)
 		if st := in.sites[c]; st != nil {
 			if in.override == st {
+				in.hits++
 				if b, ok := v.asBool(); !ok || b {
 					in.shadow(func() { body(i) })
 					in.tctl++
@@ -1115,6 +1239,16 @@ func (in *interp) clauses(list []ast.Stmt, i int, hit func(*ast.CaseClause) val,
 		if b, ok := v.asBool(); ok {
 			if v.taint {
 				in.tctl++
+			}
+			if b && v.taint {
+				d := decided{fr: in.fr, e: e, truth: true}
+				if len(c.List) == 1 && bind == nil && in.boolean(c.List[0]) {
+					d.x = c.List[0]
+				}
+				in.decided = append(in.decided, d)
+				r := body(i)
+				in.decided = in.decided[:len(in.decided)-1]
+				return r
 			}
 			if b {
 				return body(i)
@@ -1129,6 +1263,7 @@ func (in *interp) clauses(list []ast.Stmt, i int, hit func(*ast.CaseClause) val,
 		if c.List == nil {
 			if st := in.sites[c]; st != nil {
 				if in.override == st {
+					in.hits++
 					in.shadow(func() { body(j) })
 					in.tctl++
 					return cNext
@@ -1139,6 +1274,14 @@ func (in *interp) clauses(list []ast.Stmt, i int, hit func(*ast.CaseClause) val,
 		}
 	}
 	return cNext
+}
+
+// boolean reports whether a case is a condition of its own, as in a switch
+// without a tag.
+func (in *interp) boolean(x ast.Expr) bool {
+	tv, ok := in.info().Types[x]
+	b, isBasic := orNil(tv.Type).(*types.Basic)
+	return ok && tv.Value == nil && isBasic && b.Info()&types.IsBoolean != 0
 }
 
 func (in *interp) typeSwitch(s *ast.TypeSwitchStmt, e *env) ctl {
@@ -1221,6 +1364,10 @@ func (in *interp) see(s *site, now, old val, e *env) {
 	}
 	o := obs{test: in.test.decl.Name.Name, kase: strings.Join(in.kase, "/"), new: now, old: old}
 	r := equal(now, old, true, 8)
+	was = nil
+	if r == yes && (now.k == kPtr || now.k == kMap || now.k == kSlice) && !sameRef(now.ref, old.ref) {
+		r = maybe // equal contents, but another object
+	}
 	// A call whose answer is unknown but that was surely asked something else
 	// does tell old from new.
 	if s.kind == siteNewStmt || r == maybe && in.asked {
@@ -1229,7 +1376,9 @@ func (in *interp) see(s *site, now, old val, e *env) {
 	o.sure = in.maybe == 0 && r != maybe
 	o.hit, o.same = r != yes, r
 	if x, ok := s.node.(ast.Expr); ok {
-		o.operands = in.operands(x, e)
+		if o.operands = in.before; o.operands == nil {
+			o.operands = in.operands(x, e)
+		}
 	} else if c, ok := s.node.(*ast.CaseClause); ok {
 		o.operands = map[string]val{}
 		for _, x := range c.List {
@@ -1239,6 +1388,18 @@ func (in *interp) see(s *site, now, old val, e *env) {
 		}
 	}
 	in.obs[s] = append(in.obs[s], o)
+}
+
+// sameRef says whether two references name the same memory.
+func sameRef(a, b any) bool {
+	x, ok1 := a.(*sliceV)
+	y, ok2 := b.(*sliceV)
+	if ok1 && ok2 {
+		return x.len == 0 && y.len == 0 || x.len == y.len && x.a[x.off] == y.a[y.off]
+	}
+	p, ok1 := a.(*mapV)
+	q, ok2 := b.(*mapV)
+	return a == b || ok1 && ok2 && p.c == q.c
 }
 
 // operands lists the non-constant parts of a condition with their values.

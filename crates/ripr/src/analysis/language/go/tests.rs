@@ -5,10 +5,13 @@
 
 use super::GoAdapter;
 use crate::analysis::diff::{ChangedFile, ChangedLine};
-use crate::analysis::language::LanguageAdapter;
+use crate::analysis::language::{LanguageAdapter, LanguageDiffResult};
 use crate::analysis::{AnalysisMode, AnalysisOptions};
+use crate::analysis_outcome::AnalysisLimitationKind;
 use crate::config::OraclePolicy;
-use crate::domain::{ExposureClass, Finding, RelatedTestMiss, StaticLimitKind};
+use crate::domain::{
+    ExposureClass, Finding, OracleKind, RelatedTestMiss, RelationReason, StaticLimitKind,
+};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -42,6 +45,10 @@ impl Module {
     }
 
     fn check(&self, changed: &[ChangedFile]) -> Result<Vec<Finding>, String> {
+        self.run(changed).map(|result| result.findings)
+    }
+
+    fn run(&self, changed: &[ChangedFile]) -> Result<LanguageDiffResult, String> {
         let options = AnalysisOptions {
             root: self.0.clone(),
             base: None,
@@ -60,22 +67,24 @@ impl Module {
             scip_index_path: None,
             scip_manifest_path: None,
         };
-        GoAdapter
-            .analyze_diff(&options, &OraclePolicy::default(), changed)
-            .map(|result| result.findings)
+        GoAdapter.analyze_diff(&options, &OraclePolicy::default(), changed)
     }
 }
 
-/// Without a Go toolchain these cases cannot run, and must say so.
-fn go_is_missing() -> bool {
+/// Without a Go toolchain these cases cannot run, and must say so. A run that
+/// promised one with `RIPR_REQUIRE_GO=1` fails instead.
+fn go_is_missing() -> Result<bool, String> {
     let missing = std::process::Command::new("go")
         .arg("version")
         .output()
         .map_or(true, |output| !output.status.success());
+    if missing && std::env::var_os("RIPR_REQUIRE_GO").is_some_and(|value| value == "1") {
+        return Err("RIPR_REQUIRE_GO=1, but no working `go` is on PATH".to_string());
+    }
     if missing {
         eprintln!("SKIPPED: this test needs the Go toolchain on PATH");
     }
-    missing
+    Ok(missing)
 }
 
 /// A line-by-line diff that is exact for changes that keep surrounding lines.
@@ -132,7 +141,7 @@ fn only(findings: Vec<Finding>) -> Result<Finding, String> {
 
 #[test]
 fn a_boundary_no_row_uses_names_the_test_and_the_input() -> Result<(), String> {
-    if go_is_missing() {
+    if go_is_missing()? {
         return Ok(());
     }
     let rows = "\t\t{\"small\", 99, false},\n\t\t{\"large\", 101, true},\n";
@@ -158,7 +167,7 @@ fn a_boundary_no_row_uses_names_the_test_and_the_input() -> Result<(), String> {
 
 #[test]
 fn adding_the_boundary_row_closes_the_same_gap() -> Result<(), String> {
-    if go_is_missing() {
+    if go_is_missing()? {
         return Ok(());
     }
     let before = "\t\t{\"small\", 99, false},\n\t\t{\"large\", 101, true},\n";
@@ -181,7 +190,7 @@ fn adding_the_boundary_row_closes_the_same_gap() -> Result<(), String> {
 /// The new limit is noticed far above it, and never tried at it.
 #[test]
 fn a_new_limit_is_reported_until_a_test_uses_the_limit_itself() -> Result<(), String> {
-    if go_is_missing() {
+    if go_is_missing()? {
         return Ok(());
     }
     let old = "package m\n\nfunc Name(s string) bool {\n\treturn s != \"\"\n}\n";
@@ -216,7 +225,7 @@ fn parse_test(check: &str) -> String {
 
 #[test]
 fn only_a_check_of_the_exact_error_notices_a_different_error() -> Result<(), String> {
-    if go_is_missing() {
+    if go_is_missing()? {
         return Ok(());
     }
     let new = PARSE_OLD.replace("return 0, ErrShort", "return 0, ErrEmpty");
@@ -238,7 +247,7 @@ fn only_a_check_of_the_exact_error_notices_a_different_error() -> Result<(), Str
 
 #[test]
 fn a_method_the_standard_library_calls_is_never_reported_as_unreached() -> Result<(), String> {
-    if go_is_missing() {
+    if go_is_missing()? {
         return Ok(());
     }
     let source = |result: &str| {
@@ -255,7 +264,7 @@ fn a_method_the_standard_library_calls_is_never_reported_as_unreached() -> Resul
 
 #[test]
 fn swapping_the_branches_of_an_if_is_not_a_gap() -> Result<(), String> {
-    if go_is_missing() {
+    if go_is_missing()? {
         return Ok(());
     }
     let source = |body: &str| format!("package m\n\nfunc Sign(n int) string {{\n{body}}}\n");
@@ -269,7 +278,7 @@ fn swapping_the_branches_of_an_if_is_not_a_gap() -> Result<(), String> {
 
 #[test]
 fn a_replaced_error_return_is_compared_with_the_old_one() -> Result<(), String> {
-    if go_is_missing() {
+    if go_is_missing()? {
         return Ok(());
     }
     let source = |result: &str| {
@@ -299,7 +308,7 @@ fn a_replaced_error_return_is_compared_with_the_old_one() -> Result<(), String> 
 
 #[test]
 fn a_status_check_does_not_vouch_for_the_response_body() -> Result<(), String> {
-    if go_is_missing() {
+    if go_is_missing()? {
         return Ok(());
     }
     let old = "package m\n\nimport (\n\t\"io\"\n\t\"net/http\"\n)\n\nfunc Health(w http.ResponseWriter, r *http.Request) {\n\tw.WriteHeader(http.StatusAccepted)\n\tio.WriteString(w, \"up\")\n}\n";
@@ -319,7 +328,7 @@ fn a_status_check_does_not_vouch_for_the_response_body() -> Result<(), String> {
 /// A call that cannot be resolved must never turn into "no test reaches this".
 #[test]
 fn an_unresolved_interface_call_is_undecided_and_never_a_gap() -> Result<(), String> {
-    if go_is_missing() {
+    if go_is_missing()? {
         return Ok(());
     }
     let old = "package m\n\nimport \"plugin\"\n\ntype Rule interface{ Allow(n int) bool }\n\ntype Max struct{}\n\nfunc (Max) Allow(n int) bool { return n < 5 }\n\nfunc Load(p *plugin.Plugin) Rule {\n\ts, _ := p.Lookup(\"R\")\n\tr, _ := s.(Rule)\n\treturn r\n}\n";
@@ -333,7 +342,7 @@ fn an_unresolved_interface_call_is_undecided_and_never_a_gap() -> Result<(), Str
 
 #[test]
 fn a_short_report_counts_what_it_leaves_out() -> Result<(), String> {
-    if go_is_missing() {
+    if go_is_missing()? {
         return Ok(());
     }
     let old = "package m\n\nfunc a() int { return 1 }\nfunc b() int { return 1 }\nfunc c() int { return 1 }\n";
@@ -347,10 +356,15 @@ fn a_short_report_counts_what_it_leaves_out() -> Result<(), String> {
     assert_eq!(gaps, 2);
     let rest = findings.last().ok_or("no findings")?;
     assert_eq!(rest.class, ExposureClass::StaticUnknown);
+    assert_eq!(
+        rest.missing,
+        ["1 more possible gap, not listed as a finding"]
+    );
     assert!(
         rest.evidence
             .iter()
-            .any(|line| line.starts_with("1 more possible gaps") && line.contains("m.go:5")),
+            .any(|line| line.starts_with("1 more possible gap, not listed")
+                && line.contains("m.go:5")),
         "{:?}",
         rest.evidence
     );
@@ -366,6 +380,24 @@ fn a_change_without_go_code_needs_no_toolchain() -> Result<(), String> {
         removed_lines: Vec::new(),
     };
     assert!(module.check(&[go_mod])?.is_empty());
+    Ok(())
+}
+
+/// The whole adapter, not only its file rule: a sparse checkout is partial.
+#[test]
+fn a_changed_file_missing_from_the_worktree_is_a_limitation() -> Result<(), String> {
+    let module = Module::new()?;
+    let result = module.run(&[diff("gone.go", LIMIT_OLD, LIMIT_NEW)])?;
+    assert!(result.findings.is_empty());
+    assert_eq!(result.changed_files, 0);
+    let [limitation] = result.limitations.as_slice() else {
+        return Err(format!("{:?}", result.limitations));
+    };
+    assert_eq!(
+        limitation.kind,
+        AnalysisLimitationKind::ChangedFileAbsentFromWorktree
+    );
+    assert_eq!(limitation.path.as_deref(), Some("gone.go"));
     Ok(())
 }
 
@@ -385,7 +417,7 @@ fn a_file_outside_any_module_is_listed_as_undecided() -> Result<(), String> {
 
 #[test]
 fn a_nested_module_is_analyzed_from_its_own_root() -> Result<(), String> {
-    if go_is_missing() {
+    if go_is_missing()? {
         return Ok(());
     }
     let module = Module::new()?;
@@ -400,5 +432,281 @@ fn a_nested_module_is_analyzed_from_its_own_root() -> Result<(), String> {
             .iter()
             .any(|line| line == "suggested_verify_cwd: svc")
     );
+    Ok(())
+}
+
+/// The helper and this crate agree on the names of the packet's fields.
+#[test]
+fn the_helper_names_direct_calls_checks_and_lines_it_did_not_evaluate() -> Result<(), String> {
+    if go_is_missing()? {
+        return Ok(());
+    }
+    let old = "package m\n\ntype T struct {\n\tA int `json:\"a\"`\n}\n\nfunc in(n int) bool { return n > 5 }\n\nfunc Out(n int) bool { return in(n) }\n";
+    let new = old.replace("n > 5", "n >= 5").replace("\"a\"", "\"b\"");
+    let result = |call: &str| -> Result<LanguageDiffResult, String> {
+        let module = Module::new()?;
+        module.write("go.mod", "module example.com/m\n\ngo 1.21\n")?;
+        module.write("m.go", &new)?;
+        module.write("m_test.go", &format!("package m\n\nimport \"testing\"\n\nfunc TestOut(t *testing.T) {{\n\tif {call}(5) != true {{\n\t\tt.Fatal(\"5\")\n\t}}\n}}\n"))?;
+        module.run(&[diff("m.go", old, &new)])
+    };
+    for (call, relation) in [
+        ("in", RelationReason::DirectOwnerCall),
+        ("Out", RelationReason::HelperOwnerCall),
+    ] {
+        let result = result(call)?;
+        let related: Vec<_> = result
+            .findings
+            .iter()
+            .filter(|finding| finding.class == ExposureClass::Exposed)
+            .flat_map(|finding| &finding.related_tests)
+            .map(|test| (test.relation_reason, test.oracle_kind.clone()))
+            .collect();
+        assert_eq!(related, [(Some(relation), OracleKind::ExactValue)]);
+        assert!(
+            result.limitations.iter().any(|limitation| limitation
+                .bounded_detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("m.go:4"))),
+            "{:?}",
+            result.limitations
+        );
+    }
+    Ok(())
+}
+
+/// Runs one change to `m.go` in a module that also holds `more`.
+fn run_with(old: &str, new: &str, more: &[(&str, &str)]) -> Result<LanguageDiffResult, String> {
+    let module = Module::new()?;
+    module.write("go.mod", "module example.com/m\n\ngo 1.21\n")?;
+    module.write("m.go", new)?;
+    for (path, text) in more {
+        module.write(path, text)?;
+    }
+    module.run(&[diff("m.go", old, new)])
+}
+
+/// The new-file lines of `m.go` that the run says it did not compare.
+fn open_lines(result: &LanguageDiffResult) -> Vec<usize> {
+    let mut lines: Vec<usize> = result
+        .limitations
+        .iter()
+        .filter_map(|limitation| limitation.bounded_detail.as_deref())
+        .flat_map(|detail| detail.split("m.go:").skip(1))
+        .filter_map(|rest| {
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            digits.parse().ok()
+        })
+        .collect();
+    lines.sort_unstable();
+    lines
+}
+
+/// Order, imports and field order change what a program does without changing
+/// any one expression.
+#[test]
+fn a_change_of_order_or_import_is_named_unless_it_cannot_matter() -> Result<(), String> {
+    if go_is_missing()? {
+        return Ok(());
+    }
+    let cases = |first: &str, second: &str| {
+        format!(
+            "package m\n\nfunc Kind(n int) int {{\n\tswitch {{\n\tcase {first}:\n\t\treturn n\n\tcase {second}:\n\t\treturn n\n\t}}\n\treturn 0\n}}\n"
+        )
+    };
+    let values = |first: u8, second: u8| {
+        cases("", "")
+            .replace("switch {", "switch n {")
+            .replacen("case :", &format!("case {first}:"), 1)
+            .replacen("case :", &format!("case {second}:"), 1)
+    };
+    let import = |path: &str| {
+        format!(
+            "package m\n\nimport \"{path}\"\n\nfunc E(s string) string {{ return template.HTMLEscapeString(s) }}\n"
+        )
+    };
+    let fields = |lines: &str| format!("package m\n\ntype T struct {{\n{lines}}}\n");
+    for (what, old, new, open) in [
+        (
+            "cases",
+            cases("n > 1", "n > 2"),
+            cases("n > 2", "n > 1"),
+            true,
+        ),
+        ("constant cases", values(1, 2), values(2, 1), false),
+        (
+            "import",
+            import("text/template"),
+            import("html/template"),
+            true,
+        ),
+        (
+            "fields",
+            fields("\tA int\n\tB int\n"),
+            fields("\tB int\n\tA int\n"),
+            true,
+        ),
+        (
+            "new type",
+            fields(""),
+            fields("") + "\ntype U struct{ A int }\n\nconst C = 1\n",
+            false,
+        ),
+        (
+            "any",
+            "package m\n\nfunc F(x interface{}) bool { return x == nil }\n".to_string(),
+            "package m\n\nfunc F(x any) bool { return x == nil }\n".to_string(),
+            false,
+        ),
+        (
+            "parameter name",
+            "package m\n\nfunc F(a int) int { return a + 1 }\n".to_string(),
+            "package m\n\nfunc F(b int) int { return b + 1 }\n".to_string(),
+            false,
+        ),
+    ] {
+        let result = run_with(&old, &new, &[])?;
+        assert_eq!(
+            !open_lines(&result).is_empty(),
+            open,
+            "{what}: {:?}",
+            result.limitations
+        );
+        assert_eq!(!result.findings.is_empty(), open, "{what}");
+    }
+    Ok(())
+}
+
+/// One checked entry of a table does not speak for its neighbours.
+#[test]
+fn a_checked_entry_of_a_literal_leaves_the_others_open() -> Result<(), String> {
+    if go_is_missing()? {
+        return Ok(());
+    }
+    let table = |values: [u8; 3]| {
+        format!(
+            "package m\n\nvar names = map[string]int{{\n\t\"a\": {},\n\t\"b\": {},\n\t\"c\": {},\n}}\n\nfunc Get(s string) int {{ return names[s] }}\n",
+            values[0], values[1], values[2]
+        )
+    };
+    let test = "package m\n\nimport \"testing\"\n\nfunc TestGet(t *testing.T) {\n\tif Get(\"b\") != 20 {\n\t\tt.Fatal(\"b\")\n\t}\n}\n";
+    let result = run_with(
+        &table([1, 2, 3]),
+        &table([10, 20, 30]),
+        &[("m_test.go", test)],
+    )?;
+    let exposed: Vec<usize> = result
+        .findings
+        .iter()
+        .filter(|finding| finding.class == ExposureClass::Exposed)
+        .map(|finding| finding.probe.location.line)
+        .collect();
+    assert_eq!(exposed, [5]);
+    assert_eq!(open_lines(&result), [4, 6]);
+    Ok(())
+}
+
+/// `go test` cannot run a package that does not type-check.
+#[test]
+fn tests_that_do_not_build_notice_nothing() -> Result<(), String> {
+    if go_is_missing()? {
+        return Ok(());
+    }
+    let test = limit_test("\t\t{\"exact\", 100, true},\n");
+    let works = run_with(LIMIT_OLD, LIMIT_NEW, &[("m_test.go", &test)])?;
+    assert_eq!(only(works.findings)?.class, ExposureClass::Exposed);
+
+    let broken = "package m\n\nvar n int = \"text\"\n";
+    let result = run_with(
+        LIMIT_OLD,
+        LIMIT_NEW,
+        &[("m_test.go", &test), ("n_test.go", broken)],
+    )?;
+    assert!(
+        result.limitations.iter().any(|limitation| limitation
+            .bounded_detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("n_test.go:3"))),
+        "{:?}",
+        result.limitations
+    );
+    let finding = only(result.findings)?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|line| line.contains("type-check"))
+    );
+    Ok(())
+}
+
+/// The packet keeps a bounded list of tests, and always the one that notices.
+#[test]
+fn the_test_that_notices_is_named_among_many() -> Result<(), String> {
+    if go_is_missing()? {
+        return Ok(());
+    }
+    let mut test = "package m\n\nimport \"testing\"\n".to_string();
+    for n in 0..60 {
+        test += &format!("\nfunc TestA{n:02}(t *testing.T) {{ Free({n}) }}\n");
+    }
+    test += "\nfunc TestZ(t *testing.T) {\n\tif !Free(100) {\n\t\tt.Fatal(\"100\")\n\t}\n}\n";
+    let finding = only(check(LIMIT_OLD, LIMIT_NEW, &test)?)?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    let names: Vec<&str> = finding
+        .related_tests
+        .iter()
+        .map(|test| test.name.as_str())
+        .collect();
+    assert_eq!(names, ["TestZ"]);
+    Ok(())
+}
+
+#[test]
+fn a_module_that_fails_does_not_take_the_others_along() -> Result<(), String> {
+    if go_is_missing()? {
+        return Ok(());
+    }
+    let module = Module::new()?;
+    module.write("good/go.mod", "module example.com/good\n\ngo 1.21\n")?;
+    module.write("bad/go.mod", "this is not a go.mod file\n")?;
+    for dir in ["good", "bad"] {
+        module.write(&format!("{dir}/m.go"), LIMIT_NEW)?;
+        module.write(
+            &format!("{dir}/m_test.go"),
+            &limit_test("\t\t{\"exact\", 100, true},\n"),
+        )?;
+    }
+    let (good, bad) = (
+        diff("good/m.go", LIMIT_OLD, LIMIT_NEW),
+        diff("bad/m.go", LIMIT_OLD, LIMIT_NEW),
+    );
+    let result = module.run(&[bad.clone(), good])?;
+    assert!(
+        result.findings.iter().any(|finding| {
+            finding.class == ExposureClass::Exposed
+                && finding.probe.location.file == Path::new("good/m.go")
+        }),
+        "{:?}",
+        result.findings
+    );
+    assert_eq!(result.skipped_files, 1);
+    let [failure] = result.limitations.as_slice() else {
+        return Err(format!("{:?}", result.limitations));
+    };
+    assert_eq!(failure.kind, AnalysisLimitationKind::ProducerFailure);
+    let detail = failure.bounded_detail.as_deref().unwrap_or_default();
+    assert!(
+        detail.contains("`bad`") && detail.contains("bad/m.go"),
+        "{detail}"
+    );
+
+    // With no module left, the failure is the result.
+    let error = module
+        .run(&[bad])
+        .err()
+        .ok_or("a failed run reads as clean")?;
+    assert!(error.contains("the module in bad"), "{error}");
     Ok(())
 }

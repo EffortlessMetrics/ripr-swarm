@@ -37,6 +37,20 @@ const FACTS_BUDGET: Duration = Duration::from_secs(60);
 const FACTS_DEADLINE: Duration = Duration::from_secs(90);
 const MAX_PACKET_BYTES: u64 = 32 * 1024 * 1024;
 
+/// One child process, and what a person can do when it fails. A failed build
+/// is about ripr and the Go installation, never about the analyzed project.
+struct Step<'a> {
+    what: &'a str,
+    on_failure: &'a str,
+    on_timeout: &'a str,
+}
+
+const BUILDING: Step<'static> = Step {
+    what: "building ripr's own Go helper",
+    on_failure: "this is not a problem in your project; check that `go version` prints 1.22 or newer and that the temporary directory has space, then rerun `ripr check`",
+    on_timeout: "this is not a problem in your project; rerun `ripr check`, which is faster once Go has cached its standard library",
+};
+
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// A private temporary directory, removed when the run ends.
@@ -77,12 +91,19 @@ impl Helper {
             .join(format!("ripr-go-facts{}", std::env::consts::EXE_SUFFIX));
         let mut command = go_command(&go);
         // The helper runs here, whatever workspace or target the user's shell
-        // selects for their own code.
+        // or their saved `go env -w` settings select for their own code.
         command
+            .env("GOENV", "off")
             .env("GOWORK", "off")
             .env_remove("GOOS")
             .env_remove("GOARCH")
-            .args(["build", "-trimpath", "-ldflags=-s -w", "-o"])
+            .args([
+                "build",
+                "-trimpath",
+                "-buildvcs=false",
+                "-ldflags=-s -w",
+                "-o",
+            ])
             .arg(&program)
             .arg(".")
             .current_dir(&source);
@@ -91,7 +112,7 @@ impl Helper {
             go,
             program,
         };
-        helper.execute(command, None, BUILD_DEADLINE, "building the Go analyzer")?;
+        helper.execute(command, None, BUILD_DEADLINE, &BUILDING)?;
         Ok(helper)
     }
 
@@ -104,7 +125,8 @@ impl Helper {
         let module_root = root.join(module);
         let module_root = module_root
             .canonicalize()
-            .map_err(|error| scratch_error(&module_root, &error))?;
+            .map_err(|error| scratch_error(&module_root, &error))
+            .map(|path| without_verbatim_drive(&path))?;
         let request = json!({
             "root": module_root,
             "go": self.go,
@@ -123,11 +145,23 @@ impl Helper {
         let mut command = Command::new(&self.program);
         go_environment(&mut command);
         command.current_dir(&module_root);
+        let place = if module.as_os_str().is_empty() {
+            "the root module".to_string()
+        } else {
+            format!("the module in {}", module.display())
+        };
+        let step = Step {
+            what: &format!("reading {place}"),
+            on_failure: &format!(
+                "make sure `go build ./...` works in {place}, then rerun `ripr check`"
+            ),
+            on_timeout: "rerun `ripr check` on a smaller diff",
+        };
         let output = self.execute(
             command,
             Some(request.to_string().as_bytes()),
             FACTS_DEADLINE,
-            "reading the Go packages",
+            &step,
         )?;
         packet::parse(&output).map_err(|error| format!("{GO_FACTS_FAILURE_REASON_PREFIX} {error}; rerun `ripr check`, and report this if it repeats"))
     }
@@ -139,8 +173,9 @@ impl Helper {
         mut command: Command,
         input: Option<&[u8]>,
         deadline: Duration,
-        what: &str,
+        step: &Step<'_>,
     ) -> Result<Vec<u8>, String> {
+        let what = step.what;
         let name = SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let path = |kind: &str| self.workspace.0.join(format!("{name}.{kind}"));
         let (stdin, stdout, stderr) = (path("in"), path("out"), path("err"));
@@ -167,13 +202,15 @@ impl Helper {
                 let text = String::from_utf8_lossy(&text);
                 let text: String = text.trim().chars().take(600).collect();
                 return Err(fail(format!(
-                    "stopped with {status}: {text}; make sure `go build ./...` works here, then rerun `ripr check`"
+                    "stopped with {status}: {text}; {}",
+                    step.on_failure
                 )));
             }
             ChildWait::TimedOut(_) => {
                 return Err(fail(format!(
-                    "took longer than {} seconds; rerun `ripr check` on a smaller diff",
-                    deadline.as_secs()
+                    "took longer than {} seconds; {}",
+                    deadline.as_secs(),
+                    step.on_timeout
                 )));
             }
             ChildWait::Cancelled(error) => return Err(error.to_string()),
@@ -195,6 +232,17 @@ impl Helper {
             )));
         }
         std::fs::read(&stdout).map_err(|error| scratch_error(&stdout, &error))
+    }
+}
+
+/// `canonicalize` gives `\\?\C:\...` on Windows, which `go list` does not
+/// match against the package directories it prints. A verbatim UNC path keeps
+/// its prefix, because dropping it changes what the path means.
+pub(super) fn without_verbatim_drive(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path.to_path_buf(),
     }
 }
 

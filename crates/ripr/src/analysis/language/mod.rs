@@ -57,8 +57,10 @@ pub(crate) use adapter::{
 };
 #[cfg(any(test, feature = "lang-python", feature = "lang-typescript"))]
 pub(crate) use adapter::{RepoCapFired, RepoFileAccounting, RepoLimitingStage};
+#[cfg(all(test, feature = "lang-go"))]
+pub(crate) use go::project_packet as project_go_packet;
 #[cfg(feature = "lang-go")]
-pub(crate) use go::{GO_FACTS_FAILURE_REASON_PREFIX, GoAdapter};
+pub(crate) use go::{GO_FACTS_FAILURE_REASON_PREFIX, GoAdapter, unread_go_inputs};
 pub(crate) use id::LanguageId;
 #[cfg(all(test, feature = "lang-perl"))]
 pub(crate) use perl::{
@@ -80,6 +82,15 @@ pub(crate) use python::{
 };
 #[cfg(test)]
 pub(crate) use router::UNANALYZED_SOURCE_LANGUAGES_FOR_TESTS;
+
+/// A source extension no adapter in this build reads, and its language name:
+/// Go, or Java when `lang-go` reads Go.
+#[cfg(test)]
+pub(crate) const UNREAD_LANGUAGE_FOR_TESTS: (&str, &str) = if cfg!(feature = "lang-go") {
+    ("java", "Java")
+} else {
+    ("go", "Go")
+};
 pub(crate) use router::{
     JAVASCRIPT_SOURCE_EXTENSIONS, TYPESCRIPT_SOURCE_EXTENSIONS, TsJsSourceKind, is_script_language,
     is_ts_js_source_extension, route, snapshot_input, ts_js_source_kind,

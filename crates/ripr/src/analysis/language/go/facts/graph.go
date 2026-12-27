@@ -10,6 +10,8 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -23,6 +25,7 @@ type fn struct {
 	refs  map[string]bool
 	dyn   map[string]bool // method names called through an interface
 	fails bool            // calls a testing failure method directly
+	spec  *ast.ValueSpec  // for a variable
 }
 
 type graph struct {
@@ -36,6 +39,44 @@ type graph struct {
 	// funcMeth maps a method name to the signatures of function types that have it.
 	funcMeth map[string]map[string]bool
 	reachC   map[string]map[string]bool
+	parts    map[string]map[string]bool // what the declaration of a type mentions
+	mainOf   map[string]string          // TestMain by package path without `_test`
+	linkC    map[string][]string
+	linkname bool            // two functions may be one by a //go:linkname comment
+	unseen   map[string]bool // what files left out of the build may run
+	setC     map[string][]string
+	useC     map[token.Position][]token.Position
+	runC     map[string][]*ast.ValueSpec
+}
+
+// uses lists by place of declaration where a package-level name is used.
+func (g *graph) uses() map[token.Position][]token.Position {
+	if g.useC == nil {
+		g.useC = map[token.Position][]token.Position{}
+		for _, u := range g.p.units {
+			for id, o := range u.info.Uses {
+				if o.Pkg() != nil && o.Parent() == o.Pkg().Scope() {
+					def := g.p.fset.Position(o.Pos())
+					g.useC[def] = append(g.useC[def], g.p.fset.Position(id.Pos()))
+				}
+			}
+		}
+	}
+	return g.useC
+}
+
+// runners lists the package variables declared in a directory whose
+// initialisers call functions that may do more than give a value.
+func (g *graph) runners(dir string) []*ast.ValueSpec {
+	if g.runC == nil {
+		g.runC = map[string][]*ast.ValueSpec{}
+		for _, v := range g.vars {
+			if d := filepath.Dir(g.p.fset.Position(v.file.Package).Filename); !v.test && runsCode(v.u.info, v.spec.Values...) && !slices.Contains(g.runC[d], v.spec) {
+				g.runC[d] = append(g.runC[d], v.spec)
+			}
+		}
+	}
+	return g.runC[dir]
 }
 
 // funcID names a function by package path and receiver, independent of which
@@ -76,7 +117,9 @@ func buildGraph(p *program) *graph {
 			"Error": true, "String": true,
 			// The standard library also looks for these without a named interface.
 			"Unwrap": true, "Is": true, "As": true, "Timeout": true, "Temporary": true, "IsBoolFlag": true,
-		}, inits: map[string][]string{}, funcMeth: map[string]map[string]bool{}, reachC: map[string]map[string]bool{}}
+			"IsZero": true, "FlushError": true, "EnableFullDuplex": true, "Equal": true, "Compose": true, "Decompose": true,
+		}, inits: map[string][]string{}, funcMeth: map[string]map[string]bool{}, reachC: map[string]map[string]bool{},
+		parts: map[string]map[string]bool{}, mainOf: map[string]string{}, linkC: map[string][]string{}}
 	seenPkg := map[*types.Package]bool{}
 	var scan func(*types.Package)
 	scan = func(pkg *types.Package) {
@@ -129,6 +172,8 @@ func buildGraph(p *program) *graph {
 				switch f.Pkg().Path() {
 				case "text/template", "html/template":
 					g.anyMeth = true
+				case "net/rpc", "github.com/stretchr/testify/suite":
+					g.anyMeth = true // they look methods up by name
 				case "reflect":
 					g.anyMeth = g.anyMeth || f.Name() == "Method" || f.Name() == "MethodByName"
 				}
@@ -138,6 +183,11 @@ func buildGraph(p *program) *graph {
 	for _, u := range p.units {
 		for _, f := range u.files {
 			test := u.isTest[f] || strings.HasSuffix(p.fset.Position(f.Pos()).Filename, "_test.go")
+			for _, cg := range f.Comments {
+				for _, c := range cg.List {
+					g.linkname = g.linkname || strings.HasPrefix(c.Text, "//go:linkname ")
+				}
+			}
 			for _, d := range f.Decls {
 				switch d := d.(type) {
 				case *ast.FuncDecl:
@@ -150,20 +200,28 @@ func buildGraph(p *program) *graph {
 						n.id += "@" + p.fset.Position(d.Pos()).String()
 						g.inits[obj.Pkg().Path()] = append(g.inits[obj.Pkg().Path()], n.id)
 					}
+					if d.Name.Name == "TestMain" && d.Recv == nil && test {
+						g.mainOf[strings.TrimSuffix(u.path, "_test")] = n.id
+					}
 					g.collect(n, d)
 					g.fns[n.id] = n
 					if d.Recv != nil {
 						g.byName[d.Name.Name] = append(g.byName[d.Name.Name], n)
 					}
 				case *ast.GenDecl:
-					if d.Tok != token.VAR {
-						continue
-					}
 					for _, s := range d.Specs {
-						vs := s.(*ast.ValueSpec)
+						if ts, ok := s.(*ast.TypeSpec); ok {
+							n := &fn{u: u}
+							g.collect(n, ts.Type)
+							g.parts[u.pkg.Path()+"::type "+ts.Name.Name] = n.refs
+						}
+						vs, ok := s.(*ast.ValueSpec)
+						if !ok || d.Tok != token.VAR {
+							continue
+						}
 						for _, name := range vs.Names {
 							v, _ := u.info.Defs[name].(*types.Var)
-							n := &fn{u: u, file: f, test: test}
+							n := &fn{u: u, file: f, test: test, spec: vs}
 							if v != nil {
 								n.id = varID(v)
 							}
@@ -181,6 +239,181 @@ func buildGraph(p *program) *graph {
 		}
 	}
 	return g
+}
+
+// setters lists by package variable the functions that may change it while the
+// tests run. A mention counts unless it only reads something that holds no
+// reference.
+func (g *graph) setters() map[string][]string {
+	if g.setC != nil {
+		return g.setC
+	}
+	g.setC = map[string][]string{}
+	for _, nodes := range []map[string]*fn{g.fns, g.vars} {
+		for id, n := range nodes {
+			var body ast.Node = n.spec
+			if n.decl != nil {
+				if n.decl.Body == nil {
+					continue
+				}
+				body = n.decl.Body
+			}
+			if n.decl == nil || contains(g.inits[n.u.pkg.Path()], id) || g.mainOf[strings.TrimSuffix(n.u.path, "_test")] == id {
+				// It runs before the tests, except for closures it leaves behind.
+				ast.Inspect(body, func(x ast.Node) bool {
+					if lit, ok := x.(*ast.FuncLit); ok {
+						g.sets(n, id, lit.Body)
+						return false
+					}
+					return true
+				})
+				continue
+			}
+			g.sets(n, id, body)
+		}
+	}
+	return g.setC
+}
+
+func (g *graph) sets(n *fn, id string, body ast.Node) {
+	info := n.u.info
+	root := func(x ast.Expr) *ast.Ident {
+		for {
+			switch y := ast.Unparen(x).(type) {
+			case *ast.Ident:
+				return y
+			case *ast.SelectorExpr:
+				if info.Selections[y] == nil {
+					return y.Sel // of another package
+				}
+				x = y.X
+			case *ast.IndexExpr:
+				x = y.X
+			case *ast.SliceExpr:
+				x = y.X
+			case *ast.StarExpr:
+				x = y.X
+			default:
+				return nil
+			}
+		}
+	}
+	reads, writes := map[*ast.Ident]bool{}, map[*ast.Ident]bool{}
+	// look notes a mention that only reads elements.
+	look := func(x ast.Expr) {
+		switch t := orNil(info.TypeOf(x)).Underlying().(type) {
+		case *types.Slice:
+			reads[root(x)] = noRefs(t.Elem())
+		case *types.Map:
+			reads[root(x)] = noRefs(t.Elem()) && noRefs(t.Key())
+		}
+	}
+	ast.Inspect(body, func(x ast.Node) bool {
+		switch x := x.(type) {
+		case *ast.AssignStmt:
+			for _, l := range x.Lhs {
+				writes[root(l)] = true
+			}
+		case *ast.IncDecStmt:
+			writes[root(x.X)] = true
+		case *ast.RangeStmt:
+			look(x.X)
+			for _, l := range []ast.Expr{x.Key, x.Value} {
+				if l != nil {
+					writes[root(l)] = true
+				}
+			}
+		case *ast.UnaryExpr:
+			if x.Op == token.AND {
+				writes[root(x.X)] = true
+			}
+		case *ast.SliceExpr:
+			writes[root(x.X)] = true
+		case *ast.IndexExpr:
+			look(x.X)
+		case *ast.CallExpr:
+			if f, ok := ast.Unparen(x.Fun).(*ast.Ident); ok && f.Name == "len" && len(x.Args) == 1 {
+				look(x.Args[0])
+			}
+		case *ast.SelectorExpr:
+			if s := info.Selections[x]; s != nil && s.Kind() == types.MethodVal {
+				_, ptr := s.Obj().Type().(*types.Signature).Recv().Type().(*types.Pointer)
+				if _, is := s.Recv().Underlying().(*types.Pointer); ptr && !is {
+					writes[root(x.X)] = true // takes its address
+				}
+			}
+		}
+		return true
+	})
+	found := map[string]bool{}
+	ast.Inspect(body, func(x ast.Node) bool {
+		if i, ok := x.(*ast.Ident); ok {
+			v, _ := info.Uses[i].(*types.Var)
+			name := varID(v)
+			if name != "" && !found[name] && (writes[i] || g.vars[name] != nil && !reads[i] && !noRefs(v.Type())) {
+				found[name] = true
+				g.setC[name] = append(g.setC[name], id)
+			}
+		}
+		return true
+	})
+}
+
+// noRefs says whether nothing can be changed through a copy of such a value.
+func noRefs(t types.Type) bool {
+	switch types.TypeString(t, nil) {
+	case "error", "reflect.Type", "*regexp.Regexp":
+		return true
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Basic:
+		return u.Kind() != types.UnsafePointer
+	case *types.Signature:
+		return true
+	case *types.Array:
+		return noRefs(u.Elem())
+	case *types.Struct:
+		for i := 0; i < u.NumFields(); i++ {
+			if !noRefs(u.Field(i).Type()) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// linked lists the packages that the test program of a package holds,
+// dependencies first: all of them are initialised before a test runs.
+func (g *graph) linked(path string) []string {
+	path = strings.TrimSuffix(path, "_test")
+	if g.linkC[path] == nil {
+		seen := map[string]bool{}
+		var visit func(*types.Package)
+		visit = func(p *types.Package) {
+			if !seen[p.Path()] {
+				seen[p.Path()] = true
+				for _, d := range p.Imports() {
+					visit(d)
+				}
+				g.linkC[path] = append(g.linkC[path], p.Path())
+			}
+		}
+		for _, u := range g.p.units {
+			if strings.TrimSuffix(u.path, "_test") == path {
+				visit(u.pkg)
+			}
+		}
+	}
+	return g.linkC[path]
+}
+
+func isTest(n *fn) bool {
+	if n == nil || !n.test || n.decl == nil || n.decl.Recv != nil || n.decl.Name.Name == "TestMain" {
+		return false
+	}
+	name := n.decl.Name.Name
+	return testName(name, "Test") || testName(name, "Fuzz") || testName(name, "Example")
 }
 
 func (g *graph) node(id string) *fn {
@@ -253,9 +486,74 @@ func isFailMethod(f *types.Func) bool {
 
 // reach returns every function that running start may run.
 func (g *graph) reach(start string) map[string]bool {
-	if r := g.reachC[start]; r != nil {
-		return r
+	r := g.reachC[start]
+	if r == nil {
+		starts := []string{start}
+		if n := g.fns[start]; isTest(n) {
+			// The whole test program starts up before the test runs.
+			starts = append(starts, g.mainOf[strings.TrimSuffix(n.u.path, "_test")])
+			for _, path := range g.linked(n.u.path) {
+				starts = append(starts, g.inits[path]...)
+			}
+		}
+		r = g.reachAll(starts)
+		g.reachC[start] = r
 	}
+	return r
+}
+
+// reachedFromLeftOut reports whether a file that this build leaves out may run
+// owner. The file is not type-checked, so every loaded declaration it could
+// mean by one of its identifiers counts.
+func (g *graph) reachedFromLeftOut(owner string) bool {
+	if g.unseen != nil {
+		return g.unseen[owner]
+	}
+	g.unseen = map[string]bool{}
+	for _, f := range g.p.leftOut {
+		sees := map[string]bool{}
+		var visit func(string)
+		visit = func(path string) {
+			if lp := g.p.list[path]; lp != nil && !sees[path] {
+				sees[path] = true
+				for _, d := range lp.Imports {
+					visit(d)
+				}
+			}
+		}
+		for _, d := range f.imports {
+			visit(d)
+		}
+		var starts []string
+		each := func(id, pkg, name string) {
+			if f.names[name] && (f.broken || sees[pkg]) {
+				starts = append(starts, id)
+			}
+		}
+		for id, n := range g.fns {
+			if !n.test {
+				each(id, n.obj.Pkg().Path(), n.decl.Name.Name)
+			}
+		}
+		for id, n := range g.vars {
+			each(id, n.u.pkg.Path(), id[strings.LastIndexByte(id, ' ')+1:])
+		}
+		for pkg := range sees {
+			for name := range f.names {
+				starts = append(starts, pkg+"::type "+name)
+			}
+			if f.test {
+				starts = append(starts, g.inits[pkg]...)
+			}
+		}
+		for id := range g.reachAll(starts) {
+			g.unseen[id] = true
+		}
+	}
+	return g.unseen[owner]
+}
+
+func (g *graph) reachAll(starts []string) map[string]bool {
 	seen := map[string]bool{}
 	dyn := map[string]bool{}
 	pkgs := map[string]bool{}
@@ -266,7 +564,9 @@ func (g *graph) reach(start string) map[string]bool {
 			work = append(work, id)
 		}
 	}
-	push(start)
+	for _, s := range starts {
+		push(s)
+	}
 	for len(work) > 0 {
 		id := work[len(work)-1]
 		work = work[:len(work)-1]
@@ -274,6 +574,9 @@ func (g *graph) reach(start string) map[string]bool {
 			// Methods of a mentioned type that outside code can call by name,
 			// and methods for interface calls already seen.
 			tn := id[i+len("::type "):]
+			for r := range g.parts[id] {
+				push(r)
+			}
 			for name := range g.extMeth {
 				if m := g.fns[id[:i]+"::"+tn+"."+name]; m != nil {
 					push(m.id)
@@ -315,7 +618,6 @@ func (g *graph) reach(start string) map[string]bool {
 			}
 		}
 	}
-	g.reachC[start] = seen
 	return seen
 }
 
@@ -364,6 +666,17 @@ func hasOutput(n *fn) bool {
 			if strings.HasPrefix(t, "output:") || strings.HasPrefix(t, "unordered output:") {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// ordered says whether it matters when a variable is initialised, because its
+// initialiser reads another variable or calls a function of the program.
+func (g *graph) ordered(n *fn) bool {
+	for r := range n.refs {
+		if g.node(r) != nil {
+			return true
 		}
 	}
 	return false

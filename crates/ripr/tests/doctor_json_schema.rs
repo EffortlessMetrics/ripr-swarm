@@ -60,7 +60,15 @@ fn fixture_root(label: &str) -> Result<PathBuf, String> {
         ("Makefile.PL", "use ExtUtils::MakeMaker;\n"),
         ("lib/Pricing.pm", "package Pricing;\n1;\n"),
         ("t/pricing.t", "use Test::More;\ndone_testing();\n"),
-        ("tool.go", "package main\n\nfunc main() {}\n"),
+        // Source this build does not read, for `unanalyzed_source_languages`.
+        (
+            if cfg!(feature = "lang-go") {
+                "tool.java"
+            } else {
+                "tool.go"
+            },
+            "package main\n\nfunc main() {}\n",
+        ),
     ] {
         std::fs::write(root.join(path), text).map_err(|error| format!("write {path}: {error}"))?;
     }

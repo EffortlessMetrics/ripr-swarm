@@ -4955,7 +4955,8 @@ The fields are reserved by the shared `Finding.confidence_basis` shape and are
 populated by the TypeScript/JavaScript classifier (#10700 part 2) and the
 Python classifier (#12419). TypeScript/JavaScript and Python preview findings
 carry a per-class constant `confidence` that is not on the same scale as
-Rust's. `confidence_basis` is a non-empty list
+Rust's. Go findings carry at most the one evidence reason that applies
+(RIPR-SPEC-0026). `confidence_basis` is a non-empty list
 of `{code, summary}` objects naming why the score is capped (codes:
 `preview_stages_not_modeled`, `syntax_first_no_type_resolution`,
 `infection_not_established`, `propagation_not_established`, `no_related_test`, `heuristic_related_test_only`, `oracle_below_strong`, `boundary_input_not_matched`,

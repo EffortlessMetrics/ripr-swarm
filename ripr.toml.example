@@ -76,12 +76,14 @@ path = ".ripr/suppressions.toml"
 # `lang-python` feature cannot analyze that language.)
 # ripr reads only ripr.toml; `[tool.ripr]` in pyproject.toml and a "ripr" key in
 # package.json are ignored.
-# Valid values: rust, typescript, javascript (alias for typescript), python, perl.
+# Valid values: rust, typescript, javascript (alias for typescript), python,
+# perl, go.
 # (`perl` consumes externally-produced `ripr-perl-facts-v1` packets and does
 # not parse Perl source directly. Pass --perl-facts <path> for an explicit
 # packet, or configure a managed [perl].producer and make its exporter
 # available. Without a packet or available exporter, Perl analysis is
-# unavailable.)
+# unavailable. `go` needs a ripr built with its `lang-go` feature and the Go
+# toolchain on PATH; it is never added automatically.)
 enabled = ["rust"]
 # Optional additive Rust generated-source globs. Built-in generated names and
 # directories remain excluded unless declared in handwritten_files. A pattern without `/` matches any filename;

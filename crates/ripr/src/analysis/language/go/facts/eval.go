@@ -8,6 +8,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"hash/fnv"
 	"strings"
 )
 
@@ -26,22 +27,31 @@ func (in *interp) typeOf(x ast.Expr) types.Type {
 // eval evaluates x, observing or replacing it when x is a changed site.
 func (in *interp) eval(x ast.Expr, e *env) val {
 	if st := in.sites[x]; st != nil {
+		var ops map[string]val
+		if !in.inOld && in.quiet == 0 {
+			ops = in.operands(x, e)
+		}
 		switch {
 		case in.override == st && st.kind == siteNewCond:
+			in.hits++
 			return boolV(false)
 		case in.override == st:
+			in.hits++
 			return in.raw(st.old, e).withT(true)
 		case st.kind == siteNewCond:
 			v := in.raw(x, e)
+			in.before = ops
 			in.see(st, v, boolV(false), e)
+			in.before = nil
 			return v
 		case st.old != nil:
 			differ := in.argsDiffer(x, st.old, e)
 			old := in.spec(func() val { return in.raw(st.old, e) })
+			undone := in.undone
 			v := in.raw(x, e)
-			in.asked = differ
+			in.asked, in.before, was = differ, ops, undone
 			in.see(st, v, old, e)
-			in.asked = false
+			in.asked, in.before, was = false, nil, nil
 			return v
 		default:
 			in.see(st, unknown(nil), unknown(nil), e)
@@ -51,7 +61,14 @@ func (in *interp) eval(x ast.Expr, e *env) val {
 }
 
 func calledFunc(info *types.Info, c *ast.CallExpr) *types.Func {
-	switch x := ast.Unparen(c.Fun).(type) {
+	fun := ast.Unparen(c.Fun)
+	switch x := fun.(type) { // explicit type arguments
+	case *ast.IndexExpr:
+		fun = ast.Unparen(x.X)
+	case *ast.IndexListExpr:
+		fun = ast.Unparen(x.X)
+	}
+	switch x := fun.(type) {
 	case *ast.Ident:
 		f, _ := info.Uses[x].(*types.Func)
 		return f
@@ -116,7 +133,11 @@ func (in *interp) raw(x ast.Expr, e *env) val {
 			}
 			return val{k: kUnknown, t: t, nn: true}
 		case token.ARROW:
-			in.eval(x.X, e)
+			in.effect("receive")
+			if v := in.eval(x.X, e); in.tctl > 0 || v.taint {
+				in.leak = true // takes a value someone else may wait for
+				return unknown(t).withT(true)
+			}
 			return unknown(t)
 		}
 		v := in.eval(x.X, e)
@@ -125,6 +146,9 @@ func (in *interp) raw(x ast.Expr, e *env) val {
 		}
 		if x.Op == token.XOR {
 			return unknown(t).withT(v.taint)
+		}
+		if b, ok := t.Underlying().(*types.Basic); ok && b.Info()&types.IsFloat != 0 && x.Op == token.SUB && constant.Sign(v.c) == 0 {
+			return unknown(t).withT(v.taint) // constants have no negative zero
 		}
 		return fit(constant.UnaryOp(x.Op, v.c, 0), t).withT(v.taint)
 	case *ast.BinaryExpr:
@@ -215,6 +239,10 @@ func (in *interp) global(o *types.Var) *cell {
 	n := in.g.vars[id]
 	c := &cell{unknown(o.Type())}
 	in.globals[id] = c
+	if id == "os::var Stdout" {
+		c.v = val{k: kHost, t: o.Type(), ref: stdoutV{}}
+		return c
+	}
 	if n == nil {
 		c.v.nn = o.Pkg() != nil && in.g.p.list[o.Pkg().Path()] == nil && isErrorIface(o.Type())
 		if c.v.nn {
@@ -308,6 +336,10 @@ func (in *interp) convert(v val, t types.Type) val {
 	if t == nil {
 		return v
 	}
+	if _, ok := types.Unalias(t).(*types.TypeParam); ok && v.k == kConst && (v.t == nil || !isTyped(v.t)) {
+		v.t = t
+		return v
+	}
 	if types.IsInterface(t) {
 		if v.k == kUnknown {
 			if v.t == nil {
@@ -341,19 +373,114 @@ func (in *interp) convert(v val, t types.Type) val {
 	return v
 }
 
+// put assigns v to c. A struct or array is written part by part, because
+// pointers to its fields and slices of it keep referring to the same memory.
+func (in *interp) put(c *cell, v val) {
+	old, now := parts(c.v), parts(v)
+	if len(old) == 0 || v.k == c.v.k && len(old) != len(now) {
+		in.set(c, copyVal(v))
+		return
+	}
+	if v.k != c.v.k { // nothing is known about the parts any more
+		for _, f := range old {
+			in.put(f, unknown(f.v.t).withT(v.taint))
+		}
+		in.set(c, copyVal(v))
+		return
+	}
+	v = copyVal(v)
+	now = parts(v)
+	for i, f := range old {
+		in.put(f, now[i].v)
+	}
+	if a, ok := c.v.ref.(*structV); ok {
+		b := v.ref.(*structV)
+		if a.buf != nil && b.buf != nil {
+			in.set(a.buf, b.buf.v)
+		} else if a.buf != b.buf {
+			in.set(c, v)
+			return
+		}
+	}
+	v.ref = c.v.ref
+	in.set(c, v)
+}
+
+// place is an assignment target whose operands have been evaluated.
+type place struct {
+	c   *cell
+	mv  *mapV
+	key val
+	nil bool // an entry of a nil map
+}
+
+func (in *interp) place(lhs ast.Expr, e *env) place {
+	if ix, ok := ast.Unparen(lhs).(*ast.IndexExpr); ok && isMap(in.typeOf(ix.X)) {
+		m := in.eval(ix.X, e)
+		k := in.eval(ix.Index, e)
+		mv, _ := m.ref.(*mapV)
+		return place{mv: mv, key: k, nil: m.k == kNil}
+	}
+	return place{c: in.addr(lhs, e)}
+}
+
+// runsCode says whether evaluating the expressions calls a function that may do
+// more than give a value.
+func runsCode(info *types.Info, xs ...ast.Expr) bool {
+	found := false
+	for _, x := range xs {
+		if x == nil {
+			continue
+		}
+		ast.Inspect(x, func(n ast.Node) bool {
+			if c, ok := n.(*ast.CallExpr); ok && !info.Types[c.Fun].IsType() && !info.Types[c.Fun].IsBuiltin() {
+				f := calledFunc(info, c)
+				found = found || f == nil || !pure(f)
+			}
+			return !found
+		})
+	}
+	return found
+}
+
+// read gives the value at a place, evaluating the expression again only when
+// the place is not known.
+func (in *interp) read(p place, x ast.Expr, e *env) val {
+	switch {
+	case p.c != nil:
+		return p.c.v
+	case p.mv != nil:
+		mt := in.typeOf(ast.Unparen(x).(*ast.IndexExpr).X).Underlying().(*types.Map)
+		taint := p.key.taint || p.mv.c.v.taint
+		if md, ok := p.mv.c.v.ref.(*mapData); ok {
+			if k, ok := keyOf(in.convert(p.key, mt.Key())); ok {
+				if ent, has := md.m[k]; has {
+					return ent[1].withT(taint)
+				}
+				return zero(mt.Elem()).withT(taint)
+			}
+		}
+		return unknown(mt.Elem()).withT(taint)
+	case p.nil:
+		return zero(in.typeOf(x)).withT(p.key.taint)
+	}
+	return in.eval(x, e)
+}
+
+func (in *interp) storeAt(p place, v val, lhs ast.Expr, e *env) {
+	if p.nil {
+		panic(unwind{cPanic})
+	}
+	if p.mv != nil {
+		in.mapSet(p.mv, p.key, v, in.typeOf(ast.Unparen(lhs).(*ast.IndexExpr).X))
+		return
+	}
+	in.store(p.c, v, lhs, e)
+}
+
 func (in *interp) store(c *cell, v val, lhs ast.Expr, e *env) {
 	if id, ok := lhs.(*ast.Ident); ok && id.Name == "_" {
 		return
-	}
-	if ix, ok := ast.Unparen(lhs).(*ast.IndexExpr); ok {
-		m := in.eval(ix.X, e)
-		if m.k == kNil && isMap(m.t) {
-			panic(unwind{cPanic})
-		}
-		if mv, ok := m.ref.(*mapV); ok {
-			in.mapSet(mv, in.eval(ix.Index, e), v, in.typeOf(ix.X))
-			return
-		}
 	}
 	if c == nil {
 		// The target is not known: whatever it is has changed.
@@ -365,7 +492,12 @@ func (in *interp) store(c *cell, v val, lhs ast.Expr, e *env) {
 		in.wildWrite(lhs)
 		return
 	}
-	in.set(c, copyVal(in.convert(v, in.typeOf(lhs))))
+	in.put(c, in.convert(v, in.typeOf(lhs)))
+	for _, next := range []map[*cell]*cell{in.older, in.newer} {
+		for n, o := 0, next[c]; o != nil && n < 64; n, o = n+1, next[o] {
+			in.put(o, unknown(o.v.t).withT(v.taint || deepTaint(o.v)))
+		}
+	}
 }
 
 func isMap(t types.Type) bool {
@@ -460,14 +592,27 @@ func (in *interp) assign(s *ast.AssignStmt, e *env) {
 		ops := map[token.Token]token.Token{token.ADD_ASSIGN: token.ADD, token.SUB_ASSIGN: token.SUB, token.MUL_ASSIGN: token.MUL,
 			token.QUO_ASSIGN: token.QUO, token.REM_ASSIGN: token.REM, token.AND_ASSIGN: token.AND, token.OR_ASSIGN: token.OR,
 			token.XOR_ASSIGN: token.XOR, token.SHL_ASSIGN: token.SHL, token.SHR_ASSIGN: token.SHR, token.AND_NOT_ASSIGN: token.AND_NOT}
-		a := in.eval(s.Lhs[0], e)
+		p := in.place(s.Lhs[0], e)
+		a := in.read(p, s.Lhs[0], e)
 		b := in.eval(s.Rhs[0], e)
-		in.store(in.addr(s.Lhs[0], e), in.binop(ops[s.Tok], a, b, in.typeOf(s.Lhs[0])), s.Lhs[0], e)
+		in.storeAt(p, in.binop(ops[s.Tok], a, b, in.typeOf(s.Lhs[0])), s.Lhs[0], e)
 		return
+	}
+	isVar := func(x ast.Expr) bool { _, ok := ast.Unparen(x).(*ast.Ident); return ok }
+	places := make([]place, len(s.Lhs))
+	for i, lhs := range s.Lhs { // calls run from left to right
+		if !isVar(lhs) && runsCode(in.info(), lhs) {
+			places[i] = in.place(lhs, e)
+		}
 	}
 	vals := in.evalList(s.Rhs, len(s.Lhs), e)
 	if len(vals) != len(s.Lhs) {
-		in.abort("assignment form")
+		in.abortForm("assignment form")
+	}
+	for i, lhs := range s.Lhs { // operands are read before anything is assigned
+		if !isVar(lhs) && !runsCode(in.info(), lhs) {
+			places[i] = in.place(lhs, e)
+		}
 	}
 	if len(s.Rhs) > 1 {
 		for i := range vals {
@@ -488,7 +633,10 @@ func (in *interp) assign(s *ast.AssignStmt, e *env) {
 				continue
 			}
 		}
-		in.store(in.addr(lhs, e), vals[i], lhs, e)
+		if isVar(lhs) {
+			places[i] = place{c: in.addr(lhs, e)}
+		}
+		in.storeAt(places[i], vals[i], lhs, e)
 	}
 }
 
@@ -526,7 +674,7 @@ func (in *interp) addr(x ast.Expr, e *env) *cell {
 		base := in.addr(x.X, e)
 		if base == nil {
 			base = &cell{in.eval(x.X, e)}
-			if base.v.k != kPtr && base.v.k != kStruct {
+			if base.v.k != kPtr && base.v.k != kStruct && base.v.k != kNil {
 				return nil
 			}
 		}
@@ -535,6 +683,9 @@ func (in *interp) addr(x ast.Expr, e *env) *cell {
 		v := in.eval(x.X, e)
 		if v.k == kPtr {
 			v = v.ref.(*cell).v
+		}
+		if v.k == kNil && in.typeOf(x.X) != nil && !isMap(in.typeOf(x.X)) {
+			panic(unwind{cPanic})
 		}
 		if s, ok := v.ref.(*sliceV); ok {
 			i, ok := in.eval(x.Index, e).asInt()
@@ -556,6 +707,9 @@ func (in *interp) addr(x ast.Expr, e *env) *cell {
 func (in *interp) walk(c *cell, path []int) *cell {
 	for _, i := range path {
 		v := c.v
+		if v.k == kT {
+			return c // the methods of what it embeds are its own
+		}
 		if v.k == kPtr {
 			v = v.ref.(*cell).v
 		}
@@ -591,7 +745,11 @@ func (in *interp) selector(x *ast.SelectorExpr, t types.Type, e *env) val {
 		r := in.receiver(x, sel, e)
 		return val{k: kFunc, t: t, ref: &funcV{fn: sel.Obj().(*types.Func), recv: &r}, taint: r.taint}
 	}
-	return val{k: kFunc, t: t, ref: &funcV{fn: sel.Obj().(*types.Func)}, nn: true}
+	f := sel.Obj().(*types.Func)
+	if len(sel.Index()) > 1 || !types.Identical(sel.Recv(), f.Type().(*types.Signature).Recv().Type()) {
+		return val{k: kUnknown, t: t, nn: true} // the receiver is adapted first
+	}
+	return val{k: kFunc, t: t, ref: &funcV{fn: f}, nn: true}
 }
 
 // receiver evaluates the receiver a method selection passes.
@@ -683,6 +841,9 @@ func (in *interp) index(x *ast.IndexExpr, t types.Type, e *env) val {
 	if v.k == kNil && isMap(v.t) {
 		return pair(zero(t).withT(taint), no)
 	}
+	if v.k == kNil && in.typeOf(x.X) != nil && !isMap(in.typeOf(x.X)) {
+		panic(unwind{cPanic}) // any index is out of range
+	}
 	if s, ok := v.asStr(); ok {
 		if n, ok := i.asInt(); ok {
 			if n < 0 || n >= len(s) {
@@ -720,19 +881,25 @@ func (in *interp) slice(x *ast.SliceExpr, t types.Type, e *env) val {
 		return unknown(t).withT(taint)
 	}
 	if v.k == kNil {
-		return v
+		for _, b := range []ast.Expr{x.Low, x.High, x.Max} {
+			if n, ok := at(b, 0); ok && n != 0 {
+				panic(unwind{cPanic})
+			}
+		}
+		return v.withT(taint)
 	}
 	if s, ok := v.ref.(*sliceV); ok {
 		lo, ok1 := at(x.Low, 0)
 		hi, ok2 := at(x.High, s.len)
-		if ok1 && ok2 {
-			if lo < 0 || hi > s.cap || lo > hi {
+		end, ok3 := at(x.Max, s.cap)
+		if ok1 && ok2 && ok3 {
+			if lo < 0 || lo > hi || hi > end && x.Max != nil || max(hi, end) > s.cap && !s.spare {
 				panic(unwind{cPanic})
 			}
-			if s.off+hi > len(s.a) {
+			if s.off+max(hi, end) > len(s.a) {
 				return unknown(t).withT(taint)
 			}
-			return val{k: kSlice, t: t, taint: taint, ref: &sliceV{a: s.a, off: s.off + lo, len: hi - lo, cap: s.cap - lo}}
+			return val{k: kSlice, t: t, taint: taint, ref: &sliceV{a: s.a, off: s.off + lo, len: hi - lo, cap: end - lo, spare: s.spare && x.Max == nil}}
 		}
 	}
 	return unknown(t).withT(taint)
@@ -788,6 +955,9 @@ func (in *interp) binop(op token.Token, a, b val, t types.Type) val {
 		}
 		return boolV(constant.Compare(a.c, op, b.c)).withT(taint)
 	case token.SHL, token.SHR:
+		if constant.Sign(b.c) < 0 {
+			panic(unwind{cPanic})
+		}
 		n, ok := constant.Uint64Val(constant.ToInt(b.c))
 		if !ok || n > 128 || a.c.Kind() != constant.Int {
 			return unknown(t).withT(taint)
@@ -823,6 +993,10 @@ func (in *interp) binop(op token.Token, a, b val, t types.Type) val {
 	}
 	if a.c.Kind() == constant.Bool {
 		return unknown(t).withT(taint)
+	}
+	if bt.Info()&types.IsFloat != 0 && (op == token.MUL || op == token.QUO) && constant.Sign(a.c)*constant.Sign(b.c) == 0 &&
+		constant.Sign(a.c)+constant.Sign(b.c) < 0 {
+		return unknown(t).withT(taint) // constants have no negative zero
 	}
 	return fit(constant.BinaryOp(a.c, op, b.c), t).withT(taint)
 }
@@ -1120,7 +1294,7 @@ func (in *interp) applyTo(c callee, args []val, x *ast.CallExpr, e *env) val {
 				if len(path) > 1 {
 					if b := in.walk(&cell{rv}, path[:len(path)-1]); b != nil {
 						rv = b.v
-						if _, p := m.Type().(*types.Signature).Recv().Type().(*types.Pointer); p && rv.k != kPtr && rv.k != kNil {
+						if _, p := m.Type().(*types.Signature).Recv().Type().(*types.Pointer); p && rv.k != kPtr && rv.k != kNil && rv.k != kT {
 							rv = val{k: kPtr, t: types.NewPointer(rv.t), ref: b}
 						}
 					} else {
@@ -1151,7 +1325,11 @@ func (in *interp) applyTo(c callee, args []val, x *ast.CallExpr, e *env) val {
 		}
 	}
 	id := funcID(fn)
-	in.callName = fn.FullName()
+	in.callName, in.callExpr, in.callEnv = fn.FullName(), x, e
+	if in.callName == "(*testing.M).Run" {
+		in.ran = true
+		panic(unwind{cStop})
+	}
 	if v, ok := in.native(fn, c.recv, args, t); ok {
 		return v
 	}
@@ -1167,6 +1345,7 @@ func (in *interp) applyTo(c callee, args []val, x *ast.CallExpr, e *env) val {
 		return tuple(in.invoke(n, n.u, n.decl.Type, n.decl.Recv, n.decl.Body, nil, recv, args, fn.Type().(*types.Signature)))
 	}
 	if n := in.g.fns[id]; n != nil { // assembly or linkname
+		in.lose(id, "code outside Go source")
 		return in.opaque(args, false, t, true)
 	}
 	taint := false
@@ -1190,6 +1369,7 @@ func (in *interp) callFunc(f val, args ...val) (v val, ok bool) {
 		r, ok = in.callFuncTo(f, args)
 		return r
 	})
+	in.answered = in.answered || deepTaint(v)
 	return v, ok
 }
 
@@ -1214,7 +1394,9 @@ func (in *interp) callFuncTo(f val, args []val) (val, bool) {
 func (in *interp) callMethod(f *types.Func, recv *val, args []val) (val, bool) {
 	sig := f.Type().(*types.Signature)
 	if n := in.g.fns[funcID(f)]; n != nil && n.decl.Body != nil {
-		return tuple(in.invoke(n, n.u, n.decl.Type, n.decl.Recv, n.decl.Body, nil, recv, args, sig)), true
+		v := tuple(in.invoke(n, n.u, n.decl.Type, n.decl.Recv, n.decl.Body, nil, recv, args, sig))
+		in.answered = in.answered || deepTaint(v)
+		return v, true
 	}
 	var t types.Type = sig.Results()
 	if sig.Results().Len() == 1 {
@@ -1327,6 +1509,7 @@ func (in *interp) opaque(args []val, taint bool, t types.Type, effects bool) val
 		}
 	}
 	if effects {
+		in.effect(in.callName)
 		if taint || in.tctl > 0 {
 			in.leak = true
 		}
@@ -1355,6 +1538,17 @@ func (in *interp) opaque(args []val, taint bool, t types.Type, effects bool) val
 	return unknown(t).withT(taint)
 }
 
+// effect notes something done outside the values the walk keeps. A walk with
+// the old behaviour that does other things may be told apart by what they do.
+func (in *interp) effect(what string) {
+	if in.quiet > 0 || strings.HasPrefix(what, "log.") {
+		return
+	}
+	h := fnv.New64a()
+	fmt.Fprint(h, in.effects, what)
+	in.effects = h.Sum64()
+}
+
 // escape hands a value to code the evaluator cannot see: what it points to
 // may change, and functions in it may be called with anything.
 func (in *interp) escape(v val) {
@@ -1366,6 +1560,9 @@ func (in *interp) escape(v val) {
 		in.reflected = append(in.reflected, v)
 	}
 	seen := map[any]bool{}
+	if strings.Contains(name, "nmarshal") || strings.Contains(name, "Decode") || strings.Contains(name, "Scan") {
+		in.escapeType(v.t, map[types.Type]bool{}) // a decoder makes the parts it fills in
+	}
 	var walk func(v val, top bool, depth int)
 	walk = func(v val, top bool, depth int) {
 		work++
@@ -1384,6 +1581,8 @@ func (in *interp) escape(v val) {
 			in.escapeType(v.t, map[types.Type]bool{})
 		}
 		switch r := v.ref.(type) {
+		case stdoutV:
+			in.set(in.stdout, unknown(types.Typ[types.String]).withT(in.stdout.v.taint))
 		case *encV:
 			walk(r.w, false, depth+1)
 		case *ctxV:
@@ -1421,6 +1620,7 @@ func (in *interp) escape(v val) {
 		case *mapV:
 			if md, ok := r.c.v.ref.(*mapData); ok {
 				for _, k := range md.keys {
+					walk(md.m[k][0], false, depth+1)
 					walk(md.m[k][1], false, depth+1)
 				}
 			}
@@ -1587,7 +1787,12 @@ func (in *interp) loseFunc(v val) {
 	for i := 0; sig != nil && i < sig.Params().Len(); i++ {
 		args = append(args, unknown(sig.Params().At(i).Type()))
 	}
-	mark := in.mark()
+	mark, hits := in.mark(), in.hits
+	defer func() {
+		if in.hits != hits {
+			in.leak = true // unseen code gets the result, or the panic
+		}
+	}()
 	in.branch(false, func() ctl {
 		var rs []val
 		if f.lit != nil {
@@ -1613,6 +1818,14 @@ func (in *interp) loseFunc(v val) {
 }
 
 func (in *interp) invoke(own *fn, u *unit, ft *ast.FuncType, recvL *ast.FieldList, body *ast.BlockStmt, up *env, recv *val, args []val, sig *types.Signature) []val {
+	if st := in.override; st != nil && st.kind == siteBody && own == st.owner && body == own.decl.Body {
+		in.hits++
+		lit := st.node.(*ast.FuncLit)
+		ft, body, recvL = lit.Type, lit.Body, nil
+		if recv != nil {
+			args = append([]val{*recv}, args...)
+		}
+	}
 	in.depth++
 	deferring := in.deferring
 	if in.depth > 120 {
@@ -1671,7 +1884,12 @@ func (in *interp) invoke(own *fn, u *unit, ft *ast.FuncType, recvL *ast.FieldLis
 			in.set(r, fr.ret[i])
 		}
 	}
+	recov, panicV, recDepth := in.recov, in.panicV, in.recDepth
+	if in.ran {
+		fr.defers = nil // the tests run first
+	}
 	for i := len(fr.defers) - 1; i >= 0; i-- {
+		in.recDepth = in.depth + 1
 		d := fr.defers[i]
 		in.recov = false
 		if c != cPanic {
@@ -1688,6 +1906,10 @@ func (in *interp) invoke(own *fn, u *unit, ft *ast.FuncType, recvL *ast.FieldLis
 			}
 		}
 		in.recov = false
+	}
+	in.recov, in.recDepth = recov, recDepth
+	if c != cPanic {
+		in.panicV = panicV
 	}
 	if named && c == cReturn {
 		for i, r := range fr.results {
@@ -1747,8 +1969,25 @@ func (in *interp) conversion(v val, t types.Type) val {
 	if v.k == kUnknown {
 		return unknown(t).withT(v.taint)
 	}
+	if _, ok := types.Unalias(t).(*types.TypeParam); ok {
+		return unknown(t).withT(deepTaint(v)) // which conversion this is depends on the instance
+	}
 	if types.IsInterface(t) {
 		return in.convert(v, t)
+	}
+	if s, ok := v.ref.(*sliceV); ok {
+		_, from := arrayOf(v.t)
+		if to, ok := arrayOf(t); ok && !from {
+			if int64(s.len) < to.Len() {
+				panic(unwind{cPanic})
+			}
+			v.t, v.ref = t, &sliceV{a: s.a, off: s.off, len: int(to.Len()), cap: int(to.Len())}
+			return copyVal(v)
+		}
+		if _, ok := t.Underlying().(*types.Pointer); ok {
+			in.escape(v)
+			return val{k: kUnknown, t: t, nn: s.len > 0, taint: deepTaint(v)}
+		}
 	}
 	switch u := t.Underlying().(type) {
 	case *types.Basic:
@@ -1803,7 +2042,7 @@ func (in *interp) conversion(v val, t types.Type) val {
 					add(int64(r))
 				}
 			}
-			out.len, out.cap = len(out.a), len(out.a)
+			out.len, out.cap, out.spare = len(out.a), len(out.a), true
 			return val{k: kSlice, t: t, ref: out, taint: v.taint}
 		}
 	}
