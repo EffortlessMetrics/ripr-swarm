@@ -391,11 +391,12 @@ pub(super) fn only_body_free_members_read(
     root: &Path,
 ) -> Option<String> {
     let text_of = |file: &Path| sources.get(file).map(String::as_str);
-    // `JSON` matters only to a body that is written with it.
+    // `JSON` matters only to a body that is written with it, which
+    // `Response.json(..)` does by calling `JSON.stringify`.
     let writes_json = owner
         .source_text
         .as_deref()
-        .is_none_or(|source| source.contains("JSON"));
+        .is_none_or(|source| source.contains("JSON") || source.contains("json"));
     let globals_hold = |source: &str| {
         names_the_global_response(source) && (!writes_json || only_calls_the_global_json(source))
     };
@@ -505,8 +506,15 @@ fn only_calls_the_global_json(source: &str) -> bool {
         else {
             return false;
         };
-        let rest = rest.trim_start();
-        !rest.starts_with('=') || rest.starts_with("==")
+        // Only a call, a comparison or the end of an expression follows a
+        // read. `as any) =`, `||=` and `] =` follow a write.
+        let next = rest.trim_start();
+        let closed = next.trim_start_matches([')', ']', '}', ' ']);
+        let read = next.is_empty()
+            || rest.starts_with(['\n', '\r'])
+            || next.starts_with(['(', '<', ')', ']', '}', ',', ';', '=']);
+        read && (!closed.starts_with('=') || closed.starts_with("=="))
+            && !before.trim_end().ends_with("delete")
     })
 }
 

@@ -346,6 +346,10 @@ fn a_replaced_json_keeps_the_reading() -> Result<(), String> {
         format!("{status}\n  expect(JSON.parse('[1]').map(JSON.stringify)).toEqual(['1']);");
     let own = format!("import {{ JSON }} from './j'; {LOAD}");
     let format_name = ("src/format.ts", "export const format = 'JSON';\n");
+    let cast = (
+        "test/setup.ts",
+        "(JSON.stringify as any) = () => { throw 1; };\n",
+    );
     let patched = ("test/setup.ts", "JSON.stringify = () => { throw 1; };\n");
     let stubbed = (
         "test/setup.ts",
@@ -356,10 +360,17 @@ fn a_replaced_json_keeps_the_reading() -> Result<(), String> {
         (LOAD, assigned.as_str(), format_name, "exposed"),
         (own.as_str(), status, format_name, "exposed"),
         (LOAD, status, patched, "exposed"),
+        (LOAD, status, cast, "exposed"),
         (LOAD, status, stubbed, "exposed"),
     ] {
         let (class, missing) = reading_beside(open, &old, &new, assertion, &[file])?;
         assert_eq!(class, expected, "{open} {assertion} {file:?}: {missing}");
+    }
+    // `Response.json` calls `JSON.stringify` itself.
+    let line = |by: &str| format!("return Response.json({{ total: n * {by} }});");
+    for (file, expected) in [(format_name, "weakly_exposed"), (patched, "exposed")] {
+        let (class, missing) = reading_beside(LOAD, &line("2"), &line("3"), status, &[file])?;
+        assert_eq!(class, expected, "Response.json {file:?}: {missing}");
     }
     Ok(())
 }

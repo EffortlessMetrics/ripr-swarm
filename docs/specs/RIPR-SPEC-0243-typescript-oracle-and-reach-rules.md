@@ -4351,23 +4351,26 @@ body. All of this must be read:
    and its `status` is absent or a number from 200 to 599 other than 204, 205
    and 304, which refuse a body;
 3. both bodies consist of literals, names, members, operators, array and object
-   literals and `JSON.stringify(..)`, built in the same way. They differ only in
-   the values of literals, in property names, and between operators that throw
-   on the same operands (`*` and `-`; `<`, `<=`, `>` and `>=`; an equality and
-   its negation). The operands of a conditional or logical expression that may
-   be left out are literals, and where the result is an operand of another
-   operator, they have one type or a name alone makes the choice;
+   literals and `JSON.stringify(..)`, built in the same way. They differ only
+   in the values of literals, in property names, and between operators that
+   throw on the same operands (`*` and `-`; `<`, `<=`, `>` and `>=`; an
+   equality and its negation). The operands of a conditional or logical
+   expression that may be left out are literals, and where the result is an
+   operand of another operator, they have one type or a name alone makes the
+   choice;
 4. `Response` is the global in the owner's file and in the related test files,
    and other sources use it only as a type, a constructor or for its static
-   methods. When the owner writes its body with `JSON`, every source uses that
-   name only for `JSON.stringify` and `JSON.parse` and assigns neither. No source takes every export of the owner's module, or of a module
-   that re-exports the owner by name (`export { load } from "./m"`), at once in
-   a form the scan recognises (`import * as`, `export *`, `require`,
-   `import(..)`, `importActual`, `import.meta.glob`), whether by its path, by
-   the name of its package or by an alias without a slash (`#api`, `$lib`). A
-   file the scan does not read (a setup
-   file inside a package, a test under `build/`) and a module path computed at
-   run time are not covered;
+   methods. When the owner writes its body with `JSON.stringify` or
+   `Response.json`, every source uses the name `JSON` only to read
+   `JSON.stringify` and `JSON.parse`; a type member or an enum entry of that
+   name keeps the reading too. No source takes every export of the owner's
+   module, or of a module that re-exports the owner by name
+   (`export { load } from "./m"`), at once in a form the scan recognises
+   (`import * as`, `export *`, `require`, `import(..)`, `importActual`,
+   `import.meta.glob`), whether by its path, by the name of its package or by
+   an alias without a slash (`#api`, `$lib`). A file the scan does not read (a
+   setup file inside a package, a test under `build/`) and a module path
+   computed at run time are not covered;
 5. every use of the owner in the workspace is an assertion that compares
    `status`, `ok`, `statusText`, `redirected`, `type`, `url` or
    `headers.get("<name>")` of its result: directly, through `await`, or through
