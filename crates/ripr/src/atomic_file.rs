@@ -376,6 +376,52 @@ pub(crate) fn ensure_path_within_root(
     Ok(())
 }
 
+/// The regular file a report path under `root` names, for a reader that
+/// prints or summarizes what it finds. The analyzed checkout supplies these
+/// paths, so a link at the file itself, or a parent link that resolves outside
+/// the root, is refused: following it would print a file from elsewhere on the
+/// machine (#17514). `Ok(None)` means no regular file is there. `Err` is a
+/// one-line reason that never quotes file content.
+pub(crate) fn contained_report_file(
+    root: &Path,
+    relative: &str,
+) -> Result<Option<std::path::PathBuf>, &'static str> {
+    let path = root.join(relative);
+    let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+        return Ok(None);
+    };
+    if metadata.file_type().is_symlink() {
+        return Err("it is a link; delete it, or replace it with a regular file");
+    }
+    let (Ok(root), Ok(path)) = (root.canonicalize(), path.canonicalize()) else {
+        return Err(
+            "its location cannot be resolved; check that its parent directories are readable",
+        );
+    };
+    if !path.starts_with(&root) {
+        return Err(OUTSIDE_REPORT_DIRECTORY);
+    }
+    Ok(path.is_file().then_some(path))
+}
+
+/// [`contained_report_file`] for a directory the reader lists or looks for.
+/// A link that stays inside the root is followed; one that leaves it is
+/// refused before anything below it is listed.
+pub(crate) fn contained_report_directory(
+    root: &Path,
+    relative: &str,
+) -> Result<Option<std::path::PathBuf>, &'static str> {
+    let (Ok(root), Ok(path)) = (root.canonicalize(), root.join(relative).canonicalize()) else {
+        return Ok(None);
+    };
+    if !path.starts_with(&root) {
+        return Err(OUTSIDE_REPORT_DIRECTORY);
+    }
+    Ok(path.is_dir().then_some(path))
+}
+
+const OUTSIDE_REPORT_DIRECTORY: &str = "its report directory resolves outside the project; rerun with `target/ripr` as a regular directory inside the repository";
+
 /// Grace before treating a cache staging file as abandoned. A stalled writer
 /// older than this may lose staging and fail its best-effort publication.
 const STALE_TEMP_GRACE: std::time::Duration = std::time::Duration::from_mins(10);

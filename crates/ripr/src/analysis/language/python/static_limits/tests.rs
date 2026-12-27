@@ -50,6 +50,7 @@ pub(in crate::analysis::language::python) fn owner_with(
         used_otherwise: false,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
+        same_class_dispatch: Vec::new(),
         module_callees: Vec::new(),
         opaque_callees: Vec::new(),
         opaque_decorator: None,
