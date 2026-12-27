@@ -825,3 +825,51 @@ fn a_caller_no_test_runs_is_no_reason_to_keep_credit() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// #22003 for a method: the instance runs it, so the uses of the instance
+/// decide, not the class that made it.
+#[test]
+fn a_method_is_run_where_its_instance_is_used() -> Result<(), String> {
+    const ADD: Edit = Edit {
+        source: "export class Cart {\n  total = 0;\n  add(n: number): number {\n    this.total += @@;\n    return this.total;\n  }\n}\n",
+        old: "n",
+        new: "n * 2",
+    };
+    let hook = "let cart: Cart;\nbeforeEach(() => { cart = new Cart(); });\nit(\"a\", () => { expect(cart.add(0)).toBe(0); });\n";
+    let local = "it(\"a\", () => { const cart = new Cart(); expect(cart.add(0)).toBe(0); });\n";
+    let check = "const check = expect;\n";
+    for (name, tests, expected) in [
+        ("one local instance", local.to_string(), "weakly_exposed"),
+        ("one instance of a hook", hook.to_string(), "weakly_exposed"),
+        (
+            "a check of another instance",
+            format!(
+                "{check}{local}it(\"b\", () => {{ const c = new Cart(); check(c.add(5)).toBe(5); }});\n"
+            ),
+            "exposed",
+        ),
+        (
+            "a statement on the instance of a hook",
+            format!(
+                "{check}{hook}it(\"b\", () => {{ cart.add(5); check(cart.total).toBe(5); }});\n"
+            ),
+            "exposed",
+        ),
+        (
+            "an instance of a subclass",
+            format!(
+                "{check}{local}class Big extends Cart {{}}\nit(\"b\", () => {{ const c = new Big(); check(c.add(5)).toBe(5); }});\n"
+            ),
+            "exposed",
+        ),
+    ] {
+        let test = format!(
+            "import {{ beforeEach, expect, it }} from \"vitest\";\nimport {{ Cart }} from \"./m\";\n{tests}"
+        );
+        let class = class_beside(&ADD, &test, &[]).map_err(|error| format!("{name}: {error}"))?;
+        if class != expected {
+            return Err(format!("{name}: {class}"));
+        }
+    }
+    Ok(())
+}

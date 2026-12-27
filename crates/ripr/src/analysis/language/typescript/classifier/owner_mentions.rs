@@ -275,6 +275,9 @@ fn held(code: &str, start: usize, end: usize) -> Held {
     {
         return Held::Dropped;
     }
+    if before.ends_with(':') && declares_without_a_value(statement_of(before).1) {
+        return Held::Dropped;
+    }
     if !is_called(after) {
         // `const g = f`: a later `g(5)` runs the owner under another name.
         return Held::Nowhere;
@@ -311,6 +314,15 @@ fn held(code: &str, start: usize, end: usize) -> Held {
     } else {
         Held::Nowhere
     }
+}
+
+/// `let cart:` before a type, with no value yet.
+fn declares_without_a_value(statement: &str) -> bool {
+    let statement = statement.trim_start();
+    ["let ", "const ", "var "]
+        .iter()
+        .any(|keyword| statement.starts_with(keyword))
+        && !statement.contains(['=', '{', '('])
 }
 
 /// Whether nothing takes the value of the call that `after` starts with, other

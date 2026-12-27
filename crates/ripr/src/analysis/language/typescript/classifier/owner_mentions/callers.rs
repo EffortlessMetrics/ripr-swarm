@@ -434,7 +434,7 @@ impl HandedFile {
             found.extend(after.strip_prefix(':').and_then(first_word));
             return;
         }
-        if ["function", "const", "let", "var", "typeof"]
+        if ["function", "class", "const", "let", "var", "typeof"]
             .iter()
             .any(|keyword| before.ends_with(keyword))
         {
