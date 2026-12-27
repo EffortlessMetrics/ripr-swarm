@@ -18,6 +18,9 @@ use super::{declares_constant, parent_glob_may_rebind};
 /// module, which may bring in any name. An unread file, or one whose item
 /// macros may declare a constant, counts as well.
 ///
+/// A CamelCase segment the workspace gives a module (`mod Consts`, listed in
+/// `module_names`) is no type (#20056).
+///
 /// `None` is the prelude's variant; a glob or an item macro bringing in a
 /// constant of that name is not read as one, so only an explicit
 /// declaration or import of `None` demotes it.
@@ -25,6 +28,7 @@ pub(super) fn bare_name_may_be_constant(
     owner_source: Option<&str>,
     name: &str,
     macro_may_declare: bool,
+    module_names: &std::collections::BTreeSet<String>,
 ) -> bool {
     let prelude = name == "None";
     let Some(source) = owner_source else {
@@ -37,7 +41,9 @@ pub(super) fn bare_name_may_be_constant(
     let rebinds = imports.iter().any(|import| {
         let mut segments = import.path.rsplit("::");
         let last = segments.next().unwrap_or("");
-        let from_type = segments.next().is_some_and(names_a_type);
+        let from_type = segments
+            .next()
+            .is_some_and(|segment| names_a_type(segment) && !module_names.contains(segment));
         match &import.alias {
             Some(alias) => alias == name,
             None if last == "*" => !prelude && !from_type && import.path != "super::*",
