@@ -754,6 +754,52 @@ fn rerun_replaces_packet_files_without_rewriting_them_in_place() -> Result<(), S
     Ok(())
 }
 
+/// #17514: the diff's directory is judged, not the file. The write replaces a
+/// link at the file's own name, so the linked file keeps its text.
+#[cfg(unix)]
+#[test]
+fn a_linked_diff_file_is_replaced_and_its_target_is_kept() -> Result<(), String> {
+    let repo = temp_repo("ripr-pr-evidence-linked-diff")?;
+    run_git(&repo, &["init"])?;
+    run_git(&repo, &["config", "user.email", "ripr-pr@example.invalid"])?;
+    run_git(&repo, &["config", "user.name", "RIPR PR Test"])?;
+    write_repo_file(&repo, "README.md", "# sample\n")?;
+    run_git(&repo, &["add", "."])?;
+    run_git(&repo, &["commit", "--no-gpg-sign", "-m", "initial"])?;
+    write_repo_file(&repo, "src/lib.rs", "pub fn value() -> u8 { 1 }\n")?;
+    run_git(&repo, &["add", "."])?;
+    run_git(&repo, &["commit", "--no-gpg-sign", "-m", "add rust"])?;
+    let outside = repo.with_extension("outside.diff");
+    fs::write(&outside, "keep\n").map_err(|err| format!("write target: {err}"))?;
+    let diff = repo.join(PR_DIFF);
+    fs::create_dir_all(diff.parent().ok_or("no parent")?)
+        .map_err(|err| format!("create diff directory: {err}"))?;
+    std::os::unix::fs::symlink(&outside, &diff).map_err(|err| format!("link: {err}"))?;
+
+    let options = PrEvidenceOptions {
+        base: "HEAD~1".to_string(),
+        head: "HEAD".to_string(),
+        ..options()
+    };
+    // The runner is reached only once the diff is written.
+    let result = write_pr_evidence_with_runner(&repo, &options, |_repo, _options| {
+        Err("runner reached".to_string())
+    });
+    match result {
+        Err(error) if error.contains("runner reached") => {}
+        other => return Err(format!("expected the runner's error, got {other:?}")),
+    }
+    let metadata = fs::symlink_metadata(&diff).map_err(|err| format!("stat diff: {err}"))?;
+    assert!(metadata.is_file(), "the link was not replaced");
+    let written = fs::read_to_string(&diff).map_err(|err| format!("read diff: {err}"))?;
+    assert!(written.contains("value() -> u8 { 1 }"), "{written}");
+    let kept = fs::read_to_string(&outside).map_err(|err| format!("read target: {err}"))?;
+    assert_eq!(kept, "keep\n");
+
+    fs::remove_file(&outside).map_err(|err| format!("cleanup: {err}"))?;
+    fs::remove_dir_all(&repo).map_err(|err| format!("cleanup {}: {err}", repo.display()))
+}
+
 #[test]
 fn write_and_check_packet_in_git_repo() -> Result<(), String> {
     let repo = temp_repo("ripr-pr-evidence-packet")?;
