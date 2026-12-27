@@ -2,8 +2,12 @@
 //!
 //! `check` (`Start here`, the `Hidden` rows, the findings kept under the JSON
 //! byte budget), the editor, `pilot`, `agent brief` and the pull request
-//! comments all lead with the same kind of gap: a line `ripr` finds no test
-//! path to, when it also names no limit that could explain the missing path.
+//! comments rank one kind of gap first: a line `ripr` finds no test path to,
+//! when the finding also names no limit that could explain the missing path.
+//! The surfaces can still name different lines in one change. `pilot` ranks a
+//! gap with a repair route first, and the comments a card a reader can act on;
+//! this order decides inside those groups. `--format agent` keeps its own split
+//! into gaps and limits and lists such a line as a limit.
 //!
 //! The rule is measured. Changed lines of released Rust crates were edited one
 //! at a time and the crates' own tests were run. Such a line is a real gap far
@@ -32,9 +36,10 @@ pub(crate) fn is_unexplained_no_path(finding: &Finding) -> bool {
 }
 
 /// The same order for the seam classes that name a gap, lowest first. `None`
-/// for every class that does not. `pilot` and `agent brief` withhold a seam
-/// with a named limit before they rank, so `Ungripped` here is the seam form of
-/// [`is_unexplained_no_path`].
+/// for every class that does not. `pilot` and `agent brief` withhold the seams
+/// they read as limited before they rank, so `Ungripped` here is the closest
+/// seam form of [`is_unexplained_no_path`]. A limit that only the finding
+/// carries is not visible to them.
 pub(crate) fn seam_gap_lead_rank(class: SeamGripClass) -> Option<u8> {
     match class {
         SeamGripClass::Ungripped => Some(0),

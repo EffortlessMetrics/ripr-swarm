@@ -2070,8 +2070,8 @@ fn start_here_does_not_rank_a_name_token_link_as_a_related_test() {
 }
 
 /// #21212: a line with no test path and no named limit leads a routed weak
-/// gap with better evidence. Each condition is needed: with a named limit, in
-/// a preview language or as a base-side row the weak gap keeps the lead.
+/// gap with better evidence. With a named limit, among preview findings or as a
+/// base-side row the weak gap keeps the lead.
 #[test]
 fn start_here_leads_with_an_unexplained_no_path_line() {
     let mut weak = finding_at(
@@ -2088,11 +2088,12 @@ fn start_here_leads_with_an_unexplained_no_path_line() {
         ExposureClass::NoStaticPath,
     );
     no_path.confidence = 0.3;
-    let selected = |no_path: &Finding| {
+    let selected_over = |weak: &Finding, no_path: &Finding| {
         let output = test_output(vec![weak.clone(), no_path.clone()]);
         let triage = select_human_triage(&output, &RiprConfig::default());
         triage.selected.map(|finding| finding.id.clone())
     };
+    let selected = |no_path: &Finding| selected_over(&weak, no_path);
     assert_eq!(selected(&no_path).as_deref(), Some("finding:no-path"));
     let rendered = |finding: &Finding| {
         let output = test_output(vec![finding.clone()]);
@@ -2121,10 +2122,70 @@ fn start_here_leads_with_an_unexplained_no_path_line() {
     base_side.source_currentness = SourceCurrentness::BaseDeleted;
     assert_eq!(selected(&base_side).as_deref(), Some("finding:weak"));
 
-    let mut preview = no_path;
-    preview.language = Some(LanguageId::Python);
-    preview.language_status = Some(LanguageStatus::Preview);
-    assert_eq!(selected(&preview).as_deref(), Some("finding:weak"));
+    // Both rows are preview findings, so the preview key cannot decide.
+    let preview = |finding: &Finding| {
+        let mut finding = finding.clone();
+        finding.language = Some(LanguageId::TypeScript);
+        finding.language_status = Some(LanguageStatus::Preview);
+        finding
+    };
+    assert_eq!(
+        selected_over(&preview(&weak), &preview(&no_path)).as_deref(),
+        Some("finding:weak")
+    );
+}
+
+/// #21212: the order of two rows does not turn a run that holds a gap into a
+/// limited one, and a failed part of the analysis keeps the undecided words.
+#[test]
+fn an_unexplained_no_path_lead_keeps_the_run_state_and_yields_to_a_failed_analysis()
+-> Result<(), String> {
+    use crate::analysis_outcome::AnalysisOutcomeKind::{
+        CompleteWithFindings, PartialWithLimitations,
+    };
+    let no_path = finding_at(
+        "finding:no-path",
+        "src/z_provider.rs",
+        ExposureClass::NoStaticPath,
+    );
+    let other = |class| finding_at("finding:other", "src/a_analysis.rs", class);
+    let run = |kind, other: Finding| -> Result<_, String> {
+        let output =
+            crate::output::human::agent_tests::outcome_output(kind, vec![other, no_path.clone()])?;
+        let triage = select_human_triage(&output, &RiprConfig::default());
+        assert_eq!(
+            triage.selected.map(|finding| finding.id.as_str()),
+            Some("finding:no-path")
+        );
+        let mut out = String::new();
+        render_human_triage(
+            &mut out,
+            &triage,
+            &output,
+            &RiprConfig::default(),
+            None,
+            CheckDiffProvenance::CommittedHistory,
+        );
+        Ok((triage.state, out))
+    };
+    let possible = "State: a possible test gap (no test path found)";
+    let action = "Safe next action: look at the reason below and the existing tests";
+
+    let (state, out) = run(CompleteWithFindings, other(ExposureClass::WeaklyExposed))?;
+    assert_eq!(state, HumanTriageState::TopGap);
+    assert!(out.contains(possible) && out.contains(action), "{out}");
+
+    let (state, out) = run(CompleteWithFindings, other(ExposureClass::StaticUnknown))?;
+    assert_eq!(state, HumanTriageState::StaticLimited);
+    assert!(out.contains(possible) && out.contains(action), "{out}");
+
+    let (_, out) = run(PartialWithLimitations, other(ExposureClass::WeaklyExposed))?;
+    assert!(!out.contains(possible), "{out}");
+    assert!(
+        out.contains("State: ripr cannot tell from reading the code"),
+        "{out}"
+    );
+    Ok(())
 }
 
 /// #14266 item 2: static-limited findings share one tier, so the
@@ -3339,10 +3400,7 @@ fn start_here_ranks_untied_strong_oracle_behind_other_weak_gaps() {
 
     let mut no_path = finding_at("finding:no-path", "src/0.rs", ExposureClass::NoStaticPath);
     no_path.static_limit_kind = Some(StaticLimitKind::RustTransitiveReachUnresolved);
-    let (id, _) = selected(vec![
-        no_path,
-        untied(),
-    ]);
+    let (id, _) = selected(vec![no_path, untied()]);
     assert_eq!(id.as_deref(), Some("finding:untied"));
 
     let (id, state) = selected(vec![

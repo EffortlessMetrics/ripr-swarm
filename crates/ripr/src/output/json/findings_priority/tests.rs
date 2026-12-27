@@ -1,5 +1,8 @@
 use super::priority_order;
-use crate::domain::{ExposureClass, Finding, StaticLimitKind, UNTIED_STRONG_ORACLE_PREFIX};
+use crate::domain::{
+    ExposureClass, Finding, LanguageStatus, SourceCurrentness, StaticLimitKind,
+    UNTIED_STRONG_ORACLE_PREFIX,
+};
 
 fn finding(id: &str, class: ExposureClass, untied: bool) -> Result<Finding, String> {
     let mut finding = crate::mcp::gaps::test_finding()?;
@@ -50,6 +53,32 @@ fn untied_strong_oracle_ranks_behind_other_weak_findings() -> Result<(), String>
             "exposed",
             "exposed-marked"
         ]
+    );
+    Ok(())
+}
+
+/// #21212: the lead belongs to stable, candidate-current findings only.
+#[test]
+fn preview_and_base_side_no_path_findings_do_not_lead() -> Result<(), String> {
+    let pair = |change: fn(&mut Finding)| -> Result<Vec<usize>, String> {
+        let mut findings = [
+            finding("no-path", ExposureClass::NoStaticPath, false)?,
+            finding("weak", ExposureClass::WeaklyExposed, false)?,
+        ];
+        for finding in &mut findings {
+            finding.static_limit_kind = None;
+            change(finding);
+        }
+        Ok(priority_order(&findings))
+    };
+    assert_eq!(pair(|_| {})?, [0, 1]);
+    assert_eq!(
+        pair(|finding| finding.language_status = Some(LanguageStatus::Preview))?,
+        [1, 0]
+    );
+    assert_eq!(
+        pair(|finding| finding.source_currentness = SourceCurrentness::BaseDeleted)?,
+        [1, 0]
     );
     Ok(())
 }

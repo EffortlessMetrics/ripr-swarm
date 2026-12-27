@@ -159,7 +159,8 @@ pointer names languages that are off, one line names each of them
 off language a single `[languages] enabled = [...]` block after all notes
 enables every one of them (#15288). A limitation from an enabled adapter
 whose run was unavailable or invalid keeps its own pointer line. The static-limited `State:` line reads `ripr cannot tell from reading
-the code whether tests would notice this`, and the internal noun "observable
+the code whether tests would notice this` (for a missing path without a named
+limit see #21212 below), and the internal noun "observable
 sink" never appears (`something a test can check (a return value or side
 effect)`). The canonical gap id is labelled `Gap ID (for scripts)`; because the id
 embeds a slug of the changed expression, the human and GitHub renderings cap
@@ -425,8 +426,12 @@ render show a configured `warning` for it as `note` (a configured `off`,
 digest's `State:` line reads `a possible test gap (test reach not confirmed)`. The `top_gap` state id and the next action are
 unchanged. When the selected finding is a Rust `no_static_path` line without a
 named limit, the line reads `a possible test gap (no test path found)` instead
-of "ripr cannot tell"; the `static_limited` state id, the class and the next
-action are unchanged (#21212). The first-run Evidence legend, explicit `--legend` and the
+of "ripr cannot tell" (#21212). Three cases keep other words: a function nothing
+in the workspace calls (`a test gap to inspect or repair`), a workspace without
+Rust tests, and a run in which part of the analysis failed or timed out, which
+keeps "ripr cannot tell". The class is unchanged. The state id stays `static_limited` when
+such a line is the only candidate, and `top_gap` when it leads ahead of a gap
+that would otherwise be selected. The first-run Evidence legend, explicit `--legend` and the
 `--format human-full` `Terms:` line describe both reached buckets as linked
 to a test, and say both can rest on a test link ripr could not confirm, with
 the reach stage saying which. Class, counts, JSON, SARIF, GitHub annotations,
@@ -453,7 +458,8 @@ ranks them behind every other `weakly_exposed` or `reachable_unrevealed` gap of
 the same file role and preview tier (those keys still lead, and a marked
 finding's own repair route does not lift it) and ahead of `no_static_path`, the
 unknown classes and `exposed`, and the check-JSON budget and the `Hidden:`
-window use the same order. They stay ahead of `no_static_path` and the unknowns
+window use the same order. (A Rust `no_static_path` finding without a named limit
+leads both, #21212.) They stay ahead of `no_static_path` and the unknowns
 because a TypeScript `no_static_path` reading often named a gap the tests did
 cover on the Stryker corpus, and an unknown names an analyzer limitation with no
 repair route. Class, counts, the JSON `severity` field and gate decisions are
@@ -609,7 +615,15 @@ of its file role (#21212, `output::gap_order::is_unexplained_no_path`) in
 `Start here`, the editor's shared lead, the hidden rows, the findings kept under
 the JSON byte budget and the canonical next action. `ripr pilot`, the agent
 brief and the pull request comments apply the seam form: they withhold seams
-with a named limit, then rank `ungripped` first (RIPR-SPEC-0237).
+they read as limited, then rank `ungripped` first (RIPR-SPEC-0237).
+
+The surfaces can still lead with different lines in one change. `ripr pilot`
+ranks a gap with a repair route first and the pull request comments an
+actionable card first; the rule orders the gaps inside those groups.
+`--format agent` still lists such a line under `limits=`, not as a gap, so its
+`next=` can name another line. When the line leads ahead of a gap with a
+guided start, `Start here` does not print that start; `ripr repair` and
+`ripr pilot` still offer it.
 
 The rule is measured. Changed lines of published releases were edited one at a
 time and each package's own tests were run; a line is a real gap when the tests
@@ -1637,9 +1651,8 @@ when no missing discriminator is named, and it suppresses the all-limited
 scores the same shape as a gap. Since #14919 the human check triage and the
 JSON canonical next action read the same predicate: `triage::is_static_limited`
 is false for such a finding, so `Start here` selects it with
-`State: a test gap to inspect or repair`, it ranks by class among the gaps
-(behind every gap whose repair route prints, since the repair gate still
-offers it no start), and the
+`State: a test gap to inspect or repair`, it leads the other gaps as an
+unexplained missing path (#21212), and the
 JSON `canonical_next_action` stops on `top_gap` instead of `static_limited`.
 Every other `no_static_path`, unknown or static-limited finding stays
 a fail-closed limit: an owner some code calls on a path ripr cannot trace may
@@ -1934,6 +1947,8 @@ owner and nothing else; it adds no verdict.
 - `crates/ripr/src/output/human/triage/tests.rs::check_adapter_alternates_follow_the_shared_priority_not_report_order`
 - `crates/ripr/src/output/human/triage/tests.rs::start_here_does_not_rank_an_unprintable_route_as_a_repair_route`
 - `crates/ripr/src/output/human/triage/tests.rs::start_here_leads_with_an_unexplained_no_path_line` (#21212)
+- `crates/ripr/src/output/human/triage/tests.rs::an_unexplained_no_path_lead_keeps_the_run_state_and_yields_to_a_failed_analysis` (#21212)
+- `crates/ripr/src/output/json/findings_priority/tests.rs::preview_and_base_side_no_path_findings_do_not_lead` (#21212)
 - `crates/ripr/src/output/human/triage/tests.rs::start_here_orders_static_limited_findings_by_evidence_not_class`
 - `crates/ripr/src/output/human/tests.rs::hidden_identity_completeness_requires_unbounded_json`
 - `crates/ripr/src/output/human/tests.rs::hidden_identity_window_discloses_only_a_real_tail`

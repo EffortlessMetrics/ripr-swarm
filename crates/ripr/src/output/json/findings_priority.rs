@@ -26,7 +26,7 @@ const OMITTED_FILES_NAMED: usize = 5;
 /// recommended next step breaks ties. Equal keys keep the sort order. A
 /// strong-but-untied TypeScript weak finding (`domain::is_untied_strong_oracle`,
 /// #19531) ranks behind the other weak findings and still ahead of
-/// `no_static_path` and the unknowns.
+/// the other `no_static_path` findings and the unknowns.
 fn priority_key(finding: &Finding) -> (u8, u8, u8, u8, u8) {
     (
         u8::from(finding.source_currentness != SourceCurrentness::CandidateCurrent),

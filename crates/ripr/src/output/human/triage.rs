@@ -296,6 +296,8 @@ const UNCONFIRMED_REACH_TOP_GAP_LABEL: &str = "a possible test gap (test reach n
 /// The plain `State:` words for a selected line with no test path and no named
 /// limit (`output::gap_order`, #21212).
 const NO_PATH_GAP_LABEL: &str = "a possible test gap (no test path found)";
+const NO_PATH_SAFE_ACTION: &str =
+    "  Safe next action: look at the reason below and the existing tests before adding a test\n";
 
 /// The finding `Start here` names, chosen from findings the caller has already
 /// cleared of suppressions and owner opt-outs. Shared with the editor (#21212)
@@ -342,6 +344,54 @@ pub(crate) fn lead_finding<'a>(
         .map(|(_, finding)| finding)
 }
 
+/// #21212: whether `lead` is an unexplained missing path placed ahead of a gap
+/// that would otherwise have been selected. The run then still holds that gap,
+/// so it stays `top_gap`: a consumer of the canonical next action is not told
+/// that the whole run is limited because of the order of two rows.
+fn leads_ahead_of_a_gap(
+    lead: &Finding,
+    considered: &[&Finding],
+    root: &std::path::Path,
+    config: &RiprConfig,
+) -> bool {
+    if !is_unexplained_no_path(lead) {
+        return false;
+    }
+    let role_context = triage_role_context(config);
+    let lead_role = file_role_rank(lead, root, &role_context);
+    considered.iter().any(|finding| {
+        finding.is_candidate_actionable()
+            && finding.class != ExposureClass::Exposed
+            && !is_preview_limited(finding)
+            && !is_static_limited(finding)
+            && file_role_rank(finding, root, &role_context) == lead_role
+    })
+}
+
+/// #21212: the selected finding is an unexplained missing path in a function
+/// the workspace does call. An uncalled function keeps its own, firmer words
+/// (#14919).
+fn selected_no_path_gap(triage: &HumanTriage<'_>) -> bool {
+    triage.selected.is_some_and(|finding| {
+        is_unexplained_no_path(finding) && !finding.is_unreferenced_no_static_path()
+    })
+}
+
+/// Whether part of this run's analysis failed or timed out, for example on a
+/// test file with a syntax error. A missing path then has an explanation even
+/// though the finding itself names none.
+fn part_of_the_analysis_failed(output: &CheckOutput) -> bool {
+    output.analysis_outcome.as_ref().is_some_and(|outcome| {
+        outcome.limitations.iter().any(|limitation| {
+            matches!(
+                limitation.kind,
+                crate::analysis_outcome::AnalysisLimitationKind::ProducerFailure
+                    | crate::analysis_outcome::AnalysisLimitationKind::ProducerTimeout
+            )
+        })
+    })
+}
+
 pub(crate) fn select_human_triage<'a>(
     output: &'a CheckOutput,
     config: &RiprConfig,
@@ -373,7 +423,9 @@ pub(crate) fn select_human_triage<'a>(
                 HumanTriageState::PreviewLimited
             } else if finding.class == ExposureClass::Exposed {
                 HumanTriageState::NoActionableGap
-            } else if is_static_limited(finding) {
+            } else if is_static_limited(finding)
+                && !leads_ahead_of_a_gap(finding, &considered, &output.root, config)
+            {
                 HumanTriageState::StaticLimited
             } else {
                 HumanTriageState::TopGap
@@ -602,13 +654,15 @@ pub(crate) fn render_human_triage(
             // is a possible gap. The `top_gap` state id and the canonical
             // next action are unchanged; only the words are.
             UNCONFIRMED_REACH_TOP_GAP_LABEL
-        } else if triage.state == HumanTriageState::StaticLimited
-            && triage.selected.is_some_and(is_unexplained_no_path)
-        {
+        } else if selected_no_path_gap(triage) {
             // #21212: such a line leads because it is the likeliest real gap,
-            // so the words must not call it undecided. The state id is
-            // unchanged.
-            NO_PATH_GAP_LABEL
+            // so the words must not call it undecided, unless part of the
+            // analysis failed and the missing path may be lost there.
+            if part_of_the_analysis_failed(output) {
+                HumanTriageState::StaticLimited.plain_label()
+            } else {
+                NO_PATH_GAP_LABEL
+            }
         } else {
             triage.state.plain_label()
         }
@@ -633,6 +687,9 @@ pub(crate) fn render_human_triage(
                 "  Safe next action: write a first {} test for `{owner}`\n",
                 first.language
             ));
+        }
+        NextActionCheckCase::TopGap if selected_no_path_gap(triage) => {
+            out.push_str(NO_PATH_SAFE_ACTION);
         }
         NextActionCheckCase::TopGap => out.push_str(top_gap_safe_action_line(
             digest.as_deref().is_some_and(digest_prints_next_step),
@@ -681,7 +738,7 @@ pub(crate) fn render_human_triage(
                 finding.class == ExposureClass::NoStaticPath && finding.static_limit_kind.is_none()
             });
             out.push_str(if plain_no_path {
-                "  Safe next action: look at the reason below and the existing tests before adding a test\n"
+                NO_PATH_SAFE_ACTION
             } else {
                 "  Safe next action: look at the reason below before adding a test\n"
             });
@@ -3068,7 +3125,8 @@ fn decisive_shadows_unknown(decisive: &Finding, unknown: &Finding) -> bool {
             || exposed_field_covers_closed_prefix_let(decisive, unknown))
 }
 
-/// `repair_rank` for a non-preview static-limited finding: behind every
+/// `repair_rank` for a non-preview static-limited finding, once
+/// `not_unexplained_no_path` has put the unexplained ones first: behind every
 /// routed or unrouted gap (`reachable_unrevealed` 2, `weakly_exposed` 3) and
 /// level with the unknown classes, ahead of `exposed`.
 const STATIC_LIMITED_REPAIR_TIER: u8 = 5;
@@ -3077,7 +3135,7 @@ const STATIC_LIMITED_REPAIR_TIER: u8 = 5;
 /// already hold a strong oracle the analyzer cannot tie to the changed line
 /// (`domain::is_untied_strong_oracle`). It takes the unrouted
 /// `weakly_exposed` tier whatever its route, and the `untied` key then puts it
-/// behind every other weak finding, while it still leads `no_static_path`,
+/// behind every other weak finding, while it still leads other `no_static_path`,
 /// the unknown classes and `exposed`.
 const UNTIED_STRONG_ORACLE_REPAIR_TIER: u8 = 3;
 
@@ -3235,8 +3293,8 @@ fn has_ranked_repair_route(finding: &Finding) -> bool {
         // it to the routed tier over a gap whose route does print.
         // #14919: an unreferenced owner ranks by class among the gaps,
         // behind every gap whose route prints. Since #15926 its route can
-        // print too (when its seam passes the repair-packet flip); the rank
-        // stays conservative so Start here does not move.
+        // print too (when its seam passes the repair-packet flip). This tier
+        // orders it only when `not_unexplained_no_path` did not already.
         return !is_static_limited(finding)
             && !finding.is_unreferenced_no_static_path()
             && has_repair_route(finding);
