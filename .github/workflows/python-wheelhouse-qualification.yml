@@ -86,7 +86,7 @@ jobs:
           tar -czf "${stage}/python-basic-fixture.tar.gz" fixtures/python/basic
 
       - name: Upload staged wheelhouse
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: python-wheelhouse-stage-${{ inputs.candidate_sha }}
           path: ${{ runner.temp }}/stage
@@ -203,7 +203,7 @@ jobs:
             > "${RUNNER_TEMP}/rows/${CLIENT}.json"
 
       - name: Upload client row
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: python-wheelhouse-row-${{ matrix.client }}-${{ inputs.candidate_sha }}
           path: ${{ runner.temp }}/rows
@@ -247,7 +247,7 @@ jobs:
 
       - name: Upload Actions-only receipts
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: python-wheelhouse-qualification-${{ inputs.candidate_sha }}
           path: ${{ runner.temp }}/receipts
