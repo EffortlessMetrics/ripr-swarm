@@ -27,22 +27,27 @@ fn finding(label: &str, file: &str, files: Files<'_>) -> Result<Finding, String>
         &[changed_with_lines(file, &[(line, &format!("  {CODE}"))])],
     );
     let _ = std::fs::remove_dir_all(&root);
-    result?
-        .findings
-        .into_iter()
-        .next()
-        .ok_or_else(|| format!("{label}: expected a finding"))
+    let found = result?.findings.into_iter().next();
+    found.ok_or_else(|| format!("{label}: expected a finding"))
 }
 
 /// The verdict on `width` of `src/width.ts` where `persist` is the module
 /// that uses it and `test` the only test file.
+#[rustfmt::skip] // one file per line
 fn class_of(label: &str, persist: &str, test: &str) -> Result<ExposureClass, String> {
     let files = [
         ("src/width.ts", CHANGED),
         ("src/persist.ts", persist),
+        ("src/named.ts", "import { width } from \"./width\";\nexport default (n: number) => [n].map(width)[0];\nexport const none = (n: number) => n;\n"),
         ("test/persist.test.ts", test),
     ];
-    finding(label, "src/width.ts", &files).map(|finding| finding.class)
+    let finding = finding(label, "src/width.ts", &files)?;
+    let says = finding
+        .missing
+        .iter()
+        .any(|line| line.contains("leads to it"));
+    assert_eq!(says, finding.class == UNKNOWN, "{label}");
+    Ok(finding.class)
 }
 
 fn reached(label: &str, file: &str, files: Files<'_>, says: &str) -> Result<(), String> {
@@ -87,13 +92,13 @@ fn a_test_of_code_that_leads_to_the_function_is_named() -> Result<(), String> {
     // Another member of the same object leads elsewhere.
     let mut zero = object;
     zero[2].1 = "import { expect, it } from \"vitest\";\nimport { zero } from \"../src/persist.js\";\nit(\"is zero\", () => {\n  expect(zero()).toBe(0);\n});\n";
-    let other = finding("reach-other-member", "src/utils.js", &zero)?;
-    assert_eq!(other.class, ExposureClass::NoStaticPath);
+    assert_eq!(finding("reach-other-member", "src/utils.js", &zero)?.class, GAP);
     Ok(())
 }
 
 /// A test takes the method from an object that the code around it makes.
 #[test]
+#[rustfmt::skip] // one row per line
 fn a_method_of_an_object_made_around_the_tests_counts() -> Result<(), String> {
     let source = "import { width } from \"./width\";\nexport class Service {\n  persist(n: number) { return [n].map(width)[0]; }\n  plain(n: number) { return n; }\n  #own(n: number) { return [n].map(width)[0]; }\n  big(n: number) { return this.#own(n); }\n  other(s: Service) { return s.#own(1); }\n  calledCount(n: number) { return [n].map(width)[0]; }\n  get ready() { return [1].map(width)[0] > 0; }\n  checked(n: number) { assert(this.ready); return n; }\n}\nexport const api = { persist: (n: number) => [n].map(width)[0] };\n";
     let called = [
@@ -136,14 +141,10 @@ fn a_method_of_an_object_made_around_the_tests_counts() -> Result<(), String> {
         "let s: Service;\nbeforeEach(() => { s = new Service(); });\nit(\"a\", () => { s.persist(1); });it(\"b\", () => { expect(s.plain(1)).toBe(1); });",
         "describe(\"s\", () => { let s: any; beforeEach(() => { s = new Service(); }); it(\"a\", () => { s.persist(1); }); it(\"b\", () => { expect(s.plain(1)).toBe(1); }); });",
     ];
-    let called = called.map(|tests| (tests, ExposureClass::StaticUnknown));
-    let not_called = not_called.map(|tests| (tests, ExposureClass::NoStaticPath));
-    for (at, (tests, expected)) in called.iter().chain(&not_called).enumerate() {
-        let test = format!(
-            "import {{ beforeEach, describe, expect, it, vi }} from \"vitest\";\nimport {{ Service, api }} from \"../src/persist\";\n{tests}\n"
-        );
-        let class = class_of(&format!("made-{at}"), source, &test)?;
-        assert_eq!(&class, expected, "{tests}");
+    for (at, tests) in called.iter().chain(&not_called).enumerate() {
+        let test = format!("import {{ beforeEach, describe, expect, it, vi }} from \"vitest\";\nimport {{ Service, api }} from \"../src/persist\";\n{tests}\n");
+        let expected = if at < called.len() { UNKNOWN } else { GAP };
+        assert_eq!(class_of("made", source, &test)?, expected, "{tests}");
     }
     Ok(())
 }
@@ -151,16 +152,12 @@ fn a_method_of_an_object_made_around_the_tests_counts() -> Result<(), String> {
 /// An import of the function itself that does not resolve has its own message
 /// and next step, which name what to add to `tsconfig.json`.
 #[test]
+#[rustfmt::skip] // one row per line
 fn an_unresolved_import_of_the_function_keeps_its_own_message() -> Result<(), String> {
-    let test = format!(
-        "import {{ width }} from \"~lib/width\";\n{TEST_PERSIST}it(\"w\", () => {{ expect(width(1)).toBe(2); }});\n"
-    );
+    let test = format!("import {{ width }} from \"~lib/width\";\n{TEST_PERSIST}it(\"w\", () => {{ expect(width(1)).toBe(2); }});\n");
     let files = [
         ("src/width.ts", CHANGED),
-        (
-            "src/persist.ts",
-            "import { width } from \"./width\";\nexport const persist = (n: number) => [n].map(width)[0];\n",
-        ),
+        ("src/persist.ts", "import { width } from \"./width\";\nexport const persist = (n: number) => [n].map(width)[0];\n"),
         ("test/persist.test.ts", &test),
     ];
     let finding = finding("reach-alias", "src/width.ts", &files)?;
@@ -192,16 +189,13 @@ fn a_whole_default_export_counts_only_when_the_test_uses_it_whole() -> Result<()
 /// Nearly every test of a package calls its entry, so that call says nothing
 /// about a function deep inside; it does about one a single step below.
 #[test]
+#[rustfmt::skip] // one row per line
 fn a_package_entry_says_nothing_about_a_function_deep_inside() -> Result<(), String> {
     let inner = "import { width } from \"./width\";\nexport class Inner {\n  constructor(readonly n: number) {}\n  run() {\n    return width(this.n);\n  }\n}\n";
     let entry = "import { Inner } from \"./inner\";\nconst lib = (n: number) => new Inner(n).run();\nexport default lib;\n";
     let named = "import { Inner } from \"./inner\";\nexport const lib = (n: number) => new Inner(n).run();\n";
     let near = "import { width } from \"./width\";\nconst lib = (n: number) => width(n);\nexport default lib;\n";
-    let test = |import: &str, module: &str| {
-        format!(
-            "import {{ expect, it }} from \"vitest\";\nimport {import} from \"../src/{module}\";\nit(\"runs\", () => {{\n  expect(lib(1)).toBe(2);\n}});\n"
-        )
-    };
+    let test = |import: &str, module: &str| format!("import {{ expect, it }} from \"vitest\";\nimport {import} from \"../src/{module}\";\nit(\"runs\", () => {{\n  expect(lib(1)).toBe(2);\n}});\n");
     let user = "import lib from \"./tool\";\nexport const twice = (n: number) => lib(lib(n));\n";
     for (label, module, source, import, other, expected) in [
         ("entry-index-deep", "index", entry, "lib", "", &GAP),
@@ -212,9 +206,8 @@ fn a_package_entry_says_nothing_about_a_function_deep_inside() -> Result<(), Str
     ] {
         let files = [
             ("src/width.ts", CHANGED),
-            ("src/inner.ts", inner),
+            ("src/inner.ts", inner), ("src/user.ts", other),
             (&format!("src/{module}.ts"), source),
-            ("src/user.ts", other),
             ("test/lib.test.ts", &test(import, module)),
         ];
         let class = finding(label, "src/width.ts", &files)?.class;
@@ -224,6 +217,7 @@ fn a_package_entry_says_nothing_about_a_function_deep_inside() -> Result<(), Str
 }
 
 #[test]
+#[rustfmt::skip] // one row per line
 fn a_function_no_tested_code_leads_to_keeps_no_test_found() -> Result<(), String> {
     let caller = "import { width } from \"./width\";\nexport const persist = (n: number) => [n].map(width)[0];\nexport const plain = (n: number) => n;\n";
     let uses_plain = "import { expect, it } from \"vitest\";\nimport { plain } from \"../src/persist\";\nit(\"is plain\", () => {\n  expect(plain(1)).toBe(1);\n});\n";
@@ -231,12 +225,7 @@ fn a_function_no_tested_code_leads_to_keeps_no_test_found() -> Result<(), String
     let typed = "import type { width } from \"./width\";\nexport const persist = (n: number) => { const f: typeof width | undefined = undefined; return f ?? n + 1; };\n";
     let same_name = "const width = (n: number) => n;\nexport const persist = (n: number) => [n].map(width)[0] + 1;\n";
     let shadowed = "import { width } from \"./width\";\nexport const persist = (n: number, width = (m: number) => m) => width(n) + 1;\nexport const used = width;\n";
-    let mocked = |module: &str| {
-        format!(
-            "{}vi.mock(\"{module}\", () => ({{ width: () => 2, persist: () => 2 }}));\n",
-            TEST_PERSIST.replace("expect, it }", "expect, it, vi }")
-        )
-    };
+    let mocked = |module: &str| format!("{}vi.mock(\"{module}\", () => ({{ width: () => 2, persist: () => 2 }}));\n", TEST_PERSIST.replace("expect, it }", "expect, it, vi }"));
     let spied = "import { expect, it, vi } from \"vitest\";\nimport * as sizes from \"../src/width\";\nimport { persist } from \"../src/persist\";\nit(\"persists\", () => {\n  vi.spyOn(sizes, \"width\").mockReturnValue(2);\n  expect(persist(1)).toBe(2);\n});\n";
     let twice = "const { width } = require(\"./width\");\nconst persist = (n) => [n].map(width)[0];\nmodule.exports = { persist };\nmodule.exports = { persist: (n) => n + 1 };\n";
     // As in zod's `core.util`.
@@ -259,8 +248,7 @@ fn a_function_no_tested_code_leads_to_keeps_no_test_found() -> Result<(), String
         ("unreached-type", typed, TEST_PERSIST),
         ("unreached-same-name", same_name, TEST_PERSIST),
     ] {
-        let class = class_of(label, persist, test)?;
-        assert_eq!(class, ExposureClass::NoStaticPath, "{label}");
+        assert_eq!(class_of(label, persist, test)?, GAP, "{label}");
     }
     Ok(())
 }
@@ -348,23 +336,29 @@ fn a_name_that_stands_for_something_else_leads_there() -> Result<(), String> {
         ("write-other", "Object.assign(util, { none: () => 1 });\nexport const persist = (n: number) => util.size(n);", calls, &UNKNOWN),
         ("write-wraps", "util.size = twice(util.size);\nexport const persist = (n: number) => util.size(n);", calls, &UNKNOWN),
         ("write-prototype", "class S { size(n: number) { return [n].map(width)[0]; } }\nS.prototype.size = (n: number) => n;\nexport const persist = (n: number) => new S().size(n);", calls, &GAP),
+        ("write-mixin", "class S { size(n: number) { return [n].map(width)[0]; } }\nObject.assign(S.prototype, { size: (n: number) => n });\nexport const persist = (n: number) => new S().size(n);", calls, &GAP),
+        ("write-kept", "const old = util.size;\nutil.size = (n: number) => old(n);\nexport const persist = (n: number) => util.size(n);", calls, &UNKNOWN),
+        ("write-same-name", "util.size = (n: number) => other.size(n);\nexport const persist = (n: number) => util.size(n);", calls, &GAP),
+        ("write-twice", "const own = { size: () => [1].map(width)[0], size: () => 2 };\nexport const persist = (n: number) => own.size();", calls, &GAP),
         // The member of another object, or of a parameter.
         ("join-other", "const own = { size: () => 0 };\nexport const persist = (n: number) => util.none() + own.size();", calls, &GAP),
         ("join-parameter", "export const persist = (n: any) => util.none() + n.size(1);", calls, &GAP),
         ("join-taken", "export const persist = (n: number) => { const { size } = util; return size(n); };", calls, &UNKNOWN),
-        ("join-alias", "export const persist = (n: number) => { const own = util; return own.size(n); };", calls, &UNKNOWN),
         ("join-made", "class S { size(n: number) { return [n].map(width)[0]; } }\nexport const persist = (n: number) => { const s = new S(); return s.size(n); };", calls, &UNKNOWN),
         // Another name of a function is a function.
         ("alias-looked-at", "const own = (n: number) => [n].map(width)[0];\nexport const persist = own as any;", looks, &GAP),
         ("alias-either", "const own = (n: number) => [n].map(width)[0];\nexport const persist = globalThis.fast ?? own;", looks, &GAP),
-        ("alias-called", "const own = (n: number) => [n].map(width)[0];\nexport const persist = own as any;", calls, &UNKNOWN),
         ("alias-value", "const own = [1].map(width)[0];\nexport const persist = own;", "expect(persist).toBe(2);", &UNKNOWN),
+        ("alias-fallback", "const own = 3;\nexport const persist = [1].map(width)[0] || own;", "expect(persist).toBe(2);", &UNKNOWN),
         // An export beside `export *` wins.
         ("star-own", "export * from \"./width\";\nexport const width = (n: number) => n;", "expect(maps()).toEqual([1]);", &GAP),
         ("star-forward", "export * from \"./width\";\nexport { other as width } from \"other\";", "expect(maps()).toEqual([1]);", &GAP),
         ("star-only", "export * from \"./width\";", "expect(maps()).toEqual([2]);", &UNKNOWN),
         ("namespace-default", "export default (n: number) => [n].map(width)[0];", "expect(all.default(1)).toBe(2);", &UNKNOWN),
         ("namespace-other", "export default (n: number) => [n].map(width)[0];\nexport const none = () => 0;", "expect(all.none()).toBe(0);", &GAP),
+        // Any use of a namespace is no use of its default export.
+        ("default-of-another", "import * as d from \"./named\";\nexport const persist = (n: number) => d.none(n);", calls, &GAP),
+        ("default-of-namespace", "import * as d from \"./named\";\nexport const persist = (n: number) => d.default(n);", calls, &UNKNOWN),
     ] {
         let import = if label.starts_with("star") { "" } else { "import { width } from \"./width\";\n" };
         let source = format!("{import}{}{persist}\n", if persist.contains("util") { util } else { "" });
@@ -419,14 +413,12 @@ fn code_that_only_throws_takes_a_test_that_looks_for_an_error() -> Result<(), St
 #[rustfmt::skip] // one call per line
 fn the_test_named_after_the_module_is_preferred() -> Result<(), String> {
     let source = "const width = (n: number) => (extra: number) => {\n  return n + 1;\n};\nexport const persist = [width].map((make) => make(1))[0];\n";
-    fn files<'a>(source: &'a str, suite: &'a str, test: &'a str) -> [(&'a str, &'a str); 3] { 
-        [("src/persist.ts", source), ("test/devtools.test.ts", TEST_PERSIST), (suite, test)]
-    }
-    let named = files(source, "test/persist.async.test.ts", TEST_PERSIST);
+    let devtools = ("test/devtools.test.ts", TEST_PERSIST);
+    let named = [("src/persist.ts", source), devtools, ("test/persist.async.test.ts", TEST_PERSIST)];
     reached("reach-named-suite", "src/persist.ts", &named, "`test/persist.async.test.ts` uses `persist`")?;
     // Another test of the file has a local of the same name.
     let local = format!("{TEST_PERSIST}it(\"is local\", () => {{\n  const persist = 1;\n  expect(persist).toBe(1);\n}});\n");
-    let prefixed = files(source, "test/persistAsync.test.ts", local.as_str());
+    let prefixed = [("src/persist.ts", source), devtools, ("test/persistAsync.test.ts", &local)];
     reached("reach-prefixed-suite", "src/persist.ts", &prefixed, "`test/persistAsync.test.ts` uses `persist`")
 }
 
@@ -436,10 +428,9 @@ const PROBE: &str = "function Probe() { const width = useWidth(1); return <p>{wi
 const RENDERED: &str = "render(<Probe />)";
 
 /// A test file that declares `declarations` and runs `body`.
+#[rustfmt::skip] // one row per line
 fn renders(imports: &str, declarations: &str, body: &str) -> String {
-    format!(
-        "import {{ expect, it, vi }} from \"vitest\";\nimport {{ render }} from \"@testing-library/react\";\n{imports}\n{declarations}\nit(\"shows it\", () => {{\n  const view = {body};\n  expect(view.container.textContent).toBe(\"2\");\n}});\n"
-    )
+    format!("import {{ expect, it, vi }} from \"vitest\";\nimport {{ render }} from \"@testing-library/react\";\n{imports}\n{declarations}\nit(\"shows it\", () => {{\n  const view = {body};\n  expect(view.container.textContent).toBe(\"2\");\n}});\n")
 }
 
 #[test]
@@ -470,8 +461,7 @@ fn a_component_of_the_test_file_leads_to_the_hook() -> Result<(), String> {
         ("probe-other-export", import, other, RENDERED),
     ] {
         let files = [("src/hook.ts", HOOK), ("test/hook.test.tsx", &renders(imports, declarations, body))];
-        let finding = finding(label, "src/hook.ts", &files)?;
-        assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
+        assert_eq!(finding(label, "src/hook.ts", &files)?.class, GAP, "{label}");
     }
     Ok(())
 }

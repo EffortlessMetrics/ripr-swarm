@@ -6,12 +6,10 @@
 //! to end in "no test found", also for functions a whole suite runs.
 //!
 //! This reading walks back from the changed function over every top-level
-//! declaration that names it, or names a declaration found before, through
-//! imports and re-exports, until a test file uses one of them. It does not
-//! show that the function runs, let alone that a test notices a change: it
-//! only replaces the confident "no test found" with "cannot tell", and names
-//! the test and what it uses. A function that no used code names keeps
-//! `no_static_path`.
+//! declaration that names it, or names one found before, through imports and
+//! re-exports, until a test file uses one. That does not show that a test
+//! notices a change: the confident "no test found" becomes "cannot tell", with
+//! the name of the test. What no used code names keeps `no_static_path`.
 
 use super::discovery::is_test_file;
 use super::offpath_mocks::{Edge, ModuleGraph, ModuleGraphInputs, import_specifiers};
@@ -681,11 +679,20 @@ impl<'a> CallerReachIndex<'a> {
                 Link::Forward(_) => Some(place.name.clone()),
                 // Among the named ones.
                 Link::Import(_) if place.name == DEFAULT && default_import => continue,
-                // `lib.default()` of `import * as lib`.
-                Link::Import(_) if place.name == DEFAULT => place.member.clone().or_else(|| {
-                    let named = importer.module.names_member(DEFAULT);
-                    named.then(|| DEFAULT.to_string())
-                }),
+                // `lib.default()` of `import * as lib`, not `lib.other()`.
+                Link::Import(at) if place.name == DEFAULT => {
+                    let member = place.member.clone();
+                    if importer.module.names_member(DEFAULT) {
+                        member.or(Some(DEFAULT.to_string()))
+                    } else if importer
+                        .module
+                        .uses_whole(&importer.module.imports.get(at)?.local)
+                    {
+                        member
+                    } else {
+                        continue;
+                    }
+                }
                 // `core.util.width`: the file has to name `width` too.
                 Link::Import(_)
                     if place
@@ -1140,30 +1147,29 @@ impl ModuleNames {
         }
     }
 
-    /// `util.width = f` and `Object.assign(util, { width: f })`: the member
-    /// is `f` from now on, unless `f` calls the one before it.
+    /// `util.width = f`, `Object.assign(S.prototype, { width: f })`: the
+    /// member leads where `f` does.
     fn write(&mut self, written: &Expression<'_>) {
         match written {
             Expression::AssignmentExpression(it) if it.operator.is_assign() => {
                 if let Some(target) = it.left.as_member_expression()
                     && let Some(member) = target.static_property_name()
-                    && let Some((name, of)) = looked(target.object())
-                    && (of.is_empty() || of == ["prototype"])
                 {
-                    self.replace(name, member, &it.right);
+                    self.replace(target.object(), member, &it.right);
                 }
             }
             Expression::CallExpression(call) => {
                 if let Some((names, _)) = callee_chain(&call.callee)
                     && names == ["assign", "Object"]
-                    && let [Argument::Identifier(name), Argument::ObjectExpression(from)] =
+                    && let [target, .., Argument::ObjectExpression(from)] =
                         call.arguments.as_slice()
+                    && let Some(target) = target.as_expression()
                 {
                     for property in &from.properties {
                         if let ObjectPropertyKind::ObjectProperty(property) = property
                             && let Some(member) = property.key.static_name()
                         {
-                            self.replace(name.name.as_str(), &member, &property.value);
+                            self.replace(target, &member, &property.value);
                         }
                     }
                 }
@@ -1172,16 +1178,27 @@ impl ModuleNames {
         }
     }
 
-    fn replace(&mut self, name: &str, member: &str, value: &Expression<'_>) {
+    fn replace(&mut self, target: &Expression<'_>, member: &str, value: &Expression<'_>) {
+        let Some((name, [] | ["prototype"])) = looked(target).as_ref().map(|(n, of)| (*n, &of[..]))
+        else {
+            return;
+        };
+        let uses = uses_of(|uses| uses.visit_expression(value));
+        // `f` calls the one before it, or `const old = util.width` does.
+        let before = |uses: &Uses| {
+            let mut takes = uses.takes.get(member).into_iter().flatten();
+            takes.any(|take| take.root == name)
+        };
+        let mut loaded = self.declarations.iter().filter(|it| !it.function);
+        if before(&uses) || loaded.any(|it| before(&it.uses)) {
+            return;
+        }
         for declared in self.declarations.iter_mut().filter(|it| it.name == name) {
-            let uses = uses_of(|uses| uses.visit_expression(value));
-            if let Some((_, old)) = declared.members.iter_mut().find(|(key, _)| key == member)
-                && !uses.properties.contains_key(member)
-            {
-                *old = uses;
-                let kind = function_kind(value).map(|kind| (member.to_string(), kind));
+            if let Some((_, old)) = declared.members.iter_mut().find(|(key, _)| key == member) {
+                *old = uses.clone();
                 declared.functions.remove(member);
-                declared.functions.extend(kind);
+                let kind = function_kind(value);
+                (declared.functions).extend(kind.map(|kind| (member.to_string(), kind)));
             }
         }
     }
@@ -1263,11 +1280,14 @@ fn declared_value(name: String, value: &Expression<'_>) -> Declared {
                 ObjectPropertyKind::ObjectProperty(property) => property.key.static_name(),
                 ObjectPropertyKind::SpreadProperty(_) => None,
             };
-            let slot = match key {
-                Some(key) => members.entry(key.to_string()).or_default(),
-                None => &mut rest,
-            };
-            slot.add(uses);
+            let accessor = matches!(property, ObjectPropertyKind::ObjectProperty(it)
+                if it.kind != PropertyKind::Init);
+            match key {
+                // The last of two wins; a getter and a setter are one.
+                Some(key) if !accessor => drop(members.insert(key.to_string(), uses)),
+                Some(key) => members.entry(key.to_string()).or_default().add(uses),
+                None => rest.add(uses),
+            }
         }
         return Declared {
             name,
@@ -1301,10 +1321,10 @@ fn function_kind(value: &Expression<'_>) -> Option<bool> {
     match value.get_inner_expression() {
         value if is_function(value) => Some(true),
         Expression::ConditionalExpression(either) => {
-            function_kind(&either.consequent).or(function_kind(&either.alternate))
+            function_kind(&either.consequent).and(function_kind(&either.alternate))
         }
         Expression::LogicalExpression(either) => {
-            function_kind(&either.left).or(function_kind(&either.right))
+            function_kind(&either.left).and(function_kind(&either.right))
         }
         // `typeof f` is a word.
         Expression::UnaryExpression(_) => None,
