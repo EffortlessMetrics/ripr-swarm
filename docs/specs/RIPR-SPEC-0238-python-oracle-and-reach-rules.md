@@ -3239,6 +3239,13 @@ mutant calibrates the rule; ripr reports only the static shape.
     receiver to the class and not assert the method on a foreign receiver),
     and the class and method names are not identity tokens of the nested
     function itself.
+    A test that uses the nested function's name as the module's own function,
+    class or object (`lib.app()` beside a nested `app`) is no test of it
+    (#21882). The relation stays when the module's name may run the nested
+    function: `app = make()`, a function that calls the factory, an object
+    the module fills with its result, or a binding that cannot be followed
+    (a relative or star import, `getattr`, `globals`). It also stays when
+    the test binds the name itself or uses another name that may lead there.
 32. **An assertion helper called as a module attribute reads like an
     imported helper only when the module binding is provably stable**
     (#13629). A call statement `module.helper(args)` substitutes `helper`'s

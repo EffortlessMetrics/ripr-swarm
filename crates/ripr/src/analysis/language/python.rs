@@ -359,6 +359,7 @@ mod membership_activation;
 mod membership_constant;
 mod message_pin;
 mod module_entry;
+mod module_namesake;
 mod module_value;
 mod overload_stub;
 mod range_activation;
@@ -3347,6 +3348,8 @@ mod membership_activation_tests;
 #[cfg(test)]
 mod membership_constant_tests;
 
+#[cfg(test)]
+mod module_namesake_tests;
 #[cfg(test)]
 mod nested_result_tests;
 

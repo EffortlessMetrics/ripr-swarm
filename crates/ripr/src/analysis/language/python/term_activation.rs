@@ -111,6 +111,11 @@ pub(super) struct PythonTermFacts {
     /// and facts read from an older cache carry none.
     #[serde(default)]
     first_mention_lines: Vec<(String, usize)>,
+    /// For a nested function whose name the module binds to something that
+    /// cannot run it: the module-level names that can (`module_namesake.rs`,
+    /// #21882).
+    #[serde(default)]
+    pub(super) module_namesake_reach: Option<Vec<String>>,
 }
 
 impl PythonTermFacts {
@@ -285,6 +290,7 @@ pub(super) fn term_facts(
         returns_no_value: code_mention_count(owner_text, "return") == 0
             && code_mention_count(owner_text, "yield") == 0,
         first_mention_lines,
+        module_namesake_reach: None,
     }
 }
 

@@ -2542,6 +2542,9 @@ fn related_test_relation_scan(
     if let Some(class) = dunder_method_class(owner) {
         return dunder_method_relation(test, owner, class);
     }
+    if super::module_namesake::test_uses_namesake(test, owner) {
+        return None;
+    }
     let scanned = related_test_relation_by_name(test, owner);
     // A model validator runs when the test builds its model (#18099). The
     // owner's `decorator_indirection` limit stays, so this is reach evidence
