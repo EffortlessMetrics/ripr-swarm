@@ -168,8 +168,8 @@ pub(super) fn no_room_for_a_second_check(
         "returned" => "returns its assertion, so a line added after it never runs",
         "counted" => "states how many assertions it makes, so one more turns it red",
         "hook_counted" => {
-            "runs under a `beforeEach` that states how many assertions a test makes, so one more \
-             turns it red"
+            "is in a file with a `beforeEach` that states how many assertions a test makes, so one \
+             more may turn it red"
         }
         _ => return None,
     };

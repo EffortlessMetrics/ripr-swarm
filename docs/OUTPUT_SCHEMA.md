@@ -4008,7 +4008,7 @@ JSON fields:
   shape is the boundary call (`expect(area(10, 3)).toBe(expected)`) or the packet
   fails closed; it also does where the call is not known. It also
   fails closed, except for a changed `throw`, when the related assertion is
-  returned or the test, or a `beforeEach` around it, states a number of
+  returned or the test, or a `beforeEach` that may run for it, states a number of
   assertions.
 - `perl_preview_card` is an additive optional object for Perl preview findings
   that already have strict fact-packet evidence, canonical gap identity,

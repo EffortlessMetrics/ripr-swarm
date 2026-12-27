@@ -161,7 +161,8 @@ fn one_line(text: &str) -> Option<String> {
 /// `returned` when nothing runs after it (`return expect(area(2, 3)).toBe(1);`),
 /// `counted` when the test states how many assertions it makes
 /// (`expect.assertions(1)`, or `t.plan(1)` where the check is one of `t`'s own),
-/// `hook_counted` when a `beforeEach` around it does. `expect.hasAssertions()`
+/// `hook_counted` when a `beforeEach` around it does, or any
+/// one of the file for a check without a place of its own. `expect.hasAssertions()`
 /// only asks for one. Each entry names its index in `checks`.
 pub(super) fn second_checks(
     checks: &[(&TypeScriptTest, &TypeScriptAssertion)],

@@ -316,7 +316,9 @@ that ineligibility and remains the sole packet-readiness authority.
   own), fails the packet closed: a line added after the first never
   runs, and in the second it turns the test red. The analysis side states this in
   `typescript_oracle_second_check`. `expect.hasAssertions()`, and a block inside
-  the returned value, leave room.
+  the returned value, leave room. A table row, or a check that a shared function
+  makes, is not placed in the file, so there any such `beforeEach` of the file
+  fails the packet closed.
 
 If G-A through G-I all hold, the finding has *exactly* the evidence the Rust
 packet requires except the four projection fields named in §3. PR 7 produces
