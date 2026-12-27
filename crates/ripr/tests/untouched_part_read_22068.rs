@@ -182,6 +182,18 @@ fn a_read_of_an_unchanged_part_does_not_confirm_the_change() -> Result<(), Strin
             (shape(several_lines), "assert_eq!(Shape::new(5, 2).grown().height, 2);"),
             (shape(early_exit), "assert_eq!(Shape::new(5, 2).grown().height, 2);"),
             (
+                shape(&format!("{CONSTRUCTOR} // doubled")),
+                "assert_eq!(Shape::new(5, 2).grown().height, 2);",
+            ),
+            (
+                shape("Shape::new(self.width * 2,\n            self.height)"),
+                "assert_eq!(Shape::new(5, 2).grown().height, 2);",
+            ),
+            (
+                shape("Shape::new(\n            self.width * 2, self.height,\n        )"),
+                "assert_eq!(Shape::new(5, 2).grown().height, 2);",
+            ),
+            (
                 shape("Shape::new(self.width * 2, 0).with_height(self.height)"),
                 "assert_eq!(Shape::new(5, 2).grown().height, 2);",
             ),
@@ -266,6 +278,54 @@ fn a_read_of_the_changed_part_keeps_the_credit() -> Result<(), String> {
             (
                 shape(CONSTRUCTOR),
                 "assert_eq!(Shape::new(5, 2).grown().height, 2);\n    assert_eq!(Shape::new(5, 2).grown().width, 10);",
+            ),
+        ],
+    )
+}
+
+#[test]
+fn a_result_the_test_carries_elsewhere_keeps_the_credit() -> Result<(), String> {
+    let with_helper = format!(
+        "{}\npub fn width_after(shape: &Shape) -> i64 {{\n    shape.grown().width\n}}\n",
+        shape(CONSTRUCTOR)
+    );
+    let plain = shape(CONSTRUCTOR);
+    let mut rows = vec![(
+        with_helper,
+        "assert_eq!((Shape::new(5, 2).grown().height, width_after(&Shape::new(5, 2))), (2, 10));",
+    )];
+    rows.extend(
+        [
+            "let mut sum = 0;\n    sum += Shape::new(5, 2).grown().width;\n    assert_eq!((Shape::new(5, 2).grown().height, sum), (2, 10));",
+            "let seen = std::cell::Cell::new(0);\n    seen.set(Shape::new(5, 2).grown().width);\n    assert_eq!((Shape::new(5, 2).grown().height, seen.get()), (2, 10));",
+            "let wide = |shape: &Shape| shape.grown().width;\n    assert_eq!((Shape::new(5, 2).grown().height, wide(&Shape::new(5, 2))), (2, 10));",
+            "let Shape { width, .. } = Shape::new(5, 2).grown();\n    assert_eq!((Shape::new(5, 2).grown().height, width), (2, 10));",
+        ]
+        .map(|statements| (plain.clone(), statements)),
+    );
+    expect(true, &rows)
+}
+
+/// The old line of each row panics or writes, so a test of another part fails.
+#[test]
+fn a_changed_part_that_may_panic_or_write_keeps_the_credit() -> Result<(), String> {
+    expect(
+        true,
+        &[
+            (
+                shape("Shape::new([4, 6][self.width as usize * 2 - 1], self.height)"),
+                "assert_eq!(Shape::new(1, 2).grown().height, 2);",
+            ),
+            (
+                shape("Shape::new(self.width / (self.height * 2 - 6), self.height)"),
+                "assert_eq!(Shape::new(5, 2).grown().height, 2);",
+            ),
+            (
+                shape(CONSTRUCTOR).replace(
+                    "Self { width, height }",
+                    "Self { width: 60 / (width - 15), height }",
+                ),
+                "assert_eq!(Shape::new(5, 2).grown().height, 2);",
             ),
         ],
     )

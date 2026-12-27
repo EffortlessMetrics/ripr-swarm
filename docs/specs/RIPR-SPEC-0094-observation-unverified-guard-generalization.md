@@ -828,12 +828,19 @@ at most three constructors; plain setters (`self.height = height; self`) may
 follow. The value must be what the owner returns, bare or in `Ok(..)` or
 `Some(..)`. A part is picked by a field read, by a getter that uses `self` only
 through parts the change does not feed, or by `map` with a closure that does
-the same, also through one immutable `let`. A constructor with statements, a
-macro, a `mut` local, a type or function declared twice, a trait getter and any
-other use of the result keep the earlier reading. A known limit is a type whose
-own `PartialEq` leaves the changed field out. Proof:
-`a_read_of_an_unchanged_part_does_not_confirm_the_change` and
-`a_read_of_the_changed_part_keeps_the_credit`.
+the same, also through one immutable `let`. The result may go nowhere else in
+the test: a write, another call, a closure, a destructuring `let` or a function
+that may run the owner keeps the earlier reading. So does changed text that may
+panic or write (an index, a division, a call that is not a plain standard
+method), because a test of any part sees that. A constructor with statements, a
+macro, a type or function declared twice and a trait getter also keep the
+earlier reading. Known limits: a type whose own `PartialEq` leaves the changed
+field out still reads `exposed`, and arithmetic overflow or an operator the
+workspace defines is not treated as a panic. Proof:
+`a_read_of_an_unchanged_part_does_not_confirm_the_change`,
+`a_read_of_the_changed_part_keeps_the_credit`,
+`a_result_the_test_carries_elsewhere_keeps_the_credit` and
+`a_changed_part_that_may_panic_or_write_keeps_the_credit`.
 
 Proof for the wildcard distinction:
 `owner_binding_scan_never_treats_a_wildcard_as_a_bound_name` and

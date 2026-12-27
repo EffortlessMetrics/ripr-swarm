@@ -11,10 +11,14 @@
 //! of a function whose body is only such a value, also when plain setters
 //! follow it (`Angle::new(a, b).with_label(c)`). The assertion must read the
 //! owner's result, and every read of it must pick a part that the changed text
-//! does not feed. Anything this module cannot read keeps the previous answer.
+//! does not feed. The rest of the test must not carry the result elsewhere or
+//! run the owner through another function. The changed text must be plain
+//! ([`is_plain`]): code that may panic or write shows in more than its own
+//! part. Anything this module cannot read keeps the previous answer.
 //! It narrows credit and never adds any.
 
-use super::reveal::assertion_comparison_operands;
+use super::reveal::{assertion_comparison_operands, contains_as_whole_word};
+use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionContainer, FunctionImplContext};
 use crate::analysis::rust_index::{FunctionSummary, OracleFact, RustIndex, TestSummary};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
@@ -23,15 +27,80 @@ use ra_ap_syntax::{
     AstNode, SyntaxKind, SyntaxNode, TextRange, TextSize,
     ast::{self, HasArgList, HasName},
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::PathBuf;
+use std::rc::Rc;
 
 /// Constructors that call each other are followed this far.
 const MAX_CONSTRUCTOR_HOPS: usize = 3;
+
+/// Functions read to rule out that a test runs the owner through another one.
+const MAX_WALKED_FUNCTIONS: usize = 64;
 
 /// Methods that hand on the value they are called on, or a view of it.
 const SAME_VALUE_METHODS: [&str; 7] = [
     "as_deref", "as_mut", "as_ref", "clone", "expect", "to_owned", "unwrap",
 ];
+
+/// Methods of standard types that neither panic nor write.
+const PLAIN_METHODS: [&str; 26] = [
+    "abs",
+    "abs_diff",
+    "as_bytes",
+    "as_deref",
+    "as_ref",
+    "as_slice",
+    "as_str",
+    "clamp",
+    "clone",
+    "copied",
+    "into",
+    "is_empty",
+    "is_none",
+    "is_some",
+    "len",
+    "max",
+    "min",
+    "saturating_add",
+    "saturating_mul",
+    "saturating_sub",
+    "to_owned",
+    "to_string",
+    "unwrap_or",
+    "wrapping_add",
+    "wrapping_mul",
+    "wrapping_sub",
+];
+
+/// Macros that only format or compare what they are given.
+const PLAIN_MACROS: [&str; 12] = [
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "eprint",
+    "eprintln",
+    "format",
+    "print",
+    "println",
+    "vec",
+];
+
+/// What a test does with the owner's result outside its assertions.
+struct TestReads {
+    /// Immutable locals that hold the result itself.
+    results: BTreeSet<String>,
+    /// Immutable locals made from the result in another way.
+    derived: BTreeSet<String>,
+    /// Every other name the test binds, with whether it is a plain
+    /// immutable `let`.
+    others: BTreeMap<String, bool>,
+    /// The functions the test calls, with the type of a `Type::name` call.
+    called: BTreeSet<(Option<String>, String)>,
+}
 
 /// The parts of a value the changed owner returns, and whether the changed
 /// text feeds each one.
@@ -41,6 +110,7 @@ pub(in crate::analysis) struct ReturnedParts<'a> {
     /// The returned type's name, when it is a struct.
     type_name: Option<String>,
     fed_by_change: BTreeMap<String, bool>,
+    tests: RefCell<HashMap<(PathBuf, usize), Option<Rc<TestReads>>>>,
 }
 
 impl<'a> ReturnedParts<'a> {
@@ -68,8 +138,8 @@ impl<'a> ReturnedParts<'a> {
                     && is_returned(value.syntax(), function.syntax())
             })?;
         let parts = direct_parts(&value)?;
-        let changed = changed_parts(&value, &parts, line, before, body)?;
-        if changed.is_empty() || may_affect_other_parts(&function, &parts, &changed) {
+        let changed = changed_parts(index, &value, &parts, line, before, body)?;
+        if changed.is_empty() {
             return None;
         }
         let own_type = own_type_of(owner);
@@ -80,6 +150,7 @@ impl<'a> ReturnedParts<'a> {
             owner,
             type_name,
             fed_by_change,
+            tests: RefCell::default(),
         })
     }
 
@@ -95,84 +166,209 @@ impl<'a> ReturnedParts<'a> {
 
     fn reads_untouched(&self, test: &TestSummary, assertion: &OracleFact) -> Option<bool> {
         let operands = assertion_comparison_operands(&assertion.text)?;
-        let test_function = parsed_function(test.body.as_str())?;
+        let key = (test.file.clone(), test.start_line);
+        let known = self.tests.borrow().get(&key).cloned();
+        let reads = match known {
+            Some(reads) => reads,
+            None => {
+                let reads = self
+                    .test_reads(test)
+                    .filter(|reads| !self.may_run_owner(&reads.called))
+                    .map(Rc::new);
+                self.tests.borrow_mut().insert(key, reads.clone());
+                reads
+            }
+        }?;
         let mut read_any = false;
         for operand in operands {
             let source = format!("fn probe() {{ {operand}\n }}");
             let function = parsed_function(&source)?;
             let operand = function.body()?.stmt_list()?.tail_expr()?;
-            read_any |= self.operand_reads(operand.syntax(), &test_function)?;
+            read_any |= self.operand_reads(operand.syntax(), &reads)?;
         }
         Some(read_any)
     }
 
     /// Whether the operand reads the owner's result. `None` when one read
     /// takes more than an untouched part, or cannot be followed.
-    fn operand_reads(&self, operand: &SyntaxNode, test: &ast::Fn) -> Option<bool> {
+    fn operand_reads(&self, operand: &SyntaxNode, test: &TestReads) -> Option<bool> {
         if has_macro(operand) {
             return None;
         }
-        let mut read_any = false;
-        for call in operand
+        let calls = operand
             .descendants()
             .filter(|node| self.is_owner_call(node))
-        {
-            self.picks_untouched(&call, operand)?;
-            read_any = true;
+            .collect::<Vec<_>>();
+        for call in &calls {
+            self.picks_untouched(call, operand)?;
         }
+        let mut read_any = !calls.is_empty();
         for name in free_names(operand) {
             let text = name.text().to_string();
-            if is_constant_name(&text) {
-                continue;
-            }
-            if self.local_holds_result(&text, test, 0)? {
-                self.picks_untouched(&path_expression(&name)?, operand)?;
+            let path = path_expression(&name)?;
+            if test.results.contains(&text) {
+                self.picks_untouched(&path, operand)?;
                 read_any = true;
+            } else if test.derived.contains(&text) {
+                return None;
+            } else if !is_constant_name(&text) {
+                // What the test passes the owner may be written to: that is
+                // not how the result comes back.
+                let is_input = calls
+                    .iter()
+                    .any(|call| call.text_range().contains_range(path.text_range()));
+                if !*test.others.get(&text)? && !is_input {
+                    return None;
+                }
             }
         }
         Some(read_any)
     }
 
-    /// Whether local `name` of the test is the owner's result: `Some(false)`
-    /// when nothing it is made from calls the owner.
-    fn local_holds_result(&self, name: &str, test: &ast::Fn, hops: usize) -> Option<bool> {
-        if hops > 4 {
-            return None;
+    /// Whether one of the `called` functions may run the owner, itself or
+    /// through others. Names alone decide, and a walk that grows too long
+    /// counts as a yes: both keep the credit.
+    fn may_run_owner(&self, called: &BTreeSet<(Option<String>, String)>) -> bool {
+        let mut queue = called.iter().cloned().collect::<Vec<_>>();
+        let mut visited = BTreeSet::new();
+        while let Some((ty, name)) = queue.pop() {
+            let of_type = |function: &&FunctionSummary| ty.is_some() && own_type_of(function) == ty;
+            let typed = named(self.index, &name).any(|function| of_type(&function));
+            for function in named(self.index, &name).filter(|function| !typed || of_type(function))
+            {
+                if !visited.insert(&function.id) {
+                    continue;
+                }
+                if visited.len() > MAX_WALKED_FUNCTIONS
+                    || function
+                        .calls
+                        .iter()
+                        .any(|call| call.name == self.owner.name)
+                    || contains_as_whole_word(function.body.as_str(), &self.owner.name)
+                        && function.name != self.owner.name
+                {
+                    return true;
+                }
+                queue.extend(function.calls.iter().map(|call| (None, call.name.clone())));
+            }
         }
-        let mut bindings = test
+        false
+    }
+
+    /// Follow the owner's result through the test. `None` when it goes
+    /// anywhere but into an assertion or an immutable `let`.
+    fn test_reads(&self, test: &TestSummary) -> Option<TestReads> {
+        let function = parsed_function(test.body.as_str())?;
+        let mut bound = BTreeMap::<String, usize>::new();
+        let mut reads = TestReads {
+            results: BTreeSet::new(),
+            derived: BTreeSet::new(),
+            others: BTreeMap::new(),
+            called: BTreeSet::new(),
+        };
+        for pattern in function
             .syntax()
             .descendants()
             .filter_map(ast::IdentPat::cast)
-            .filter(|pattern| pattern.name().is_some_and(|bound| bound.text() == name));
-        let binding = bindings.next()?;
-        if bindings.next().is_some() {
-            return None;
-        }
-        let statement = binding.syntax().parent().and_then(ast::LetStmt::cast)?;
-        let value = statement.initializer()?;
-        if has_macro(value.syntax()) {
-            return None;
-        }
-        if value
-            .syntax()
-            .descendants()
-            .any(|node| self.is_owner_call(&node))
         {
-            // `let r = start.twice();` holds the result. A later write
-            // through a `mut` local could store anything in it.
-            return (binding.mut_token().is_none()
-                && self.is_owner_call(same_value_source(&value)?.syntax()))
-            .then_some(true);
+            let name = pattern.name()?.text().to_string();
+            *bound.entry(name.clone()).or_default() += 1;
+            let is_plain_let = pattern.mut_token().is_none()
+                && pattern
+                    .syntax()
+                    .parent()
+                    .and_then(ast::LetStmt::cast)
+                    .is_some();
+            reads
+                .others
+                .entry(name)
+                .and_modify(|plain| *plain &= is_plain_let)
+                .or_insert(is_plain_let);
         }
-        for inner in free_names(value.syntax()) {
-            let inner = inner.text().to_string();
-            if inner == name
-                || !is_constant_name(&inner) && self.local_holds_result(&inner, test, hops + 1)?
-            {
+        for node in function.syntax().descendants() {
+            if let Some(call) = ast::MacroCall::cast(node.clone()) {
+                let name = last_name(&call.path()?)?;
+                if !PLAIN_MACROS.contains(&name.as_str()) {
+                    return None;
+                }
+            }
+            if node.kind() == SyntaxKind::MACRO_RULES {
                 return None;
             }
+            // In source order, so a local's own `let` comes before its uses.
+            let is_result = ast::PathExpr::cast(node.clone())
+                .is_some_and(|path| reads.is_carrier(&path.syntax().text().to_string()));
+            if !is_result && !self.is_owner_call(&node) {
+                continue;
+            }
+            let (name, holds_result) = match self.destination(&node)? {
+                Some(destination) => destination,
+                None => continue,
+            };
+            if bound.get(&name) != Some(&1) {
+                return None;
+            }
+            let from_result = !is_result || reads.results.contains(&node.text().to_string());
+            if holds_result && from_result && !reads.derived.contains(&name) {
+                reads.results.insert(name);
+            } else {
+                reads.results.remove(&name);
+                reads.derived.insert(name);
+            }
         }
-        Some(false)
+        reads.called = called_names(&mask_comments_and_strings(test.body.as_str()));
+        reads
+            .called
+            .retain(|(_, name)| *name != self.owner.name && *name != test.name);
+        // A local that is called is a closure, or holds a function.
+        (!reads
+            .called
+            .iter()
+            .any(|(ty, name)| ty.is_none() && bound.contains_key(name)))
+        .then_some(reads)
+    }
+
+    /// Where the test stores what it takes from `node`: the local, and whether
+    /// it holds the value itself. `Some(None)` when the statement drops it.
+    fn destination(&self, node: &SyntaxNode) -> Option<Option<(String, bool)>> {
+        let mut at = node.clone();
+        loop {
+            let parent = at.parent()?;
+            if let Some(statement) = ast::LetStmt::cast(parent.clone()) {
+                let ast::Pat::IdentPat(pattern) = statement.pat()? else {
+                    return matches!(statement.pat()?, ast::Pat::WildcardPat(_)).then_some(None);
+                };
+                if pattern.mut_token().is_some() || pattern.pat().is_some() {
+                    return None;
+                }
+                let source = same_value_source(&statement.initializer()?)?;
+                return Some(Some((
+                    pattern.name()?.text().to_string(),
+                    source.syntax() == node,
+                )));
+            }
+            if parent.kind() == SyntaxKind::EXPR_STMT {
+                return (at == *node).then_some(None);
+            }
+            // The receiver of an owner call is the call's own node.
+            if !matches!(
+                parent.kind(),
+                SyntaxKind::PAREN_EXPR
+                    | SyntaxKind::TRY_EXPR
+                    | SyntaxKind::REF_EXPR
+                    | SyntaxKind::FIELD_EXPR
+                    | SyntaxKind::METHOD_CALL_EXPR
+                    | SyntaxKind::BIN_EXPR
+                    | SyntaxKind::PREFIX_EXPR
+                    | SyntaxKind::CAST_EXPR
+                    | SyntaxKind::TUPLE_EXPR
+            ) || ast::BinExpr::cast(parent.clone()).is_some_and(|operation| {
+                matches!(operation.op_kind(), Some(ast::BinaryOp::Assignment { .. }))
+            }) {
+                return None;
+            }
+            at = parent;
+        }
     }
 
     fn is_owner_call(&self, node: &SyntaxNode) -> bool {
@@ -296,6 +492,85 @@ impl<'a> ReturnedParts<'a> {
     }
 }
 
+impl TestReads {
+    fn is_carrier(&self, name: &str) -> bool {
+        self.results.contains(name) || self.derived.contains(name)
+    }
+}
+
+/// The functions `masked` calls: each name before `(`, with the type before it
+/// in `Type::name(`. Macro arguments count, so the text is read, not the tree.
+fn called_names(masked: &str) -> BTreeSet<(Option<String>, String)> {
+    let word_before = |end: usize| {
+        let text = masked[..end].trim_end();
+        let start = text
+            .rfind(|letter: char| !letter.is_alphanumeric() && letter != '_')
+            .map_or(0, |at| {
+                at + text[at..].chars().next().map_or(1, char::len_utf8)
+            });
+        (start, text[start..].to_string())
+    };
+    masked
+        .match_indices('(')
+        .filter_map(|(at, _)| {
+            let (start, name) = word_before(at);
+            let first = name.chars().next()?;
+            if first.is_ascii_digit() || matches!(name.as_str(), "fn" | "if" | "match" | "in") {
+                return None;
+            }
+            let ty = masked[..start]
+                .strip_suffix("::")
+                .map(|path| word_before(path.len()).1)
+                .filter(|ty| is_constant_name(ty));
+            Some((ty, name))
+        })
+        .collect()
+}
+
+/// Whether `code` neither panics nor writes: names, fields, literals,
+/// arithmetic but division, and [`PLAIN_METHODS`] no workspace type declares.
+fn is_plain(index: &RustIndex, code: &SyntaxNode) -> bool {
+    code.descendants().all(|node| match node.kind() {
+        SyntaxKind::METHOD_CALL_EXPR => ast::MethodCallExpr::cast(node)
+            .and_then(|call| call.name_ref())
+            .is_some_and(|name| {
+                PLAIN_METHODS.contains(&&*name.text())
+                    && named(index, &name.text()).next().is_none()
+            }),
+        SyntaxKind::BIN_EXPR => ast::BinExpr::cast(node)
+            .and_then(|operation| operation.op_kind())
+            .is_some_and(|operator| {
+                !matches!(
+                    operator,
+                    ast::BinaryOp::Assignment { .. }
+                        | ast::BinaryOp::ArithOp(ast::ArithOp::Div | ast::ArithOp::Rem)
+                )
+            }),
+        // `Some(x)`, `Pair(x)`, a variant.
+        SyntaxKind::CALL_EXPR => ast::CallExpr::cast(node)
+            .and_then(|call| last_name(&call_path(&call)?))
+            .is_some_and(|name| is_constant_name(&name) && named(index, &name).next().is_none()),
+        SyntaxKind::INDEX_EXPR
+        | SyntaxKind::MACRO_CALL
+        | SyntaxKind::BLOCK_EXPR
+        | SyntaxKind::CLOSURE_EXPR
+        | SyntaxKind::IF_EXPR
+        | SyntaxKind::MATCH_EXPR
+        | SyntaxKind::TRY_EXPR
+        | SyntaxKind::AWAIT_EXPR => false,
+        _ => true,
+    })
+}
+
+/// Whether what `value` writes as the part called `name` is plain.
+fn part_is_plain(index: &RustIndex, value: &ast::Expr, part: &Part) -> bool {
+    value
+        .syntax()
+        .descendants()
+        .find(|node| node.text_range() == part.value)
+        .is_some_and(|node| is_plain(index, &node))
+}
+
 /// One written part of a built value: its name, its text's range, and the
 /// range of the value alone (`self.label` in `label: self.label`).
 struct Part {
@@ -319,11 +594,23 @@ fn line_range(text: &str, line: usize) -> Option<TextRange> {
         .map(str::len)
         .sum::<usize>();
     let written = text.get(start..)?.lines().next()?;
+    let written = without_line_comment(written);
     let indent = written.len() - written.trim_start().len();
     Some(TextRange::new(
         TextSize::try_from(start + indent).ok()?,
         TextSize::try_from(start + written.trim_end().len()).ok()?,
     ))
+}
+
+/// `line` up to its trailing `// ..` comment.
+fn without_line_comment(line: &str) -> &str {
+    let masked = mask_comments_and_strings(line);
+    line.match_indices("//")
+        .map(|(at, _)| at)
+        // Only a comment is blank from its first slash to the line's end.
+        .find(|&at| masked.get(at..).is_some_and(|rest| rest.trim().is_empty()))
+        .and_then(|at| line.get(..at))
+        .unwrap_or(line)
 }
 
 fn is_built_value(value: &ast::Expr) -> bool {
@@ -446,8 +733,10 @@ fn setter_argument(earlier: usize, position: usize) -> String {
 }
 
 /// The names of the parts whose text differs from `before`, the changed
-/// line's old text. `None` when more than parts may have changed.
+/// line's old text. `None` when more than parts may have changed, or when
+/// either version of a changed part is not plain.
 fn changed_parts(
+    index: &RustIndex,
     value: &ast::Expr,
     parts: &[Part],
     line: TextRange,
@@ -456,46 +745,7 @@ fn changed_parts(
 ) -> Option<BTreeSet<String>> {
     let text = |range: TextRange| body.get(usize::from(range.start())..usize::from(range.end()));
     let whole = value.syntax().text_range();
-    if line.contains_range(whole) {
-        // The value stands on the changed line: the rest of the line must be
-        // the same, and so must every part but the changed ones.
-        let head = text(TextRange::new(line.start(), whole.start()))?;
-        let tail = text(TextRange::new(whole.end(), line.end()))?;
-        let old = before
-            .trim()
-            .strip_prefix(head)?
-            .strip_suffix(tail)
-            .or_else(|| {
-                before
-                    .trim()
-                    .strip_prefix(head)?
-                    .strip_suffix(tail.trim_end_matches(';'))
-            })?;
-        let source = format!("fn probe() {{ {old}\n }}");
-        let old_value = parsed_function(&source)?.body()?.stmt_list()?.tail_expr()?;
-        let old_parts = direct_parts(&old_value)?;
-        let same_shape = old_value.syntax().kind() == value.syntax().kind()
-            && built_name(&old_value) == built_name(value)
-            && spread_text(&old_value) == spread_text(value)
-            && old_parts.len() == parts.len();
-        if !same_shape {
-            return None;
-        }
-        return parts
-            .iter()
-            .zip(&old_parts)
-            .filter_map(|(new, old)| {
-                if new.name != old.name {
-                    return Some(None);
-                }
-                let old_text =
-                    source.get(usize::from(old.range.start())..usize::from(old.range.end()));
-                (text(new.range) != old_text).then(|| Some(new.name.clone()))
-            })
-            .collect();
-    }
-    // One line of a value written over several: all of it lies in the parts,
-    // apart from the comma after them.
+    let is_whole = line.contains_range(whole);
     let on_line = parts
         .iter()
         .filter(|part| {
@@ -504,27 +754,56 @@ fn changed_parts(
                 .is_some_and(|shared| !shared.is_empty())
         })
         .collect::<Vec<_>>();
-    let (first, last) = (on_line.first()?, on_line.last()?);
-    let trailing = text(TextRange::new(last.range.end().min(line.end()), line.end()))?;
-    if first.range.start() > line.start() || !matches!(trailing.trim(), "" | ",") {
+    // Where the read text stands on the line: the value, or those of its
+    // parts that a line of a longer value holds.
+    let span = if is_whole {
+        whole
+    } else {
+        TextRange::new(on_line.first()?.range.start(), on_line.last()?.range.end())
+    };
+    if !line.contains_range(span) {
         return None;
     }
-    // The old line must hold as many parts, so positions still agree.
-    if on_line.len() == 1
-        && line.contains_range(first.range)
-        && parsed_function(&format!(
-            "fn probe() {{ probe({}\n) }}",
-            before.trim().trim_end_matches(',')
-        ))
-        .and_then(|probe| probe.body()?.stmt_list()?.tail_expr())
-        .is_some_and(|call| {
-            !matches!(value, ast::Expr::RecordExpr(_))
-                && direct_parts(&call).is_none_or(|old| old.len() != 1)
-        })
-    {
+    // The rest of the line must be the same in both versions.
+    let head = text(TextRange::new(line.start(), span.start()))?;
+    let tail = text(TextRange::new(span.end(), line.end()))?;
+    let old = without_line_comment(before).trim().strip_prefix(head)?;
+    let old = old
+        .strip_suffix(tail)
+        .or_else(|| old.strip_suffix(tail.trim_end_matches(';')))?;
+    let source = match value {
+        _ if is_whole => format!("fn probe() {{ {old}\n }}"),
+        ast::Expr::RecordExpr(_) => format!("fn probe() {{ Probe {{ {old}\n }} }}"),
+        _ => format!("fn probe() {{ probe({old}\n) }}"),
+    };
+    let old_value = parsed_function(&source)?.body()?.stmt_list()?.tail_expr()?;
+    let old_parts = direct_parts(&old_value)?;
+    let is_record = matches!(value, ast::Expr::RecordExpr(_));
+    let same_shape = if is_whole {
+        old_value.syntax().kind() == value.syntax().kind()
+            && built_name(&old_value) == built_name(value)
+            && spread_text(&old_value) == spread_text(value)
+    } else {
+        spread_text(&old_value).is_none()
+    };
+    if !same_shape || old_parts.len() != on_line.len() {
         return None;
     }
-    Some(on_line.iter().map(|part| part.name.clone()).collect())
+    let mut changed = BTreeSet::new();
+    for (new, old) in on_line.iter().zip(&old_parts) {
+        if (is_whole || is_record) && new.name != old.name {
+            return None;
+        }
+        let old_text = source.get(usize::from(old.range.start())..usize::from(old.range.end()))?;
+        if text(new.range)? == old_text {
+            continue;
+        }
+        if !part_is_plain(index, value, new) || !part_is_plain(index, &old_value, old) {
+            return None;
+        }
+        changed.insert(new.name.clone());
+    }
+    Some(changed)
 }
 
 /// The path a struct literal or call names.
@@ -556,36 +835,6 @@ fn spread_text(value: &ast::Expr) -> Option<String> {
             .text()
             .to_string(),
     )
-}
-
-/// Whether evaluating a changed part may write what another part reads: it
-/// calls or assigns while the owner holds something it can write through.
-fn may_affect_other_parts(function: &ast::Fn, parts: &[Part], changed: &BTreeSet<String>) -> bool {
-    let writes = function
-        .syntax()
-        .descendants_with_tokens()
-        .any(|element| element.kind() == SyntaxKind::MUT_KW);
-    writes
-        && parts
-            .iter()
-            .filter(|part| changed.contains(&part.name))
-            .any(|part| {
-                function
-                    .syntax()
-                    .descendants()
-                    .filter(|node| part.range.contains_range(node.text_range()))
-                    .any(|node| {
-                        matches!(
-                            node.kind(),
-                            SyntaxKind::CALL_EXPR
-                                | SyntaxKind::METHOD_CALL_EXPR
-                                | SyntaxKind::MACRO_EXPR
-                                | SyntaxKind::BLOCK_EXPR
-                        ) || ast::BinExpr::cast(node).is_some_and(|operation| {
-                            matches!(operation.op_kind(), Some(ast::BinaryOp::Assignment { .. }))
-                        })
-                    })
-            })
 }
 
 type Fed = (Option<String>, BTreeMap<String, bool>);
@@ -693,6 +942,13 @@ fn feed(
         .filter(|part| mentions(part.value))
         .map(|part| part.name.clone())
         .collect::<BTreeSet<_>>();
+    // Dividing by a changed argument may panic in the constructor.
+    if inner_parts
+        .iter()
+        .any(|part| inner_changed.contains(&part.name) && !part_is_plain(index, &built, part))
+    {
+        return None;
+    }
     let inner_text = inner_parts
         .iter()
         .map(|part| part.range)
@@ -775,6 +1031,9 @@ fn apply_setter(
         let reads_change = parameters.iter().zip(given).any(|(parameter, changed)| {
             *changed && names.iter().any(|name| name.text() == parameter.as_str())
         });
+        if reads_change && !is_plain(index, value.syntax()) {
+            return None;
+        }
         assigned.push((field_name(&target)?, reads_change));
     }
     if assigned.is_empty() {
