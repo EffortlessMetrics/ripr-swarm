@@ -1240,7 +1240,8 @@ fn a_field_written_with_a_fallback_before_the_fallback_unbinds_the_argument() ->
 fn a_fallback_behind_a_short_circuit_guard_is_not_witnessed_by_the_operand_alone()
 -> Result<(), String> {
     // `a && (b || 'd')` never evaluates the fallback when `a` is falsy, so an
-    // empty `b` beside a falsy guard does not discriminate the edit.
+    // empty `b` beside a falsy guard does not discriminate the edit: the arm
+    // it sits in never runs (#20697).
     let owner = "export function pick(a: boolean, b: string): string | boolean {\n  return a && (b || 'd');\n}\n";
     assert_rows(
         "pick",
@@ -1251,7 +1252,7 @@ fn a_fallback_behind_a_short_circuit_guard_is_not_witnessed_by_the_operand_alone
             (
                 "guard-falsy",
                 "expect(pick(false, '')).toBe(false);",
-                "weakly_exposed",
+                "reachable_unrevealed",
             ),
             (
                 "guard-truthy",

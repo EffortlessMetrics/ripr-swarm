@@ -131,6 +131,7 @@ mod error_payload_guard;
 mod exact_actual_guard;
 mod export_equals;
 mod export_value_alias;
+mod expression_arm_guard;
 mod extraction_cache;
 mod fact_prefetch;
 mod fact_store;
@@ -148,6 +149,9 @@ mod tap;
 pub(crate) use fact_store::TypeScriptFileFactStore;
 mod bodiless_signatures;
 mod comment_whitespace_only;
+mod erased_type_lines;
+#[cfg(test)]
+mod erased_type_lines_tests;
 mod uvu_suites;
 type MultilineRanges = (Vec<(usize, usize)>, Vec<(usize, usize)>);
 mod collection_member_hint;
@@ -214,6 +218,7 @@ mod method_replacement_guard;
 mod mock_payload_guard;
 mod mock_scope;
 mod module_class_nodes;
+mod module_constant_witness;
 mod module_entries;
 mod module_load_reach;
 mod module_value_reads;
@@ -462,7 +467,7 @@ impl PendingFactStore {
     }
 }
 pub(crate) use collapsed_observation_guard::{
-    TypeScriptChangedReturnLiteral, ts_changed_return_literal,
+    TypeScriptChangedReturnLiteral, ts_changed_literal_of_return, ts_changed_return_literal,
 };
 pub(crate) use table_loop_rows::*;
 pub(crate) use table_rows::*;
@@ -1956,6 +1961,12 @@ impl TypeScriptAdapter {
                     )
                 })
                 .unwrap_or_default();
+            // #20445: lines that differ from the old file only in type syntax
+            // TypeScript erases, in a signature of any number of lines.
+            let erased_types = source_by_normalized
+                .get(&changed_norm)
+                .map(|source| erased_type_lines::erased_type_lines(changed, source))
+                .unwrap_or_default();
             // #21212: a line that only gains or loses the comma after an
             // element runs as before.
             let separator_lines: std::collections::BTreeSet<usize> = source_by_normalized
@@ -1986,7 +1997,9 @@ impl TypeScriptAdapter {
                 {
                     continue;
                 }
-                if !is_probe_candidate(added.line, &added.text) {
+                if !is_probe_candidate(added.line, &added.text)
+                    || erased_types.added.contains(&added.line)
+                {
                     continue;
                 }
                 if wrapped_header_lines.contains(&added.line) {
@@ -2331,6 +2344,7 @@ impl TypeScriptAdapter {
             let deleted = deleted_lines::deleted_line_findings(
                 changed,
                 &counterparts,
+                &erased_types.removed,
                 source_by_normalized
                     .get(&normalized_path(&changed.path))
                     .map(|source| source.as_str()),

@@ -36,6 +36,10 @@ pub(crate) struct ChangedDefaultBinding {
     pub(crate) change: ChangedDefault,
     pub(crate) old_defaults: Vec<Option<String>>,
     pub(crate) new_defaults: Vec<Option<String>>,
+    /// The expression a call of the owner returns, when the owner is a plain
+    /// synchronous function whose body is that one expression or `return`,
+    /// however its lines are broken.
+    pub(crate) returned_expression: Option<String>,
 }
 
 /// `Some` when the old and new owner sources (the changed 0-based line
@@ -72,9 +76,19 @@ pub(crate) fn changed_default_binding(
     }
     // The recorded owner source starts at its declaration, so its first line
     // can be a suffix of the file line (`export ` dropped): cut the same
-    // prefix from the old line.
+    // prefix from the old line. An arrow written on one line also ends before
+    // the statement's `;`, so cut the same tail (#20530).
     let old_line = if new_lines[changed] == new_line {
         old_line
+    } else if new_lines.len() == 1 {
+        let mut places = new_line.match_indices(new_lines[changed]);
+        let (at, found) = places.next()?;
+        if places.next().is_some() {
+            return None;
+        }
+        old_line
+            .strip_prefix(&new_line[..at])?
+            .strip_suffix(&new_line[at + found.len()..])?
     } else {
         let prefix = new_line.strip_suffix(new_lines[changed])?;
         old_line.strip_prefix(prefix)?
@@ -137,6 +151,7 @@ pub(crate) fn changed_default_binding(
             .iter()
             .map(|param| param.default.clone())
             .collect(),
+        returned_expression: new_params.returned_expression,
     })
 }
 
@@ -351,6 +366,8 @@ struct Signature {
     params: Vec<Param>,
     /// 0-based line where the owner's body opens.
     body_line: usize,
+    /// See [`ChangedDefaultBinding::returned_expression`].
+    returned_expression: Option<String>,
 }
 
 /// The owner's own parameter list, read from the first function or arrow in
@@ -390,6 +407,7 @@ fn signature(file: &Path, source: &str) -> Option<Signature> {
                     })
                     .collect(),
                 body_line: signature.body_line.saturating_sub(prefix_lines),
+                returned_expression: signature.returned_expression,
             })
         })
         .ok()
@@ -420,7 +438,27 @@ impl SignatureReader<'_> {
             .map(str::to_string)
     }
 
-    fn read(&mut self, params: &oxc_ast::ast::FormalParameters<'_>, body_start: u32) {
+    /// The value a call returns when `body` is one `return` with nothing
+    /// before or after it.
+    fn returned(&self, body: &oxc_ast::ast::FunctionBody<'_>) -> Option<String> {
+        if !body.directives.is_empty() {
+            return None;
+        }
+        let [statement] = body.statements.as_slice() else {
+            return None;
+        };
+        let Statement::ReturnStatement(statement) = statement else {
+            return None;
+        };
+        self.slice(statement.argument.as_ref()?.span())
+    }
+
+    fn read(
+        &mut self,
+        params: &oxc_ast::ast::FormalParameters<'_>,
+        body_start: u32,
+        returned_expression: Option<String>,
+    ) {
         if self.found.is_some() || self.refused {
             return;
         }
@@ -461,6 +499,7 @@ impl SignatureReader<'_> {
         self.found = Some(Signature {
             params: read,
             body_line: self.line_of(body_start),
+            returned_expression,
         });
     }
 }
@@ -470,11 +509,23 @@ impl<'a> oxc_ast_visit::Visit<'a> for SignatureReader<'_> {
         use oxc_ast::ast_kind::AstKind;
         match kind {
             AstKind::Function(function) => match &function.body {
-                Some(body) => self.read(&function.params, body.span.start),
+                Some(body) => {
+                    let returned = (!function.r#async && !function.generator)
+                        .then(|| self.returned(body))
+                        .flatten();
+                    self.read(&function.params, body.span.start, returned);
+                }
                 None => self.refused |= self.found.is_none(),
             },
             AstKind::ArrowFunctionExpression(arrow) => {
-                self.read(&arrow.params, arrow.body.span.start);
+                let returned = match arrow.body.statements.first() {
+                    _ if arrow.r#async => None,
+                    Some(Statement::ExpressionStatement(value)) if arrow.expression => {
+                        self.slice(value.expression.span())
+                    }
+                    _ => self.returned(&arrow.body),
+                };
+                self.read(&arrow.params, arrow.body.span.start, returned);
             }
             _ => {}
         }

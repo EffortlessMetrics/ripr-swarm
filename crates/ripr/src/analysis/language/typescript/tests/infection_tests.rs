@@ -222,12 +222,6 @@ fn unmodeled_shapes_read_infection_unknown_and_never_a_packet() -> Result<(), St
         ),
         ("noop", "  return n;", "  return n + 0;", "arithmetic_noop"),
         (
-            "respell",
-            "  return n === 5;",
-            "  return n === 5.0;",
-            "literal_respell",
-        ),
-        (
             "floor-factor",
             "  return Math.floor(n * 0.9);",
             "  return Math.floor(n * 0.8);",
@@ -264,6 +258,33 @@ fn unmodeled_shapes_read_infection_unknown_and_never_a_packet() -> Result<(), St
             "{label}"
         );
     }
+    Ok(())
+}
+
+/// #17309 / #19469: `exposed` says a test would notice a wrong value on the new
+/// line. An exact assertion does, also when the edit only respells a literal.
+#[test]
+fn a_respelled_literal_keeps_the_verdict_its_test_earns() -> Result<(), String> {
+    let source = "export function price(n: number): boolean {\n  return n === 5.0;\n}\n";
+    let respelled = |label: &str, test: &str| {
+        finding_for(
+            label,
+            source,
+            2,
+            "  return n === 5;",
+            "  return n === 5.0;",
+            test,
+        )
+    };
+    let weak = weak_test("price(5)");
+    let exact = weak.replace("toBeGreaterThan(0)", "toBe(true)");
+    assert_ne!(exact, weak);
+
+    let observed = respelled("respell-exact", &exact)?;
+    assert_eq!(observed.class, ExposureClass::Exposed);
+
+    let loose = respelled("respell-weak", &weak)?;
+    assert_eq!(loose.class, ExposureClass::WeaklyExposed);
     Ok(())
 }
 
