@@ -341,10 +341,17 @@ impl ClassifiedProbeEvidence {
     ) -> ExposureClass {
         let stage =
             |summary: String| StageEvidence::new(StageState::Yes, Confidence::Medium, summary);
-        self.reach = stage(format!(
-            "`{}` formats the `{}` that `{}` returns",
-            flow.test, flow.error_type, flow.producer
-        ));
+        self.reach = stage(if flow.built {
+            format!(
+                "`{}` formats a `{}`, built as `{}`",
+                flow.test, flow.type_name, flow.producer
+            )
+        } else {
+            format!(
+                "`{}` formats the `{}` that `{}` returns",
+                flow.test, flow.type_name, flow.producer
+            )
+        });
         self.infect = stage(if flow.expects_new {
             format!("Only the changed line can write {:?}", flow.text)
         } else {

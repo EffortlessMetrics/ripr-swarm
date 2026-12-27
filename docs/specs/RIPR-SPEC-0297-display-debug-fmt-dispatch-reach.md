@@ -139,7 +139,7 @@ fallible receipt) confirms such an edit without an admitted output pin. Existing
 is observation of the changed output, not execution or macro binding. Debug
 owners retain their prior handling. No actionability widens.
 
-### Pinned text of a returned error (#5334)
+### Pinned text of an error or a built value (#5334)
 
 `assert_eq!(parse("").unwrap_err().to_string(), "input was empty")` names
 neither `fmt` nor the error's type, so no typing rule above relates it, and a
@@ -147,11 +147,13 @@ changed message read "No reachable tests were found". The pin is credited, as
 `helper_owner_call` and `exposed`, when all of these hold:
 
 - Writers. The changed `Display::fmt`, in its old and its new version, holds
-  only `match` and `if`/`else` selections that each end in one
-  `write!(f, "literal", ..)` or `f.write_str("literal")` into its own formatter.
+  `match` and `if`/`else` selections that end in one
+  `write!(f, "literal", ..)`, `f.write_str("literal")` or `f.pad("literal")` into
+  its own formatter.
   A body that only selects a literal with `let text = match ..;` and then writes
   `text` once is read as those literals. Selectors do not name the formatter.
-  Any other branch, and a workspace `macro_rules! write`, refuses the whole `fmt`.
+  Any other branch, such as `inner.fmt(f)`, may write anything. A workspace
+  `macro_rules! write` refuses the whole `fmt`.
 - Text. A placeholder may write anything. With that reading, the pinned text can
   be written by the changed line and no other writer of the new `fmt`, and by no
   writer of the old one. A test that still expects the old text is credited the
@@ -167,7 +169,22 @@ changed message read "No reachable tests were found". The pin is credited, as
   widened pattern, a guard without a comparison or a changed format argument on a
   reworded line has no finding of its own, so that line's credit says nothing
   about it.
-- Producer. The value is the `Err` of a direct call: `f(..).unwrap_err()`,
+- Built value. The test formats a value of the `impl`'s self type `T`:
+  `T::Variant`, `T(..)`, `T { .. }`, or a call of a free function or an inherent
+  `Type::name(..)` declared to return `T` or `&T`, itself, by reference, or through
+  the test's only binding of a name to it. `T`, the function and its return type
+  are followed by the Names rule below. When the test spells a variant and the
+  value cannot be replaced before it is formatted, a `match self` arm whose pattern
+  names only other variants (`Self::Other(..)` or `T::Other(..)`) cannot run, so
+  what it may write does not matter. Neither can an arm below an unguarded one that
+  takes every value of the variant with `_`, `..`, `ref name` or `mut name`, as long
+  as the diff leaves every pattern and condition of `fmt` as it was. A bare name may
+  be a constant, and a variant behind a `cfg` counts as any value. When the diff
+  changes a pattern or condition and an old one spans lines, every arm may run.
+  No other part of the value is read. A binding
+  declared as any type but `T` (`let text: &str = &T(..)`), which may convert the value,
+  a value behind `&mut` as a spelled variant, and a `T` with parameters are not read.
+- Producer. Or the value is the `Err` of a direct call: `f(..).unwrap_err()`,
   `f(..).expect_err(..)`, `f(..).err().unwrap()`, or the test's only binding of a
   name to one of those. The call runs a workspace function that returns
   `Result<_, T>` for the `impl`'s bare self type `T`, itself or through an alias. The function is one of:
@@ -205,6 +222,14 @@ changed message read "No reachable tests were found". The pin is credited, as
 
 Recorded limits, which keep the reading they had:
 
+- a value taken from a constant, a field, a collection, a table loop or
+  `Ok(..)`, `v.clone()`, an `assert!(v.to_string() == "..")`, and
+  `format!("{}", v)` in a test file with a glob import;
+- words added around a placeholder (`"{}: {}"` to `"invalid {}: {}"`): the old
+  placeholder may have written them;
+- an attribute in the body of `fmt`;
+- a body with a statement before its last expression other than the one `let`
+  above, such as an early `return` or `f.write_str("a")?;` before the `match`;
 - `Type::from_str(..)` of the trait's function, an `async` function, a function or
   type with parameters that the error depends on, and a name that ends where the
   Names rule stops: under a `cfg` other than `cfg(test)`, in a macro, in an
@@ -216,8 +241,9 @@ Recorded limits, which keep the reading they had:
 - a sibling module calls a `pub(super)` function, or the function's module names the
   error's variants through `use Error::*;`;
 - the same diff also changes what the pin reached before in another way: the
-  function's error type, an alias, an import, a manifest, the function that the
-  path names, or a `to_string` removed from another file. The pin then
+  type that the function returns, an alias, an import, a manifest, the function
+  that the path names, a constant or function that becomes a variant, or a
+  `to_string` removed from another file. The pin then
   held before the change too, though it does notice the text alone;
 - a dependency on a workspace member and one on a crate outside it take the same
   name on different platforms: the member is read;

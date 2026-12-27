@@ -200,6 +200,7 @@ impl<'a> Builds<'a> {
                 modules: RefCell::default(),
                 globs: Cell::new(0),
                 glob_targets: RefCell::default(),
+                functions: RefCell::default(),
             })
         });
         Rc::clone(names)
@@ -224,12 +225,54 @@ pub(super) struct Names<'a> {
     /// What each glob read so far names. A module holds its parent, so a module
     /// that held these would keep itself alive.
     glob_targets: RefCell<BTreeMap<usize, Target>>,
+    /// The functions of each file read so far, by name, with their lines.
+    functions: RefCell<BTreeMap<PathBuf, FunctionsByName>>,
 }
+
+type FunctionsByName = BTreeMap<String, Vec<(usize, ast::Fn)>>;
 
 impl Names<'_> {
     /// Allow the next call its own [`MAX_LOOKUPS`].
     pub(super) fn restart(&self) {
         self.lookups.set(0);
+    }
+
+    /// The one function of `file` named `name` whose name is on `lines`.
+    pub(super) fn function_at(
+        &self,
+        file: &Path,
+        name: &str,
+        lines: std::ops::RangeInclusive<usize>,
+    ) -> Option<ast::Fn> {
+        let mut read = self.functions.borrow_mut();
+        if !read.contains_key(file) {
+            let tree = self.index.source_syntax.get(self.index, file)?;
+            let mut functions = FunctionsByName::new();
+            for function in tree
+                .tree()?
+                .syntax()
+                .descendants()
+                .filter_map(ast::Fn::cast)
+            {
+                let Some(name) = function.name() else {
+                    continue;
+                };
+                functions
+                    .entry(name.text().to_string())
+                    .or_default()
+                    .push((tree.line(name.syntax().text_range().start()), function));
+            }
+            read.insert(file.to_path_buf(), functions);
+        }
+        let mut found = read
+            .get(file)?
+            .get(name)?
+            .iter()
+            .filter(|(line, _)| lines.contains(line));
+        match (found.next(), found.next()) {
+            (Some((_, function)), None) => Some(function.clone()),
+            _ => None,
+        }
     }
 
     /// Whether the `main.rs` beside the library declares the test's top module
