@@ -334,7 +334,7 @@ fn an_entered_arm_the_result_does_not_show_earns_no_credit() -> Result<(), Strin
     asserts.reads("an assertion", raised, EXPOSED)?;
     for holds in [
         "pytest.raises(TypeError, pick, None)\nassert pick(-1) == -2",
-        "with pytest.raises(mod.MyException, match=\"bad\"):\n    pick(-1)",
+        "with pytest.raises(AssertionError, match=\"three\"):\n    pick(-3)",
     ] {
         asserts.reads(holds, holds, weak(""))?;
     }

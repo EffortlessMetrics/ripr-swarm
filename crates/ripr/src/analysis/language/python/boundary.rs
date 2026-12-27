@@ -43,7 +43,6 @@
 //! either direction; the verdict stays with the existing oracle rules and the
 //! finding carries a named `boundary_activation: unresolved` limitation.
 
-pub(super) mod inserted_guard;
 pub(super) mod predicate_edit;
 pub(super) mod splat_length;
 
@@ -71,6 +70,8 @@ use std::collections::BTreeMap;
 mod guarded_rebinding;
 mod later_rebinding;
 mod length_boundary;
+
+pub(super) mod inserted_guard;
 
 /// One strong related call to the owner with the literal value each bound
 /// parameter takes (an explicit argument or a literal default).

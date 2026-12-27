@@ -538,6 +538,12 @@ impl<'a> Arm<'a> {
         steps(&self.function.body, start_of(self.found.test.as_ref()))
     }
 
+    /// Whether the test that makes the call can see the body run. An added
+    /// assertion shows only to a test that expects its message.
+    fn shows(&self, shown: &Shown, row: &CallRow, related: &[PythonRelatedCandidate<'_>]) -> bool {
+        shown.to(row, related) || (shown.asserts && self.raise_is_pinned(row, related))
+    }
+
     /// What the caller can see of a run of the body.
     fn shown(&self) -> Shown {
         let mut own = flow::stored_names(&self.function.body);
@@ -669,23 +675,6 @@ impl Shown {
         };
         self.result
             || calling_tests(row, related).any(|test| {
-                // `with pytest.raises(AssertionError):` on or above the call.
-                let line = |at: Option<usize>| test.body_text.lines().nth(at?);
-                let expects = |line: &str| {
-                    line.trim_start().starts_with("with ")
-                        && ["aises(AssertionError", "aisesRegex(AssertionError"]
-                            .iter()
-                            .any(|check| line.contains(check))
-                };
-                let at = row.line.checked_sub(test.line);
-                let above = line(at.and_then(|at| at.checked_sub(1)));
-                if self.asserts
-                    && (line(at).is_some_and(expects)
-                        || above
-                            .is_some_and(|line| expects(line) && line.trim_end().ends_with(':')))
-                {
-                    return true;
-                }
                 // Brackets an assertion leaves open carry it to the next line.
                 let mut open = 0;
                 test.body_text
@@ -737,7 +726,7 @@ impl<'a> EnteringLength<'a> {
         row: &CallRow,
         related: &[PythonRelatedCandidate<'_>],
     ) -> bool {
-        !self.shown.to(row, related) || self.arm.tells(owner, row) == Some(false)
+        !self.arm.shows(&self.shown, row, related) || self.arm.tells(owner, row) == Some(false)
     }
 
     /// Whether no length would help: nothing shows the body, or both returns
@@ -991,7 +980,7 @@ pub(super) fn evidence(
                 continue;
             }
         }
-        if !shown.to(row, calls.related) {
+        if !arm.shows(&shown, row, calls.related) {
             hidden = true;
         } else if arm.tells(owner, row) == Some(false) {
             same = true;
