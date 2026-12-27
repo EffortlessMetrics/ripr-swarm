@@ -411,7 +411,6 @@ fn a_call_the_reader_cannot_finish_keeps_the_class() -> Result<(), String> {
 #[test]
 fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(), String> {
     let blind = "it(\"a\", () => { expect(f(0)).toBe(0); });\n";
-    let caller = "import { f } from \"./m\";\nexport function g(n: number) { return f(n) + 1; }\n";
     let inside = Edit {
         source: "export function f(n: number) { return @@; }\nexport const g = (n: number) => f(n) + 1;\n",
         ..FACTOR
@@ -421,7 +420,7 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
             "a caller in another module",
             &FACTOR,
             "import { f } from \"./m\";\nimport { g } from \"./g\";\nit(\"b\", () => { expect(g(3)).toBe(7); });\n",
-            vec![("src/g.ts", caller)],
+            vec![CALLER],
         ),
         (
             "a caller in the same module",
@@ -433,14 +432,14 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
             "a caller in another test file",
             &FACTOR,
             "import { f } from \"./m\";\n",
-            vec![("src/g.ts", caller), CALLER_TEST],
+            vec![CALLER, CALLER_TEST],
         ),
         (
             "a caller whose result an unread check takes",
             &BLOCK,
             "import { f } from \"./m\";\n",
             vec![
-                ("src/g.ts", caller),
+                CALLER,
                 (
                     "src/g.test.ts",
                     "import { it } from \"vitest\";\nimport { g } from \"./g\";\nimport { verify } from \"./verify\";\nit(\"b\", () => { verify(g(3), 7); });\n",
@@ -452,7 +451,7 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
             &BLOCK,
             "import { f } from \"./m\";\n",
             vec![
-                ("src/g.ts", caller),
+                CALLER,
                 (
                     "src/g.test.ts",
                     "import { expect, it, vi } from \"vitest\";\nimport { g } from \"./g\";\nvi.mock(\"./m\", async (load) => ({ ...(await load<any>()), other: 1 }));\nit(\"b\", () => { expect(g(3)).toBe(7); });\n",
@@ -479,7 +478,7 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
             &BLOCK,
             "import { f } from \"./m\";\n",
             vec![
-                ("src/g.ts", caller),
+                CALLER,
                 (
                     "src/g.test.ts",
                     "import { expect, it, vi } from \"vitest\";\nimport { g } from \"./g\";\nit(\"b\", () => { expect(() => {\n  g(5);\n}).not.toThrow(); });\n",
@@ -506,7 +505,7 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
             &BLOCK,
             "import { f } from \"./m\";\n",
             vec![
-                ("src/g.ts", caller),
+                CALLER,
                 (
                     "src/g.test.ts",
                     "import { expect, it, vi } from \"vitest\";\nimport { g } from \"./g\";\nvi.mock(\"./m\", () => real());\nit(\"b\", () => { expect(g(3)).toBe(7); });\n",
@@ -647,6 +646,30 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
             ],
         ),
         (
+            "a runner that a helper gives",
+            &FACTOR,
+            "import { f } from \"./m\";\n",
+            vec![
+                CALLER,
+                (
+                    "src/g.test.ts",
+                    "import { expect } from \"vitest\";\nimport { it } from \"./helpers\";\nimport { g } from \"./g\";\nit.skip(\"b\", () => { expect(g(3)).toBe(7); });\n",
+                ),
+            ],
+        ),
+        (
+            "a caller that loads a file by the value",
+            &BLOCK,
+            "import { f } from \"./m\";\n",
+            vec![
+                (
+                    "src/g.ts",
+                    "import { f } from \"./m\";\nexport function g(n: number) { return require(\"./data/\" + f(n)); }\n",
+                ),
+                BARE_RUN,
+            ],
+        ),
+        (
             "a test beside a skipped one",
             &FACTOR,
             "import { f } from \"./m\";\n",
@@ -723,13 +746,13 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
             "a caller, beside a changed return line",
             &BLOCK,
             "import { f } from \"./m\";\nimport { g as h } from \"./g\";\nit(\"b\", () => { expect(h(3)).toBe(7); });\n",
-            vec![("src/g.ts", caller)],
+            vec![CALLER],
         ),
         (
             "a caller under another name",
             &FACTOR,
             "import { f } from \"./m\";\nimport { g as h } from \"./g\";\nit(\"b\", () => { expect(h(3)).toBe(7); });\n",
-            vec![("src/g.ts", caller)],
+            vec![CALLER],
         ),
         (
             "a caller that is the default export",
@@ -745,7 +768,7 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
             &FACTOR,
             "import { f } from \"./m\";\nimport { g } from \"@acme/core\";\nit(\"b\", () => { expect(g(3)).toBe(7); });\n",
             vec![
-                ("src/g.ts", caller),
+                CALLER,
                 (
                     "package.json",
                     "{\"name\":\"root\",\"private\":true,\"workspaces\":[\"packages/*\"]}",
@@ -782,7 +805,7 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
             "a caller that comes back through the function's own module",
             &CYCLE,
             "import { f, k } from \"./m\";\nit(\"b\", () => { expect(k(3)).toBe(7); });\n",
-            vec![("src/g.ts", caller)],
+            vec![CALLER],
         ),
         (
             "a member of an object that calls it",
@@ -1018,11 +1041,11 @@ const ALIASES: &str = "{\"compilerOptions\":{\"baseUrl\":\".\",\"paths\":{\"@/*\
 /// direct test still earns no credit.
 #[test]
 fn a_caller_no_test_runs_is_no_reason_to_keep_credit() -> Result<(), String> {
-    let direct = "import { f } from \"./m\";\nit(\"a\", () => { expect(f(0)).toBe(0); });\n";
-    for (name, imports, files) in [
+    // Not all ASCII, and a library function has the name of a caller below.
+    let direct = "// caf\u{e9} \u{2014} nothing\nimport { join } from \"node:path\";\nimport { f } from \"./m\";\nit(\"a\", () => { expect(f(0)).toBe(0); });\n";
+    for (name, files) in [
         (
             "a library function of the same name",
-            "import { join } from \"node:path\";\n",
             vec![(
                 "src/g.ts",
                 "import { f } from \"./m\";\nexport function join(n: number) { return f(n); }\n",
@@ -1030,7 +1053,6 @@ fn a_caller_no_test_runs_is_no_reason_to_keep_credit() -> Result<(), String> {
         ),
         (
             "a test that runs the caller and checks nothing",
-            "",
             vec![
                 PLAIN_CALLER,
                 (
@@ -1041,15 +1063,13 @@ fn a_caller_no_test_runs_is_no_reason_to_keep_credit() -> Result<(), String> {
         ),
         (
             "a test that speaks of a component",
-            "",
             vec![(
                 "src/h.test.ts",
-                "import { expect, it } from \"vitest\";\n// \"Widget.vue\"\nit(\"h\", () => { expect(\"Foo.vue\".length).toBe(7); });\n",
+                "import { expect, it } from \"vitest\";\n// \"Widget.vue\"\n// import W from \"./Widget.vue\";\nit(\"h\", () => { expect(\"Foo.vue\".length).toBe(7); });\n",
             )],
         ),
         (
             "a test that loads data and speaks of imports",
-            "",
             vec![(
                 "src/h.test.ts",
                 "import path from \"node:path\";\nimport { expect, it } from \"vitest\";\n// we cannot require(esm) here\nit(\"rejects import() calls\", () => { expect(require(path.join(__dirname, \"a.json\"))).toEqual({}); });\n",
@@ -1057,7 +1077,6 @@ fn a_caller_no_test_runs_is_no_reason_to_keep_credit() -> Result<(), String> {
         ),
         (
             "a test that runs a generic caller and checks nothing",
-            "",
             vec![
                 (
                     "src/g.ts",
@@ -1071,7 +1090,6 @@ fn a_caller_no_test_runs_is_no_reason_to_keep_credit() -> Result<(), String> {
         ),
         (
             "a test that runs the caller twice without semicolons",
-            "",
             vec![
                 (
                     "src/g.ts",
@@ -1085,7 +1103,6 @@ fn a_caller_no_test_runs_is_no_reason_to_keep_credit() -> Result<(), String> {
         ),
         (
             "a test that replaces the function's module",
-            "",
             vec![
                 PLAIN_CALLER,
                 (
@@ -1094,14 +1111,9 @@ fn a_caller_no_test_runs_is_no_reason_to_keep_credit() -> Result<(), String> {
                 ),
             ],
         ),
-        (
-            "text that is not ASCII",
-            "// caf\u{e9} \u{2014} nothing\n",
-            vec![],
-        ),
+        ("no other file", vec![]),
         (
             "another file with the name of the caller's",
-            "",
             vec![
                 (
                     "src/users/service.ts",
@@ -1119,7 +1131,6 @@ fn a_caller_no_test_runs_is_no_reason_to_keep_credit() -> Result<(), String> {
         ),
         (
             "a type of the caller's module",
-            "",
             vec![
                 (
                     "src/g.ts",
@@ -1133,7 +1144,6 @@ fn a_caller_no_test_runs_is_no_reason_to_keep_credit() -> Result<(), String> {
         ),
         (
             "a member of the same name on something else",
-            "",
             vec![
                 (
                     "src/g.ts",
@@ -1147,7 +1157,6 @@ fn a_caller_no_test_runs_is_no_reason_to_keep_credit() -> Result<(), String> {
         ),
         (
             "a test of another file, loaded by an alias",
-            "",
             vec![
                 ("tsconfig.json", ALIASES),
                 ("src/parse.ts", "export const parse = (s: string) => s;\n"),
@@ -1159,7 +1168,6 @@ fn a_caller_no_test_runs_is_no_reason_to_keep_credit() -> Result<(), String> {
         ),
         (
             "a key and a comment that spell its name",
-            "",
             vec![
                 PLAIN_CALLER,
                 (
@@ -1170,7 +1178,6 @@ fn a_caller_no_test_runs_is_no_reason_to_keep_credit() -> Result<(), String> {
         ),
         (
             "a string that spells the name of the caller's file",
-            "",
             vec![
                 (
                     "src/user.ts",
@@ -1188,7 +1195,6 @@ fn a_caller_no_test_runs_is_no_reason_to_keep_credit() -> Result<(), String> {
         ),
         (
             "a default export that uses another function",
-            "",
             vec![
                 (
                     "src/o.ts",
@@ -1201,8 +1207,18 @@ fn a_caller_no_test_runs_is_no_reason_to_keep_credit() -> Result<(), String> {
             ],
         ),
         (
+            "a type taken from the caller by an alias",
+            vec![
+                CALLER,
+                ("tsconfig.json", ALIASES),
+                (
+                    "src/h.test.ts",
+                    "import { expect, it } from \"vitest\";\nimport type {\n  g,\n} from \"@/g\";\nconst h: typeof g = () => 1;\nit(\"h\", () => { expect(h(1)).toBe(1); });\n",
+                ),
+            ],
+        ),
+        (
             "a skipped test of the caller",
-            "",
             vec![
                 CALLER,
                 (
@@ -1213,7 +1229,6 @@ fn a_caller_no_test_runs_is_no_reason_to_keep_credit() -> Result<(), String> {
         ),
         (
             "a skipped suite of the caller, with a skipped test in it",
-            "",
             vec![
                 CALLER,
                 (
@@ -1224,7 +1239,6 @@ fn a_caller_no_test_runs_is_no_reason_to_keep_credit() -> Result<(), String> {
         ),
         (
             "a test of the caller switched off by xit",
-            "",
             vec![
                 CALLER,
                 (
@@ -1235,7 +1249,6 @@ fn a_caller_no_test_runs_is_no_reason_to_keep_credit() -> Result<(), String> {
         ),
         (
             "a neighbour of the caller, in a module that prints",
-            "",
             vec![
                 (
                     "src/g.ts",
@@ -1249,7 +1262,7 @@ fn a_caller_no_test_runs_is_no_reason_to_keep_credit() -> Result<(), String> {
         ),
     ] {
         for edit in [&FACTOR, &BLOCK] {
-            let class = class_beside(edit, &file(&format!("{imports}{direct}")), &files)
+            let class = class_beside(edit, &file(direct), &files)
                 .map_err(|error| format!("{name}: {error}"))?;
             if class != "weakly_exposed" {
                 return Err(format!("{name}: {class}"));

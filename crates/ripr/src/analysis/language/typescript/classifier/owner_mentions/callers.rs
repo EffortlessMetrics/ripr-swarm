@@ -142,19 +142,25 @@ impl<'a> Text<'a> {
             if binds {
                 open = Some(start);
             }
+            let head = if binds || start.starts_with('}') || above.ends_with('=') {
+                open
+            } else {
+                None
+            };
+            above = line.trim_end();
+            // A type import runs nothing, by whatever path.
+            let is_type =
+                |text: &str| text.starts_with("import type ") || text.starts_with("export type ");
+            if head.is_some_and(is_type) {
+                continue;
+            }
             let (mut stems, relative) = loaded_by_path(path, line);
             stems.extend(packages.loaded_by(path, line));
             if !stems.is_empty() || !relative.is_empty() {
-                let head = if binds || start.starts_with('}') || above.ends_with('=') {
-                    open
-                } else {
-                    None
-                };
                 let mut load = read_load(stems, head);
                 load.relative = relative;
                 loads.push(load);
             }
-            above = line.trim_end();
         }
         loads
     }
@@ -212,7 +218,12 @@ impl<'a> Text<'a> {
                     }
                     "(" => {
                         names.contains(word)
-                            || matches!(word, "function" | "async" | "return" | "if" | "require")
+                            || matches!(word, "function" | "async" | "return" | "if")
+                            // `require("./data/" + f(1))` may find no file.
+                            || word == "require"
+                                && after.split_once(')').is_some_and(|(path, _)| {
+                                    identifiers(path).next().is_none() && !path.contains('(')
+                                })
                     }
                     // `number[]`
                     "[" => after.starts_with(']'),
@@ -1067,20 +1078,13 @@ fn is_loaded_at(line: &str, quote: usize) -> bool {
 
 /// The last part of every path that `text` quotes, with and without what
 /// follows each dot. A bare word is a
-/// path only where one is loaded: `import { g } from "g"`; `g.ts` always is. A type import runs nothing.
+/// path only where one is loaded: `import { g } from "g"`; `g.ts` always is.
 /// A relative path that is loaded comes apart from those, with the places it
 /// leads to from `file`.
 fn loaded_by_path(file: &Path, text: &str) -> (BTreeSet<String>, Vec<Relative>) {
     let mut stems = BTreeSet::new();
     let mut relative = Vec::new();
     for line in text.lines() {
-        let trimmed = line.trim_start();
-        if ["import type ", "export type "]
-            .iter()
-            .any(|start| trimmed.starts_with(start))
-        {
-            continue;
-        }
         let mut opened = None;
         let mut start = None;
         let mut in_path = false;

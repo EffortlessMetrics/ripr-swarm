@@ -4577,7 +4577,8 @@ that function on the inputs that the related assertions write. The finding reads
   entry other than its index file, a global set by a file no test loads by
   path, and a whole module handed on by CommonJS (`module.exports =
   require("./g")`, `exports.u = require("./g")`). Credit stays, wrongly at
-  times, for a caller that the test mocks, for `it.skip.each(..)` and tests
+  times, for a caller that the test mocks, for a function of the same name that
+  the test takes from another module beside an export of the caller's, for `it.skip.each(..)` and tests
   skipped on a condition, and where the callers are too many to follow. A test
   file that only runs the caller (`g(5);`) and checks nothing it names does not count where no file that holds the owner or a caller can fail
   on the value: none calls another function, reads a member or an index, takes

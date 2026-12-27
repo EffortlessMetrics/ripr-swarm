@@ -6,6 +6,7 @@
 //! may be the check that notices the edit, so its presence keeps the credit.
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 
@@ -64,6 +65,7 @@ fn without_skipped_tests(source: &str) -> Cow<'_, str> {
     if code.len() != source.len() {
         return Cow::Borrowed(source);
     }
+    let imports = import_spans(&code);
     let mut skipped: Vec<Range<usize>> = Vec::new();
     for call in SKIPPED {
         let runner = call.strip_suffix(".skip").unwrap_or(call);
@@ -77,6 +79,13 @@ fn without_skipped_tests(source: &str) -> Cow<'_, str> {
                 || after.starts_with('=') && !after.starts_with("==")
                 // `import { xit } from "./helpers"`: `it` is imported as a rule.
                 || call == runner && !after.starts_with('(')
+        }) || imports.iter().any(|&(start, end)| {
+            // `import { it } from "./helpers"`
+            let import = source.get(start..end).unwrap_or_default();
+            ["\"./", "'./", "\"../", "'../"]
+                .iter()
+                .any(|path| import.contains(path))
+                && !identifier_offsets(import, runner).is_empty()
         });
         if is_its_own {
             continue;
@@ -322,6 +331,7 @@ fn only_imports(source: &str, names: &BTreeSet<String>) -> bool {
 /// `import G from "./G.vue"`: a component file is never read, and its script
 /// may call the owner.
 fn loads_a_component(source: &str) -> bool {
+    let code = OnceCell::new();
     [".vue", ".svelte", ".astro"].iter().any(|ending| {
         source.match_indices(ending).any(|(at, _)| {
             let after = source.get(at + ending.len()..).unwrap_or_default();
@@ -347,7 +357,13 @@ fn loads_a_component(source: &str) -> bool {
                 }
                 None => before.ends_with("from") || before.ends_with("import"),
             };
-            after.starts_with(['\'', '"', '`', '?']) && is_loaded
+            // `// import G from "./G.vue"` loads nothing.
+            let is_code = || {
+                let code = code.get_or_init(|| ts_mask_keeping_byte_offsets(source));
+                code.get(..before.len())
+                    .is_none_or(|code| !code.ends_with(' '))
+            };
+            after.starts_with(['\'', '"', '`', '?']) && is_loaded && is_code()
         })
     })
 }
