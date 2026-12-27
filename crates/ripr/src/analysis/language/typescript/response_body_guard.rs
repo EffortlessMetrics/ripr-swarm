@@ -508,6 +508,11 @@ fn takes_the_whole_module(source: &str, module: &ExportingModule) -> bool {
         };
         let quote = &rest[open..=open];
         let specifier = rest[open + 1..].split(quote).next().unwrap_or_default();
+        // `#api`, `$lib` or `@app`: a configured alias, which can be any
+        // module. No published package has such a name without a slash.
+        if specifier.starts_with(['#', '$', '@', '~']) && !specifier.contains('/') {
+            return true;
+        }
         // `@acme/api` or one of its subpaths, whose files only the package's
         // own `exports` name.
         if module.package.as_deref().is_some_and(|package| {
@@ -533,13 +538,11 @@ fn takes_the_whole_module(source: &str, module: &ExportingModule) -> bool {
             })
             .map_or(last, |(stem, _)| stem);
         name.as_deref() == Some(stem)
-            || index
-                && (directory.as_deref() == Some(stem)
-                    || matches!(last, "" | "." | ".." | "@" | "~"))
+            || index && (directory.as_deref() == Some(stem) || matches!(last, "" | "." | ".."))
     };
     source.contains("import.meta.glob")
         || [
-            "* as ",
+            "* as",
             "export *",
             "require(",
             "import(",

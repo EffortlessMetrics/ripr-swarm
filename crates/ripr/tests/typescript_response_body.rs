@@ -51,7 +51,7 @@ fn reading_beside(
 }
 
 /// The class and the missing-evidence text of every finding, in line order,
-/// for a module that only has lines replaced in place.
+/// for a module with lines replaced in place and lines added at its end.
 fn findings(
     old: &str,
     new: &str,
@@ -83,10 +83,9 @@ fn findings(
     for (path, text) in files {
         write_file(root, path, text)?;
     }
-    let count = new.lines().count();
-    assert_eq!(old.lines().count(), count, "lines are only replaced");
+    let (old_count, new_count) = (old.lines().count(), new.lines().count());
     let mut diff = format!(
-        "diff --git a/src/m.ts b/src/m.ts\n--- a/src/m.ts\n+++ b/src/m.ts\n@@ -1,{count} +1,{count} @@\n"
+        "diff --git a/src/m.ts b/src/m.ts\n--- a/src/m.ts\n+++ b/src/m.ts\n@@ -1,{old_count} +1,{new_count} @@\n"
     );
     for (old, new) in old.lines().zip(new.lines()) {
         diff.push_str(&if old == new {
@@ -94,6 +93,9 @@ fn findings(
         } else {
             format!("-{old}\n+{new}\n")
         });
+    }
+    for added in new.lines().skip(old_count) {
+        diff.push_str(&format!("+{added}\n"));
     }
     write_file(root, "change.diff", &diff)?;
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
@@ -302,6 +304,8 @@ fn a_body_read_through_an_index_file_keeps_the_reading() -> Result<(), String> {
         "import * as api from '../src';",
         "const api = await import('../src/index.js');",
         "import * as api from 'demo';",
+        "import * as api from '@app';",
+        "import * as\n  api from '../src/index';",
     ] {
         let (class, missing) = reading_beside(
             LOAD,
@@ -372,6 +376,14 @@ fn another_replaced_line_in_the_file_does_not_restore_the_credit() -> Result<(),
             .iter()
             .any(|(class, missing)| class == "weakly_exposed"
                 && missing.contains("only changes the body of the `Response`")),
+        "{found:?}"
+    );
+    // An added line can move or change what the owner reads.
+    let old = format!("{LOAD}\n  {OLD}\n}}\n");
+    let new = format!("{LOAD}\n  {NEW}\n}}\nexport const VERSION = 1;\n");
+    let found = findings(&old, &new, "load", status, &[])?;
+    assert!(
+        found.iter().any(|(class, _)| class == "exposed"),
         "{found:?}"
     );
     // Two edits of one owner are not judged one at a time.

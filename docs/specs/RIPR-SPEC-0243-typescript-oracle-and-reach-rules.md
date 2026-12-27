@@ -4345,8 +4345,8 @@ body. All of this must be read:
 1. the changed line is in the first argument of `new Response(body, init)` or
    `Response.json(body, init)`, returned by the owner itself, and nothing else
    in the owner differs. Other owners in the file may change too, as long as
-   every edit in the file replaces a line in place; a file with an added or a
-   removed line of code keeps its reading;
+   every edit in the file replaces a line of code in place; an added or a
+   removed line, and an edited comment or blank line, keep the reading;
 2. `init` is absent or an object literal without a spread or a computed key,
    and its `status` is absent or a number from 200 to 599 other than 204, 205
    and 304, which refuse a body;
@@ -4361,8 +4361,9 @@ body. All of this must be read:
    methods. No source takes every export of the owner's module, or of a module
    that re-exports the owner by name (`export { load } from "./m"`), at once in
    a form the scan recognises (`import * as`, `export *`, `require`,
-   `import(..)`, `importActual`, `import.meta.glob`), whether by its path or by
-   the name of its package. A file the scan does not read (a setup
+   `import(..)`, `importActual`, `import.meta.glob`), whether by its path, by
+   the name of its package or by an alias without a slash (`#api`, `$lib`). A
+   file the scan does not read (a setup
    file inside a package, a test under `build/`) and a module path computed at
    run time are not covered;
 5. every use of the owner in the workspace is an assertion that compares
