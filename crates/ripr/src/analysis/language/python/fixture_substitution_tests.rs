@@ -1166,3 +1166,62 @@ fn a_setup_hook_that_nothing_calls_for_the_test_keeps_the_credit() -> Result<(),
     }
     Ok(())
 }
+
+/// A hook that pytest does not call itself still keeps the test from running
+/// when another hook, a fixture, an alias or the test calls it (#21955).
+#[test]
+fn a_skipping_hook_that_the_file_names_elsewhere_still_controls_the_test() -> Result<(), String> {
+    const CHECK: &str = "        assert calc.price(3) == 6\n";
+    let own = format!("    def setUp(self):\n        {SKIPS}\n\n");
+    let class = |members: &str, body: &str| {
+        format!("{TEST_HEAD}class TestP:\n{own}{members}    def test_p(self):\n{body}{CHECK}")
+    };
+    let module =
+        |rest: &str| format!("{TEST_HEAD}def setup():\n    {SKIPS}\n\n\n{rest}{PLAIN_TEST}");
+    for (label, source) in [
+        (
+            "called by setup_method",
+            class("    def setup_method(self):\n        self.setUp()\n\n", ""),
+        ),
+        (
+            "aliased in the class",
+            class("    setup_method = setUp\n\n", ""),
+        ),
+        (
+            "called by an autouse fixture",
+            class(
+                "    @pytest.fixture(autouse=True)\n    def prepare(self):\n        self.setUp()\n\n",
+                "",
+            ),
+        ),
+        ("called by the test", class("", "        self.setUp()\n")),
+        (
+            "aliased in the module",
+            module("setup_module = setup\n\n\n"),
+        ),
+        (
+            "called by setup_module",
+            module("def setup_module():\n    setup()\n\n\n"),
+        ),
+        (
+            "setup_function called in a class",
+            format!(
+                "{TEST_HEAD}def setup_function():\n    {SKIPS}\n\n\nclass TestP:\n    def setup_method(self):\n        setup_function()\n\n    def test_p(self):\n{CHECK}"
+            ),
+        ),
+        (
+            "TestCase bound twice",
+            format!(
+                "{TEST_HEAD}from unittest import TestCase\nfrom asynctest import TestCase\n\n\nclass TestP(TestCase):\n    async def asyncSetUp(self):\n        {SKIPS}\n\n    def test_p(self):\n{CHECK}"
+            ),
+        ),
+    ] {
+        assert_setup_skip(&[("tests/test_calc.py", source.as_str())], label)?;
+    }
+    // Two classes that each define the hook do not call it.
+    let source = format!(
+        "{}\n\nclass TestQ:\n    def setUp(self):\n        self.rate = 1\n",
+        class("", "")
+    );
+    assert_credited(&[("tests/test_calc.py", source.as_str())], "defined twice")
+}

@@ -2753,7 +2753,9 @@ mutant calibrates the rule; ripr reports only the static shape.
     pytest runs by itself (`class TestA:` without a base), and `asyncSetUp` and
     `setUpTestData` in no such class and no direct `unittest.TestCase`. A
     class with any other base keeps all of these. `setup`,
-    `asyncSetUpClass` and `asyncSetUpModule` run before no test.
+    `asyncSetUpClass` and `asyncSetUpModule` run before no test. A hook that
+    the file also names outside its `def` counts for its whole class or file,
+    because another hook may call it.
 
     A decorator can use a runner alias imported earlier in the chosen arm of
     a literal boolean `if`, or in a `try` whose handlers consist solely of a

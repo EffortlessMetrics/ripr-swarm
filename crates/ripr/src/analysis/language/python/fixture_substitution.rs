@@ -90,14 +90,25 @@ enum ClassRunner {
 }
 
 impl ClassRunner {
-    fn of(class: &rustpython_parser::ast::StmtClassDef, imports: &[PythonImport]) -> Self {
+    fn of(
+        class: &rustpython_parser::ast::StmtClassDef,
+        source: &str,
+        imports: &[PythonImport],
+    ) -> Self {
         if !class.keywords.is_empty() {
             return Self::Unknown;
         }
+        // A name that a second import or a class of the file also binds may
+        // stand for another base.
         let named = |module: &str, name: &str, local: &str| {
-            imports.iter().any(|import| {
-                import.source_module == module && import.imported == name && import.alias == local
-            })
+            let mut bound = imports
+                .iter()
+                .filter(|import| import.alias == local)
+                .peekable();
+            bound.peek().is_some()
+                && bound.all(|import| import.source_module == module && import.imported == name)
+                && !source.contains(&format!("class {local}("))
+                && !source.contains(&format!("class {local}:"))
         };
         match class.bases.as_slice() {
             // Another name is collected only through a class that extends it.
@@ -264,7 +275,7 @@ pub(super) fn collect_substitution_scope(
             ),
             Stmt::ClassDef(class) => {
                 let name = class.name.to_string();
-                let runner = ClassRunner::of(class, module_imports);
+                let runner = ClassRunner::of(class, source, module_imports);
                 let header = decorators_text(source, &class.decorator_list);
                 if text_substitutes(
                     &decorator_names(&class.decorator_list),
@@ -376,6 +387,23 @@ pub(super) fn patching_classes(
     collect_substitution_scope(source, statements, module_imports, false).patching_classes
 }
 
+/// Whether the file names a hook anywhere but in a `def` of it. A hook that no
+/// framework calls may still run through another one (`setup_method` calling
+/// `self.setUp()`, or `setup_module = setup`), so its skip then counts for the
+/// whole class or file. A mention in a comment or a string counts too.
+fn named_outside_its_def(source: &str, name: &str) -> bool {
+    let is_word = |character: char| character.is_alphanumeric() || character == '_';
+    source.match_indices(name).any(|(at, _)| {
+        let before = source.get(..at).unwrap_or_default();
+        let after = source.get(at + name.len()..).unwrap_or_default();
+        !before.ends_with(is_word)
+            && !after.starts_with(is_word)
+            && !before
+                .strip_suffix([' ', '\t'])
+                .is_some_and(|before| before.trim_end_matches([' ', '\t']).ends_with("def"))
+    })
+}
+
 struct ReadContext<'a> {
     source: &'a str,
     imports: &'a [PythonImport],
@@ -471,7 +499,11 @@ fn read_function(
             if patches && CLASS_SETUP_HOOKS.contains(&name) {
                 scope.patching_classes.push(class.to_string());
             }
-            if skips && !redefined && runner.runs(name) {
+            if skips
+                && !redefined
+                && (runner.runs(name)
+                    || CLASS_SETUP_HOOKS.contains(&name) && named_outside_its_def(source, name))
+            {
                 scope.skipping_classes.push(class.to_string());
             }
         }
@@ -489,6 +521,7 @@ fn read_function(
                     name == "pytest_runtest_setup"
                 } else {
                     matches!(name, "setup_module" | "setUpModule")
+                        || MODULE_SETUP_HOOKS.contains(&name) && named_outside_its_def(source, name)
                 }
             {
                 scope.ambient_skip = true;

@@ -4,6 +4,7 @@
 id = "RIPR-SPEC-0238"
 tests = [
   "crates/ripr/src/analysis/language/python/fixture_substitution_tests.rs::a_setup_hook_that_nothing_calls_for_the_test_keeps_the_credit",
+  "crates/ripr/src/analysis/language/python/fixture_substitution_tests.rs::a_skipping_hook_that_the_file_names_elsewhere_still_controls_the_test",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/fixture_substitution.rs",
