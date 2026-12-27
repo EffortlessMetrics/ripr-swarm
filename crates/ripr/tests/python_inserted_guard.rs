@@ -164,6 +164,14 @@ impl Edit<'_> {
 
 const RAISES: &str = "with pytest.raises(ValueError, match=\"negative\"):\n    pick(-1)";
 
+fn items<'a>(guard: &'a str, rest: &'a str) -> Edit<'a> {
+    Edit {
+        parameters: "items",
+        rest,
+        ..plain(guard)
+    }
+}
+
 /// `PLAIN` with another guard.
 fn plain(guard: &str) -> Edit<'_> {
     Edit { guard, ..PLAIN }
@@ -324,8 +332,13 @@ fn an_entered_arm_the_result_does_not_show_earns_no_credit() -> Result<(), Strin
     let asserts = plain("if count < 0:\n    assert count > -5, \"negative\"");
     let raised = "with pytest.raises(AssertionError, match=\"negative\"):\n    pick(-9)";
     asserts.reads("an assertion", raised, EXPOSED)?;
-    let holds = "pytest.raises(TypeError, pick, None)\nassert pick(-1) == -2";
-    asserts.reads("below a one-line check", holds, weak(""))
+    for holds in [
+        "pytest.raises(TypeError, pick, None)\nassert pick(-1) == -2",
+        "with pytest.raises(mod.MyException, match=\"bad\"):\n    pick(-1)",
+    ] {
+        asserts.reads(holds, holds, weak(""))?;
+    }
+    Ok(())
 }
 
 #[test]
@@ -343,12 +356,7 @@ fn an_input_both_versions_answer_alike_is_neither_asked_for_nor_credited() -> Re
 
 #[test]
 fn a_length_guard_needs_only_a_length_that_enters_it() -> Result<(), String> {
-    let edit = Edit {
-        parameters: "items",
-        guard: "if len(items) > 3:\n    return 7",
-        rest: "return len(items)",
-        ..PLAIN
-    };
+    let edit = items("if len(items) > 3:\n    return 7", "return len(items)");
     let asked = weak("len(items) == 4");
     edit.reads("bound", "assert pick([1, 2, 3]) == 3", asked)?;
     edit.reads("below", "assert pick([1]) == 1", asked)?;
@@ -513,17 +521,9 @@ fn a_stored_attribute_shows_in_a_test_that_asserts_on_it() -> Result<(), String>
 
 #[test]
 fn a_length_guard_that_returns_the_old_value_earns_no_credit() -> Result<(), String> {
-    let edit = Edit {
-        parameters: "items",
-        guard: "if len(items) < 1:\n    return \"\"",
-        rest: "return items",
-        ..PLAIN
-    };
+    let edit = items("if len(items) < 1:\n    return \"\"", "return items");
     edit.reads("alike", "assert pick(\"\") == \"\"", weak(""))?;
-    let differs = Edit {
-        guard: "if len(items) < 1:\n    return \"none\"",
-        ..edit
-    };
+    let differs = items("if len(items) < 1:\n    return \"none\"", "return items");
     differs.reads("different", "assert pick(\"\") == \"none\"", EXPOSED)
 }
 
@@ -584,29 +584,16 @@ fn an_operand_rebound_above_the_guard_is_not_the_argument() -> Result<(), String
 
 #[test]
 fn a_length_guard_nothing_shows_names_no_length() -> Result<(), String> {
-    let logs = Edit {
-        parameters: "items",
-        guard: "if len(items) > 3:\n    print('many')",
-        rest: "return 'big'",
-        ..PLAIN
-    };
+    let logs = items("if len(items) > 3:\n    print('many')", "return 'big'");
     logs.reads("one test", "assert pick([1, 2, 3]) == 'big'", weak(""))?;
     logs.reads(
         "both sides",
         "assert pick([1, 2, 3]) == 'big'\nassert pick([1, 2, 3, 4]) == 'big'",
         weak(""),
     )?;
-    let alike = Edit {
-        guard: "if len(items) > 3:\n    return items",
-        rest: "return items",
-        ..logs
-    };
+    let alike = items("if len(items) > 3:\n    return items", "return items");
     alike.reads("alike", "assert pick('abcdef') == 'abcdef'", weak(""))?;
-    let empty = Edit {
-        guard: "if len(items) < 1:\n    return []",
-        rest: "return items",
-        ..logs
-    };
+    let empty = items("if len(items) < 1:\n    return []", "return items");
     empty.reads("no item", "assert pick([]) == []", weak(""))
 }
 

@@ -673,10 +673,9 @@ impl Shown {
                 let line = |at: Option<usize>| test.body_text.lines().nth(at?);
                 let expects = |line: &str| {
                     line.trim_start().starts_with("with ")
-                        && line.contains("aises")
-                        && ["AssertionError", "Exception"]
+                        && ["aises(AssertionError", "aisesRegex(AssertionError"]
                             .iter()
-                            .any(|name| line.contains(name))
+                            .any(|check| line.contains(check))
                 };
                 let at = row.line.checked_sub(test.line);
                 let above = line(at.and_then(|at| at.checked_sub(1)));
