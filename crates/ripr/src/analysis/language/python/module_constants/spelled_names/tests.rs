@@ -30,6 +30,8 @@ fn a_mention_beside_writers_that_spell_their_targets_names_nothing() {
         "monkeypatch.delattr(sys, \"flag\")\n",
         "mock.patch(\"time.sleep\")\n",
         "patch.object(clock, \"now\", new=fake)\n",
+        "patch(target=\"time.sleep\", new=fake)\n",
+        "patch(\"time.sleep\")\nv = Other(1, patch=5)\nassert v.patch == 5\n",
         "path = sys.modules[Other.__module__].__file__\n",
     ] {
         for mention in MENTIONS {
@@ -53,6 +55,10 @@ fn a_writer_that_can_take_any_name_counts_every_word() {
         "setattr(*args)\n",
         "setattr(*pair, \"now\")\n",
         "patch(target, fake)\n",
+        "patch(target=name)\n",
+        "patch(\"app.st\" \"ats\")\n",
+        "swap = mock.patch\n",
+        "x, patch = 1, mock.patch\n",
         "patch(\"m.%s\" % name)\n",
         "patch.object(mod, name)\n",
         "patch.multiple(mod, **fakes)\n",
