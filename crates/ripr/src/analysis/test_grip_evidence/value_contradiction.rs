@@ -4007,6 +4007,7 @@ pub(in crate::analysis) use enum_cast_receiver::ReceiverDiscriminants;
 pub(in crate::analysis) use evaluated_std_call::std_call_change_is_invisible;
 pub(in crate::analysis) use helper_call::FoldHelpers;
 mod let_bound_argument;
+pub(in crate::analysis) use let_bound_argument::with_let_bound_values;
 mod literal_range_input;
 pub(in crate::analysis) use literal_range_input::{
     literal_range_call_may_pin, literal_range_operands_vary,

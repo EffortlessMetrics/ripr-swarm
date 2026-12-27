@@ -5106,7 +5106,7 @@ written by earlier versions, retain the summary-based classification.
   This repository-seam rule does not extend to return-value recommendations or
   other framework idioms, and supplies no snapshot-byte or projection proof.
 - `rust_pinned_shape_unresolved` -- (RIPR-SPEC-0240, additive, #9440) A related, non-ignored test calls the owner directly and pins its whole result with an exact `assert_eq!`, but the changed code sits in a closure the call runs, a statement acting on the value the owner returns, the `else` exit of a `let ... else`, or the update of a zero-initialized loop accumulator the owner returns whose pin ripr cannot read as a non-empty literal input with a nonzero total (RIPR-SPEC-0360), none of which the owner-return pin reads. ripr does not resolve whether the pinned input runs the changed code, so the `weakly_exposed` gap is withheld: classification is `static_unknown` with stop reason `gap_evidence_unresolved`; this is a named limitation, not a missing-test, coverage, or repair claim, and never exposure credit.
-- `rust_implicit_call_unresolved` -- (RIPR-SPEC-0240, additive, #9441) A test names the self type of a changed trait-impl method that the language calls from syntax (an operator trait, `Drop`, an iterator trait, `Deref`, `Index`, `PartialOrd`), or calls a same-named method on a receiver ripr does not type (`dyn Trait`, a second impl of the trait). ripr does not follow that call to the changed method, so a `weakly_exposed` or `reachable_unrevealed` gap whose reach rests on a shared file or name token is withheld: classification is `static_unknown` with stop reason `gap_evidence_unresolved`. Nothing is credited; this is a named limitation, not a coverage claim.
+- `rust_implicit_call_unresolved` -- (RIPR-SPEC-0240, additive, #9441) A test names the self type of a changed trait-impl method that the language calls from syntax (an operator trait, `Drop`, an iterator trait, `Deref`, `Index`, `PartialOrd`), or calls a same-named method on a receiver ripr does not type (`dyn Trait`, a second impl of the trait), or uses an iterator or `Drop` value of the type that a function returned without naming the type (#22116). ripr does not follow that call to the changed method, so a `weakly_exposed` or `reachable_unrevealed` gap whose reach rests on a shared file or name token is withheld: classification is `static_unknown` with stop reason `gap_evidence_unresolved`. Nothing is credited; this is a named limitation, not a coverage claim.
 - `rust_indirect_owner_call_unresolved` -- (RIPR-SPEC-0240, additive, #9442, #9443) A test reaches the changed owner without a call ripr can pair with its assertion: it passes the owner as a function value (`.map(owner)`, an untyped `let f = owner;` binding; a typed `fn` pointer binding is left to the typed function-pointer reading), the changed line is an item-position macro invocation that generates the owner, or the owner call is the only argument of `block_on` or a local helper polling a `Future`. A verified polling helper whose call and standard primitives resolve under RIPR-SPEC-0197 supplies an owner-return pin instead; unsupported or shadowed wrappers receive no polling-helper pin and remain subject to the existing unresolved-executor limitations. A `weakly_exposed` or `reachable_unrevealed` gap is withheld: classification is `static_unknown` with stop reason `gap_evidence_unresolved`. Nothing is credited; this is a named limitation, not a coverage claim.
 - `rust_caller_loop_selector_unresolved` -- (RIPR-SPEC-0240, additive, #5503) The changed integer match arm is fed by a bounded `for` loop inside an `Iterator::next` whose selector range includes the arm, and a related test collects the iterator and compares the whole collection. ripr reads the range (with its file and line) but does not prove the loop runs for the test's input or that the arm's value reaches the compared items, so a `weakly_exposed` or `reachable_unrevealed` gap is withheld: classification is `static_unknown` with stop reason `gap_evidence_unresolved`. Nothing is credited; this is a named limitation, not a coverage claim.
 - `proof_harness_not_evaluated` -- (RIPR-SPEC-0367, additive) A Rust function carrying `#[kani::proof]` or `#[kani::proof_for_contract]` (or the same path under `cfg_attr`) calls the changed owner and no test path is established. The harness is neither a test nor oracle evidence and gains no credit; the class stays `no_static_path` and the next step says a proof harness exists that ripr does not evaluate. Not a coverage claim.
@@ -7165,7 +7165,9 @@ Field contract:
   (#3906); every other item carries `null`. It is also `null` when the run's
   `ripr.toml` keeps the gap out of agent results (its class set to `off` under
   `[severity.seams]`, or for its file by an `[[overrides]]` row), because the
-  repair start refuses such a gap (#19062). The record's `gap_state` is
+  repair start refuses such a gap (#19062), and in pilot's two files when
+  `ripr check` finds no test path to the gap and the start refuses it for that
+  (#22136). The record's `gap_state` is
   unchanged. Producers that hold the run's configuration apply this: `ripr
   check --format repo-exposure-json` and `agent-seam-packets-json`, and pilot's
   `repo-exposure.json` and `agent-seam-packets.json`. Downstream
@@ -20850,7 +20852,8 @@ Field contract:
   `top_actionable_seams[].repair_ineligibility` — additive (#11977). Whether
   pilot offers a `ripr agent repair` start for this row, read from the same
   gate as the ranking's route preference and `next.repair_command`: the
-  fail-closed repair-packet flip, the agent-result policy the start itself
+  fail-closed repair-packet flip, the no-test-path reading of `ripr check` that
+  the start asks (#22136), the agent-result policy the start itself
   enforces (#18941), and a test target the edit cage can route.
   `repair_eligible: true` carries `repair_ineligibility: null`. Otherwise
   `repair_ineligibility` is `{"reason": <token>, "missing_evidence": [...]}`,
@@ -20859,7 +20862,10 @@ Field contract:
   needs, in the producer's own readiness strings),
   `cross_language_oracle_visibility_unresolved`,
   `cross_language_test_target_unresolved`, `class_not_headline_eligible`,
-  `named_static_limitation`, `configured_off` (the flip holds, but the
+  `named_static_limitation`, `check_finds_no_test_path` (the flip holds, but
+  `ripr check` finds no test path to this changed code and other code calls the
+  function, so the start refuses it, #22136; also when the
+  configuration, such as `mode = "instant"`, has check read too few files to tell), `configured_off` (the flip holds, but the
   configuration turns the gap's class or file off for agent results, so the
   start refuses it), or `no_editable_test_target` (the flip holds, but
   the recommended test is neither a test surface nor the gap's governed inline
@@ -20867,7 +20873,8 @@ Field contract:
   `route_not_ready`. Do not run `ripr agent repair` for a row that reads
   `false`: the start refuses it, and the work is a test written by hand. A
   row that reads `true` states the gap's own eligibility, not the working
-  tree's: uncommitted files can still hold the start, which
+  tree's: when `ripr check` did not finish inside pilot's deadline, a row keeps
+  `true` and the start may still refuse; uncommitted files can still hold the start, which
   `next.repair_start_premise` reports for the top row. `true` is not a
   promise that the start is admitted either: an unresolved workspace identity
   or an unresolved proposed test target can still make `ripr agent repair`
