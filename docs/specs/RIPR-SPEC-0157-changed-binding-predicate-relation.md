@@ -186,7 +186,7 @@ These semantic assertions supplement the corpus's runtime-label citations.
 
 - `crates/ripr/src/analysis/probes/binding_predicate.rs` — the typed relation.
 - `crates/ripr/src/analysis/probes/diff.rs` — retarget in `probes_for_file_with_relations`.
-- `crates/ripr/src/analysis/probes/read_binding.rs` — the #21212 fold of a binding read only on covered changed lines.
+- `crates/ripr/src/analysis/probes/folded_binding.rs` — the #21212 fold of a binding read only on covered changed lines.
 - `crates/ripr/src/analysis/language/rust/probes.rs` — evidence attach; #3271 stays fallback.
 
 ## Metrics

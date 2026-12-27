@@ -1303,7 +1303,7 @@ pub(crate) fn probes_for_file_with_relations(
             if folded[at]
                 || seeded.probe.family != ProbeFamily::StaticUnknown
                 || !find_owner_function(index, &changed.path, line).is_some_and(|owner| {
-                    super::read_binding::binding_read_only_on_classified_lines(
+                    super::folded_binding::binding_read_only_on_classified_lines(
                         owner,
                         line,
                         &covered_lines,
