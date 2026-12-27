@@ -7,7 +7,7 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/build_output/tests.rs::a_layout_holds_while_every_build_step_is_known",
   "crates/ripr/src/analysis/language/typescript/build_output/tests.rs::a_layout_is_refused_when_another_step_can_write_the_file",
   "crates/ripr/src/analysis/language/typescript/build_output/tests.rs::a_package_or_tshy_layout_needs_known_steps",
-  "crates/ripr/src/analysis/language/typescript/build_output/tests.rs::a_source_above_the_package_is_a_candidate",
+  "crates/ripr/src/analysis/language/typescript/tests/out_dir_specifier_tests.rs::a_barrel_of_build_output_follows_the_current_build_script",
   "crates/ripr/src/analysis/language/typescript/tests/out_dir_specifier_tests.rs::build_output_without_root_dir_and_under_tshy_relates_to_source",
   "crates/ripr/src/analysis/language/typescript/tests/out_dir_specifier_tests.rs::a_test_of_build_output_gets_no_verify_command",
   "crates/ripr/src/analysis/language/typescript/tests/out_dir_specifier_tests.rs::untied_build_output_names_its_cause",

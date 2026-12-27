@@ -293,6 +293,7 @@ fn a_test_of_build_output_gets_no_verify_command() -> Result<(), String> {
     for (label, specifier, offered) in [
         ("verify-source", "../src/index", true),
         ("verify-build", "../dist/index.js", false),
+        ("verify-helper", "../support/helper", false),
     ] {
         let root = ts_unique_tempdir(label)?;
         let package = r#"{"scripts":{"build":"tsc"},"devDependencies":{"vitest":"1"}}"#;
@@ -304,6 +305,8 @@ fn a_test_of_build_output_gets_no_verify_command() -> Result<(), String> {
         ts_write_file(&root.join("tsconfig.json"), NO_ROOT_DIR)?;
         ts_write_file(&root.join("src/index.ts"), source)?;
         ts_write_file(&root.join("test/v.test.ts"), &test)?;
+        let helper = "export { f } from '../../dist/index.js'\n";
+        ts_write_file(&root.join("support/helper/index.ts"), helper)?;
         let result = TypeScriptAdapter.analyze_diff(
             &ts_analysis_options(root.clone()),
             &OraclePolicy::default(),
@@ -329,6 +332,39 @@ fn a_test_of_build_output_gets_no_verify_command() -> Result<(), String> {
             "{label}: {findings:?}"
         );
     }
+    Ok(())
+}
+
+/// #21707: a barrel is read once per process, and the build it re-exports is
+/// tied anew in every run, so an editor sees an edited build script.
+#[test]
+fn a_barrel_of_build_output_follows_the_current_build_script() -> Result<(), String> {
+    let root = ts_unique_tempdir("build-barrel")?;
+    let test = build_import_test("../barrel");
+    for (path, text) in [
+        ("tsconfig.json", NO_ROOT_DIR),
+        (
+            "src/index.ts",
+            "export function f(a: number): number {\n  return a || 422\n}\n",
+        ),
+        ("barrel.ts", "export * from './dist/index.js'\n"),
+        ("test/v.test.js", &test),
+    ] {
+        ts_write_file(&root.join(path), text)?;
+    }
+    let mut classes = Vec::new();
+    for build in ["tsc", "esbuild a.ts --outfile=dist/index.js", "tsc"] {
+        let package = format!(r#"{{"type":"module","scripts":{{"build":"{build}"}}}}"#);
+        ts_write_file(&root.join("package.json"), &package)?;
+        let changed = changed_with_lines("src/index.ts", &[(2, "  return a || 422")]);
+        let options = ts_analysis_options(root.clone());
+        let result =
+            TypeScriptAdapter.analyze_diff(&options, &OraclePolicy::default(), &[changed])?;
+        classes.extend(result.findings.into_iter().map(|finding| finding.class));
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    let (tied, not) = (ExposureClass::Exposed, ExposureClass::NoStaticPath);
+    assert_eq!(classes, [tied.clone(), not, tied]);
     Ok(())
 }
 

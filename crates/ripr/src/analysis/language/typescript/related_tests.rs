@@ -328,6 +328,7 @@ impl ReExportIndex {
         let mut class_heritage = Vec::new();
         let mut prototype_writing_modules: HashSet<String> = HashSet::new();
         let mut rebound_classes: HashSet<(String, String)> = HashSet::new();
+        let mut built: HashMap<String, Option<String>> = HashMap::new();
         for file in workspace_files {
             let module = normalized_module_path(file);
             let path = normalized_path(file);
@@ -353,7 +354,7 @@ impl ReExportIndex {
             // that file instead of every non-test source in the workspace.
             // Facts depend on the workspace root and the tsconfig alias map,
             // both carried by the cache key.
-            let Some(file_facts) = known.get(relative).cloned().or_else(|| {
+            let Some(mut file_facts) = known.get(relative).cloned().or_else(|| {
                 super::extraction_cache::export_facts_cached(
                     relative,
                     source.as_str(),
@@ -364,6 +365,14 @@ impl ReExportIndex {
                 indexed_modules.remove(&module);
                 continue;
             };
+            file_facts.each_target(|target| {
+                let tied = built
+                    .entry(target.clone())
+                    .or_insert_with_key(|module| source_of_build_module(workspace_root, module));
+                if let Some(source) = tied {
+                    target.clone_from(source);
+                }
+            });
             for (key, value) in file_facts.entries {
                 entries.entry(key).or_insert_with(|| value);
             }
@@ -2827,6 +2836,19 @@ pub(crate) struct ModuleExportFacts {
 }
 
 impl ModuleExportFacts {
+    /// Run `each` on the module every forwarded export comes from.
+    fn each_target(&mut self, each: impl FnMut(&mut String)) {
+        let named = self.entries.iter_mut().chain(&mut self.commonjs_entries);
+        let named = named.chain(&mut self.import_forwards);
+        let whole = self.star_edges.iter_mut();
+        let whole = whole.chain(&mut self.commonjs_forwards);
+        named
+            .map(|(_, (_, target))| target)
+            .chain(whole.map(|(_, target)| target))
+            .chain(self.namespace_exports.iter_mut().map(|(_, target)| target))
+            .for_each(each);
+    }
+
     /// Approximate retained bytes, for the export-facts cache bound.
     pub(crate) fn approx_bytes(&self) -> usize {
         type StringPair = (String, String);
@@ -3007,8 +3029,7 @@ pub(crate) fn module_export_facts(
         let Some((source, imported)) = import_bindings.get(local) else {
             return;
         };
-        let Some(resolved) =
-            normalized_relative_import_module(relative, source, alias_map, Some(workspace_root))
+        let Some(resolved) = export_target_module(relative, source, alias_map, workspace_root)
         else {
             return;
         };
@@ -3035,12 +3056,9 @@ pub(crate) fn module_export_facts(
                 }
                 facts.re_exports_from_source = true;
                 let star_source = export_all.source.value.to_string();
-                let Some(resolved) = normalized_relative_import_module(
-                    relative,
-                    &star_source,
-                    alias_map,
-                    Some(workspace_root),
-                ) else {
+                let Some(resolved) =
+                    export_target_module(relative, &star_source, alias_map, workspace_root)
+                else {
                     continue;
                 };
                 match &export_all.exported {
@@ -3144,12 +3162,9 @@ pub(crate) fn module_export_facts(
                 // Resolve the source module relative to the intermediate
                 // file's dir. Pass alias_map so tsconfig-aliased paths can be
                 // followed.
-                let Some(resolved) = normalized_relative_import_module(
-                    relative,
-                    &source_str,
-                    alias_map,
-                    Some(workspace_root),
-                ) else {
+                let Some(resolved) =
+                    export_target_module(relative, &source_str, alias_map, workspace_root)
+                else {
                     continue;
                 };
                 for specifier in &export.specifiers {
@@ -9932,8 +9947,13 @@ pub(crate) fn normalized_relative_import_module(
     if let Some(resolved) = cached {
         return resolved;
     }
-    let resolved =
-        normalized_relative_import_module_uncached(test_file, source, alias_map, workspace_root);
+    let resolved = normalized_relative_import_module_uncached(
+        test_file,
+        source,
+        alias_map,
+        workspace_root,
+        true,
+    );
     RUN_RESOLVER_CACHE.with(|cache| {
         if let Ok(mut cache) = cache.try_borrow_mut()
             && let Some(cache) = cache.as_mut()
@@ -9965,11 +9985,35 @@ pub(crate) fn normalized_relative_import_module(
     resolved
 }
 
+/// Where a module's own `export ... from` points, for facts that are kept
+/// across runs: build output stays named as written, and
+/// [`source_of_build_module`] ties it when a run reads the facts.
+pub(super) fn export_target_module(
+    importer: &Path,
+    source: &str,
+    alias_map: Option<&TsAliasMap>,
+    root: &Path,
+) -> Option<String> {
+    normalized_relative_import_module_uncached(importer, source, alias_map, Some(root), false)
+}
+
+/// The source of the build output `module`, whose extension is not known.
+fn source_of_build_module(root: &Path, module: &str) -> Option<String> {
+    let mut spellings = ["", ".mjs", ".cjs"].iter();
+    spellings.find_map(|extension| {
+        match build_output_at(root, &format!("{module}{extension}"), module).1 {
+            BuildOutput::Source(source) if !module.starts_with('/') => Some(source),
+            _ => None,
+        }
+    })
+}
+
 fn normalized_relative_import_module_uncached(
     test_file: &Path,
     source: &str,
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
+    ties_build_output: bool,
 ) -> Option<String> {
     #[cfg(test)]
     IMPORT_MODULES_COMPUTED.with(|count| count.set(count.get() + 1));
@@ -10000,13 +10044,12 @@ fn normalized_relative_import_module_uncached(
         }
         let joined = parts.join("/");
         let module = strip_typescript_module_extension(&joined);
-        // A relative import of build output maps back to its TypeScript
-        // source where the project's configuration establishes it (#4551,
-        // #21707). Any entry the repository keeps at the join wins and keeps
-        // the lexical module (#4800 review); an ignored, untracked emitted
-        // file reads as absent (#17559). Read before the directory module: a
-        // built `dist/types/index.js` is build output too.
-        if let Some(root) = workspace_root
+        // Build output maps back to its source where the project establishes
+        // it (#4551, #21707). An entry the repository keeps wins (#4800); an
+        // ignored, untracked one reads as absent (#17559). This comes before
+        // the directory module: `dist/types/index.js` is build output too.
+        if ties_build_output
+            && let Some(root) = workspace_root
             && !escaped_root
             && !absolute
             && let (_, BuildOutput::Source(source_module)) = build_output_at(root, &joined, &module)
@@ -10148,9 +10191,9 @@ fn resolve_directory_module(root: &Path, module: &str) -> Option<String> {
 /// run (#4800 review).
 pub(super) fn build_output_at(root: &Path, joined: &str, module: &str) -> (String, BuildOutput) {
     let located = super::build_output::locate_in_workspace(root, joined, |project| {
-        run_shared(
-            root.join(project),
-            |shared| &shared.build_output_layouts,
+        run_memoized(
+            &root.join(project),
+            |cache| &mut cache.build_output_layouts,
             || std::sync::Arc::new(BuildOutputLayouts::load(root, project)),
         )
     });
@@ -10173,8 +10216,7 @@ struct RunResolverCache {
     sole_repair_bindings: HashMap<PathBuf, std::sync::Arc<HashSet<String>>>,
     stable_repair_callables: HashMap<PathBuf, std::sync::Arc<HashSet<String>>>,
     directory_modules: HashMap<(PathBuf, String), Option<String>>,
-    /// Shared with the run's lookahead threads.
-    shared: std::sync::Arc<SharedRunCache>,
+    build_output_layouts: HashMap<PathBuf, std::sync::Arc<BuildOutputLayouts>>,
     /// Alias-map answers keyed by `(alias-map digest, specifier)` (#10925).
     alias_resolutions: HashMap<((u64, u64), String), Option<PathBuf>>,
     /// The committed-snapshot reader's verdict per config directory
@@ -10189,6 +10231,11 @@ struct RunResolverCache {
         HashMap<PathBuf, Option<std::sync::Arc<crate::analysis::disk_spelling::DirNames>>>,
     /// Tracked `*.snap` files per analysis root (`None`: unknown).
     tracked_snapshots: HashMap<PathBuf, Option<std::sync::Arc<HashSet<String>>>>,
+    /// Untracked gitignored paths per analysis root (#17559; `None`: unknown).
+    ignored_untracked: HashMap<
+        PathBuf,
+        Option<std::sync::Arc<crate::analysis::committed_source::IgnoredUntrackedPaths>>,
+    >,
     /// Owning nearer-config directory (#12754), keyed by
     /// `(workspace root, importer directory)`.
     nearer_paths_config: HashMap<(PathBuf, PathBuf), Option<PathBuf>>,
@@ -10509,43 +10556,6 @@ pub(crate) fn run_cached_tracked_snapshots(
     )
 }
 
-/// Answers that cost a directory walk or a `git` process, so one run computes
-/// them once however many threads ask.
-#[derive(Default)]
-pub(crate) struct SharedRunCache {
-    build_output_layouts: SharedAnswers<std::sync::Arc<BuildOutputLayouts>>,
-    /// Untracked gitignored paths per analysis root (#17559; `None`: unknown).
-    ignored_untracked: SharedAnswers<
-        Option<std::sync::Arc<crate::analysis::committed_source::IgnoredUntrackedPaths>>,
-    >,
-}
-
-type SharedAnswers<V> = std::sync::Mutex<HashMap<PathBuf, V>>;
-
-/// The open run's shared answers, for a thread that works on the same run.
-pub(crate) fn current_shared_run_cache() -> Option<std::sync::Arc<SharedRunCache>> {
-    RUN_RESOLVER_CACHE.with(|cache| {
-        let cache = cache.try_borrow().ok()?;
-        Some(cache.as_ref()?.shared.clone())
-    })
-}
-
-/// [`run_memoized`] for [`SharedRunCache`]. A second thread that asks for the
-/// same key waits for the first one's answer.
-fn run_shared<V: Clone>(
-    key: PathBuf,
-    slot: impl Fn(&SharedRunCache) -> &SharedAnswers<V>,
-    compute: impl FnOnce() -> V,
-) -> V {
-    let Some(shared) = current_shared_run_cache() else {
-        return compute();
-    };
-    let Ok(mut answers) = slot(&shared).lock() else {
-        return compute();
-    };
-    answers.entry(key).or_insert_with(compute).clone()
-}
-
 /// Per-run memo of the untracked gitignored paths under `root` (#17559).
 pub(crate) fn run_cached_ignored_untracked(
     root: &Path,
@@ -10553,9 +10563,9 @@ pub(crate) fn run_cached_ignored_untracked(
         std::sync::Arc<crate::analysis::committed_source::IgnoredUntrackedPaths>,
     >,
 ) -> Option<std::sync::Arc<crate::analysis::committed_source::IgnoredUntrackedPaths>> {
-    run_shared(
-        root.to_path_buf(),
-        |shared| &shared.ignored_untracked,
+    run_memoized(
+        &root.to_path_buf(),
+        |cache| &mut cache.ignored_untracked,
         compute,
     )
 }
@@ -10576,20 +10586,11 @@ pub(crate) struct DirectoryModuleCacheScope {
 
 impl DirectoryModuleCacheScope {
     pub(crate) fn open() -> Self {
-        Self::open_sharing(None)
-    }
-
-    /// Open a scope on another thread of the run `shared` belongs to.
-    pub(crate) fn open_sharing(shared: Option<std::sync::Arc<SharedRunCache>>) -> Self {
-        let fresh = RunResolverCache {
-            shared: shared.unwrap_or_default(),
-            ..RunResolverCache::default()
-        };
         let previous = RUN_RESOLVER_CACHE.with(|cache| {
             cache
                 .try_borrow_mut()
                 .ok()
-                .and_then(|mut cache| cache.replace(fresh))
+                .and_then(|mut cache| cache.replace(RunResolverCache::default()))
         });
         Self { previous }
     }

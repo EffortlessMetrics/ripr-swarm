@@ -384,6 +384,8 @@ fn effects(
     }
     let first = words[0];
     if listed(SCRIPT_RUNNERS, first) {
+        // What follows `--` changes the scripts it runs.
+        found.extend(words.contains(&"--").then_some(Effect::Unknown(None)));
         return found;
     }
     if listed(PACKAGE_MANAGERS, first) {
@@ -413,6 +415,7 @@ fn effects(
             || (!runs && listed(OUTPUTLESS_SUBCOMMANDS, command))
             || words.contains(&"--if-present");
         if known {
+            found.extend(forwarded(workspace, directory, words, command, scripts));
             return found;
         }
         // `yarn tsc` runs the tool of that name.
@@ -451,6 +454,28 @@ fn effects(
     };
     found.extend(effect);
     found
+}
+
+/// What the script `name` does with the arguments `words` passes on to it.
+fn forwarded(
+    workspace: &Path,
+    directory: &str,
+    words: &[&str],
+    name: &str,
+    scripts: &Scripts,
+) -> Vec<Effect> {
+    let passed = words.iter().skip_while(|word| **word != name).skip(1);
+    let passed: Vec<&str> = passed.copied().filter(|word| *word != "--").collect();
+    let body = scripts.get(name).and_then(serde_json::Value::as_str);
+    let Some(body) = body.filter(|_| !passed.is_empty()) else {
+        return Vec::new();
+    };
+    let mut others = scripts.clone();
+    others.remove(name);
+    let line = format!("{body} {}", passed.join(" "));
+    steps(&line).last().map_or_else(Vec::new, |step| {
+        effects(workspace, directory, &step, &others, true)
+    })
 }
 
 /// `node --test`, as opposed to a script that takes `--test`.
@@ -525,7 +550,10 @@ fn compiler_effect(workspace: &Path, directory: &str, arguments: &[&str]) -> Opt
                 words.next_if(|value| **value == "false")?;
             }
             "--version" | "--help" | "--init" | "--showconfig" | "-v" | "-h" => return None,
-            "--rootdir" | "--outfile" => return other(Reach::Anywhere),
+            // These move the output, or change which file writes it.
+            "--rootdir" | "--outfile" | "--composite" | "--allowjs" | "--checkjs" => {
+                return other(Reach::Anywhere);
+            }
             "--outdir" => match words.next().and_then(|path| literal(path)) {
                 Some(path) => out_dir = Some(path),
                 None => return other(Reach::Anywhere),
@@ -611,6 +639,9 @@ fn copy_effect(tool: &str, arguments: &[&str], compiled: bool) -> Option<Effect>
         return None;
     }
     let reach = match (literal(target), sources) {
+        (Some(target), [_]) if strip_typescript_module_extension(&target) != target => {
+            Reach::File(target)
+        }
         (Some(target), [source])
             // `x/.`, and `x/` on macOS, copy what is in `x`.
             if tool == "cp"

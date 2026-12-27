@@ -80,7 +80,8 @@ fn check_scripts(table: &str) -> Result<(), String> {
 fn unset_root_dir_ties_the_one_possible_source() -> Result<(), String> {
     // The inputs can sit deeper than `include` says (`src/lib`). An input that
     // imports a file above `src`, and TypeScript 6, keep the `src/` part. A
-    // base inside a package cannot narrow this project's inputs.
+    // base inside a package cannot narrow this project's inputs. An input that
+    // imports a file above the package moves `rootDir` there (the last rows).
     check(
         r#"
         dist/index.js | src/index | tsconfig.json = INFERRED ; src/index.ts
@@ -88,12 +89,14 @@ fn unset_root_dir_ties_the_one_possible_source() -> Result<(), String> {
         dist/b/c.js | src/lib/b/c | tsconfig.json = INFERRED ; src/lib/a.ts ; src/lib/b/c.ts
         dist/src/index.js | src/index | tsconfig.json = INFERRED ; src/index.ts ; version.ts
         dist/types | src/types/index | tsconfig.json = INFERRED ; src/types/index.ts ; src/a.ts
-        dist/types | src/types | tsconfig.json = INFERRED ; src/types/index.ts ; src/types.ts
+        dist/types | src/types.ts or src/types/index.ts | tsconfig.json = INFERRED ; src/types/index.ts ; src/types.ts
         dist/core | lib/core | tsconfig.json = {"extends":"@org/config","include":["lib"],"compilerOptions":{"outDir":"dist","allowJs":true}} ; lib/core.ts ; lib/vocabularies/core/index.ts
         dist/index.js | src/index | tsconfig.json = {"include":["${configDir}/src"],"compilerOptions":{"outDir":"${configDir}/dist"}} ; src/index.ts
         dist/index.js | src/index | tsconfig.json = {"exclude":["**/*.test.ts","scripts"],"compilerOptions":{"outDir":"dist"}} ; src/index.ts ; scripts/run.ts ; test/index.test.ts
         packages/a/dist/index.js | packages/a/src/index | package.json = {} ; packages/a/tsconfig.json = {"extends":"../../tsconfig.base.json","include":["src"],"compilerOptions":{"outDir":"dist"}} ; tsconfig.base.json = {"compilerOptions":{"strict":true}} ; packages/a/src/index.ts
         dist/a.js | src/a | tsconfig.json = {"include":["src"],"compilerOptions":{"outDir":"dist","allowJs":true}} ; src/a.js ; src/index.ts
+        packages/a/dist/shared/util.js | packages/a/shared/util.ts or shared/util.ts | packages/a/tsconfig.json = INFERRED ; packages/a/src/main.ts ; packages/a/shared/util.ts ; shared/util.ts
+        packages/a/dist/packages/a/src/main.js | packages/a/src/main | packages/a/tsconfig.json = INFERRED ; packages/a/src/main.ts ; packages/a/shared/util.ts ; shared/util.ts
         "#,
     )
 }
@@ -117,6 +120,7 @@ fn a_layout_holds_while_every_build_step_is_known() -> Result<(), String> {
         INFERRED | src/index | "build":"if [ -d dist ]; then rm -rf dist; fi && tsc && copyfiles -u 1 src/**/*.json LICENSE dist"
         INFERRED | src/index | "build":"tsc","build:site":"vite build --outDir site"
         INFERRED | src/index | "build":"tsc","build:watch":"npm run build -- -w","build:dev":"yarn build -w"
+        INFERRED | src/index | "build":"npm run compile -- --pretty","compile":"tsc"
         INFERRED | src/index | "build":"tsc","test":"node --import tsx/esm --test test/*.ts && eslint ."
         INFERRED | src/index | "build":"tsc","prepare":"husky install > /dev/null 2>&1 || true"
         EXPLICIT | src/index | "build":"tsc && vite build web"
@@ -138,6 +142,10 @@ fn a_layout_is_refused_when_another_step_can_write_the_file() -> Result<(), Stri
         INFERRED | OtherBuild compile | "build":"tsc","compile":"rollup -c"
         INFERRED | OtherBuild build | "build":"tsc && node bundle.mjs"
         INFERRED | OtherBuild build | "build":"tsc && tsc -p other.json"
+        INFERRED | OtherBuild build | "build":"tsc --allowJs"
+        INFERRED | OtherBuild build | "build":"npm run compile -- --rootDir .","compile":"tsc"
+        INFERRED | OtherBuild build | "build":"yarn compile --rootDir .","compile":"tsc"
+        INFERRED | OtherBuild build | "build":"run-s 'compile -- --rootDir .'","compile":"tsc"
         INFERRED | OtherBuild build | "build":"tsc && mv dist/a.js dist/index.js"
         INFERRED | OtherBuild build | "build":"tsc && cat a.js > dist/index.js"
         INFERRED | OtherBuild build | "build":"tsc && cp hand/index.js dist"
@@ -171,19 +179,10 @@ fn a_package_or_tshy_layout_needs_known_steps() -> Result<(), String> {
         a/dist/index.js | a/src/index | a/tsconfig.json = EXPLICIT ; a/src/index.ts
         a/dist/index.js | OtherBuild build | a/tsconfig.json = EXPLICIT ; a/src/index.ts ; a/package.json = {"scripts":{"build":"node bundle.mjs"}}
         a/dist/index.js | OtherBuild build | a/tsconfig.json = EXPLICIT ; a/src/index.ts ; a/package.json = {"scripts":{"build":"sh build.sh"}}
+        lib/a/dist/index.js | lib/a/src/index | package.json = {} ; lib/a/tsconfig.json = EXPLICIT ; lib/a/src/index.ts
+        dist/index | OtherBuild build | tsconfig.json = INFERRED ; src/index.ts ; package.json = {"scripts":{"build":"tsc && cp hand.js dist/index.js"}}
         dist/esm/index.js | src/index | src/index.ts ; package.json = {"tshy":{},"scripts":{"prepare":"tshy && esbuild a.ts --outfile=dist/esm/index.min.js"}}
         dist/esm/index.js | OtherBuild build | src/index.ts ; package.json = {"tshy":{},"scripts":{"build":"tshy && esbuild a.ts --outfile=dist/esm/index.js"}}
-        "#,
-    )
-}
-
-/// An input that imports a file above the package moves `rootDir` there.
-#[test]
-fn a_source_above_the_package_is_a_candidate() -> Result<(), String> {
-    check(
-        r#"
-        packages/a/dist/shared/util.js | packages/a/shared/util.ts or shared/util.ts | packages/a/tsconfig.json = INFERRED ; packages/a/src/main.ts ; packages/a/shared/util.ts ; shared/util.ts
-        packages/a/dist/packages/a/src/main.js | packages/a/src/main | packages/a/tsconfig.json = INFERRED ; packages/a/src/main.ts ; packages/a/shared/util.ts ; shared/util.ts
         "#,
     )
 }
@@ -247,42 +246,28 @@ fn tshy_output_ties_to_src() -> Result<(), String> {
 
 #[test]
 fn include_selects_only_what_tsc_surely_compiles() {
-    for (entry, path, expected) in [
-        ("src", "src/a/b.ts", true),
-        ("./", "src/a.ts", true),
-        ("src/a.ts", "src/a.ts", true),
+    // The last column: whether the entry can select a file below that path.
+    for (entry, path, selects, leads) in [
+        ("src", "src/a/b.ts", true, true),
+        ("./", "src/a.ts", true, true),
+        ("src/a.ts", "src/a.ts", true, true),
         // `tsc` takes a last part with a dot for a file, never a directory.
-        ("src/v1.0", "src/v1.0/a.ts", false),
+        ("src/v1.0", "src/v1.0/a.ts", false, true),
         // An entry that ends in `**` selects nothing.
-        ("src/**", "src/a.ts", false),
-        ("**", "a.ts", false),
-        ("packages/*/src", "packages/a/src/b/c.ts", true),
-        ("src/*", "src/a/b.ts", false),
-        ("${configDir}/src", "src/a.ts", true),
-        ("${other}/src", "src/a.ts", false),
-        ("../src", "src/a.ts", false),
+        ("src/**", "src/a.ts", false, true),
+        ("**", "a.ts", false, true),
+        ("**/*", "target", true, true),
+        ("packages/*/src", "packages/a/src/b/c.ts", true, true),
+        ("packages/a/src", "packages", false, true),
+        ("packages/a", "packages/b", false, false),
+        ("src", "target", false, false),
+        ("src/*", "src/a/b.ts", false, true),
+        ("${configDir}/src", "src/a.ts", true, true),
+        ("${other}/src", "src/a.ts", false, false),
+        ("../src", "src/a.ts", false, true),
     ] {
-        assert_eq!(include_selects(entry, path), expected, "{entry} {path}");
-    }
-}
-
-#[test]
-fn only_directories_an_include_entry_leads_to_are_listed() {
-    for (entry, directory, expected) in [
-        ("src", "src", true),
-        ("src", "src/a/b", true),
-        ("packages/a/src", "packages", true),
-        ("packages/*/src", "packages/b", true),
-        ("**/*", "target", true),
-        (".", "target", true),
-        ("src", "target", false),
-        ("packages/a", "packages/b", false),
-    ] {
-        assert_eq!(
-            include_leads_to(entry, directory),
-            expected,
-            "{entry} {directory}"
-        );
+        let read = (include_selects(entry, path), include_leads_to(entry, path));
+        assert_eq!(read, (selects, leads), "{entry} {path}");
     }
 }
 
@@ -309,29 +294,23 @@ fn exclude_globs_match_as_tsc_reads_them() {
 
 #[test]
 fn loaded_paths_marks_pieced_paths_and_skips_types() {
-    let read = |text: &str| -> Vec<(String, bool)> {
-        loaded_paths(text)
-            .into_iter()
-            .map(|load| (load.path, load.pieced))
-            .collect()
-    };
-    assert_eq!(read("require(\"\" + \"..\")"), [("..".to_string(), true)]);
-    assert_eq!(
-        read("import('../di' + 'st/x')"),
-        [("../dist/x".to_string(), true)]
-    );
-    assert_eq!(
-        read("import A from \"../dist/a\""),
-        [("../dist/a".to_string(), false)]
-    );
-    assert_eq!(read("import type A from \"../dist/a\""), []);
-    assert_eq!(read("require(\"\" + name)"), []);
-    assert_eq!(read("import { type A, type B } from '../dist/a'"), []);
-    assert_eq!(read("let a: typeof import('../dist/a')"), []);
-    assert_eq!(
-        read("import { type A, b } from '../dist/a'"),
-        [("../dist/a".to_string(), false)]
-    );
+    for (text, expected) in [
+        ("require(\"\" + \"..\")", Some(("..", true))),
+        ("import('../di' + 'st/x')", Some(("../dist/x", true))),
+        ("import A from \"../dist/a\"", Some(("../dist/a", false))),
+        (
+            "import { type A, b } from '../dist/a'",
+            Some(("../dist/a", false)),
+        ),
+        ("import type A from \"../dist/a\"", None),
+        ("import { type A, type B } from '../dist/a'", None),
+        ("let a: typeof import('../dist/a')", None),
+        ("require(\"\" + name)", None),
+    ] {
+        let loads = loaded_paths(text);
+        let read: Vec<_> = loads.iter().map(|l| (l.path.as_str(), l.pieced)).collect();
+        assert_eq!(read, Vec::from_iter(expected), "{text}");
+    }
 }
 
 #[test]

@@ -143,10 +143,6 @@ pub(super) fn derive_window(
     }
     let next = AtomicUsize::new(0);
     let results: Mutex<Prefetched> = Mutex::new(Prefetched::default());
-    // The loop resolves imports against the committed sources of the analyzed
-    // head and keeps its answers for the run; its threads do the same.
-    let overlay = crate::analysis::committed_source::current_overlay();
-    let shared = super::related_tests::current_shared_run_cache();
     std::thread::scope(|scope| {
         let mut spawned = Vec::with_capacity(workers);
         for _ in 0..workers {
@@ -155,23 +151,18 @@ pub(super) fn derive_window(
             let worker = std::thread::Builder::new()
                 .name("ripr-ts-prefetch".to_string())
                 .spawn_scoped(scope, || {
-                    let _scope = super::related_tests::DirectoryModuleCacheScope::open_sharing(
-                        shared.clone(),
-                    );
-                    crate::analysis::committed_source::with_overlay(overlay.clone(), || {
-                        loop {
-                            let index = next.fetch_add(1, Ordering::Relaxed);
-                            let Some(request) = requests.get(index) else {
-                                break;
-                            };
-                            // A panic drops only this file's lookahead; the
-                            // loop then derives it serially, exactly as before.
-                            let _derived =
-                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                    derive(request, workspace_root, alias_map, &results);
-                                }));
-                        }
-                    })
+                    loop {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(request) = requests.get(index) else {
+                            break;
+                        };
+                        // A panic drops only this file's lookahead; the
+                        // loop then derives it serially, exactly as before.
+                        let _derived =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                derive(request, workspace_root, alias_map, &results);
+                            }));
+                    }
                 });
             spawned.extend(worker);
         }

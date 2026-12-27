@@ -429,8 +429,8 @@ source keeps the lexical module. This is independent of
 
 Build-output layouts amendment (#21707): the mapping also covers these
 layouts, under the same rule that nothing the repository keeps exists at the
-join. An ignored `dist/x/index.js` reads as absent too, and an extensionless
-import that no source file answers names the directory's `index`.
+join. An ignored `dist/x/index.js` reads as absent too. An extensionless import
+names a file or a directory's `index`, and is not tied when both have a source.
 
 - `outDir` with no `rootDir`. The directory `tsc` then uses depends on its
   version and on every input, imported files included, so it is not guessed.
@@ -458,14 +458,18 @@ import that no source file answers names the directory's `index`.
   config (or the package has a `tshy` object), and no other command can write
   the imported file. Build scripts are `build*`, `compile`, `prepare`,
   `prepack`, `pretest` and the like, with their `pre`/`post` scripts and every
-  script they run by name. In them a command ripr does not know, a script file
-  included, can write anywhere. A bundler, a copy, a redirect or a `tsc` on
-  another config counts where its options say it writes, or anywhere when they
-  do not. A script nothing runs counts only when its text names the place, or it
-  runs a library bundler or a file that calls a bundler with an output path. A development server (`vite`, `webpack serve`) writes
-  nothing.
+  script they run by name, read with the arguments passed on to it. In them a
+  command ripr does not know, a script file included, can write anywhere, and
+  so can a `tsc` given `--rootDir` or `--allowJs`. A bundler, a copy, a redirect
+  or a `tsc` on another config counts where its options say it writes, or
+  anywhere when they do not. A script nothing runs counts only when its text
+  names the place, or it runs a library bundler or a file that calls a bundler
+  with an output path. A development server (`vite`) writes nothing.
 - A package below the workspace root is read through its own `tsconfig.json`
-  and `package.json`.
+  and `package.json`, also below a directory only named like build output.
+
+A build a module re-exports is tied anew in every run, never kept with the
+module's cached facts.
 
 A source that shares its path without the extension with another file is not
 tied without `rootDir` or under tshy, because a module is identified that way.

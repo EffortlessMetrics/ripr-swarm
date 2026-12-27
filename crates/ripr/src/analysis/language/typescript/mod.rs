@@ -1597,10 +1597,8 @@ impl TypeScriptAdapter {
             let by_module: std::collections::HashMap<String, (&Path, &str)> = source_cache
                 .iter()
                 .map(|(file, source)| {
-                    (
-                        strip_typescript_module_extension(&normalized_path(file)),
-                        (file.as_path(), source.as_str()),
-                    )
+                    let module = strip_typescript_module_extension(&normalized_path(file));
+                    (module, (file.as_path(), source.as_str()))
                 })
                 .collect();
             build_output::UntiedBuildLoads::build(

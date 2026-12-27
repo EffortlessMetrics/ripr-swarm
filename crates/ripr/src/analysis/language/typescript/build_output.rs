@@ -39,9 +39,10 @@ const MAX_LISTED_ENTRIES: usize = 20_000;
 const BUILD_DIRS: [&str; 4] = ["dist", "build", "out", "lib"];
 
 /// What a relative import's workspace-relative join says about build output.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) enum BuildOutput {
     /// The join is not under a directory the build writes.
+    #[default]
     Elsewhere,
     /// The one source module (workspace-relative, extension stripped).
     Source(String),
@@ -153,11 +154,8 @@ impl UnmappedCause {
 }
 
 fn quoted(sources: &[String], joiner: &str) -> String {
-    sources
-        .iter()
-        .map(|source| format!("`{source}`"))
-        .collect::<Vec<_>>()
-        .join(joiner)
+    let names: Vec<String> = sources.iter().map(|name| format!("`{name}`")).collect();
+    names.join(joiner)
 }
 
 /// One project directory's build layouts, read once per analysis run.
@@ -389,6 +387,16 @@ fn read_json(workspace: &Path, path: &str) -> Option<serde_json::Value> {
     serde_json::from_str(&strip_jsonc(&text).ok()?).ok()
 }
 
+/// The strings listed under `name`, when it is set. `None` for anything else.
+fn string_list(object: &serde_json::Value, name: &str) -> Option<Option<Vec<String>>> {
+    let Some(value) = object.get(name) else {
+        return Some(None);
+    };
+    let entries = value.as_array()?.iter();
+    let strings = entries.map(|entry| entry.as_str().map(str::to_string));
+    strings.collect::<Option<Vec<_>>>().map(Some)
+}
+
 fn join(directory: &str, name: &str) -> String {
     if directory.is_empty() {
         name.to_string()
@@ -419,31 +427,15 @@ fn sure_common_directory(
 ) -> Option<String> {
     let options = &config["compilerOptions"];
     let root = workspace.join(project);
-    let list = |name: &str| -> Result<Option<Vec<String>>, ()> {
-        match config.get(name) {
-            None => Ok(None),
-            Some(value) => value
-                .as_array()
-                .ok_or(())?
-                .iter()
-                .map(|entry| entry.as_str().map(str::to_string).ok_or(()))
-                .collect::<Result<Vec<_>, ()>>()
-                .map(Some),
-        }
-    };
-    let (include, files, exclude) = (
-        list("include").ok()?,
-        list("files").ok()?,
-        list("exclude").ok()?,
-    );
+    let files = string_list(config, "files")?;
     // An `include` this config does not set can come from its base.
-    let include = match (include, &files) {
+    let include = match (string_list(config, "include")?, &files) {
         (Some(include), _) => include,
         (None, Some(_)) if config.get("extends").is_none() => Vec::new(),
         (None, None) if config.get("extends").is_none() => vec!["**/*".to_string()],
         _ => return None,
     };
-    let excluded = match exclude {
+    let excluded = match string_list(config, "exclude")? {
         Some(exclude) => exclude,
         None if !bases.leave_unset("exclude") => return None,
         None => ["outDir", "declarationDir"]
@@ -493,10 +485,7 @@ fn sure_common_directory(
             // `tsc` wildcards skip these; a literal entry for one is rare
             // enough to leave out.
             if name.starts_with('.')
-                || matches!(
-                    name.as_str(),
-                    "node_modules" | "bower_components" | "jspm_packages"
-                )
+                || ["node_modules", "bower_components", "jspm_packages"].contains(&name.as_str())
             {
                 continue;
             }
@@ -643,12 +632,9 @@ fn is_file_reference(base: &str) -> bool {
 }
 
 fn shared_directory(left: &str, right: &str) -> String {
-    left.split('/')
-        .zip(right.split('/'))
-        .take_while(|(left, right)| left == right && !left.is_empty())
-        .map(|(part, _)| part)
-        .collect::<Vec<_>>()
-        .join("/")
+    let parts = left.split('/').zip(right.split('/'));
+    let shared = parts.take_while(|(left, right)| left == right && !left.is_empty());
+    shared.map(|(part, _)| part).collect::<Vec<_>>().join("/")
 }
 
 fn is_typescript_source(path: &str) -> bool {
@@ -660,32 +646,18 @@ fn is_typescript_source(path: &str) -> bool {
 
 impl TshyLayout {
     fn read(package: &serde_json::Value) -> Option<Self> {
-        let tshy = package.get("tshy")?.as_object()?;
-        let dialects = |name: &str| -> Option<Vec<String>> {
-            match tshy.get(name) {
-                None => Some(Vec::new()),
-                Some(value) => value
-                    .as_array()?
-                    .iter()
-                    .map(|entry| entry.as_str().map(str::to_string))
-                    .collect(),
-            }
-        };
+        let tshy = package.get("tshy").filter(|tshy| tshy.is_object())?;
         Some(Self {
-            esm: dialects("esmDialects")?,
-            commonjs: dialects("commonjsDialects")?,
+            esm: string_list(tshy, "esmDialects")?.unwrap_or_default(),
+            commonjs: string_list(tshy, "commonjsDialects")?.unwrap_or_default(),
         })
     }
 
     /// Whether `rest`, a path below `dist/`, is in a directory tshy writes.
     fn builds(&self, rest: &str) -> bool {
         let first = rest.split('/').next().unwrap_or(rest);
-        matches!(first, "esm" | "commonjs")
-            || self
-                .esm
-                .iter()
-                .chain(&self.commonjs)
-                .any(|name| name == first)
+        let mut dialects = self.esm.iter().chain(&self.commonjs);
+        matches!(first, "esm" | "commonjs") || dialects.any(|name| name == first)
     }
 
     /// `rest` is the import below `dist/`.
@@ -743,11 +715,7 @@ impl TshyLayout {
                 Some(directory)
                     if matches!(first, "esm" | "commonjs")
                         && below.contains('/')
-                        && !self
-                            .esm
-                            .iter()
-                            .chain(&self.commonjs)
-                            .any(|name| name == directory)
+                        && !self.builds(directory)
                         && !root.join("src").join(directory).is_dir() =>
                 {
                     UnmappedCause::UnlistedDialect {
@@ -784,8 +752,8 @@ fn under<'a>(directory: &str, joined: &'a str) -> Option<&'a str> {
 }
 
 /// The one source file the emitted path `rest` can come from when the root
-/// directory is one of `roots`. An extensionless path that no file answers
-/// names a directory's `index`, as Node resolves it.
+/// directory is one of `roots`. An extensionless path names a file or a
+/// directory's `index`, whichever the build wrote.
 fn only_source(root: &Path, roots: &[String], rest: &str, javascript: Option<bool>) -> BuildOutput {
     let (stem, typescript, scripts): (&str, &[&str], &[&str]) =
         if let Some(stem) = rest.strip_suffix(".mjs") {
@@ -815,7 +783,6 @@ fn only_source(root: &Path, roots: &[String], rest: &str, javascript: Option<boo
         let forms =
             std::iter::once(base.clone()).chain(extensionless.then(|| format!("{base}/index")));
         for module in forms {
-            let before = found.len();
             let candidates = typescript.iter().map(|extension| (extension, true)).chain(
                 scripts
                     .iter()
@@ -829,9 +796,6 @@ fn only_source(root: &Path, roots: &[String], rest: &str, javascript: Option<boo
                 {
                     found.push((module.clone(), file, is_typescript));
                 }
-            }
-            if found.len() > before {
-                break;
             }
         }
     }
@@ -851,7 +815,8 @@ fn only_source(root: &Path, roots: &[String], rest: &str, javascript: Option<boo
 /// Read the workspace-relative import target `joined` through the project that
 /// holds it: the outermost directory above it with a `package.json` (or the
 /// workspace root) whose layouts know the path. `layouts` answers for one
-/// project directory.
+/// project directory. A directory that is only named like build output gives
+/// way to a package below it.
 pub(super) fn locate_in_workspace(
     workspace: &Path,
     joined: &str,
@@ -859,15 +824,19 @@ pub(super) fn locate_in_workspace(
 ) -> (String, BuildOutput) {
     let mut project = String::new();
     let mut below = joined;
+    let mut named = None;
     loop {
         if project.is_empty() || workspace.join(&project).join("package.json").is_file() {
             match layouts(&project).locate(workspace, &project, below) {
                 BuildOutput::Elsewhere => {}
+                located @ BuildOutput::Unmapped(UnmappedCause::NoLayout { .. }) => {
+                    named.get_or_insert((project.clone(), located));
+                }
                 located => return (project, located),
             }
         }
         let Some((next, rest)) = below.split_once('/') else {
-            return (String::new(), BuildOutput::Elsewhere);
+            return named.unwrap_or_default();
         };
         project = join(&project, next);
         below = rest;
@@ -950,7 +919,8 @@ impl UntiedBuildLoads {
                         Some((true, strip_typescript_module_extension(&joined)))
                     }))
                     .find_map(|(is_helper, module)| {
-                        let (path, text) = source(&module)?;
+                        let (path, text) =
+                            source(&module).or_else(|| source(&format!("{module}/index")))?;
                         // Many test files share a helper: read each once.
                         let loads = read
                             .entry(module)
@@ -1005,21 +975,14 @@ impl UntiedBuildLoads {
             return None;
         }
         let project = project_of(file, workspace);
-        let loads: Vec<&UntiedLoad> = self
-            .loads
-            .iter()
-            .filter(|load| load.project == project)
-            .collect();
-        let named = loads
-            .iter()
-            .find(|load| load.names.iter().any(|imported| imported == name));
+        let loads = self.loads.iter().filter(|load| load.project == project);
+        let loads: Vec<&UntiedLoad> = loads.collect();
+        let mut naming = loads.iter();
+        let named = naming.find(|load| load.names.iter().any(|imported| imported == name));
         let load = named.or(loads.first())?;
         let (cause, action) = load.cause.parts();
-        let through = load
-            .helper
-            .as_ref()
-            .map(|helper| format!(" through `{helper}`"))
-            .unwrap_or_default();
+        let helper = load.helper.iter();
+        let through: String = helper.map(|name| format!(" through `{name}`")).collect();
         let total = self.test_files.get(&project).copied().unwrap_or(0);
         let count = loads.len();
         let files = match count {
