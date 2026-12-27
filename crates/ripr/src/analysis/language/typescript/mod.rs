@@ -155,6 +155,7 @@ mod fast_check;
 #[cfg(test)]
 mod fast_check_tests;
 mod named_object_calls;
+mod one_value_check;
 mod passed_closure_guard;
 mod pending_promise_guard;
 mod push_argument_guard;
@@ -164,6 +165,7 @@ mod returned_member_effect;
 mod signed_literal_boundary_input_tests;
 mod spy_test_file_names;
 mod tap;
+mod unseen_write;
 pub(crate) use fact_store::TypeScriptFileFactStore;
 mod bodiless_signatures;
 mod comment_whitespace_only;
@@ -345,6 +347,7 @@ mod table_rows;
 mod ternary_arm_guard;
 #[cfg(test)]
 mod tests;
+mod type_check_files;
 mod typeof_kind;
 #[cfg(test)]
 mod typeof_kind_tests;
@@ -1692,6 +1695,21 @@ impl TypeScriptAdapter {
         // all-test change is named as evidence only.
         let mut evidence_only_files: Vec<String> = Vec::new();
         let mut any_non_evidence_file = false;
+        // #21412: a file only a type checker reads asks for no test, and its
+        // own `test()` calls earn no credit, so it is not a test file. A
+        // workspace that was not read completely may hold an importer.
+        let type_check_only = if workspace_read_complete {
+            type_check_files::type_check_only_files(
+                changed_files.iter().map(|changed| changed.path.as_path()),
+                &workspace_files,
+                &source_cache,
+                is_test,
+                alias_map_ref,
+                &options.root,
+            )
+        } else {
+            std::collections::BTreeSet::new()
+        };
         for changed in changed_files {
             for added in &changed.added_lines {
                 if let Some(finding) = bun_cross_language_finding_for_changed_rust_line(
@@ -1742,6 +1760,10 @@ impl TypeScriptAdapter {
                     any_non_evidence_file = true;
                     continue;
                 }
+                evidence_only_files.push(changed.path.to_string_lossy().replace('\\', "/"));
+                continue;
+            }
+            if type_check_only.contains(&normalized_path(&changed.path)) {
                 evidence_only_files.push(changed.path.to_string_lossy().replace('\\', "/"));
                 continue;
             }

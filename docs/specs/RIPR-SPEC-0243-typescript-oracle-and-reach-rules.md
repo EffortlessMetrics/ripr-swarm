@@ -1098,7 +1098,8 @@ falling through to the Jest table. A renamed import (`expect as e`) and
 | `toThrow`, `toThrowError` without an exact payload | `broad_error` / weak |
 | `toMatchSnapshot`, `toMatchInlineSnapshot` | `snapshot` / medium (strong for a literal inline snapshot, RIPR-SPEC-0247 rule 3, or a named committed entry, RIPR-SPEC-0258) |
 | `toHaveBeenCalled`, `toHaveBeenCalledWith`, `toHaveBeenCalledTimes`, `toHaveBeenLastCalledWith`, `toHaveBeenNthCalledWith` | `mock_expectation` / medium |
-| `toBeTruthy`, `toBeFalsy`, `toBeDefined`, `toBeUndefined`, `toBeNull`, `toBeNaN` | `smoke_only` / smoke |
+| `toBeTruthy`, `toBeFalsy`, `toBeDefined`, `toBeNaN` | `smoke_only` / smoke |
+| `toBeNull()`, `toBeUndefined()` (expected value `null` / `undefined`; `smoke_only` / smoke under the refusals of "Other assertion tables") | `exact_value` / strong |
 | `toContain`, `toMatch`, `toBeGreaterThan`, `toBeGreaterThanOrEqual`, `toBeLessThan`, `toBeLessThanOrEqual`, `toHaveLength`, Jasmine `toHaveSize`, `toHaveProperty`, `toBeInstanceOf` (RIPR-SPEC-0249; strong for a predicate's class split), `toMatchObject` (RIPR-SPEC-0250; strong for a listed returned field) | `relational_check` / weak |
 | any other matcher | `unknown` / unknown, `typescript_custom_matcher_unresolved` (a same-file strict-equality `expect.extend` matcher reads `exact_value` / strong, RIPR-SPEC-0262) |
 
@@ -1460,6 +1461,48 @@ for the credit and `respell_awaited` in
   yields no assertion. In a test registered through a `test` or `it`
   bound to `node:test`, `t.assert.<method>(...)` on the callback's first
   parameter reads as legacy `node:assert` (RIPR-SPEC-0252 rule 1).
+- A check that accepts one value only (#21212) reads `exact_value` / strong with
+  that expected value, as `toBe(true)` and `toBe(null)` do: AVA `t.true(x)`
+  / `t.false(x)` in a test registered through AVA's own `test` import, chai
+  `assert.isTrue(x)`, `isFalse`, `isNull` and `isUndefined`,
+  `expect(x).to.be.true`, `.false`, `.null` and `.undefined` without `.not`
+  (chai and Vitest), and `toBeNull()` / `toBeUndefined()` in a file that
+  registers no matchers, without `.not` or `.rejects`. A second argument is the
+  failure message. A boolean projection (`t.true(x > 0)`, rule 9b), a
+  comparison (`t.true(x === 1)`), values joined by `&&`, `||`, `??` or `?:`, a
+  spread argument, and tape's `t.true`, which is an alias of `t.ok`, keep
+  the reading they had. Such a check is withheld from a changed assignment or
+  side effect on the way to the outcome (`expect(spy.calledOnce).to.be.true`
+  passes for every argument of the changed call). On a changed `return` it is
+  credited only when the old and new expression certainly give the tested
+  literal input different values and one of them is the checked one: the
+  return is the owner's first statement, or the result of a one-line arrow, and
+  the test observes the whole result of the call, directly or through a local.
+  On a changed condition the rules for boundaries decide, except that the check
+  is withheld when the owner returns the checked value, or one that is not a
+  literal, above the condition: the input may already have left there.
+  An earlier `return`, a value the evaluator does not know or a member of the
+  result leaves the check withheld, as before #21212
+  (`one_value_check.rs`). Pinned by
+  `crates/ripr/tests/typescript_single_value_check.rs`.
+- A value written to an argument (#21457): the changed side-effect line is one
+  call of `set`, `add`, `push` or `unshift` on a parameter, with arguments that
+  run no code and read the same members on both sides (`u.address.city` can throw
+  where `u.address?.city` did not, and then every check sees it). The test makes that argument as a plain `Map`,
+  `Set` or array from literals and hands it only to the owner, and the owner
+  otherwise only adds to it, each time as a statement of its own. The new value
+  then stays in the container, so these exact checks are withheld: one that
+  names neither the container, the owner, another import from the owner's
+  module (it may call the owner) nor a local built from them; its
+  `.size` or `.length` when the change adds as many values under the same key;
+  one `get` or `has` call with a literal key that a `set` writes neither before
+  nor after the change; and, for `push`, an element inside the literal the test
+  started with. If any of these facts is not established, the reading stays as
+  it was: `Headers` ignore the case of a key, and a class of the test may add a
+  prefix to it or sum its values. A test file that imports a `Map` or `Set` of
+  its own is not read; one that declares such a class itself is not noticed.
+  Pinned by
+  `crates/ripr/tests/typescript_unseen_write.rs`.
 - AVA `t.snapshot(value)` or `t.snapshot(value, message)`, in a test
   registered through AVA's own `test` import where every mention of the
   receiver in the test body is a `t.method(...)` call, reads `snapshot` /
@@ -2964,6 +3007,22 @@ StaticUnknown families always pass it.
   reading. Only credit is withdrawn:
   an exact `expect(log)` cannot notice deleting `audit(..)` when `audit` never
   touches `log`, so the finding reads `weakly_exposed`.
+
+  **Declared `size` and `length` fields (#21511).** The trailing `.size` or
+  `.length` of a state read is a measure of the collection before it. Directly
+  on a test-built instance (`box.size`) that would leave the bare instance,
+  which any callee may change. It is read as a field named `size` or `length`
+  instead when the test imports the constructed class by its own name from the
+  owner's module and the owner's file declares that class once, extending
+  nothing, with that name as a plain instance field. An accessor of the name, a
+  decorator, a constructor with a `return`, a computed `this[..]` write, or a
+  mention of `defineProperty`, `defineProperties`, `Proxy`, `setPrototypeOf`,
+  `prototype` or `__proto__` anywhere in the file keeps the measure reading, as
+  do an inherited, undeclared or imported-from-elsewhere member. So in a `Box`
+  whose added guard calls `this.flush()` to empty `items`,
+  `expect(box.size)` does not observe the call. This does not establish that
+  any test enters the block: an assertion on state the callee does write
+  (`box.items`) still confirms the call.
 
   An exact `toBe`, `toEqual` or `toStrictEqual` comparison of two fixed
   literals cannot observe a changed effect (#11244). This applies to
@@ -6790,6 +6849,14 @@ keys); do not take the next number.
   comment before the parenthesis, an unbalanced argument); and a truncated
   scan or a skipped symlink. The advice asks for a test call that omits the
   argument.
+  #21843: a default on one side only (`ms: number` to `ms = 1000`, or back) is
+  the same edit, since a call that passes the argument never reads it. The
+  finding says whether the default is moved, added or removed. For a removed
+  default it asks for an omitting call only if a caller may still omit the
+  argument. The parameter's
+  type and `?` may change with it. A call that omits the argument keeps the
+  verdict; the #14817 reading below stays limited to a moved default (#21892).
+  Honesty corpus case `typescript_vitest_unused_added_default`.
   Scope limit: the scan reads the TypeScript adapter's default handwritten
   workspace files and ignores configured handwritten overrides, so callers
   in pruned build directories, generated or minified files,
@@ -7198,6 +7265,11 @@ keys); do not take the next number.
 - #13750: `unresolved_binding_may_be_owner_module` in `related_tests.rs` and
   the `NON_LITERAL_LOAD` entry of `dynamic_load_specifiers` in
   `tests_extract.rs` widen `default_object_second_binding`.
+- #21212: `single_value_matcher` in
+  `crates/ripr/src/analysis/language/typescript/one_value_check.rs`,
+  asked by the Jest, AVA and chai assertion builders in `oracle.rs`.
+- #21457: `crates/ripr/src/analysis/language/typescript/unseen_write.rs`,
+  asked by `push_argument_guard.rs`.
 - #17137: `identifier_tokens` in `classifier.rs` skips `VALUE_KEYWORD_TOKENS`.
 - #17417: `crates/ripr/src/analysis/language/typescript/added_alternative_guard.rs`
   reads the added alternative (`ts_added_alternative`) and its witness
