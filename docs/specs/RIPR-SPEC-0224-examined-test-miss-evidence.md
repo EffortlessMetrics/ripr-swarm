@@ -711,19 +711,29 @@ finding only when all of these hold:
 
 - the missing check is `raises <type> matching "<text>"`, where the text is
   plain and at least four characters long, and the class shows it to a caller
-  (a builtin that keeps its message, or a project class that defines neither
-  a constructor nor its own text);
-- the raise leaves the function: the owner is an undecorated function, or a
-  method of a top-level class with no decorator but `staticmethod` or
-  `classmethod`, and the statement is not in a `with`, a `try` body or a
-  `finally`;
-- the check fails on the code before the edit: the old raise was of a class
-  the new one does not cover, or showed other literal text, or did not exist
-  and the message stands nowhere else in the workspace;
-- no test may check it already: neither the message nor an exception check
-  stands in any test that reaches the owner by a name, and no production code
-  that reaches it handles exceptions;
+  (a builtin that keeps its message, or a project class whose body is empty);
+- the raise leaves the function: the owner is defined once, as an undecorated
+  function or as a method of a class with no base, and has no decorator but
+  `staticmethod` or `classmethod`; the statement is not in a `with`, a `try`
+  body or a `finally`; and no statement before it always leaves, no enclosing
+  test is a constant, and none repeats a test that already left;
+- the check fails on the code before the edit: the message stands in no other
+  place in the workspace's Python files and in no other removed line, and the
+  old raise, if there was one, was of an untouched builtin that the new class
+  does not cover, or that showed other literal text;
+- no test ripr can read checks it already. Every use of the owner, and of each
+  function that uses it, is a plain call outside `try`, `with`, `lambda` and
+  nested definitions, in an undecorated function that is not a dunder method
+  and whose class has no base. In a test file that function also names no
+  exception check, and carries only `pytest` marks. A name passed as a value,
+  listed in a table, written in a string or called at import time refuses, as
+  does a test file that looks names up (`getattr`, `dir`). One value passes: a
+  test may hand the owner to a function the workspace does not define, as in
+  `benchmark(area, 2, 3)`, when it keeps no result;
 - the workspace was read to the end.
+
+A check in a file that is not Python, such as a doctest in a README or an
+expected-output file, is not seen.
 
 Any shape the adapter cannot read keeps the ordinary placement and stays
 refused.

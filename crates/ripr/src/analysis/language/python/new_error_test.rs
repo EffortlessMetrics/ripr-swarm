@@ -81,6 +81,12 @@ pub(super) fn place_beside_related_test(finding: &mut Finding, raise: &ChangedRa
             *line = format!("{REASON}add a new test: no related test checks an exception");
         }
     }
+    for line in &mut finding.missing {
+        *line = line.replace(
+            "add or strengthen a focused assertion",
+            "add a test with a focused assertion",
+        );
+    }
     finding
         .evidence
         .push(format!("{PYTHON_NEW_TEST_BESIDE}{}", placement.beside));

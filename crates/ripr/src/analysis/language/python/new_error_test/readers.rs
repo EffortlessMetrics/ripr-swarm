@@ -203,11 +203,18 @@ impl<'a> Module<'a> {
             && line_for_range_start(&self.text, function.range) == owner.2
         {
             // The function itself: it may not call itself, nor show the raise
-            // in a doctest.
+            // in a doctest. Its other examples show returned values.
             let text = self.lines(stmt);
-            return (count(&text, name) == 1 + self.docstring_mentions(&function.body, name)
-                && !text.contains("Traceback"))
-            .then_some(None);
+            let examples = match function.body.first() {
+                Some(first @ Stmt::Expr(shown))
+                    if matches!(shown.value.as_ref(), Expr::Constant(_)) =>
+                {
+                    self.uses(first, name)
+                }
+                _ => 0,
+            };
+            return (count(&text, name) == 1 + examples && !text.contains("Traceback"))
+                .then_some(None);
         }
         // Another function of the same name that does not use it.
         if own_name == name && self.uses(stmt, name) == 1 {

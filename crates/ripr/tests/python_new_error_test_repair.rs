@@ -232,6 +232,22 @@ fn refuses(label: &str, case: &Case<'_>) -> Result<(), String> {
     Ok(())
 }
 
+/// As [`refuses`], for code whose dead raise may get no finding at all.
+fn refuses_or_silent(label: &str, case: &Case<'_>) -> Result<(), String> {
+    let (_guard, root) = repository(case)?;
+    let json = ripr(
+        &root,
+        &[
+            "check", "--root", ".", "--base", "HEAD~1", "--format", "json",
+        ],
+    )?;
+    let text = combined(&json);
+    if !text.contains("\"findings\"") || text.contains("\"add_new_test\"") {
+        return Err(format!("{label}: a repair is offered:\n{text}"));
+    }
+    Ok(())
+}
+
 const NEW_TEST: &str = "def test_area_below_zero():\n    ASSERTION\n        area(-1, 2)\n";
 
 #[test]
@@ -480,5 +496,255 @@ fn no_start_when_a_test_may_already_check_the_raise() -> Result<(), String> {
             ],
             ..Case::default()
         },
+    )
+}
+
+/// The old raise showed the same type and message without holding it on its
+/// own line, or another raise did.
+#[test]
+fn no_start_when_the_old_code_may_show_the_same_error() -> Result<(), String> {
+    let below = "raise ValueError(\"width is below zero\")";
+    for (label, prefix, old, new) in [
+        (
+            "the old class builds the message",
+            "class Low(ValueError):\n    def __init__(self):\n        super().__init__(\"width is \" + \"below zero\")\n\n\n",
+            "raise Low()",
+            below,
+        ),
+        (
+            "the old class adds to the message",
+            "class Low(ValueError):\n    def __init__(self, what):\n        super().__init__(what + \" below zero\")\n\n\n",
+            "raise Low(\"width is\")",
+            below,
+        ),
+        (
+            "the old raise is a stored instance",
+            "LOW = ValueError(\"width is below zero\")\n\n\n",
+            "raise LOW",
+            below,
+        ),
+        (
+            "only an escape changed",
+            "",
+            "raise ValueError(\"width is\\x20below zero\")",
+            below,
+        ),
+        (
+            "a method sets the text of the class",
+            "class Low(Exception):\n    pass\n\n\nLow.__str__ = lambda self: \"low\"\n\n\n",
+            OLD,
+            "raise Low(\"width is below zero\")",
+        ),
+    ] {
+        refuses(
+            label,
+            &Case {
+                base: format!("{prefix}{}", guarded(old)),
+                head: format!("{prefix}{}", guarded(new)),
+                ..Case::default()
+            },
+        )?;
+    }
+    // The guard moves to the input for which a helper raised the same error.
+    let helped = |guard: &str, raise: &str| {
+        format!(
+            "from shop.mul import mul\n\n\ndef area(w, h):\n    if {guard}:\n        {raise}\n    return mul(w, h)\n"
+        )
+    };
+    refuses(
+        "a helper raises the same error",
+        &Case {
+            base: helped("w < 0", OLD),
+            head: helped("h < 0", NEW),
+            extra: &[(
+                "shop/mul.py",
+                "def mul(w, h):\n    if h < 0:\n        raise TypeError(\"width is below zero\")\n    return w * h\n",
+            )],
+            ..Case::default()
+        },
+    )
+}
+
+/// No call can reach the raise, or the function under test is another one.
+#[test]
+fn no_start_when_no_call_reaches_the_raise() -> Result<(), String> {
+    for (label, before, after) in [
+        (
+            "both branches return",
+            "def area(w, h):\n    if w < 0:\n        return 0\n    else:\n        return w * h\n    ",
+            "\n",
+        ),
+        (
+            "every case returns",
+            "def area(w, h):\n    match w:\n        case 0:\n            return 0\n        case _:\n            return w * h\n    ",
+            "\n",
+        ),
+        (
+            "an endless loop",
+            "def area(w, h):\n    while True:\n        if w > 0:\n            return w * h\n        w += 1\n    ",
+            "\n",
+        ),
+        (
+            "a try that returns",
+            "def area(w, h):\n    try:\n        return w * h\n    except TypeError:\n        return 0\n    ",
+            "\n",
+        ),
+        (
+            "an exit",
+            "import sys\n\n\ndef area(w, h):\n    if w < 0:\n        sys.exit(2)\n        ",
+            "\n    return w * h\n",
+        ),
+        (
+            "a constant test",
+            "def area(w, h):\n    if False:\n        ",
+            "\n    return w * h\n",
+        ),
+        (
+            "a test that already left",
+            "def area(w, h):\n    if w < 0:\n        return 0\n    if w < 0:\n        ",
+            "\n    return w * h\n",
+        ),
+        (
+            "a compiled twin",
+            "def area(w, h):\n    if w < 0:\n        ",
+            "\n    return w * h\n\n\ntry:\n    from shop.fast import area\nexcept ImportError:\n    pass\n",
+        ),
+        (
+            "a later definition",
+            "def area(w, h):\n    if w < 0:\n        ",
+            "\n    return w * h\n\n\ndef area(w, h):\n    return w * h\n",
+        ),
+        (
+            "a parameter named like the class",
+            "def area(w, h, TypeError=RuntimeError):\n    if w < 0:\n        ",
+            "\n    return w * h\n",
+        ),
+    ] {
+        refuses_or_silent(
+            label,
+            &Case {
+                base: format!("{before}{OLD}{after}"),
+                head: format!("{before}{NEW}{after}"),
+                ..Case::default()
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// The function is reached without its name standing beside the check.
+#[test]
+fn no_start_when_the_function_is_reached_another_way() -> Result<(), String> {
+    let import = "import pytest\nfrom shop.core import area\n\n\n";
+    let first = "def test_area():\n    assert area(2, 3) == 6\n\n\n";
+    let rejects =
+        "def rejects(call, *args):\n    with pytest.raises(TypeError):\n        call(*args)\n\n\n";
+    let production: [(&str, &str, &str); 5] = [
+        (
+            "a constructor",
+            "class Plan:\n    def __init__(self, w):\n        self.size = area(w, 1)\n",
+            "def test_plan():\n    with pytest.raises(TypeError):\n        Plan(-1)\n",
+        ),
+        (
+            "an operator",
+            "class Plan:\n    def __init__(self, w):\n        self.w = w\n\n    def __mul__(self, h):\n        return area(self.w, h)\n",
+            "def test_plan():\n    with pytest.raises(TypeError):\n        Plan(-1) * 2\n",
+        ),
+        (
+            "a registered handler",
+            "ROUTES = {}\n\n\ndef route(path):\n    def keep(call):\n        ROUTES[path] = call\n        return call\n    return keep\n\n\ndef Plan(path, w):\n    try:\n        return 200, ROUTES[path](w)\n    except TypeError:\n        return 422, None\n\n\n@route(\"/size\")\ndef show(w):\n    return area(w, 1)\n",
+            "def test_plan():\n    assert Plan(\"/size\", -1)[0] == 422\n",
+        ),
+        (
+            "a stored function",
+            "class Plan:\n    def setup(self):\n        self.op = area\n        return self\n",
+            "def test_plan():\n    with pytest.raises(TypeError):\n        Plan().setup().op(-1, 2)\n",
+        ),
+        (
+            "a framework method",
+            "class Base:\n    def run(self, w):\n        with pytest_free(TypeError):\n            self.step(w)\n        return None\n\n\nclass Plan(Base):\n    def step(self, w):\n        return area(w, 1)\n",
+            "def test_plan():\n    assert Plan().run(-1) is None\n",
+        ),
+    ];
+    for (label, module, test) in production {
+        let module = format!("from shop.core import area\n\n\n{module}");
+        let test = format!("import pytest\nfrom shop.plan import Plan\n\n\n{test}");
+        refuses(
+            label,
+            &Case {
+                extra: &[("shop/plan.py", &module), ("tests/test_plan.py", &test)],
+                ..Case::default()
+            },
+        )?;
+    }
+    for (label, more) in [
+        (
+            "a helper given the function",
+            format!("{rejects}def test_low():\n    rejects(area, -1, 2)\n"),
+        ),
+        (
+            "a setup method",
+            "class TestArea:\n    def setup_method(self):\n        self.call = area\n\n    def test_low(self):\n        with pytest.raises(TypeError):\n            self.call(-1, 2)\n".to_string(),
+        ),
+        (
+            "a name in a list",
+            "from shop import core\n\n\n@pytest.mark.parametrize(\"name\", [\n    \"area\",\n])\ndef test_low(name):\n    with pytest.raises(TypeError):\n        getattr(core, name)(-1, 2)\n".to_string(),
+        ),
+        (
+            "every function of the module",
+            "from shop import core\n\n\ndef test_low():\n    for name in dir(core):\n        if name[0] != \"_\":\n            with pytest.raises(TypeError):\n                getattr(core, name)(-1, 2)\n".to_string(),
+        ),
+    ] {
+        let tests = format!("{import}{first}{more}");
+        refuses(
+            label,
+            &Case {
+                tests: &tests,
+                ..Case::default()
+            },
+        )?;
+    }
+    let other = "from helpers import rejects\nfrom shop.core import area\n\n\ndef test_low():\n    rejects(area, -1, 2)\n";
+    let helper = format!("import pytest\n\n\n{rejects}");
+    refuses(
+        "a helper in another file",
+        &Case {
+            extra: &[("tests/helpers.py", &helper), ("tests/test_low.py", other)],
+            ..Case::default()
+        },
+    )
+}
+
+/// A plain caller, a benchmark and prose do not stop the start.
+#[test]
+fn harmless_uses_of_the_function_keep_the_start() -> Result<(), String> {
+    let documented = |statement: &str| {
+        guarded(statement).replace(
+            "    if w",
+            "    \"\"\"The area.\n\n    >>> area(2, 3)\n    6\n    \"\"\"\n    if w",
+        )
+    };
+    closes(
+        "harmless uses",
+        &Case {
+            base: documented(OLD),
+            head: documented(NEW),
+            extra: &[
+                (
+                    "shop/plan.py",
+                    "\"\"\"Plans built on area.\"\"\"\n\nfrom shop.core import area\n\n__all__ = [\n    \"area\",\n    \"plan\",\n]\n\n\ndef plan(w):\n    \"\"\"Call area once.\"\"\"\n    return area(w, 1)  # area is cheap\n",
+                ),
+                (
+                    "tests/test_speed.py",
+                    "from shop.core import area\n\n\ndef test_speed(benchmark):\n    benchmark(area, 2, 3)\n",
+                ),
+                (
+                    "tests/test_plan.py",
+                    "from shop.plan import plan\n\n\ndef test_plan():\n    assert plan(2) == 2\n",
+                ),
+            ],
+            ..Case::default()
+        },
+        NEW_TEST,
     )
 }

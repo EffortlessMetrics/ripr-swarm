@@ -143,12 +143,20 @@ pub(super) fn top_gap_from_record(
         changed_behavior,
         current_evidence_strength: current_evidence_strength_for_gap(&kind, language.as_deref()),
         missing_discriminator,
-        focused_proof_intent: focused_proof_intent(
-            &repair_route_kind,
+        focused_proof_intent: new_python_error_test_intent(
+            record,
             target_file.as_deref(),
             suggested_assertion.as_deref(),
             related_test.as_deref(),
-        ),
+        )
+        .unwrap_or_else(|| {
+            focused_proof_intent(
+                &repair_route_kind,
+                target_file.as_deref(),
+                suggested_assertion.as_deref(),
+                related_test.as_deref(),
+            )
+        }),
         why: why_for_gap(&kind, language.as_deref()),
         repair_route: repair_route_kind,
         target_file,
@@ -352,6 +360,30 @@ fn missing_discriminator_for_gap(kind: &str, suggested_assertion: Option<&str>) 
                 "Specific assertion or output proof that observes the changed behavior.".to_string()
             }),
     }
+}
+
+/// The repair of a changed Python `raise` no test checks: a new test, with the
+/// related one left as it is (#22006).
+fn new_python_error_test_intent(
+    record: &Value,
+    target_file: Option<&str>,
+    suggested_assertion: Option<&str>,
+    related_test: Option<&str>,
+) -> Option<String> {
+    let reason = string_path(
+        record,
+        &["projection_eligibility", "agent_packet", "reason"],
+    )?;
+    if reason != crate::output::gap_decision_ledger::PYTHON_NEW_ERROR_TEST {
+        return None;
+    }
+    let span = crate::output::markdown::code_span;
+    Some(format!(
+        "Add a new test beside {} in {}, which stays as it is: {}.",
+        span(related_test?),
+        span(target_file?),
+        span(suggested_assertion?)
+    ))
 }
 
 pub(super) fn focused_proof_intent(

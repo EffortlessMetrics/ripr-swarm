@@ -2207,7 +2207,17 @@ fn pasteable_gap_repair_packet(input: GapRepairPacketInput<'_>) -> serde_json::V
     let rust_target = rust_test_insertion
         .then(|| allowed_edit_surface.first().map(String::as_str))
         .flatten();
-    let repair = gap_record_packet_repair(route, discriminator, rust_target);
+    let mut repair = gap_record_packet_repair(route, discriminator, rust_target);
+    if adds_python_test_beside_related(record) {
+        for line in &mut repair {
+            if let Some(check) = line.strip_prefix("Add or strengthen this check: ") {
+                *line = format!("Put this check in one new test: {check}");
+            } else if line.ends_with("its related test target.") {
+                *line = "Keep the repair to the one new test; leave existing tests unchanged."
+                    .to_string();
+            }
+        }
+    }
     let verification = gap_record_packet_verification(record, verify_command);
     let receipt = gap_record_packet_receipt(record);
     let do_not_do = gap_record_packet_do_not_do(record);

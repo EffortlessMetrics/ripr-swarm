@@ -1289,7 +1289,11 @@ fn render_finding_block(
         // gets no repair placement, as JSON omits one.
         out.push_str("\nRepair placement\n");
         out.push_str(&format!("  suggested file: {}\n", placement.test_file));
-        out.push_str(&format!("  suggested test: {}\n", placement.test_name));
+        out.push_str(&format!(
+            "  {}: {}\n",
+            suggested_test_label(finding),
+            placement.test_name
+        ));
         if let Some(node_id) = placement.test_node_id {
             out.push_str(&format!("  pytest node: {node_id}\n"));
         }
@@ -1532,7 +1536,11 @@ fn push_python_repair_card(
         card.suggested_assertion
     ));
     out.push_str(&format!("  suggested file: {}\n", card.suggested_test_file));
-    out.push_str(&format!("  suggested test: {}\n", card.suggested_test_name));
+    out.push_str(&format!(
+        "  {}: {}\n",
+        suggested_test_label(finding),
+        card.suggested_test_name
+    ));
     if let Some(node_id) = &card.suggested_test_node_id {
         out.push_str(&format!("  pytest node: {node_id}\n"));
     }
@@ -2226,3 +2234,12 @@ mod next_step_prefix_tests;
 
 #[cfg(test)]
 mod one_line_tests;
+
+/// The label of the test a repair names: the one to edit, or the one a new
+/// test goes beside (#22006).
+fn suggested_test_label(finding: &Finding) -> &'static str {
+    match crate::output::python_repair_card::python_new_test_beside(finding) {
+        Some(_) => "add a new test beside",
+        None => "suggested test",
+    }
+}

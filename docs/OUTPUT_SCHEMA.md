@@ -3255,7 +3255,8 @@ The evidence-first fields are additive in schema `0.2`:
 
   On a `weakly_exposed` finding, two `alignment_reason` values mark rows the
   family-relevant assertion selection changed (RIPR-SPEC-0224, #5572), and the
-  gap ledger never delegates their repair card to an agent packet:
+  gap ledger never delegates a repair of the related test to an agent packet
+  (`no_family_relevant_assertion` can still start a new test, #22006):
   `no_family_relevant_assertion` (a related test's assertions all observe
   another behavior family, so its row shows no oracle) and
   `other_behavior_assertion_passed_over` (a row now shows a different
@@ -3405,7 +3406,7 @@ The evidence-first fields are additive in schema `0.2`:
   `repair_action = "strengthen_existing_test"` means the card and derived
   packet should strengthen the named weak related test instead of adding a
   redundant new test. `repair_action = "add_new_test"` means the opposite: the
-  changed `raise` is checked by no test, `suggested_location.test_name` names
+  ripr found no test that checks the changed `raise`, `suggested_location.test_name` names
   the test to put the new one beside, no `pytest_node_id` is given, and the
   verify command runs the whole file. The gap-bound packet then leaves
   `recommended_test.name` null and keeps the neighbour in
