@@ -10,7 +10,9 @@
 use super::admission::mentions_word;
 use super::module_constants::{visit_exprs_in_statements, visit_statements};
 use super::module_parse::parse_module_shared;
+use super::oracles::exception_assertion_callable;
 use super::owners_tests::import_source_module;
+use super::raising_calls::is_raises_call;
 use super::related_tests::{owner_import_modules_for, owner_module_paths};
 use super::source_utils::is_test_file;
 use super::{PythonOwner, PythonTest};
@@ -97,7 +99,14 @@ fn used_otherwise(
     !collects && !aliases.is_empty()
         || locals.iter().any(|name| {
             let uses = names(&module.body, name);
-            uses.spelled > 0 && (!collects || uses.spelled > uses.called)
+            // Without a direct call the file may be related to no test the
+            // rows read, so its `raises(Error, f, ...)` stays unread.
+            let raised = if uses.called > 0 {
+                raised_by_name(&module.body, name)
+            } else {
+                0
+            };
+            uses.spelled > 0 && (!collects || uses.spelled > uses.called + raised)
         })
 }
 
@@ -371,6 +380,34 @@ fn dotted_root(expression: &Expr) -> Option<&str> {
         Expr::Attribute(attribute) => dotted_root(&attribute.value),
         _ => None,
     }
+}
+
+/// How many statements of the test functions are `pytest.raises(Error, f, ...)`
+/// or a unittest form of it. The rows hold that call, and
+/// `body_calls_enumerated` decides whether a rule may rely on it.
+fn raised_by_name(body: &[Stmt], name: &str) -> usize {
+    let mut raised = BTreeSet::new();
+    visit_statements(body, &mut |stmt| {
+        let (function, body) = match stmt {
+            Stmt::FunctionDef(function) => (&function.name, &function.body),
+            Stmt::AsyncFunctionDef(function) => (&function.name, &function.body),
+            _ => return,
+        };
+        if !function.starts_with("test") {
+            return;
+        }
+        visit_statements(body, &mut |stmt| {
+            if let Stmt::Expr(statement) = stmt
+                && is_raises_call(&statement.value)
+                && let Expr::Call(call) = statement.value.as_ref()
+                && let Some((Expr::Name(callable), _)) = exception_assertion_callable(call)
+                && callable.id.as_str() == name
+            {
+                raised.insert(callable.range.start());
+            }
+        });
+    });
+    raised.len()
 }
 
 fn names(body: &[Stmt], name: &str) -> Uses {

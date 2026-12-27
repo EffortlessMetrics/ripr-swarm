@@ -1178,17 +1178,27 @@ fn body_calls_enumerated(
             // path no row reads.
             if !called {
                 // `<root>.raises(<name>, <owner>, ...)`, which passes only
-                // the arguments that follow.
+                // the arguments that follow, or `self.assertRaisesRegex` with
+                // its pattern between the two.
+                let pattern = matches!(
+                    i.checked_sub(2).and_then(|at| tokens.get(at)),
+                    Some(Tok::String { .. })
+                ) && is(i.checked_sub(3), &Tok::Comma);
+                let error = i.checked_sub(if pattern { 4 } else { 2 });
+                let back = |by: usize| error.and_then(|at| at.checked_sub(by));
                 if also.callable_raises > 0
                     && !attribute
                     && is(before, &Tok::Comma)
-                    && name(i.checked_sub(2)).is_some()
-                    && is(i.checked_sub(3), &Tok::Lpar)
-                    && is(i.checked_sub(5), &Tok::Dot)
-                    && matches!(
-                        (name(i.checked_sub(6)), name(i.checked_sub(4))),
-                        (Some("pytest"), Some("raises")) | (Some("self"), Some("assertRaises"))
-                    )
+                    && name(error).is_some()
+                    && is(back(1), &Tok::Lpar)
+                    && is(back(3), &Tok::Dot)
+                    && match (name(back(4)), name(back(2))) {
+                        (Some("pytest"), Some("raises")) | (Some("self"), Some("assertRaises")) => {
+                            !pattern
+                        }
+                        (Some("self"), Some("assertRaisesRegex")) => pattern,
+                        _ => false,
+                    }
                 {
                     also.callable_raises -= 1;
                     continue;

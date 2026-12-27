@@ -19,8 +19,14 @@ fn classify(owner: &str, body: &str) -> Result<ExposureClass, String> {
         .position(|line| line.contains('7'))
         .ok_or("owner has the edited line")?;
     let new_line = owner.lines().nth(index).ok_or("line")?;
-    let test =
-        format!("import pytest\nfrom src.m import size_of, other\n\n\ndef test_f():\n{body}");
+    let head = "import pytest\nfrom src.m import size_of, other\n\n\n";
+    let test = if body.contains("self.") {
+        format!("{head}class TestF:\n    def test_f(self):\n{body}")
+            .replace("\n    ", "\n        ")
+            .replace("\n        def test_f", "\n    def test_f")
+    } else {
+        format!("{head}def test_f():\n{body}")
+    };
     let owners = extract_owners(Path::new("src/m.py"), owner);
     let tests = extract_tests(Path::new("tests/test_m.py"), &test);
     classify_change_with_context(
@@ -52,6 +58,8 @@ fn a_call_whose_guard_comparison_raises_does_not_run_the_arm() -> Result<(), Str
         "    with pytest.raises(TypeError):\n        size_of(None, 5)\n",
         "    with pytest.raises(TypeError):\n        size_of(4, None)\n",
         "    pytest.raises(TypeError, size_of, 'a', 5)\n",
+        "    self.assertRaises(TypeError, size_of, 'a', 5)\n",
+        "    self.assertRaisesRegex(TypeError, 'not supported', size_of, 'a', 5)\n",
     ] {
         let body = format!("{raising}    assert size_of(4, 5) == 4\n");
         assert_class(GUARDED, &body, ExposureClass::WeaklyExposed)?;
@@ -185,6 +193,7 @@ fn a_raising_call_beside_an_unread_path_keeps_credit() -> Result<(), String> {
         "\n\ndef test_larger():\n    assert size_of(9, 5)\n",
         "\n\ndef test_larger():\n    pytest.raises(ValueError, size_of, 9, 5)\n",
         "\n\ndef test_larger():\n    [pytest.raises(ValueError, size_of, 9, 5)]\n",
+        "    self.assertRaisesRegex(TypeError, size_of, other, 9)\n",
         "\n\ndef test_larger():\n    pytest.raises(TypeError, other, 'size_of')\n    [pytest.raises(ValueError, size_of, 9, 5)]\n",
         "    assert size_of(4, 5) == 4\n\n\ndef larger(size):\n    return size_of(size, 5)\n\n\ndef test_larger():\n    assert larger(9) == 7\n",
     ] {

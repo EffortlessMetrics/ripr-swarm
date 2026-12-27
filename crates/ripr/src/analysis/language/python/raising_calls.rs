@@ -195,7 +195,7 @@ fn only_owner_call(items: &[ast::WithItem], body: &[Stmt], owner_name: &str) -> 
     (owner_calls == 1 && calls_owner(&call.func)).then(|| usize::from(call.func.range().end()))
 }
 
-fn is_raises_call(expr: &Expr) -> bool {
+pub(super) fn is_raises_call(expr: &Expr) -> bool {
     let Expr::Call(call) = expr else {
         return false;
     };

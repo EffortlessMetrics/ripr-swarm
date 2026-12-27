@@ -772,7 +772,8 @@ text is display only and never feeds a decision:
   Fixtures
   `python_expected_raise_beside_value_weakly_exposed` and
   `python_expected_raise_beside_entered_control` and their honesty corpus
-  rows pin the pair end to end.
+  rows pin the pair end to end. `tests/python_raising_call_api.rs` runs every
+  `raises` form in a test class through the public API.
 
 - `analysis::language::python::handler_entry_tests` (#17965) covers the
   unentered handler and `else` clause, the entering-input controls, the

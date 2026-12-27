@@ -113,6 +113,28 @@ fn a_test_file_that_holds_the_function_may_call_it_by_another_name() -> Result<(
             true,
         ),
         ("def test_f():\n    assert f(0) == 1\n", false),
+        // The callable form of `raises` hands the function only to pytest.
+        (
+            "def test_f():\n    pytest.raises(TypeError, f, 'a')\n    assert f(0) == 1\n",
+            false,
+        ),
+        // Without a direct call the file may be related to no test.
+        (
+            "def test_f():\n    pytest.raises(TypeError, f, 'a')\n",
+            true,
+        ),
+        (
+            "def test_f():\n    pytest.raises(TypeError, f, f)\n    assert f(0) == 1\n",
+            true,
+        ),
+        (
+            "def test_f():\n    [pytest.raises(TypeError, f, 'a')]\n    assert f(0) == 1\n",
+            true,
+        ),
+        (
+            "def chk():\n    pytest.raises(TypeError, f, 'a')\n\n\ndef test_f():\n    chk()\n    assert f(0) == 1\n",
+            true,
+        ),
     ] {
         let source = format!("{import}{source}");
         assert_eq!(otherwise("tests/test_f.py", &source)?, wanted, "{source}");

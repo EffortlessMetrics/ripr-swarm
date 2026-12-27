@@ -2305,7 +2305,7 @@ fn classify_change_for_owner_inner<'a>(
                     .brackets
                     .span
                     .map_or(line, |(open, _)| open.min(line));
-                guard_activation::python_guarded_arm_gap(
+                guard_activation::arm_gap_beside_raising_calls(
                     owner,
                     source,
                     statement_line,
