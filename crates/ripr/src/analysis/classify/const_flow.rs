@@ -18,7 +18,7 @@
 mod admission;
 mod assoc;
 pub(super) mod expr;
-mod routes;
+mod old_build;
 
 pub(in crate::analysis) use self::admission::{
     const_items_are_plain, readers_are_unedited, test_calls_the_readers,
@@ -43,7 +43,7 @@ const TEST_LIMIT: usize = 8;
 #[derive(Clone, Debug, Default)]
 pub(in crate::analysis) struct ChangedConsts {
     by_line: BTreeMap<(String, usize), ConstChange>,
-    routes: routes::ChangedRoutes,
+    before: old_build::OldBuild,
 }
 
 #[derive(Clone, Debug)]
@@ -60,8 +60,7 @@ impl ChangedConsts {
         files: impl IntoIterator<Item = &'a ChangedFile>,
     ) -> Self {
         let mut by_line = BTreeMap::new();
-        let files: Vec<&ChangedFile> = files.into_iter().collect();
-        for file in &files {
+        for file in files {
             let declared = |lines: &[crate::analysis::diff::ChangedLine]| {
                 let mut seen: BTreeMap<String, Vec<usize>> = BTreeMap::new();
                 for (at, line) in lines.iter().enumerate() {
@@ -94,28 +93,34 @@ impl ChangedConsts {
                 );
             }
         }
-        // Only a changed constant asks where the names led.
-        let files = match by_line.is_empty() {
-            true => Vec::new(),
-            false => files.into_iter().cloned().collect(),
-        };
         Self {
             by_line,
-            routes: routes::ChangedRoutes::new(files),
+            before: old_build::OldBuild::default(),
         }
+    }
+
+    /// Keep the diff of the project at `root`, for the question where a test's
+    /// names led before it. Only a changed constant asks it.
+    pub(in crate::analysis) fn with_old_build(
+        mut self,
+        root: &std::path::Path,
+        files: &[ChangedFile],
+    ) -> Self {
+        if !self.by_line.is_empty() {
+            self.before = old_build::OldBuild::new(root, files.to_vec());
+        }
+        self
     }
 
     /// Whether the names `test` calls `readers` by led to them before the
     /// diff too.
-    pub(in crate::analysis) fn routes_are_unedited(
+    pub(in crate::analysis) fn led_to_readers(
         &self,
         test: &TestSummary,
         readers: &[&FunctionSummary],
         index: &crate::analysis::facts::RustIndex,
     ) -> bool {
-        readers
-            .iter()
-            .all(|reader| self.routes.keep(test, reader, index))
+        self.before.leads_to(test, readers, index)
     }
 
     pub(in crate::analysis) fn lookup(

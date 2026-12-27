@@ -4128,9 +4128,10 @@ impl RustAdapter {
                     diff_is_whole
                         .then(|| classify::ChangedLineCounts::from_changed_files(changed_files)),
                 )
-                .with_changed_consts(classify::ChangedConsts::from_changed_files(
-                    &analyzable_changed_files,
-                ))
+                .with_changed_consts(
+                    classify::ChangedConsts::from_changed_files(&analyzable_changed_files)
+                        .with_old_build(&options.root, changed_files),
+                )
                 // #14852: every changed file, generated ones included, since
                 // a removed binding anywhere may have rebound `vec`.
                 .with_base_may_rebind_trusted_macros(classify::base_side_may_rebind_trusted_macros(

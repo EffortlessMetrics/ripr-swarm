@@ -1205,6 +1205,13 @@ fn a_name_the_diff_points_at_the_reader_does_not_clear_the_constant() -> Result<
             "fx::rates::scale",
             true,
         ),
+        // An inline module that moves to a file gives the same names there.
+        (
+            format!("{direct}pub mod m {{\n    pub use crate::rates::FACTOR;\n}}\n"),
+            format!("{direct}pub mod m;\n"),
+            "fx::scale",
+            true,
+        ),
         // The file behind a `mod`, which the test or a `use` goes through.
         (String::new(), String::new(), "fx::rates::scale", true),
         (
@@ -1228,7 +1235,11 @@ fn a_name_the_diff_points_at_the_reader_does_not_clear_the_constant() -> Result<
         let test = format!(
             "use {import};\n\n#[test]\nfn scales() {{\n    assert_eq!(scale(2), 10);\n}}\n"
         );
-        let files = [("src/rates.rs", rates(3)), ("src/tw.rs", twin.to_string())];
+        let files = [
+            ("src/rates.rs", rates(3)),
+            ("src/tw.rs", twin.to_string()),
+            ("src/m.rs", "pub use crate::rates::FACTOR;\n".to_string()),
+        ];
         let files = files.each_ref().map(|(name, text)| (*name, text.as_str()));
         let repo = Repo::create_with_files(&source(&old), &source(&new), &test, &files)?;
         repo.write("src/rates.rs", &rates(5))?;
@@ -1269,6 +1280,24 @@ fn a_name_pointed_elsewhere_in_another_file_does_not_clear_the_constant() -> Res
             "use {path}::scale;\npub fn one() -> u32 {{\n    scale(1)\n}}\n#[cfg(test)]\n#[path = \"api_tests.rs\"]\nmod tests;\n"
         )
     };
+    // A module of the same name, brought from one of two places.
+    let twice = "pub mod a;\npub mod b;\npub mod api;\n".to_string();
+    let module = |from: &str| {
+        format!(
+            "use crate::{from}::rates;\npub fn one() -> u32 {{\n    rates::scale(1)\n}}\n#[cfg(test)]\nmod tests {{\n{}}}\n",
+            case("super::rates::scale")
+        )
+    };
+    // Only then do two files hold it: elsewhere it would have two parents.
+    let mounted = |file: &str, lib: &str| match lib == twice {
+        true => format!("#[path = \"{file}\"]\npub mod rates;\n"),
+        false => String::new(),
+    };
+    // A file that stops using the reader leaves the other files' tests alone.
+    let user = format!(
+        "pub mod api;\npub mod rates;\n#[cfg(test)]\nmod tests {{\n{}}}\n",
+        case("crate::rates::scale")
+    );
     let inside = |module: &str| format!("pub(crate) use crate::{module}::scale;\n");
     let outside = case("fx::api::scale");
     for (lib, api, test, cleared) in [
@@ -1291,6 +1320,17 @@ fn a_name_pointed_elsewhere_in_another_file_does_not_clear_the_constant() -> Res
             "",
             false,
         ),
+        ([&twice, &twice], [&module("a"), &module("a")], "", true),
+        ([&twice, &twice], [&module("b"), &module("a")], "", false),
+        (
+            [&user, &user],
+            [
+                &"use crate::rates::scale;\npub fn one() -> u32 {\n    scale(1)\n}\n".to_string(),
+                &"pub fn one() -> u32 {\n    1\n}\n".to_string(),
+            ],
+            "",
+            true,
+        ),
         (
             [&mount("rates.rs"), &mount("rates.rs")],
             [&through.to_string(), &through.to_string()],
@@ -1311,6 +1351,8 @@ fn a_name_pointed_elsewhere_in_another_file_does_not_clear_the_constant() -> Res
             ("src/api_tests.rs", case("super::scale")),
             // No file of the build, and changed below.
             ("fixtures/one.rs", "fn a() {}\n".to_string()),
+            ("src/a.rs", mounted("rates.rs", lib[0])),
+            ("src/b.rs", mounted("tw.rs", lib[0])),
         ];
         let files = files.each_ref().map(|(name, text)| (*name, text.as_str()));
         let repo = Repo::create_with_files(lib[0], lib[1], test, &files)?;

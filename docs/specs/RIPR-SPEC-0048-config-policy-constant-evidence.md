@@ -245,14 +245,14 @@ evaluates the test's assertion on each result.
     (`n <= 12` to `n <= LIMIT` beside `LIMIT` 10 to 12);
   - the names the test reaches the reader by led to it before the diff too.
     Otherwise another function may have answered the test before
-    (`pub use self::tw::scale;` to `pub use self::rates::scale;`). No changed
-    file of the build outside the tests drops a `use`, `mod`, item or macro call that gave the
-    reader's name, or a module the test goes through, or puts one beside a glob
-    import that may have given it. A `mod` that changes its `path`, or a name
-    that a `use` of the same file goes through, counts too. A name that is only
-    new does not: no test that compiled used it. A change in `Cargo.toml`, a
-    deleted file and an alias changed in one file and used in another are not
-    seen;
+    (`pub use self::tw::scale;` to `pub use self::rates::scale;`). When a
+    changed file outside the tests drops or alters an import, a module, a macro
+    call at item level or an item of a relevant name, the project is put back
+    as it was before the diff, with today's tests in it, and the rule of the
+    next bullet is asked there again. A name that is only new does not ask for
+    it: no test that compiled used it. A refusal stays when the old project
+    cannot be put back, or when it holds a second item of the name that the
+    rule cannot rule out. A change in `Cargo.toml` is not seen;
   - each such call reaches that reader rather than another item of its name,
     under the RIPR-SPEC-0197 free-call rule. That rule does not follow a
     re-export (`pub use m::f`) or a call through a module path (`m::f(2)`), so
