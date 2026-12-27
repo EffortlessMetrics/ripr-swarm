@@ -294,9 +294,9 @@ those four fields, builds the `GapRecord`, and calls the shared validator.
 The suggested assertion compares the way the related test does (#20864). Beside
 a structural or partial check (`toEqual`, `toMatchObject`, `toHaveProperty`,
 `toHaveLength`, `toContain`, `deepEqual`, `t.like`, `to.deep.equal`), and where
-the changed line begins `return [` or `return {`, it is the library's
-structural equality, because `toBe` fails for every array or object
-literal. A structural matcher given a plain primitive literal (`toEqual(3)`)
+the changed line begins `return [` or `return {` and the suggestion compares the
+owner's whole result, it is the library's structural equality, because `toBe`
+fails for every array or object literal. A structural matcher given a plain primitive literal (`toEqual(3)`)
 keeps `toBe`. A string or number beside a partial check (`toContain`) gets the
 structural form too, which compares primitives by value. The loose
 `assert.deepEqual` becomes `deepStrictEqual`. Not covered: `toEqual` does not

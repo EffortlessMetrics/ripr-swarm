@@ -590,15 +590,21 @@ fn a_synchronous_structure_is_compared_as_one() -> Result<(), String> {
     Ok(())
 }
 
-/// A changed `return` that builds an array gets a structural check whatever the
-/// test compares; one that builds a number keeps `toBe` (#20864).
+/// A changed `return` that builds an array or object gets a structural check
+/// whatever the test compares; one that builds a number keeps `toBe` (#20864).
 #[test]
-fn a_changed_return_that_builds_an_array_is_compared_as_one() -> Result<(), String> {
+fn a_changed_return_that_builds_a_structure_is_compared_as_one() -> Result<(), String> {
     for (old, new, body, wanted) in [
         (
             "[n, n + 1]",
             "[n, n + 2]",
             "expect(load(1)).toBeInstanceOf(Array);",
+            "expect(load(1)).toEqual(expected)",
+        ),
+        (
+            "{ id: n + 1 }",
+            "{ id: n + 2 }",
+            "expect(load(1)).toBeInstanceOf(Object);",
             "expect(load(1)).toEqual(expected)",
         ),
         (
