@@ -750,14 +750,21 @@ not a member of anything else, which may throw) and all of this holds:
 - those files name the owner only in their imports and in tests ripr lists
   (`test.skipIf(..)(..)` is not one), import nothing else from the project, load
   no module while they run, and mock no Vue module;
-- no other test file loads the owner's module or code that names the owner,
-  through any chain of imports, or loads a `.vue` or `.svelte` file or a computed
-  path. An import that does not resolve (`@/help`, `src/help`, `@app/help`) is
-  followed to every module whose path ends that way. When there is none, the
-  ladder result stands unless the import is an asset, a Node built-in, a test
-  library, or a package that a `package.json` above the importer declares. In a
+- no other test file, nor a file with `setup` in its name, loads the owner's
+  module or code that names the owner, through any chain of imports, or loads a
+  computed path. `import.meta.glob` loads the folder its pattern names, and
+  `import(row.path)` the relative paths that the file lists under `path:`.
+  `.vue` and `.svelte` files are read as text for their imports
+  and names. An import that does not resolve (`@/help`, `src/help`, `@app/help`)
+  is followed to every module whose path ends that way. When there is none, the
+  ladder result stands unless the import is type-only, an asset, a Node
+  built-in, a test library, or a package that a `package.json` above the importer
+  declares and no `package.json` of the workspace names. It also stands when a
+  bundler config has the import as an alias key. In a
   project that names `nuxt` or `auto-import` in its manifest, Nuxt or Vite
-  config, using a name that a module exports counts as importing that module;
+  config, using a name that a module exports counts as importing that module,
+  and so does a component's tag (`<side-panel>` for `components/side/Panel.vue`),
+  `NuxtLayout` for a layout and `NuxtPage` for a page;
 - the owner's file holds no in-source tests (`import.meta.vitest`).
 
 A returned function shows the ref unless all it does with it is `=` to

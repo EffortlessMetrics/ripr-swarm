@@ -370,6 +370,11 @@ fn has_computed_module_load(source: &str) -> bool {
     if source.contains("import.meta.glob") || source.contains("require.context") {
         return true;
     }
+    has_computed_import(source)
+}
+
+/// Whether an `import(..)` or `require(..)` takes something other than a literal.
+fn has_computed_import(source: &str) -> bool {
     ["require", "require.resolve", "import"]
         .iter()
         .any(|keyword| {
@@ -385,6 +390,10 @@ fn has_computed_module_load(source: &str) -> bool {
                     return false;
                 };
                 let rest = rest.trim_start();
+                if rest.starts_with('\\') {
+                    // `"import(\"a\")"` is code inside a string.
+                    return false;
+                }
                 let Some(quote) = rest
                     .chars()
                     .next()

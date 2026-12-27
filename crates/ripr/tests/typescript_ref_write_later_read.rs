@@ -25,37 +25,20 @@ fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String>
     fs::write(&path, contents).map_err(|error| format!("write {}: {error}", path.display()))
 }
 
-/// A whole-file unified diff of one contiguous edit in `src/m.ts`.
-fn diff(old: &str, new: &str) -> Result<String, String> {
-    let old_lines: Vec<&str> = old.lines().collect();
-    let new_lines: Vec<&str> = new.lines().collect();
-    if old_lines == new_lines {
-        return Err("the seeded change must differ".to_string());
-    }
-    let before = old_lines
-        .iter()
-        .zip(&new_lines)
-        .take_while(|(a, b)| a == b)
-        .count();
-    let after = old_lines[before..]
-        .iter()
-        .rev()
-        .zip(new_lines[before..].iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
+/// A whole-file unified diff that replaces the lines `from` with `to` in
+/// `src/m.ts`.
+fn diff(old: &str, from: &str, to: &str) -> Result<String, String> {
+    let (before, after) = old
+        .split_once(from)
+        .filter(|(before, _)| before.ends_with('\n') && from.ends_with('\n') && from != to)
+        .ok_or("the edit must change whole lines")?;
     let mut out = format!(
         "diff --git a/src/m.ts b/src/m.ts\n--- a/src/m.ts\n+++ b/src/m.ts\n@@ -1,{} +1,{} @@\n",
-        old_lines.len(),
-        new_lines.len()
+        old.lines().count(),
+        old.lines().count() - from.lines().count() + to.lines().count()
     );
-    let rows = [
-        (' ', &old_lines[..before]),
-        ('-', &old_lines[before..old_lines.len() - after]),
-        ('+', &new_lines[before..new_lines.len() - after]),
-        (' ', &old_lines[old_lines.len() - after..]),
-    ];
-    for (mark, lines) in rows {
-        for line in lines {
+    for (mark, lines) in [(' ', before), ('-', from), ('+', to), (' ', after)] {
+        for line in lines.lines() {
             out.push_str(&format!("{mark}{line}\n"));
         }
     }
@@ -103,7 +86,7 @@ fn findings(
     for (path, contents) in more {
         write_file(root, path, contents)?;
     }
-    write_file(root, "change.diff", &diff(owner, &new)?)?;
+    write_file(root, "change.diff", &diff(owner, from, to)?)?;
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
         .current_dir(root)
         .args(["check", "--quiet", "--format", "json", "--root"])
@@ -121,39 +104,6 @@ fn findings(
         .as_array()
         .cloned()
         .ok_or_else(|| format!("missing findings: {report}"))
-}
-
-/// One row: what it shows, the owner, the edit, and the test file.
-struct Row<'a> {
-    name: &'a str,
-    owner: String,
-    from: &'a str,
-    to: &'a str,
-    test: String,
-}
-
-fn check(rows: &[Row<'_>], class: &str) -> Result<(), String> {
-    let mut wrong = Vec::new();
-    for row in rows {
-        let finding = finding(&row.owner, row.from, row.to, &row.test)
-            .map_err(|error| format!("{}: {error}", row.name))?;
-        // Fixture construction: a related test with an exact assertion is
-        // what makes the ladder credit each of these rows.
-        if finding["related_tests"][0]["oracle_strength"] != "strong" {
-            return Err(format!("{}: no exact assertion: {finding}", row.name));
-        }
-        if finding["classification"] != class {
-            wrong.push(format!(
-                "{}: {} {}",
-                row.name, finding["classification"], finding["missing"]
-            ));
-        }
-    }
-    if wrong.is_empty() {
-        Ok(())
-    } else {
-        Err(format!("expected {class}:\n{}", wrong.join("\n")))
-    }
 }
 
 const SIDEBAR: &str = r#"import { computed, ref } from 'vue'
@@ -195,7 +145,6 @@ export function useCount(log: string[]) {
 "#;
 
 const COUNT_WRITE: &str = "    count.value = next\n";
-const COUNT_EDIT: &str = "";
 
 const DIALOG: &str = r#"import { ref } from 'vue'
 
@@ -221,199 +170,125 @@ fn dialog_test(body: &str) -> String {
     )
 }
 
-fn sidebar_test(body: &str) -> String {
-    format!(
-        "import {{ expect, test }} from 'vitest'\nimport {{ useSidebar }} from '../src/m'\n\ntest('reads the query', () => {{\n  expect(useSidebar({{ value: 'true' }}).sidebar.value).toBe(true)\n}})\n\n{body}"
-    )
-}
-
 fn toggle_test(body: &str) -> String {
-    sidebar_test(&format!("test('toggles', () => {{\n{body}}})\n"))
+    format!(
+        "import {{ expect, test }} from 'vitest'\nimport {{ useSidebar }} from '../src/m'\n\ntest('reads the query', () => {{\n  expect(useSidebar({{ value: 'true' }}).sidebar.value).toBe(true)\n}})\n\ntest('toggles', () => {{\n{body}}})\n"
+    )
 }
 
 fn count_test(body: &str) -> String {
     format!(
-        "import {{ expect, test, vi, waitFor }} from 'vitest'\nimport {{ watch }} from 'vue'\nimport {{ useCount }} from '../src/m'\n\ntest('starts at zero', () => {{\n  expect(useCount([]).count.value).toBe(0)\n}})\n\ntest('logs', () => {{\n  const log: string[] = []\n{body}  expect(log.length).toBe(1)\n}})\n"
+        "import {{ expect, test, vi, waitFor }} from 'vitest'\nimport {{ watch }} from 'vue'\nimport {{ useCount }} from '../src/m'\n\ntest('starts at zero', () => {{\n  expect(useCount([]).count.value).toBe(0)\n}})\n\ntest('logs', async () => {{\n  const log: string[] = []\n{body}  expect(log.length).toBe(1)\n}})\n"
     )
-}
-
-fn row<'a>(name: &'a str, owner: &str, from: &'a str, to: &'a str, test: String) -> Row<'a> {
-    Row {
-        name,
-        owner: owner.to_string(),
-        from,
-        to,
-        test,
-    }
 }
 
 const TOGGLES_ONLY: &str = "  const query = { value: 'false' }\n  const { toggle } = useSidebar(query)\n  toggle()\n  expect(query.value).toBe('true')\n";
 
+/// Checks a table with a case per line: the verdict, what the case shows, an
+/// edit of the owner (`old ==> new`), the related test's body, and more code
+/// for its file. `; ` ends a line of code, and `\\n` a line of an edit.
+fn check_table(
+    owner: &str,
+    (write, written): (&str, &str),
+    test: fn(&str) -> String,
+    table: &str,
+) -> Result<(), String> {
+    for case in table.trim().lines() {
+        let columns: Vec<&str> = case.split(" | ").map(str::trim).collect();
+        let [class, name, edit, body, more] = columns.as_slice() else {
+            return Err(format!("five columns: {case}"));
+        };
+        let edit = edit.replace("\\n", "\n");
+        let (from, to) = edit.split_once(" ==> ").unwrap_or_default();
+        if !owner.contains(from) {
+            return Err(format!("`{from}` is not in the owner: {case}"));
+        }
+        let body = format!("  {}\n", body.replace("; ", "\n  "));
+        let test = format!("{}\n{}\n", test(&body), more.replace("; ", "\n"));
+        let finding = finding(&owner.replacen(from, to, 1), write, written, &test)
+            .map_err(|error| format!("{name}: {error}"))?;
+        // Fixture construction: a related test with an exact assertion is
+        // what makes the ladder credit each of these cases.
+        if finding["related_tests"][0]["oracle_strength"] != "strong" {
+            return Err(format!("{name}: no exact assertion: {finding}"));
+        }
+        if finding["classification"] != *class {
+            let missing = &finding["missing"];
+            return Err(format!("{name}: not {class}: {missing}"));
+        }
+    }
+    Ok(())
+}
+
+const COUNT_CASES: &str = r#"
+weakly_exposed | read before the write |  | const { count, bump } = useCount(log); expect(count.value).toBe(0); bump() | //
+exposed | read after the call |  | const { count, bump } = useCount(log); bump(); expect(count.value).toBe(2) | //
+exposed | read through the result |  | const state = useCount(log); state.bump(); expect(state.count.value).toBe(2) | //
+exposed | the ref itself is handed on |  | const { count, bump } = useCount(log); const seen = count; bump(); expect(seen.value).toBe(2) | //
+exposed | a watcher |  | const { count, bump } = useCount(log); watch(() => count.value, vi.fn(), { flush: 'sync' }); bump() | //
+exposed | a read in a callback |  | const { count, bump } = useCount(log); const read = () => count.value; bump(); expect(read()).toBe(2) | //
+exposed | a loop |  | const { count, bump } = useCount(log); for (const total of [0, 2]) { expect(count.value).toBe(total); if (total === 0) bump(); } | //
+exposed | the closure reads the ref later | log_.push('bump') ==> log_.push(String(count.value)) | const { bump } = useCount(log); bump() | //
+exposed | an owner watcher | return { count ==> watch(count, () => log_.push('seen')); return { count | const { bump } = useCount(log); bump() | //
+exposed | a ref made from a value the caller holds | ref(0) ==> ref(log as any) | const { bump } = useCount(log); bump() | //
+exposed | the ref is handed on | return { count ==> log_.concat(count as any); return { count | const { bump } = useCount(log); bump() | //
+exposed | a helper runs the owner |  | const { bump } = useCount(log); bump() | function total() { const state = useCount([]); state.bump(); return state.count.value; }; test('counts', () => { expect(total()).toBe(2); })
+"#;
+
+/// The test uses `save` before the write, and `save` reads the ref once the
+/// write has run. The async test could see the deletion through `done`.
+const SAVE_FIRST_CASES: &str = r#"
+exposed | an async function | return { ==> async function save() { await null; log_.push(String(count.value)) }; return { save, | const { bump, save } = useCount(log); const done = save(); bump(); await done | //
+exposed | a timer | return { ==> function save() { setTimeout(() => log_.push(String(count.value)), 10) }; return { save, | const { bump, save } = useCount(log); const done = save(); bump(); await done | //
+exposed | a function that calls one with a timer | return { ==> function later() { setTimeout(() => log_.push(String(count.value)), 10) }; function save() { later() }; return { save, | const { bump, save } = useCount(log); const done = save(); bump(); await done | //
+exposed | a returned closure | return { ==> function save() { return () => count.value }; return { save, | const { bump, save } = useCount(log); const done = save(); bump(); await done | //
+exposed | an object with a live getter | return { ==> function save() { return { get n() { return count.value } } }; return { save, | const { bump, save } = useCount(log); const done = save(); bump(); await done | //
+weakly_exposed | a function that reads the ref at once | return { ==> function save() { log_.push(String(count.value)) }; return { save, | const { bump, save } = useCount(log); const done = save(); bump(); await done | //
+"#;
+
+/// Every test of a related file counts, whatever it asserts with.
+const LATER_TEST_CASES: &str = r#"
+exposed | a loose matcher |  | const { bump } = useCount(log); bump() | test('later', () => { const { bump, count } = useCount([]); bump(); expect(count.value).toBeGreaterThan(0); })
+exposed | a polled matcher |  | const { bump } = useCount(log); bump() | test('later', async () => { const { bump, count } = useCount([]); bump(); await vi.waitFor(() => expect(count.value).toBe(2)); })
+exposed | a throw |  | const { bump } = useCount(log); bump() | test('later', () => { const { bump, count } = useCount([]); bump(); if (count.value !== 2) throw new Error('not two'); })
+exposed | a test ripr does not list |  | const { bump } = useCount(log); bump() | test.skipIf(process.platform === 'win32')('later', () => { const { bump, count } = useCount([]); bump(); expect(count.value).toBe(2); })
+exposed | a helper loaded while the test runs |  | const { bump } = useCount(log); bump() | test('later', async () => { const { run } = await import('./help'); expect(run()).toBe(2); })
+"#;
+
+const TOGGLE_CASES: &str = r#"
+weakly_exposed | read by no test |  | const query = { value: 'false' }; const { toggle } = useSidebar(query); toggle(); expect(query.value).toBe('true') | //
+weakly_exposed | read only before the write |  | const query = { value: 'false' }; const state = useSidebar(query); expect(state.sidebar.value).toBe(false); state.toggle(); expect(query.value).toBe('true') | //
+exposed | read after the toggle |  | const query = { value: '' }; const { sidebar, toggle } = useSidebar(query); toggle(); query.value = ''; expect(sidebar.value).toBe(true) | //
+exposed | read by a second toggle |  | const query = { value: 'false' }; const { toggle } = useSidebar(query); toggle(); toggle(); expect(query.value).toBe('false') | //
+"#;
+
+const SETTER_CASES: &str = r#"
+weakly_exposed | read by no test |  | const query = { value: 'false' }; const { toggle } = useSidebar(query); toggle(); expect(query.value).toBe('true') | //
+weakly_exposed | an auto-imported ref | import { computed, ref } from 'vue' ==> // no import | const query = { value: 'false' }; const { toggle } = useSidebar(query); toggle(); expect(query.value).toBe('true') | //
+exposed | written by the test, then read |  | const { sidebar } = useSidebar({ value: '' }); sidebar.value = true; expect(sidebar.value).toBe(true) | //
+"#;
+
+const DIALOG_CASES: &str = r#"
+weakly_exposed | a function that only overwrites the ref shows nothing |  | open(); close() | //
+exposed | a function that reads the ref before it overwrites it | isOpen.value = 'no' ==> if (isOpen.value === 'yes') count.value--; isOpen.value = 'no' | open(); close(); open() | //
+"#;
+
 #[test]
-fn a_write_no_test_reads_afterwards_is_not_observed() -> Result<(), String> {
-    check(
-        &[
-            row(
-                "through the setter, deleted",
-                SIDEBAR,
-                SETTER_WRITE,
-                "",
-                toggle_test(TOGGLES_ONLY),
-            ),
-            row(
-                "through the computed, deleted",
-                SIDEBAR,
-                TOGGLE_WRITE,
-                "",
-                toggle_test(TOGGLES_ONLY),
-            ),
-            row(
-                "read only before the write",
-                SIDEBAR,
-                TOGGLE_WRITE,
-                "    sidebar.value = !value\n",
-                toggle_test(
-                    "  const query = { value: 'false' }\n  const state = useSidebar(query)\n  expect(state.sidebar.value).toBe(false)\n  state.toggle()\n  expect(query.value).toBe('true')\n",
-                ),
-            ),
-            row(
-                "an auto-imported ref",
-                &SIDEBAR.replace("import { computed, ref } from 'vue'\n\n", ""),
-                SETTER_WRITE,
-                "",
-                toggle_test(TOGGLES_ONLY),
-            ),
-            row(
-                "a deleted write to a plain ref",
-                COUNT,
-                COUNT_WRITE,
-                COUNT_EDIT,
-                count_test(
-                    "  const { count, bump } = useCount(log)\n  expect(count.value).toBe(0)\n  bump()\n",
-                ),
-            ),
-            row(
-                "a function that only overwrites the ref shows nothing",
-                DIALOG,
-                OPEN_WRITE,
-                "",
-                dialog_test("  open()\n  close()\n"),
-            ),
-        ],
-        "weakly_exposed",
-    )
+fn a_write_to_a_plain_ref_needs_a_later_read() -> Result<(), String> {
+    check_table(COUNT, (COUNT_WRITE, ""), count_test, COUNT_CASES)?;
+    check_table(COUNT, (COUNT_WRITE, ""), count_test, LATER_TEST_CASES)?;
+    check_table(DIALOG, (OPEN_WRITE, ""), dialog_test, DIALOG_CASES)
 }
 
 #[test]
-fn a_test_that_may_read_the_ref_afterwards_keeps_its_credit() -> Result<(), String> {
-    let count = |name: &'static str, body: &str| {
-        row(name, COUNT, COUNT_WRITE, COUNT_EDIT, count_test(body))
-    };
-    let owner = |name: &'static str, from: &str, to: &str| {
-        row(
-            name,
-            &COUNT.replace(from, to),
-            COUNT_WRITE,
-            COUNT_EDIT,
-            count_test("  const { bump } = useCount(log)\n  bump()\n"),
-        )
-    };
-    check(
-        &[
-            row(
-                "read after the toggle",
-                SIDEBAR,
-                TOGGLE_WRITE,
-                "",
-                toggle_test(
-                    "  const query = { value: '' }\n  const { sidebar, toggle } = useSidebar(query)\n  toggle()\n  query.value = ''\n  expect(sidebar.value).toBe(true)\n",
-                ),
-            ),
-            row(
-                "read by a second toggle",
-                SIDEBAR,
-                TOGGLE_WRITE,
-                "",
-                toggle_test(
-                    "  const query = { value: 'false' }\n  const { toggle } = useSidebar(query)\n  toggle()\n  toggle()\n  expect(query.value).toBe('false')\n",
-                ),
-            ),
-            row(
-                "written by the test, then read",
-                SIDEBAR,
-                SETTER_WRITE,
-                "",
-                toggle_test(
-                    "  const { sidebar } = useSidebar({ value: '' })\n  sidebar.value = true\n  expect(sidebar.value).toBe(true)\n",
-                ),
-            ),
-            row(
-                "a function that reads the ref before it overwrites it",
-                &DIALOG.replace(
-                    "    isOpen.value = 'no'\n",
-                    "    if (isOpen.value === 'yes') count.value--\n    isOpen.value = 'no'\n",
-                ),
-                OPEN_WRITE,
-                "",
-                dialog_test("  open()\n  close()\n  open()\n"),
-            ),
-            count(
-                "read after the call",
-                "  const { count, bump } = useCount(log)\n  bump()\n  expect(count.value).toBe(2)\n",
-            ),
-            count(
-                "read through the result",
-                "  const state = useCount(log)\n  state.bump()\n  expect(state.count.value).toBe(2)\n",
-            ),
-            count(
-                "the ref itself is handed on",
-                "  const { count, bump } = useCount(log)\n  const seen = count\n  bump()\n  expect(seen.value).toBe(2)\n",
-            ),
-            count(
-                "a watcher",
-                "  const { count, bump } = useCount(log)\n  watch(() => count.value, vi.fn(), { flush: 'sync' })\n  bump()\n",
-            ),
-            count(
-                "a read in a callback",
-                "  const { count, bump } = useCount(log)\n  const read = () => count.value\n  bump()\n  expect(read()).toBe(2)\n",
-            ),
-            count(
-                "a loop",
-                "  const { count, bump } = useCount(log)\n  for (const total of [0, 2]) {\n    expect(count.value).toBe(total)\n    if (total === 0) bump()\n  }\n",
-            ),
-            owner(
-                "the closure reads the ref later",
-                "log_.push('bump')",
-                "log_.push(String(count.value))",
-            ),
-            owner(
-                "an owner watcher",
-                "  return { count",
-                "  watch(count, () => log_.push('seen'))\n  return { count",
-            ),
-            owner(
-                "a ref made from a value the caller holds",
-                "ref(0)",
-                "ref(log as any)",
-            ),
-            owner(
-                "the ref is handed on",
-                "  return { count",
-                "  log_.concat(count as any)\n  return { count",
-            ),
-            row(
-                "a helper runs the owner",
-                COUNT,
-                COUNT_WRITE,
-                COUNT_EDIT,
-                format!(
-                    "{}\nfunction total() {{\n  const state = useCount([])\n  state.bump()\n  return state.count.value\n}}\n\ntest('counts', () => {{\n  expect(total()).toBe(2)\n}})\n",
-                    count_test("  const { bump } = useCount(log)\n  bump()\n")
-                ),
-            ),
-        ],
-        "exposed",
-    )
+fn a_write_through_a_computed_needs_a_later_read() -> Result<(), String> {
+    check_table(SIDEBAR, (TOGGLE_WRITE, ""), toggle_test, TOGGLE_CASES)?;
+    check_table(SIDEBAR, (SETTER_WRITE, ""), toggle_test, SETTER_CASES)
+}
+
+#[test]
+fn a_member_used_first_may_read_the_ref_later() -> Result<(), String> {
+    check_table(COUNT, (COUNT_WRITE, ""), count_test, SAVE_FIRST_CASES)
 }
 
 #[test]
@@ -449,114 +324,30 @@ fn the_missing_line_names_the_call_and_the_member_to_read() -> Result<(), String
     Ok(())
 }
 
-/// `useCount` with one more returned member, and a test that uses it before
-/// the write.
-fn early(name: &'static str, member: &str, key: &str, body: &str) -> Row<'static> {
-    row(
-        name,
-        &COUNT.replace(
-            "  return { count, bump }",
-            &format!("{member}  return {{ count, bump, {key} }}"),
-        ),
-        COUNT_WRITE,
-        COUNT_EDIT,
-        count_test(body).replace("test('logs', () =>", "test('logs', async () =>"),
-    )
-}
-
-const SAVE_FIRST: &str =
-    "  const { bump, save } = useCount(log)\n  const done = save()\n  bump()\n  await done\n";
-
-/// The test uses `save` before the write, and `save` reads the ref once the
-/// write has run. The async test could see the deletion through `done`.
-#[test]
-fn a_member_used_first_may_read_the_ref_later() -> Result<(), String> {
-    check(
-        &[
-            early(
-                "an async function",
-                "  async function save() {\n    await null\n    log_.push(String(count.value))\n  }\n",
-                "save",
-                SAVE_FIRST,
-            ),
-            early(
-                "a timer",
-                "  function save() {\n    setTimeout(() => log_.push(String(count.value)), 10)\n  }\n",
-                "save",
-                SAVE_FIRST,
-            ),
-            early(
-                "a function that calls one with a timer",
-                "  function later() {\n    setTimeout(() => log_.push(String(count.value)), 10)\n  }\n  function save() {\n    later()\n  }\n",
-                "save",
-                SAVE_FIRST,
-            ),
-            early(
-                "a returned closure",
-                "  function save() {\n    return () => count.value\n  }\n",
-                "save",
-                SAVE_FIRST,
-            ),
-            early(
-                "an object with a live getter",
-                "  function save() {\n    return { get n() { return count.value } }\n  }\n",
-                "save",
-                SAVE_FIRST,
-            ),
-        ],
-        "exposed",
-    )?;
-    check(
-        &[early(
-            "a function that reads the ref at once",
-            "  function save() {\n    log_.push(String(count.value))\n  }\n",
-            "save",
-            SAVE_FIRST,
-        )],
-        "weakly_exposed",
-    )
-}
-
 /// The line alone parses as a write; in its file it is part of something else.
 #[test]
 fn a_line_that_is_part_of_a_larger_form_is_not_a_write_of_its_own() -> Result<(), String> {
-    let bump = |body: &str| {
-        COUNT.replace(
-            "  const bump = () => {\n    const next = 2\n    count.value = next\n    log_.push('bump')\n  }\n",
-            body,
-        )
-    };
-    let called = || count_test("  const { bump } = useCount(log)\n  bump(true)\n");
-    check(
-        &[
-            row(
-                "the head of a conditional",
-                &bump(
-                    "  const bump = (on: boolean) => {\n    count.value = on\n      ? log_.push('yes')\n      : log_.push('no', 'no')\n  }\n",
-                ),
-                "    count.value = on\n",
-                "    count.value = !on\n",
-                called(),
-            ),
-            row(
-                "the value of an arrow function",
-                &bump("  const bump = (on: any) =>\n    count.value = on\n"),
-                "    count.value = on\n",
-                "    count.value = !on\n",
-                called(),
-            ),
-            row(
-                "all of an `if` without braces",
-                &bump(
-                    "  const bump = (on: boolean) => {\n    if (on)\n      count.value = 2\n    log_.push('bump')\n  }\n",
-                ),
-                "      count.value = 2\n",
-                "",
-                called(),
-            ),
-        ],
-        "exposed",
-    )
+    let changed = "    count.value = !next\n";
+    for (write, written, case) in [
+        (
+            COUNT_WRITE,
+            changed,
+            r"exposed | the head of a conditional | count.value = next ==> count.value = next\n      ? log_.push('yes')\n      : log_.push('no') | const { bump } = useCount(log); bump() | //",
+        ),
+        (
+            COUNT_WRITE,
+            changed,
+            r"exposed | the value of an arrow function | () => {\n    const next = 2\n    count.value = next\n    log_.push('bump')\n  } ==> (next: any) =>\n    count.value = next | const { bump } = useCount(log); bump(true) | //",
+        ),
+        (
+            "      count.value = next\n",
+            "",
+            r"exposed | all of an `if` without braces | count.value = next ==> if (next)\n      count.value = next | const { bump } = useCount(log); bump() | //",
+        ),
+    ] {
+        check_table(COUNT, (write, written), count_test, case)?;
+    }
+    Ok(())
 }
 
 /// The edit deletes a reader of the ref beside the write.
@@ -576,143 +367,107 @@ fn a_deleted_write_is_read_in_the_file_it_ran_in() -> Result<(), String> {
     Ok(())
 }
 
+/// Files beside the related test, a second test's own line, and the verdict.
+/// A file named `one` does not use the owner; any other calls it.
+const OTHER_TESTS: &str = r#"
+weakly_exposed | |
+weakly_exposed | src/one.ts | import { one } from '../src/one'
+weakly_exposed | src/one.vue | import One from '../src/one.vue'
+weakly_exposed | src/one.ts | const one = await vi.importActual<any>('@/one')
+weakly_exposed | src/help.ts | import { h } from 'vue/dist/vue'
+weakly_exposed | src/help.ts | import { join } from 'node:path'
+weakly_exposed | nuxt.config.ts src/components/Panel.vue | const page = '<one-panel /><Other />'
+weakly_exposed | src/one.ts | import type { One } from '~/types/one'
+weakly_exposed | src/one.ts | // Names come from `stores`.
+weakly_exposed | src/one.ts | // require('dotenv').config()
+weakly_exposed | src/one.ts | const code = "import(\"one\")"
+weakly_exposed | src/one.ts | for (const row of [{ path: '../src/one' }]) await import(row.path)
+weakly_exposed | src/pages/one.vue | const pages = import.meta.glob('~/pages/*.vue')
+exposed | test/help.ts | import { bumped } from './help'
+exposed | src/help.ts | for (const row of [{ path: '../src/help' }]) await import(row.path)
+exposed | src/help.ts | for (const row of [{ path: '@/help' }]) await import(row.path)
+exposed | src/help.ts | const name = '../src/help'; await import(name)
+exposed | src/pages/Panel.vue | const pages = import.meta.glob('~/pages/*.vue')
+exposed | src/pages/one.vue | const pages = import.meta.glob('./*.vue')
+exposed | src/help.ts | import { bumped } from '@/help'
+exposed | src/help.ts | import { bumped } from 'src/help'
+exposed | src/help.ts | import { bumped } from '@app/help'
+exposed | src/helpers/index.ts | import { bumped } from '@helpers'
+exposed | src/help.ts | const { bumped } = await vi.importActual<any>('@/help')
+exposed | src/Panel.vue | import Panel from '../src/Panel.vue'
+exposed | src/Panel.vue | import Panel from '../src/Panel'
+exposed | src/Panel.vue | import Panel from '@/Panel.vue'
+exposed | | import Panel from '../src/Panel.vue'
+exposed | package.json | import Panel from './Panel'
+exposed | package.json | import { bumped } from 'lib'
+exposed | vite.config.ts src/kit.ts src/help.ts | import { bumped } from '@app/kit'
+exposed | test/unlisted.test.ts |
+exposed | vitest.setup.ts |
+exposed | nuxt.config.ts src/help.ts | const seen = bumped()
+exposed | nuxt.config.ts src/components/side/Panel.vue | const page = '<side-panel />'
+exposed | nuxt.config.ts src/components/Panel.vue | const page = '<LazyPanel />'
+exposed | nuxt.config.ts src/layouts/admin.vue | const page = '<NuxtLayout name="admin" />'
+"#;
+
 /// Another test file sees the write through code no related test shows.
 #[test]
 fn a_test_that_reaches_the_owner_through_other_code_keeps_the_credit() -> Result<(), String> {
     let test = count_test("  const { bump } = useCount(log)\n  bump()\n");
-    let class = |more: &[(&str, &str)]| -> Result<String, String> {
-        match findings(COUNT, COUNT_WRITE, COUNT_EDIT, &test, more)?.as_slice() {
-            [finding] => Ok(finding["classification"].to_string()),
-            found => Err(format!("expected one finding: {found:?}")),
+    let contents = |path: &str| {
+        let up = "../".repeat(path.matches('/').count());
+        let call = format!(
+            "import {{ useCount }} from './{up}src/m'\nexport const bumped = () => {{\n  const state = useCount([])\n  state.bump()\n  return state.count.value\n}}\n"
+        );
+        match path.rsplit('/').next() {
+            Some("nuxt.config.ts") => "export default defineNuxtConfig({})\n".to_string(),
+            Some("package.json") => {
+                r#"{"name":"lib","exports":{".":"./lib.js"},"dependencies":{"lib":"*"}}"#
+                    .to_string()
+            }
+            Some("vite.config.ts") => {
+                "export default { resolve: { alias: { '@app/kit': '/src/help.ts' } } }\n"
+                    .to_string()
+            }
+            Some("kit.ts") => "export const kit = 1\n".to_string(),
+            Some("one.ts") => "export const one = 1\n".to_string(),
+            Some("one.vue") => "<template><p>don't</p></template>\n".to_string(),
+            Some(name) if name.ends_with(".vue") => {
+                format!(
+                    "<script setup lang=\"ts\">\n{}</script>\n",
+                    call.replace("export ", "")
+                )
+            }
+            _ => call,
         }
     };
-    let helper = "import { useCount } from '../src/m'\nexport const bumped = () => {\n  const state = useCount([])\n  state.bump()\n  return state.count.value\n}\n";
-    let helper_in_src = "import { useCount } from './m'\nexport const bumped = () => {\n  const state = useCount([])\n  state.bump()\n  return state.count.value\n}\n";
-    let helper_in_folder = "import { useCount } from '../m'\nexport const bumped = () => {\n  const state = useCount([])\n  state.bump()\n  return state.count.value\n}\n";
-    let other = |import: &str, body: &str| {
-        format!(
-            "import {{ expect, test }} from 'vitest'\n{import}\n\ntest('other', () => {{\n  {body}\n}})\n"
-        )
-    };
-    let through = other(
-        "import { bumped } from './help'",
-        "expect(bumped()).toBe(2)",
-    );
-    let mounted = other(
-        "import Panel from '../src/Panel.vue'",
-        "expect(Panel).toBeDefined()",
-    );
-    let through_at = other(
-        "import { bumped } from '@/help'",
-        "expect(bumped()).toBe(2)",
-    );
-    let through_src = other(
-        "import { bumped } from 'src/help'",
-        "expect(bumped()).toBe(2)",
-    );
-    let through_app = other(
-        "import { bumped } from '@app/help'",
-        "expect(bumped()).toBe(2)",
-    );
-    let through_folder = other(
-        "import { bumped } from '@helpers'",
-        "expect(bumped()).toBe(2)",
-    );
-    let bare_panel = other(
-        "import Panel from '../src/Panel'",
-        "expect(Panel).toBeDefined()",
-    );
-    let auto = "import { expect, test } from 'vitest'\n\ntest('other', () => {\n  expect(bumped()).toBe(2)\n})\n";
-    let auto_config = "import AutoImport from 'unplugin-auto-import/vite'\nexport default { plugins: [AutoImport({ dirs: ['src'] })] }\n";
-    let package = other(
-        "import { h } from 'vue/dist/vue'\nimport { join } from 'node:path'",
-        "expect([h, join]).toHaveLength(2)",
-    );
-    let skipped = "import { expect, test } from 'vitest'\nimport { useCount } from '../src/m'\n\ntest.skipIf(process.platform === 'win32')('later', () => {\n  const { bump, count } = useCount([])\n  bump()\n  expect(count.value).toBe(2)\n})\n";
-    let unrelated = other("import { one } from '../src/one'", "expect(one).toBe(1)");
-    for (name, more, expected) in [
-        ("no other test", vec![], "\"weakly_exposed\""),
-        (
-            "a helper",
-            vec![("test/help.ts", helper), ("test/n.test.ts", &through)],
-            "\"exposed\"",
-        ),
-        (
-            "a helper imported as `@/help`",
-            vec![
-                ("src/help.ts", helper_in_src),
-                ("test/n.test.ts", &through_at),
-            ],
-            "\"exposed\"",
-        ),
-        (
-            "a helper imported as `src/help`",
-            vec![
-                ("src/help.ts", helper_in_src),
-                ("test/n.test.ts", &through_src),
-            ],
-            "\"exposed\"",
-        ),
-        (
-            "a helper imported as `@app/help`",
-            vec![
-                ("src/help.ts", helper_in_src),
-                ("test/n.test.ts", &through_app),
-            ],
-            "\"exposed\"",
-        ),
-        (
-            "a folder behind an alias",
-            vec![
-                ("src/helpers/index.ts", helper_in_folder),
-                ("test/n.test.ts", &through_folder),
-            ],
-            "\"exposed\"",
-        ),
-        (
-            "a component file without its extension",
-            vec![("test/n.test.ts", bare_panel.as_str())],
-            "\"exposed\"",
-        ),
-        (
-            "a helper the project imports by itself",
-            vec![
-                ("vite.config.ts", auto_config),
-                ("src/help.ts", helper_in_src),
-                ("test/n.test.ts", auto),
-            ],
-            "\"exposed\"",
-        ),
-        (
-            "a test of a package",
-            vec![("src/help.ts", helper_in_src), ("test/n.test.ts", &package)],
-            "\"weakly_exposed\"",
-        ),
-        (
-            "a file whose only test ripr does not list",
-            vec![("test/s.test.ts", skipped)],
-            "\"exposed\"",
-        ),
-        (
-            "a component file",
-            vec![("test/c.test.ts", mounted.as_str())],
-            "\"exposed\"",
-        ),
-        (
-            "a test of something else",
-            vec![
-                ("src/one.ts", "export const one = 1\n"),
-                ("test/o.test.ts", &unrelated),
-            ],
-            "\"weakly_exposed\"",
-        ),
-    ] {
-        let found = class(&more)?;
-        if found != expected {
-            return Err(format!("{name}: {found}"));
+    let mut wrong = Vec::new();
+    for case in OTHER_TESTS.trim().lines() {
+        let columns: Vec<&str> = case.split('|').map(str::trim).collect();
+        let [class, files, line] = columns.as_slice() else {
+            return Err(format!("three columns: {case}"));
+        };
+        let mut more: Vec<(&str, String)> = files
+            .split_whitespace()
+            .map(|path| (path, contents(path)))
+            .collect();
+        more.push((
+            "test/n.test.ts",
+            format!("import {{ expect, test, vi }} from 'vitest'\n{line}\n\ntest('other', () => {{\n  expect(1).toBe(1)\n}})\n"),
+        ));
+        let more: Vec<_> = more
+            .iter()
+            .map(|(path, text)| (*path, text.as_str()))
+            .collect();
+        match findings(COUNT, COUNT_WRITE, "", &test, &more)?.as_slice() {
+            [finding] if finding["classification"] == *class => {}
+            found => wrong.push(format!("{case}: {found:?}")),
         }
     }
-    Ok(())
+    if wrong.is_empty() {
+        Ok(())
+    } else {
+        Err(wrong.join("\n"))
+    }
 }
 
 /// The advice names a call that always runs the write, and a member whose
@@ -750,106 +505,30 @@ fn the_advice_names_no_member_that_answers_nothing() -> Result<(), String> {
     Ok(())
 }
 
-/// Every test of a related file counts, whatever it asserts with.
-#[test]
-fn any_later_use_of_the_ref_keeps_the_credit() -> Result<(), String> {
-    let later = |name: &'static str, check: &str| {
-        let more = format!(
-            "\ntest('later', async () => {{\n  const {{ bump, count }} = useCount([])\n  bump()\n  {check}\n}})\n"
-        );
-        row(
-            name,
-            COUNT,
-            COUNT_WRITE,
-            COUNT_EDIT,
-            count_test("  const { bump } = useCount(log)\n  bump()\n") + &more,
-        )
-    };
-    check(
-        &[
-            later("a loose matcher", "expect(count.value).toBeGreaterThan(0)"),
-            later(
-                "a polled matcher",
-                "await vi.waitFor(() => expect(count.value).toBe(2))",
-            ),
-            later(
-                "a throw",
-                "if (count.value !== 2) throw new Error('not two')",
-            ),
-            row(
-                "a test ripr does not list",
-                COUNT,
-                COUNT_WRITE,
-                COUNT_EDIT,
-                count_test("  const { bump } = useCount(log)\n  bump()\n")
-                    + "\ntest.skipIf(process.platform === 'win32')('later', () => {\n  const { bump, count } = useCount([])\n  bump()\n  expect(count.value).toBe(2)\n})\n",
-            ),
-            later(
-                "a helper loaded while the test runs",
-                "const { run } = await import('./help')\n  expect(run()).toBe(2)",
-            ),
-        ],
-        "exposed",
-    )
-}
-
 /// Without the write its value is not read either, and that can show.
 #[test]
 fn a_write_whose_value_may_throw_or_run_code_keeps_the_credit() -> Result<(), String> {
-    let write = |name: &'static str, from: &'static str, owner: String| Row {
-        name,
-        owner,
-        from,
-        to: "",
-        test: count_test("  const { bump } = useCount(log)\n  bump({})\n"),
-    };
-    check(
-        &[
-            write(
-                "a member of a value the caller gives",
-                "      count.value = data.user.id\n",
-                COUNT
-                    .replace("const bump = () => {", "const bump = (data: any) => {")
-                    .replace(
-                        COUNT_WRITE,
-                        "    try {\n      count.value = data.user.id\n    } catch {\n      log_.push('bad')\n    }\n",
-                    ),
-            ),
-            write(
-                "a computed that runs code",
-                "    count.value = size.value\n",
-                COUNT
-                    .replace(
-                        "  const log_ = log\n",
-                        "  const log_ = log\n  const size = computed(() => log_.push('size'))\n",
-                    )
-                    .replace(COUNT_WRITE, "    count.value = size.value\n"),
-            ),
-            write(
-                "a function that ran itself before the write",
-                COUNT_WRITE,
-                COUNT.replace("const bump = () => {", "const bump = (n?: any) => {").replace(
-                    COUNT_WRITE,
-                    "    if (n) bump()\n    log_.push(String(count.value))\n    count.value = next\n",
-                ),
-            ),
-        ],
-        "exposed",
-    )?;
-    check(
-        &[write(
-            "a value read from another ref",
+    for (write, case) in [
+        (
+            "      count.value = next.user.id\n",
+            r"exposed | a member of a value that may lack it | count.value = next ==> try {\n      count.value = next.user.id\n    } catch {\n      log_.push('bad')\n    } | const { bump } = useCount(log); bump() | //",
+        ),
+        (
+            "    count.value = size.value\n",
+            r"exposed | a computed that runs code | const bump = () => {\n    const next = 2\n    count.value = next ==> const size = computed(() => log_.push('size'))\n  const bump = () => {\n    count.value = size.value | const { bump } = useCount(log); bump() | //",
+        ),
+        (
+            COUNT_WRITE,
+            r"exposed | a function that ran itself before the write | const next = 2 ==> const next = 2\n    if (log_.length > 9) bump()\n    log_.push(String(count.value)) | const { bump } = useCount(log); bump() | //",
+        ),
+        (
             "    count.value = size.value + 1\n",
-            COUNT
-                .replace(
-                    "  const log_ = log\n",
-                    "  const log_ = log\n  const size = ref<number>(1)\n",
-                )
-                .replace("ref(0)", "ref<number>(0)")
-                .replace(COUNT_WRITE, "    count.value = size.value + 1\n"),
-        )],
-        "weakly_exposed",
-    )
+            r"weakly_exposed | a value read from another ref | const bump = () => {\n    const next = 2\n    count.value = next ==> const size = ref<number>(1)\n  const bump = () => {\n    count.value = size.value + 1 | const { bump } = useCount(log); bump() | //",
+        ),
+    ] {
+        check_table(COUNT, (write, ""), count_test, case)?;
+    }
+    Ok(())
 }
 
 /// `model` names `draft` only in its setter, and `reset` answers its own
