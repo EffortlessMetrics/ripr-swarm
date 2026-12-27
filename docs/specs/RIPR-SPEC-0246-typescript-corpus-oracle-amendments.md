@@ -737,8 +737,8 @@ not a member of anything else, which may throw) and all of this holds:
 - the owner uses the ref, and every closure and `computed` that reads it, only
   as `.value`, as a call, or as a key of its one returned object;
 - the changed line is one whole statement of a block. A line the edit replaced
-  or deleted meets these conditions in the file before the edit too, and a
-  deleted one gives the same answer in both;
+  or deleted meets these conditions in the file before the edit too, where the
+  same members run the write and show the ref;
 - no function that runs the write mentions any of them after it, in a nested
   function, or in a loop;
 - no function that runs the write runs it a first time before that;
@@ -748,8 +748,8 @@ not a member of anything else, which may throw) and all of this holds:
   the ref. Before that call it uses no member that may read the ref later: an
   async function, or one that names the ref in a nested function;
 - those files name the owner only in their imports and in tests ripr lists
-  (`test.skipIf(..)(..)` is not one), use nothing else from the project, load
-  no module while they run, and mock no Vue module;
+  (`test.skipIf(..)(..)` is not one), import nothing else from the project (not
+  even `import './more'`), load no module while they run, and mock no Vue module;
 - no other test file, story with a `play`, or setup file (`setup` in its name, or
   under `setupFiles`) loads the owner's module or code that names the
   owner, through any chain of imports, or loads a computed path.

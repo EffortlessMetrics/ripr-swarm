@@ -193,7 +193,7 @@ fn imports_listed_paths(source: &str) -> bool {
 
 /// What `source` imports for more than its types, in code. [`import_specifiers`]
 /// also gives strings that only look like a path (`'/api/users'`).
-fn imported_modules(source: &str) -> HashSet<&str> {
+pub(crate) fn imported_modules(source: &str) -> HashSet<&str> {
     source
         .match_indices(['"', '\'', '`'])
         .filter_map(|(at, quote)| {

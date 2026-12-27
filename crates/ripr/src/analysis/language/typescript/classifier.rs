@@ -16049,6 +16049,16 @@ fn ts_unread_ref_write(
                 .iter()
                 .any(|mock| mock.specifier.contains("vue"))
                 && !super::offpath_mocks::loads_modules_dynamically(&source)
+                && super::offpath_mocks::imported_modules(&source)
+                    .into_iter()
+                    .all(|module| {
+                        // `import './more'` names nothing, and may hold more tests.
+                        is_test_library(module)
+                            || first
+                                .imports_in_file
+                                .iter()
+                                .any(|import| import.source == module)
+                    })
                 && !names_owner_outside_tests(file, &source, &names, lines)
                 && tests.iter().all(|test| {
                     let body = ts_mask_literals_and_comments(&test.body_text);

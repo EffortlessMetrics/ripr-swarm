@@ -39,24 +39,19 @@ where
             && import.imported.as_deref() == Some(import.local.as_str())
             || !REF_MAKERS.contains(&import.local.as_str())
     });
-    if !unclaimed {
-        return None;
-    }
+    unclaimed.then_some(())?;
     let on_disk = owner.source.lines().nth(change.line - 1)?.trim();
-    let start_line = owner.start_line;
     if on_disk == change.text.trim() {
+        let read = |source, start, line| read_file(owner.file, source, start, line, &target, false);
+        let after = read(owner.source, owner.start_line, change.line)?;
         if let Some(old) = change.old {
             let (source, line) = old_file(old, None)?;
-            read_file(owner.file, source, 1, line, &target, false)?;
+            // The write went to another ref, or other members showed it.
+            if read(source, 1, line)? != after {
+                return None;
+            }
         }
-        return read_file(
-            owner.file,
-            owner.source,
-            start_line,
-            change.line,
-            &target,
-            false,
-        );
+        return Some(after);
     }
     // A line that is not at its place and has no old side was deleted there.
     if change.old.is_some() {
@@ -67,7 +62,7 @@ where
     let after = read_file(
         owner.file,
         owner.source,
-        start_line,
+        owner.start_line,
         change.line,
         &target,
         true,
@@ -302,7 +297,7 @@ struct NameUse {
     /// `name.value = ..` with `=` alone, which reads nothing from the ref.
     overwrites: bool,
     at: u32,
-    /// End of the statement the use sits in.
+    /// Where the use is over: past a call's arguments and an assigned value.
     until: u32,
     /// Functions around the use, counted from where the walk started.
     functions: usize,
@@ -314,7 +309,6 @@ struct NameUse {
 struct OwnerUses {
     uses: Vec<NameUse>,
     bound: BTreeMap<String, usize>,
-    until: Option<u32>,
     functions: usize,
     loops: usize,
     this: bool,
@@ -325,13 +319,13 @@ struct OwnerUses {
 }
 
 impl OwnerUses {
-    fn push(&mut self, name: &IdentifierReference<'_>, kind: UseKind) {
+    fn push(&mut self, name: &IdentifierReference<'_>, kind: UseKind, until: u32) {
         self.uses.push(NameUse {
             name: name.name.to_string(),
             kind,
             overwrites: false,
             at: name.span.start,
-            until: self.until.unwrap_or(name.span.end),
+            until,
             functions: self.functions,
             looped: self.loops > 0,
         });
@@ -373,7 +367,7 @@ impl OwnerUses {
 
 impl<'a> Visit<'a> for OwnerUses {
     fn visit_identifier_reference(&mut self, name: &IdentifierReference<'a>) {
-        self.push(name, UseKind::Bare);
+        self.push(name, UseKind::Bare, name.span.end);
     }
 
     fn visit_binding_identifier(&mut self, name: &BindingIdentifier<'a>) {
@@ -386,7 +380,7 @@ impl<'a> Visit<'a> for OwnerUses {
 
     fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
         match ref_value(member) {
-            Some(name) => self.push(name, UseKind::Value),
+            Some(name) => self.push(name, UseKind::Value, member.span.end),
             None => walk::walk_static_member_expression(self, member),
         }
     }
@@ -395,7 +389,7 @@ impl<'a> Visit<'a> for OwnerUses {
         if let oxc_ast::ast::AssignmentTarget::StaticMemberExpression(member) = &assignment.left
             && let Some(name) = ref_value(member)
         {
-            self.push(name, UseKind::Assign);
+            self.push(name, UseKind::Assign, assignment.span.end);
             if let Some(found) = self.uses.last_mut() {
                 found.overwrites = assignment.operator.is_assign();
             }
@@ -409,7 +403,7 @@ impl<'a> Visit<'a> for OwnerUses {
         if let SimpleAssignmentTarget::StaticMemberExpression(member) = &update.argument
             && let Some(name) = ref_value(member)
         {
-            self.push(name, UseKind::Assign);
+            self.push(name, UseKind::Assign, update.span.end);
         } else {
             walk::walk_update_expression(self, update);
         }
@@ -417,32 +411,26 @@ impl<'a> Visit<'a> for OwnerUses {
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         if let Expression::Identifier(callee) = &call.callee {
-            self.push(callee, UseKind::Call);
+            self.push(callee, UseKind::Call, call.span.end);
             self.visit_arguments(&call.arguments);
         } else {
             walk::walk_call_expression(self, call);
         }
     }
 
-    fn visit_expression_statement(&mut self, statement: &ExpressionStatement<'a>) {
-        let outer = self.until.replace(statement.span.end);
-        walk::walk_expression_statement(self, statement);
-        self.until = outer;
-    }
-
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
-        let outer = (self.until.take(), std::mem::take(&mut self.loops));
+        let outer = std::mem::take(&mut self.loops);
         if function.r#async || function.generator {
             self.suspended.push(function.span.start);
         }
         self.functions += 1;
         walk::walk_function(self, function, flags);
         self.functions -= 1;
-        (self.until, self.loops) = outer;
+        self.loops = outer;
     }
 
     fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
-        let outer = (self.until.take(), std::mem::take(&mut self.loops));
+        let outer = std::mem::take(&mut self.loops);
         if arrow.r#async {
             self.suspended.push(arrow.span.start);
         }
@@ -452,7 +440,7 @@ impl<'a> Visit<'a> for OwnerUses {
         }
         walk::walk_arrow_function_expression(self, arrow);
         self.functions -= 1;
-        (self.until, self.loops) = outer;
+        self.loops = outer;
     }
 
     fn visit_return_statement(&mut self, statement: &ReturnStatement<'a>) {
@@ -668,10 +656,11 @@ fn later_read<'p>(
             .iter()
             .filter(|unit| !runs.contains_key(&unit.name) && !setters.contains(&unit.name))
             .filter_map(|unit| {
-                let found = uses.within(unit.span).find(|found| {
+                let runs_it = uses.within(unit.span).filter(|found| {
                     (found.kind == UseKind::Call && runs.contains_key(&found.name))
                         || (found.kind == UseKind::Assign && setters.contains(&found.name))
-                })?;
+                });
+                let found = runs_it.min_by_key(|found| found.until)?;
                 Some((unit, found.at, found.until))
             })
             .collect();
@@ -793,7 +782,7 @@ fn grow(
 }
 
 /// Whether a function may read a shown name after its write: a mention past
-/// the write's statement, or one whose time is not its place in the text.
+/// the write, or one whose time is not its place in the text.
 fn after_write(uses: &OwnerUses, span: Span, until: u32, shown: &BTreeSet<String>) -> bool {
     uses.within(span).any(|found| {
         shown.contains(&found.name) && (found.at >= until || found.functions != 1 || found.looped)

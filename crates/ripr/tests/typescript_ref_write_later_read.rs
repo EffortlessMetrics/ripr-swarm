@@ -229,6 +229,9 @@ exposed | the closure reads the ref later | log_.push('bump') ==> log_.push(Stri
 exposed | an owner watcher | return { count ==> watch(count, () => log_.push('seen')); return { count | const { bump } = useCount(log); bump() | //
 exposed | a ref made from a value the caller holds | ref(0) ==> ref(log as any) | const { bump } = useCount(log); bump() | //
 exposed | the ref is handed on | return { count ==> log_.concat(count as any); return { count | const { bump } = useCount(log); bump() | //
+exposed | the owner reads the ref in the statement that calls | return { count ==> const report = () => { log_.push((bump(), String(count.value))) }; return { report, count | const { report } = useCount(log); report(); expect(log.pop()).toBe('2') | //
+exposed | a call in the arguments of a call | return { count ==> const report = () => { bump(bump(), log_.push(String(count.value))) }; return { report, count | const { report } = useCount(log); report(); expect(log.pop()).toBe('bump') | //
+weakly_exposed | the owner reads the ref before it calls | return { count ==> const report = () => { log_.push(String(count.value), String(bump())) }; return { report, count | const { report } = useCount(log); report(); expect(log.pop()).toBe('undefined') | //
 exposed | a helper runs the owner |  | const { bump } = useCount(log); bump() | function total() { const state = useCount([]); state.bump(); return state.count.value; }; test('counts', () => { expect(total()).toBe(2); })
 "#;
 
@@ -249,6 +252,7 @@ exposed | a loose matcher |  | const { bump } = useCount(log); bump() | test('la
 exposed | a polled matcher |  | const { bump } = useCount(log); bump() | test('later', async () => { const { bump, count } = useCount([]); bump(); await vi.waitFor(() => expect(count.value).toBe(2)); })
 exposed | a throw |  | const { bump } = useCount(log); bump() | test('later', () => { const { bump, count } = useCount([]); bump(); if (count.value !== 2) throw new Error('not two'); })
 exposed | a test ripr does not list |  | const { bump } = useCount(log); bump() | test.skipIf(process.platform === 'win32')('later', () => { const { bump, count } = useCount([]); bump(); expect(count.value).toBe(2); })
+exposed | an import that only runs its module |  | const { bump } = useCount(log); bump() | import '../src/extra'
 exposed | a helper loaded while the test runs |  | const { bump } = useCount(log); bump() | test('later', async () => { const { run } = await import('./help'); expect(run()).toBe(2); })
 "#;
 
@@ -306,42 +310,57 @@ fn the_missing_line_names_the_call_and_the_member_to_read() -> Result<(), String
     Ok(())
 }
 
-/// The line alone parses as a write; in its file it is part of something else.
-#[test]
-fn a_line_that_is_part_of_a_larger_form_is_not_a_write_of_its_own() -> Result<(), String> {
-    let changed = "    count.value = !next\n";
-    for (write, written, case) in [
-        (
-            COUNT_WRITE,
-            changed,
-            r"exposed | the head of a conditional | count.value = next ==> count.value = next\n      ? log_.push('yes')\n      : log_.push('no') | const { bump } = useCount(log); bump() | //",
-        ),
-        (
-            COUNT_WRITE,
-            changed,
-            r"exposed | the value of an arrow function | () => {\n    const next = 2\n    count.value = next\n    log_.push('bump')\n  } ==> (next: any) =>\n    count.value = next | const { bump } = useCount(log); bump(true) | //",
-        ),
-        (
-            "      count.value = next\n",
-            "",
-            r"exposed | all of an `if` without braces | count.value = next ==> if (next)\n      count.value = next | const { bump } = useCount(log); bump() | //",
-        ),
-    ] {
-        check_table(COUNT, (write, written), count_test, case)?;
+/// [`check_table`] with the edited line (`old => new`) in front of each case.
+fn check_writes(table: &str) -> Result<(), String> {
+    for line in table.trim_matches('\n').lines() {
+        let (write, case) = line.split_once(" | ").ok_or("no case")?;
+        let write = write.replace("\\n", "\n");
+        let edit = write.split_once(" => ").ok_or("no edit")?;
+        check_table(COUNT, edit, count_test, case)?;
     }
     Ok(())
 }
 
-/// The edit deletes a reader of the ref beside the write.
+/// The line alone parses as a write; in its file it is part of something else.
 #[test]
-fn a_deleted_write_is_read_in_the_file_it_ran_in() -> Result<(), String> {
-    let write = "    count.value = next\n    log_.push(String(count.value))\n";
-    let owner = COUNT.replace(COUNT_WRITE, write);
-    let test = count_test("  const { bump } = useCount(log)\n  bump()\n");
-    let found = findings(&owner, write, "", &test, &[])?;
-    let text = format!("{found:?}");
-    if found.is_empty() || text.contains("only writes") {
-        return Err(text);
+fn a_line_that_is_part_of_a_larger_form_is_not_a_write_of_its_own() -> Result<(), String> {
+    check_writes(
+        r"
+    count.value = next\n =>     count.value = !next\n | exposed | the head of a conditional | count.value = next ==> count.value = next\n      ? log_.push('yes')\n      : log_.push('no') | const { bump } = useCount(log); bump() | //
+    count.value = next\n =>     count.value = !next\n | exposed | the value of an arrow function | () => {\n    const next = 2\n    count.value = next\n    log_.push('bump')\n  } ==> (next: any) =>\n    count.value = next | const { bump } = useCount(log); bump(true) | //
+      count.value = next\n =>  | exposed | all of an `if` without braces | count.value = next ==> if (next)\n      count.value = next | const { bump } = useCount(log); bump() | //",
+    )
+}
+
+/// The edit deletes a reader of the ref beside the write, or sends the write to
+/// another ref: a test that read the first one noticed.
+#[test]
+fn an_edited_write_is_read_in_the_file_it_ran_in() -> Result<(), String> {
+    let reader = "    count.value = next\n    log_.push(String(count.value))\n";
+    let setter = "  const model = computed({ get: () => 0, set: (value: number) => {\n    count.value = value\n  } })\n  const bump = () => {\n    model.value = 2\n";
+    let (head, tail) = COUNT.split_once("  const bump").ok_or("no bump")?;
+    let (_, tail) = tail.split_once(COUNT_WRITE).ok_or("no write")?;
+    let redirected = format!("{head}  const other = ref(0)\n{setter}{tail}")
+        .replace("return { count", "return { other, count")
+        .replace("{ ref }", "{ computed, ref }");
+    let edited = setter
+        .replace("count.value", "other.value")
+        .replace("= 2", "= 3");
+    let read = "  const { bump, count } = useCount(log)\n  bump()\n  expect(count.value).toBe(2)\n";
+    for (owner, from, to, body) in [
+        (
+            COUNT.replace(COUNT_WRITE, reader),
+            reader,
+            "",
+            "  useCount(log).bump()\n",
+        ),
+        (redirected, setter, edited.as_str(), read),
+    ] {
+        let found = findings(&owner, from, to, &count_test(body), &[])?;
+        let text = format!("{found:?}");
+        if found.is_empty() || text.contains("only writes") {
+            return Err(text);
+        }
     }
     Ok(())
 }
@@ -419,7 +438,6 @@ fn a_test_that_reaches_the_owner_through_other_code_keeps_the_credit() -> Result
             }
             Some("vitest.config.ts") => {
                 "export default { test: { setupFiles: [\n// don't: aliases\n`${dir}/src/start.ts`,\n],\ncoverage: { exclude: ['src/help.ts'] } } }\n".to_string()
-                    .to_string()
             }
             Some("use-total.ts") => call.replace("const bumped =", "default"),
             Some("Panel.stories.ts") => format!("{call}export const One = {{ play: bumped }}\n"),
@@ -467,11 +485,7 @@ fn a_test_that_reaches_the_owner_through_other_code_keeps_the_credit() -> Result
             found => wrong.push(format!("{case}: {found:?}")),
         }
     }
-    if wrong.is_empty() {
-        Ok(())
-    } else {
-        Err(wrong.join("\n"))
-    }
+    wrong.is_empty().then_some(()).ok_or(wrong.join("\n"))
 }
 
 /// The advice names a call that always runs the write, and a member whose
@@ -512,27 +526,13 @@ fn the_advice_names_no_member_that_answers_nothing() -> Result<(), String> {
 /// Without the write its value is not read either, and that can show.
 #[test]
 fn a_write_whose_value_may_throw_or_run_code_keeps_the_credit() -> Result<(), String> {
-    for (write, case) in [
-        (
-            "      count.value = next.user.id\n",
-            r"exposed | a member of a value that may lack it | count.value = next ==> try {\n      count.value = next.user.id\n    } catch {\n      log_.push('bad')\n    } | const { bump } = useCount(log); bump() | //",
-        ),
-        (
-            "    count.value = size.value\n",
-            r"exposed | a computed that runs code | const bump = () => {\n    const next = 2\n    count.value = next ==> const size = computed(() => log_.push('size'))\n  const bump = () => {\n    count.value = size.value | const { bump } = useCount(log); bump() | //",
-        ),
-        (
-            COUNT_WRITE,
-            r"exposed | a function that ran itself before the write | const next = 2 ==> const next = 2\n    if (log_.length > 9) bump()\n    log_.push(String(count.value)) | const { bump } = useCount(log); bump() | //",
-        ),
-        (
-            "    count.value = size.value + 1\n",
-            r"weakly_exposed | a value read from another ref | const bump = () => {\n    const next = 2\n    count.value = next ==> const size = ref<number>(1)\n  const bump = () => {\n    count.value = size.value + 1 | const { bump } = useCount(log); bump() | //",
-        ),
-    ] {
-        check_table(COUNT, (write, ""), count_test, case)?;
-    }
-    Ok(())
+    check_writes(
+        r"
+      count.value = next.user.id\n =>  | exposed | a member of a value that may lack it | count.value = next ==> try {\n      count.value = next.user.id\n    } catch {\n      log_.push('bad')\n    } | const { bump } = useCount(log); bump() | //
+    count.value = size.value\n =>  | exposed | a computed that runs code | const bump = () => {\n    const next = 2\n    count.value = next ==> const size = computed(() => log_.push('size'))\n  const bump = () => {\n    count.value = size.value | const { bump } = useCount(log); bump() | //
+    count.value = next\n =>  | exposed | a function that ran itself before the write | const next = 2 ==> const next = 2\n    if (log_.length > 9) bump()\n    log_.push(String(count.value)) | const { bump } = useCount(log); bump() | //
+    count.value = size.value + 1\n =>  | weakly_exposed | a value read from another ref | const bump = () => {\n    const next = 2\n    count.value = next ==> const size = ref<number>(1)\n  const bump = () => {\n    count.value = size.value + 1 | const { bump } = useCount(log); bump() | //",
+    )
 }
 
 /// `model` names `draft` only in its setter, and `reset` answers its own
