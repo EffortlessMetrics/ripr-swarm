@@ -582,6 +582,11 @@ Predicates without a comparable boundary (such as
 values stay `weakly_exposed`; the literal or operand-pair boundary becomes the
 missing discriminator when one is known.
 
+A `function` or a method opened and closed on the changed line is read by its
+body, as the same code over several lines would be (#11487, #17361, #21726). A
+method body is read this way only when it is one statement or starts with an
+`if`; a longer one keeps the parsed shape of its last statement.
+
 A changed return names the missing check `return value == <expression>`. An
 expression whose top-level operator binds no tighter than `==` (comparison,
 equality, bitwise, logical, nullish, conditional, assignment, arrow, comma,

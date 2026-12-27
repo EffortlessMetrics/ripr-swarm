@@ -103,7 +103,7 @@ pub(crate) fn one_line_function_body(line_text: &str) -> &str {
         text = text.strip_prefix(prefix).map_or(text, str::trim_start);
     }
     let Some(rest) = text.strip_prefix("function") else {
-        return line_text;
+        return one_line_method_body(line_text).unwrap_or(line_text);
     };
     // `functionality(a) { ... }` and `functionHandler = ...` are not a
     // `function` declaration: the keyword ends at whitespace or `*`.
@@ -139,6 +139,86 @@ pub(crate) fn one_line_function_body(line_text: &str) -> &str {
         Some(body) if !body.is_empty() => body,
         _ => line_text,
     }
+}
+
+/// The body of a method written on one line (`ok(a: number) { return a > 1; }`,
+/// also with a trailing comma in an object literal), with its closing brace,
+/// as [`one_line_function_body`] gives a function's (#21726).
+///
+/// Only a body that is one statement, or starts with an `if`, is read: the
+/// parsed shape of a longer body already describes its last statement.
+fn one_line_method_body(line_text: &str) -> Option<&str> {
+    let text = line_text.trim();
+    let text = text.strip_suffix(',').map_or(text, str::trim_end);
+    // `return total(a) { ...` and `if (a) { ... }` are not method heads: every
+    // word before the name is a modifier, and the name is not a keyword.
+    let open = text.find(['(', '<'])?;
+    let mut words = text.get(..open)?.split_whitespace().rev();
+    let name = words
+        .next()?
+        .trim_start_matches('*')
+        .trim_start_matches('#');
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|ch| ch.is_alphanumeric() || ch == '_' || ch == '$')
+        || matches!(
+            name,
+            "if" | "for" | "while" | "switch" | "catch" | "with" | "function" | "super" | "return"
+        )
+        || !words.all(|word| {
+            matches!(
+                word,
+                "public"
+                    | "private"
+                    | "protected"
+                    | "static"
+                    | "override"
+                    | "readonly"
+                    | "async"
+                    | "get"
+                    | "set"
+                    | "*"
+            )
+        })
+    {
+        return None;
+    }
+    let mut params = text.get(open..)?;
+    if params.starts_with('<') {
+        let end = closing_delimiter(params, '<', '>')?;
+        params = params.get(end + 1..)?.trim_start();
+    }
+    if !params.starts_with('(') {
+        return None;
+    }
+    let after = params
+        .get(closing_delimiter(params, '(', ')')? + 1..)?
+        .trim_start();
+    // A return type that is itself written with braces is left unread.
+    let block = match after.strip_prefix(':') {
+        Some(annotated) => {
+            let brace = annotated.find('{')?;
+            if annotated.get(..brace)?.trim().is_empty() {
+                return None;
+            }
+            annotated.get(brace..)?
+        }
+        None => after,
+    };
+    if !block.starts_with('{') || closing_delimiter(block, '{', '}')? + 1 != block.len() {
+        return None;
+    }
+    let body = block.get(1..)?.trim();
+    let statements = body.strip_suffix('}')?.trim_end();
+    let one_statement = !statements
+        .strip_suffix(';')
+        .unwrap_or(statements)
+        .contains(';');
+    let guard = statements
+        .strip_prefix("if")
+        .is_some_and(|rest| rest.trim_start().starts_with('('));
+    (!statements.is_empty() && (one_statement || guard)).then_some(body)
 }
 
 /// Syntax-first probe-family classifier for a changed line of TypeScript

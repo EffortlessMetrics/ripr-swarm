@@ -7195,6 +7195,44 @@ fn one_line_function_reading_does_not_claim_lookalikes_or_unchanged_guards() {
 }
 
 #[test]
+fn a_one_line_method_is_read_by_its_statement() {
+    use super::probe_shape::{one_line_function_body, one_line_function_first_statement as first};
+    // #21726: a method head must not hide the returned comparison.
+    for (line, statement) in [
+        ("  ok(a: number) { return a >= 1; }", "return a >= 1;"),
+        ("ok(a: number): boolean { return a >= 1 },", "return a >= 1"),
+        (
+            "static async ok<T>(a: T, sep = ')') { return a > 1; }",
+            "return a > 1;",
+        ),
+        ("get #big() { return this.n > 1; }", "return this.n > 1;"),
+        (
+            "ok(a) { if (a > 1) { return 2; } return 0; }",
+            "if (a > 1) { return 2; }",
+        ),
+    ] {
+        assert_eq!(first(line), statement, "{line}");
+    }
+    for line in [
+        "if (a > 1) { return 2 }",
+        "} else if (a > 1) { return 2 }",
+        "while (a > 1) { a -= 1 }",
+        "switch (a) { default: return a > 1 }",
+        "return ok(a) { b }",
+        "case ok(a): { return a > 1 }",
+        "ok(a) ? b : { c: a > 1 }",
+        "ok(a) : { c: a > 1 }",
+        "ok(a, () => { return a > 1 })",
+        // The parsed shape of a longer body is kept.
+        "ok(a) { this.n += a; return this.n > 1; }",
+        "ok(a) {",
+        "ok(a) {}",
+    ] {
+        assert_eq!(one_line_function_body(line), line, "{line}");
+    }
+}
+
+#[test]
 fn one_line_function_first_statement_is_parseable_on_its_own() {
     use super::probe_shape::one_line_function_first_statement as first;
     assert_eq!(
