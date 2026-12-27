@@ -5,12 +5,15 @@
 //! verify(owner("x"))`, a registration under another name, a runner script)
 //! may be the check that notices the edit, so its presence keeps the credit.
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 
 use super::{
-    Path, PathBuf, TypeScriptOwner, is_ident_byte, normalized_path, ts_mask_literals_and_comments,
+    Path, PathBuf, TsAliasMap, TypeScriptOwner, is_ident_byte, normalized_path,
+    ts_mask_literals_and_comments,
 };
+
+mod callers;
 
 /// Calls that take the owner as a title and run nothing with it.
 const TITLE_CALLS: [&str; 3] = ["describe", "suite", "context"];
@@ -57,9 +60,13 @@ pub(super) fn owner_call_left_unread(source: &str, names: &[&str], reads: &[Read
                 && match held(&code, at, at + name.len()) {
                     Held::Nowhere => true,
                     Held::Dropped => false,
-                    Held::By { names, scope } => names
+                    Held::By {
+                        names,
+                        scope,
+                        may_be_member,
+                    } => names
                         .iter()
-                        .any(|name| used_outside(&code, name, &scope, &read)),
+                        .any(|name| used_outside(&code, name, &scope, may_be_member, &read)),
                 }
         })
     })
@@ -104,8 +111,9 @@ pub(super) fn another_test_may_run_owner(
     owner: &TypeScriptOwner,
     judged: &[(&Path, Vec<Read<'_>>)],
     sources: &HashMap<PathBuf, String>,
+    alias_map: Option<&TsAliasMap>,
 ) -> bool {
-    let Some(handed) = HandedOn::read(owner, sources) else {
+    let Some(handed) = callers::HandedOn::read(owner, sources, alias_map) else {
         return true;
     };
     let judged: Vec<(String, &[Read<'_>])> = judged
@@ -120,16 +128,16 @@ pub(super) fn another_test_may_run_owner(
             return true;
         }
         let path = normalized_path(path);
-        match judged.iter().find(|(judged, _)| *judged == path) {
-            None => handed.is_named_in(text),
-            Some((_, reads)) => {
-                let names = handed.names_given_to(text);
-                let names: Vec<&str> = names
-                    .into_iter()
-                    .filter(|name| *name != owner.name)
-                    .collect();
-                owner_call_left_unread(text, &names, reads)
-            }
+        let reads = judged.iter().find(|(judged, _)| *judged == path);
+        match handed.given_to(text) {
+            callers::Given::Unread => true,
+            callers::Given::Names(names) => match reads {
+                None => !names.is_empty(),
+                Some((_, reads)) => {
+                    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                    owner_call_left_unread(text, &names, reads)
+                }
+            },
         }
     })
 }
@@ -227,6 +235,8 @@ enum Held {
     By {
         names: Vec<String>,
         scope: Range<usize>,
+        /// `v = f(1)` may be a field, read as `it.v`.
+        may_be_member: bool,
     },
 }
 
@@ -417,7 +427,11 @@ fn held_by_target(code: &str, (start, target): (usize, &str)) -> Held {
     } else {
         0..code.len()
     };
-    Held::By { names, scope }
+    Held::By {
+        names,
+        scope,
+        may_be_member: declared.is_none(),
+    }
 }
 
 /// The name of the function that returns the value at the end of `before`.
@@ -450,6 +464,7 @@ fn held_by_function(code: &str, before: &str) -> Held {
                 Some(name) => Held::By {
                     names: vec![name],
                     scope: enclosing_block(code, start),
+                    may_be_member: false,
                 },
                 None => Held::Nowhere,
             };
@@ -548,7 +563,13 @@ fn enclosing_block(code: &str, at: usize) -> Range<usize> {
 
 /// Whether `name` is used inside `scope` other than where it is bound, and
 /// outside every judged expression.
-fn used_outside(code: &str, name: &str, scope: &Range<usize>, read: &[Range<usize>]) -> bool {
+fn used_outside(
+    code: &str,
+    name: &str,
+    scope: &Range<usize>,
+    may_be_member: bool,
+    read: &[Range<usize>],
+) -> bool {
     identifier_offsets(code.get(scope.clone()).unwrap_or_default(), name)
         .into_iter()
         .map(|at| scope.start + at)
@@ -561,7 +582,7 @@ fn used_outside(code: &str, name: &str, scope: &Range<usize>, read: &[Range<usiz
                 || after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>")
                 || after.starts_with([',', '}', ']']) && in_declared_pattern(before);
             // `state.r` is another name; `...r` reads this one.
-            let is_member = before.ends_with('.') && !before.ends_with("...");
+            let is_member = !may_be_member && before.ends_with('.') && !before.ends_with("...");
             !is_bound && !is_member && !within_a_span(read, at)
         })
 }
@@ -594,372 +615,6 @@ fn in_declared_pattern(before: &str) -> bool {
     false
 }
 
-/// What each file gives a test that runs the owner: the owner, another name of
-/// it (`export const h = f`, `export { f as h }`), or a declaration that calls
-/// it (`export const g = (n) => f(n) + 1`), callers of callers included.
-struct HandedOn {
-    files: Vec<HandedFile>,
-}
-
-#[derive(Clone, Default)]
-struct HandedFile {
-    /// How a test names the file, without its ending.
-    stems: Vec<String>,
-    names: BTreeSet<String>,
-    /// `export default f`, or a use this reader cannot name.
-    under_any_name: bool,
-}
-
-/// A source file that may hand the owner on, and what it loads.
-struct Loader<'a> {
-    path: &'a PathBuf,
-    text: &'a str,
-    loads: BTreeSet<&'a str>,
-    /// Names it takes from a package, which may be one of this workspace.
-    from_packages: BTreeSet<&'a str>,
-}
-
-/// How many times a file may be read again because one it loads gained a
-/// name. Past it the search has no answer.
-const MOST_READS: usize = 8192;
-
-impl HandedOn {
-    /// `None` when the callers are too many to follow.
-    fn read(owner: &TypeScriptOwner, sources: &HashMap<PathBuf, String>) -> Option<Self> {
-        let mut loaders: Vec<Loader<'_>> = sources
-            .iter()
-            .filter(|(path, text)| {
-                **path != owner.file
-                    && !super::super::discovery::is_test_file(path)
-                    && text.contains("export")
-            })
-            .map(|(path, text)| Loader {
-                path,
-                text,
-                loads: loaded_stems(text),
-                from_packages: names_from_packages(text),
-            })
-            .collect();
-        loaders.sort_unstable_by_key(|loader| loader.path);
-        let mut by_stem: HashMap<&str, Vec<usize>> = HashMap::new();
-        let mut by_package_name: HashMap<&str, Vec<usize>> = HashMap::new();
-        for (at, loader) in loaders.iter().enumerate() {
-            for &stem in &loader.loads {
-                by_stem.entry(stem).or_default().push(at);
-            }
-            for &name in &loader.from_packages {
-                by_package_name.entry(name).or_default().push(at);
-            }
-        }
-        let mut module = HandedFile {
-            stems: module_stems(&owner.file),
-            names: BTreeSet::from([owner.name.clone()]),
-            under_any_name: false,
-        };
-        if let Some(text) = sources.get(&owner.file) {
-            module.take_names(text);
-        }
-        let mut found: Vec<Option<HandedFile>> = vec![None; loaders.len()];
-        let mut open = VecDeque::from([module.clone()]);
-        let mut reads = 0usize;
-        while let Some(given) = open.pop_front() {
-            let by_stems = given
-                .stems
-                .iter()
-                .filter_map(|stem| by_stem.get(stem.as_str()));
-            let by_names = given
-                .names
-                .iter()
-                .filter_map(|name| by_package_name.get(name.as_str()));
-            let takers: BTreeSet<usize> = by_stems.chain(by_names).flatten().copied().collect();
-            for at in takers {
-                let loader = loaders.get(at)?;
-                if given.stems == module_stems(loader.path) {
-                    continue;
-                }
-                reads += 1;
-                if reads > MOST_READS {
-                    return None;
-                }
-                let before = found.get(at)?.clone().unwrap_or_default();
-                let mut file = before.clone();
-                file.under_any_name |= given.under_any_name;
-                if loader.text.contains("export *") {
-                    file.names.extend(given.names.iter().cloned());
-                } else {
-                    file.names.extend(
-                        given
-                            .names
-                            .iter()
-                            .filter(|name| !identifier_offsets(loader.text, name).is_empty())
-                            .cloned(),
-                    );
-                }
-                if file.names.len() > before.names.len() {
-                    file.take_names(loader.text);
-                }
-                if file.names.len() > before.names.len()
-                    || file.under_any_name != before.under_any_name
-                {
-                    file.stems = module_stems(loader.path);
-                    open.push_back(file.clone());
-                    *found.get_mut(at)? = Some(file);
-                }
-            }
-        }
-        let mut files = vec![module];
-        files.extend(found.into_iter().flatten());
-        Some(Self { files })
-    }
-
-    /// Every name under which `text` can use what the files it loads give it.
-    fn names_given_to<'a>(&'a self, text: &'a str) -> BTreeSet<&'a str> {
-        let loads = loaded_stems(text);
-        let packages = names_from_packages(text);
-        let mut names = BTreeSet::new();
-        for file in &self.files {
-            if file.is_among(&loads) {
-                names.extend(file.names.iter().map(String::as_str));
-                if file.under_any_name {
-                    names.insert("default");
-                    names.extend(whole_module_names(text, &file.stems));
-                }
-            } else {
-                names.extend(
-                    file.names
-                        .iter()
-                        .map(String::as_str)
-                        .filter(|name| packages.contains(name)),
-                );
-            }
-        }
-        let renamed = renamed_in(text, &names);
-        names.extend(renamed);
-        names
-    }
-
-    fn is_named_in(&self, text: &str) -> bool {
-        let loads = loaded_stems(text);
-        let packages = names_from_packages(text);
-        self.files.iter().any(|file| {
-            let mut names = file.names.iter();
-            if file.is_among(&loads) {
-                file.under_any_name || names.any(|name| !identifier_offsets(text, name).is_empty())
-            } else {
-                names.any(|name| packages.contains(name.as_str()))
-            }
-        })
-    }
-}
-
-impl HandedFile {
-    fn is_among(&self, loads: &BTreeSet<&str>) -> bool {
-        self.stems.iter().any(|stem| loads.contains(stem.as_str()))
-    }
-
-    /// Adds the names `text` binds to a name already known, and the
-    /// declarations that use one.
-    fn take_names(&mut self, text: &str) {
-        let code = ts_mask_literals_and_comments(text);
-        let mut open: Vec<String> = self.names.iter().cloned().collect();
-        while let Some(name) = open.pop() {
-            let mut found = Vec::new();
-            for at in identifier_offsets(&code, &name) {
-                let (Some(before), Some(after)) = (code.get(..at), code.get(at + name.len()..))
-                else {
-                    continue;
-                };
-                let (before, after) = (before.trim_end(), after.trim_start());
-                if let Some(alias) = after.strip_prefix("as ") {
-                    found.extend(first_word(alias));
-                } else if before.ends_with("export default") {
-                    self.under_any_name = true;
-                } else if !["function", "const", "let", "var"]
-                    .iter()
-                    .any(|keyword| before.ends_with(keyword))
-                {
-                    match declaration_around(&code, at) {
-                        Around::Nothing => {}
-                        Around::Declared { name, by_default } => {
-                            self.under_any_name |= by_default;
-                            found.push(name);
-                        }
-                        Around::Unnamed => self.under_any_name = true,
-                    }
-                }
-            }
-            for name in found {
-                if name == "default" {
-                    self.under_any_name = true;
-                } else if self.names.insert(name.clone()) {
-                    open.push(name);
-                }
-            }
-        }
-    }
-}
-
-/// The names of an `import { .. } from 'package'`: a path that starts with
-/// neither `.` nor `/`.
-fn names_from_packages(text: &str) -> BTreeSet<&str> {
-    let mut names = BTreeSet::new();
-    for (start, end) in import_spans(text) {
-        let Some((list, from)) = text
-            .get(start..end)
-            .and_then(|import| import.rsplit_once('}'))
-        else {
-            continue;
-        };
-        let is_package = from
-            .split(['\'', '"'])
-            .nth(1)
-            .is_some_and(|path| !path.starts_with(['.', '/']));
-        if is_package && let Some((_, list)) = list.split_once('{') {
-            names.extend(
-                list.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
-                    .filter(|word| !word.is_empty()),
-            );
-        }
-    }
-    names
-}
-
-/// The local names of a default or whole-module import of a file with one of
-/// `stems`: `import h from`, `import * as h from`, `const h = require(..)`.
-fn whole_module_names<'a>(text: &'a str, stems: &[String]) -> Vec<&'a str> {
-    text.lines()
-        .filter(|line| {
-            let loads = loaded_stems(line);
-            stems.iter().any(|stem| loads.contains(stem.as_str()))
-        })
-        .filter_map(|line| {
-            let line = line.trim_start();
-            let bound = ["import ", "const ", "let ", "var "]
-                .iter()
-                .find_map(|keyword| line.strip_prefix(keyword))?
-                .trim_start();
-            let bound = bound
-                .strip_prefix('*')
-                .and_then(|rest| rest.trim_start().strip_prefix("as "))
-                .unwrap_or(bound)
-                .trim_start();
-            let end = bound
-                .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
-                .unwrap_or(bound.len());
-            bound.get(..end).filter(|name| !name.is_empty())
-        })
-        .collect()
-}
-
-/// The local names that `text` gives one of `names`: `g as h`, `{ g: h }`.
-fn renamed_in<'a>(text: &'a str, names: &BTreeSet<&str>) -> Vec<&'a str> {
-    let mut renamed = Vec::new();
-    for name in names {
-        for at in identifier_offsets(text, name) {
-            let after = text.get(at + name.len()..).unwrap_or_default().trim_start();
-            let Some(local) = after
-                .strip_prefix("as ")
-                .or_else(|| after.strip_prefix(':'))
-            else {
-                continue;
-            };
-            let local = local.trim_start();
-            let end = local
-                .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
-                .unwrap_or(local.len());
-            renamed.extend(local.get(..end).filter(|name| !name.is_empty()));
-        }
-    }
-    renamed
-}
-
-/// The module-level statement around a use of the owner.
-enum Around {
-    /// An import, an export list or a type.
-    Nothing,
-    Declared {
-        name: String,
-        by_default: bool,
-    },
-    /// A statement that declares no name this reader can give.
-    Unnamed,
-}
-
-/// Reads the last line above `at` that starts at the margin with something
-/// other than a closing bracket.
-fn declaration_around(code: &str, at: usize) -> Around {
-    let line_end = code
-        .get(at..)
-        .and_then(|rest| rest.find('\n'))
-        .map_or(code.len(), |end| at + end);
-    let Some(head) = code
-        .get(..line_end)
-        .unwrap_or_default()
-        .rsplit('\n')
-        .find(|line| !line.is_empty() && !line.starts_with([' ', '\t', '\r', '}', ')', ']', '{']))
-    else {
-        return Around::Unnamed;
-    };
-    let mut words = head;
-    let mut by_default = false;
-    loop {
-        let Some(word) = first_word(words) else {
-            return if by_default || !head.starts_with("export") {
-                Around::Unnamed
-            } else {
-                // `export { f }`, `export * from`.
-                Around::Nothing
-            };
-        };
-        let rest = words.trim_start().get(word.len()..).unwrap_or_default();
-        match word.as_str() {
-            "export" | "async" | "declare" | "abstract" => words = rest,
-            "default" => {
-                by_default = true;
-                words = rest;
-            }
-            "import" | "type" | "interface" => return Around::Nothing,
-            "function" | "class" | "const" | "let" | "var" | "enum" | "namespace" => {
-                let rest = rest.trim_start().trim_start_matches('*');
-                return match first_word(rest) {
-                    Some(name) => Around::Declared { name, by_default },
-                    None => Around::Unnamed,
-                };
-            }
-            "exports" => {
-                return match rest.strip_prefix('.').and_then(first_word) {
-                    Some(name) => Around::Declared { name, by_default },
-                    None => Around::Unnamed,
-                };
-            }
-            _ => return Around::Unnamed,
-        }
-    }
-}
-
-/// The last part of every path that `text` quotes, with and without what
-/// follows each dot.
-fn loaded_stems(text: &str) -> BTreeSet<&str> {
-    const QUOTES: [char; 3] = ['\'', '"', '`'];
-    let mut stems = BTreeSet::new();
-    let mut start = None;
-    for (at, found) in text.match_indices(['\'', '"', '`', '/', '\n']) {
-        if let Some(part) = start.and_then(|start| text.get(start..at))
-            && found.starts_with(QUOTES)
-            && !part.is_empty()
-        {
-            stems.insert(part);
-            stems.extend(
-                part.match_indices('.')
-                    .filter_map(|(dot, _)| part.get(..dot))
-                    .filter(|stem| !stem.is_empty()),
-            );
-        }
-        start = (found != "\n").then_some(at + 1);
-    }
-    stems
-}
-
 /// How an import path can end when it loads `file`: `m`, and for an index
 /// file also its directory, `.` and `..`.
 fn module_stems(file: &Path) -> Vec<String> {
@@ -987,13 +642,7 @@ fn first_word(text: &str) -> Option<String> {
 /// The names other than its own under which a test of the owner's module can
 /// run it.
 pub(super) fn other_names_of_owner(owner: &TypeScriptOwner, source: &str) -> Vec<String> {
-    let mut handed = HandedFile {
-        names: BTreeSet::from([owner.name.clone()]),
-        ..HandedFile::default()
-    };
-    handed.take_names(source);
-    handed.names.remove(&owner.name);
-    handed.names.into_iter().collect()
+    callers::names_in_module(owner, source)
 }
 
 #[cfg(test)]

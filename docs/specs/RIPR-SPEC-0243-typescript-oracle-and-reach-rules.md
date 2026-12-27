@@ -4146,12 +4146,15 @@ that function on the inputs that the related assertions write. The finding reads
 - no other test file loads the owner's module, or a file that exports the owner
   again or calls it, and names the owner, a name either file gives it (`export
   const h = f`, `export { f as h }`), or a module-level declaration that calls
-  it (`function g(n) { return f(n) + 1; }`), callers of callers included. A
-  name imported from a package counts by the name alone, because the package may
-  be one of the workspace. Those
-  test files do not use such a name either, outside a judged expression. No
-  test file loads a file that discovery leaves out, such as a build. Rule 18
-  asks this last question too;
+  it (`function g(n) { return f(n) + 1; }`). Callers of callers are followed
+  through named, default and whole-module imports, and through packages and
+  path aliases of the workspace. A module that uses the owner in a statement
+  without a name (`app.get("/", () => f(1))`) counts for every test that loads
+  it. Those test files do not use such a name outside a judged expression
+  either. No test file loads a file that discovery leaves out, such as a
+  build. An alias that only a Vite or Vitest configuration gives, and a global
+  set by a file no test loads by path, are not followed. Rule 18 asks this
+  last question too;
 - some input near a tested one gives different values on the two versions.
   Where the changed line reads a missing value (`a ?? 7`), the call without
   that argument or member is such an input. A rewrite that changes no result

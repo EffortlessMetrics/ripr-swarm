@@ -169,7 +169,8 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
             (path.as_path(), places(observed, &named.lines))
         })
         .collect();
-    if sources.is_some_and(|sources| another_test_may_run_owner(owner, &judged, sources)) {
+    if sources.is_some_and(|sources| another_test_may_run_owner(owner, &judged, sources, alias_map))
+    {
         return None;
     }
     let example = match unseen.example {
@@ -191,6 +192,7 @@ pub(super) fn ts_another_use_may_notice(
     owner: &TypeScriptOwner,
     candidates: &[TypeScriptRelatedCandidate<'_>],
     sources: &HashMap<PathBuf, String>,
+    alias_map: Option<&TsAliasMap>,
 ) -> bool {
     let mut judged: Vec<(&Path, Vec<Read<'_>>)> = Vec::new();
     for candidate in candidates {
@@ -207,7 +209,7 @@ pub(super) fn ts_another_use_may_notice(
             None => judged.push((&test.file, reads.collect())),
         }
     }
-    another_test_may_run_owner(owner, &judged, sources)
+    another_test_may_run_owner(owner, &judged, sources, alias_map)
 }
 
 fn reads<'a>(observed: &'a [Observed], lines: &[usize]) -> Vec<Read<'a>> {

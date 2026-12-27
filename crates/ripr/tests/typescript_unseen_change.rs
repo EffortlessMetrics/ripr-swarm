@@ -465,7 +465,58 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
             &FACTOR,
             "import { f } from \"./m\";\nimport { g } from \"@acme/core\";\n",
             "it(\"b\", () => { expect(g(3)).toBe(7); });\n",
-            vec![("src/g.ts", caller)],
+            vec![
+                ("src/g.ts", caller),
+                (
+                    "package.json",
+                    "{\"name\":\"root\",\"private\":true,\"workspaces\":[\"packages/*\"]}",
+                ),
+                (
+                    "packages/core/package.json",
+                    "{\"name\":\"@acme/core\",\"main\":\"src/index.ts\"}",
+                ),
+                (
+                    "packages/core/src/index.ts",
+                    "export { g } from \"../../../src/g\";\n",
+                ),
+            ],
+        ),
+        (
+            "a caller that renames the function",
+            &FACTOR,
+            "import { f } from \"./m\";\nimport { g } from \"./g\";\n",
+            "it(\"b\", () => { expect(g(3)).toBe(7); });\n",
+            vec![(
+                "src/g.ts",
+                "import * as m from \"./m\";\nconst { f: h } = m;\nexport const ONE = 1, g = (n: number) => h(n) + ONE;\n",
+            )],
+        ),
+        (
+            "a member of an object that calls it",
+            &FACTOR,
+            "import { f } from \"./m\";\nimport { g } from \"./g\";\n",
+            "it(\"b\", () => { expect(g(3)).toBe(7); });\n",
+            vec![(
+                "src/g.ts",
+                "import { f } from \"./m\";\nconst api = {\n  g(n: number) {\n    return f(n) + 1;\n  },\n};\nexport const { g } = api;\n",
+            )],
+        ),
+        (
+            "a global that calls it",
+            &FACTOR,
+            "import { f } from \"./m\";\nimport \"./g\";\n",
+            "it(\"b\", () => { expect((globalThis as any).g(3)).toBe(7); });\n",
+            vec![(
+                "src/g.ts",
+                "import { f } from \"./m\";\n(globalThis as any).g = (n: number) => f(n) + 1;\n",
+            )],
+        ),
+        (
+            "a class field",
+            &FACTOR,
+            "import { f } from \"./m\";\n",
+            "class Held {\n  v = f(3);\n}\nit(\"b\", () => { check(new Held().v); });\n",
+            vec![],
         ),
         (
             "a promise the runner waits for",
@@ -545,4 +596,58 @@ fn a_long_chain_of_callers_is_followed_to_its_test() -> Result<(), String> {
         "weakly_exposed" => Err("the last caller is tested".to_string()),
         _ => Ok(()),
     }
+}
+
+/// #22003, the other way round: nothing here runs the caller, so the blind
+/// direct test still earns no credit.
+#[test]
+fn a_caller_no_test_runs_is_no_reason_to_keep_credit() -> Result<(), String> {
+    let direct = "import { f } from \"./m\";\nit(\"a\", () => { expect(f(0)).toBe(0); });\n";
+    for (name, imports, files) in [
+        (
+            "a library function of the same name",
+            "import { join } from \"node:path\";\n",
+            vec![(
+                "src/g.ts",
+                "import { f } from \"./m\";\nexport function join(n: number) { return f(n); }\n",
+            )],
+        ),
+        (
+            "a type of the caller's module",
+            "",
+            vec![
+                (
+                    "src/g.ts",
+                    "import { f } from \"./m\";\nexport type R = number;\nexport function g(n: number) { return f(n); }\n",
+                ),
+                (
+                    "src/r.test.ts",
+                    "import { expect, it } from \"vitest\";\nimport type { R } from \"./g\";\nit(\"r\", () => { const r: R = 1; expect(r).toBe(1); });\n",
+                ),
+            ],
+        ),
+        (
+            "a neighbour of the caller, in a module that prints",
+            "",
+            vec![
+                (
+                    "src/g.ts",
+                    "import { f } from \"./m\";\nconsole.log(f(1));\nexport function g(n: number) { return f(n); }\nexport const h = () => 1;\n",
+                ),
+                (
+                    "src/h.test.ts",
+                    "import { expect, it } from \"vitest\";\nimport { h } from \"./g\";\nit(\"h\", () => { expect(h()).toBe(1); });\n",
+                ),
+            ],
+        ),
+    ] {
+        for edit in [&FACTOR, &BLOCK] {
+            let class = class_beside(edit, &file(&format!("{imports}{direct}")), &files)
+                .map_err(|error| format!("{name}: {error}"))?;
+            if class != "weakly_exposed" {
+                return Err(format!("{name}: {class}"));
+            }
+        }
+    }
+    Ok(())
 }

@@ -12384,7 +12384,12 @@ fn classify_resolved_owner_once(
         )
         // #22003: another test may notice the edit through a caller.
         && !sources.is_some_and(|sources| {
-            unseen_change::ts_another_use_may_notice(owner, related_candidates, sources)
+            unseen_change::ts_another_use_may_notice(
+                owner,
+                related_candidates,
+                sources,
+                alias_map,
+            )
         });
     // #18978: past the boundary readers above, a changed constant's label
     // and missing-discriminator readers name the discriminating comparison
