@@ -1,0 +1,87 @@
+# rust-truth
+
+Asks a Rust project's own tests which wrong versions of a change they notice,
+and scores `ripr check` findings against the answer.
+
+It is optional calibration. `ripr check`, the editor, MCP and CI never start
+it, and it does not link the analyzer, so it cannot share the analyzer's
+opinions. It builds and runs the project's code: use it only on code you would
+run `cargo test` on.
+
+```bash
+cargo install --locked cargo-mutants --version 27.1.0
+rustup component add llvm-tools   # for --coverage
+cargo run --release --manifest-path evals/Cargo.toml -p rust-truth -- \
+  run --repo ../indexmap --base HEAD^1 --head HEAD --out /tmp/indexmap --coverage
+```
+
+`run` prints at most two cards and writes `receipt.json`. The others read
+receipts and run nothing:
+
+| Command | Answers |
+| --- | --- |
+| `score --receipt R --check C` | Which findings in `ripr check --json` output are actionable, misleading, unresolved, repeats, or about removed code? |
+| `cards --receipt R` | Which one or two gaps are confirmed, where, and which test is nearest? |
+| `run ... --overlay DIR`, then `repair --before R1 --after R2` | Does a new test close a confirmed gap, with no old test lost? |
+
+## Which wrong versions
+
+1. **The old code put back**, each hunk alone and all of them at once. Would
+   anyone notice if the change were undone?
+2. **Each mutant cargo-mutants lists for the diff.** The built text must match
+   the diff cargo-mutants printed, or the mutant is refused.
+3. **Each changed statement taken out**, when its value is unused. RIPR makes
+   claims about deleted calls and cargo-mutants has no such mutant.
+
+`--coverage` adds one fact: which changed lines no test runs.
+
+## What a verdict means
+
+| Verdict | Meaning | Counts as |
+| --- | --- | --- |
+| `caught` | A named test that passes twice on the head version fails twice with the wrong version in place, or its process aborts. | tested |
+| `missed` | Every stable test and doc test gave a result, and none failed. | gap |
+| `in_no_test_program` | The compiler reads the place, but every test program is byte-identical. | gap |
+| `not_run` (a line) | Coverage has the line and no test runs it. | gap |
+| `tests_do_not_build` | Every compiler error is in test code, for example because a test names a function that is gone. | tested |
+| `same_code`, `not_in_this_build` | Only comments or layout changed, or the code is compiled out here. | no code |
+| `no_program_difference`, `unviable`, `skipped_after_unviable`, `timeout`, `flaky`, `inconclusive`, `not_run_budget` | Nothing was settled. | nothing |
+
+Old code that is `missed` is not called a gap. It is one when the change was
+meant to alter behavior, and right when it was a refactor or a speed-up. So
+`score` counts it apart as `undone_unnoticed`, and `cards` says it in one line
+instead of spending a card on it.
+
+A caught hunk clears a line only when the hunk is that one line, because a test
+may have noticed a neighbour. `caught` covers the versions tried, not every
+possible mistake. `missed` can be a harmless version; a person still decides.
+
+## Why a green run cannot fool it
+
+- A result counts per test name. Exit status 0 with no result line is nothing.
+- A test program with the same bytes as on the head version did not contain the
+  wrong version, so it cannot report one as missed.
+- The list of tests must be the same on both versions.
+- Unit tests run first and may only answer `caught`. Every other answer needs
+  the complete set, doc tests included unless `--no-doctests` says otherwise.
+- Tests that fail or flicker on the head version are named and never counted.
+- The head version is rebuilt at the end. If its programs are not
+  byte-identical to the first build, `score` refuses the receipt.
+- The checkout you name is cloned, never edited. All writes go to `--out`.
+
+- `repair` needs a test that fails. Old code that merely stops compiling against
+  a new test closes nothing, since an empty test can do that.
+
+A receipt records the commits, tree, `Cargo.lock`, compiler, cargo-mutants
+version, package and feature selection, relevant environment, program digests,
+test counts, and the time for the cold build, the baseline and each version.
+
+Known blind spots: functions that return `Poll` or another type cargo-mutants
+cannot make up, gaps in type bounds (the programs stay byte-identical), and
+versions that hang (`timeout` settles nothing). Each test process gets 8 GiB of
+address space by default; one the system kills is `inconclusive`.
+
+Results on real and held-out pull requests are in [EVIDENCE.md](EVIDENCE.md).
+
+Linux is the only platform this was tried on. Doc-test coverage is not
+measured; a line only doc tests may run stays open.

@@ -1,0 +1,996 @@
+//! One subject: a commit pair in a disposable clone, its prepared baseline,
+//! and what its own tests do to each wrong version of the change.
+
+use crate::libtest::{self, TestResult};
+use crate::proc::{self, Finished};
+use crate::product::{self, Product, Runner, WHOLE};
+use crate::variant::{self, Kind, Variant};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+pub struct Options {
+    pub repo: PathBuf,
+    pub base: String,
+    pub head: String,
+    pub out: PathBuf,
+    pub mutants_bin: PathBuf,
+    pub packages: Vec<String>,
+    pub cargo_args: Vec<String>,
+    pub budget: Duration,
+    pub build_limit: Duration,
+    /// Address space for each test process; 0 for no limit.
+    pub memory_gb: u64,
+    pub doctests: bool,
+    pub coverage: bool,
+    pub only: Option<String>,
+    /// Extra files copied onto the head tree: a candidate repair.
+    pub overlay: Option<PathBuf>,
+}
+
+/// No test program holds a trace of the variant.
+const NO_DIFFERENCE: &str = "no_program_difference";
+
+type Roster = BTreeMap<String, Option<BTreeSet<String>>>;
+
+pub struct Session<'a> {
+    options: &'a Options,
+    root: PathBuf,
+    target: PathBuf,
+    scratch: PathBuf,
+    library_path: String,
+}
+
+/// Outcome of the tests on one variant, before it is written down.
+struct Observed {
+    verdict: &'static str,
+    detail: String,
+    noticed_by: Vec<String>,
+    tests_run: usize,
+    test_ms: u128,
+}
+
+struct Change {
+    variants: Vec<Variant>,
+    refused: Vec<Value>,
+    /// Changed lines of shipped code in the head version.
+    lines: BTreeSet<(String, usize)>,
+    /// Changed files of packages that were not selected.
+    outside: BTreeSet<String>,
+    sha256: String,
+}
+
+type Lines = BTreeSet<(String, usize)>;
+
+/// What one coverage build says about the changed lines.
+struct Reach {
+    /// Changed lines with code that no stable test runs.
+    not_run: Lines,
+    /// Lines a documentation test runs, or that could not be asked about.
+    left_open: Lines,
+    tests: BTreeMap<(String, usize), Vec<String>>,
+}
+
+/// Whether the package that holds `file` was selected. The innermost package
+/// directory owns a file; without a selection every file is in.
+fn in_selection(file: &str, owners: &[(PathBuf, String)], selected: &[String]) -> bool {
+    let owner = owners
+        .iter()
+        .filter(|(dir, _)| Path::new(file).starts_with(dir))
+        .max_by_key(|(dir, _)| dir.components().count());
+    selected.is_empty() || owner.is_some_and(|(_, name)| selected.contains(name))
+}
+
+fn io(path: &Path) -> impl Fn(std::io::Error) -> String + '_ {
+    move |e| format!("{}: {e}", path.display())
+}
+
+fn tail(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().rev().take(30).collect();
+    lines.into_iter().rev().collect::<Vec<_>>().join("\n")
+}
+
+fn first_error(text: &str) -> String {
+    text.lines()
+        .find(|line| line.starts_with("error"))
+        .unwrap_or("build failed")
+        .to_string()
+}
+
+impl<'a> Session<'a> {
+    pub fn open(options: &'a Options) -> Result<Self, String> {
+        std::fs::create_dir_all(&options.out).map_err(io(&options.out))?;
+        let out = options.out.canonicalize().map_err(io(&options.out))?;
+        let root = out.join("tree");
+        if root.exists() {
+            return Err(format!("{} exists; give a fresh --out", root.display()));
+        }
+        let scratch = out.join("scratch");
+        std::fs::create_dir_all(&scratch).map_err(io(&scratch))?;
+        let mut session = Self {
+            options,
+            target: out.join("target"),
+            root,
+            scratch,
+            library_path: String::new(),
+        };
+        let repo = options.repo.canonicalize().map_err(io(&options.repo))?;
+        let minute = Duration::from_secs(300);
+        let mut clone = Command::new("git");
+        clone
+            .args(["clone", "--quiet", "--no-checkout"])
+            .arg(&repo)
+            .arg(&session.root);
+        session.must(&mut clone, minute)?;
+        session.git(&["checkout", "--quiet", "--detach", &options.head])?;
+        // Libraries often leave Cargo.lock untracked; the caller's own choice
+        // of versions is part of the subject.
+        let lock = repo.join("Cargo.lock");
+        if lock.is_file() && !session.root.join("Cargo.lock").exists() {
+            std::fs::copy(&lock, session.root.join("Cargo.lock")).map_err(io(&lock))?;
+        }
+        if let Some(overlay) = &options.overlay {
+            let mut copy = Command::new("cp");
+            copy.arg("-R").arg(overlay.join(".")).arg(&session.root);
+            session.must(&mut copy, minute)?;
+        }
+        let mut sysroot = Command::new("rustc");
+        sysroot
+            .args(["--print", "sysroot"])
+            .current_dir(&session.root);
+        let sysroot = session.must(&mut sysroot, minute)?;
+        session.library_path = format!(
+            "{0}/debug:{0}/debug/deps:{1}/lib",
+            session.target.display(),
+            sysroot.stdout.trim()
+        );
+        Ok(session)
+    }
+
+    fn must(&self, command: &mut Command, limit: Duration) -> Result<Finished, String> {
+        let done = proc::run(command, &self.scratch, limit)?;
+        if done.success() {
+            return Ok(done);
+        }
+        Err(format!("{command:?} failed:\n{}", tail(&done.stderr)))
+    }
+
+    fn git(&self, args: &[&str]) -> Result<String, String> {
+        let mut command = Command::new("git");
+        command.arg("-C").arg(&self.root).args(args);
+        self.must(&mut command, Duration::from_secs(300))
+            .map(|done| done.stdout)
+    }
+
+    fn selection(&self) -> Vec<String> {
+        let packages = self.options.packages.iter();
+        packages
+            .flat_map(|p| ["--package".to_string(), p.clone()])
+            .chain(self.options.cargo_args.iter().cloned())
+            .collect()
+    }
+
+    fn cargo_test(&self, extra: &[&str]) -> Command {
+        self.cargo_test_with(extra, &[])
+    }
+
+    /// A lint is no test: with warnings as errors, an edit that leaves a name
+    /// unused would look as if it could not be tried. The cap applies to the
+    /// head version too.
+    fn cargo_test_with(&self, extra: &[&str], flags: &[&str]) -> Command {
+        let mut command = Command::new("cargo");
+        let flags = [&["--cap-lints=warn"][..], flags].concat();
+        match std::env::var("RUSTFLAGS") {
+            Ok(own) => {
+                command.env("RUSTFLAGS", format!("{own} {}", flags.join(" ")));
+            }
+            Err(_) => {
+                command.arg("--config");
+                command.arg(format!("build.rustflags={flags:?}"));
+            }
+        }
+        command
+            .arg("test")
+            .args(extra)
+            .args(self.selection())
+            .current_dir(&self.root)
+            .env("CARGO_TARGET_DIR", &self.target)
+            .env("CARGO_PROFILE_DEV_DEBUG", "0")
+            .env("CARGO_PROFILE_TEST_DEBUG", "0")
+            .env("CARGO_TERM_COLOR", "never");
+        command
+    }
+
+    fn build(&self, extra: &[&str]) -> Result<(Finished, Vec<Product>), String> {
+        let mut args = vec!["--no-run", "--message-format=json"];
+        args.extend(extra);
+        let done = proc::run(
+            &mut self.cargo_test(&args),
+            &self.scratch,
+            self.options.build_limit,
+        )?;
+        let products = if done.success() {
+            product::from_messages(&done.stdout, &self.root)?
+        } else {
+            Vec::new()
+        };
+        Ok((done, products))
+    }
+
+    fn runner(&self) -> Runner<'_> {
+        Runner {
+            library_path: self.library_path.clone(),
+            scratch: &self.scratch,
+            memory_gb: self.options.memory_gb,
+        }
+    }
+
+    fn doctests(&self) -> Result<Finished, String> {
+        proc::run(
+            &mut self.cargo_test(&["--doc"]),
+            &self.scratch,
+            self.options.build_limit,
+        )
+    }
+
+    /// Tests that pass on the head version twice. Anything else is named and
+    /// can never count as noticing a variant.
+    fn baseline(
+        &self,
+        products: &[Product],
+    ) -> Result<(Roster, Roster, Vec<Value>, Duration), String> {
+        let limit = Duration::from_secs(600);
+        let runner = self.runner();
+        let (mut listed, mut stable) = (Roster::new(), Roster::new());
+        let mut unstable = Vec::new();
+        let mut slowest = Duration::ZERO;
+        for product in products.iter().filter(|p| p.is_test) {
+            let names = runner.list(product, Duration::from_secs(60))?;
+            let is_listed = names.is_some();
+            let expected: BTreeSet<String> = match &names {
+                Some(names) => names.iter().cloned().collect(),
+                None => BTreeSet::from([WHOLE.to_string()]),
+            };
+            let mut passing = expected.clone();
+            for _ in 0..2 {
+                let run = runner.run(product, None, limit, None)?;
+                slowest = slowest.max(run.elapsed);
+                let results = product::results_of(&run, is_listed);
+                passing.retain(|name| results.get(name) == Some(&TestResult::Passed));
+            }
+            for name in expected.difference(&passing) {
+                unstable.push(json!(format!("{} {name}", product.label)));
+            }
+            listed.insert(
+                product.label.clone(),
+                names.map(|n| n.into_iter().collect()),
+            );
+            stable.insert(product.label.clone(), Some(passing));
+        }
+        Ok((listed, stable, unstable, slowest))
+    }
+
+    /// Runs every executable whose bytes changed, or every one when a
+    /// program that tests may start changed.
+    fn observe(
+        &self,
+        products: &[Product],
+        before: &BTreeMap<String, String>,
+        listed: &Roster,
+        stable: &Roster,
+        limit: Duration,
+    ) -> Result<Observed, String> {
+        let runner = self.runner();
+        let changed = |p: &Product| before.get(&p.label) != Some(&p.sha256);
+        let program_changed = products
+            .iter()
+            .any(|p| !p.is_test && p.label.contains(":bin:") && changed(p));
+        let mut seen = Observed {
+            verdict: "missed",
+            detail: String::new(),
+            noticed_by: Vec::new(),
+            tests_run: 0,
+            test_ms: 0,
+        };
+        let stop = |mut seen: Observed, verdict, detail: String| {
+            seen.verdict = verdict;
+            seen.detail = detail;
+            Ok(seen)
+        };
+        for product in products.iter().filter(|p| p.is_test) {
+            if !changed(product) && !program_changed {
+                continue;
+            }
+            let Some(Some(expected)) = stable.get(&product.label) else {
+                return stop(
+                    seen,
+                    "inconclusive",
+                    format!("new target {}", product.label),
+                );
+            };
+            let names = runner.list(product, Duration::from_secs(60))?;
+            let is_listed = names.is_some();
+            let names: Option<BTreeSet<String>> = names.map(|n| n.into_iter().collect());
+            if listed.get(&product.label) != Some(&names) {
+                return stop(
+                    seen,
+                    "inconclusive",
+                    format!("{} lists other tests", product.label),
+                );
+            }
+            let run = runner.run(product, None, limit, None)?;
+            seen.test_ms += run.elapsed.as_millis();
+            let results = product::results_of(&run, is_listed);
+            let failed: Vec<&String> = expected
+                .iter()
+                .filter(|name| results.get(*name) == Some(&TestResult::Failed))
+                .collect();
+            seen.tests_run += expected.iter().filter(|n| results.contains_key(*n)).count();
+            for name in &failed {
+                let only = is_listed.then_some(name.as_str());
+                let again = runner.run(product, only, limit, None)?;
+                seen.test_ms += again.elapsed.as_millis();
+                let again = product::results_of(&again, is_listed);
+                if again.get(*name) == Some(&TestResult::Failed) {
+                    seen.noticed_by.push(format!("{} {name}", product.label));
+                    break;
+                }
+            }
+            if !seen.noticed_by.is_empty() {
+                return stop(seen, "caught", format!("{} tests failed", failed.len()));
+            }
+            if run.stopped_by_system() {
+                return stop(
+                    seen,
+                    "inconclusive",
+                    "the system ended the test process".to_string(),
+                );
+            }
+            if !failed.is_empty() {
+                return stop(seen, "flaky", format!("{} failed once only", failed[0]));
+            }
+            if run.timed_out() {
+                return stop(seen, "timeout", product.label.clone());
+            }
+            let silent = expected.iter().filter(|n| !results.contains_key(*n));
+            let silent: Vec<&String> = silent.collect();
+            if !silent.is_empty() {
+                // An abort takes the whole process with it. Name the test
+                // that does so alone.
+                for name in silent.iter().take(200) {
+                    let alone = runner.run(product, Some(name), limit, None)?;
+                    seen.test_ms += alone.elapsed.as_millis();
+                    if !alone.success() && !alone.timed_out() && !alone.stopped_by_system() {
+                        seen.noticed_by.push(format!("{} {name}", product.label));
+                        return stop(seen, "caught", "the test process aborted".to_string());
+                    }
+                }
+                let detail = format!("{} tests gave no result", silent.len());
+                return stop(seen, "inconclusive", detail);
+            }
+        }
+        Ok(seen)
+    }
+
+    /// Directory and name of each workspace package, relative to the root.
+    fn package_dirs(&self) -> Result<Vec<(PathBuf, String)>, String> {
+        let mut ask = Command::new("cargo");
+        ask.args(["metadata", "--no-deps", "--format-version", "1"])
+            .current_dir(&self.root);
+        let done = self.must(&mut ask, Duration::from_secs(120))?;
+        let metadata: Value =
+            serde_json::from_str(&done.stdout).map_err(|e| format!("cargo metadata: {e}"))?;
+        let packages = metadata["packages"].as_array().into_iter().flatten();
+        Ok(packages
+            .filter_map(|package| {
+                let manifest = Path::new(package["manifest_path"].as_str()?);
+                let dir = manifest.parent()?.strip_prefix(&self.root).ok()?;
+                Some((dir.to_path_buf(), package["name"].as_str()?.to_string()))
+            })
+            .collect())
+    }
+
+    fn variants(&self) -> Result<Change, String> {
+        let (base, head) = (&self.options.base, &self.options.head);
+        let common = ["diff", "--no-color", "--no-ext-diff", "--no-renames"];
+        let range = [base.as_str(), head.as_str(), "--", "*.rs"];
+        let zero = self.git(&[&common[..], &["-U0"], &range[..]].concat())?;
+        let full = self.git(&[&common[..], &range[..]].concat())?;
+        let mut variants = Vec::new();
+        let mut refused = Vec::new();
+        let mut sources: BTreeMap<String, String> = BTreeMap::new();
+        let mut lines: BTreeSet<(String, usize)> = BTreeSet::new();
+        let mut undo = Vec::new();
+        let owners = self.package_dirs()?;
+        let mut outside = BTreeSet::new();
+        for hunk in variant::parse_hunks(&zero)? {
+            if variant::is_support_path(&hunk.file) {
+                continue;
+            }
+            if !in_selection(&hunk.file, &owners, &self.options.packages) {
+                outside.insert(hunk.file);
+                continue;
+            }
+            let path = self.root.join(&hunk.file);
+            let source = std::fs::read_to_string(&path).map_err(io(&path))?;
+            let at = hunk.new_start.max(1);
+            let tests = variant::test_ranges(&source);
+            let in_tests = |line: &usize| tests.iter().any(|(a, b)| (*a..=*b).contains(line));
+            if !in_tests(&at) {
+                variants.push(variant::revert(&source, &hunk)?);
+                let changed: Vec<usize> = (at..at + hunk.new_lines.len())
+                    .filter(|line| !in_tests(line))
+                    .collect();
+                variants.extend(variant::deletions(&hunk.file, &source, &changed));
+                undo.push(hunk.clone());
+                lines.extend(changed.into_iter().map(|line| (hunk.file.clone(), line)));
+            }
+            sources.insert(hunk.file.clone(), source);
+        }
+        if undo.len() > 1 {
+            variants.extend(variant::revert_all(&sources, &undo)?);
+        }
+        if !variants.is_empty() {
+            let diff = self.scratch.join("change.diff");
+            std::fs::write(&diff, full.as_bytes()).map_err(io(&diff))?;
+            let mut list = Command::new(&self.options.mutants_bin);
+            list.args(["mutants", "--list", "--json", "--no-shuffle", "--in-diff"])
+                .arg(&diff)
+                .current_dir(&self.root);
+            for package in &self.options.packages {
+                list.args(["--package", package]);
+            }
+            let listed = self.must(&mut list, Duration::from_secs(120))?;
+            // cargo-mutants prints nothing at all for an empty selection.
+            let text = listed.stdout.trim();
+            let records: Vec<Value> = if text.is_empty() {
+                Vec::new()
+            } else {
+                serde_json::from_str(text).map_err(|e| format!("cargo mutants --list: {e}"))?
+            };
+            for record in &records {
+                let file = record["file"].as_str().unwrap_or_default();
+                let made = sources
+                    .get(file)
+                    .ok_or_else(|| format!("{file}: not in the diff"))
+                    .and_then(|source| variant::from_mutant(source, record));
+                match made {
+                    // cargo-mutants also lists the unchanged lines around a hunk.
+                    Ok(v)
+                        if !(v.first_line..=v.last_line)
+                            .any(|line| lines.contains(&(v.file.clone(), line))) =>
+                    {
+                        refused.push(json!({"name": v.name, "why": "on an unchanged line"}));
+                    }
+                    Ok(variant) => variants.push(variant),
+                    Err(why) => refused.push(json!({"name": record["name"], "why": why})),
+                }
+            }
+        }
+        let variants = variant::in_order(variants);
+        Ok(Change {
+            variants,
+            refused,
+            lines,
+            outside,
+            sha256: product::sha256(full.as_bytes()),
+        })
+    }
+
+    /// Which changed lines the tests run, and up to three tests for each of
+    /// `wanted`. It explains answers; it never decides which tests to run.
+    fn reach(
+        &self,
+        changed: &Lines,
+        wanted: &Lines,
+        stable: &Roster,
+        doc_roster: &BTreeSet<String>,
+    ) -> Result<Reach, String> {
+        let mut libdir = Command::new("rustc");
+        libdir
+            .args(["--print", "target-libdir"])
+            .current_dir(&self.root);
+        let libdir = self.must(&mut libdir, Duration::from_secs(60))?;
+        let tools = Path::new(libdir.stdout.trim()).with_file_name("bin");
+        let (profdata, cov) = (tools.join("llvm-profdata"), tools.join("llvm-cov"));
+        if !profdata.is_file() || !cov.is_file() {
+            return Err("llvm-tools is not installed for this toolchain".to_string());
+        }
+        let raw = self.scratch.join("raw");
+        let mut build = self.cargo_test_with(
+            &["--no-run", "--message-format=json"],
+            &["-Cinstrument-coverage"],
+        );
+        build
+            .env(
+                "CARGO_TARGET_DIR",
+                self.target.with_file_name("target-coverage"),
+            )
+            .env("LLVM_PROFILE_FILE", self.scratch.join("build-%p.profraw"));
+        let built = self.must(&mut build, self.options.build_limit)?;
+        let products = product::from_messages(&built.stdout, &self.root)?;
+        let programs: Vec<&Product> = products.iter().filter(|p| !p.is_test).collect();
+        let merged = self.scratch.join("one.profdata");
+        let files: BTreeSet<&String> = changed.iter().map(|(file, _)| file).collect();
+        // Counts per line, from this test program and the programs it starts.
+        let lines_of = |product: &Product, only: Option<&str>| -> Result<_, String> {
+            let _ = std::fs::remove_dir_all(&raw);
+            std::fs::create_dir_all(&raw).map_err(io(&raw))?;
+            let pattern = raw.join("%p-%m.profraw");
+            let env = Some(("LLVM_PROFILE_FILE", pattern.as_path()));
+            self.runner()
+                .run(product, only, Duration::from_secs(300), env)?;
+            let mut merge = Command::new(&profdata);
+            merge.args(["merge", "-sparse", "--failure-mode=all", "-o"]);
+            merge.arg(&merged).arg(&raw);
+            self.must(&mut merge, Duration::from_secs(120))?;
+            let mut export = Command::new(&cov);
+            export
+                .args(["export", "-format=lcov", "-instr-profile"])
+                .arg(&merged)
+                .arg(&product.path);
+            for program in &programs {
+                export.arg("-object").arg(&program.path);
+            }
+            export
+                .arg("-sources")
+                .args(files.iter().map(|file| self.root.join(file)));
+            let lcov = self.must(&mut export, Duration::from_secs(120))?;
+            Ok(crate::coverage::counts(&lcov.stdout, &self.root))
+        };
+        let mut counts: BTreeMap<(String, usize), bool> = BTreeMap::new();
+        let mut tests: BTreeMap<(String, usize), Vec<String>> = BTreeMap::new();
+        for product in products.iter().filter(|p| p.is_test) {
+            let Some(Some(names)) = stable.get(&product.label) else {
+                continue;
+            };
+            let mut open = Lines::new();
+            // A program without any workspace code has no coverage map.
+            let all = match lines_of(product, None) {
+                Err(why) if why.contains("no coverage data found") => continue,
+                all => all?,
+            };
+            for (line, ran) in all {
+                if ran && wanted.contains(&line) {
+                    open.insert(line.clone());
+                }
+                *counts.entry(line).or_default() |= ran;
+            }
+            let started = Instant::now();
+            for name in names.iter().filter(|name| *name != WHOLE) {
+                if open.is_empty() || started.elapsed() > Duration::from_secs(60) {
+                    break;
+                }
+                for (line, _) in lines_of(product, Some(name))?.into_iter().filter(|l| l.1) {
+                    if open.contains(&line) {
+                        let found = tests.entry(line.clone()).or_default();
+                        found.push(format!("{} {name}", product.label));
+                        if found.len() >= 3 {
+                            open.remove(&line);
+                        }
+                    }
+                }
+            }
+            for line in open {
+                let found = tests.entry(line).or_default();
+                if found.is_empty() {
+                    found.push(format!("{} (test not singled out)", product.label));
+                }
+            }
+        }
+        let mut not_run: Lines = changed
+            .iter()
+            .filter(|line| counts.get(*line) == Some(&false))
+            .cloned()
+            .collect();
+        let left_open = if doc_roster.is_empty() || not_run.is_empty() {
+            Lines::new()
+        } else {
+            self.run_by_doctests(&not_run, doc_roster)?
+        };
+        not_run.retain(|line| !left_open.contains(line));
+        Ok(Reach {
+            not_run,
+            left_open,
+            tests,
+        })
+    }
+
+    /// Lines of `asked` that a documentation test may run. Coverage cannot
+    /// see those tests, so each statement gets an alarm and they run once
+    /// more. A block of lines without any alarm stays open, and so does every
+    /// line of a file in which an alarm went off or did not compile.
+    fn run_by_doctests(&self, asked: &Lines, doc: &BTreeSet<String>) -> Result<Lines, String> {
+        let files: BTreeSet<&String> = asked.iter().map(|(file, _)| file).collect();
+        let mut open = Lines::new();
+        for file in files {
+            let lines: Vec<usize> = asked
+                .iter()
+                .filter(|(f, _)| f == file)
+                .map(|(_, line)| *line)
+                .collect();
+            let path = self.root.join(file);
+            let original = std::fs::read_to_string(&path).map_err(io(&path))?;
+            let (source, alarmed) = variant::with_alarms(&original, &lines);
+            std::fs::write(&path, source).map_err(io(&path))?;
+            let done = self.doctests();
+            std::fs::write(&path, &original).map_err(io(&path))?;
+            let done = done?;
+            let results = libtest::parse_doc_results(&done.stdout);
+            let quiet = doc
+                .iter()
+                .all(|name| results.get(name) == Some(&TestResult::Passed));
+            let unasked = if quiet {
+                crate::coverage::unmarked_blocks(&lines, &alarmed)
+            } else {
+                lines
+            };
+            open.extend(unasked.into_iter().map(|line| (file.clone(), line)));
+        }
+        Ok(open)
+    }
+
+    pub fn run(&self) -> Result<Value, String> {
+        let options = self.options;
+        let started = Instant::now();
+        let ask = |program: &str, args: &[&str]| -> Result<String, String> {
+            let mut command = Command::new(program);
+            command.args(args).current_dir(&self.root);
+            self.must(&mut command, Duration::from_secs(60))
+                .map(|done| done.stdout.trim().to_string())
+        };
+        let Change {
+            variants,
+            refused,
+            lines: changed_lines,
+            outside,
+            sha256: diff_sha,
+        } = self.variants()?;
+        let (built, products) = self.build(&[])?;
+        if !built.success() {
+            return Err(format!(
+                "the head version does not build:\n{}",
+                tail(&built.stderr)
+            ));
+        }
+        let before = product::digests(&products);
+        let lock_path = self.root.join("Cargo.lock");
+        let lock = product::sha256_file(&lock_path)?;
+        let baseline_started = Instant::now();
+        let (listed, stable, unstable, slowest) = self.baseline(&products)?;
+        let roster: usize = stable.values().flatten().map(BTreeSet::len).sum();
+        if roster == 0 {
+            return Err("no test passes on the head version; nothing could notice".to_string());
+        }
+        let doc_before = if options.doctests {
+            let done = self.doctests()?;
+            // `cargo test --doc` refuses a package without a library.
+            (!done.stderr.contains("no library targets found")).then_some(done)
+        } else {
+            None
+        };
+        let doc_roster: BTreeSet<String> = doc_before
+            .iter()
+            .flat_map(|done| libtest::parse_doc_results(&done.stdout))
+            .filter(|(_, result)| *result == TestResult::Passed)
+            .map(|(name, _)| name)
+            .collect();
+        let baseline_ms = baseline_started.elapsed().as_millis();
+        let limit = (slowest * 3).max(Duration::from_secs(20));
+
+        let mut rows = Vec::new();
+        let mut hopeless: BTreeMap<(String, usize), usize> = BTreeMap::new();
+        let loop_started = Instant::now();
+        for variant in &variants {
+            if options
+                .only
+                .as_ref()
+                .is_some_and(|o| !variant.name.contains(o))
+            {
+                continue;
+            }
+            // Not the whole file: a repair may add tests elsewhere in it.
+            let place: Vec<&str> = variant
+                .source
+                .lines()
+                .skip(variant.first_line.saturating_sub(1))
+                .take(variant.last_line + 1 - variant.first_line)
+                .collect();
+            let id = product::sha256(
+                format!("{}\0{}\0{}", variant.file, variant.name, place.join("\n")).as_bytes(),
+            );
+            let mut row = json!({
+                "id": id.get(..16), "kind": variant.kind.as_str(), "name": variant.name,
+                "file": variant.file, "first_line": variant.first_line,
+                "last_line": variant.last_line,
+            });
+            if loop_started.elapsed() > options.budget {
+                row["verdict"] = json!("not_run_budget");
+                rows.push(row);
+                continue;
+            }
+            // cargo-mutants guesses return values. When three guesses for one
+            // body do not compile, the rest seldom do.
+            let body = (variant.file.clone(), variant.first_line);
+            if variant.kind == Kind::Body && hopeless.get(&body).is_some_and(|n| *n >= 3) {
+                row["verdict"] = json!("skipped_after_unviable");
+                rows.push(row);
+                continue;
+            }
+            let mut originals = Vec::new();
+            let mut same = true;
+            let first = (&variant.file, &variant.source);
+            let files = || std::iter::once(first).chain(variant.others.iter().map(|(a, b)| (a, b)));
+            for (file, source) in files() {
+                let path = self.root.join(file);
+                let original = std::fs::read_to_string(&path).map_err(io(&path))?;
+                same &= variant::same_code(&original, source);
+                originals.push((path, original));
+            }
+            if same {
+                row["verdict"] = json!("same_code");
+                rows.push(row);
+                continue;
+            }
+            for ((path, _), (_, source)) in originals.iter().zip(files()) {
+                std::fs::write(path, source).map_err(io(path))?;
+            }
+            let mut made = self.judge(&before, &listed, &stable, &doc_roster, limit, &mut row);
+            if let (Ok(()), Some(probe), Some((path, _))) =
+                (&made, &variant.probe, originals.first())
+                && row["verdict"] == NO_DIFFERENCE
+            {
+                std::fs::write(path, probe).map_err(io(path))?;
+                made = self.build(&[]).map(|(built, _)| {
+                    if built.success() {
+                        row["verdict"] = json!("not_in_this_build");
+                    } else if crate::coverage::diagnostics(&built.stdout).contains(variant::UNKNOWN)
+                    {
+                        row["verdict"] = json!("in_no_test_program");
+                    }
+                });
+            }
+            for (path, original) in &originals {
+                std::fs::write(path, original).map_err(io(path))?;
+            }
+            made?;
+            if variant.kind == Kind::Body && row["verdict"] == "unviable" {
+                *hopeless.entry(body).or_default() += 1;
+            }
+            rows.push(row);
+        }
+        let loop_ms = loop_started.elapsed().as_millis();
+
+        // The head version must come back, or the rows cannot be compared.
+        let (_, after) = self.build(&[])?;
+        let after = product::digests(&after);
+        let moved: Vec<&String> = before
+            .iter()
+            .filter(|(label, sha)| after.get(*label) != Some(sha))
+            .map(|(label, _)| label)
+            .collect();
+        let restored = moved.is_empty()
+            && after.len() == before.len()
+            && product::sha256_file(&lock_path)? == lock;
+        let span = |row: &Value| {
+            let line = |key: &str| row[key].as_u64().and_then(|n| usize::try_from(n).ok());
+            let file = row["file"].as_str().unwrap_or_default().to_string();
+            let first = line("first_line").unwrap_or(0);
+            let last = line("last_line").unwrap_or(first);
+            (first..=last).map(move |line| (file.clone(), line))
+        };
+        let missed = |row: &Value| row["verdict"] == "missed";
+        let wanted: Lines = rows.iter().filter(|r| missed(r)).flat_map(span).collect();
+        let mut coverage = json!({"state": "not_requested"});
+        let mut lines = json!([]);
+        if options.coverage && !changed_lines.is_empty() {
+            let coverage_started = Instant::now();
+            match self.reach(&changed_lines, &wanted, &stable, &doc_roster) {
+                Ok(reach) => {
+                    for row in rows.iter_mut().filter(|row| missed(row)) {
+                        let tests: BTreeSet<&String> = span(row)
+                            .filter_map(|line| reach.tests.get(&line))
+                            .flatten()
+                            .collect();
+                        row["reached_by"] = json!(tests.into_iter().take(5).collect::<Vec<_>>());
+                    }
+                    let state = |line: &(String, usize), state: &str| json!({"file": line.0, "line": line.1, "state": state});
+                    let open = reach.left_open.iter().map(|l| state(l, "maybe_doctest"));
+                    let not_run = reach.not_run.iter().map(|l| state(l, "not_run"));
+                    lines = not_run.chain(open).collect();
+                    let ms = coverage_started.elapsed().as_millis();
+                    coverage = json!({"state": "measured", "ms": u64::try_from(ms).ok()});
+                }
+                Err(why) => coverage = json!({"state": "unavailable", "why": why}),
+            }
+        }
+        let env: BTreeMap<String, String> = std::env::vars()
+            .filter(|(key, _)| {
+                matches!(
+                    key.as_str(),
+                    "RUSTFLAGS" | "RUSTUP_TOOLCHAIN" | "CARGO_BUILD_TARGET"
+                )
+            })
+            .collect();
+        let mut mutants_version = Command::new(&options.mutants_bin);
+        mutants_version.args(["mutants", "--version"]);
+        Ok(json!({
+            "schema": "rust-truth/1",
+            "subject": {
+                "head": self.git(&["rev-parse", "HEAD"])?.trim(),
+                "base": self.git(&["rev-parse", &format!("{}^{{commit}}", options.base)])?.trim(),
+                "tree": self.git(&["rev-parse", "HEAD^{tree}"])?.trim(),
+                "diff_sha256": diff_sha, "cargo_lock_sha256": lock,
+                "overlay": options.overlay,
+            },
+            "build": {
+                "rustc": ask("rustc", &["-vV"])?, "cargo": ask("cargo", &["-V"])?,
+                "cargo_mutants": self.must(&mut mutants_version, Duration::from_secs(60))?
+                    .stdout.trim(),
+                "selection": self.selection(), "profile": "test, debug info off, lints capped at warn",
+                "environment": env, "products": before,
+            },
+            "tests": {
+                "stable": roster, "stable_doctests": doc_roster.len(),
+                "doctests": if options.doctests { "included" } else { "left out" },
+                "unstable_or_failing_at_head": unstable,
+                "by_target": stable.iter().map(|(label, names)| {
+                    (label.clone(), names.as_ref().map_or(0, BTreeSet::len))
+                }).collect::<BTreeMap<_, _>>(),
+                "roster_sha256": product::sha256(format!("{stable:?}{doc_roster:?}").as_bytes()),
+                "memory_limit_gb": options.memory_gb,
+                "limit_ms": u64::try_from(limit.as_millis()).ok(),
+            },
+            "restored": restored, "products_not_restored": moved,
+            "coverage": coverage,
+            "changed_lines": changed_lines.len(),
+            "changed_files_outside_selection": outside,
+            "lines_not_run": lines,
+            "refused_mutants": refused,
+            "variants": rows,
+            "timing_ms": {
+                "cold_build": u64::try_from(built.elapsed.as_millis()).ok(),
+                "baseline": u64::try_from(baseline_ms).ok(),
+                "variants": u64::try_from(loop_ms).ok(),
+                "total": u64::try_from(started.elapsed().as_millis()).ok(),
+            },
+        }))
+    }
+
+    /// Whether a compiler error points into test code of the current tree.
+    fn is_test_code(&self, (file, line): &(String, usize)) -> bool {
+        variant::is_support_path(file)
+            || std::fs::read_to_string(self.root.join(file)).is_ok_and(|source| {
+                variant::test_ranges(&source)
+                    .iter()
+                    .any(|(first, last)| (first..=last).contains(&line))
+            })
+    }
+
+    fn judge(
+        &self,
+        before: &BTreeMap<String, String>,
+        listed: &Roster,
+        stable: &Roster,
+        doc_roster: &BTreeSet<String>,
+        limit: Duration,
+        row: &mut Value,
+    ) -> Result<(), String> {
+        let mut build_ms = 0;
+        let mut test_ms = 0;
+        let mut tests_run = 0;
+        let mut verdict = "missed";
+        let mut detail = String::new();
+        let mut noticed = Vec::new();
+        // Unit tests alone settle most variants, but only as "caught": every
+        // other answer needs the complete roster.
+        let has_lib = before
+            .keys()
+            .any(|label| label.contains("lib:") && label.ends_with(":test"));
+        let more = before
+            .keys()
+            .filter(|label| label.ends_with(":test"))
+            .count()
+            > 1;
+        let stages: &[&[&str]] = if has_lib && more {
+            &[&["--lib"], &[]]
+        } else {
+            &[&[]]
+        };
+        let mut changed = Vec::new();
+        for (index, stage) in stages.iter().enumerate() {
+            let last = index + 1 == stages.len();
+            let (built, products) = self.build(stage)?;
+            build_ms += built.elapsed.as_millis();
+            if built.timed_out() {
+                (verdict, detail) = ("inconclusive", "build ran out of time".to_string());
+                break;
+            }
+            if !built.success() {
+                let diagnostics = crate::coverage::diagnostics(&built.stdout);
+                let text = if diagnostics.is_empty() {
+                    built.stderr
+                } else {
+                    diagnostics
+                };
+                let places = crate::coverage::error_places(&built.stdout);
+                verdict = if !places.is_empty() && places.iter().all(|p| self.is_test_code(p)) {
+                    "tests_do_not_build"
+                } else {
+                    "unviable"
+                };
+                detail = first_error(&text);
+                break;
+            }
+            changed = products
+                .iter()
+                .filter(|p| before.get(&p.label) != Some(&p.sha256))
+                .map(|p| p.label.clone())
+                .collect();
+            if changed.is_empty() {
+                (verdict, detail) = (
+                    NO_DIFFERENCE,
+                    "every test program is byte-identical to the head version".to_string(),
+                );
+                continue;
+            }
+            let seen = self.observe(&products, before, listed, stable, limit)?;
+            test_ms += seen.test_ms;
+            tests_run += seen.tests_run;
+            (verdict, detail, noticed) = (seen.verdict, seen.detail, seen.noticed_by);
+            if matches!(verdict, "caught" | "timeout") || (last && verdict != "missed") {
+                break;
+            }
+        }
+        // Documentation tests link the library afresh, so they can notice code
+        // that no test program holds.
+        if matches!(verdict, "missed" | NO_DIFFERENCE) && !doc_roster.is_empty() {
+            let done = self.doctests()?;
+            test_ms += done.elapsed.as_millis();
+            let results = libtest::parse_doc_results(&done.stdout);
+            tests_run += doc_roster
+                .iter()
+                .filter(|n| results.contains_key(*n))
+                .count();
+            let failed = doc_roster
+                .iter()
+                .find(|name| results.get(*name) == Some(&TestResult::Failed));
+            if let Some(name) = failed {
+                verdict = "caught";
+                detail = "a documentation test failed".to_string();
+                noticed.push(format!("doc {name}"));
+            } else if let Some(name) = doc_roster.iter().find(|n| !results.contains_key(*n)) {
+                (verdict, detail) = ("inconclusive", format!("no result for doc test {name}"));
+            }
+        }
+        row["verdict"] = json!(verdict);
+        row["detail"] = json!(detail);
+        row["noticed_by"] = json!(noticed);
+        row["changed_products"] = json!(changed);
+        row["tests_run"] = json!(tests_run);
+        row["build_ms"] = json!(u64::try_from(build_ms).ok());
+        row["test_ms"] = json!(u64::try_from(test_ms).ok());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_belongs_to_its_innermost_package() {
+        let owners = [
+            (PathBuf::new(), "root".to_string()),
+            (PathBuf::from("a"), "a".to_string()),
+        ];
+        let root = ["root".to_string()];
+        assert!(in_selection("src/x.rs", &owners, &root));
+        assert!(!in_selection("a/src/x.rs", &owners, &root));
+        assert!(in_selection("a/src/x.rs", &owners, &["a".to_string()]));
+        assert!(!in_selection("ab/src/x.rs", &owners, &["a".to_string()]));
+        assert!(in_selection("a/src/x.rs", &owners, &[]));
+    }
+}
