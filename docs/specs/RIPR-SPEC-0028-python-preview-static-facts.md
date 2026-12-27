@@ -3327,6 +3327,8 @@ before:
   name bound neither in the module nor earlier in the test, by an assignment,
   loop or `with` of the call's own block or one around it. A name that the test
   deletes, or binds with `except ... as`, does not count.
+  A name that the test binds only later is not bound there, although the module
+  binds it too, and a `with` of several items binds its names in its own block.
 
 The names that a helper's kept bindings leave in the test are read with the
 rest of its bindings: `first = f(n)` and `assert f(n) == first` compare the
