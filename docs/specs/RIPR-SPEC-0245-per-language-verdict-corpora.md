@@ -222,10 +222,12 @@ does not: a gap that becomes `limited` is still an acceptable row, so a bless
 can absorb it.
 `useful_findings_from_real_pull_requests_are_still_reported` therefore fails
 when one of the 12 lines has no finding or reads only `exposed`, and when one
-of the eight that ripr reads as a gap stops being one. The three Python lines
-are parts of one condition. ripr reports that condition once, on its first
-line, so their cases share that finding and that anchor. The wrong `exposed`
-one is a known-false entry until #21242 is fixed.
+of the eight that ripr classes as a gap loses that class. Seven of the eight
+must also stay free of a named static limit, which would make the row
+`limited`; `real-list-difference-negative-zero` has one today. The three Python
+lines are parts of one condition. ripr reports that condition once, on its
+first line, so their cases share that finding and that anchor. The wrong
+`exposed` one is a known-false entry until #21242 is fixed.
 
 ## Required Evidence
 

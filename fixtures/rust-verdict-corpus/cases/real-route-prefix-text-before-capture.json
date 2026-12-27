@@ -32,7 +32,7 @@
       "limited"
     ]
   },
-  "reasoning": "Every test with text before the capture uses a path that has the same text, so accepting any text there passes.",
+  "reasoning": "Every test that reaches the comparison with text before the capture uses a path that has the same text, so accepting any text there passes.",
   "labeling_observation": {
     "ripr_commit": "7746df14",
     "full_checkout_verdict": "gap",

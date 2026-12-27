@@ -7,7 +7,9 @@
 //! (`fixtures/{rust,python,typescript}-verdict-corpus/cases/real-*.json`),
 //! where a real test run shows that the wrong change passes. The corpus also
 //! accepts a "cannot tell" answer; this test is stricter for the eight findings
-//! that ripr reads as `weakly_exposed` or `reachable_unrevealed`.
+//! that ripr reads as `weakly_exposed` or `reachable_unrevealed`. Seven of them
+//! must also stay free of a named static limit, which would make them read
+//! "cannot tell" too.
 
 #![cfg(all(feature = "lang-python", feature = "lang-typescript"))]
 
@@ -22,6 +24,8 @@ use std::path::{Path, PathBuf};
 enum Must {
     /// Report it as a gap: reached, and nothing checks the changed value.
     ReportGap,
+    /// The same, but the finding may name a static limit, as it does today.
+    ReportGapWithLimit,
     /// Report it, and not as noticed by a test. ripr finds no test that
     /// reaches these owners, so the class may improve but not disappear.
     Report,
@@ -127,12 +131,15 @@ const CASES: [Case; 12] = [
         "src/saved.ts",
         "return Promise.reject(error)",
     ),
-    typescript(
-        "real-list-difference-negative-zero",
-        "authored-ts-real-list-difference",
-        "src/inOneListBy.ts",
-        "result.push(positiveZero(entry.value));",
-    ),
+    Case {
+        must: Must::ReportGapWithLimit,
+        ..typescript(
+            "real-list-difference-negative-zero",
+            "authored-ts-real-list-difference",
+            "src/inOneListBy.ts",
+            "result.push(positiveZero(entry.value));",
+        )
+    },
 ];
 
 fn read(path: &Path) -> Result<String, String> {
@@ -209,8 +216,11 @@ fn apply(root: &Path, diff: &str, file: &str) -> Result<Vec<(usize, String)>, St
     Ok(added)
 }
 
-/// The class of each finding on each added line that reads `case.line`.
-fn classes(case: &Case) -> Result<Vec<Vec<ExposureClass>>, String> {
+/// A finding's class, and whether the finding names a static limit.
+type Found = (ExposureClass, bool);
+
+/// The findings on each added line that reads `case.line`.
+fn found(case: &Case) -> Result<Vec<Vec<Found>>, String> {
     let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures")
         .join(case.corpus);
@@ -250,29 +260,38 @@ fn classes(case: &Case) -> Result<Vec<Vec<ExposureClass>>, String> {
                     // fails when it is lost or leaves out a part.
                     let joined = case.corpus == "python-verdict-corpus"
                         && finding.probe.location.line < line
-                        && finding.probe.expression.contains(case.line);
+                        && finding
+                            .probe
+                            .expression
+                            .lines()
+                            .any(|part| part.trim() == case.line);
                     (finding.probe.location.line == line || joined)
                         && finding.probe.location.file.ends_with(case.file)
                         // A removed line can share the number of an added one.
-                        && finding.source_currentness != SourceCurrentness::BaseDeleted
+                        && finding.source_currentness == SourceCurrentness::CandidateCurrent
                 })
-                .map(|finding| finding.class.clone())
+                .map(|finding| (finding.class.clone(), finding.static_limit_kind.is_some()))
                 .collect()
         })
         .collect())
 }
 
-fn still_reported(classes: &[ExposureClass], must: Must) -> bool {
-    let gap = classes.iter().any(|class| {
-        matches!(
-            class,
-            ExposureClass::WeaklyExposed | ExposureClass::ReachableUnrevealed
-        )
-    });
-    let noticed = classes.contains(&ExposureClass::Exposed);
+fn still_reported(found: &[Found], must: Must) -> bool {
+    let gap = |limit_allowed: bool| {
+        found.iter().any(|(class, limited)| {
+            matches!(
+                class,
+                ExposureClass::WeaklyExposed | ExposureClass::ReachableUnrevealed
+            ) && (limit_allowed || !limited)
+        })
+    };
+    let noticed = found
+        .iter()
+        .any(|(class, _)| *class == ExposureClass::Exposed);
     match must {
-        Must::ReportGap => gap,
-        Must::Report => gap || (!classes.is_empty() && !noticed),
+        Must::ReportGap => gap(false),
+        Must::ReportGapWithLimit => gap(true),
+        Must::Report => gap(true) || (!found.is_empty() && !noticed),
     }
 }
 
@@ -280,7 +299,7 @@ fn still_reported(classes: &[ExposureClass], must: Must) -> bool {
 fn useful_findings_from_real_pull_requests_are_still_reported() -> Result<(), String> {
     let mut lost = Vec::new();
     for case in &CASES {
-        for found in classes(case).map_err(|error| format!("{}: {error}", case.id))? {
+        for found in found(case).map_err(|error| format!("{}: {error}", case.id))? {
             if !still_reported(&found, case.must) {
                 lost.push(format!(
                     "{} (`{}` in {}): expected {:?}, got {found:?}",
@@ -300,14 +319,21 @@ fn useful_findings_from_real_pull_requests_are_still_reported() -> Result<(), St
 
 #[test]
 fn a_missing_or_credited_finding_counts_as_lost() {
-    for must in [Must::ReportGap, Must::Report] {
+    for must in [Must::ReportGap, Must::ReportGapWithLimit, Must::Report] {
         assert!(!still_reported(&[], must));
-        assert!(!still_reported(&[ExposureClass::Exposed], must));
-        assert!(still_reported(&[ExposureClass::WeaklyExposed], must));
+        assert!(!still_reported(&[(ExposureClass::Exposed, false)], must));
+        assert!(still_reported(
+            &[(ExposureClass::WeaklyExposed, false)],
+            must
+        ));
+        // With a named static limit, a gap reads "cannot tell".
+        assert_eq!(
+            still_reported(&[(ExposureClass::WeaklyExposed, true)], must),
+            must != Must::ReportGap
+        );
+        assert_eq!(
+            still_reported(&[(ExposureClass::NoStaticPath, false)], must),
+            must == Must::Report
+        );
     }
-    assert!(!still_reported(
-        &[ExposureClass::NoStaticPath],
-        Must::ReportGap
-    ));
-    assert!(still_reported(&[ExposureClass::NoStaticPath], Must::Report));
 }
