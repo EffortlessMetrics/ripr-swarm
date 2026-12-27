@@ -7058,8 +7058,9 @@ There is no credit when:
 - the workspace declares its own `to_string` or `to_owned`, or hands either
   name to such a macro;
 - the call runs `to_string()` or `to_owned()` on anything but a `&str`
-  parameter or a string literal, and the owner's file imports from anywhere but
-  the standard library, since a dependency's trait may answer first.
+  parameter or a string literal, and the owner's file, or a file its root
+  `use super::*` opens, imports from anywhere but the standard library, since a
+  dependency's trait may answer first.
 
 The same two runs answer for a last expression such as `!(x >= 100) && flag`,
 where no other reading shows that the changed line reaches the caller. When
@@ -7072,8 +7073,10 @@ The refusal for a call that never lets the changed comparison decide (#19523)
 also reads `(x >= 100) && flag` and `!(x >= 100) || flag` (#21403), in any
 number of parentheses and with comments inside, and there it only takes back
 credit: a finding that already reads as a gap stays one. As in the form without
-parentheses, a call whose `flag` is not a literal does not settle it. A chain
-of three operands, `&`, and a call or a group as the other operand are not read.
+parentheses, only a call that is a whole operand of the assertion, or a local
+bound to it, with a literal `flag` settles it: `own(100, true) as u8` and
+`own(100, on)` read `propagation_unknown`. A chain of three operands, `&`, and
+a call or a compound group as the other operand are not read.
 Readers that give credit keep the plain form.
 
 The tests are `crates/ripr/tests/entered_exit_credit.rs`.

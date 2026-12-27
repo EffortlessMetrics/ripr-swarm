@@ -1,6 +1,7 @@
 <!-- section: Fixed -->
-- Rust: a test is credited when its call enters the changed branch and pins the
-  text it returns, as in `return format!("{s}_{x}");` behind `if x > 100`, and
+- Rust: an `assert_eq!` of a call with literal arguments against a literal is
+  credited when the call enters the changed branch and pins the text it
+  returns, as in `return format!("{s}_{x}");` behind `if x > 100`, and
   when it pins `!(x >= 100) && flag` at the boundary. RIPR runs both versions of
   the function on the call's arguments and credits nothing when they agree.
   (#21380)

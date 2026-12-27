@@ -2,7 +2,9 @@ use super::*;
 
 /// What the owner returns for `call`, when the reader runs it.
 fn returned(definition: &str, call: &str) -> Option<Value> {
-    Body::read(definition)?.run(&literal_arguments(call, "own")?)
+    let mut body = Body::read(definition)?;
+    body.standard_conversions = true;
+    body.run(&literal_arguments(call, "own")?)
 }
 
 fn text(value: &str) -> Option<Value> {
@@ -19,6 +21,26 @@ fn a_body_of_guards_and_a_tail_runs_on_literal_arguments() {
     assert_eq!(returned(own, "own(-4, \"a\", false)"), text("a"));
     assert_eq!(returned(own, "own(2, \"b\", true)"), text("true"));
     assert_eq!(returned(own, "own(3, \"b\", true)"), text("z"));
+}
+
+/// Where a trait from elsewhere may answer `to_string()` first, only a `&str`
+/// parameter and a string literal are converted.
+#[test]
+fn an_unproven_conversion_is_run_on_a_str_alone() -> Result<(), String> {
+    for (exit, answer) in [
+        ("s.to_string()", text("b")),
+        ("\"z\".to_owned()", text("z")),
+        ("format!(\"{x}\")", text("3")),
+        ("x.to_string()", None),
+        ("true.to_string()", None),
+        ("String::from(\"z\").to_string()", None),
+    ] {
+        let own = format!("fn own(x: i32, s: &str) -> String {{ {exit} }}");
+        let body = Body::read(&own).ok_or("unread")?;
+        let arguments = literal_arguments("own(3, \"b\")", "own").ok_or("arguments")?;
+        assert_eq!(body.run(&arguments), answer, "{exit}");
+    }
+    Ok(())
 }
 
 #[test]
