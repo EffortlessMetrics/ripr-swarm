@@ -433,6 +433,7 @@ exposed | nuxt.config.ts middleware/first-visit.ts src/pages/visit.vue | import 
 exposed | vite.config.ts src/help.ts | expect(tally()).toBe(2)
 exposed | packages/acme-vitest-preset/package.json packages/acme-vitest-preset/index.ts vite.config.mts src/help.ts | expect(presetTally()).toBe(2)
 exposed | src/api.ts src/__mocks__/api.ts | vi.mock('../src/api')
+weakly_exposed | src/api.ts src/__mocks__/api.ts | vi.mock('../src/api', async () => ({}))
 exposed | src/My Panel.vue | import Panel from '../src/My Panel.vue'
 exposed | test/a.spec.js |
 "#;
