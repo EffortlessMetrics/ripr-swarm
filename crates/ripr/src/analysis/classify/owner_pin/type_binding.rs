@@ -360,7 +360,7 @@ impl NameWalk<'_> {
                 let includes = call
                     .path()
                     .and_then(|path| path.segment()?.name_ref())
-                    .is_none_or(|callee| strip_raw(&callee.text().to_string()) == "include");
+                    .is_none_or(|callee| strip_raw(callee.text().trim()) == "include");
                 includes
                     || spells(&call.syntax().text().to_string())
                     || self.a_workspace_macro_spells_name()
