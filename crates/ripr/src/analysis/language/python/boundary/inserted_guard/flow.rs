@@ -26,7 +26,8 @@ pub(super) struct Shown {
     /// Attributes left changed on an object the caller may hold
     /// (`self.total = 0`), which only a test that reads one of them sees.
     pub(super) attributes: BTreeSet<String>,
-    /// Only an assertion, which shows when it does not hold.
+    /// An assertion the body adds, or one that reads a changed value. It shows
+    /// when it does not hold.
     pub(super) asserts: bool,
 }
 

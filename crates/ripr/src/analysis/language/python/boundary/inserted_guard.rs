@@ -670,9 +670,21 @@ impl Shown {
         self.result
             || calling_tests(row, related).any(|test| {
                 // `with pytest.raises(AssertionError):` on or above the call.
-                let at = row.line.saturating_sub(test.line);
-                let mut near = test.body_text.lines().skip(at.saturating_sub(1)).take(2);
-                if self.asserts && near.any(|line| line.contains("aises(")) {
+                let line = |at: Option<usize>| test.body_text.lines().nth(at?);
+                let expects = |line: &str| {
+                    line.trim_start().starts_with("with ")
+                        && line.contains("aises")
+                        && ["AssertionError", "Exception"]
+                            .iter()
+                            .any(|name| line.contains(name))
+                };
+                let at = row.line.checked_sub(test.line);
+                let above = line(at.and_then(|at| at.checked_sub(1)));
+                if self.asserts
+                    && (line(at).is_some_and(expects)
+                        || above
+                            .is_some_and(|line| expects(line) && line.trim_end().ends_with(':')))
+                {
                     return true;
                 }
                 // Brackets an assertion leaves open carry it to the next line.

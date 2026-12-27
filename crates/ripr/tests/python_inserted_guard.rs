@@ -60,18 +60,12 @@ fn diff(before: &str, after: &str) -> String {
         .take(room)
         .take_while(|(a, b)| a == b)
         .count();
-    let removed: String = old[head..old.len() - tail]
-        .iter()
-        .map(|line| format!("-{line}\n"))
-        .collect();
-    let added: String = new[head..new.len() - tail]
-        .iter()
-        .map(|line| format!("+{line}\n"))
-        .collect();
-    let context: String = old[..head]
-        .iter()
-        .map(|line| format!(" {line}\n"))
-        .collect();
+    let lines = |sign: &str, part: &[&str]| -> String {
+        part.iter().map(|line| format!("{sign}{line}\n")).collect()
+    };
+    let context = lines(" ", &old[..head]);
+    let removed = lines("-", &old[head..old.len() - tail]);
+    let added = lines("+", &new[head..new.len() - tail]);
     format!(
         "diff --git a/guard.py b/guard.py\n--- a/guard.py\n+++ b/guard.py\n@@ -1,{} +1,{} @@\n{context}{removed}{added}",
         old.len() - tail,
@@ -183,22 +177,18 @@ fn weak(asked: &str) -> (&str, &str) {
 
 #[test]
 fn the_boundary_of_a_strict_inserted_guard_neither_clears_nor_is_asked_for() -> Result<(), String> {
-    for (guard, asked, blind, entering) in [
-        ("if count < 0:", "count == -1", ["50", "0"], ["-1", "-7"]),
+    let low = (["50", "0"], ["-1", "-7"]);
+    let high = (["50", "100"], ["101", "900"]);
+    for (guard, asked, (blind, entering)) in [
+        ("if count < 0:", "count == -1", low),
+        ("if count > 100:", "count == 101", high),
+        ("if 0 > count:", "count == -1", low),
         (
-            "if count > 100:",
-            "count == 101",
-            ["50", "100"],
-            ["101", "900"],
+            "if count > 1.5:",
+            "count == 2",
+            (["1", "1.5"], ["2", "1.75"]),
         ),
-        ("if 0 > count:", "count == -1", ["50", "0"], ["-1", "-7"]),
-        ("if count > 1.5:", "count == 2", ["1", "1.5"], ["2", "1.75"]),
-        (
-            "if count > LIMIT:",
-            "count == 101",
-            ["50", "100"],
-            ["101", "900"],
-        ),
+        ("if count > LIMIT:", "count == 101", high),
     ] {
         let text = format!("{guard}\n    return 7");
         let edit = plain(&text);
@@ -332,7 +322,10 @@ fn an_entered_arm_the_result_does_not_show_earns_no_credit() -> Result<(), Strin
     let raises = plain("if count < 0:\n    raise ValueError(\"negative\")");
     raises.reads("an exception", RAISES, EXPOSED)?;
     let asserts = plain("if count < 0:\n    assert count > -5, \"negative\"");
-    asserts.reads("an assertion", &RAISES.replace("-1", "-9"), EXPOSED)
+    let raised = "with pytest.raises(AssertionError, match=\"negative\"):\n    pick(-9)";
+    asserts.reads("an assertion", raised, EXPOSED)?;
+    let holds = "pytest.raises(TypeError, pick, None)\nassert pick(-1) == -2";
+    asserts.reads("below a one-line check", holds, weak(""))
 }
 
 #[test]
