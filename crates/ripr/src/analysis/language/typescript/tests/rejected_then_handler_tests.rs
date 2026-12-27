@@ -251,6 +251,16 @@ fn a_sibling_test_that_may_run_the_handler_keeps_exposed() -> Result<(), String>
             "await m['run'](Promise.resolve(1), f);",
         ),
         (
+            "namespace default",
+            "import * as m from '../src/m';",
+            "await m.default(Promise.resolve(1), f);",
+        ),
+        (
+            "namespace export alias",
+            "import * as m from '../src/m';",
+            "await m.go(Promise.resolve(1), f);",
+        ),
+        (
             "dynamic import",
             "",
             "const m = await import('../src/m'); await m.run(Promise.resolve(1), f);",
@@ -673,5 +683,58 @@ fn an_edit_outside_the_handler_is_not_read_as_unrun() -> Result<(), String> {
         "{:?}",
         finding.missing
     );
+    Ok(())
+}
+
+/// A committed diff reads the test file as committed: dropping a `Promise`
+/// patch in the working tree only does not turn the committed test into one
+/// that never runs the handler.
+#[test]
+fn an_uncommitted_test_edit_does_not_hide_a_committed_promise_patch() -> Result<(), String> {
+    const COMMITTED: &str = "import { test, expect } from 'vitest';\nimport { run } from '../src/m';\nPromise.reject = (e: unknown) => Promise.resolve(1) as any;\ntest('err', async () => {\n  await expect(run(Promise.reject('no'), (e) => 'Oops ' + e)).resolves.toEqual('Oops no');\n});\n";
+    let worktree = COMMITTED.replace(
+        "Promise.reject = (e: unknown) => Promise.resolve(1) as any;\n",
+        "",
+    );
+    assert_ne!(worktree, COMMITTED);
+    let changed = |text: &str| crate::analysis::diff::ChangedLine {
+        line: 3,
+        text: text.to_string(),
+        new_side_line: 3,
+    };
+    for (committed, class) in [
+        (false, ExposureClass::ReachableUnrevealed),
+        (true, ExposureClass::Exposed),
+    ] {
+        let root = ts_unique_tempdir("then-committed-patch")?;
+        ts_write_file(&root.join("src/m.ts"), &chained(NEW))?;
+        ts_write_file(&root.join("tests/m.test.ts"), &worktree)?;
+        let overlay = committed.then(|| {
+            std::sync::Arc::new(
+                crate::analysis::committed_source::CommittedSourceOverlay::from_entries(
+                    &root,
+                    [("tests/m.test.ts", Some(COMMITTED.as_bytes()))],
+                ),
+            )
+        });
+        let result = crate::analysis::committed_source::with_overlay(overlay, || {
+            TypeScriptAdapter.analyze_diff(
+                &ts_analysis_options(root.clone()),
+                &OraclePolicy::default(),
+                &[ChangedFile {
+                    path: PathBuf::from("src/m.ts"),
+                    added_lines: vec![changed(NEW)],
+                    removed_lines: vec![changed(OLD)],
+                }],
+            )
+        });
+        let _ = std::fs::remove_dir_all(&root);
+        let finding = result?
+            .findings
+            .into_iter()
+            .find(|finding| finding.probe.location.line == 3)
+            .ok_or("no finding on the changed line")?;
+        assert_eq!(finding.class, class, "committed patch: {committed}");
+    }
     Ok(())
 }

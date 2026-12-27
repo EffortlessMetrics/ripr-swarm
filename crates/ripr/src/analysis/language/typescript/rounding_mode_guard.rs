@@ -462,7 +462,8 @@ pub(crate) fn enumerated_call_arguments(
 
 /// `true` when [`enumerated_call_arguments`], asked about each candidate on
 /// its own, answers for all of them. One pass over the candidates, so a test
-/// file is read and checked once however many of its tests relate.
+/// file is read and checked once however many of its tests relate. The
+/// caller must read the owner uses of the file's other tests itself.
 pub(crate) fn every_candidate_call_is_enumerated(
     owner: &TypeScriptOwner,
     candidates: &[TypeScriptRelatedCandidate<'_>],
@@ -588,6 +589,7 @@ fn enumerate_calls(
             }
             // Another test of the file that names the owner without being related
             // to it (`const g = priceFor; g(18)`) may pass an input not read here.
+            // An `each_calls` caller has read every test of the file itself.
             let read_elsewhere = |other: &TypeScriptTest| {
                 other.file == test.file
                     && !candidates
@@ -598,7 +600,7 @@ fn enumerate_calls(
                         !member_and_plain_mentions(&masked, name).is_empty()
                     })
             };
-            if all_tests.iter().any(read_elsewhere) {
+            if !each_calls && all_tests.iter().any(read_elsewhere) {
                 return None;
             }
             checked.insert(key);

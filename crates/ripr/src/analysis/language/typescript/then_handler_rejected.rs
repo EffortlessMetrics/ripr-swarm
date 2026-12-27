@@ -297,11 +297,9 @@ impl<'a> Visit<'a> for OwnerUses<'_, '_> {
 
     fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
         self.unread |= member.property.name == self.names.member.as_str();
-        // `ns.other` leaves the owner alone.
-        if !matches!(&member.object, Expression::Identifier(id) if self.names.namespaces.contains(id.name.as_str()))
-        {
-            walk::walk_static_member_expression(self, member);
-        }
+        // `ns.other` is unread too: `ns.default` or an export alias may be
+        // the owner under another name.
+        walk::walk_static_member_expression(self, member);
     }
 
     fn visit_computed_member_expression(&mut self, member: &ComputedMemberExpression<'a>) {
@@ -318,11 +316,20 @@ impl<'a> Visit<'a> for OwnerUses<'_, '_> {
     }
 }
 
+/// The text the analysis reads for `path`: a committed diff reads `HEAD`, not
+/// uncommitted edits.
+fn analyzed_text(root: &Path, path: &Path) -> Option<String> {
+    crate::analysis::committed_source::read_source_bytes(root, path)
+        .ok()
+        .flatten()
+        .and_then(super::decode_source_bytes)
+}
+
 /// The owner is a top-level `function` or `const` binding of its module, and
 /// the module names it nowhere but there and in its exports, so nothing there
 /// hands it on (`xs.map(run)`, `const g = run`, `exports['run']`).
 fn owner_is_a_free_function_only_exported(owner: &TypeScriptOwner, root: &Path) -> bool {
-    let Some(source) = super::read_source_text(&root.join(&owner.file)) else {
+    let Some(source) = analyzed_text(root, &owner.file) else {
         return false;
     };
     let name = owner.name.clone();
@@ -641,9 +648,9 @@ fn is_external_package(importer: &Path, specifier: &str, reach: WorkspaceReach<'
         name = format!("{name}/{second}");
     }
     importer.ancestors().skip(1).any(|directory| {
-        let path = root.join(directory).join("package.json");
+        let path = directory.join("package.json");
         run_cached_package_manifest(&path, || {
-            super::read_source_text(&path)
+            analyzed_text(root, &path)
                 .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
                 .map(Arc::new)
         })
@@ -884,7 +891,7 @@ impl<'a> Visit<'a> for RejectedConstant<'_> {
 /// only to read a static member or to construct one.
 fn promise_is_the_global(path: &Path, root: &Path) -> bool {
     run_cached_promise_is_global(path, || {
-        let Some(source) = super::read_source_text(&root.join(path)) else {
+        let Some(source) = analyzed_text(root, path) else {
             return false;
         };
         parse_on_worker(path, &source, |file, text, allocator| {
