@@ -53,21 +53,20 @@ struct Checked {
 /// The findings for the commit that turns `before` into `after`.
 fn checked(before: &str, after: &str) -> Result<Checked, String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-    let repo = TempRepo {
-        root: std::env::temp_dir().join(format!(
-            "ripr-function-end-{}-{}",
-            std::process::id(),
-            SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        )),
-    };
+    let root = std::env::temp_dir().join(format!(
+        "ripr-function-end-{}-{}",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    // `create_dir` refuses a path that already exists, so a directory or link
+    // someone else placed there is neither written nor cleaned up.
+    std::fs::create_dir_all(std::env::temp_dir()).map_err(|error| error.to_string())?;
+    std::fs::create_dir(&root).map_err(|error| format!("create {}: {error}", root.display()))?;
+    let repo = TempRepo { root };
     let root = &repo.root;
     let write = |path: &str, text: &str| {
         std::fs::write(root.join(path), text).map_err(|error| format!("write {path}: {error}"))
     };
-    // `create_dir` refuses a path that already exists, so a directory or
-    // link someone else placed under the shared temp dir is never written.
-    std::fs::create_dir_all(std::env::temp_dir()).map_err(|error| error.to_string())?;
-    std::fs::create_dir(root).map_err(|error| format!("create {}: {error}", root.display()))?;
     std::fs::create_dir(root.join("src")).map_err(|error| error.to_string())?;
     write(
         "Cargo.toml",
