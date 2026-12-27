@@ -85,7 +85,6 @@ impl ThresholdMove {
     /// integers that lies from the lower threshold to the upper one, so one
     /// of the lower threshold, its successor and the upper threshold
     /// separates whenever any integer does.
-    #[cfg(test)]
     pub(super) fn separating_input(&self) -> Option<i128> {
         self.separating_input_where(|_| true)
     }
