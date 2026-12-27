@@ -2,7 +2,7 @@ import * as assert from 'assert';
 import * as os from 'os';
 import * as path from 'path';
 import { firstPrCommandIsSafe, validateFirstPrPacket } from '../../src/firstPrProjection';
-import { hasUnsafeShellMetacharacter } from '../../src/packetJson';
+import { hasUnsafeShellMetacharacter, testRunnerCommandLeavesScope } from '../../src/packetJson';
 
 suite('First-PR command safety', () => {
   const workspaceRoot = path.resolve('first-pr workspace');
@@ -21,6 +21,25 @@ suite('First-PR command safety', () => {
       });
     }
   }
+
+  test('rejects control and invisible characters, quoted or not', () => {
+    for (const character of ['\u001b', '\u0007', '\u007f', '\u009b', '\u202e', '\u200b']) {
+      for (const command of [
+        `ripr agent receipt --root 'repo${character}root' --json`,
+        `ripr agent receipt --root . --json ${character}`
+      ]) {
+        assert.strictEqual(firstPrCommandIsSafe(command, [workspaceRoot]), false, JSON.stringify(command));
+      }
+    }
+  });
+
+  test('reads a quoted test runner word as the runner receives it', () => {
+    for (const word of ["''-p", "'-p'", "-''p", "''/etc", "'..'"]) {
+      const command = `python -m pytest ${word} tests/test_pricing.py`;
+      assert.strictEqual(testRunnerCommandLeavesScope(command), true, command);
+    }
+    assert.strictEqual(testRunnerCommandLeavesScope("python -m pytest 'tests/test_a.py'"), false);
+  });
 
   test('rejects line breaks at command edges before trimming', () => {
     for (const command of [

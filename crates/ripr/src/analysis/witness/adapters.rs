@@ -66,6 +66,14 @@ pub(crate) fn retain_finding_projection(finding: &Finding) {
     let _ = valid;
 }
 
+/// [`retain_finding_projection`] for a finished run. Each projection is
+/// independent and only asserted, so the pass runs on the rayon pool: a
+/// finding with thousands of related tests hashes megabytes (#19968).
+pub(crate) fn retain_finding_projections(findings: &[Finding]) {
+    use rayon::prelude::*;
+    findings.par_iter().for_each(retain_finding_projection);
+}
+
 /// Keep the classified-seam adapter on the production inventory path without
 /// changing public class or cache bytes.
 pub(crate) fn retain_classified_seams(seams: &[ClassifiedSeam], input: AdapterInput) {

@@ -1,0 +1,20 @@
+# RIPR-SPEC-0028: a test that uses a module's name keeps its changed statement off no_static_path (#20580).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/static_limits/module_import_use/tests.rs::a_name_taken_through_the_package_is_unresolved",
+  "crates/ripr/src/analysis/language/python/static_limits/module_import_use/tests.rs::a_name_taken_from_the_module_itself_is_unresolved",
+  "crates/ripr/src/analysis/language/python/static_limits/module_import_use/tests.rs::a_second_package_hands_the_name_on",
+  "crates/ripr/src/analysis/language/python/static_limits/module_import_use/tests.rs::a_module_no_test_uses_keeps_no_static_path",
+]
+fixtures = [
+  "fixtures/python_module_constant_read_through_package",
+  "fixtures/python_module_constant_unread_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_module_constant_read_through_package",
+  "fixtures/python_module_constant_unread_control",
+]

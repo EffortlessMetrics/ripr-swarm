@@ -16,6 +16,7 @@ mod boolean_boundary_pin;
 mod both_diff_versions;
 mod call_budget;
 mod claims_payload_pin;
+mod error_guard_pin;
 mod framework_snapshot;
 pub(in crate::analysis) mod local_operand_alias;
 mod macro_operand_owner_call;
@@ -30,12 +31,16 @@ pub(crate) mod summary;
 mod whole_value_field_pin;
 pub(crate) use snapshot_owner_binding::{BindingReach, local_is_owner_result_before, text_calls};
 pub(crate) use summary::retain_test_grip_summary;
+pub(in crate::analysis) use value_contradiction::{
+    literal_range_call_may_pin, literal_range_operands_vary,
+};
 mod oracle_summary_reading;
 pub(crate) use oracle_summary_reading::plain_strongest_oracle_reading;
 use oracle_summary_reading::{BRANCH_WITHHELD_NOTE, STRONGEST_ORACLE_SUMMARY_PREFIX};
 mod value_contradiction;
 mod whole_body_match;
 
+pub(in crate::analysis) use error_guard_pin::VariantSites;
 pub(in crate::analysis) use value_contradiction::fold_integer_payload;
 
 use boolean_boundary_pin::BooleanBoundaryPin;
@@ -388,7 +393,8 @@ std::thread_local! {
 
 /// [`evidence_for_seams`] plus the pass's limitations: the one pass-wide
 /// `producer_failure` when the pass answered with the fail-closed stand-in
-/// because its shared-table warm panicked (#11524), else empty. A caller that
+/// because its shared-table warm panicked (#11524), one when a file it read
+/// changed before it finished (#20747), else empty. A caller that
 /// persists or replays the result must not store it when the list is
 /// non-empty: the stand-in is a transient fault of one run, not a property of
 /// the inputs the cache key names (#13340). An undescribable failure is `Err`.
@@ -411,6 +417,10 @@ pub(crate) fn evidence_for_seams_reporting_failure_with_shared_context<'index>(
     let pass = EvidencePass::with_shared_context(index, shared_context);
     let mut evidence = pass.evidence_for(seams);
     cancellation::checkpoint()?;
+    #[cfg(test)]
+    if let Some(action) = BEFORE_RECAPTURE.take() {
+        action();
+    }
     if !pass.finalize_filesystem_currentness() {
         EvidencePass::withdraw_target_bearing_evidence(&mut evidence);
     }
@@ -440,6 +450,19 @@ pub(crate) fn is_incomplete_stand_in(evidence: &TestGripEvidence) -> bool {
 /// holding it is never stored or replayed as a later stable run's answer.
 pub(crate) fn is_currentness_withdrawn(evidence: &TestGripEvidence) -> bool {
     evidence.reach.summary == FILESYSTEM_CURRENTNESS_WITHDRAWN
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static BEFORE_RECAPTURE: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Test-only: run `action` once in the next complete evidence pass on this
+/// thread, after its evidence is built and before its inputs are checked again.
+#[cfg(test)]
+pub(crate) fn on_next_recapture(action: impl FnOnce() + 'static) {
+    BEFORE_RECAPTURE.set(Some(Box::new(action)));
 }
 
 /// Test-only: arm the shared-table warm panic of every [`EvidencePass`] built
@@ -641,6 +664,9 @@ pub(crate) struct EvidencePass<'index> {
     /// incomplete. Once set, no seam reads them; every seam gets the fail-closed
     /// stand-in instead.
     warm_failed: std::sync::atomic::AtomicBool,
+    /// Set once the terminal recapture found a changed input (#20747): the
+    /// file that changed, when the recapture could name it.
+    changed_input: std::sync::OnceLock<Option<std::path::PathBuf>>,
     /// Seams and files answered with the stand-in. The failure is
     /// pass-wide (the memos are shared), so this is the scope of the pass's
     /// stand-ins, not the file whose input caused the panic.
@@ -703,6 +729,7 @@ impl<'index> EvidencePass<'index> {
             shared_tables_warmed: std::sync::Once::new(),
             pass_filesystem,
             warm_failed: std::sync::atomic::AtomicBool::new(false),
+            changed_input: std::sync::OnceLock::new(),
             incomplete_scope: std::sync::Mutex::new(IncompleteScope::default()),
             issued_evidence: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
@@ -728,20 +755,61 @@ impl<'index> EvidencePass<'index> {
         false
     }
 
-    /// This pass's limitations: the one [`Self::pass_failure`] limitation, or
-    /// none for a healthy pass (#13340). A pass whose failure cannot be
-    /// described is an explicit error, never a dropped limitation, so a
-    /// walk cannot read as complete when its evidence pass failed closed.
+    /// This pass's limitations: the [`Self::pass_failure`] limitation, the
+    /// [`Self::changed_input_limitation`], or none for a healthy pass
+    /// (#13340). A pass whose failure cannot be described is an explicit
+    /// error, never a dropped limitation, so a walk cannot read as complete
+    /// when its evidence pass failed closed.
     pub(crate) fn limitations(
         &self,
     ) -> Result<Vec<crate::analysis_outcome::AnalysisLimitation>, String> {
         self.pass_failure()
-            .map(|limitation| limitation.into_iter().collect())
+            .and_then(|failure| {
+                let changed = self.changed_input_limitation()?;
+                Ok(failure.into_iter().chain(changed).collect())
+            })
             .map_err(|error| {
                 format!(
                     "seam evidence pass failure could not be described as a limitation: {error}"
                 )
             })
+    }
+
+    /// The limitation for a pass whose evidence was withdrawn because a file it
+    /// read changed before it finished, or `None` when none did (#20747).
+    /// Without it, the withdrawn seams read as a complete inventory with
+    /// nothing actionable, and a repo badge turns green.
+    fn changed_input_limitation(
+        &self,
+    ) -> Result<Option<crate::analysis_outcome::AnalysisLimitation>, String> {
+        use crate::analysis_outcome::{
+            AnalysisLimitation, AnalysisLimitationKind, AnalysisRecovery, AnalysisRecoveryKind,
+            AnalysisStage, MAX_ANALYSIS_LIMITATION_DETAIL_CHARS,
+        };
+        let Some(path) = self.changed_input.get() else {
+            return Ok(None);
+        };
+        // Consumers end the detail themselves.
+        let withdrawn = FILESYSTEM_CURRENTNESS_WITHDRAWN.trim_end_matches('.');
+        let named = path.as_ref().map(|path| {
+            format!(
+                "{withdrawn}; first changed file: {}",
+                path.to_string_lossy().replace('\\', "/")
+            )
+        });
+        let detail = named
+            .filter(|detail| detail.chars().count() <= MAX_ANALYSIS_LIMITATION_DETAIL_CHARS)
+            .unwrap_or_else(|| withdrawn.to_owned());
+        AnalysisLimitation::new(
+            AnalysisLimitationKind::ProducerFailure,
+            AnalysisStage::LanguageAdapter,
+            AnalysisRecovery::new(
+                AnalysisRecoveryKind::Retry,
+                "Run the command again once no file in the workspace is changing.",
+            )?,
+        )
+        .with_detail(detail)
+        .map(Some)
     }
 
     /// The single pass-wide `producer_failure` limitation for a pass whose
@@ -944,7 +1012,12 @@ impl<'index> EvidencePass<'index> {
             return true;
         };
         let terminal_started = Instant::now();
-        let ok = self.pass_filesystem.terminal_generation_matches(authority);
+        let verified = self.pass_filesystem.verify_terminal_generation(authority);
+        let ok = verified.is_ok();
+        if let Err(path) = verified {
+            // A second recapture of the same pass keeps the first answer.
+            let _ = self.changed_input.set(path);
+        }
         if ok {
             trace_latency_phase(
                 "evidence_filesystem_currentness",
@@ -1203,11 +1276,14 @@ pub(crate) fn evidence_for_seam(seam: &RepoSeam, index: &RustIndex) -> TestGripE
 
 /// Whether a test that pins another function lends this seam no oracle
 /// (#12060 match arms, #12434 predicate boundaries, #12600/#12671 returned
-/// values). All three kinds read a value another indexed function also
-/// produces, so an assertion on that function says nothing about the owner's
-/// branch.
+/// values, #7894 fields of a returned record). Every kind reads a value
+/// another indexed function also produces, so an assertion on that function
+/// says nothing about the owner's branch.
 ///
-/// A predicate boundary or returned value refuses only when some related test
+/// A field counts only when the owner's return value is the record that holds
+/// it: a record the owner stores can be read back through another function.
+///
+/// A predicate boundary, returned value or returned field refuses only when some related test
 /// is tied to the owner by a relation that establishes reach. With no such
 /// test every
 /// related test is proximity-only, activation stays unknown, and stripping
@@ -1218,13 +1294,19 @@ pub(crate) fn evidence_for_seam(seam: &RepoSeam, index: &RustIndex) -> TestGripE
 fn refuses_other_function_oracle(
     seam: &RepoSeam,
     relations: impl IntoIterator<Item = RelationReason>,
-    owner_is_function: bool,
+    owner_fn: Option<&FunctionSummary>,
+    index: &RustIndex,
 ) -> bool {
+    let mut reached = relations
+        .into_iter()
+        .map(|reason| reason.establishes_reach(owner_fn.is_some()));
     match seam.kind() {
         SeamKind::MatchArm => true,
-        SeamKind::PredicateBoundary | SeamKind::ReturnValue => relations
-            .into_iter()
-            .any(|reason| reason.establishes_reach(owner_is_function)),
+        SeamKind::PredicateBoundary | SeamKind::ReturnValue => reached.any(|reaches| reaches),
+        SeamKind::FieldConstruction => {
+            reached.any(|reaches| reaches)
+                && WholeValueFieldPin::establish(seam, owner_fn, index).is_some()
+        }
         _ => false,
     }
 }
@@ -1270,7 +1352,8 @@ fn credited_related_tests<'a>(
                                direct_kind: Option<SeamKind>| {
         owner_reach.as_ref().is_some_and(|(_, reach)| {
             context.other_function_pin_decision(owner, test, oracle, direct_kind, || {
-                if let Some(kind) = direct_kind {
+                if let Some(kind) = direct_kind.filter(|kind| *kind != SeamKind::FieldConstruction)
+                {
                     let family = match kind {
                         SeamKind::PredicateBoundary => crate::domain::ProbeFamily::Predicate,
                         SeamKind::ReturnValue => crate::domain::ProbeFamily::ReturnValue,
@@ -1298,6 +1381,8 @@ fn credited_related_tests<'a>(
                     owner,
                 );
                 reach.assertion_pins_other_function(owner, test, oracle, &text)
+                    && (direct_kind != Some(SeamKind::FieldConstruction)
+                        || !reach.asserted_value_may_derive_from_owner(test, oracle))
             })
         })
     };
@@ -1331,7 +1416,9 @@ fn credited_related_tests<'a>(
             let direct = *reason == RelationReason::DirectOwnerCall
                 && matches!(
                     seam_kind,
-                    SeamKind::PredicateBoundary | SeamKind::ReturnValue
+                    SeamKind::PredicateBoundary
+                        | SeamKind::ReturnValue
+                        | SeamKind::FieldConstruction
                 );
             if let Some((owner, _)) = owner_reach.as_ref()
                 && (direct
@@ -1505,7 +1592,8 @@ fn evidence_for_seam_with_context<'a>(
     let refuse = refuses_other_function_oracle(
         seam,
         related_reasons.iter().map(|(_, reason)| *reason),
-        owner_fn.is_some(),
+        owner_fn,
+        context.index,
     );
     let claims_pin = claims_payload_pin::ClaimsPayloadPin::establish(
         seam,
@@ -1595,6 +1683,12 @@ fn evidence_for_seam_with_context<'a>(
         owner_fn,
         context.index,
     ) {
+        missing_discriminators.push(fact);
+    }
+    if reach.state == StageState::No
+        && missing_discriminators.is_empty()
+        && let Some(fact) = uncalled_owner_value_discriminator(seam, owner_fn, context.index)
+    {
         missing_discriminators.push(fact);
     }
 
@@ -1710,6 +1804,109 @@ const ERROR_VARIANT_START_REASON: &str = "no related test asserts the exact chan
 /// arm only for a started repair (`agent_seam_packets`).
 pub(crate) const MATCH_ARM_START_REASON: &str =
     "no related test asserts the exact result of the changed match arm";
+
+const UNCALLED_OWNER_START_REASON: &str =
+    "nothing in the workspace calls the changed function, so no test asserts this changed value";
+
+/// Words that end the function without a value wherever they stand in a tail.
+/// Matched as whole words, whatever path, macro spelling or block they sit in,
+/// so a tail that only names one (a field called `exit`) loses its start
+/// rather than an unpinnable tail gaining one.
+const NO_VALUE_WORDS: &[&str] = &[
+    "panic",
+    "todo",
+    "unimplemented",
+    "unreachable",
+    "unreachable_unchecked",
+    "panic_any",
+    "exit",
+    "abort",
+];
+
+/// Whether the changed return expression hands back a value a new test can
+/// pin. A bare `return`, or a tail that can panic or exit on purpose, may
+/// return none, and a tail that builds an `Err` is an error-variant change,
+/// which `check` refuses for an uncalled function. An enum's own `Err` variant
+/// (`Reply::Err(..)`) is read the same way and withheld too.
+fn returns_a_pinnable_value(expression: &str) -> bool {
+    let mut words = expression
+        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .filter(|word| !word.is_empty())
+        .peekable();
+    if words.peek() == Some(&"return") {
+        words.next();
+    }
+    words.peek().is_some() && words.all(|word| word != "Err" && !NO_VALUE_WORDS.contains(&word))
+}
+
+/// Whether a new test can call `owner` by name and read back a value: written
+/// at item level, with a declared return value.
+fn is_item_level_and_returns_a_value(owner: &FunctionSummary, index: &RustIndex) -> bool {
+    super::rust_index::find_file_facts(index, &owner.file).is_some_and(|facts| {
+        crate::analysis::syntax::item_level_fn_returns_a_value(
+            &facts.source,
+            &owner.body,
+            owner.start_line,
+            &owner.name,
+        )
+    })
+}
+
+/// The value fact for a changed return value of a function nothing in the
+/// workspace names (#20755). No test can call such an owner, so the repair is
+/// a new test that pins the value, the same start a changed boundary of such
+/// an owner already gets. Fail-closed on
+/// [`crate::analysis::classify::owner_unreferenced_in_workspace`]: an owner
+/// something names (a caller, an alias, a doc) or that carries a non-inert
+/// attribute emits nothing, and the caller's reach `No` already excludes a
+/// std trait method the language dispatches. A function in a build script or
+/// under `bin/` is left out, as `check` leaves it out of its unreferenced
+/// reading. Return values only: a match
+/// arm or an error variant of such an owner is refused later for its own
+/// reasons, so a fact for them would claim a start that never comes.
+fn uncalled_owner_value_discriminator(
+    seam: &RepoSeam,
+    owner_fn: Option<&FunctionSummary>,
+    index: &RustIndex,
+) -> Option<MissingDiscriminatorFact> {
+    let owner_fn = owner_fn?;
+    let super::seams::RequiredDiscriminator::ReturnValue { description } =
+        seam.required_discriminator()
+    else {
+        return None;
+    };
+    if seam.kind() != SeamKind::ReturnValue
+        || description.trim().is_empty()
+        || !returns_a_pinnable_value(seam.expression())
+        || crate::analysis::classify::file_is_a_program_entry(seam.file())
+        || is_struct_literal_expression(seam.expression())
+        || names_non_plain_drop_type(owner_fn, seam.expression(), index)
+        // A few-file index cannot rule out a caller elsewhere: its caller's
+        // workspace-wide reading must agree.
+        || index.uncalled_owner_vouch == Some(false)
+        || !crate::analysis::classify::owner_unreferenced_in_workspace(owner_fn, index)
+        || !is_item_level_and_returns_a_value(owner_fn, index)
+    {
+        return None;
+    }
+    Some(MissingDiscriminatorFact {
+        value: description.clone(),
+        reason: UNCALLED_OWNER_START_REASON.to_string(),
+        flow_sink: None,
+        shape: DiscriminatorShape::Other,
+        drafted_boundary: None,
+    })
+}
+
+impl TestGripEvidence {
+    /// Whether this seam carries the fact above: over the index it was read
+    /// from, nothing calls the changed function.
+    pub(crate) fn owner_is_uncalled_value(&self) -> bool {
+        self.missing_discriminators
+            .iter()
+            .any(|fact| fact.reason == UNCALLED_OWNER_START_REASON)
+    }
+}
 
 /// The related tests of one seam, aligned by position: each test's grip, its
 /// summary, and whether it passes the changed arm's literal as the matched
@@ -3344,7 +3541,8 @@ pub(crate) fn compact_evidence_for_seam(
     let refuse = refuses_other_function_oracle(
         seam,
         related_reasons.iter().map(|(_, reason)| *reason),
-        owner_fn.is_some(),
+        owner_fn,
+        context.index,
     );
     let claims_pin = claims_payload_pin::ClaimsPayloadPin::establish(
         seam,
@@ -4887,6 +5085,15 @@ fn boundary_equality_overlap_score(
         {
             continue;
         }
+        // A same-named free function, called bare or through a module path,
+        // is not the associated owner; its equal arguments say nothing about
+        // the owner's boundary (#20678).
+        if !is_alias
+            && owner_fn.impl_context != FunctionImplContext::Free
+            && super::classify::call_text_only_calls_free_function(&call.text, &owner_fn.name)
+        {
+            continue;
+        }
         let call_name = if is_alias {
             call.name.as_str()
         } else {
@@ -6165,11 +6372,13 @@ fn oracles_match_sink(
                         | OracleKind::WholeObjectEquality
                         | OracleKind::Snapshot
                         | OracleKind::RelationalCheck
-                ) || smoke_owner_result::smoke_reads_owner_result(
-                    seam, oracle, owner_fn, test, index,
-                ) || (seam.kind() == SeamKind::ReturnValue
-                    && matches!(oracle.kind, OracleKind::ExactErrorVariant)
-                    && exact_err_return_matches_error_pin(seam, &oracle.text))
+                ) || error_guard_pin::admits(seam, oracle, test, owner_fn, index)
+                    || smoke_owner_result::smoke_reads_owner_result(
+                        seam, oracle, owner_fn, test, index,
+                    )
+                    || (seam.kind() == SeamKind::ReturnValue
+                        && matches!(oracle.kind, OracleKind::ExactErrorVariant)
+                        && exact_err_return_matches_error_pin(seam, &oracle.text))
             }
             ExpectedSink::ErrorChannel => matches!(
                 oracle.kind,
@@ -6316,7 +6525,10 @@ fn discriminate_evidence(
             };
             if graded.rank() > best.rank() {
                 best = graded;
-                best_kind_matches = Some(oracle_kind_matches_seam_kind(seam.kind(), &oracle.kind));
+                best_kind_matches = Some(
+                    oracle_kind_matches_seam_kind(seam.kind(), &oracle.kind)
+                        || error_guard_pin::admits(seam, oracle, test, owner_fn, index),
+                );
                 best_branch_withheld = branch_withheld;
                 best_owner_value_masked = owner_value_masked;
             }
@@ -6475,7 +6687,10 @@ fn effective_oracle_strength(
     // `macro_rules! assert_eq`) may compare nothing, so its extracted strength
     // is not evidence. Read it as unknown, never above what was extracted, and
     // before any rule below could grade it up.
-    if pin_syntax.assertion_macro_rebound(test, oracle, index) {
+    if pin_syntax
+        .rebound_assertion_macro_refusal(test, oracle, index)
+        .is_some()
+    {
         let withheld = if oracle.strength.rank() < OracleStrength::Unknown.rank() {
             oracle.strength.clone()
         } else {
@@ -6582,6 +6797,8 @@ pub(in crate::analysis) fn contradicted_assertion_reading_is_established(
 ///
 /// For most non-ErrorVariant seams this is identical to
 /// `oracle_kind_matches_seam` (the existing kind-category check).
+/// A `PredicateBoundary` seam also accepts an exact pin of the one error its
+/// guard returns ([`error_guard_pin`], #20645).
 /// `FieldConstruction` additionally requires the oracle to name the exact
 /// constructed field through a member access or record field/pattern. A strong
 /// assertion on a sibling field is not evidence for this field seam.
@@ -6647,9 +6864,16 @@ fn oracle_discriminates_seam_in_test(
         return false;
     }
     if seam.kind() == SeamKind::FieldConstruction
-        && whole_value_field_pin.is_some_and(|pin| pin.admits(test, oracle, index, pin_syntax))
+        && let Some(pin) = whole_value_field_pin
     {
-        return true;
+        if pin.admits(test, oracle, index, pin_syntax) {
+            return true;
+        }
+        // #7894: the field token path below reads names, not values, so a
+        // whole-value pin the current owner fails keeps no credit there.
+        if pin.contradicts(test, oracle, index, pin_syntax) {
+            return false;
+        }
     }
     if let Some(receiver) = direct_collection_mutation_receiver(seam.expression()) {
         let Some(owner) = owner else { return false };
@@ -6681,6 +6905,7 @@ fn oracle_discriminates_seam_in_test(
                 ));
     }
     oracle_discriminates_seam(seam, oracle)
+        || error_guard_pin::admits(seam, oracle, test, owner, index)
 }
 
 /// #14496: whether the branch gate withholds credit for this oracle. Shared by
@@ -6710,6 +6935,7 @@ fn branch_gate_withholds(
                     test,
                     index,
                     false,
+                    crate::analysis::classify::UnreadItems::Refuse,
                 )
             }) == Some(false)
         })
@@ -7691,9 +7917,13 @@ fn exact_err_return_matches_error_pin(seam: &RepoSeam, oracle_text: &str) -> boo
 /// seam's own expression is the payload source; the oracle must construct
 /// the same constructor path with the same string literals.
 fn tuple_variant_payload_oracle_matches_seam(seam: &RepoSeam, oracle_text: &str) -> bool {
+    error_variant_payload_matches(seam.expression(), oracle_text)
+}
+
+fn error_variant_payload_matches(construction: &str, oracle_text: &str) -> bool {
     use super::classify::error_constructor_payloads;
 
-    let seam_payloads = error_constructor_payloads(seam.expression());
+    let seam_payloads = error_constructor_payloads(construction);
     if !seam_payloads
         .iter()
         .any(|payload| !payload.string_literals.is_empty())

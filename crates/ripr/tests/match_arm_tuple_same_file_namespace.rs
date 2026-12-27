@@ -1,10 +1,9 @@
 //! Same-file inherited-macro witness for RIPR #1714 tuple-arm observation.
 //!
 //! A physical child module can contain both the changed owner and its test
-//! while inheriting a parent `macro_rules! assert_eq`. Current source-role
-//! facts intentionally do not compose an out-of-line child declared beneath
-//! an inline module, so `owner.file == test.file` and empty provenance cannot
-//! establish the canonical assertion macro.
+//! while inheriting a parent `macro_rules! assert_eq`. The binding-site lookup
+//! finds that definition although `owner.file == test.file`, so the
+//! replacement supplies no discriminator for the changed arm (#18471).
 
 use ripr::{
     CheckInput, CheckOutput, ExposureClass, Mode, OutputFormat, ProbeFamily, check_workspace,
@@ -139,26 +138,25 @@ fn same_child_owner_and_test_cannot_certify_an_inherited_assertion_macro() -> Re
     assert!(finding.related_tests.iter().any(|test| {
         test.file.ends_with("src/outer/subject.rs")
             && test.name == "exact_request_only_tuple_is_observed"
-            && test.oracle.as_deref().is_some_and(|oracle| {
-                oracle.contains("relation(true, false)")
-                    && oracle.contains("\"request_identity_v2\"")
-            })
+            && test.oracle.is_none()
     }));
+    assert!(
+        finding.evidence.iter().any(|line| {
+            line.starts_with("assertion not credited: `assert_eq!`")
+                && line.contains("src/lib.rs")
+                && line.ends_with("defines a macro named `assert_eq`")
+        }),
+        "{:#?}",
+        finding.evidence
+    );
     assert_eq!(
         finding.class,
-        ExposureClass::WeaklyExposed,
-        "a same-file child parse cannot prove which inherited assert_eq! macro runs: probe={:#?}; stages={:#?}; related={:#?}",
+        ExposureClass::ReachableUnrevealed,
+        "an inherited replacement assert_eq! compares nothing: probe={:#?}; stages={:#?}; related={:#?}",
         finding.probe,
         finding.ripr,
         finding.related_tests
     );
-    assert!(
-        finding
-            .ripr
-            .reveal
-            .discriminate
-            .summary
-            .contains("observation_unverified")
-    );
+    assert_eq!(finding.ripr.reveal.discriminate.state.as_str(), "no");
     Ok(())
 }
