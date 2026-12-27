@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: a default-export plugin installed at file level (`extend(plugin, Cls)`, `dayjs.extend(plugin)`) and exercised through the prototype method the plugin adds is no longer reported as `no_static_path` with advice to call `` `default(` `` when a related test imports the plugin and calls that method (#20491).

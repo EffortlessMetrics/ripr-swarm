@@ -215,6 +215,7 @@ mod mock_payload_guard;
 mod mock_scope;
 mod module_class_nodes;
 mod module_entries;
+mod extend_plugin_reach;
 mod module_load_reach;
 mod module_value_reads;
 mod namespace_functions;

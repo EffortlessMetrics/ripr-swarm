@@ -3844,6 +3844,14 @@ pub(crate) fn owner_call_relation(
     if test_fabricates_owner_spy(test, owner, reexport_index) {
         return None;
     }
+    if super::extend_plugin_reach::default_export_installed_by_test(
+        test,
+        owner,
+        alias_map,
+        workspace_root,
+    ) {
+        return Some(TypeScriptRelationKind::ImportedOwnerCall);
+    }
     // #15939: the test file swaps the owner function on its
     // module object (`sinon.stub(ns, 'owner')`, `ns.owner = fake`, a spy
     // fabricated in a hook), so the calls below run the substitute.
@@ -6743,7 +6751,7 @@ pub(crate) fn contains_new_constructor_call(text: &str, constructor_name: &str) 
     })
 }
 
-fn test_mocks_owner_module(
+pub(crate) fn test_mocks_owner_module(
     test: &TypeScriptTest,
     owner: &TypeScriptOwner,
     alias_map: Option<&TsAliasMap>,
