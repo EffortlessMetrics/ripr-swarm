@@ -5,6 +5,7 @@
 //! verify(owner("x"))`, a registration under another name, a runner script)
 //! may be the check that notices the edit, so its presence keeps the credit.
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 
@@ -40,11 +41,89 @@ pub(super) struct Read<'a> {
     pub(super) line: usize,
 }
 
+/// `source` with the arguments of `it.skip(..)`, `describe.skip(..)`, `xit(..)`
+/// and the like turned to spaces: what stands there never runs. The text stays
+/// as it is where the file gives such a word a meaning of its own.
+fn without_skipped_tests(source: &str) -> Cow<'_, str> {
+    const SKIPPED: [&str; 10] = [
+        "it.skip",
+        "test.skip",
+        "specify.skip",
+        "describe.skip",
+        "suite.skip",
+        "context.skip",
+        "xit",
+        "xtest",
+        "xdescribe",
+        "xcontext",
+    ];
+    if !SKIPPED.iter().any(|call| source.contains(call)) {
+        return Cow::Borrowed(source);
+    }
+    let code = ts_mask_keeping_byte_offsets(source);
+    if code.len() != source.len() {
+        return Cow::Borrowed(source);
+    }
+    let mut skipped: Vec<Range<usize>> = Vec::new();
+    for call in SKIPPED {
+        let runner = call.strip_suffix(".skip").unwrap_or(call);
+        let is_its_own = identifier_offsets(&code, runner).into_iter().any(|at| {
+            let before = code.get(..at).unwrap_or_default().trim_end();
+            let after = code.get(at + runner.len()..).unwrap_or_default();
+            let after = after.trim_start();
+            ["const", "let", "var", "function", " as"]
+                .iter()
+                .any(|word| before.ends_with(word))
+                || after.starts_with('=') && !after.starts_with("==")
+        });
+        if is_its_own {
+            continue;
+        }
+        for at in identifier_offsets(&code, runner) {
+            let is_member = code.get(..at).is_some_and(|text| text.ends_with('.'));
+            let open = at + call.len();
+            if is_member || !code.get(at..).is_some_and(|text| text.starts_with(call)) {
+                continue;
+            }
+            // `it.skip.each(..)` and `it.skipIf(..)` are not read.
+            if let Some(rest) = code
+                .get(open..)
+                .filter(|text| text.starts_with('('))
+                .and_then(after_brackets)
+            {
+                skipped.push(open + 1..code.len() - rest.len() - 1);
+            }
+        }
+    }
+    if skipped.is_empty() {
+        return Cow::Borrowed(source);
+    }
+    skipped.sort_unstable_by_key(|span| span.start);
+    let mut kept = String::with_capacity(source.len());
+    let mut from = 0;
+    for span in skipped {
+        // A skipped test inside a skipped suite is gone already.
+        if span.start < from {
+            continue;
+        }
+        kept.push_str(source.get(from..span.start).unwrap_or_default());
+        let gone = source.get(span.clone()).unwrap_or_default();
+        kept.extend(
+            gone.bytes()
+                .map(|byte| if byte == b'\n' { '\n' } else { ' ' }),
+        );
+        from = span.end;
+    }
+    kept.push_str(source.get(from..).unwrap_or_default());
+    Cow::Owned(kept)
+}
+
 /// `true` when `source` names the owner in code that may be a check ripr does
 /// not judge. Not such a check: an import, a mention inside one of `reads`,
 /// and a value the test holds (`const r = f(1)`, `const run = () => f(1)`)
 /// when every use of the name that holds it is inside one of `reads`.
 pub(super) fn owner_call_left_unread(source: &str, names: &[&str], reads: &[Read<'_>]) -> bool {
+    let source = &*without_skipped_tests(source);
     let code = ts_mask_keeping_byte_offsets(source);
     if code.len() != source.len() {
         return true;
@@ -125,6 +204,9 @@ pub(super) fn another_test_may_run_owner(
         if !super::super::discovery::is_test_file(path) || *path == owner.file {
             return false;
         }
+        let text = without_skipped_tests(text);
+        let has_skipped = matches!(text, Cow::Owned(_));
+        let text = &*text;
         if super::super::returned_literal_pin_guard::loads_an_undiscovered_path(text)
             || loads_a_worked_out_path(text)
             || loads_a_component(text)
@@ -139,6 +221,7 @@ pub(super) fn another_test_may_run_owner(
             callers::Given::Names(names) => match reads {
                 None => {
                     !names.is_empty()
+                        && !(has_skipped && only_imports(text, &names))
                         && !(handed.callers_only_compute() && only_runs(text, &names))
                         && !replaces_module(owner, &path, text, sources, handed.a_caller_requires())
                 }
@@ -148,6 +231,20 @@ pub(super) fn another_test_may_run_owner(
                 }
             },
         }
+    })
+}
+
+/// `source` holds `names` in its imports alone. Only a file whose skipped tests
+/// were taken out is asked: any other file that loads a name uses it.
+fn only_imports(source: &str, names: &BTreeSet<String>) -> bool {
+    let code = ts_mask_keeping_byte_offsets(source);
+    let imports = import_spans(&code);
+    names.iter().all(|name| {
+        identifier_offsets(&code, name).into_iter().all(|at| {
+            imports
+                .iter()
+                .any(|(start, end)| (*start..*end).contains(&at))
+        })
     })
 }
 
@@ -163,10 +260,23 @@ fn loads_a_component(source: &str) -> bool {
                 .and_then(|quote| before.get(..quote))
                 .unwrap_or_default()
                 .trim_end();
-            after.starts_with(['\'', '"', '`', '?'])
-                && ["from", "import", "import(", "require("]
-                    .iter()
-                    .any(|load| before.ends_with(load))
+            // `import(/* webpackChunkName: "g" */ "./G.vue")`
+            let before = before
+                .strip_suffix("*/")
+                .and_then(|text| text.rsplit_once("/*"))
+                .map_or(before, |(text, _)| text.trim_end());
+            let is_loaded = match before.strip_suffix('(') {
+                // `vi.importActual<typeof import("./G.vue")>("./G.vue")`
+                Some(call) => {
+                    let call = call.trim_end();
+                    call.ends_with('>')
+                        || ["import", "require", "importActual", "requireActual"]
+                            .iter()
+                            .any(|load| call.ends_with(load))
+                }
+                None => before.ends_with("from") || before.ends_with("import"),
+            };
+            after.starts_with(['\'', '"', '`', '?']) && is_loaded
         })
     })
 }

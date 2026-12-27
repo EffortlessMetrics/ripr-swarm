@@ -4573,14 +4573,16 @@ that function on the inputs that the related assertions write. The finding reads
   entry other than its index file, a global set by a file no test loads by
   path, and a whole module handed on by CommonJS (`module.exports =
   require("./g")`, `exports.u = require("./g")`). Credit stays, wrongly at
-  times, for a caller that the test mocks, and where the callers are too many
-  to follow. A test file that only runs the caller (`g(5);`) and checks nothing
-  it names does not count where no file that holds the owner or a caller can fail
+  times, for a caller that the test mocks, for `it.skip.each(..)` and tests
+  skipped on a condition, and where the callers are too many to follow. A test
+  file that only runs the caller (`g(5);`) and checks nothing it names does not count where no file that holds the owner or a caller can fail
   on the value: none calls another function, reads a member or an index, takes
   a value apart, uses `new`, `in` or a template, or throws. Neither does one that replaces the owner's module with a
   mock made only of literals and mock functions (Vitest does not mock what a
   source file loads by `require`). A relative path names the one file it leads to, also where others
-  share its name. Rule 18 asks this last question too, except beside a tested
+  share its name. What stands in `it.skip(..)`,
+  `describe.skip(..)`, `xit(..)` and the like never runs and does not count,
+  unless the file gives such a word a meaning of its own. Rule 18 asks this last question too, except beside a tested
   caller, where it reads `static_unknown` (Tested callers, #21048);
 - some input near a tested one gives different values on the two versions.
   Where the changed line reads a missing value (`a ?? 7`), the call without

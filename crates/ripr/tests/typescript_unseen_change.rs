@@ -609,6 +609,70 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
             ],
         ),
         (
+            "a component loaded behind a bundler comment",
+            &FACTOR,
+            "import { f } from \"./m\";\n",
+            "",
+            vec![
+                (
+                    "src/G.vue",
+                    "<script setup lang=\"ts\">\nimport { f } from \"./m\";\nconst v = f(3) + 1;\n</script>\n<template><p>{{ v }}</p></template>\n",
+                ),
+                (
+                    "src/g.test.ts",
+                    "import { expect, it } from \"vitest\";\nit(\"b\", async () => { const G = await import(/* webpackChunkName: \"g\" */ \"./G.vue\"); expect(mount(G).text()).toBe(\"7\"); });\n",
+                ),
+            ],
+        ),
+        (
+            "a component loaded past its mock",
+            &FACTOR,
+            "import { f } from \"./m\";\n",
+            "",
+            vec![
+                (
+                    "src/G.vue",
+                    "<script setup lang=\"ts\">\nimport { f } from \"./m\";\nconst v = f(3) + 1;\n</script>\n<template><p>{{ v }}</p></template>\n",
+                ),
+                (
+                    "src/g.test.ts",
+                    "import { expect, it, vi } from \"vitest\";\nit(\"b\", async () => { const G = await vi.importActual<any>(\"./G.vue\"); expect(mount(G).text()).toBe(\"7\"); });\n",
+                ),
+            ],
+        ),
+        (
+            "a word for skipping that the file gives another meaning",
+            &FACTOR,
+            "import { f } from \"./m\";\n",
+            "",
+            vec![
+                (
+                    "src/g.ts",
+                    "import { f } from \"./m\";\nexport function g(n: number) { return f(n) + 1; }\n",
+                ),
+                (
+                    "src/g.test.ts",
+                    "import { expect, it } from \"vitest\";\nimport { g } from \"./g\";\nconst xit = it;\nxit(\"b\", () => { expect(g(3)).toBe(7); });\n",
+                ),
+            ],
+        ),
+        (
+            "a test beside a skipped one",
+            &FACTOR,
+            "import { f } from \"./m\";\n",
+            "",
+            vec![
+                (
+                    "src/g.ts",
+                    "import { f } from \"./m\";\nexport function g(n: number) { return f(n) + 1; }\n",
+                ),
+                (
+                    "src/g.test.ts",
+                    "import { expect, it } from \"vitest\";\nimport { g } from \"./g\";\nit.skip(\"a\", () => { expect(g(2)).toBe(5); });\nit(\"b\", () => { expect(g(3)).toBe(7); });\n",
+                ),
+            ],
+        ),
+        (
             "a component behind a barrel",
             &FACTOR,
             "import { f } from \"./m\";\n",
@@ -954,8 +1018,8 @@ fn a_long_chain_of_callers_is_followed_to_its_test() -> Result<(), String> {
     files.push(("src/last.test.ts", &last));
     let direct = file("import { f } from \"./m\";\nit(\"a\", () => { expect(f(0)).toBe(0); });\n");
     match class_beside(&FACTOR, &direct, &files)?.as_str() {
-        "weakly_exposed" => Err("the last caller is tested".to_string()),
-        _ => Ok(()),
+        "exposed" => Ok(()),
+        class => Err(format!("the last caller is tested, but reads {class}")),
     }
 }
 
@@ -1193,6 +1257,48 @@ fn a_caller_no_test_runs_is_no_reason_to_keep_credit() -> Result<(), String> {
             ],
         ),
         (
+            "a skipped test of the caller",
+            "",
+            vec![
+                (
+                    "src/g.ts",
+                    "import { f } from \"./m\";\nexport function g(n: number) { return f(n) + 1; }\n",
+                ),
+                (
+                    "src/g.test.ts",
+                    "import { describe, expect, it } from \"vitest\";\nimport { g } from \"./g\";\nit.skip(\"g\", () => { expect(g(3)).toBe(7); });\n",
+                ),
+            ],
+        ),
+        (
+            "a skipped suite of the caller, with a skipped test in it",
+            "",
+            vec![
+                (
+                    "src/g.ts",
+                    "import { f } from \"./m\";\nexport function g(n: number) { return f(n) + 1; }\n",
+                ),
+                (
+                    "src/g.test.ts",
+                    "import { describe, expect, it } from \"vitest\";\nimport { g } from \"./g\";\ndescribe.skip(\"g\", () => {\n  it.skip(\"é\", () => { expect(g(3)).toBe(7); });\n  it(\"h\", () => { expect(g(4)).toBe(9); });\n});\n",
+                ),
+            ],
+        ),
+        (
+            "a test of the caller switched off by xit",
+            "",
+            vec![
+                (
+                    "src/g.ts",
+                    "import { f } from \"./m\";\nexport function g(n: number) { return f(n) + 1; }\n",
+                ),
+                (
+                    "src/g.test.ts",
+                    "import { g } from \"./g\";\nxit(\"g\", () => { expect(g(3)).toBe(7); });\n",
+                ),
+            ],
+        ),
+        (
             "a neighbour of the caller, in a module that prints",
             "",
             vec![
@@ -1216,6 +1322,27 @@ fn a_caller_no_test_runs_is_no_reason_to_keep_credit() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// A skipped test in the file of the blind one, under a name for the owner and
+/// under a name for its result.
+#[test]
+fn a_skipped_check_is_no_reason_to_keep_credit() -> Result<(), String> {
+    let blind = "import { f } from \"./m\";\nit(\"a\", () => { expect(f(0)).toBe(0); });\n";
+    let cases: Vec<(&str, &Edit, String)> = [
+        (
+            "a wrapper only a skipped test uses",
+            "const run = (n: number) => f(n);\nit.skip(\"b\", () => { expect(run(3)).toBe(6); });\n",
+        ),
+        (
+            "a result only a skipped test checks",
+            "it.skip(\"b\", () => { const r = f(3); check(r); });\n",
+        ),
+    ]
+    .into_iter()
+    .map(|(name, rest)| (name, &FACTOR, file(&format!("{blind}{rest}"))))
+    .collect();
+    assert_class(&cases, "weakly_exposed")
 }
 
 /// #22003 for a method: the instance runs it, so the uses of the instance

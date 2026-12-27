@@ -24,6 +24,9 @@ const QUOTES: [char; 3] = ['\'', '"', '`'];
 /// name. Past it the search has no answer.
 const MOST_READS: usize = 8192;
 
+/// What the uses in one file may cost before the file counts as unread.
+const MOST_BYTES_GONE_OVER: usize = 32 * 1024 * 1024;
+
 /// What a text can use of the files that hand the owner on.
 pub(super) enum Given {
     Names(BTreeSet<String>),
@@ -50,6 +53,8 @@ struct HandedFile {
     by_default: bool,
     /// A module-level statement such as `app.get("/", () => f(1))`.
     unread: bool,
+    /// Bytes gone over for the uses in this file.
+    gone_over: usize,
 }
 
 /// One source text and what this reader asks of it, each worked out once.
@@ -534,6 +539,13 @@ impl HandedFile {
             }
             self.names.insert(name.clone());
             for at in uses {
+                // Each use reads its declaration from the top, so a table of
+                // thousands of callers is not followed.
+                self.gone_over = self.gone_over.saturating_add(code.len());
+                if self.gone_over > MOST_BYTES_GONE_OVER {
+                    self.unread = true;
+                    return gained;
+                }
                 self.take_use(code, at, &name, modules, &mut open);
             }
             gained.push(name);
