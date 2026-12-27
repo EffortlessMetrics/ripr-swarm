@@ -13,9 +13,8 @@ use std::path::{Path, PathBuf};
 
 const CLASS_PIN: &str = "typescript_error_class_pin: ";
 
-/// Files other than `*.config.*`, `tsconfig*.json` and `jsconfig*.json` that
-/// can redirect an import.
-const RESOLUTION_FILES: [&str; 9] = [
+/// Files that can redirect an import, beside the patterns in `resolves`.
+const RESOLUTION_FILES: [&str; 8] = [
     ".babelrc",
     ".babelrc.json",
     ".swcrc",
@@ -24,19 +23,20 @@ const RESOLUTION_FILES: [&str; 9] = [
     "deno.jsonc",
     "import_map.json",
     "pnpm-workspace.yaml",
-    "vitest.workspace.ts",
 ];
 
 /// Drop every class pin from `findings` when the change may have redirected
-/// an import. `moved_files` counts renames and symbolic links, whose old
-/// target the diff does not name.
+/// an import. `some_files_unread` says that `changed` lacks a file of the
+/// change: one outside `--path`, one marked as generated, or a rename.
+///
+/// A change outside `--root` is not known here.
 pub(super) fn withhold_class_pins(
     findings: &mut [Finding],
     changed: &[ChangedFile],
     deleted: &[PathBuf],
-    moved_files: usize,
+    some_files_unread: bool,
 ) {
-    if moved_files == 0
+    if !some_files_unread
         && !deleted.iter().any(|path| is_module(path) || resolves(path))
         && !changed.iter().any(redirects)
     {
@@ -64,6 +64,7 @@ fn resolves(path: &Path) -> bool {
     let name = file_name(path);
     name == "package.json"
         || name.contains(".config.")
+        || name.starts_with("vitest.workspace.")
         || (name.ends_with(".json")
             && (name.starts_with("tsconfig") || name.starts_with("jsconfig")))
         || RESOLUTION_FILES.contains(&name)

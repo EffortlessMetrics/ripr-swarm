@@ -259,9 +259,11 @@ that ineligibility and remains the sole packet-readiness authority.
     takes in nothing: `export const area = strict` may have been another
     function before;
   - the same change deletes no TypeScript or JavaScript file, renames no file,
-    and edits no symbolic link and no file that can redirect an import
-    (`tsconfig*.json`, `*.config.*`, a `package.json` line other than a
-    version);
+    and edits no symbolic link and no file that can redirect an import (such
+    as `tsconfig*.json`, `*.config.*`, or a `package.json` line other than a
+    version); every changed file was read, so none is outside `--path`, marked
+    as generated or skipped for another reason. A change outside `--root`, or
+    to a file that such a configuration file imports, is not seen;
   - a second assertion fits after the check in each of those tests: its file
     does not count assertions (`expect.assertions`), the test holds no
     `return`, and a rejection check is awaited where it stands.

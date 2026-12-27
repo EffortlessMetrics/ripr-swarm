@@ -1793,6 +1793,15 @@ fn run_pipeline_for_diff_text_with_language_config(
         && truncated_file_sections == 0
         && out_of_scope.count == 0
         && own_artifact_files.is_empty();
+    // #22006: a changed file that is not in `changed_files`, or that the diff
+    // names by one of its two sides only. Read here, where every limitation
+    // is about such a file.
+    let some_files_unread = !limitations.is_empty()
+        || !configured_exclusions.is_empty()
+        || out_of_scope.count > 0
+        || truncated_file_sections > 0
+        || symlink_file_count > 0
+        || renamed_file_count > 0;
     let analysis_changed_files = changed_files
         .iter()
         .filter(|file| !pure_rename_paths.contains(&file.path))
@@ -2723,7 +2732,7 @@ fn run_pipeline_for_diff_text_with_language_config(
         &mut findings,
         &changed_files,
         &deleted_paths,
-        renamed_file_count + symlink_file_count,
+        some_files_unread,
     );
     sort::sort_findings(&mut findings);
     cancellation::checkpoint()?;
