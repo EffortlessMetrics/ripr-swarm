@@ -671,7 +671,10 @@ fn owner_reads_callers_values(
                     .is_some_and(is_word)
         })
     };
-    !mentions(signature, "self")
+    // Rust reads two spellings of an accented letter as one name, so a `let`
+    // before the condition can shadow a parameter this comparison misses.
+    crate::analysis::extract::mask_comments_and_strings(body).is_ascii()
+        && !mentions(signature, "self")
         && !mentions(signature, "mut")
         && names.iter().all(|name| !mentions(body, name))
         && super::activation::changed_line_is_first_decision(owner.start_line, source, line, false)

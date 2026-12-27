@@ -135,6 +135,12 @@ const IMPORT_BELOW_OWNER: &str = "mod m {\n    pub const flag: bool = true;\n}\n
 
 const FALSE_BELOW_OWNER: &str = "pub fn cut(price: u32, flag: bool) -> u32 {\n    if COND {\n        return 1;\n    } else {\n        return 2;\n    }\n    #[allow(non_upper_case_globals)]\n    const flag: bool = false;\n}\n";
 
+// The `let` writes the parameter's U+00E9 as `e` and U+0301, one name in Rust.
+const RESPELLED_SHADOW_OWNER: &str = "pub fn cut(price: u32, \u{e9}: bool) -> u32 {\n    let e\u{301} = false;\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+
+// Text outside ASCII before the condition that is not code.
+const ACCENTED_COMMENT_OWNER: &str = "pub fn cut(price: u32, \u{e9}: bool) -> u32 {\n    // caf\u{e9}\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+
 const UNRELATED_PARAMETER_OWNER: &str = "pub fn cut(price: u32, flag: bool, other: u32) -> u32 {\n    if COND {\n        return 1;\n    }\n    const EXTRA: u32 = 2;\n    let _ = other;\n    EXTRA\n}\n";
 
 /// `(owner, old condition, new condition, test body)`.
@@ -384,6 +390,22 @@ fn a_let_a_glob_import_may_shadow_is_not_read() -> Result<(), String> {
         return Err(format!("expected exposed, found {class}"));
     }
     Ok(())
+}
+
+#[test]
+fn a_parameter_shadowed_under_another_spelling_keeps_the_verdict() -> Result<(), String> {
+    // The owner's `let` makes the guard false for every call, so the call on
+    // the boundary tells the versions apart. Without it the guard decides.
+    let row = |owner| {
+        (
+            owner,
+            "\u{e9} || price > 100",
+            "\u{e9} || price >= 100",
+            "assert_eq!(app::cut(100, true), 1);",
+        )
+    };
+    expect_class(&[row(RESPELLED_SHADOW_OWNER)], "exposed")?;
+    expect_class(&[row(ACCENTED_COMMENT_OWNER)], "infection_unknown")
 }
 
 #[test]

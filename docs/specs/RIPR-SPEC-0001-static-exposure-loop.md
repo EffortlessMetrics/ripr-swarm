@@ -1218,6 +1218,8 @@ below. Then:
   `static` or `use`, because an item or an import there may shadow the name.
   Outside comments and strings neither body may hold a non-ASCII character,
   because Rust can read two spellings of such a name as one.
+  For the same reason the owner's code before the condition must be ASCII
+  whichever way a call gives its values.
   The rule runs only on a complete workspace index, and an
   indexed file that spells `include`, carries a `path` attribute, declares
   a `mod` whose file is not indexed beside it, or defines a macro beside a
