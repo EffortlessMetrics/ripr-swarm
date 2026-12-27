@@ -521,6 +521,40 @@ fn hand_written_predicate_step_matches_the_predicate_shape() {
     }
 }
 
+/// #20899: an FFI or binding finding tells the reader to check the other
+/// language's tests, so no Rust stub is offered beside it, in text or JSON.
+#[test]
+fn a_cross_language_limited_finding_offers_no_rust_stub() {
+    let mut finding = super::super::tests::sample_finding();
+    finding.class = ExposureClass::NoStaticPath;
+    finding.probe.family = ProbeFamily::Predicate;
+    assert!(
+        offers_test_stub(&finding),
+        "control: a plain gap offers one"
+    );
+    let navigation = crate::app::FindingNavigation::legacy().with_stub_routes(vec![
+        crate::app::test_stub::StubRoute {
+            finding_id: finding.id.clone(),
+            decision: crate::app::test_stub::StubRouteDecision::Stub {
+                file: "src/lib.rs".to_string(),
+                line: 3,
+                kind: "predicate",
+                preview: crate::app::test_stub::StubPreview::default(),
+            },
+        },
+    ]);
+    let stub_command = |finding: &Finding| {
+        finding_routes_json(&navigation, finding)
+            .get("stub_command")
+            .is_some()
+    };
+    assert!(stub_command(&finding));
+
+    finding.static_limit_kind = Some(StaticLimitKind::CrossLanguageOracleVisibilityUnresolved);
+    assert!(!offers_test_stub(&finding));
+    assert!(!stub_command(&finding));
+}
+
 /// #10710 review: render the selected finding with a stub decision and a
 /// repair refusal, and return the screen.
 fn render_with_refusal(
@@ -2081,6 +2115,55 @@ fn start_here_orders_static_limited_findings_by_evidence_not_class() {
     assert_eq!(
         triage.selected.map(|finding| finding.id.as_str()),
         Some("finding:no-path")
+    );
+}
+
+/// #21212: a change ripr could not classify carries a gap
+/// identity, a weak finding behind a named limit does not. The weak finding
+/// still leads, because it names a possible gap.
+#[test]
+fn start_here_prefers_a_limited_weak_finding_over_an_unclassified_change() {
+    let mut unclassified = finding_at(
+        "finding:unclassified-let",
+        "src/a_prefix.rs",
+        ExposureClass::StaticUnknown,
+    );
+    unclassified.confidence = 0.30;
+    unclassified.canonical_gap = Some(FindingCanonicalGap {
+        id: "gap:rust:src/a_prefix.rs:prefix_matches:static_unknown".to_string(),
+        language: "rust".to_string(),
+        file: "src/a_prefix.rs".to_string(),
+        owner: "prefix_matches".to_string(),
+        behavior_kind: "static_unknown".to_string(),
+        probe_kind: "static_unknown".to_string(),
+        normalized_discriminator: "let_mut_path".to_string(),
+    });
+    let mut weak = finding_at(
+        "finding:limited-weak",
+        "src/z_prefix.rs",
+        ExposureClass::WeaklyExposed,
+    );
+    weak.confidence = 0.66;
+    weak.static_limit_kind = Some(StaticLimitKind::RustTransitiveReachUnresolved);
+
+    let output = test_output(vec![unclassified.clone(), weak.clone()]);
+    let triage = select_human_triage(&output, &RiprConfig::default());
+    assert_eq!(
+        triage.selected.map(|finding| finding.id.as_str()),
+        Some("finding:limited-weak")
+    );
+
+    // Control: `no_static_path` names no gap either, so between it and the
+    // unknown the evidence keys still decide.
+    let mut no_path = weak;
+    no_path.id = "finding:no-path".to_string();
+    no_path.class = ExposureClass::NoStaticPath;
+    no_path.static_limit_kind = None;
+    let output = test_output(vec![no_path, unclassified]);
+    let triage = select_human_triage(&output, &RiprConfig::default());
+    assert_eq!(
+        triage.selected.map(|finding| finding.id.as_str()),
+        Some("finding:unclassified-let")
     );
 }
 

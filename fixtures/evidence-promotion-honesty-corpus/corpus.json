@@ -1276,6 +1276,35 @@
       ]
     },
     {
+      "id": "typescript_effect_method_result_local",
+      "language": "typescript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_effect_method_result_local",
+      "vector": "method_result_local_is_not_effect_side_channel",
+      "probe_family": "side_effect",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        },
+        {
+          "type": "expected_oracle",
+          "kind": "exact_value",
+          "strength": "strong"
+        }
+      ]
+    },
+    {
       "id": "typescript_effect_owner_result_local_alias",
       "language": "typescript",
       "tier": "pure",
@@ -25996,6 +26025,42 @@
         {
           "type": "expected_finding_owner",
           "owner": "typescript:src/m.ts::tier"
+        },
+        {
+          "type": "expected_oracle",
+          "kind": "exact_value",
+          "strength": "strong"
+        }
+      ]
+    },
+    {
+      "id": "ts_string_prefix_guard_unentered",
+      "language": "typescript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_string_prefix_guard_unentered",
+      "vector": "string_prefix_guard_no_test_input_enters_reached_but_unrevealed_never_exposed",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "reachable_unrevealed"
+        },
+        {
+          "type": "must_not_emit_repair_packet"
+        },
+        {
+          "type": "expected_finding_owner",
+          "owner": "typescript:src/index.ts::withProtocol"
         },
         {
           "type": "expected_oracle",

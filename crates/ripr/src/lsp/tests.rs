@@ -1234,6 +1234,7 @@ fn backend_code_lens_handler_delegates_to_lens_helper() -> Result<(), String> {
         open_untracked_paths: Default::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     };
 
     // Call the pure code_lens_response directly to verify the handler→helper path.
@@ -5643,22 +5644,20 @@ fn seam_code_actions_surface_packet_assertion_related_test_and_refresh() -> Resu
     // tests); the payload `root` stays the portable role.
     assert_eq!(
         commands[3].2[0]["command"],
-        crate::agent::loop_commands::agent_packet_command(
-            &command_root,
-            seam.seam.id().as_str(),
-            "target/ripr/agent/agent-packet.json",
+        format!(
+            "ripr agent packet --root {} --seam-id {} --json --out target/ripr/agent/agent-packet.json",
+            crate::agent::loop_commands::shell_arg(&command_root),
+            seam.seam.id().as_str()
         )
-        .as_str()
     );
     assert_eq!(commands[4].0, "Agent handoff: copy brief command");
     assert_eq!(
         commands[4].2[0]["command"],
-        crate::agent::loop_commands::agent_brief_command(
-            &command_root,
-            seam.seam.id().as_str(),
-            "target/ripr/agent/agent-brief.json",
+        format!(
+            "ripr agent brief --root {} --seam-id {} --json --out target/ripr/agent/agent-brief.json",
+            crate::agent::loop_commands::shell_arg(&command_root),
+            seam.seam.id().as_str()
         )
-        .as_str()
     );
     assert_eq!(
         commands[5].0,
@@ -5666,9 +5665,8 @@ fn seam_code_actions_surface_packet_assertion_related_test_and_refresh() -> Resu
     );
     assert_eq!(
         commands[5].2[0]["command"],
-        crate::agent::loop_commands::check_repo_exposure_command_with_base(
+        crate::agent::loop_commands::check_repo_exposure_command(
             &command_root,
-            Some("origin/main"),
             "draft",
             "target/ripr/pilot/after.repo-exposure.json",
         )
@@ -5677,13 +5675,10 @@ fn seam_code_actions_surface_packet_assertion_related_test_and_refresh() -> Resu
     assert_eq!(commands[6].0, "Verify after test: copy verify command");
     assert_eq!(
         commands[6].2[0]["command"],
-        crate::agent::loop_commands::agent_verify_command(
-            &command_root,
-            "target/ripr/pilot/repo-exposure.json",
-            "target/ripr/pilot/after.repo-exposure.json",
-            Some("target/ripr/agent/agent-verify.json"),
+        format!(
+            "ripr agent verify --root {} --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json --out target/ripr/agent/agent-verify.json",
+            crate::agent::loop_commands::shell_arg(&command_root)
         )
-        .as_str()
     );
     assert_eq!(commands[7].0, "Review result: copy receipt command");
     assert_eq!(
@@ -9642,7 +9637,6 @@ fn agent_loop_command_payloads_stay_root_anchored_for_platform_roots() -> Result
     // literally: both build from the same resolution rule).
     let workspace = snapshot.root.to_string_lossy().into_owned();
     let root = shell_arg(&bound_root(&workspace));
-    let base = shell_arg("origin/main with space");
     let anchored = |tail: &str| shell_arg(&anchored_redirect_target(&workspace, tail));
     let commands = code_action_commands(&actions)?;
     let expected_commands = [
@@ -9651,9 +9645,8 @@ fn agent_loop_command_payloads_stay_root_anchored_for_platform_roots() -> Result
             "agent_packet",
             "target/ripr/agent/agent-packet.json",
             format!(
-                "ripr agent packet --root {root} --seam-id {} --json > {}",
+                "ripr agent packet --root {root} --seam-id {} --json --out target/ripr/agent/agent-packet.json",
                 seam.seam.id().as_str(),
-                anchored("target/ripr/agent/agent-packet.json"),
             ),
         ),
         (
@@ -9661,9 +9654,8 @@ fn agent_loop_command_payloads_stay_root_anchored_for_platform_roots() -> Result
             "agent_brief",
             "target/ripr/agent/agent-brief.json",
             format!(
-                "ripr agent brief --root {root} --seam-id {} --json > {}",
+                "ripr agent brief --root {root} --seam-id {} --json --out target/ripr/agent/agent-brief.json",
                 seam.seam.id().as_str(),
-                anchored("target/ripr/agent/agent-brief.json"),
             ),
         ),
         (
@@ -9671,7 +9663,7 @@ fn agent_loop_command_payloads_stay_root_anchored_for_platform_roots() -> Result
             "after_snapshot",
             "target/ripr/pilot/after.repo-exposure.json",
             format!(
-                "ripr check --root {root} --base {base} --mode ready --format repo-exposure-json > {}",
+                "ripr check --root {root} --mode ready --format repo-exposure-json > {}",
                 anchored("target/ripr/pilot/after.repo-exposure.json"),
             ),
         ),
@@ -9680,8 +9672,7 @@ fn agent_loop_command_payloads_stay_root_anchored_for_platform_roots() -> Result
             "agent_verify",
             "target/ripr/agent/agent-verify.json",
             format!(
-                "ripr agent verify --root {root} --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json > {}",
-                anchored("target/ripr/agent/agent-verify.json"),
+                "ripr agent verify --root {root} --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json --out target/ripr/agent/agent-verify.json"
             ),
         ),
         (
@@ -11115,8 +11106,9 @@ fn diagnostic_severity_tracks_static_exposure_class() {
 /// #17756: the editor shows an unconfirmed-reach `weakly_exposed` /
 /// `reachable_unrevealed` finding at the same effective level as the human
 /// report, GitHub (`notice`) and SARIF (`note`): Information, not Warning.
-/// Base-side evidence is lowered the same way. Reach `yes` (from
-/// `sample_finding`) is the control that keeps Warning.
+/// Base-side evidence goes one step further, to Hint: it asks for no change, so
+/// it must not stand above a current finding in the Problems list (#21212).
+/// Reach `yes` (from `sample_finding`) is the control that keeps Warning.
 #[test]
 fn unconfirmed_reach_finding_diagnostic_is_information_like_ci() {
     use crate::domain::{Confidence, StageEvidence, StageState};
@@ -11156,7 +11148,7 @@ fn unconfirmed_reach_finding_diagnostic_is_information_like_ci() {
         base_side.source_currentness = crate::domain::SourceCurrentness::BaseDeleted;
         assert_eq!(
             diagnostic_for_finding(root, &base_side).severity,
-            Some(DiagnosticSeverity::INFORMATION),
+            Some(DiagnosticSeverity::HINT),
             "{class:?}: base-side evidence"
         );
     }
@@ -12151,6 +12143,7 @@ async fn did_open_matching_disk_bytes_with_stale_committed_snapshot_keeps_refres
         open_untracked_paths: Default::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     };
     backend
         .refresh_plan(WorkspaceDiagnostics {
@@ -18110,6 +18103,7 @@ fn sample_analysis_snapshot(
         open_untracked_paths: Default::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     }
 }
 
@@ -18974,6 +18968,67 @@ fn finding_projection_emits_one_limited_diagnostic_for_mixed_canonical_group() -
             .and_then(|data| data["canonical_limitation"].as_str()),
         Some("mixed_static_classes")
     );
+    Ok(())
+}
+
+/// #21212: two findings of different classes on one removed line are still
+/// only about removed code, so their row stays out of the Problems list. A
+/// current finding in the group keeps the row in it, whichever comes first.
+#[test]
+fn a_mixed_group_is_a_hint_only_when_every_finding_is_about_removed_code() -> Result<(), String> {
+    let base = crate::domain::SourceCurrentness::BaseDeleted;
+    let current = sample_finding().source_currentness;
+    assert!(base.is_base_side() && !current.is_base_side());
+    for (first_side, second_side, second_class, expected) in [
+        (
+            &base,
+            &base,
+            ExposureClass::StaticUnknown,
+            DiagnosticSeverity::HINT,
+        ),
+        (
+            &base,
+            &current,
+            ExposureClass::StaticUnknown,
+            DiagnosticSeverity::INFORMATION,
+        ),
+        (
+            &current,
+            &base,
+            ExposureClass::StaticUnknown,
+            DiagnosticSeverity::INFORMATION,
+        ),
+        (
+            &base,
+            &base,
+            sample_finding().class,
+            DiagnosticSeverity::HINT,
+        ),
+    ] {
+        let mut first = sample_finding();
+        first.canonical_gap = Some(sample_canonical_gap());
+        first.source_currentness = *first_side;
+        let mut second = first.clone();
+        second.id = "probe:pricing:89:predicate".to_string();
+        second.probe.id = ProbeId(second.id.clone());
+        second.probe.location.line = 89;
+        second.class = second_class.clone();
+        second.source_currentness = *second_side;
+        let grouped = finding_diagnostics_by_uri(
+            Path::new("/workspace"),
+            &[first, second],
+            LspAnalysisConfig::default().repo_config().severity(),
+            true,
+            None,
+        )?;
+        let rows = grouped.values().flatten().collect::<Vec<_>>();
+        assert_eq!(rows.len(), 1, "the fixture must form one group");
+        assert_eq!(
+            rows[0].severity,
+            Some(expected),
+            "{first_side:?} + {second_side:?} ({second_class:?})"
+        );
+    }
     Ok(())
 }
 
@@ -20583,9 +20638,8 @@ fn execute_command_collect_evidence_context_returns_editor_packet_for_known_seam
         // --root (the anchor math itself is pinned in loop_commands tests).
         assert_eq!(
             packet["after_snapshot_command"],
-            crate::agent::loop_commands::check_repo_exposure_command_with_base(
+            crate::agent::loop_commands::check_repo_exposure_command(
                 &command_root,
-                Some("origin/main"),
                 "draft",
                 "target/ripr/pilot/after.repo-exposure.json",
             )
@@ -20593,13 +20647,10 @@ fn execute_command_collect_evidence_context_returns_editor_packet_for_known_seam
         );
         assert_eq!(
             packet["verify_command"],
-            crate::agent::loop_commands::agent_verify_command(
-                &command_root,
-                "target/ripr/pilot/repo-exposure.json",
-                "target/ripr/pilot/after.repo-exposure.json",
-                Some("target/ripr/agent/agent-verify.json"),
+            format!(
+                "ripr agent verify --root {} --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json --out target/ripr/agent/agent-verify.json",
+                crate::agent::loop_commands::shell_arg(&command_root)
             )
-            .as_str()
         );
         assert!(packet["receipt_command"].as_str().is_some_and(|value| {
             value.contains(&format!(
@@ -26196,6 +26247,7 @@ fn quarantine_workspace_diagnostics(
         open_untracked_paths: Default::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     };
     WorkspaceDiagnostics {
         snapshot,
@@ -27241,6 +27293,7 @@ fn partition_workspace_diagnostics(
         open_untracked_paths: Default::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     };
     WorkspaceDiagnostics {
         snapshot,
@@ -27609,6 +27662,7 @@ fn disabled_language_workspace_diagnostics(
         open_untracked_paths: Default::default(),
         language_view: Some(not_selected_language_view("python")),
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     };
     Ok(WorkspaceDiagnostics {
         snapshot,
@@ -28024,6 +28078,7 @@ async fn workspace_status_uncompiled_perl_recovery_does_not_claim_enablement() -
         open_untracked_paths: Default::default(),
         language_view: Some(not_selected_language_view("perl")),
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     };
     backend
         .refresh_plan(WorkspaceDiagnostics {

@@ -339,6 +339,7 @@ fn snapshot_fixture() -> Result<crate::lsp::state::AnalysisSnapshot, String> {
         open_untracked_paths: Default::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     })
 }
 

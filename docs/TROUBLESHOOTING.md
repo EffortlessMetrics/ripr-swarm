@@ -97,8 +97,9 @@ To enable, append "python" to the existing `languages.enabled` array in the conf
 
 Python and TypeScript are previews. Without a `[languages] enabled` list in
 `ripr.toml` (or with no `ripr.toml` at all), ripr enables them from project
-markers or source under `src/` or `tests/` (Python also reads `test/`); once that list is set, it decides. The
-note prints the exact `ripr.toml` edit for your repository: the adapters to append when an explicit list exists, as here, or a
+markers or source under `src/` or `tests/` (Python also reads `test/`); once that list is set, it decides. When
+no list is set, the note names the project files and directories ripr looked for at the
+root and did not find. The note also prints the exact `ripr.toml` edit for your repository: the adapters to append when an explicit list exists, as here, or a
 `[languages]` block to add when it does not. Apply it and run `ripr check`
 again. Results from a preview language are advisory. See
 [language configuration](CONFIGURATION.md#languages).

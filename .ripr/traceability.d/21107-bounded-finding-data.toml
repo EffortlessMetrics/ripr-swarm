@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0076"
+tests = [
+  "crates/ripr/src/lsp/diagnostics/bounded_group_data_tests.rs::a_heavily_tested_finding_keeps_a_window_and_the_full_counts",
+  "crates/ripr/src/lsp/diagnostics/bounded_group_data_tests.rs::the_headline_test_is_always_in_the_window",
+]
+code = [
+  "crates/ripr/src/output/related_test_window.rs",
+]

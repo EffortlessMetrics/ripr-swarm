@@ -764,7 +764,7 @@ pub struct ActivationEvidence {
 /// Next-step text for a finding whose related test has a strong check that
 /// ripr cannot tie to the changed line. The TypeScript classifier writes it
 /// and the preview card reads it, so both stay in step (#12463).
-pub const STRONG_CHECK_UNTIED_NEXT_STEP: &str = "TypeScript preview advisory: the related test's check is already strong, but ripr cannot tie it to the changed line; exercise the changed branch with an input that flips it. No actionable repair packet is emitted until the target shape is explicit.";
+pub const STRONG_CHECK_UNTIED_NEXT_STEP: &str = "TypeScript preview advisory: the related test's check is already strong, but ripr cannot tie it to the changed line; check by hand whether that test already notices this change, and only if it does not, exercise the changed branch with an input that flips it. No actionable repair packet is emitted until the target shape is explicit.";
 
 /// One test related by ripr to a finding's changed behavior, with the
 /// assertion it uses. Relating a test is static evidence; it does not mean the test runs
