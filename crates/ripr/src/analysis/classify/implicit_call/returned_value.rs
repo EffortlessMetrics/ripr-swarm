@@ -63,12 +63,6 @@ const LAZY_ADAPTERS: &[&str] = &[
     "zip",
 ];
 
-/// Adapters that call `nth` when drawn from the front.
-const JUMP_FRONT: &[&str] = &["skip", "step_by"];
-
-/// Adapters that call `nth_back` when drawn from the back.
-const JUMP_BACK: &[&str] = &["step_by", "take"];
-
 /// Methods that draw until the iterator ends, so that both halves of a
 /// `chain` run.
 const EXHAUSTS: &[&str] = &[
@@ -243,12 +237,18 @@ const DRAWS_ARGUMENT: &[&str] = &[
 /// Ways a value escapes its destructor.
 const KEEPS_ALIVE: &[&str] = &["ManuallyDrop", "MaybeUninit", "forget", "into_raw", "leak"];
 
-/// Standard macros that evaluate what stands between their parentheses, beside
-/// the `assert..!` family. Another macro may drop its arguments.
+/// Standard macros that evaluate what stands between their parentheses (an
+/// assertion its message only when it is broken). Another macro may drop its
+/// arguments.
 const EVALUATES: &[&str] = &[
+    "assert",
+    "assert_eq",
+    "assert_matches",
+    "assert_ne",
     "dbg",
     "debug_assert",
     "debug_assert_eq",
+    "debug_assert_matches",
     "debug_assert_ne",
     "eprintln",
     "format",
@@ -290,9 +290,9 @@ struct Uses {
     front: BTreeSet<String>,
     /// Draws from its back: `rev().next()` is `next_back` here.
     back: BTreeSet<String>,
-    /// A draw passed an adapter that jumps, from the front or from the back.
-    jumps_front: bool,
-    jumps_back: bool,
+    /// A draw passed an adapter that calls `nth`, from the front and from the
+    /// back.
+    jumps: [bool; 2],
     /// It was given to a function or put into another value.
     moved: bool,
     /// It stands somewhere this reader does not follow.
@@ -301,19 +301,24 @@ struct Uses {
     lengths: BTreeSet<String>,
 }
 
-/// The adapters between the value and the expression being followed.
+/// The adapters between the value and the expression being followed. A pair
+/// holds one answer for the front of the value and one for its back.
 #[derive(Clone, Copy, Default)]
 struct Path {
     adapted: bool,
     reversed: bool,
-    jumps_front: bool,
-    jumps_back: bool,
-    /// An adapter other than `skip` jumps at every item, not only the first.
-    jumps_always: bool,
-    /// Another iterator of a `chain` is drawn first from this end.
+    /// The first item is asked for with `nth` or `nth_back`.
+    jumps: [bool; 2],
+    /// So is every item after it.
+    jumps_always: [bool; 2],
+    /// The first item is asked for with `next`, and those after it with `nth`.
+    jumps_later: [bool; 2],
+    /// A fold outside asks for one item at a time.
+    singly: [bool; 2],
+    /// Another iterator of a `chain` is drawn first from this end, as seen
+    /// from outside.
     front_waits: bool,
     back_waits: bool,
-    singly: bool,
     /// An adapter outside a `chain` may end before its far end is reached.
     cut: bool,
 }
@@ -329,19 +334,17 @@ impl Uses {
         if waits && (path.cut || !EXHAUSTS.contains(&method)) {
             return;
         }
+        let end = usize::from(back != path.reversed);
+        let to_the_end = EXHAUSTS.contains(&method);
+        self.jumps[end] |= path.jumps[end] || (path.jumps_later[end] && to_the_end);
         // `skip(1).next()` asks the value for `nth` and nothing else. Drawn to
         // the end it goes on with `next`, and so does a fold through `take`.
-        let jumps = if back == path.reversed {
-            path.jumps_front
-        } else {
-            path.jumps_back
-        };
-        let method = if jumps
+        let method = if path.jumps[end]
             && !FOLDS.contains(&method)
-            && (path.jumps_always || !EXHAUSTS.contains(&method))
+            && (path.jumps_always[end] || !to_the_end)
         {
             if back { "nth_back" } else { "nth" }
-        } else if path.singly && FOLDS.contains(&method) {
+        } else if path.singly[end] && FOLDS.contains(&method) {
             "next"
         } else {
             method
@@ -351,13 +354,12 @@ impl Uses {
         } else {
             method
         };
-        if back != path.reversed {
-            self.back.insert(method.to_string());
-            self.jumps_back |= path.jumps_back;
+        let drawn = if end == 1 {
+            &mut self.back
         } else {
-            self.front.insert(method.to_string());
-            self.jumps_front |= path.jumps_front;
-        }
+            &mut self.front
+        };
+        drawn.insert(method.to_string());
     }
 }
 
@@ -597,7 +599,8 @@ impl<'a> ReturnedValue<'a> {
                 }
                 // `Clock::every_tick()`.
                 if let Some(holder) = holder.filter(|name| name.starts_with(char::is_uppercase)) {
-                    return self.every_method(&holder, &called, &is_producer)
+                    return !reader.is_foreign(callee(plain), &holder)
+                        && self.every_method(&holder, &called, &is_producer)
                         && type_is_declared_once(&holder, self.index);
                 }
                 let Some(name) = reader
@@ -688,8 +691,8 @@ impl<'a> ReturnedValue<'a> {
             "next_back" => uses.direct.contains(method) || draws(&uses.back, "rfold"),
             "fold" => folds(&uses.front),
             "rfold" => uses.back.contains(method),
-            "nth" => uses.direct.contains(method) || uses.jumps_front,
-            "nth_back" => uses.direct.contains(method) || uses.jumps_back,
+            "nth" => uses.direct.contains(method) || uses.jumps[0],
+            "nth_back" => uses.direct.contains(method) || uses.jumps[1],
             "size_hint" => {
                 uses.lengths.contains(method)
                     || (uses.lengths.contains("len") && !self.own_methods.contains("len"))
@@ -717,7 +720,7 @@ impl Reader<'_> {
         let foreign = match &holder {
             Some(holder) => {
                 holder.starts_with(char::is_uppercase)
-                    || crate_is_foreign(&path_root(call)?, self.file, self.index)
+                    || crate_is_foreign(&first_segment(callee(call)?)?, self.file, self.index)
                     || name_is_foreign(holder, self.file, self.index)
             }
             None => self.binds(&name) || name_is_foreign(&name, self.file, self.index),
@@ -770,11 +773,15 @@ impl Reader<'_> {
                         .and_then(|path| path.segment())
                         .and_then(|segment| segment.name_ref())
                         .is_some_and(|name| name.text() == wanted)
+                    && !self.is_foreign(record.path(), wanted)
             }
             ast::Expr::CallExpr(call) => {
                 let Some((holder, name)) = called_path(call) else {
                     return false;
                 };
+                if self.is_foreign(callee(call), wanted) {
+                    return false;
+                }
                 if holder.as_deref() == Some(wanted) {
                     let mut candidates = self
                         .index
@@ -799,7 +806,10 @@ impl Reader<'_> {
                     return wrappers == 0
                         && last_segment(&annotated)
                             .and_then(|segment| segment.name_ref())
-                            .is_some_and(|name| name.text() == wanted);
+                            .is_some_and(|name| name.text() == wanted)
+                        && !type_root(&annotated)
+                            .is_some_and(|root| crate_is_foreign(&root, self.file, self.index))
+                        && !name_is_foreign(wanted, self.file, self.index);
                 }
                 binding
                     .initializer()
@@ -836,7 +846,6 @@ impl Reader<'_> {
                         return;
                     }
                     path.adapted |= name != "into_iter" && name != "by_ref";
-                    path.singly |= DRAWS_SINGLY.contains(&name.as_str());
                     path.cut |= (path.front_waits || path.back_waits)
                         && ENDS_EARLY.contains(&name.as_str());
                     if name == "rev" {
@@ -844,14 +853,27 @@ impl Reader<'_> {
                         std::mem::swap(&mut path.front_waits, &mut path.back_waits);
                     }
                     // Counted from the value: `rev().skip(1)` jumps from its back.
-                    let (front, back) = if path.reversed {
-                        (JUMP_BACK, JUMP_FRONT)
-                    } else {
-                        (JUMP_FRONT, JUMP_BACK)
-                    };
-                    path.jumps_front |= !zero && front.contains(&name.as_str());
-                    path.jumps_back |= !zero && back.contains(&name.as_str());
-                    path.jumps_always |= matches!(name.as_str(), "step_by" | "take");
+                    let near = usize::from(path.reversed);
+                    let far = 1 - near;
+                    match name.as_str() {
+                        // It drops the items over its limit with one
+                        // `nth_back`, and a fold from its back then runs the
+                        // `rfold` of the iterator inside.
+                        "take" => {
+                            path.jumps[far] = true;
+                            path.jumps_always[far] = true;
+                            path.singly[near] = true;
+                        }
+                        "step_by" => {
+                            path.jumps[far] = true;
+                            path.jumps_always[far] = true;
+                            path.jumps_later[near] = true;
+                            path.singly = [true; 2];
+                        }
+                        "skip" => path.jumps[near] |= !zero,
+                        single if DRAWS_SINGLY.contains(&single) => path.singly = [true; 2],
+                        _ => {}
+                    }
                     path.back_waits |= name == "chain";
                     node = parent;
                     continue;
@@ -959,7 +981,7 @@ impl Reader<'_> {
         uses: &mut Uses,
         steps: usize,
     ) {
-        if self.bindings_of(name) != 1 {
+        if self.bindings_of(name) != 1 || self.assigns(name) {
             uses.unread = true;
             return;
         }
@@ -1031,6 +1053,25 @@ impl Reader<'_> {
             .filter_map(ast::IdentPat::cast)
             .find(|pattern| pattern.name().is_some_and(|bound| bound.text() == name))
             .and_then(|pattern| ast::LetStmt::cast(pattern.syntax().parent()?))
+    }
+
+    /// Whether the text gives the local `name` another value.
+    fn assigns(&self, name: &str) -> bool {
+        self.root
+            .descendants()
+            .filter_map(ast::BinExpr::cast)
+            .filter(|both| matches!(both.op_kind(), Some(ast::BinaryOp::Assignment { .. })))
+            .filter_map(|both| both.lhs())
+            .any(|target| target.syntax().text() == name)
+    }
+
+    /// Whether `path` names an item of another crate, by its first segment or
+    /// because the file imports `holder` from one.
+    fn is_foreign(&self, path: Option<ast::Path>, holder: &str) -> bool {
+        name_is_foreign(holder, self.file, self.index)
+            || path
+                .and_then(first_segment)
+                .is_some_and(|root| crate_is_foreign(&root, self.file, self.index))
     }
 
     /// Whether the text binds `name` itself, as a local or a nested function.
@@ -1538,12 +1579,16 @@ fn mentions_any(text: &str, names: &[&str]) -> bool {
         .any(|word| names.contains(&word))
 }
 
-/// `std` in `std::iter::once(1)`.
-fn path_root(call: &ast::CallExpr) -> Option<String> {
+/// The path a call names.
+fn callee(call: &ast::CallExpr) -> Option<ast::Path> {
     let ast::Expr::PathExpr(callee) = call.expr()? else {
         return None;
     };
-    let mut path = callee.path()?;
+    callee.path()
+}
+
+/// `std` in `std::iter::once`.
+fn first_segment(mut path: ast::Path) -> Option<String> {
     while let Some(outer) = path.qualifier() {
         path = outer;
     }
@@ -1565,7 +1610,7 @@ fn called_path(call: &ast::CallExpr) -> Option<(Option<String>, String)> {
     Some((holder, name))
 }
 
-/// The test with each `assert_eq!(` and [`EVALUATES`] macro spelled like a
+/// The test with each [`EVALUATES`] macro spelled like a
 /// call, `assert_eq_(`, so that the operands of
 /// `assert_eq!` parse as expressions at their own offsets.
 fn macros_as_calls(body: &str) -> String {
@@ -1584,7 +1629,7 @@ fn macros_as_calls(body: &str) -> String {
         if bang.text() == "!"
             && open.text() == "("
             && name.text_range().end() == bang.text_range().start()
-            && (name.text().starts_with("assert") || EVALUATES.contains(&name.text()))
+            && EVALUATES.contains(&name.text())
         {
             let at = usize::from(bang.text_range().start());
             text.replace_range(at..at + 1, "_");

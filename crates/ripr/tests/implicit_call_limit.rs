@@ -786,6 +786,12 @@ fn a_returned_iterator_not_used_that_way_stays_a_gap() -> Result<(), String> {
         "assert_eq!(vec![1_u32].repeat(2).into_iter().rev().next(), Some(1));",
         // The helper reverses something else.
         "fn unused() {}\n        assert_eq!(last_item(Clock::new(2).ticks()), Some(2));",
+        // A macro that only spells its argument, a type of another crate, and a
+        // name that holds another value by then.
+        "macro_rules! assert_tokens { ($e:expr) => { assert_eq!(stringify!($e).is_empty(), false) } }\n        assert_tokens!(once(2).rev().next());\n        assert_eq!(1 + 1, 2);",
+        "assert_eq!(std::clock::Clock::day().rev().next(), Some(24));",
+        "assert_eq!(std::clock::Clock::new(2).ticks().rev().next(), Some(2));",
+        "let mut iter = once(2).rev().take(2);\n        iter = once(2).rev().take(0);\n        assert_eq!(iter.next(), None);",
         // `once` is the standard one.
         "assert_eq!(std::iter::once(7).rev().next(), Some(7));",
         // A closure nobody calls.
@@ -1109,6 +1115,26 @@ fn an_own_method_that_runs_instead_keeps_the_gap() -> Result<(), String> {
             !findings.is_empty() && !withheld(&findings),
             "{uses}: {findings:?}"
         );
+    }
+    // `Take` folds the iterator inside from the back, and a new `StepBy` asks
+    // for its first item with `next`.
+    let folded = "assert_eq!(steps().take(3).rev().count(), 2);";
+    let stepped = "assert_eq!(steps().rev().step_by(2).next(), Some(2));";
+    let jump = "fn nth_back(&mut self, _n: usize) -> Option<u32> { Some(9) }";
+    for (own, uses, expected) in [
+        ("", folded, true),
+        (own, folded, false),
+        ("", stepped, true),
+        (jump, stepped, true),
+        (
+            jump,
+            "assert_eq!(steps().step_by(2).rev().next(), Some(9));",
+            false,
+        ),
+    ] {
+        let findings = read(own, uses)?;
+        assert!(!findings.is_empty(), "{own} {uses}");
+        assert_eq!(withheld(&findings), expected, "{own} {uses}: {findings:?}");
     }
     let sized = |own: &str| {
         let lib = format!(
