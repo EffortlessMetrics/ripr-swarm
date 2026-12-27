@@ -397,7 +397,8 @@ exercised boundary from a missing one.
   type (`let mut parser = Self::new(text); parser.run()`), read as a test's
   receiver is. One of the calls must sit outside every `cfg` and outside every
   `cfg!` branch and every closure or `async` block that a `let` or an assignment
-  stores. These hops carry reach only. A test enters a chain at an
+  stores or the caller hands back. A method that a trait may take first
+  (`Iterator::count` by value) is not followed. These hops carry reach only. A test enters a chain at an
   associated function by calling `Type::name(..)`, through any import that
   takes the type from the workspace: a path or a glob from `crate`, `super`,
   `self`, a module the file declares or a workspace library, or the file that
@@ -407,9 +408,9 @@ exercised boundary from a missing one.
   import, a type parameter or a local item of the name, a type hidden by a
   test module, and a glob from another crate with no other source for the
   name all refuse. So does a prelude name (`String`, `Vec`, `Option`, `Result`,
-  `Box`) with no import by name, since a module that does not take the file's
-  type gets the standard one. It is read only when the file declares the type
-  at its root and every inline module that writes the name has `use super::*;`.
+  `Box`), since a module that does not take the file's type gets the standard
+  one. It is read only when the file declares the type at its root, or imports
+  it there by name with no `cfg`, and every inline module that writes the name has `use super::*;`.
   A re-export under another name, an `include!`d file or a macro can still give
   the name to another type, so a link made by the type's name alone lends reach
   and never credit: a finding that would read `exposed` only through it reads
