@@ -549,3 +549,33 @@ fn a_structural_check_stays_structural_in_the_shape() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// A synchronous owner gets a structural check too when its test reads the
+/// result as a structure (#20864).
+#[test]
+fn a_synchronous_structure_is_compared_as_one() -> Result<(), String> {
+    for (body, wanted) in [
+        (
+            "expect(load(60)).toEqual({ id: 1 });",
+            "expect(load(50)).toEqual(expected)",
+        ),
+        (
+            "expect(load(60)).toMatchObject({ id: 1 });",
+            "expect(load(50)).toEqual(expected)",
+        ),
+        (
+            "expect(load(60)).toHaveLength(2);",
+            "expect(load(50)).toEqual(expected)",
+        ),
+        (
+            "expect(load(60)).toEqual('big');",
+            "expect(load(50)).toBe(expected)",
+        ),
+    ] {
+        let test = vitest(body);
+        let (class, ready, shape) = reading(&vitest_case(SYNC, &test))?;
+        assert_eq!((class.as_str(), ready), ("weakly_exposed", true), "{body}");
+        assert_eq!(shape.as_deref(), Some(wanted), "{body}");
+    }
+    Ok(())
+}
