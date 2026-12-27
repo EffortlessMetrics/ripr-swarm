@@ -1,4 +1,6 @@
-#[cfg(any(feature = "lang-perl", feature = "lang-python"))]
+#[cfg(feature = "lang-julia")]
+use super::language::JuliaAdapter;
+#[cfg(any(feature = "lang-julia", feature = "lang-perl", feature = "lang-python"))]
 use super::language::LanguageAdapter;
 #[cfg(feature = "lang-perl")]
 use super::language::PerlAdapter;
@@ -47,7 +49,11 @@ use std::path::PathBuf;
 fn is_preview_language(language: LanguageId) -> bool {
     matches!(
         language,
-        LanguageId::TypeScript | LanguageId::JavaScript | LanguageId::Python | LanguageId::Perl
+        LanguageId::TypeScript
+            | LanguageId::JavaScript
+            | LanguageId::Python
+            | LanguageId::Perl
+            | LanguageId::Julia
     )
 }
 
@@ -1544,6 +1550,15 @@ fn enforce_changed_preview_line_limits(
             language_config,
         )?;
     }
+    // Julia has no limit of its own; the Rust limit bounds it.
+    if languages.contains(&LanguageId::Julia) {
+        enforce_changed_language_line_limit(
+            changed_files,
+            LanguageId::Julia,
+            super::language::diff_changed_rust_line_limit()?,
+            language_config,
+        )?;
+    }
     Ok(())
 }
 
@@ -2076,6 +2091,18 @@ fn run_pipeline_for_diff_text_with_language_config(
             }),
             LanguageId::Perl => contain_adapter_panic(options, *language, || {
                 analyze_perl_diff(options, oracle_policy, preview_changed_files)
+            }),
+            // As for Python above: no Julia path, nothing to classify.
+            #[cfg(feature = "lang-julia")]
+            LanguageId::Julia
+                if !preview_changed_files
+                    .iter()
+                    .any(|file| route(&file.path) == Some(LanguageId::Julia)) =>
+            {
+                Ok(untouched_preview_result())
+            }
+            LanguageId::Julia => contain_adapter_panic(options, *language, || {
+                analyze_julia_diff(options, oracle_policy, preview_changed_files)
             }),
             LanguageId::Rust => {
                 continue;
@@ -3142,6 +3169,9 @@ pub(crate) fn run_repo_pipeline_with_oracle_policy_and_rust_config(
             LanguageId::Perl => contain_adapter_panic(options, *language, || {
                 analyze_perl_repo(options, oracle_policy)
             }),
+            LanguageId::Julia => contain_adapter_panic(options, *language, || {
+                analyze_julia_repo(options, oracle_policy)
+            }),
             LanguageId::Rust => {
                 continue;
             }
@@ -3404,6 +3434,7 @@ const PREVIEW_LANGUAGE_ORDER: &[LanguageId] = &[
     LanguageId::JavaScript,
     LanguageId::Python,
     LanguageId::Perl,
+    LanguageId::Julia,
 ];
 
 /// Build preview-language advisories by routing a stream of paths, regardless
@@ -3556,7 +3587,7 @@ fn preview_skip_generated_name(language: LanguageId, path: &std::path::Path) -> 
             crate::config::is_detectable_generated_typescript_path(path)
         }
         LanguageId::Python => crate::config::is_detectable_generated_python_path(path),
-        LanguageId::Rust | LanguageId::Perl => false,
+        LanguageId::Rust | LanguageId::Perl | LanguageId::Julia => false,
     }
 }
 
@@ -3564,9 +3595,11 @@ fn preview_skip_generated_name(language: LanguageId, path: &std::path::Path) -> 
 fn preview_skip_generated_name(language: LanguageId, path: &std::path::Path) -> bool {
     match language {
         LanguageId::Python => crate::config::is_detectable_generated_python_path(path),
-        LanguageId::Rust | LanguageId::Perl | LanguageId::TypeScript | LanguageId::JavaScript => {
-            false
-        }
+        LanguageId::Rust
+        | LanguageId::Perl
+        | LanguageId::Julia
+        | LanguageId::TypeScript
+        | LanguageId::JavaScript => false,
     }
 }
 
@@ -3586,7 +3619,7 @@ fn preview_skip_configured_pattern(
                 path,
             )
         }
-        LanguageId::Rust | LanguageId::Perl => false,
+        LanguageId::Rust | LanguageId::Perl | LanguageId::Julia => false,
     }
 }
 
@@ -3822,7 +3855,7 @@ fn is_excluded_from_preview_analysis(
                         path,
                     ))
         }
-        LanguageId::Rust | LanguageId::Perl => false,
+        LanguageId::Rust | LanguageId::Perl | LanguageId::Julia => false,
     }
 }
 
@@ -3896,7 +3929,7 @@ pub(crate) fn is_excluded_from_diff_and_workspace_index(
         LanguageId::TypeScript | LanguageId::JavaScript => {
             is_excluded_from_typescript_workspace_index(path, language_config)
         }
-        LanguageId::Python | LanguageId::Rust | LanguageId::Perl => {
+        LanguageId::Python | LanguageId::Rust | LanguageId::Perl | LanguageId::Julia => {
             is_excluded_from_preview_analysis(language, path, language_config)
         }
     }
@@ -3926,7 +3959,7 @@ fn analyze_typescript_diff(
 /// What a preview adapter reports for a diff that touches none of its
 /// language, without indexing the workspace: no findings, no limitations, no
 /// changed files and no cache work.
-#[cfg(feature = "lang-python")]
+#[cfg(any(feature = "lang-python", feature = "lang-julia"))]
 fn untouched_preview_result() -> LanguageDiffResult {
     LanguageDiffResult {
         value_origins: Default::default(),
@@ -4066,10 +4099,45 @@ fn analyze_perl_repo(
     unavailable_language(LanguageId::Perl)
 }
 
+#[cfg(feature = "lang-julia")]
+fn analyze_julia_diff(
+    options: &AnalysisOptions,
+    oracle_policy: &OraclePolicy,
+    changed_files: &[diff::ChangedFile],
+) -> Result<LanguageDiffResult, String> {
+    JuliaAdapter.analyze_diff(options, oracle_policy, changed_files)
+}
+
+#[cfg(not(feature = "lang-julia"))]
+fn analyze_julia_diff(
+    _options: &AnalysisOptions,
+    _oracle_policy: &OraclePolicy,
+    _changed_files: &[diff::ChangedFile],
+) -> Result<LanguageDiffResult, String> {
+    unavailable_language(LanguageId::Julia)
+}
+
+#[cfg(feature = "lang-julia")]
+fn analyze_julia_repo(
+    options: &AnalysisOptions,
+    oracle_policy: &OraclePolicy,
+) -> Result<LanguageRepoResult, String> {
+    JuliaAdapter.analyze_repo(options, oracle_policy)
+}
+
+#[cfg(not(feature = "lang-julia"))]
+fn analyze_julia_repo(
+    _options: &AnalysisOptions,
+    _oracle_policy: &OraclePolicy,
+) -> Result<LanguageRepoResult, String> {
+    unavailable_language(LanguageId::Julia)
+}
+
 #[cfg(any(
     not(feature = "lang-typescript"),
     not(feature = "lang-python"),
-    not(feature = "lang-perl")
+    not(feature = "lang-perl"),
+    not(feature = "lang-julia")
 ))]
 fn unavailable_language<T>(language: LanguageId) -> Result<T, String> {
     Err(format!(

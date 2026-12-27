@@ -6,7 +6,7 @@ fn all_is_a_gap_free_ordinal_sequence() {
     // Catches duplicates, gaps and a stale `ALL`. It cannot enumerate the
     // enum: a variant added to the match but to neither `COUNT` nor `ALL`
     // is not detected, only forced to be classified here.
-    const COUNT: usize = 5;
+    const COUNT: usize = 6;
     fn ordinal(language: LanguageId) -> usize {
         match language {
             LanguageId::Rust => 0,
@@ -14,6 +14,7 @@ fn all_is_a_gap_free_ordinal_sequence() {
             LanguageId::JavaScript => 2,
             LanguageId::Python => 3,
             LanguageId::Perl => 4,
+            LanguageId::Julia => 5,
         }
     }
     let ordinals: Vec<usize> = LanguageId::ALL.iter().copied().map(ordinal).collect();
@@ -72,6 +73,23 @@ fn language_id_wire_strings_are_stable() {
     assert_eq!(LanguageId::JavaScript.as_str(), "javascript");
     assert_eq!(LanguageId::Python.as_str(), "python");
     assert_eq!(LanguageId::Perl.as_str(), "perl");
+    assert_eq!(LanguageId::Julia.as_str(), "julia");
+}
+
+/// The derived binary encodings (cache envelopes) write the declaration
+/// ordinal, so a later language must never move an earlier one.
+#[test]
+fn language_ordinals_written_by_binary_encodings_are_stable() {
+    for (language, ordinal) in [
+        (LanguageId::Rust, 0),
+        (LanguageId::TypeScript, 1),
+        (LanguageId::JavaScript, 2),
+        (LanguageId::Python, 3),
+        (LanguageId::Perl, 4),
+        (LanguageId::Julia, 5),
+    ] {
+        assert_eq!(language as usize, ordinal, "{language:?}");
+    }
 }
 
 #[test]
@@ -83,7 +101,11 @@ fn unavailable_adapter_recovery_names_the_feature_for_non_perl_languages() {
             LanguageId::TypeScript.required_feature()
         )
     );
-    for language in [LanguageId::JavaScript, LanguageId::Python] {
+    for language in [
+        LanguageId::JavaScript,
+        LanguageId::Python,
+        LanguageId::Julia,
+    ] {
         let recovery = language.unavailable_adapter_recovery();
         assert_eq!(
             recovery,
@@ -118,9 +140,14 @@ fn language_feature_availability_matches_build() {
         cfg!(feature = "lang-python")
     );
     assert_eq!(LanguageId::Perl.is_available(), cfg!(feature = "lang-perl"));
+    assert_eq!(
+        LanguageId::Julia.is_available(),
+        cfg!(feature = "lang-julia")
+    );
     assert_eq!(LanguageId::JavaScript.required_feature(), "lang-typescript");
     assert_eq!(LanguageId::Python.required_feature(), "lang-python");
     assert_eq!(LanguageId::Perl.required_feature(), "lang-perl");
+    assert_eq!(LanguageId::Julia.required_feature(), "lang-julia");
 }
 
 #[test]
@@ -131,6 +158,7 @@ fn unavailable_adapter_notice_restates_recovery_owner_only_when_missing() {
         LanguageId::JavaScript,
         LanguageId::Python,
         LanguageId::Perl,
+        LanguageId::Julia,
     ] {
         assert_eq!(
             language.unavailable_adapter_notice().is_some(),
@@ -552,6 +580,7 @@ fn display_names_use_product_casing_and_round_trip_wire_strings() {
             ("javascript", "JavaScript"),
             ("python", "Python"),
             ("perl", "Perl"),
+            ("julia", "Julia"),
         ]
     );
     for language in LanguageId::ALL {

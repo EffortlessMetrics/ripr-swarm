@@ -53,7 +53,7 @@ pub fn pytest_verify_interpreter(command: &str) -> Option<&'static str> {
 /// The set of source languages an adapter can report.
 ///
 /// `Rust` is the reference language. `TypeScript`, `JavaScript`, `Python`,
-/// and `Perl` are preview surfaces added in later work items.
+/// `Perl` and `Julia` are preview surfaces added in later work items.
 /// JavaScript is implemented by the TypeScript-family adapter and remains
 /// separately labeled in output. Adding a new variant here is a deliberate
 /// contract change and must update RIPR-SPEC-0026.
@@ -71,16 +71,20 @@ pub enum LanguageId {
     Python,
     /// Perl, a preview adapter.
     Perl,
+    /// Julia, an opt-in preview adapter. Declared last so the ordinals of the
+    /// earlier variants never move.
+    Julia,
 }
 
 impl LanguageId {
     /// Every language id, in declaration order.
-    pub const ALL: [LanguageId; 5] = [
+    pub const ALL: [LanguageId; 6] = [
         LanguageId::Rust,
         LanguageId::TypeScript,
         LanguageId::JavaScript,
         LanguageId::Python,
         LanguageId::Perl,
+        LanguageId::Julia,
     ];
 
     /// Human-facing language name for prose (`TypeScript`, `JavaScript`),
@@ -92,6 +96,7 @@ impl LanguageId {
             LanguageId::JavaScript => "JavaScript",
             LanguageId::Python => "Python",
             LanguageId::Perl => "Perl",
+            LanguageId::Julia => "Julia",
         }
     }
 
@@ -112,6 +117,7 @@ impl LanguageId {
             LanguageId::JavaScript => "javascript",
             LanguageId::Python => "python",
             LanguageId::Perl => "perl",
+            LanguageId::Julia => "julia",
         }
     }
 
@@ -123,6 +129,7 @@ impl LanguageId {
             "javascript" => Some(LanguageId::JavaScript),
             "python" => Some(LanguageId::Python),
             "perl" => Some(LanguageId::Perl),
+            "julia" => Some(LanguageId::Julia),
             _ => None,
         }
     }
@@ -140,6 +147,7 @@ impl LanguageId {
             LanguageId::JavaScript => cfg!(feature = "lang-typescript"),
             LanguageId::Python => cfg!(feature = "lang-python"),
             LanguageId::Perl => cfg!(feature = "lang-perl"),
+            LanguageId::Julia => cfg!(feature = "lang-julia"),
         }
     }
 
@@ -151,6 +159,7 @@ impl LanguageId {
             LanguageId::JavaScript => "lang-typescript",
             LanguageId::Python => "lang-python",
             LanguageId::Perl => "lang-perl",
+            LanguageId::Julia => "lang-julia",
         }
     }
 

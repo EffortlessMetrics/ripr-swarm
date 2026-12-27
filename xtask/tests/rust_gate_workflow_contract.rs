@@ -1847,7 +1847,8 @@ fn perl_continuation_requires_green_rust_only_for_merge_groups()
     let upload = position("name", "Upload shard results")?;
     let current = position("id", "queue-perl-current")?;
     let perl = position("id", "perl-lib-tests")?;
-    assert!(rust < upload && upload < current && current < perl);
+    let julia = position("id", "julia-lib-tests")?;
+    assert!(rust < upload && upload < current && current < perl && perl < julia);
     assert!(
         steps[rust]["run"]
             .as_str()
@@ -1860,6 +1861,7 @@ fn perl_continuation_requires_green_rust_only_for_merge_groups()
     for (step, suffix) in [
         (current, ""),
         (perl, " && steps.queue-perl-current.outcome == 'success'"),
+        (julia, " && steps.queue-perl-current.outcome == 'success'"),
     ] {
         let expected = format!("${{{{ {guard}{suffix} }}}}");
         assert_eq!(steps[step]["if"].as_str(), Some(expected.as_str()));
@@ -1870,18 +1872,25 @@ fn perl_continuation_requires_green_rust_only_for_merge_groups()
         &workflow["defaults"]["run"]["shell"],
         &job["defaults"]["run"]["shell"],
         &steps[perl]["shell"],
+        &steps[julia]["shell"],
     ] {
         assert_eq!(
             shell,
             &Yaml::BadValue,
-            "Perl must use the runner's default shell"
+            "Perl and Julia must use the runner's default shell"
         );
     }
     assert_eq!(
         steps[perl]["run"].as_str(),
-        Some("cargo test -p ripr --lib --locked --features lang-perl -- perl")
+        Some("cargo test -p ripr --lib --locked --features lang-perl,lang-julia -- perl")
     );
-    assert_eq!(steps[perl]["continue-on-error"], Yaml::BadValue);
+    assert_eq!(
+        steps[julia]["run"].as_str(),
+        Some("cargo test -p ripr --lib --locked --features lang-perl,lang-julia -- julia")
+    );
+    for step in [perl, julia] {
+        assert_eq!(steps[step]["continue-on-error"], Yaml::BadValue);
+    }
     assert!(ROUTED.contains("elif [ \"$GITHUB_TESTS_RESULT\" != \"success\" ]; then status=fail"));
     Ok(())
 }

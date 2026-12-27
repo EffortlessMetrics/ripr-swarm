@@ -89,6 +89,7 @@ fn near_miss_values_name_the_accepted_value() -> Result<(), String> {
         ("py", "python"),
         ("rs", "rust"),
         ("pl", "perl"),
+        ("jl", "julia"),
     ] {
         let message = error(&format!("[languages]\nenabled = [\"{short}\"]\n"))?;
         assert!(

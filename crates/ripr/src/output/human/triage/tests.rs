@@ -3302,3 +3302,37 @@ fn start_here_ranks_untied_strong_oracle_behind_other_weak_gaps() {
     ]);
     assert_eq!(id.as_deref(), Some("finding:untied"));
 }
+
+/// A Julia finding has no repair packet, so its action line names the manual
+/// route and never asks for packet fields.
+#[test]
+fn julia_safe_action_names_the_step_the_verify_command_and_the_recheck() {
+    let mut finding = test_finding("probe:src_f.jl:julia_preview:0a1b2c3d");
+    finding.class = ExposureClass::WeaklyExposed;
+    finding.language = Some(LanguageId::Julia);
+    finding.language_status = Some(LanguageStatus::Preview);
+    finding.recommended_next_step = Some("assert `f(0)`".to_string());
+    finding.evidence = vec!["suggested_verify_command: julia --project test/runtests.jl".into()];
+    finding.canonical_gap = Some(FindingCanonicalGap {
+        id: "gap:julia:src/f.jl:f:predicate:boundary:x>=0".to_string(),
+        language: "julia".to_string(),
+        file: "src/f.jl".to_string(),
+        owner: "f".to_string(),
+        behavior_kind: "predicate".to_string(),
+        probe_kind: "boundary".to_string(),
+        normalized_discriminator: "x>=0".to_string(),
+    });
+    let action = julia_preview_safe_action(&finding);
+    for part in [
+        "Next step below",
+        "`julia --project test/runtests.jl`",
+        "rerun `ripr check`",
+        "ripr outcome --before <before.json> --after <after.json>",
+    ] {
+        assert!(action.contains(part), "missing {part}: {action}");
+    }
+    assert!(!action.contains("repair-packet fields"), "{action}");
+    // Without a gap id `ripr outcome` has nothing to pair.
+    finding.canonical_gap = None;
+    assert!(!julia_preview_safe_action(&finding).contains("ripr outcome"));
+}

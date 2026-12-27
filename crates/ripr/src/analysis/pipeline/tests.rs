@@ -792,6 +792,13 @@ fn many_unanalyzed_languages_with_long_paths_stay_within_text_bounds() -> Result
     // 512-character recovery bound and failed the whole analysis.
     let files = super::super::language::UNANALYZED_SOURCE_LANGUAGES_FOR_TESTS
         .iter()
+        // An adapter compiled into this build claims its own extension.
+        .filter(|(extension, _)| {
+            super::super::language::unanalyzed_source_language(std::path::Path::new(&format!(
+                "handler.{extension}"
+            )))
+            .is_some()
+        })
         .map(|(extension, _)| {
             changed_file(&format!(
                 "services/payments/internal/processor/very/deep/tree/handler.{extension}"
@@ -8031,3 +8038,5 @@ fn a_scope_that_misses_only_by_letter_case_names_the_file_it_meant() -> Result<(
     );
     Ok(())
 }
+
+mod julia_routing;

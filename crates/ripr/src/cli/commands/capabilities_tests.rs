@@ -28,6 +28,15 @@ fn bad_arguments_are_refused_with_a_named_reason() {
     assert!(twice.contains("at most one --language"), "{twice}");
     let unknown = run(&["--language", "cobol"]).err().unwrap_or_default();
     assert!(unknown.contains("cobol"), "{unknown}");
+    let julia = run(&["--language", "julia", "--json"])
+        .err()
+        .unwrap_or_default();
+    assert!(
+        julia.contains("capabilities does not list Julia")
+            && julia.contains("registry 0.1")
+            && julia.contains("lang-julia"),
+        "{julia}"
+    );
     for combined in [
         &["--markdown", "--json"][..],
         &["--markdown", "--language", "rust"][..],

@@ -38,7 +38,11 @@ impl PreviewFactCacheStats {
     /// The counters a run that never touched the cache carries. `did_work`
     /// stays false so the `-v` disclosure line stays silent instead of
     /// borrowing numbers the run did not produce.
-    #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+    #[cfg(any(
+        feature = "lang-julia",
+        feature = "lang-python",
+        feature = "lang-typescript"
+    ))]
     pub(crate) fn zero_work() -> Self {
         Self::default()
     }
@@ -187,10 +191,15 @@ pub(crate) trait LanguageAdapter {
     /// subset it accepts, building any language-specific index, applying
     /// oracle policy, generating probes, and classifying them.
     #[cfg_attr(
-        not(any(test, feature = "lang-perl", feature = "lang-typescript")),
+        not(any(
+            test,
+            feature = "lang-julia",
+            feature = "lang-perl",
+            feature = "lang-typescript"
+        )),
         expect(
             dead_code,
-            reason = "the pipeline dispatches diffs through this trait only for Perl and TypeScript"
+            reason = "the pipeline dispatches diffs through this trait only for Julia, Perl and TypeScript"
         )
     )]
     fn analyze_diff(
@@ -206,10 +215,15 @@ pub(crate) trait LanguageAdapter {
     /// classifies production vs. test/example files, builds its index,
     /// generates probes, and classifies them.
     #[cfg_attr(
-        not(any(test, feature = "lang-perl", feature = "lang-python")),
+        not(any(
+            test,
+            feature = "lang-julia",
+            feature = "lang-perl",
+            feature = "lang-python"
+        )),
         expect(
             dead_code,
-            reason = "the pipeline dispatches repo scans through this trait only for Perl and Python"
+            reason = "the pipeline dispatches repo scans through this trait only for Julia, Perl and Python"
         )
     )]
     fn analyze_repo(

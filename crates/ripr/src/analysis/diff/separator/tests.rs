@@ -142,3 +142,13 @@ fn the_line_above_a_new_element_is_no_change() {
         .collect();
     assert_eq!(quiet, [(3, 3)]);
 }
+
+/// Julia's `//` is rational division, so nothing after it is a comment; the
+/// reader does not model Julia and must claim no quiet line.
+#[test]
+fn a_julia_comma_is_never_called_no_change() -> Result<(), String> {
+    for source in ["f(\n    1//2~\n)\n", "f(\n    a~\n)\n", "[\n    1~\n]\n"] {
+        assert!(!quiet(source, LanguageId::Julia)?, "{source}");
+    }
+    Ok(())
+}

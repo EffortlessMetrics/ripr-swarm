@@ -1067,7 +1067,8 @@ fn init_census_preview_languages(root: &Path) -> Vec<LanguageId> {
                     && !is_typescript_non_product_path(&path)
                     && !dirs().any(is_typescript_excluded_dir_everywhere);
             }
-            LanguageId::Rust | LanguageId::Perl => {}
+            // Julia is opt-in only: never detected into the defaults.
+            LanguageId::Rust | LanguageId::Perl | LanguageId::Julia => {}
         }
     }
     let mut present = Vec::new();
@@ -1935,14 +1936,22 @@ fn parse_languages_enabled(
             "javascript" => LanguageId::TypeScript,
             "python" => LanguageId::Python,
             "perl" => LanguageId::Perl,
+            "julia" => LanguageId::Julia,
             other => {
                 return Err(format!(
-                    "languages.enabled lists unknown language `{other}`; valid values are rust, typescript, javascript (alias for typescript), python, perl (Perl consumes externally-produced fact packets; use --perl-facts <path> or a configured managed [perl].producer){}",
+                    "languages.enabled lists unknown language `{other}`; valid values are rust, typescript, javascript (alias for typescript), python, perl (Perl consumes externally-produced fact packets; use --perl-facts <path> or a configured managed [perl].producer), julia (opt-in preview; needs a build with Cargo feature `lang-julia`){}",
                     suggest::language_abbreviation(other)
                         .map(|name| format!(" ({})", suggest::suggestion_line(name)))
                         .unwrap_or_else(|| near_value_hint(
                             other,
-                            &["rust", "typescript", "javascript", "python", "perl"]
+                            &[
+                                "rust",
+                                "typescript",
+                                "javascript",
+                                "python",
+                                "perl",
+                                "julia"
+                            ]
                         ))
                 ));
             }

@@ -3459,3 +3459,24 @@ fn unit_test_temp_dir_bounds_config_discovery() -> Result<(), String> {
     assert!(is_unit_test_temp_root(&temp));
     Ok(())
 }
+
+#[test]
+fn languages_section_admits_julia_only_with_its_adapter() -> Result<(), String> {
+    let result = parse_config("[languages]\nenabled = [\"rust\", \"julia\"]\n");
+    if cfg!(feature = "lang-julia") {
+        let config = result.map_err(|error| error.to_string())?;
+        assert_eq!(
+            config.languages().enabled_owned(),
+            vec![LanguageId::Rust, LanguageId::Julia]
+        );
+        return Ok(());
+    }
+    let Err(message) = result else {
+        return Err("a build without `lang-julia` must refuse `julia`".to_string());
+    };
+    assert!(
+        message.contains("built without Cargo feature `lang-julia`"),
+        "{message}"
+    );
+    Ok(())
+}

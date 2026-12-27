@@ -145,6 +145,7 @@ pub(super) fn language_abbreviation(value: &str) -> Option<&'static str> {
         "js" | "jsx" | "mjs" | "cjs" | "node" | "nodejs" => Some("javascript"),
         "py" | "python3" | "py3" => Some("python"),
         "pl" | "pm" => Some("perl"),
+        "jl" => Some("julia"),
         _ => None,
     }
 }

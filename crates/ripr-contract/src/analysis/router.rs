@@ -30,6 +30,11 @@ pub fn route(path: &Path) -> Option<LanguageId> {
         _ if is_ts_js_source_extension(ext) => Some(LanguageId::TypeScript),
         "py" => Some(LanguageId::Python),
         "pm" | "pl" | "t" | "psgi" => Some(LanguageId::Perl),
+        // Routed only when the adapter is compiled in. Every other build keeps
+        // naming a changed `.jl` file as unanalyzed source through
+        // `UNANALYZED_SOURCE_LANGUAGES`, a typed limitation that a route
+        // without an adapter would silently drop.
+        "jl" if cfg!(feature = "lang-julia") => Some(LanguageId::Julia),
         _ => None,
     }
 }
@@ -113,6 +118,7 @@ const UNANALYZED_SOURCE_LANGUAGES: &[(&str, &str)] = &[
     ("clj", "Clojure"),
     ("dart", "Dart"),
     ("zig", "Zig"),
+    // Reached only without `lang-julia`; `route` claims `.jl` with it.
     ("jl", "Julia"),
     ("sol", "Solidity"),
     ("sh", "Shell"),

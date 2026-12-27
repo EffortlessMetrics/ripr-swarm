@@ -43,6 +43,11 @@ fn is_test_support_path(path: &Path, language: LanguageId) -> bool {
         }
         #[cfg(feature = "lang-python")]
         LanguageId::Python => crate::analysis::language::python::is_python_test_file(path),
+        // `Pkg.test` runs `test/runtests.jl` and the files it includes.
+        #[cfg(feature = "lang-julia")]
+        LanguageId::Julia => path
+            .parent()
+            .is_some_and(|dir| dir.components().any(|part| part.as_os_str() == "test")),
         _ => false,
     }
 }

@@ -160,13 +160,31 @@ fn table_matches_the_documented_support_statement() {
 
 #[test]
 fn every_routed_language_has_a_cell() {
-    for language in LanguageId::ALL {
+    for language in LanguageId::ALL
+        .into_iter()
+        .filter(|language| in_published_registry(*language))
+    {
         assert!(
             cells_for(language).next().is_some(),
             "missing cells for {}",
             language.as_str()
         );
     }
+}
+
+/// Capability contract 0.1 closes its language enum over five languages.
+#[test]
+fn julia_is_left_out_of_the_published_registry() {
+    let listed: Vec<_> = LanguageId::ALL
+        .into_iter()
+        .filter(|language| in_published_registry(*language))
+        .map(|language| language.as_str())
+        .collect();
+    assert_eq!(
+        listed,
+        ["rust", "typescript", "javascript", "python", "perl"]
+    );
+    assert!(cells_for(LanguageId::Julia).next().is_none());
 }
 
 #[test]

@@ -1,0 +1,12 @@
+name = "SmallNumerics"
+uuid = "6d3c4c7e-2f0b-4b8e-9d3a-51e6a3a0f7c1"
+version = "0.1.0"
+
+[compat]
+julia = "1.10"
+
+[extras]
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[targets]
+test = ["Test"]

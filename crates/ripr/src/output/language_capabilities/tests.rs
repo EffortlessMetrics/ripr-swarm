@@ -5,6 +5,19 @@ fn parsed(language: Option<LanguageId>) -> Value {
     serde_json::from_str(&render_json(language)).unwrap_or(Value::Null)
 }
 
+fn published() -> impl Iterator<Item = LanguageId> {
+    LanguageId::ALL
+        .into_iter()
+        .filter(|language| in_published_registry(*language))
+}
+
+#[test]
+fn julia_appears_in_no_0_1_projection() {
+    assert!(!render_json(None).contains("julia"));
+    assert!(!render_human(None).contains("Julia"));
+    assert!(!render_markdown().contains("julia"));
+}
+
 #[test]
 fn json_lists_every_cell_and_every_routed_language() {
     let doc = parsed(None);
@@ -15,7 +28,8 @@ fn json_lists_every_cell_and_every_routed_language() {
     );
     assert_eq!(
         doc["languages"].as_array().map(Vec::len),
-        Some(LanguageId::ALL.len())
+        Some(5),
+        "0.1 publishes five languages; Julia waits for its successor"
     );
     assert_eq!(
         doc["support_state_vocabulary"].as_array().map(Vec::len),
@@ -51,7 +65,7 @@ fn availability_does_not_change_cell_state() {
 #[test]
 fn human_output_has_exactly_one_summary_line_per_language() {
     let all = render_human(None);
-    for language in LanguageId::ALL {
+    for language in published() {
         let lines = all
             .lines()
             .filter(|line| line.starts_with(&format!("{} (", language.display_name())))
@@ -81,7 +95,7 @@ fn human_output_is_one_plain_sentence_per_language_without_registry_tokens() {
     assert!(text.contains(marker), "{text}");
     assert!(!text.contains("Python"), "{text}");
     let all = render_human(None);
-    for language in LanguageId::ALL {
+    for language in published() {
         assert!(all.contains(language.display_name()), "{language:?}: {all}");
     }
     for token in [

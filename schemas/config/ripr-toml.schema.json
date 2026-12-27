@@ -398,7 +398,8 @@
               "typescript",
               "javascript",
               "python",
-              "perl"
+              "perl",
+              "julia"
             ]
           },
           "description": "Enabled languages."

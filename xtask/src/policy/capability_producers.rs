@@ -45,6 +45,12 @@ mod tests;
 
 const REGISTRY_KIND: &str = "ripr_language_capabilities";
 const REGISTRY_SCHEMA: &str = "0.1";
+/// Producers registry 0.1 deliberately does not export. Its published schema
+/// closes the language enum over five languages, so a new language waits for a
+/// versioned capabilities successor (`in_published_registry` in
+/// `domain/language_capability.rs`). Naming one here is the author decision:
+/// an entry the registry does export fails, so the list cannot go stale.
+const UNPUBLISHED_IN_SCHEMA_0_1: [&str; 1] = ["julia"];
 const LANGUAGE_ID_SOURCE: &str = "crates/ripr-contract/src/domain/language.rs";
 const RIPR_CARGO_TOML: &str = "crates/ripr/Cargo.toml";
 const ADAPTER_ROOT: &str = "crates/ripr/src/analysis/language";
@@ -95,7 +101,7 @@ pub(crate) fn check_capability_producers(args: &[String]) -> Result<(), String> 
         heading: "Scope and limits".to_string(),
         intro: format!("{source_note}. Registry digest: `{digest}`. Expected compiled language features: `{enabled:?}`."),
         items: vec![
-            "Enforced: LanguageId variants vs registry languages; cells per language; lang-* features vs required_feature vs adapter directories; proof_refs resolve to spec files; adapter_compiled matches selected Cargo language features.".to_string(),
+            "Enforced: LanguageId variants vs registry languages (Julia is a named exception: registry 0.1 does not publish it); cells per language; lang-* features vs required_feature vs adapter directories; proof_refs resolve to spec files; adapter_compiled matches selected Cargo language features.".to_string(),
             "Not enforced here: cell states and tiers (in-crate tests), docs text (check-support-tiers and the drift test), framework-level producers (per-language disposition tests), metrics/capabilities.toml. Only the selected build is checked; other feature combinations require separate invocations.".to_string(),
             "The suggested rerun rebuilds the selected feature configuration. To replay offline input, also pass --registry-json with the original saved file; a rebuild does not reproduce saved bytes.".to_string(),
         ],
@@ -345,7 +351,19 @@ pub(super) fn capability_violations(registry: &Value, inventory: &Inventory) -> 
     }
 
     let registered_names: BTreeSet<String> = registered.keys().cloned().collect();
-    for missing in inventory.enum_languages.difference(&registered_names) {
+    for unpublished in UNPUBLISHED_IN_SCHEMA_0_1 {
+        if registered_names.contains(unpublished) {
+            violations.push(format!(
+                "registry exports `{unpublished}`, which check-capability-producers lists as unpublished in schema `{REGISTRY_SCHEMA}`; publish it under a new schema version and drop the entry"
+            ));
+        }
+    }
+    let unpublished = |name: &str| UNPUBLISHED_IN_SCHEMA_0_1.contains(&name);
+    for missing in inventory
+        .enum_languages
+        .difference(&registered_names)
+        .filter(|name| !unpublished(name))
+    {
         violations.push(format!(
             "`LanguageId::{missing}` is declared in {LANGUAGE_ID_SOURCE} but not exported by the capability registry; add it to `LanguageId::ALL` and register a cell"
         ));
@@ -402,7 +420,11 @@ pub(super) fn capability_violations(registry: &Value, inventory: &Inventory) -> 
     }
 
     let required_features: BTreeSet<String> = registered.values().cloned().collect();
-    for feature in inventory.lang_features.difference(&required_features) {
+    for feature in inventory
+        .lang_features
+        .difference(&required_features)
+        .filter(|feature| !feature.strip_prefix("lang-").is_some_and(unpublished))
+    {
         violations.push(format!(
             "Cargo feature `{feature}` ({RIPR_CARGO_TOML}) is not the `required_feature` of any registered language"
         ));
@@ -414,7 +436,7 @@ pub(super) fn capability_violations(registry: &Value, inventory: &Inventory) -> 
     }
     for dir in &inventory.adapter_dirs {
         let feature = format!("lang-{dir}");
-        if !required_features.contains(&feature) {
+        if !required_features.contains(&feature) && !unpublished(dir) {
             violations.push(format!(
                 "adapter directory `{ADAPTER_ROOT}/{dir}` has no registered language with `required_feature` `{feature}`"
             ));

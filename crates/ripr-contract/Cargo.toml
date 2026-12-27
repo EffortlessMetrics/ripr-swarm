@@ -38,6 +38,7 @@ lang-rust = []
 lang-typescript = []
 lang-python = []
 lang-perl = []
+lang-julia = []
 
 [lib]
 name = "ripr_contract"

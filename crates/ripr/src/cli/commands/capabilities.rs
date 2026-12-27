@@ -7,6 +7,9 @@ use crate::cli::help;
 use crate::cli::suggest::{unknown_argument, unknown_value};
 use crate::domain::LanguageId;
 use crate::output;
+use ripr_contract::domain::language_capability::{
+    LANGUAGE_CAPABILITIES_SCHEMA_VERSION, in_published_registry,
+};
 
 pub(in crate::cli) fn capabilities(args: &[String]) -> Result<(), String> {
     let mut json_output = false;
@@ -34,11 +37,24 @@ pub(in crate::cli) fn capabilities(args: &[String]) -> Result<(), String> {
                             .to_string(),
                     );
                 }
-                language = Some(LanguageId::from_wire(value).ok_or_else(|| {
-                    let accepted: Vec<&str> =
-                        LanguageId::ALL.iter().map(LanguageId::as_str).collect();
+                let parsed = LanguageId::from_wire(value).ok_or_else(|| {
+                    let accepted: Vec<&str> = LanguageId::ALL
+                        .iter()
+                        .filter(|language| in_published_registry(**language))
+                        .map(LanguageId::as_str)
+                        .collect();
                     unknown_value("language", value, &accepted)
-                })?);
+                })?;
+                if !in_published_registry(parsed) {
+                    return Err(format!(
+                        "capabilities does not list {name}: the capability registry {version} covers only the languages it was published with, and a later registry version will add {name}. {name} support in ripr is an opt-in preview: it analyzes diffs only, needs a build with Cargo feature `{feature}`, and needs `{wire}` in ripr.toml [languages] enabled. This says nothing about how complete that preview is.",
+                        name = parsed.display_name(),
+                        version = LANGUAGE_CAPABILITIES_SCHEMA_VERSION,
+                        feature = parsed.required_feature(),
+                        wire = parsed.as_str(),
+                    ));
+                }
+                language = Some(parsed);
             }
             other if other.starts_with('-') => return Err(unknown_argument("capabilities", other)),
             other => {

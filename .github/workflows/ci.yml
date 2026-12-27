@@ -121,6 +121,10 @@ jobs:
         run: cargo check -p ripr --features lang-perl
       - name: Test Perl language analysis
         run: cargo test -p ripr --features lang-perl --lib analysis::language::perl
+      - name: Check Julia feature adapter
+        run: cargo check -p ripr --features lang-julia
+      - name: Test Julia language analysis
+        run: cargo test -p ripr --features lang-julia --lib analysis::language::julia
       - name: Test SARIF identity producer-to-policy controls
         run: cargo test -p xtask --features perl-identity reports::sarif::identity_tests
 

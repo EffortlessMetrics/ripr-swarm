@@ -729,6 +729,11 @@ pub(crate) fn render_human_triage(
                     Some(finding) if finding.class == ExposureClass::Exposed => {
                         out.push_str(EXPOSED_PREVIEW_SAFE_ACTION);
                     }
+                    // Julia has no repair packet at all, so there are no
+                    // packet fields to complete: name the manual route.
+                    Some(finding) if finding.language == Some(LanguageId::Julia) => {
+                        out.push_str(&julia_preview_safe_action(finding));
+                    }
                     // #20451: when the classifier also stopped on another
                     // blocker (reach only through same-module callers, an
                     // unresolved path), that blocker decides the verdict, and
@@ -2675,6 +2680,37 @@ fn packet_closed_preview_safe_action(finding: &Finding, why_not_actionable: &str
     );
     format!(
         "  Safe next action: this {language} preview finding's repair packet is not ready ({reason}); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; {manual_step}, then rerun `ripr check`\n"
+    )
+}
+
+/// The manual route of a Julia preview finding that no test is seen to
+/// observe: its own next step, its verify command when it has one, and a
+/// recheck. `ripr outcome` pairs two saved checks by canonical gap id, so the
+/// comparison is offered only for a finding that carries one.
+fn julia_preview_safe_action(finding: &Finding) -> String {
+    let step = if finding.recommended_next_step.is_some() {
+        "follow the Next step below by hand"
+    } else {
+        "check by hand whether a test observes this change"
+    };
+    let verify = finding
+        .evidence
+        .iter()
+        .find_map(|line| line.strip_prefix("suggested_verify_command: "))
+        .map(|command| {
+            format!(
+                ", run its verify command `{}`",
+                super::escape_terminal_display(command)
+            )
+        })
+        .unwrap_or_default();
+    let recheck = if finding.canonical_gap.is_some() {
+        ", then rerun `ripr check`; to compare, save `ripr check --json` before and after the edit and run `ripr outcome --before <before.json> --after <after.json>`"
+    } else {
+        ", then rerun `ripr check`"
+    };
+    format!(
+        "  Safe next action: Julia preview evidence is advisory; {step}{verify}{recheck}. `ripr agent repair` does not route Julia findings\n"
     )
 }
 

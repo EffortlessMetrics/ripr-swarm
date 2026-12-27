@@ -25,7 +25,7 @@ specs:
 - [RIPR-SPEC-0028: Python preview static facts](RIPR-SPEC-0028-python-preview-static-facts.md)
 - [RIPR-SPEC-0391: Ruby preview static facts](RIPR-SPEC-0391-ruby-preview-static-facts.md) (proposed contract; no adapter yet)
 - [RIPR-SPEC-0414: Go preview static facts](RIPR-SPEC-0414-go-preview-static-facts.md) (proposed contract; no adapter yet)
-- [RIPR-SPEC-0405: Julia preview package, dispatch, Test, numerical, array, and native boundaries](RIPR-SPEC-0405-julia-preview-package-dispatch-test-numerical-array-native-boundaries.md) (proposed contract; no adapter yet)
+- [RIPR-SPEC-0405: Julia preview package, dispatch, Test, numerical, array, and native boundaries](RIPR-SPEC-0405-julia-preview-package-dispatch-test-numerical-array-native-boundaries.md) (proposed contract; first diff-mode slice behind `lang-julia`)
 
 The proposal context is in
 [RIPR-PROP-0001: Multi-Language Adapter Preview](../proposals/RIPR-PROP-0001-multi-language-adapter-preview.md).
@@ -80,11 +80,12 @@ fork is permitted.
 
 Additive optional fields:
 
-- `language`: one of `rust`, `typescript`, `javascript`, `python`, `perl`
-  for adapters that exist today. `julia` and `go` are future values reserved
-  by their proposed per-language specs (RIPR-SPEC-0405, RIPR-SPEC-0414);
-  no adapter emits them yet, and `languages.enabled` rejects them as
-  unknown until the corresponding adapter lands. Omitted when unknown.
+- `language`: one of `rust`, `typescript`, `javascript`, `python`, `perl`,
+  `julia` for adapters that exist today. `julia` is emitted only by a build
+  with the non-default `lang-julia` feature (RIPR-SPEC-0405). `go` is a future
+  value reserved by its proposed spec (RIPR-SPEC-0414); no adapter emits it
+  yet, and `languages.enabled` rejects it as unknown until the adapter lands.
+  Omitted when unknown.
 - `language_status`: `stable` or `preview`. Omitted when `rust`.
 - `probe.owner`: stable owner identifier when a preview adapter can map the
   changed line to an owner. Per-language specs define the identifier shape.
@@ -147,10 +148,11 @@ Routing rules:
   `languages.enabled` list is configured).
 - `*.py` → Python adapter (preview; auto-enabled by project detection when no
   `languages.enabled` list is configured and the binary includes `lang-python`).
-- Future, not yet routed: `*.jl` will route to a Julia adapter (preview,
-  opt-in) once that adapter lands with a `lang-julia` feature (see
-  RIPR-SPEC-0405). Until then `.jl` stays an unanalyzed source language
-  with a typed limitation, and `languages.enabled` rejects `julia`.
+- `*.jl` → Julia adapter (preview, opt-in through `languages.enabled`, diff
+  mode only) in a build with the `lang-julia` feature (see RIPR-SPEC-0405).
+  Project detection does not enable it. In every other build `.jl` stays an
+  unanalyzed source language with a typed limitation, and `languages.enabled`
+  rejects `julia` with the missing feature's name.
 - Future, not yet routed: `*.go` will route to a Go adapter (preview,
   opt-in) once that adapter lands with a `lang-go` feature; `*_test.go`
   will be test source (see RIPR-SPEC-0414). Until the adapter lands `.go`
@@ -168,9 +170,9 @@ Repo configuration adds a `[languages]` section to `ripr.toml`:
 ```toml
 [languages]
 enabled = ["rust"]
-# Preview adapters are opt-in. Adding "typescript", "python", or "perl" enables
-# the corresponding preview surface when the binary supports it. "julia" and
-# "go" are rejected as unknown until their adapters land.
+# Preview adapters are opt-in. Adding "typescript", "python", "perl", or
+# "julia" enables the corresponding preview surface when the binary supports
+# it. "go" is rejected as unknown until its adapter lands.
 ```
 
 The default `enabled` value is `["rust"]`. Preview adapters do not run
