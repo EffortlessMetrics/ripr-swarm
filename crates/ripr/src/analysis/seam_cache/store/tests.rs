@@ -1708,3 +1708,63 @@ fn sharded_cache_paths_reject_drive_prefix_and_parent_components() -> Result<(),
     }
     Ok(())
 }
+
+/// A previous manifest can name files outside its own generation, or files the
+/// new generation reuses. Neither is a replaced generation file.
+#[test]
+fn replaced_generation_cleanup_keeps_reused_and_foreign_files() -> Result<(), String> {
+    let dir = isolated_dir("cleanup-reused");
+    ignore_remove_dir_all(&dir);
+    let files = [
+        "g1-1-0/shard-00000.json",
+        "g2-2-0/shard-00000.json",
+        "notes/shard-00000.json",
+    ];
+    for file in files {
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().ok_or("fixture path has a parent")?)
+            .map_err(|err| err.to_string())?;
+        std::fs::write(path, b"shard").map_err(|err| err.to_string())?;
+    }
+    let refs = files
+        .iter()
+        .enumerate()
+        .map(|(index, file)| ShardedCacheShardRef {
+            index,
+            file: (*file).to_string(),
+            seams: 1,
+        })
+        .collect();
+    let previous = ShardedCacheManifest::new(empty_key(), 3, 3, refs, None, Vec::new());
+    remove_replaced_generation_files(&dir, &previous, "2-2-0");
+    let present = files.map(|file| dir.join(file).exists());
+    let emptied_directory_left = dir.join("g1-1-0").exists();
+    ignore_remove_dir_all(&dir);
+    assert_eq!(present, [false, true, true]);
+    assert!(
+        !emptied_directory_left,
+        "the replaced generation's empty directory goes with it"
+    );
+    Ok(())
+}
+
+/// The sweep owns generation directories only. A link with a generation's name
+/// is not one, however old it is.
+#[cfg(unix)]
+#[test]
+fn orphan_sweep_leaves_a_link_named_like_a_generation() -> Result<(), String> {
+    let (dir, cache, key, seams) = sharded_fixture("orphan-link", 6)?;
+    cache.store_classified_seams_with_record_and_byte_limits(&key, &seams, None, 2, 1_000_000)?;
+    let sharded = cache.sharded_entry_dir(&key);
+    let target = dir.join("elsewhere");
+    std::fs::create_dir_all(&target).map_err(|err| err.to_string())?;
+    let link = sharded.join("g99-1-0");
+    std::os::unix::fs::symlink(&target, &link).map_err(|err| err.to_string())?;
+    let later = std::time::SystemTime::now() + std::time::Duration::from_hours(2);
+    let removed = sweep_orphan_generations(&sharded, later, ORPHAN_GENERATION_GRACE);
+    let link_kept = std::fs::symlink_metadata(&link).is_ok();
+    ignore_remove_dir_all(&dir);
+    assert_eq!(removed, 0);
+    assert!(link_kept);
+    Ok(())
+}

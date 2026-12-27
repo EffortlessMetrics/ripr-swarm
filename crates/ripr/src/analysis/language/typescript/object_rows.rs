@@ -84,7 +84,8 @@ pub(crate) fn object_array_rows(
     let text: &str = source;
     let mut rows = Vec::new();
     for element in &table.elements {
-        let Expression::ObjectExpression(object) = element.as_expression()? else {
+        let row = super::tests_extract::runtime_expression(element.as_expression()?);
+        let Expression::ObjectExpression(object) = row else {
             return None;
         };
         let mut cells: Vec<(String, Option<String>)> = Vec::new();
@@ -342,10 +343,10 @@ pub(crate) fn object_each_assertions(
     source: &SourceText<'_>,
     bindings: &TypeScriptAssertionBindings,
 ) -> Option<Vec<TypeScriptAssertion>> {
-    let [oxc_ast::ast::Argument::ArrayExpression(table)] = each_call.arguments.as_slice() else {
+    let [table] = each_call.arguments.as_slice() else {
         return None;
     };
-    let rows = object_array_rows(table, source)?;
+    let rows = object_array_rows(super::table_rows::table_array(table)?, source)?;
     let params = match callback {
         oxc_ast::ast::Argument::ArrowFunctionExpression(arrow) => &arrow.params,
         oxc_ast::ast::Argument::FunctionExpression(function) => &function.params,

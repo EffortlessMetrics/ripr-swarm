@@ -1,0 +1,12 @@
+# An assertion on a value the test wrote itself confirms no change (#21140).
+[[extend]]
+id = "RIPR-SPEC-0035"
+tests = [
+  "crates/ripr/tests/sealed_assertion_21140.rs::an_assertion_on_the_tests_own_value_adds_no_credit",
+  "crates/ripr/tests/sealed_assertion_21140.rs::an_assertion_the_change_can_reach_keeps_its_credit",
+  "crates/ripr/src/analysis/classify/sealed_assertion/tests.rs::a_value_the_test_wrote_itself_is_sealed",
+  "crates/ripr/src/analysis/classify/sealed_assertion/tests.rs::a_value_the_change_could_reach_is_not",
+]
+code = [
+  "crates/ripr/src/analysis/classify/sealed_assertion.rs",
+]

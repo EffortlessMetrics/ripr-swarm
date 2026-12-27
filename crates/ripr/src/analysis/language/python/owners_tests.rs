@@ -819,10 +819,12 @@ fn owner_from_function(
         parameters,
         reexport_modules: Vec::new(),
         class_reexport_modules: Vec::new(),
+        importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
         test_local_shadows: Vec::new(),
         rival_definition_modules: Vec::new(),
+        used_otherwise: false,
         module_constants: constants_visible_in_function(
             context.module_constants,
             args,
@@ -994,10 +996,12 @@ fn owner_from_class(
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
         class_reexport_modules: Vec::new(),
+        importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
         test_local_shadows: Vec::new(),
         rival_definition_modules: Vec::new(),
+        used_otherwise: false,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
@@ -1053,10 +1057,12 @@ pub(super) fn module_owner(
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
         class_reexport_modules: Vec::new(),
+        importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
         test_local_shadows: Vec::new(),
         rival_definition_modules: Vec::new(),
+        used_otherwise: false,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
@@ -1564,6 +1570,7 @@ pub(super) fn collect_tests_from_statements(
                         &text_for_range(source, function.range),
                     ),
                     taken_exit,
+                    warning_may_fail: false,
                 });
             }
             Stmt::AsyncFunctionDef(function) if function.name.as_str().starts_with("test") => {
@@ -1760,6 +1767,7 @@ pub(super) fn collect_tests_from_statements(
                         &text_for_range(source, function.range),
                     ),
                     taken_exit,
+                    warning_may_fail: false,
                 });
             }
             Stmt::ClassDef(class) if local_classes.is_last_definition(class) => {

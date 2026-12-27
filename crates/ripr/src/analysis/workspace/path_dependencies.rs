@@ -34,6 +34,8 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 
+use super::enclosing_package::EnclosingCargoPackage;
+
 use crate::analysis::seam_cache::path_dependencies::{
     PathDependencySection, WorkspaceGraphProvenance, workspace_graph_provenance,
 };
@@ -443,6 +445,9 @@ pub(crate) struct PathDependencyScopeExpansion {
     /// consumers attribute unattributed files with the same nearest-manifest
     /// ownership rule the seeding used (#3616 review).
     manifest_dir_prefixes: Vec<String>,
+    /// Set when the graph is unavailable because the analyzed root sits
+    /// inside a Cargo package instead of being one (#20825).
+    enclosing: Option<EnclosingCargoPackage>,
 }
 
 impl PathDependencyScopeExpansion {
@@ -472,10 +477,15 @@ impl PathDependencyScopeExpansion {
                     .to_string(),
             ),
             PathDependencyGraphStatus::Unavailable => Some(
-                "ripr: path-dependency graph status is unavailable: no local Cargo.toml \
-                 manifest was found, so reverse-dependency diff-scope expansion did not run \
-                 and the diff scope stays the changed packages"
-                    .to_string(),
+                self.enclosing
+                    .as_ref()
+                    .and_then(enclosed_root_disclosure)
+                    .unwrap_or_else(|| {
+                        "ripr: path-dependency graph status is unavailable: no local Cargo.toml \
+                         manifest was found, so reverse-dependency diff-scope expansion did not \
+                         run and the diff scope stays the changed packages"
+                            .to_string()
+                    }),
             ),
         }
     }
@@ -513,6 +523,12 @@ impl PathDependencyScopeExpansion {
                  then re-run the analysis.",
             ),
         };
+        let (mut detail, mut recovery) = (detail.to_string(), recovery.to_string());
+        if self.status == PathDependencyGraphStatus::Unavailable
+            && let Some(enclosing) = &self.enclosing
+        {
+            (detail, recovery) = enclosed_root_limitation(enclosing);
+        }
         Ok(Some(
             AnalysisLimitation::new(
                 AnalysisLimitationKind::ProducerFailure,
@@ -527,6 +543,60 @@ impl PathDependencyScopeExpansion {
     pub(crate) fn into_dependent_package_roots(self) -> BTreeSet<String> {
         self.dependent_package_roots
     }
+}
+
+/// The exact rerun for an enclosed root; `None` when the directory cannot be
+/// spelled as a command argument.
+fn enclosed_root_command(enclosing: &EnclosingCargoPackage) -> Option<String> {
+    // Canonical, so already absolute; only a lossless spelling can be pasted.
+    let root = crate::path_text::human_path(Path::new(enclosing.analysis_root.to_str()?));
+    Some(format!(
+        "ripr check --root {}",
+        crate::agent::loop_commands::shell_arg(&root)
+    ))
+}
+
+fn enclosed_root_disclosure(enclosing: &EnclosingCargoPackage) -> Option<String> {
+    let command = enclosed_root_command(enclosing)?;
+    Some(format!(
+        "ripr: path-dependency graph status is unavailable: the analysis root is inside the \
+         {} at {} and has no Cargo.toml of its own; run `{command}`",
+        enclosing.noun(),
+        crate::path_text::human_path(&enclosing.package_root)
+    ))
+}
+
+/// Detail and recovery for an enclosed root. Both fields are bounded, and an
+/// over-long one fails the whole run, so a deep path falls back to words.
+pub(super) fn enclosed_root_limitation(enclosing: &EnclosingCargoPackage) -> (String, String) {
+    use crate::analysis_outcome::MAX_ANALYSIS_LIMITATION_DETAIL_CHARS as MAX;
+    let noun = enclosing.noun();
+    let detail_for = |place: &str| {
+        format!(
+            "The selected root is inside the {noun}{place} and has no Cargo.toml of its \
+             own, so the path-dependency graph is unavailable: code and tests outside this \
+             directory were not analyzed."
+        )
+    };
+    let shown = crate::path_text::human_path(&enclosing.package_root);
+    let mut detail = detail_for(&format!(" at `{shown}`"));
+    if detail.chars().count() > MAX || detail.chars().any(char::is_control) {
+        detail = detail_for("");
+    }
+    let recovery = enclosed_root_command(enclosing)
+        // `--path` and `--exclude` match paths relative to the root, so a
+        // pattern written for the selected directory needs its prefix.
+        .map(|command| {
+            format!(
+                "Run `{command}` (keep your other options; `--path` and `--exclude` \
+                 patterns are read from that root)."
+            )
+        })
+        .filter(|recovery| recovery.chars().count() <= MAX)
+        .unwrap_or_else(|| {
+            "Rerun `ripr check` from the selected directory without `--root`.".to_string()
+        });
+    (detail, recovery)
 }
 
 /// Compute the reverse-dependency expansion for the changed package roots.
@@ -546,12 +616,16 @@ pub(crate) fn reverse_dependent_scope_expansion(
 ) -> PathDependencyScopeExpansion {
     let manifest_dir_prefixes = crate::analysis::seam_cache::workspace_manifest_dir_prefixes(root);
     let provenance = workspace_graph_provenance(root);
-    expansion_from_provenance(
+    let mut expansion = expansion_from_provenance(
         &provenance,
         &manifest_dir_prefixes,
         changed_package_roots,
         unattributed_changed_files,
-    )
+    );
+    if expansion.status == PathDependencyGraphStatus::Unavailable {
+        expansion.enclosing = crate::analysis::rust_subdirectory_of_cargo_package(root);
+    }
+    expansion
 }
 
 /// Pure core behind [`reverse_dependent_scope_expansion`]: the expansion
@@ -621,6 +695,7 @@ pub(crate) fn expansion_from_provenance(
         status: adjacency.status(),
         dependent_package_roots,
         manifest_dir_prefixes: manifest_dir_prefixes.to_vec(),
+        enclosing: None,
     }
 }
 

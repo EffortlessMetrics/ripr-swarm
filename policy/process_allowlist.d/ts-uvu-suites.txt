@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_uvu_suites.rs|Command::new|1|typescript-preview|#11137: integration test runs the worktree-built ripr binary against isolated temporary TypeScript workspaces to compare uvu suites that run with suites that do not; no shell, network, or user-repository mutation.
