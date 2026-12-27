@@ -579,6 +579,27 @@ fn a_module_path_that_may_lead_elsewhere_is_not_credited() -> Result<(), String>
                 ("src/h.rs", &child),
             ],
         ),
+        // A glob beside a `cfg` re-export that holds nothing of the name.
+        (
+            "src/clock.rs",
+            "facade::h::built",
+            vec![
+                (
+                    "src/lib.rs",
+                    "pub mod clock;\npub mod h;\npub mod errors {}\npub mod facade {\n    pub use crate::errors::*;\n    #[cfg(unix)]\n    pub use crate::h;\n}\n",
+                ),
+                ("src/h.rs", &direct),
+            ],
+        ),
+        // From edition 2018 the module beside the import is meant.
+        (
+            "src/h/clock.rs",
+            "h::built",
+            vec![
+                ("src/lib.rs", "pub mod h;\npub use h::clock;\n"),
+                ("src/h.rs", &child),
+            ],
+        ),
         (
             "src/clock.rs",
             "facade::h::built",
@@ -741,5 +762,67 @@ fn a_module_path_that_may_lead_elsewhere_is_not_credited() -> Result<(), String>
         }
     }
     assert_eq!(credited, Vec::<&str>::new());
+    Ok(())
+}
+
+/// The helper stands in an inline module of the test's own file, and the
+/// test's body or a `cfg` puts another function under its name.
+#[test]
+fn a_same_file_helper_another_item_may_replace_is_not_credited() -> Result<(), String> {
+    let as_duration = |text: &str| {
+        text.replace("Version", "Duration")
+            .replace("is_prerelease", "is_zero")
+            .replace(
+                "impl Duration {\n",
+                "impl Duration {\n    pub fn new() -> Duration {\n        version_of(\"\")\n    }\n",
+            )
+    };
+    const RIVAL_BUILDER: &str = "pub fn other() -> std::time::Duration {\n    std::time::Duration::from_secs(0)\n}\npub use self::other as built;\n";
+    let class = |gate: &str, name: &str, items: &str, body: &str| {
+        let library = format!(
+            "{gate}\nmod fast {{\n    use super::Duration;\n    pub fn {name}() -> Duration {{\n        Duration::new()\n    }}\n}}\n{items}\n#[cfg(test)]\nmod tests {{\n    use super::Duration;\n    use super::fast::{name};\n\n    #[test]\n    fn reads_the_answer() {{\n        let _ = Duration::new().is_zero();\n        {body}\n        assert_eq!({name}().is_zero(), true);\n    }}\n}}\n"
+        );
+        TempRepo::create_named("src/lib.rs", &as_duration, &library, &[])?.class()
+    };
+    let plain = format!("mod slow {{\n{RIVAL_BUILDER}}}\n");
+    let swapped = format!(
+        "#[cfg(not(feature = \"fast\"))]\nmod slow {{\n{RIVAL_BUILDER}}}\n#[cfg(not(feature = \"fast\"))]\nuse slow as fast;\n"
+    );
+    // The controls: a plain module, and one the tests share.
+    for gate in ["", "#[cfg(test)]"] {
+        assert_eq!(
+            class(gate, "built", &plain, "")?,
+            ExposureClass::Exposed,
+            "{gate}"
+        );
+    }
+    let mut credited = Vec::new();
+    for (gate, name, items, body) in [
+        ("#[cfg(feature = \"fast\")]", "built", &swapped, ""),
+        (
+            "",
+            "built",
+            &plain,
+            "let built;\n        built = super::slow::other;",
+        ),
+        (
+            "",
+            "built",
+            &plain,
+            "let built: fn() -> _;\n        built = super::slow::other;",
+        ),
+        // One name to the compiler, two spellings in the file.
+        (
+            "",
+            "gr\u{fc}n",
+            &plain,
+            "let gru\u{308}n = super::slow::other;",
+        ),
+    ] {
+        if class(gate, name, items, body)? == ExposureClass::Exposed {
+            credited.push(format!("{gate}{name}: {body}"));
+        }
+    }
+    assert_eq!(credited, Vec::<String>::new());
     Ok(())
 }

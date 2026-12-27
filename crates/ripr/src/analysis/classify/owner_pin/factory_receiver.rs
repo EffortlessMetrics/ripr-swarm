@@ -29,8 +29,8 @@ use super::type_binding::{
 };
 use super::{
     ReceiverType, binds_outside_let, bound_by_macro, contains_as_whole_word,
-    free_call_reaches_definition, is_plain_identifier, matching_close,
-    same_file_free_helper_call_reaches_owner, test_body_shadows_owner,
+    free_call_reaches_definition, has_cfg_that_may_drop, is_plain_identifier, matching_close,
+    same_file_free_helper_call_reaches_owner, strip_raw, test_body_shadows_owner,
 };
 use crate::analysis::classify::related_tests::{
     declared_return_type, may_be_mounted_module_function, test_root_binds_module_function,
@@ -41,7 +41,7 @@ use crate::analysis::rust_index::{FunctionSummary, RustIndex, TestSummary};
 use crate::analysis::syntax::parse_clean_source_file;
 use ra_ap_syntax::{
     AstNode,
-    ast::{self, HasAttrs},
+    ast::{self, HasAttrs, HasModuleItem, HasName},
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -119,6 +119,10 @@ fn called_function<'i>(
     test: &TestSummary,
     index: &'i RustIndex,
 ) -> Option<&'i FunctionSummary> {
+    // A name outside ASCII has several spellings that mean the same.
+    if !name.is_ascii() || body_declares_unset(&test.body, name) {
+        return None;
+    }
     let syntax = &index.call_identity_memos.receiver_pin_syntax;
     let functions = index.functions();
     let positions = index
@@ -133,6 +137,7 @@ fn called_function<'i>(
     if let Some(beside) = free().find(|function| {
         function.file == test.file
             && same_file_free_helper_call_reaches_owner(test, function, None, index, syntax)
+            && modules_around_are_compiled(function, test, index)
     }) {
         return Some(beside);
     }
@@ -147,6 +152,93 @@ fn called_function<'i>(
         .find(|function| {
             !body_may_bind(test, name) && test_root_binds_module_function(test, function, index)
         })
+}
+
+/// Whether the inline modules around `function`, a function of the test's own
+/// file, are compiled whenever the test is. Another module may stand in for
+/// one that a `cfg` drops (`#[cfg(not(fast))] use slow as fast;`).
+fn modules_around_are_compiled(
+    function: &FunctionSummary,
+    test: &TestSummary,
+    index: &RustIndex,
+) -> bool {
+    let syntax = &index.call_identity_memos.receiver_pin_syntax;
+    let nesting = |name: &str, line| syntax.item_nesting(index, &function.file, name, line);
+    let Some(around) = nesting(&function.name, function.start_line) else {
+        return false;
+    };
+    if !around.cfg_gated {
+        return true;
+    }
+    let shared = nesting(&test.name, test.start_line).map_or(0, |test| {
+        let pairs = test.modules.iter().zip(&around.modules);
+        pairs.take_while(|(one, other)| one == other).count()
+    });
+    let Some(tree) = index
+        .source_syntax
+        .get(index, &function.file)
+        .and_then(|syntax| syntax.tree())
+    else {
+        return false;
+    };
+    let mut items: Vec<ast::Item> = tree.items().collect();
+    for (depth, name) in around.modules.iter().enumerate() {
+        let mut named = items.into_iter().filter_map(|item| match item {
+            ast::Item::Module(item) => item
+                .name()
+                .is_some_and(|it| strip_raw(it.text()) == *name)
+                .then_some(item),
+            _ => None,
+        });
+        let (Some(module), None) = (named.next(), named.next()) else {
+            return false;
+        };
+        if depth >= shared && has_cfg_that_may_drop(&module) && !is_test_only(&module) {
+            return false;
+        }
+        let Some(list) = module.item_list() else {
+            return false;
+        };
+        items = list.items().collect();
+    }
+    true
+}
+
+/// Whether every attribute of the module that may drop it is `#[cfg(test)]`.
+fn is_test_only(module: &ast::Module) -> bool {
+    module.attrs().all(|attr| {
+        let text: String = attr
+            .syntax()
+            .text()
+            .to_string()
+            .split_whitespace()
+            .collect();
+        text == "#[cfg(test)]" || attribute_is_inert_builtin(&attr)
+    })
+}
+
+/// Whether the test's body declares `name` with a `let` that sets no value
+/// (`let built; built = other;`), which the shared shadow reader skips.
+fn body_declares_unset(body: &str, name: &str) -> bool {
+    let masked = mask_comments_and_strings(body);
+    masked.match_indices("let").any(|(start, word)| {
+        let rest = &masked[start + word.len()..];
+        let is_word = |byte: Option<char>| byte.is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+        if is_word(masked[..start].chars().next_back()) || is_word(rest.chars().next()) {
+            return false;
+        }
+        let mut depth = 0usize;
+        for (at, byte) in rest.bytes().enumerate() {
+            match byte {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+                b'=' if depth == 0 => return false,
+                b';' if depth == 0 => return contains_as_whole_word(&rest[..at], name),
+                _ => {}
+            }
+        }
+        false
+    })
 }
 
 /// The receiver of `helper(..).name(` when `operand` starts with one bare call

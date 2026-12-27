@@ -83,7 +83,8 @@ impl Visible {
 /// `struct`, `enum` or `union` that is a direct item of a module and that no
 /// `cfg` may drop.
 pub(super) fn workspace_type_declaration(name: &str, index: &RustIndex) -> Option<TypeDeclaration> {
-    if workspace_type_name_count(name, index) != 1 {
+    // A name outside ASCII has several spellings that mean the same.
+    if !name.is_ascii() || workspace_type_name_count(name, index) != 1 {
         return None;
     }
     index.files().iter().find_map(|(file, facts)| {
@@ -300,7 +301,7 @@ impl NameWalk<'_> {
                         .is_none_or(|scope| !partition_name_uses(&scope.uses, first).0.is_empty())
                 });
             if imported
-                || FreeOwnerBinding::root_binds(&root, first, self.index, self.syntax)
+                || self.a_2015_root_binds(&root, first, context.file)
                 || root == composed_root(&self.declaration.file, self.index)
                 || FreeOwnerBinding::local_module_child(
                     context.file,
@@ -315,6 +316,15 @@ impl NameWalk<'_> {
             }
         }
         walk.resolve_use_prefix(first, middle, context, self.index, self.syntax, 0)
+    }
+
+    /// Whether a bare path in `file` starts at the crate root, which holds a
+    /// module or an import named `first`.
+    fn a_2015_root_binds(self, root: &Path, first: &str, file: &Path) -> bool {
+        (FreeOwnerBinding::root_imports(root, first, self.index, self.syntax)
+            || FreeOwnerBinding::local_module_child(root, &[], first, self.index, self.syntax)
+                .is_some())
+            && self.index.member_crates.use_paths_start_at_the_root(file)
     }
 
     /// The direct items of the module `place`, or `None` when that path may

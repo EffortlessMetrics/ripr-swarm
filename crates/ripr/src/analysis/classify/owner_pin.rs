@@ -11575,7 +11575,10 @@ impl FreeOwnerBinding<'_> {
                         Self::local_module_child(scope.file, scope.stack, first, index, syntax)?;
                     let scope_root = composed_root(scope.file, index);
                     if (scope.file != scope_root || !scope.stack.is_empty())
-                        && Self::root_binds(&scope_root, first, index, syntax)
+                        && (Self::local_module_child(&scope_root, &[], first, index, syntax)
+                            .is_some()
+                            || (index.member_crates.use_paths_start_at_the_root(scope.file)
+                                && Self::root_imports(&scope_root, first, index, syntax)))
                     {
                         return None;
                     }
@@ -11607,15 +11610,14 @@ impl FreeOwnerBinding<'_> {
         }
     }
 
-    /// Whether the crate root `root` holds a module or an import named `first`,
-    /// where a bare path of the 2015 edition starts.
-    fn root_binds(root: &Path, first: &str, index: &RustIndex, syntax: &OwnerPinSyntax) -> bool {
-        Self::local_module_child(root, &[], first, index, syntax).is_some()
-            || syntax.file_scopes(index, root).is_none_or(|scopes| {
-                scopes
-                    .scope_with_stack(&[])
-                    .is_none_or(|scope| !partition_name_uses(&scope.uses, first).0.is_empty())
-            })
+    /// Whether the crate root `root` imports something as `first`, where a bare
+    /// path of the 2015 edition starts (#20447).
+    fn root_imports(root: &Path, first: &str, index: &RustIndex, syntax: &OwnerPinSyntax) -> bool {
+        syntax.file_scopes(index, root).is_none_or(|scopes| {
+            scopes
+                .scope_with_stack(&[])
+                .is_none_or(|scope| !partition_name_uses(&scope.uses, first).0.is_empty())
+        })
     }
 
     fn local_module_child(
@@ -11657,12 +11659,64 @@ impl FreeOwnerBinding<'_> {
         // #20447: a re-export under a `cfg` may be compiled out where another
         // import of the module supplies the name.
         let (bindings, globs) = partition_name_uses(&module.uses, segment);
+        if bindings.len() > 1 {
+            return None;
+        }
+        let found =
+            self.follow_lone_reexport(index, syntax, parent_scope, segment, reexport_hops)?;
         let conditional = !partition_name_uses(&module.conditional_uses, segment)
             .0
             .is_empty();
-        if bindings.len() > 1 || (conditional && !globs.is_empty()) {
-            return None;
+        let rival = conditional
+            && globs.iter().any(|glob| {
+                self.glob_hands_on_another(glob, segment, &found, parent_scope, index, syntax)
+            });
+        (!rival).then_some(found)
+    }
+
+    /// Whether the workspace module of the glob import `glob` holds a module or
+    /// an import named `segment` other than `found`.
+    fn glob_hands_on_another(
+        &self,
+        glob: &UsePath,
+        segment: &str,
+        found: &(PathBuf, Vec<String>),
+        scope: ScopeContext<'_>,
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
+        let Some((first, rest)) = split_glob_prefix(&glob.path) else {
+            return true;
+        };
+        let target = match Self::local_module_child(scope.file, scope.stack, first, index, syntax) {
+            Some((file, stack)) => {
+                self.resolve_module_path(index, syntax, scope, &file, &stack, &rest, 0)
+            }
+            None => self.resolve_use_prefix(first, &rest, scope, index, syntax, 0),
+        };
+        let Some((file, stack)) = target else {
+            return false;
+        };
+        if let Some(child) = Self::local_module_child(&file, &stack, segment, index, syntax) {
+            return child != *found;
         }
+        syntax.file_scopes(index, &file).is_none_or(|scopes| {
+            scopes
+                .scope_with_stack(&stack)
+                .is_none_or(|scope| !partition_name_uses(&scope.uses, segment).0.is_empty())
+        })
+    }
+
+    fn follow_lone_reexport(
+        &self,
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+        parent_scope: ScopeContext<'_>,
+        segment: &str,
+        reexport_hops: u8,
+    ) -> Option<(PathBuf, Vec<String>)> {
+        let scopes = syntax.file_scopes(index, parent_scope.file)?;
+        let module = scopes.scope_with_stack(parent_scope.stack)?;
         let reexports: Vec<&UsePath> = module
             .uses
             .iter()
