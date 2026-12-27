@@ -75,6 +75,7 @@
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-ok-assertion-failure-seam.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-field-snapshot-exact.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-field-snapshot-inline.json",
+    "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-json-return-parity.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-field-snapshot-literal.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-field-snapshot-other.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-field-snapshot-settings.json",
@@ -130,6 +131,27 @@
           "expression": "a + 2",
           "grip_class": "ungripped",
           "reach": "no"
+        }
+      ]
+    },
+    {
+      "id": "rust_receiver_rival_trait_answers_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_receiver_rival_trait_answers",
+      "vector": "boundary_receiver_whose_call_another_crates_by_value_trait_method_answers",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
         }
       ]
     },

@@ -1,0 +1,12 @@
+diff --git a/src/loader.py b/src/loader.py
+--- a/src/loader.py
++++ b/src/loader.py
+@@ -2,7 +2,7 @@
+     if not roots:
+         raise ValueError(
+             f"the {name!r} package was not installed in a"
+-            " way that the loader can read"
++            " way that the loader understands"
+         )
+     for root in roots:
+         if root == path:
