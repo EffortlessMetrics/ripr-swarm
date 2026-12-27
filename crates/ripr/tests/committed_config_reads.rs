@@ -6,7 +6,6 @@
 mod fixture_git;
 
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 struct TempRepo {
@@ -77,7 +76,7 @@ impl TempRepo {
         root: &str,
     ) -> Result<Vec<Verdict>, String> {
         let working = self.root.join(directory);
-        let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
             .args(["check", mode, "--base", "HEAD~1", "--json", "--root", root])
             .current_dir(&working)
             .output()

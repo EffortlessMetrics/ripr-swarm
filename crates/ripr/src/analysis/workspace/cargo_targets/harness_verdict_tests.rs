@@ -1179,27 +1179,29 @@ harness=false
     Ok(())
 }
 
+fn git_in(dir: &Path, args: &[&str]) -> Result<(), String> {
+    let output = std::process::Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .map_err(|error| error.to_string())?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ))
+    }
+}
+
 /// Commit `dir` as it is, but with `after` left uncommitted, and return the
 /// overlay a committed-history run installs.
 fn overlay_before(
     dir: &Path,
     after: &[(&str, &str)],
 ) -> Result<crate::analysis::committed_source::CommittedSourceOverlay, String> {
-    let git = |args: &[&str]| -> Result<(), String> {
-        let output = std::process::Command::new("git")
-            .current_dir(dir)
-            .args(args)
-            .output()
-            .map_err(|error| error.to_string())?;
-        if output.status.success() {
-            Ok(())
-        } else {
-            Err(format!(
-                "git {args:?}: {}",
-                String::from_utf8_lossy(&output.stderr)
-            ))
-        }
-    };
+    let git = |args: &[&str]| git_in(dir, args);
     git(&["-c", "init.templateDir=", "init", "-q"])?;
     git(&["config", "user.email", "t@example.com"])?;
     git(&["config", "user.name", "t"])?;
@@ -1286,21 +1288,7 @@ autotests=false
 name='smoke'
 ",
     )?;
-    let git = |args: &[&str]| -> Result<(), String> {
-        let output = std::process::Command::new("git")
-            .current_dir(&dir)
-            .args(args)
-            .output()
-            .map_err(|error| error.to_string())?;
-        if output.status.success() {
-            Ok(())
-        } else {
-            Err(format!(
-                "git {args:?}: {}",
-                String::from_utf8_lossy(&output.stderr)
-            ))
-        }
-    };
+    let git = |args: &[&str]| git_in(&dir, args);
     git(&["-c", "init.templateDir=", "init", "-q"])?;
     git(&["config", "user.email", "t@example.com"])?;
     git(&["config", "user.name", "t"])?;
