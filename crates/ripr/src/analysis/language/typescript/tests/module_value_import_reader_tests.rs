@@ -201,7 +201,7 @@ fn a_test_that_replaces_a_module_on_the_path_relates_nothing() -> Result<(), Str
 #[test]
 fn an_imported_function_passed_as_a_value_keeps_its_reading() -> Result<(), String> {
     // The rule is for values. A function handed on, never bare-called, stays
-    // with the cross-module call rule.
+    // with the cross-module call rule, which relates no test (#21293).
     let source = "export const GREETING = (name: string) => name + \"!\";\n";
     let reader = "import { GREETING } from \"./a\";\nexport function greet(name: string): string {\n  return run(GREETING, name);\n}\n";
     let finding = finding(
@@ -210,7 +210,8 @@ fn an_imported_function_passed_as_a_value_keeps_its_reading() -> Result<(), Stri
         source.trim_end(),
         "GREETING",
     )?;
-    assert_eq!(finding.class, ExposureClass::NoStaticPath);
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
+    assert!(finding.related_tests.is_empty());
     Ok(())
 }
 
