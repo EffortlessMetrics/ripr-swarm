@@ -2514,7 +2514,9 @@ fn needs_proximity_reach_limit(finding: &Finding) -> bool {
                     // rule of `needs_witness_beyond_owner_named`.
                     || (matches!(
                         finding.class,
-                        ExposureClass::InfectionUnknown | ExposureClass::WeaklyExposed
+                        ExposureClass::InfectionUnknown
+                            | ExposureClass::WeaklyExposed
+                            | ExposureClass::ReachableUnrevealed
                     ) && reason == crate::domain::RelationReason::OwnerNamedTest)
             })
         })
@@ -2626,7 +2628,18 @@ fn apply_rust_no_static_path_limit(
             apply_rust_trait_dispatch_ambiguity_limit(finding, &owner_name, &ambiguity);
         }
     }
-    maybe_apply_subprocess_binary_limit(finding, probe, index, property_macro_mentions);
+    if may_name_subprocess_binary_limit(finding) {
+        maybe_apply_subprocess_binary_limit(finding, probe, index, property_macro_mentions);
+    }
+}
+
+/// #21526: subprocess reach is unresolved-reach evidence only; it must not
+/// stamp `ExposureClass::Exposed` or other findings that already have strong
+/// direct unit-test reach.
+fn may_name_subprocess_binary_limit(finding: &Finding) -> bool {
+    needs_no_static_path_limit(finding)
+        || needs_static_unknown_reach_limit(finding)
+        || needs_proximity_reach_limit(finding)
 }
 
 /// Whether a changed owner may receive `rust_subprocess_binary_reach_unresolved`

@@ -950,7 +950,58 @@ impl MemberCrates {
         let Some(package_dir) = self.package_directory(file) else {
             return false;
         };
-        self.is_binary_target_root(&package_dir.join("src/main.rs"))
+        if self.is_binary_target_root(&package_dir.join("src/main.rs")) {
+            return true;
+        }
+        let Some(read_root) = &self.root else {
+            return false;
+        };
+        let root_lex = lexical(read_root);
+        let package_lex = lexical(&read_root.join(&package_dir));
+        if let Some((package, _)) = nearest_package(&root_lex, &package_lex)
+            && let Some(bins) = package.manifest.get("bin").and_then(toml::Value::as_array)
+        {
+            for target in bins {
+                if let Some(text) = target.get("path").and_then(toml::Value::as_str)
+                    && Self::manifest_relative_path(&package.directory, text).is_some_and(|path| {
+                        path != package.directory && self.is_binary_target_root(&path)
+                    })
+                {
+                    return true;
+                }
+            }
+        }
+        let bin_dir = read_root.join(&package_dir).join("src/bin");
+        let Ok(entries) = std::fs::read_dir(bin_dir) else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|extension| extension.to_str()) != Some("rs") {
+                continue;
+            }
+            let Ok(relative) = path.strip_prefix(read_root) else {
+                continue;
+            };
+            if self.is_binary_target_root(relative) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Resolve a manifest `path =` value relative to the package directory.
+    fn manifest_relative_path(package_dir: &Path, text: &str) -> Option<PathBuf> {
+        let path = Path::new(text);
+        let mut joined = package_dir.to_path_buf();
+        for part in path.components() {
+            match part {
+                Component::Normal(name) => joined.push(name),
+                Component::CurDir => {}
+                _ => return None,
+            }
+        }
+        Some(joined)
     }
 
     /// Whether the nearest package manifest in the selected source epoch

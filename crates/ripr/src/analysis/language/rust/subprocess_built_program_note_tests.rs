@@ -391,3 +391,107 @@ fn substring_test_names_no_longer_match_short_owner_names() -> Result<(), String
     let _ = std::fs::remove_dir_all(root);
     Ok(())
 }
+
+#[test]
+fn exposed_findings_with_strong_reach_do_not_get_subprocess_limit() -> Result<(), String> {
+    let root = temp_root("exposed-no-subprocess")?;
+    write(
+        &root.join("Cargo.toml"),
+        "[package]\nname = \"svc\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    write(&root.join("src/main.rs"), "fn main() {}\n")?;
+    write(&root.join("src/lib.rs"), "pub fn score() -> i32 { 1 }\n")?;
+    write(&root.join("tests/integration.rs"), "")?;
+
+    let paths = ["src/main.rs", "src/lib.rs", "tests/integration.rs"].map(PathBuf::from);
+    let mut index = RustIndex::default();
+    index.workspace_authority = Some(
+        crate::analysis::facts::WorkspaceRootAuthority::from_sources(
+            &root,
+            paths.iter().map(|path| (path, "")),
+        ),
+    );
+    wire_workspace(&mut index, &root);
+    push_integration_test(
+        &mut index,
+        "cli_smoke",
+        r#"Command::new(env!("CARGO_BIN_EXE_svc")).output().unwrap();"#,
+    );
+
+    let mentions = PropertyMacroMentionIndex::new(&index, &root);
+    let probe = probe_at(
+        "src/lib.rs",
+        1,
+        Some(SymbolId("src/lib.rs::score".to_string())),
+    );
+    let mut finding = empty_finding_shell(ExposureClass::Exposed, probe.clone());
+    finding.ripr.reach = StageEvidence::new(StageState::Yes, Confidence::High, "stage");
+    finding.related_tests.push(RelatedTest {
+        name: "unit_pins_score".to_string(),
+        file: PathBuf::from("src/lib.rs"),
+        line: 10,
+        oracle: Some("assert_eq!(score(), 1);".to_string()),
+        oracle_kind: OracleKind::RelationalCheck,
+        oracle_strength: OracleStrength::Strong,
+        relation_reason: Some(RelationReason::DirectOwnerCall),
+        relation_confidence: None,
+        miss: None,
+        role: RelatedTestRole::Contributing,
+        miss_support: None,
+    });
+
+    let reach = classify::TransitiveReachIndex::new(&index);
+    apply_rust_no_static_path_limit(&mut finding, &probe, &index, &mentions, &reach, None);
+    assert_eq!(finding.static_limit_kind, None);
+    let _ = std::fs::remove_dir_all(root);
+    Ok(())
+}
+
+#[test]
+fn find_subprocess_accepts_src_bin_autodiscovered_binary() -> Result<(), String> {
+    let root = temp_root("src-bin-only")?;
+    write(
+        &root.join("Cargo.toml"),
+        "[package]\nname = \"worker\"\nversion = \"0.1.0\"\nedition = \"2024\"\nautobins = false\n[[bin]]\nname = \"worker\"\npath = \"src/bin/worker.rs\"\n",
+    )?;
+    write(&root.join("src/lib.rs"), "pub fn run() {}\n")?;
+    write(&root.join("src/bin/worker.rs"), "fn main() {}\n")?;
+    write(&root.join("tests/cli.rs"), "")?;
+
+    let paths = [
+        "src/lib.rs",
+        "src/bin/worker.rs",
+        "tests/cli.rs",
+        "Cargo.toml",
+    ]
+    .map(PathBuf::from);
+    let mut index = RustIndex::default();
+    index.workspace_authority = Some(
+        crate::analysis::facts::WorkspaceRootAuthority::from_sources(
+            &root,
+            paths.iter().map(|path| (path, "")),
+        ),
+    );
+    wire_workspace(&mut index, &root);
+    push_integration_test(
+        &mut index,
+        "cli_receipt",
+        r#"Command::new(env!("CARGO_BIN_EXE_worker")).output().unwrap();"#,
+    );
+
+    let mentions = PropertyMacroMentionIndex::new(&index, &root);
+    assert!(
+        index
+            .member_crates
+            .package_has_invocable_binary(Path::new("src/lib.rs")),
+        "src/bin autodiscovered binary should qualify the package"
+    );
+    let limit = find_subprocess_binary_test(
+        &index,
+        Path::new("src/lib.rs"),
+        mentions.subprocess_package_filter(Path::new("src/lib.rs")),
+    );
+    assert!(limit.is_some());
+    let _ = std::fs::remove_dir_all(root);
+    Ok(())
+}
