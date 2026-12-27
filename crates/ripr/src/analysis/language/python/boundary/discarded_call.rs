@@ -143,18 +143,19 @@ pub(super) fn strong_assertion_reads(
                     .iter()
                     .filter(|assertion| is_strong(assertion))
                     .any(|assertion| {
-                        let tested = without_message(&assertion.text);
                         if holds_the_row(assertion) {
+                            let tested = without_message(&assertion.text);
                             calls(tested) == 1 || compares_every_operand(&assertion.text)
                         } else {
                             calls(statement) == 1
                                 && bound.is_some_and(|name| {
+                                    let tested = without_message(&assertion.text);
                                     if calls(tested) == 0 {
                                         mentions_word(tested, name)
                                     } else {
                                         assertion.line > row.line
                                             && binds_only_the_call(statement, name, &names)
-                                            && mentioned_only_by(test, name, row, assertion)
+                                            && mentioned_twice(test, name)
                                             && compares_name(&assertion.text, name)
                                     }
                                 })
@@ -217,21 +218,15 @@ fn binds_only_the_call(statement: &str, name: &str, owner_names: &[String]) -> b
         })
 }
 
-/// Whether no line but the call's and the assertion's own mentions `name`, so
-/// that nothing binds or changes it in between.
-fn mentioned_only_by(
-    test: &PythonTest,
-    name: &str,
-    row: &CallRow,
-    assertion: &PythonAssertion,
-) -> bool {
-    let lines = assertion.text.lines().count().max(1);
-    test.body_text.lines().enumerate().all(|(offset, text)| {
-        let line = test.line + offset;
-        line == row.line
-            || (assertion.line..assertion.line + lines).contains(&line)
-            || !mentions_word(text, name)
-    })
+/// Whether the test's text holds `name` twice, where the call's result is bound
+/// and where the assertion compares it, so that nothing binds or changes it in
+/// between.
+fn mentioned_twice(test: &PythonTest, name: &str) -> bool {
+    test.body_text
+        .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+        .filter(|word| *word == name)
+        .count()
+        == 2
 }
 
 fn and_operands(assertion: &StmtAssert) -> &[Expr] {

@@ -2374,8 +2374,8 @@ is a witness too when a strong assertion reads it: the call is the only owner
 call of that assertion or of the test, the assertion is an `assert` whose every
 `and` operand is one `==` or `is` comparison, or the call's result is bound to a
 name the assertion mentions. When the assertion also calls the owner, that name
-must be compared with a constant by `==`, hold exactly the call's result and
-appear on no other line. A call inside an `assert` statement's failure message is not read. When the
+must be compared with a constant by `==`, be bound to exactly the call and
+appear nowhere else in the test. A call inside an `assert` statement's failure message is not read. When the
 edit rewrites an operand, a call with the new operands equal is no witness if
 the old comparison, read with the module constants as they are now, gives it the
 same result. A header that is one comparison and keeps its operands

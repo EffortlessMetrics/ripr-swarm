@@ -1179,6 +1179,11 @@ fn a_call_no_exact_check_reads_is_no_witness_beside_an_unread_call() -> Result<(
         ),
         (
             "",
+            "    got = pick(5)\n    assert (got := \"big\") and got == \"big\" and pick(*args) == \"none\"",
+            "weakly_exposed",
+        ),
+        (
+            "",
             "    got = len(pick(5)) > 0\n    assert got == True and pick(*args) == \"none\"",
             "weakly_exposed",
         ),
