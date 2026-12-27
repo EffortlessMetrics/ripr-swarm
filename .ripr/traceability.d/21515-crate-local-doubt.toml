@@ -1,0 +1,8 @@
+# Doubt that belongs to one crate stays in it (#21515).
+[[extend]]
+id = "RIPR-SPEC-0352"
+tests = [
+  "crates/ripr/tests/macro_use_stays_in_its_crate.rs::a_wrapped_extern_crate_leaves_other_members_credited",
+  "crates/ripr/tests/unindexed_member_own_path.rs::a_linked_licence_file_keeps_draft_placement",
+  "crates/ripr/tests/include_limit_scope.rs::a_fragment_two_modules_include_is_judged_like_any_other",
+]

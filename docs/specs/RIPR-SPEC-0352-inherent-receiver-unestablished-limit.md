@@ -74,8 +74,9 @@ Every mounted file is unplaced, exactly like a file no recognized target
 places, and every other file keeps placement. For a test in a mounted file,
 placement counts as unavailable in the trigger below, so its receiver reads
 this limitation rather than a gap. Anything the reading cannot
-bound keeps placement unavailable workspace-wide: a symbolic link anywhere in
-the member, a file that is not a regular file (a FIFO or device named `.rs`, a
+bound keeps placement unavailable workspace-wide: a symbolic link in the
+member, except one to a regular file when neither the link nor its target is
+named like a manifest or a Rust source (a crate's `LICENSE-MIT`), a file that is not a regular file (a FIFO or device named `.rs`, a
 directory named as a target), an unreadable or non-UTF-8 file, more than 8192
 distinct files in the closure read (listed `.rs` files, manifest targets,
 includes, in-member `#[path]` modules and mounts) or 64 MiB of source, a member
