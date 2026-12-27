@@ -285,3 +285,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_disabled (19)
+
+Reason:
+RIPR-SPEC-0082: preview note says not an all-clear and advisory, without a Rust baseline (#17751)
+
+Command:
+`cargo xtask goldens bless python_disabled --reason "..."`
+
+Updated:
+- `expected/human.txt`

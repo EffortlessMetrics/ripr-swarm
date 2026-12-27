@@ -1,0 +1,12 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 6976cc7..d0b17a2 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,6 +1,6 @@
+ pub fn sum_to(n: u32) -> u32 {
+     let mut acc = 0;
+-    for i in 1..=n {
++    for i in 1..n {
+         acc += i;
+     }
+     acc

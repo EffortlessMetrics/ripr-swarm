@@ -2881,6 +2881,55 @@ fn given_a_cache_layer_linked_outside_when_stores_run_then_nothing_is_written_th
     real_store
 }
 
+/// Opening the publication lock creates it, so a link at its name is refused
+/// before the open.
+#[cfg(unix)]
+#[test]
+fn given_a_publication_lock_linked_outside_when_a_store_runs_then_nothing_is_created_there()
+-> Result<(), String> {
+    let root = isolated_dir("lock-link-root");
+    let outside = isolated_dir("lock-link-outside");
+    ignore_remove_dir_all(&root);
+    ignore_remove_dir_all(&outside);
+    std::fs::create_dir_all(&outside).map_err(|err| format!("mkdir outside: {err}"))?;
+    let base = cache_base_dir(&root);
+    let cache = RepoSeamFactCache::at_base(
+        &base,
+        ClassifiedCacheFamily::SeamFacts,
+        CACHE_SCHEMA_VERSION,
+    );
+    let key = empty_state().cache_key();
+    let seams = vec![sample_classified()];
+    let store = || {
+        cache.store_classified_seams_with_limit(
+            &key,
+            &seams,
+            None,
+            CLASSIFIED_SEAM_CACHE_STORE_LIMIT,
+        )
+    };
+    let real = store();
+    let lock = cache
+        .sharded_dir
+        .join(key.filename().replace(".json", ".lock"));
+    std::fs::remove_file(&lock).map_err(|err| format!("the store must take its lock: {err}"))?;
+    let target = outside.join("created");
+    std::os::unix::fs::symlink(&target, &lock).map_err(|err| format!("symlink: {err}"))?;
+    let linked = store();
+    let created = target.exists();
+    ignore_remove_dir_all(&root);
+    ignore_remove_dir_all(&outside);
+    real?;
+    assert!(
+        linked
+            .as_ref()
+            .is_err_and(|err| err.contains("cannot be resolved")),
+        "{linked:?}"
+    );
+    assert!(!created, "the store created a file through the link");
+    Ok(())
+}
+
 #[test]
 fn given_cache_entries_tracked_by_git_when_classified_load_runs_then_none_is_admitted()
 -> Result<(), String> {
@@ -2970,6 +3019,36 @@ fn given_tracked_cache_base_when_reason_runs_then_it_names_the_bound_untrack_com
         );
     }
     Ok(())
+}
+
+/// #17514: a cache base shipped with the layout of a Git repository is
+/// refused as one Git cannot confirm, not admitted as untracked.
+#[test]
+fn cache_base_with_repository_layout_is_refused() -> Result<(), String> {
+    let (root, cache_dir) = work_tree_with_cache_dir("layout-base")?;
+    for (rel, body) in [
+        ("HEAD", "ref: refs/heads/main\n"),
+        ("objects/keep", ""),
+        ("refs/keep", ""),
+        ("repo-file-facts/v1/entry.json", "{}"),
+    ] {
+        let path = cache_dir.join(rel);
+        let parent = path.parent().ok_or("fixture path has a parent")?;
+        std::fs::create_dir_all(parent).map_err(|err| format!("mkdir {rel}: {err}"))?;
+        std::fs::write(&path, body).map_err(|err| format!("plant {rel}: {err}"))?;
+    }
+    track_cache_dir(&root, &cache_dir)?;
+    let reason = cache_base_untrusted_reason(&cache_dir);
+    ignore_remove_dir_all(&root);
+    match reason {
+        Some(reason)
+            if reason.contains(UNCONFIRMABLE_CACHE_BASE_MARKER)
+                && reason.contains("has the layout of a Git repository") =>
+        {
+            Ok(())
+        }
+        other => Err(format!("the base must be refused, got {other:?}")),
+    }
 }
 
 /// PR #12582 review control: a relocated cache base that shares its
@@ -5337,6 +5416,9 @@ fn fingerprint_cache_lookup_ignores_corrupt_entry() -> Result<(), String> {
 
 #[test]
 fn fingerprint_rebuilt_key_is_byte_identical_to_freshly_computed_key() -> Result<(), String> {
+    // The key embeds the process-wide seam limit; hold its mutators so a
+    // concurrent pilot test cannot move it between the reads (#12421).
+    let _seam_limit_mutators = crate::analysis::seam_inventory::hold_seam_limit_mutators();
     let dir = isolated_dir("fingerprint-key-parity");
     ignore_remove_dir_all(&dir);
     let a = write_corpus_file(&dir, "src/a.rs", "pub fn a() -> i32 { 1 }\n")?;

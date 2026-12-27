@@ -3954,3 +3954,20 @@ fn fanned_out_call_identity_readings_see_the_callers_overlay()
     assert_eq!(keys(false, true)?, worktree_in_line);
     Ok(())
 }
+
+/// #19954: every test of a file asks the spelled-call guard about the same
+/// file, so the file is parsed for the first call only.
+#[test]
+fn the_spelled_call_guard_reads_a_test_file_once() {
+    let index = index(&[(
+        "src/lib.rs",
+        "pub struct C;\nimpl C {\n    pub fn check(qty: u32) -> bool { qty >= 10 }\n}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn one() { assert!(crate::C::check(10)); }\n    #[test]\n    fn two() { assert!(!crate::C::check(9)); }\n}\n",
+    )]);
+    let file = Path::new("src/lib.rs");
+    let first = spelled_inherent_owner::test_file_reading(&index, file);
+    let second = spelled_inherent_owner::test_file_reading(&index, file);
+    assert!(
+        matches!((&first, &second), (Some(first), Some(second)) if std::sync::Arc::ptr_eq(first, second)),
+        "the second call must reuse the first reading"
+    );
+}

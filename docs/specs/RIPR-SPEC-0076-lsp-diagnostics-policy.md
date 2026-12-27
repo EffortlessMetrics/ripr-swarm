@@ -102,6 +102,15 @@ human report, GitHub annotations and SARIF use (`output::finding_severity`,
 RIPR-SPEC-0008), so the editor does not show a Warning for a finding CI
 reports as a `notice` (#17756). Established reach keeps the configured level.
 
+Base-side evidence is then published as HINT, whatever level is configured
+(#21212). Its own text says it recommends no test change, and editors sort the
+Problems list by severity and line, so at INFORMATION a removed line stood above
+the live finding next to it. Only the `full` profile publishes these rows.
+`off` still publishes nothing, and the JSON, GitHub and SARIF levels are
+unchanged. A canonical group is a HINT when every finding in it is base-side,
+also when their classes differ. With a current finding in it, a group that
+mixes classes stays INFORMATION, and no such group is published as HINT.
+
 **Gap-record diagnostics** (`gap_record_diagnostic_severity`):
 
 A gap record has a complete repair packet when:
@@ -201,7 +210,7 @@ and status surfaces, and it cannot authorize full-run gap diagnostics.
 
 - Spec registered in `docs/specs/README.md` and `policy/doc-artifacts.toml`.
 - 7 reject-list tests in
-  `crates/ripr/src/lsp/diagnostics.rs::diagnostic_policy_tests`.
+  `crates/ripr/src/lsp/diagnostics/diagnostic_policy_tests.rs`.
 
 ## Acceptance Examples
 

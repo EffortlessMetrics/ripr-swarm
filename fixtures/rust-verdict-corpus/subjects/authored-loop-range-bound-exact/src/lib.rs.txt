@@ -1,0 +1,17 @@
+pub fn sum_to(n: u32) -> u32 {
+    let mut acc = 0;
+    for i in 1..=n {
+        acc += i;
+    }
+    acc
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn five_sums_to_fifteen() {
+        assert_eq!(sum_to(5), 15);
+    }
+}

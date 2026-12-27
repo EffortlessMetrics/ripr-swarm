@@ -68,19 +68,18 @@ Change type
   delta:  unknown (kind of change not determined)
 
 Static exposure
-  static_unknown (note, confidence 0.50)
+  static_unknown (note, confidence 0.20)
 
 Evidence
-  - reach yes: Related tests appear to reach changed owner: pins
+  - reach no: No static test path found for the changed owner
   - infection unknown: Changed syntax is not mapped to a high-confidence change type
   - propagation unknown: No propagation model is available for this changed syntax
-  - observation yes: A related test observes a value or effect near the changed behavior
-  - discriminator unknown: Assertions exist, but oracle strength is unknown
+  - observation no: No reachable test oracle found
+  - discriminator no: No assertion can discriminate the changed behavior without a reachable test
   - local flow reaches unknown sink (line 5) — ripr could not classify where the changed value ends up; propagation confidence is limited
-  - related test src/lib.rs:10 pins uses exact value oracle, not graded against this probe: assert_eq!(ready(), false);
-  - source assertion argument value false at line 11
 
 Weakness
+  - No relevant oracle was detected
   - No strong discriminator was detected
   - Syntax-first analysis cannot classify this change; inspect the changed behavior and its existing tests
 

@@ -223,7 +223,7 @@ tested only through statement calls under one mockall count.
 
 ## Test Mapping
 
-- `crates/ripr/src/analysis/classifier/evidence/side_flip/mock_count.rs`
+- `crates/ripr/src/analysis/classifier/evidence/side_flip/mock_count/tests.rs`
   tests: example 1 (`the_corpus_shape_reads_and_counts`), the admitted
   variants (example 6 among them), examples 2, 3 and 5 among the test
   refusals, example 4 among the owner refusals, the old-line edge move

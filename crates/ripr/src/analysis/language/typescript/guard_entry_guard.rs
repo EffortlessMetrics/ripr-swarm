@@ -9,12 +9,17 @@
 //! guard-entry rule (RIPR-SPEC-0263) and the Python guarded-arm gate.
 //!
 //! The rule only withdraws credit, and only on proof. A condition it cannot
-//! read (member access, calls, a rebound or defaulted parameter, a computed
+//! read (member access, calls other than the string tests of
+//! `CallInputs::string_test`, a rebound or defaulted parameter, a computed
 //! or non-literal argument) is `None`, which never excludes a call, so the
 //! existing verdict stands. This module reads structure and evaluates
 //! literals; which calls a test makes is the classifier's glue.
 
-use super::{ts_mask_literals_and_comments, ts_parameter_is_stable};
+use super::parse::parse_on_worker;
+use super::{source_type_for, ts_mask_literals_and_comments, ts_parameter_is_stable};
+use oxc_ast::ast::{ArrayExpressionElement, Expression};
+use oxc_parser::Parser;
+use std::path::Path;
 
 pub(crate) mod jsx_prop_arm;
 
@@ -1660,6 +1665,9 @@ pub(crate) struct CallInputs<'a> {
     /// Destructured options parameters (`{ a = 1 } = {}`), by position.
     pub(crate) options: &'a [OptionsParameter],
     pub(crate) arguments: &'a [String],
+    /// The file the arguments are written in, whose extension decides whether
+    /// `<` opens a type argument list, a JSX element or a comparison.
+    pub(crate) test_file: &'a Path,
 }
 
 impl CallInputs<'_> {
@@ -1884,6 +1892,54 @@ impl CallInputs<'_> {
             })
     }
 
+    /// String indexing selects a UTF-16 code unit. An absent index can
+    /// fall through to the prototype, and an isolated surrogate cannot be
+    /// represented by a Rust string. Neither establishes a missed guard.
+    fn string_index(&self, text: &str) -> Option<Lit> {
+        let (name, index) = text.strip_suffix(']')?.split_once('[')?;
+        let name = name.trim();
+        let index = index.trim();
+        if !is_plain_identifier(name)
+            || !self.params.iter().any(|param| param == name)
+            || !index.bytes().all(|byte| byte.is_ascii_digit())
+            || (index.len() > 1 && index.starts_with('0'))
+        {
+            return None;
+        }
+        // A default can reassign an earlier parameter before the body
+        // runs. Sloppy arguments aliasing, eval and escaped identifiers
+        // can also bypass the ordinary direct-write check in lookup.
+        if !self.options.is_empty()
+            || self.defaults.iter().any(|default| *default)
+            || self.owner_source.contains('\\')
+            || ["arguments", "eval", "with"].iter().any(|word| {
+                !super::mock_payload_guard::identifier_offsets(self.owner_source, word).is_empty()
+            })
+        {
+            return None;
+        }
+        // A comma in a TypeScript type argument can split a single
+        // expression into several apparent arguments. Require a simple
+        // literal at every position before trusting the selected slot.
+        if !self
+            .arguments
+            .iter()
+            .all(|arg| parse_literal(arg).is_some())
+        {
+            return None;
+        }
+        let position = index.parse::<usize>().ok()?;
+        let Lit::Str(value) = self.lookup(name)? else {
+            return None;
+        };
+        // A template literal normalizes source line endings.
+        if value.contains('\r') {
+            return None;
+        }
+        let unit = value.encode_utf16().nth(position)?;
+        Some(Lit::Str(char::from_u32(u32::from(unit))?.to_string()))
+    }
+
     /// #17978: `param.length` for a text literal argument, or for an array
     /// literal argument at an entry guard (before the body can grow or
     /// shrink the array). Text of other than ASCII characters, an array with
@@ -1906,12 +1962,50 @@ impl CallInputs<'_> {
         if inner.is_empty() {
             return Some(Lit::Num(0.0));
         }
+        if !commas_separate_elements(inner) {
+            return parsed_array_length(self.test_file, argument)
+                .map(|length| Lit::Num(length as f64));
+        }
         let elements = split_top_level(inner, ",").unwrap_or_else(|| vec![inner]);
         let plain = elements.iter().all(|element| {
             let element = element.trim();
             !element.is_empty() && !element.starts_with("...")
         });
         plain.then_some(Lit::Num(elements.len() as f64))
+    }
+
+    /// #20152: `name.startsWith("x")`, `.endsWith` or `.includes` where
+    /// `name` holds a string literal for this call and the one argument is a
+    /// string literal. These read the string and write nothing. A position
+    /// argument, a non-literal needle, `?.` and a receiver that is not a
+    /// bound string (a member, a call result, an array) are not read.
+    fn string_test(&self, text: &str, entry: Option<&EntryScope>) -> Option<Lit> {
+        let (receiver, call) = text.split_once('.')?;
+        let receiver = receiver.trim();
+        let (method, argument) = call.split_once('(')?;
+        let test: fn(&str, &str) -> bool = match method.trim() {
+            "startsWith" => |value, needle| value.starts_with(needle),
+            "endsWith" => |value, needle| value.ends_with(needle),
+            "includes" => |value, needle| value.contains(needle),
+            _ => return None,
+        };
+        let Some(Lit::Str(needle)) = parse_literal(argument.strip_suffix(')')?) else {
+            return None;
+        };
+        if !is_plain_identifier(receiver) {
+            return None;
+        }
+        let value = match entry {
+            Some(scope) => match self.entry_value(scope, receiver)? {
+                Shape::Prim(literal) => literal,
+                Shape::Array | Shape::Object | Shape::Function => return None,
+            },
+            None => self.lookup(receiver)?,
+        };
+        match value {
+            Lit::Str(value) => Some(Lit::Bool(test(&value, &needle))),
+            _ => None,
+        }
     }
 
     /// The shape of a guard operand: at entry a parameter, derived local or
@@ -1964,8 +2058,14 @@ impl CallInputs<'_> {
             let kind = self.operand_shape(name, entry)?.typeof_name();
             return Some(Lit::Str(kind.to_string()));
         }
-        if let Some(length) = self.length_of(text, entry) {
-            return Some(length);
+        if let Some(value) = self
+            .length_of(text, entry)
+            .or_else(|| self.string_index(text))
+        {
+            return Some(value);
+        }
+        if let Some(found) = self.string_test(text, entry) {
+            return Some(found);
         }
         if let Some(scope) = entry {
             return match self.entry_value(scope, text)? {
@@ -1978,6 +2078,61 @@ impl CallInputs<'_> {
         }
         None
     }
+}
+
+/// #18637: whether `split_top_level` can be trusted with the commas in an
+/// array literal's body. The splitter tracks quotes and
+/// `()[]{}` only, so a comma in a generic argument list (`new Map<K, V>()`),
+/// a regex literal (`/,/`), a comment, a nested template or after an escaped
+/// quote would be counted as an element boundary. Text holding `<` or `/`
+/// outside a string, a backslash, an interpolation or an open quote is left
+/// to `parsed_array_length`.
+fn commas_separate_elements(inner: &str) -> bool {
+    if inner.contains('\\') || inner.contains("${") {
+        return false;
+    }
+    let mut quote: Option<char> = None;
+    for c in inner.chars() {
+        match quote {
+            Some(open) => {
+                if c == open {
+                    quote = None;
+                }
+            }
+            None => match c {
+                '\'' | '"' | '`' => quote = Some(c),
+                '<' | '/' => return false,
+                _ => {}
+            },
+        }
+    }
+    quote.is_none()
+}
+
+/// #18637: the element count the parser gives an array literal written in
+/// `file`, or `None` for a spread, a hole, or text that is not one whole array
+/// literal.
+fn parsed_array_length(file: &Path, argument: &str) -> Option<usize> {
+    parse_on_worker(file, argument, |file, source, allocator| {
+        // An `await` element is an expression only in a module's grammar.
+        let source_type = source_type_for(file).with_module(true);
+        let expression = Parser::new(allocator, source, source_type)
+            .parse_expression()
+            .ok()?;
+        let Expression::ArrayExpression(array) = expression else {
+            return None;
+        };
+        let plain = array.span.source_text(source) == source
+            && array.elements.iter().all(|element| {
+                !matches!(
+                    element,
+                    ArrayExpressionElement::SpreadElement(_) | ArrayExpressionElement::Elision(_)
+                )
+            });
+        plain.then_some(array.elements.len())
+    })
+    .ok()
+    .flatten()
 }
 
 /// Whether `inputs` provably keep one arm closed: some needed condition is
@@ -2710,7 +2865,13 @@ fn parse_literal(text: &str) -> Option<Lit> {
         if first == last && matches!(first, b'\'' | b'"' | b'`') {
             let inner = &text[1..text.len() - 1];
             let interpolates = first == b'`' && inner.contains("${");
-            let plain = !(inner.contains('\\') || inner.contains(first as char) || interpolates);
+            // #18637: JS reads a raw CRLF in a template literal as one
+            // character, so the text's length here would be one too high.
+            let carriage_return = inner.contains('\r');
+            let plain = !(inner.contains('\\')
+                || inner.contains(first as char)
+                || interpolates
+                || carriage_return);
             return plain.then(|| Lit::Str(inner.to_string()));
         }
     }

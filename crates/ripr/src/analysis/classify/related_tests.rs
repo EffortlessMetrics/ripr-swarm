@@ -25,13 +25,14 @@ use crate::analysis::seam_cache::path_dependencies::PathDependencySection;
 use crate::analysis::sync_memo::SyncMemo;
 use crate::analysis::syntax::unraw_identifier;
 use crate::analysis::workspace::{PathDependencyAdjacency, PathDependencyGraphStatus};
-use crate::domain::{Probe, RelationConfidence, RelationReason};
+use crate::domain::{Probe, RelationConfidence, RelationReason, SymbolId};
 use ra_ap_syntax::{
     AstNode, SyntaxNode,
     ast::{self, HasArgList, HasGenericArgs, HasLoopBody, HasModuleItem, HasName},
 };
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
 
 mod callback_closure;
 mod dependent_test_hosts;
@@ -47,10 +48,11 @@ mod implicit_dispatch;
 mod instantiation_sibling;
 mod into_dispatch;
 mod invoked_closure;
+pub(super) mod item_receiver;
 mod iterator_dispatch;
 mod member_qualifier;
 mod module_helper;
-mod operator_dispatch;
+pub(in crate::analysis) mod operator_dispatch;
 mod parent_tuple_import;
 mod parse_dispatch;
 mod path_arg;
@@ -65,7 +67,8 @@ pub(in crate::analysis::classify) use operator_dispatch::stringified_ranges;
 
 pub(in crate::analysis) use equality_dispatch::is_partial_eq_method;
 pub(in crate::analysis) use fmt_dispatch::{
-    assertion_pins_display_string, changes_only_string_literals, is_display_fmt_owner,
+    assertion_pins_display_string, changes_only_string_literals, display_dispatch_is_unambiguous,
+    is_display_fmt_owner,
 };
 
 /// #18342: the one production function that formats the self type of a
@@ -105,7 +108,7 @@ pub(in crate::analysis) struct DependencyEdgeContext<'a> {
     /// Packages hosting indexed tests, populated on the first unresolved finding.
     pub(in crate::analysis) test_host_manifests: std::sync::OnceLock<BTreeSet<String>>,
     /// Indexed functions grouped by name, built on the first
-    /// [`declared_dependent_package_calls_owner`] call. That admit asks
+    /// [`DependentPackageAdmission`] question. That admit asks
     /// which functions share one name, once per (finding, test file, entry),
     /// and scanning every indexed function for each question dominated
     /// ripr's own self-check.
@@ -113,6 +116,9 @@ pub(in crate::analysis) struct DependencyEdgeContext<'a> {
         std::sync::OnceLock<std::collections::HashMap<&'a str, Vec<&'a FunctionSummary>>>,
     /// The scan root, for reading a manifest's package and library name.
     pub(in crate::analysis) root: &'a std::path::Path,
+    /// Admitted SCIP reference bindings when the caller supplied a matching
+    /// index and manifest (#8116).
+    pub(in crate::analysis) scip_bindings: Option<&'a crate::analysis::scip::ScipReferenceBindings>,
 }
 
 /// #6617: the nearest-manifest identity of every package that has an
@@ -270,6 +276,9 @@ pub(in crate::analysis) struct RelatedTestCandidateIndex {
     /// Tests the diff adds or changes (#8387). Ranking only; see
     /// [`super::DiffTouchedTests`].
     diff_touched: super::DiffTouchedTests,
+    /// #18826: every changed file's added and removed line counts; `None`
+    /// (not computed) credits no rendering.
+    changed_line_counts: Option<super::ChangedLineCounts>,
     /// Changed single-line constants with their old and new declarations
     /// (RIPR-SPEC-0048), for the value-flow check.
     changed_consts: super::ChangedConsts,
@@ -454,6 +463,20 @@ impl RelatedTestCandidateIndex {
 
     pub(in crate::analysis) fn diff_touched(&self) -> &super::DiffTouchedTests {
         &self.diff_touched
+    }
+
+    /// Record every changed file's line counts (#18826); `None` when the diff
+    /// the adapter saw is not the whole diff.
+    pub(in crate::analysis) fn with_changed_line_counts(
+        mut self,
+        counts: Option<super::ChangedLineCounts>,
+    ) -> Self {
+        self.changed_line_counts = counts;
+        self
+    }
+
+    pub(in crate::analysis) fn changed_line_counts(&self) -> Option<&super::ChangedLineCounts> {
+        self.changed_line_counts.as_ref()
     }
 
     /// Record the diff's changed constants for the value-flow check.
@@ -1888,6 +1911,7 @@ fn find_related_tests_with_candidates<'a>(
             test.calls.iter().any(|call| {
                 chain.hops.iter().any(|hop| {
                     hop.caller.name == call.name
+                        && entry_result_is_read(index, &hop.caller, owner_fn, probe)
                         && ((is_spaced_direct_call_site(
                             &masked_call_line_for(candidates, index, test, call.line, &call.text),
                             &hop.caller.name,
@@ -1896,13 +1920,12 @@ fn find_related_tests_with_candidates<'a>(
                             test,
                             &hop.caller,
                             call.line,
-                        )) || (member_entry_shares_the_owners_package(&hop.caller, owner_fn)
-                            && own_crate_qualified_entry_call(
-                                index,
-                                test,
-                                &hop.caller,
-                                call.line,
-                            )))
+                        )) || own_crate_qualified_entry_call(
+                            index,
+                            test,
+                            &hop.caller,
+                            call.line,
+                        ))
                         // #6780 Devin review: a test-local closure or nested
                         // fn named like the hop caller shadows it, so the
                         // call never reaches the helper.
@@ -2015,6 +2038,10 @@ fn find_related_tests_with_candidates<'a>(
                             workspace_complete,
                         )
                     })
+                }))
+            && !(calls_owner
+                && owner_fn.is_some_and(|owner| {
+                    scip_reference_admits_owner_call(dependency_edges, owner, test, &owner.name)
                 }))
             && !typed_receiver_crosses_edge()
         {
@@ -2486,6 +2513,66 @@ struct SameNameDefinitions<'s> {
     unattributed: bool,
     /// The definitions themselves, owner included.
     definitions: &'s [&'s FunctionSummary],
+}
+
+fn same_line_same_name_call_count(test: &TestSummary, callee: &str, line: usize) -> usize {
+    test.calls
+        .iter()
+        .filter(|call| call.name == callee && call.line == line)
+        .count()
+}
+
+fn scip_reference_admits_owner_call(
+    dependency_edges: Option<&DependencyEdgeContext<'_>>,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    callee: &str,
+) -> bool {
+    let Some(context) = dependency_edges else {
+        return false;
+    };
+    let Some(bindings) = context.scip_bindings else {
+        return false;
+    };
+    let Some(owner_range) = context
+        .index
+        .files()
+        .get(&owner.file)
+        .and_then(|facts| owner.body.range_in(&facts.data().source))
+    else {
+        return false;
+    };
+    // #8116: a test is related through SCIP only when every call it makes to
+    // this name resolves to the owner. One call that binds a local function
+    // (beside a discarded owner call) leaves the assertion's own callee
+    // unestablished, so the whole test keeps the conservative relation.
+    if !test.calls.iter().any(|call| call.name == callee) {
+        return false;
+    }
+    test.calls
+        .iter()
+        .filter(|call| call.name == callee)
+        .all(|call| {
+            // CallFact.text is trimmed or synthesized deny-only text, not a source span.
+            let Some(source_line) = context.index.files().get(&test.file).and_then(|facts| {
+                call.line
+                    .checked_sub(1)
+                    .and_then(|line| facts.data().source.lines().nth(line))
+            }) else {
+                return false;
+            };
+            bindings.call_resolves_to_owner(
+                context.root,
+                &test.file,
+                call.line,
+                source_line,
+                callee,
+                &owner.file,
+                &owner.name,
+                owner_range.clone(),
+                same_line_same_name_call_count(test, callee, call.line),
+            )
+        })
 }
 
 /// #2972: whether one captured, callable path-dependency declaration lets
@@ -3395,17 +3482,23 @@ fn own_crate_qualified_entry_call(
     own_crate_qualified_entry_path(index, test, caller, call_line).is_some()
 }
 
-/// #20001: whether a workspace member's entry `caller` may relate its own
-/// tests to `owner`: only when both are items of one package. A chain that
-/// crosses into another member forwards no result this analysis reads, so
-/// relating the test would replace the named reach limit with a gap the test
-/// may already close. The root package's entries keep their existing reading.
-fn member_entry_shares_the_owners_package(
+/// #20001/#20139: whether a helper chain's entry `caller` may relate its tests
+/// to `owner`. Inside one package it may. Across packages the only result this
+/// analysis reads is a comparison's boundary input, through a hop that spells
+/// the crate (RIPR-SPEC-0407) or a bare call of the imported owner. For any
+/// other change, relating the test would replace the named reach limit with a
+/// gap the test may already close.
+fn entry_result_is_read(
+    index: &RustIndex,
     caller: &FunctionSummary,
     owner: Option<&FunctionSummary>,
+    probe: &Probe,
 ) -> bool {
-    let package = package_prefix(&caller.file);
-    package.is_none() || owner.is_some_and(|owner| package_prefix(&owner.file) == package)
+    let same_package = owner.is_some_and(|owner| {
+        super::call_identity::package_key_in(index, &caller.file)
+            == super::call_identity::package_key_in(index, &owner.file)
+    });
+    same_package || super::infection::probes_a_comparison(probe)
 }
 
 /// [`own_crate_qualified_entry_call`] with the established spelling: the
@@ -4624,15 +4717,6 @@ pub(super) fn nearest_manifest_identity(
         .map(|prefix| format!("{prefix}Cargo.toml"))
 }
 
-/// #10127: whether a test in `test_file` sits in a package that directly
-/// declares the owner's package as a dependency, and that package defines no
-/// other function of the owner's name. Both package identities come from the
-/// discovered manifests (not from `src/`/`tests/` path shapes, which a
-/// declared `[lib] path` root does not follow), and the path-dependency
-/// graph must be complete. An unattributable file, an unrelated package, a
-/// transitive dependent and a dependent that defines its own function of the
-/// owner's name (so a bare call there need not reach the owner) all answer
-/// `false`, which keeps the finding's actionable gap.
 impl<'a> DependencyEdgeContext<'a> {
     /// The indexed functions named `name`, in index order.
     fn functions_named(&self, name: &str) -> &[&'a FunctionSummary] {
@@ -4655,54 +4739,130 @@ impl<'a> DependencyEdgeContext<'a> {
     }
 }
 
-pub(in crate::analysis) fn declared_dependent_package_calls_owner(
-    context: &DependencyEdgeContext<'_>,
-    owner: &FunctionSummary,
-    test_file: &Path,
-    entry_symbol: &str,
-) -> bool {
-    if context.adjacency.status() != PathDependencyGraphStatus::Complete {
-        return false;
+/// #10127: for one owner, whether a test in `test_file` sits in a package that directly
+/// declares the owner's package as a dependency, and that package defines no
+/// other function of the owner's name. Both package identities come from the
+/// discovered manifests (not from `src/`/`tests/` path shapes, which a
+/// declared `[lib] path` root does not follow), and the path-dependency
+/// graph must be complete. An unattributable file, an unrelated package, a
+/// transitive dependent and a dependent that defines its own function of the
+/// owner's name (so a bare call there need not reach the owner) all answer
+/// `false`, which keeps the finding's actionable gap.
+///
+/// The answer splits into a question about the test file's package and one about
+/// the entry symbol, so each is asked once per owner instead of once per
+/// (test file, entry) pair at every level of a reach walk.
+pub(in crate::analysis) struct DependentPackageAdmission<'c, 'a> {
+    context: &'c DependencyEdgeContext<'a>,
+    owner: &'c FunctionSummary,
+    /// `None` when no answer can be `true`: the path-dependency graph is
+    /// incomplete or the owner's file belongs to no discovered package.
+    owner_manifest: Option<String>,
+    packages: RefCell<HashMap<PathBuf, bool>>,
+    entries: RefCell<HashMap<String, bool>>,
+}
+
+impl<'c, 'a> DependentPackageAdmission<'c, 'a> {
+    pub(in crate::analysis) fn new(
+        context: &'c DependencyEdgeContext<'a>,
+        owner: &'c FunctionSummary,
+    ) -> Self {
+        let owner_manifest = (context.adjacency.status() == PathDependencyGraphStatus::Complete)
+            .then(|| nearest_manifest_identity(context.manifest_dir_prefixes, &owner.file))
+            .flatten();
+        Self {
+            context,
+            owner,
+            owner_manifest,
+            packages: RefCell::new(HashMap::new()),
+            entries: RefCell::new(HashMap::new()),
+        }
     }
-    let (Some(owner_manifest), Some(test_manifest)) = (
-        nearest_manifest_identity(context.manifest_dir_prefixes, &owner.file),
-        nearest_manifest_identity(context.manifest_dir_prefixes, test_file),
-    ) else {
-        return false;
-    };
-    // A partially indexed test package may hold the competing definition
-    // this check looks for.
-    if owner_manifest == test_manifest
-        || context.unindexed_manifests.contains(&test_manifest)
-        || !has_callable_forward_dependency(context.adjacency, &test_manifest, &owner_manifest)
-    {
-        return false;
+
+    pub(in crate::analysis) fn owner_id(&self) -> &SymbolId {
+        &self.owner.id
     }
-    let package_of = |function: &FunctionSummary| {
-        nearest_manifest_identity(context.manifest_dir_prefixes, &function.file)
-    };
-    let named = |name: &str| context.functions_named(name).iter().copied();
-    // A function of the owner's name in the test's package, or in another
-    // package it can call, is a bare-call target as plausible as the owner.
-    let shadowed = named(&owner.name).any(|function| {
-        function.id != owner.id
-            && package_of(function).is_some_and(|manifest| {
-                manifest == test_manifest
-                    || (manifest != owner_manifest
-                        && has_callable_forward_dependency(
-                            context.adjacency,
-                            &test_manifest,
-                            &manifest,
-                        ))
-            })
-    });
-    // A function of the entry symbol's name in the owner's own package makes
-    // the entry identity ambiguous (the name-only witness graph cannot say
-    // which definition the test calls), and the owner-package one would be a
-    // same-package chain entered from outside, so the gap stays.
-    let wrapper_in_owner_package =
-        named(entry_symbol).any(|function| package_of(function).as_ref() == Some(&owner_manifest));
-    !shadowed && !wrapper_in_owner_package
+
+    pub(in crate::analysis) fn admits(&self, test_file: &Path, entry_symbol: &str) -> bool {
+        self.admits_package_of(test_file) && self.admits_entry(entry_symbol)
+    }
+
+    /// The test-file half of [`Self::admits`]. When it is `false` for every
+    /// file holding a test, no witness can be admitted and no walk is needed.
+    pub(in crate::analysis) fn admits_package_of(&self, test_file: &Path) -> bool {
+        if let Some(answer) = self.packages.borrow().get(test_file) {
+            return *answer;
+        }
+        let answer = self.compute_package_answer(test_file);
+        self.packages
+            .borrow_mut()
+            .insert(test_file.to_path_buf(), answer);
+        answer
+    }
+
+    fn compute_package_answer(&self, test_file: &Path) -> bool {
+        let context = self.context;
+        let Some(owner_manifest) = &self.owner_manifest else {
+            return false;
+        };
+        let Some(test_manifest) =
+            nearest_manifest_identity(context.manifest_dir_prefixes, test_file)
+        else {
+            return false;
+        };
+        // A partially indexed test package may hold the competing definition
+        // this check looks for.
+        if *owner_manifest == test_manifest
+            || context.unindexed_manifests.contains(&test_manifest)
+            || !has_callable_forward_dependency(context.adjacency, &test_manifest, owner_manifest)
+        {
+            return false;
+        }
+        // A function of the owner's name in the test's package, or in another
+        // package it can call, is a bare-call target as plausible as the
+        // owner.
+        let shadowed = context
+            .functions_named(&self.owner.name)
+            .iter()
+            .any(|function| {
+                function.id != self.owner.id
+                    && self.package_of(function).is_some_and(|manifest| {
+                        manifest == test_manifest
+                            || (manifest != *owner_manifest
+                                && has_callable_forward_dependency(
+                                    context.adjacency,
+                                    &test_manifest,
+                                    &manifest,
+                                ))
+                    })
+            });
+        !shadowed
+    }
+
+    /// The entry half of [`Self::admits`]. A function of the entry symbol's
+    /// name in the owner's own package makes the entry identity ambiguous
+    /// (the name-only witness graph cannot say which definition the test
+    /// calls), and the owner-package one would be a same-package chain
+    /// entered from outside, so the gap stays.
+    fn admits_entry(&self, entry_symbol: &str) -> bool {
+        if let Some(answer) = self.entries.borrow().get(entry_symbol) {
+            return *answer;
+        }
+        let wrapper_in_owner_package = self
+            .context
+            .functions_named(entry_symbol)
+            .iter()
+            .any(|function| self.package_of(function) == self.owner_manifest);
+        let answer = !wrapper_in_owner_package;
+        self.entries
+            .borrow_mut()
+            .insert(entry_symbol.to_string(), answer);
+        answer
+    }
+
+    fn package_of(&self, function: &FunctionSummary) -> Option<String> {
+        nearest_manifest_identity(self.context.manifest_dir_prefixes, &function.file)
+    }
 }
 
 /// Whether `body` introduces a local binding of `owner_name` through a
@@ -8244,6 +8404,13 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
             });
         }
         index.is_some_and(|index| {
+            // #20378: a `const` or `static` receiver, typed by its item.
+            if let Some(function) = item_receiver::parse_item_request(ty) {
+                return function == test.name
+                    && item_receiver::item_receiver(index, test, name)
+                        .is_some_and(|item| item.type_name == impl_type)
+                    && !root_rebinding::file_respells_type(index, &test.file, impl_type, test);
+            }
             if let Some(element) = tuple_receiver::parse_tuple_element_request(ty) {
                 return !test_module_rebinds_free_function(index, test, name)
                     && free_fn_returns_tuple_element(index, name, impl_type, element);
@@ -9250,6 +9417,12 @@ fn scoped_receiver_names_type(
                     param_typing,
                     method_return,
                 );
+            }
+            // #20378: `super::NAME.method(..)`.
+            // Any other path, such as the variant `RenameRule::UpperCase`, is
+            // read as an initializer below.
+            if item_receiver::is_anchored_item_path(name) && item_names_type(name, call, factory) {
+                return true;
             }
         }
         // A literal's type is fixed by its own spelling (#17944): `"ab"` is
@@ -10953,15 +11126,26 @@ fn visible_receiver_binding_names_type(
                         })
                             // A bare type name is a value only for a verified
                             // unit struct, not a same-spelled constant/import.
-                            || (text.trim() == impl_type && unit_struct(impl_type)))
+                            || (text.trim() == impl_type && unit_struct(impl_type))
+                            // #20378: `let e = NAME;` holds the item's value.
+                            || (matches!(initializer, ast::Expr::PathExpr(_))
+                                && item_names_type(text.trim(), call, factory)))
                 });
             }
         }
         if let Some(function) = ast::Fn::cast(ancestor) {
-            return owner_unrebound() && fn_param_names_type(&function, name, impl_type);
+            // #20378: bound by nothing in the function, `NAME` is an item.
+            return (owner_unrebound() && fn_param_names_type(&function, name, impl_type))
+                || item_names_type(name, call, factory);
         }
     }
     false
+}
+
+/// #20378: whether `path`, read in the function around `call`, names a `const`
+/// or `static` item whose declared type is the owner's.
+fn item_names_type(path: &str, call: &SyntaxNode, factory: &dyn Fn(&str, &str) -> bool) -> bool {
+    item_receiver::item_request(call).is_some_and(|request| factory(&request, path))
 }
 
 /// Whether `name`, bound by one element of the flat tuple pattern of
@@ -12288,6 +12472,23 @@ pub(in crate::analysis) fn call_text_may_call_free_function(text: &str, name: &s
     free_function_call_start_in(&mask_comments_and_strings(text), name).is_some()
 }
 
+/// #6929: whether an assertion's text calls `name` only through spellings
+/// that cannot reach a free function of that name (`Other::parse(..)`,
+/// `value.parse(..)`). Such an assertion is about a namesake, so its refusal
+/// says nothing about the changed free function: it must neither supply the
+/// refused-context reason nor the "Not credited" note. Text that calls no
+/// `name` at all is not a namesake call and keeps its refusal.
+pub(in crate::analysis) fn assertion_calls_only_a_free_function_namesake(
+    text: &str,
+    name: &str,
+    owner_is_free_function: bool,
+) -> bool {
+    owner_is_free_function
+        && !name.is_empty()
+        && body_contains_owner_call(text, name)
+        && !call_text_may_call_free_function(text, name)
+}
+
 /// The suffix of a captured call's raw source text that starts at its first
 /// free-function call of `name`, so an argument reader cannot take the
 /// arguments of a same-line `Type::name(..)` instead (#6713). Masking keeps
@@ -12304,6 +12505,48 @@ pub(in crate::analysis) fn free_function_call_text<'text>(
         masked[at + name.len()..].starts_with('(') && is_free_function_call_at(&masked, at, name)
     })?;
     text.get(at..)
+}
+
+/// Whether one captured call's raw source text spells the bare free-function
+/// call `name(` — the only spelling an imported alias can bind to. A
+/// module-qualified path (`rival::name(`) names that module's function, not
+/// the alias, even when the module name is lowercase (#14508 review).
+pub(in crate::analysis) fn call_text_spells_bare_free_call(text: &str, name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    let masked = mask_comments_and_strings(text);
+    let mut calls = masked
+        .match_indices(name)
+        .map(|(at, _)| at)
+        .filter(|&at| is_free_function_call_at(&masked, at, name))
+        .peekable();
+    calls.peek().is_some()
+        && calls.all(|at| {
+            let qualifier = masked[..at].trim_end();
+            let qualifier = qualifier.strip_suffix("r#").unwrap_or(qualifier);
+            !qualifier.trim_end().ends_with("::")
+        })
+}
+
+/// Whether every call of `name` in one captured call's raw source text is
+/// spelled as a free-function call: bare (`name(..)`) or through a module
+/// path (`crate::name(..)`). Such a line cannot call an associated function
+/// or method of that name, which needs a type path or a receiver (#20678).
+pub(in crate::analysis) fn call_text_only_calls_free_function(text: &str, name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    let masked = mask_comments_and_strings(text);
+    let mut calls = masked
+        .match_indices(name)
+        .map(|(at, _)| at)
+        .filter(|&at| {
+            let after = at + name.len();
+            ident_boundary(&masked, at, after) && call_paren_follows(&masked, after)
+        })
+        .peekable();
+    calls.peek().is_some() && calls.all(|at| is_free_function_call_at(&masked, at, name))
 }
 
 /// The text a captured call named like `owner` contributes as an owner

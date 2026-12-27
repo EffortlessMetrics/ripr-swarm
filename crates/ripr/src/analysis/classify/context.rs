@@ -47,6 +47,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// Tests the diff adds or changes (#8387); ranking only. `None`
     /// (unit-test contexts) ranks nothing first.
     pub diff_touched: Option<&'a super::DiffTouchedTests>,
+    /// #18826: every changed file's line counts; `None` credits no Display
+    /// rendering.
+    pub changed_line_counts: Option<&'a super::ChangedLineCounts>,
     /// #9173: the probe sits in a root build script no package source mounts,
     /// so no package test can call it; only changes the `no_static_path`
     /// guidance text.
@@ -60,6 +63,14 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// RIPR-SPEC-0096: what evaluating a changed `let` returned unmodified
     /// showed; `None` when any part was unreadable.
     pub binding_return_flow: Option<super::BindingReturnFlow>,
+    /// Workspace root for optional admitted SCIP reference authority (#8116).
+    pub workspace_root: Option<&'a std::path::Path>,
+    /// When present, semantic reference edges may resolve ambiguous cross-package
+    /// bare calls to the changed owner (#8116).
+    pub scip_bindings: Option<&'a crate::analysis::scip::ScipReferenceBindings>,
+    /// #5334: a test pins the whole text the changed line of a `Display`
+    /// `fmt` writes, on the error of a workspace function it calls.
+    pub display_text_flow: Option<super::DisplayTextFlow>,
     /// #14852: the owner's whole-body constant tail replaced a different
     /// whole-body constant tail on the base side; `None` when any part of
     /// that reading failed.
@@ -99,6 +110,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// predicate's infection by folding both versions; `None` keeps the
     /// ordinary reading.
     pub literal_condition: Option<super::LiteralConditionChange>,
+    /// #5305: the probe is an inserted text-test guard whose only statement
+    /// is an inserted `return Err(..);` that reads `exposed` on its own.
+    pub guarded_return_exposed: bool,
     /// The verified one-line baseline when all asserted inputs agree (#15272)
     /// or the two literal count ranges themselves are equal (#18534).
     pub owner_baseline: Option<super::OwnerBaseline>,
@@ -136,6 +150,13 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// have returned the pinned value too; no direct return completes. A new
     /// owner (nothing removed inside it) has no old return to agree with.
     pub bare_name_tail_unpaired: bool,
+    /// #20644: the probe changes the owner's whole body, a tail alone
+    /// ([`super::whole_body_tail_lost_its_old_return`]), it is not a bare-name tail, and
+    /// the diff removes lines inside the owner without the tail line being
+    /// its only change. The tail's value is read from the new owner alone,
+    /// so a deleted early return or `let` may have made the old owner return
+    /// the same value; no direct return completes.
+    pub whole_body_tail_unpaired: bool,
     /// #15274 (#17301 review 7491260436): the diff removes lines inside the
     /// owner and the probe's line is not the owner's only change
     /// ([`Self::owner_sole_change`]). An error-variant pin reads only the
@@ -172,6 +193,7 @@ impl<'a> ProbeContext<'a> {
             test_value_facts: None,
             refusal_memo: super::RefusalMemo::default(),
             owner_pin_syntax: None,
+            changed_line_counts: None,
             implicit_expansion: None,
             unseen_reach_names: None,
             owner_caller_names: None,
@@ -180,6 +202,9 @@ impl<'a> ProbeContext<'a> {
             const_readers: Vec::new(),
             const_flow: None,
             binding_return_flow: None,
+            workspace_root: None,
+            scip_bindings: None,
+            display_text_flow: None,
             constant_tail_change: None,
             deleted_guard_agreement: None,
             owner_may_be_swapped: false,
@@ -188,6 +213,7 @@ impl<'a> ProbeContext<'a> {
             in_compile_error: false,
             unary_tail: None,
             literal_condition: None,
+            guarded_return_exposed: false,
             owner_baseline: None,
             #[cfg(feature = "lang-rust")]
             tier_flow: None,
@@ -198,9 +224,20 @@ impl<'a> ProbeContext<'a> {
             owner_suffix_unchanged: false,
             byte_peek_change: None,
             bare_name_tail_unpaired: false,
+            whole_body_tail_unpaired: false,
             owner_removes_unpaired: false,
             owner_file_attributes_inert: false,
         }
+    }
+
+    pub(in crate::analysis) fn with_scip_authority(
+        mut self,
+        workspace_root: &'a std::path::Path,
+        scip_bindings: Option<&'a crate::analysis::scip::ScipReferenceBindings>,
+    ) -> Self {
+        self.workspace_root = Some(workspace_root);
+        self.scip_bindings = scip_bindings;
+        self
     }
 
     /// The probe the activation stage reads the changed boundary from:
@@ -279,6 +316,15 @@ impl<'a> ProbeContext<'a> {
         self
     }
 
+    /// Share the diff's per-file changed line counts (#18826).
+    pub(in crate::analysis) fn with_changed_line_counts(
+        mut self,
+        counts: Option<&'a super::ChangedLineCounts>,
+    ) -> Self {
+        self.changed_line_counts = counts;
+        self
+    }
+
     /// Share one classification run's caller-walk memo across probes.
     pub(in crate::analysis) fn with_owner_caller_names(
         mut self,
@@ -340,7 +386,10 @@ impl<'a> ProbeContext<'a> {
         if owner.name != callee || owner.file != file || owner.start_line != owner.end_line {
             return None;
         }
-        crate::analysis::syntax::generated_owner_invocation_start(source, owner.start_line, callee)
+        let memo = self
+            .file_use_statements
+            .unwrap_or(&self.index.call_identity_memos.file_use_statements);
+        memo.generated_owner_invocation(file, source, callee, owner.start_line)
     }
 
     fn own_crate_names(

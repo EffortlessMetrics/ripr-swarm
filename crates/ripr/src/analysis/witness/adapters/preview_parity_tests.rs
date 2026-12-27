@@ -1,4 +1,4 @@
-//! #6408 records two related producer rows with no combined boundary witness.
+//! #6408 records split predicate rows with and without an exact boundary test.
 //! Keep the adapter verdict outside these inputs. A reach relation does not
 //! establish activation, propagation or observation for the changed boundary.
 
@@ -19,10 +19,11 @@ pub(in crate::analysis) fn project_split_boundary(
     boundary: String,
     rows: &[RelatedTest],
     activations: &[(&str, &str)],
+    witnessed: bool,
 ) -> Result<String, String> {
     let (candidate_relations, established_relations) = split_finding_relations(rows);
     assert!(candidate_relations.is_empty());
-    assert_eq!(established_relations.len(), 2);
+    assert_eq!(established_relations.len(), rows.len());
     assert_eq!(rows.len(), activations.len());
     let mut related_test_rows = Vec::new();
     for row in rows {
@@ -61,7 +62,7 @@ pub(in crate::analysis) fn project_split_boundary(
         required_discriminator: boundary.clone(),
         required_discriminator_source: "typescript_boundary_input".into(),
         observed_discriminators: Vec::new(),
-        missing_discriminators: vec![boundary.clone()],
+        missing_discriminators: Vec::new(),
         related_test_rows,
         selected_target: TargetState::TypedAbsence {
             reason: "no_selected_target".into(),
@@ -80,6 +81,11 @@ pub(in crate::analysis) fn project_split_boundary(
             currentness: "current".into(),
         },
     };
+    if witnessed {
+        facts.observed_discriminators.push(boundary.clone());
+    } else {
+        facts.missing_discriminators.push(boundary.clone());
+    }
     let projected = project_native_facts(facts.clone());
     assert_eq!(projected.producer_identity, facts.producer_identity);
     assert_eq!(projected.owner.identity, owner);
@@ -106,19 +112,24 @@ pub(in crate::analysis) fn project_split_boundary(
         format!("{language}:{owner}")
     );
     assert!(projected.candidate_relations.is_empty());
-    assert_eq!(projected.established_relations.len(), 2);
+    assert_eq!(projected.established_relations.len(), rows.len());
     for relation in &projected.established_relations {
         assert_eq!(relation.relation_reason, "direct_owner_call");
         assert_eq!(relation.status, RelationStatus::Established);
     }
     assert_eq!(projected.discrimination.state, "unknown");
-    assert!(projected.observed_discriminators.is_empty());
     assert_eq!(projected.required_discriminator.identity, boundary);
     assert_eq!(
         projected.required_discriminator.source,
         "typescript_boundary_input"
     );
-    assert_eq!(projected.missing_discriminators, [boundary]);
+    if witnessed {
+        assert_eq!(projected.observed_discriminators, [boundary]);
+        assert!(projected.missing_discriminators.is_empty());
+    } else {
+        assert!(projected.observed_discriminators.is_empty());
+        assert_eq!(projected.missing_discriminators, [boundary]);
+    }
     // The shared digest deliberately ignores test names. Compare each row
     // independently so swapping evidence between tests cannot pass on digest.
     assert!(
@@ -139,17 +150,21 @@ pub(in crate::analysis) fn project_split_boundary(
             )
         })
         .collect();
-    assert_eq!(
-        rows,
-        [
-            (
-                "at boundary weak",
-                "reached_without_discriminator",
-                "smoke_only",
-                "smoke"
-            ),
-            ("below", "missed_boundary", "exact_value", "strong"),
-        ]
-    );
+    let mut expected = vec![
+        (
+            "at boundary weak",
+            "reached_without_discriminator",
+            "smoke_only",
+            "smoke",
+        ),
+        ("below", "missed_boundary", "exact_value", "strong"),
+    ];
+    if witnessed {
+        expected.insert(
+            0,
+            ("at boundary exact", "witnessed", "exact_value", "strong"),
+        );
+    }
+    assert_eq!(rows, expected);
     Ok(projected.semantic_digest)
 }

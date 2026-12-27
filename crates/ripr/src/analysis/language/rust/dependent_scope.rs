@@ -815,9 +815,12 @@ pub(super) fn admit_dependents(
                     tokens.insert_scanned(id, file_tokens);
                     withheld.push((*file).clone());
                     if !bindings_saturated {
+                        // Read as the index does: a leading byte-order mark is
+                        // not source, and left in place it made the whole file
+                        // read as unparsed, refusing every trusted name.
                         bindings_saturated = withheld_macro_bindings.absorb_with_members(
                             file,
-                            &String::from_utf8_lossy(bytes),
+                            &crate::analysis::facts::rust_source_text(bytes).text,
                             &query.package_names,
                             &drop_ins,
                             &members,

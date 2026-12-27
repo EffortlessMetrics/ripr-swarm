@@ -451,6 +451,9 @@ fn value_reaching_shapes_read_reaches() {
         "assert_eq!(if over(10) { 1 } else { 2 }, 1);",
         "assert_eq!(match over(10) { true => 'y', false => 'n' }, 'y');",
         "assert_eq!((over(10), 1).0, true);",
+        // #20189: the owner's own element, selected by its literal position.
+        "assert_eq!([over(10), true][0], true);",
+        "assert_eq!([true, over(10)][1], true);",
         "assert_eq!(Some(over(10)).unwrap(), true);",
         "assert_eq!(vec![over(10), over(9)], vec![true, false]);",
         "assert_eq!(format!(\"{}, {}\", 1, over(10)), \"1, true\");",
@@ -493,6 +496,9 @@ fn discarded_or_masked_owner_values_read_masked() {
         "assert_eq!(Some(over(10)).is_some(), true);",
         "assert_eq!(vec![over(10)].len(), 1);",
         "assert_eq!((over(10), 1).1, 1);",
+        // #20189: an array element the owner call did not fill.
+        "assert_eq!([over(10), true][1], true);",
+        "assert_eq!(([true, over(10)])[0], true);",
         "assert_eq!({ over(10); true }, true);",
         "assert_eq!(first(true, over(10)), true);",
         "assert_eq!(Some(true).unwrap_or(over(10)), true);",
@@ -777,4 +783,105 @@ fn a_body_binding_shadows_the_helper_only_where_its_scope_may_hold_the_call() {
     ] {
         assert!(!body_may_bind(&body(statements), "ignore"), "{statements}");
     }
+}
+
+/// #20329: a spawned task, a `join_all`, a stream constructor and
+/// `now_or_never` hand back a container around the owner's value, so a
+/// shape-only read of the result does not observe that value.
+#[test]
+fn a_shape_only_read_of_an_async_wrapper_is_masked() {
+    for assertion in [
+        "assert_eq!(tokio::spawn(over(10)).await.is_ok(), true);",
+        "assert_eq!(tokio::task::spawn(over(10)).await.is_err(), false);",
+        "assert_eq!(tokio::task::spawn_local(over(10)).await.is_ok(), true);",
+        "assert_eq!(spawn(over(10)).is_finished(), false);",
+        "assert_eq!(format!(\"{:?}\", tokio::spawn(over(10)).await.is_ok()), \"true\");",
+        "assert_eq!(futures::future::join_all([over(10)]).await.len(), 1);",
+        "assert_eq!(join_all(vec![over(10), over(9)]).await.is_empty(), false);",
+        "assert_eq!(try_join_all([over(10)]).await.is_ok(), true);",
+        "assert_eq!(futures::stream::iter([over(10).await]).count().await, 1);",
+        "assert_eq!(stream::once(over(10)).count().await, 1);",
+        "assert_eq!(tokio_stream::once(over(10)).collect::<Vec<_>>().await.len(), 1);",
+        "assert_eq!(over(10).now_or_never().is_some(), true);",
+        "assert_eq!(over(10).catch_unwind().await.is_ok(), true);",
+        "assert_eq!(tokio_test::task::spawn(over(10)).poll().is_ready(), true);",
+    ] {
+        assert_eq!(flow("", assertion), OwnerValueFlow::Masked, "{assertion}");
+    }
+    // A handle bound first reads the same way.
+    for (body, assertion) in [
+        (
+            "let h = tokio::spawn(over(10));\nassert_eq!(h.is_finished(), true);",
+            "assert_eq!(h.is_finished(), true);",
+        ),
+        (
+            "let r = tokio::spawn(over(10)).await;\nassert_eq!(r.is_ok(), true);",
+            "assert_eq!(r.is_ok(), true);",
+        ),
+    ] {
+        assert_eq!(flow(body, assertion), OwnerValueFlow::Masked, "{assertion}");
+    }
+}
+
+/// #20329: the payload rules still credit an async wrapper whose output is
+/// taken out or compared whole.
+#[test]
+fn an_async_wrapper_output_taken_out_or_compared_whole_reaches() {
+    for assertion in [
+        "assert_eq!(tokio::spawn(over(10)).await.unwrap(), true);",
+        "assert_eq!(tokio::spawn(over(10)).await.expect(\"joined\"), true);",
+        "assert!(matches!(tokio::spawn(over(10)).await, Ok(true)));",
+        "assert_eq!(futures::future::join_all([over(10)]).await, [true]);",
+        "assert_eq!(stream::once(over(10)).collect::<Vec<_>>().await, vec![true]);",
+        "assert_eq!(over(10).now_or_never(), Some(true));",
+        "assert_eq!(over(10).now_or_never().unwrap(), true);",
+        "assert_eq!(tokio_test::task::spawn(over(10)).poll(), Poll::Ready(true));",
+        // Not a named wrapper: the forwarding reading is unchanged.
+        "assert_eq!(futures::executor::block_on(over(10)), true);",
+        "assert_eq!(Box::pin(over(10)).await, true);",
+        "assert_eq!(iter(over(10)).count(), 1);",
+        "assert_eq!(over(10).now_or_never(1).is_some(), true);",
+    ] {
+        assert_eq!(flow("", assertion), OwnerValueFlow::Reaches, "{assertion}");
+    }
+}
+
+/// #20189: an element of an immutable array the test binds once, selected by
+/// its literal position, is read like the tuple element `(over(10), 1).1`.
+#[test]
+fn a_literal_index_of_a_bound_array_selects_its_element() {
+    assert_eq!(
+        flow(
+            "let p = [over(10), true];\nassert_eq!(p[1], true);",
+            "assert_eq!(p[1], true);"
+        ),
+        OwnerValueFlow::Masked
+    );
+    assert_eq!(
+        flow(
+            "let p = [over(10), true];\nassert_eq!(p[0], true);",
+            "assert_eq!(p[0], true);"
+        ),
+        OwnerValueFlow::Reaches
+    );
+    // A `mut` array may be written later, a repeat array has one element
+    // written many times, and a computed index may select any element: these
+    // keep the general index reading.
+    for (body, assertion) in [
+        (
+            "let mut p = [over(10), true];\np[1] = over(9);\nassert_eq!(p[1], true);",
+            "assert_eq!(p[1], true);",
+        ),
+        (
+            "let i = 1;\nlet p = [over(10), true];\nassert_eq!(p[i], true);",
+            "assert_eq!(p[i], true);",
+        ),
+    ] {
+        assert_ne!(flow(body, assertion), OwnerValueFlow::Masked, "{body}");
+    }
+    assert_eq!(
+        one("assert_eq!([over(10); 2][1], true);"),
+        OwnerValueFlow::Masked,
+        "a repeat array keeps the general reading of an unfollowed element"
+    );
 }

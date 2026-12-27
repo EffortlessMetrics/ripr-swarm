@@ -711,3 +711,75 @@ fn a_non_plain_drop_on_the_element_type_keeps_the_gap() -> Result<(), String> {
     );
     Ok(())
 }
+
+/// #20194: `include_str!` and `include_bytes!` expand to a literal and
+/// bring in no item, so a workspace that embeds a text file keeps the pin,
+/// wherever the macro is written. `include!`, also under the name of a
+/// literal macro, still keeps the gap.
+#[test]
+fn an_embedded_text_file_keeps_the_pin_and_an_include_keeps_the_gap() -> Result<(), String> {
+    const INDEX: &str = "        let rows = rows(30, 3);\n        assert_eq!(rows[1].total, 33);";
+    let files = [("a.txt", "text\n")];
+    let class = |lib_tail: &str, items: &str, body: &str| {
+        let lib = format!("{}{lib_tail}", source_with("0", items, body));
+        field_class_manifest(&lib, &diff("0"), "", &files)
+    };
+    for (lib_tail, items, body, label) in [
+        (
+            "pub const S: &str = include_str!(\"a.txt\");\n",
+            "",
+            INDEX,
+            "a const in the library",
+        ),
+        (
+            "pub const B: &[u8] = include_bytes!(\"a.txt\");\n",
+            "",
+            INDEX,
+            "bytes in the library",
+        ),
+        (
+            "pub fn s() -> &'static str {\n    include_str!(\"a.txt\")\n}\n",
+            "",
+            INDEX,
+            "inside a function",
+        ),
+        (
+            "pub fn n() -> usize {\n    vec![include_str!(\"a.txt\")].len()\n}\n",
+            "",
+            INDEX,
+            "inside a macro's arguments",
+        ),
+        (
+            "",
+            "    const S: &str = include_str!(\"../src/a.txt\");\n",
+            INDEX,
+            "only in the test module",
+        ),
+        (
+            "",
+            "    #[test]\n    fn text() {\n        assert_eq!(include_str!(\"a.txt\"), \"text\\n\");\n    }\n",
+            INDEX,
+            "inside another test's assertion",
+        ),
+    ] {
+        assert_eq!(
+            class(lib_tail, items, body)?,
+            ExposureClass::Exposed,
+            "{label}"
+        );
+    }
+    for (lib_tail, label) in [
+        ("include!(\"a.txt\");\n", "an include"),
+        (
+            "use std::include as include_str;\ninclude_str!(\"a.txt\");\n",
+            "an include under a literal macro's name",
+        ),
+    ] {
+        assert_ne!(
+            class(lib_tail, "", INDEX)?,
+            ExposureClass::Exposed,
+            "{label}"
+        );
+    }
+    Ok(())
+}
