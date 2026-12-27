@@ -321,6 +321,7 @@ impl PushArgumentFacts {
     pub(crate) fn withhold(&self, test: &TypeScriptTest, assertion: &TypeScriptAssertion) -> bool {
         // A looser check says nothing exact, and keeps its own name.
         let exact = assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
+            || assertion.loose_number_expected
             || matches!(assertion.oracle_kind, OracleKind::MockExpectation);
         if exact
             && self
