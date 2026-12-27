@@ -39,6 +39,9 @@ use crate::output::next_step::reconcile_next_step;
 use crate::output::preview_actionability::{
     preview_actionability_for, preview_actionability_json_value,
 };
+use crate::output::related_test_window::{
+    MAX_RELATED_TESTS_WITH_EVIDENCE, bounded_evidence, headline_first_related_tests,
+};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -375,6 +378,14 @@ pub(super) fn add_canonical_group_data(
     let mut raw = raw_findings
         .iter()
         .map(|finding| {
+            // #21107: this data counts against the document's byte budget, so
+            // a finding with a hundred related tests would push the others out.
+            let retained = headline_first_related_tests(finding);
+            let (evidence, evidence_omitted) = bounded_evidence(
+                &finding.evidence,
+                &finding.related_tests,
+                &retained[..retained.len().min(MAX_RELATED_TESTS_WITH_EVIDENCE)],
+            );
             serde_json::json!({
                 "finding_id": finding.id,
                 "file": display_repo_path(root, &finding.probe.location.file),
@@ -388,9 +399,9 @@ pub(super) fn add_canonical_group_data(
                     .iter()
                     .map(|fact| serde_json::json!({ "value": fact.value, "reason": fact.reason }))
                     .collect::<Vec<_>>(),
-                "related_tests": finding
-                    .related_tests
-                    .iter()
+                "related_tests_total": finding.related_tests_total(),
+                "related_tests": retained
+                    .into_iter()
                     .map(|test| serde_json::json!({
                         "name": test.name,
                         "file": display_repo_path(root, &test.file),
@@ -404,7 +415,8 @@ pub(super) fn add_canonical_group_data(
                         ),
                     }))
                     .collect::<Vec<_>>(),
-                "evidence": finding.evidence,
+                "evidence": evidence,
+                "evidence_omitted": evidence_omitted,
                 "missing": finding.missing,
                 "recommended_next_step": finding.recommended_next_step,
             })
@@ -472,6 +484,18 @@ pub(super) fn add_canonical_group_data(
         }),
     );
     data.insert("raw_findings".to_string(), serde_json::Value::Array(raw));
+    // Siblings on one site mostly share their tests, so the largest count is
+    // the group's; a sum would count one test twice.
+    let related_tests_total = raw_findings
+        .iter()
+        .map(Finding::related_tests_total)
+        .max()
+        .unwrap_or_default()
+        .max(related_tests.len());
+    data.insert(
+        "related_tests_total".to_string(),
+        serde_json::json!(related_tests_total),
+    );
     data.insert(
         "related_tests".to_string(),
         serde_json::Value::Array(related_tests),
@@ -648,6 +672,16 @@ pub(super) fn finding_diagnostics_by_uri_with_profile(
                     );
                 }
             }
+        }
+        // #21212: a row about removed code only is a Hint, also when its
+        // findings disagree; one with any current finding never is.
+        if raw_findings
+            .iter()
+            .all(|finding| finding.source_currentness.is_base_side())
+        {
+            diagnostic.severity = Some(DiagnosticSeverity::HINT);
+        } else if diagnostic.severity == Some(DiagnosticSeverity::HINT) {
+            diagnostic.severity = Some(DiagnosticSeverity::INFORMATION);
         }
         // Policy: clamp advisory findings to INFORMATION (never WARNING).
         // Also downgrade WARNING to INFORMATION when run is not "full".
@@ -1110,8 +1144,8 @@ pub(super) fn delivery_omission_diagnostic(
         )),
         source: Some("ripr".to_string()),
         message: format!(
-            "Displayed diagnostics are a bounded subset: {} of {} current diagnostics were omitted. Narrow the diff or profile, or retrieve current details through {}. This document result is incomplete.",
-            omission.omitted_count, omission.total_count, omission.retrieval_route
+            "Displayed diagnostics are a bounded subset: {} of {} current diagnostics were omitted because the list for the editor is full. To read every finding, run `ripr check --format human-full` in a terminal. A smaller diff leaves fewer out.",
+            omission.omitted_count, omission.total_count
         ),
         data: Some(serde_json::json!({
             "kind": "delivery_limitation",
@@ -2122,6 +2156,7 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
         .iter()
         .map(|batch| (batch.uri.clone(), batch.diagnostics.clone()))
         .collect();
+    let start_here = super::start_here::StartHere::select(&root, &findings, config.repo_config());
     let snapshot = AnalysisSnapshot {
         root,
         rust_consumed_sources: consumed_sources,
@@ -2150,6 +2185,7 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
         untracked_routed_paths,
         language_view,
         rust_diagnostic_origins: origins,
+        start_here,
     };
     Ok(WorkspaceDiagnostics { snapshot, batches })
 }
@@ -2257,14 +2293,19 @@ pub(super) const WITHHELD_FINDINGS_RECOVERY: &str = "to show them, set diagnosti
      (VS Code setting `ripr.diagnosticProfile`, or `[lsp] diagnostic_profile = \"full\"` in \
      ripr.toml) or run `ripr check`";
 
+/// Ends a withheld-findings marker that stands for findings on several lines
+/// (#21212): the marker sits on the one to read first.
+pub(super) const WITHHELD_LEAD_LINE_NOTE: &str = ". Of these, look at this line first";
+
 /// Most withheld-gap markers one analysis snapshot publishes (files in
 /// path order). The budget exempts the marker, so the producer bounds it; the
 /// status `withheld_findings` counts still disclose every withheld finding.
 pub(super) const MAX_WITHHELD_PREVIEW_MARKERS: usize = 50;
 
 /// One Hint on each file whose gap findings the actionable profile withheld
-/// (#11296, #11798), anchored on the first withheld finding, so an empty
-/// list never reads as a clean file. A preview-language file gets the
+/// (#11296, #11798), so an empty list never reads as a clean file. It is
+/// anchored on the withheld finding `ripr check` would lead with (#21212),
+/// not on the topmost line, which is often one ripr could not classify. A preview-language file gets the
 /// preview wording; every other file gets the static-gap wording under the
 /// same governed code. It carries no finding identity, repair data, or
 /// actionability, and the delivery budget exempts it.
@@ -2314,28 +2355,30 @@ fn append_withheld_preview_diagnostics(
                 &b.id,
             ))
         });
-        let Some(first) = members.first() else {
+        let Some(lead) = crate::output::human::lead_finding(&members, root, config.repo_config())
+            .or_else(|| members.first().copied())
+        else {
             continue;
         };
-        let Ok(uri) = file_uri_for_path(&absolute_finding_path(root, first)) else {
+        let Ok(uri) = file_uri_for_path(&absolute_finding_path(root, lead)) else {
             continue;
         };
         let anchor = diagnostic_for_finding_with_causal(
             root,
-            first,
+            lead,
             config.repo_config().severity(),
             None,
             &config.position_encoding,
             origins,
         );
-        let language = first.language.map(|language| language.as_str());
+        let language = lead.language.map(|language| language.as_str());
         let count = members.len();
         // #18817: name the setting each client actually has, in the words
         // the analysis-complete log already uses; `diagnosticProfile: full`
         // read as a VS Code setting that does not exist.
         let recovery = WITHHELD_FINDINGS_RECOVERY;
         let path = display_repo_path(root, &file).to_string();
-        let marker = if finding_is_withheld_preview_profile_finding(first) {
+        let mut marker = if finding_is_withheld_preview_profile_finding(lead) {
             withheld_preview_diagnostic(anchor.range, language, count, recovery, &path)
         } else {
             let mut classes = members
@@ -2346,6 +2389,12 @@ fn append_withheld_preview_diagnostics(
             classes.dedup();
             withheld_static_gap_diagnostic(anchor.range, count, &classes, recovery, &path)
         };
+        if members
+            .iter()
+            .any(|member| member.probe.location.line != lead.probe.location.line)
+        {
+            marker.message.push_str(WITHHELD_LEAD_LINE_NOTE);
+        }
         let marker = marker_with_anchor_line_level(marker, &anchor);
         let marker_range = marker.range;
         let entry = grouped.entry(uri).or_default();
@@ -2378,8 +2427,8 @@ fn append_withheld_preview_diagnostics(
             )
             .range;
             let row = withheld_preview_row_diagnostic(range, &line_members, &path);
-            // One hint per range (#15315): the marker is anchored on the
-            // first withheld finding, so that line's row would stack a second
+            // One hint per range (#15315): the marker is anchored on one
+            // withheld finding, so that line's row would stack a second
             // hint on the same range. Fold the row into the marker instead;
             // it spends no row slot because it adds no diagnostic.
             if range == marker_range
@@ -3091,6 +3140,7 @@ fn git_timeout_limited_diagnostics(
         untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     };
     WorkspaceDiagnostics {
         snapshot,
@@ -3201,6 +3251,7 @@ pub(super) fn oversized_diff_limited_diagnostics(
         untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     };
     WorkspaceDiagnostics { snapshot, batches }
 }
@@ -4852,7 +4903,17 @@ fn diagnostic_for_finding_with_causal(
         severity: lsp_severity(crate::output::finding_severity::lower_unsupported_warning(
             config.for_exposure_in(&finding.class, &finding.probe.location.file),
             finding,
-        )),
+        ))
+        // VS Code sorts the Problems list by severity, then line. Evidence from
+        // removed code asks for no change, so it is a Hint: it stays readable
+        // in the file without standing above a live finding (#21212).
+        .map(|severity| {
+            if finding.source_currentness.is_base_side() {
+                DiagnosticSeverity::HINT
+            } else {
+                severity
+            }
+        }),
         code: Some(NumberOrString::String(
             super::diagnostic_catalog::finding_code(&finding.class),
         )),
@@ -5513,6 +5574,8 @@ fn absolute_related_test_path(root: &Path, test: &RelatedTest) -> PathBuf {
 
 mod withheld_preview_wording;
 
+#[cfg(test)]
+mod bounded_group_data_tests;
 #[cfg(test)]
 mod seam_diagnostic_tests;
 
