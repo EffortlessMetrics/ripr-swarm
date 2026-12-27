@@ -221,6 +221,8 @@ pub(crate) fn mock_carriers(
         }
         let mocked = match graph.resolve(test_file, mock) {
             Edge::Module(mocked) => mocked,
+            // A relative path that names no file this run read.
+            Edge::Outside if is_relative_specifier(mock) => return None,
             Edge::Outside => return Some(specifiers),
             Edge::Opaque(text) if graph.may_be_workspace(&text) => return None,
             Edge::Opaque(_) => return Some(specifiers),

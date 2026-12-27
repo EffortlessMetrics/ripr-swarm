@@ -14,8 +14,10 @@
 //!    come from the import graph ([`super::offpath_mocks::mock_carriers`]).
 //! 2. A name is *carried* when it can hold something from such an import: the
 //!    imported local, a local, function or class whose code names a carried
-//!    name, and anything passed to a call beside one. Names compare by text
-//!    over the whole file, so shadowing only adds names.
+//!    name, anything passed to a call beside one, and the parameters of a
+//!    function or component this file hands one to
+//!    (`kinds.map(normalize).filter(isRemote)`). Names compare by text over
+//!    the whole file, so shadowing only adds names.
 //! 3. The changed expression and its old text name nothing carried. Its value
 //!    then goes only to the owner's result: through operators and calls that
 //!    name nothing carried, beside carried siblings of an object, array or JSX
@@ -413,7 +415,7 @@ impl Reader {
     }
 
     fn spread_once(&mut self) {
-        let mut spans: Vec<Span> = Vec::new();
+        let mut spans: Vec<Span> = self.fed_parameters();
         for node in &self.nodes {
             match &node.shape {
                 Shape::Store {
@@ -449,6 +451,73 @@ impl Reader {
         if member_carries {
             self.carried.insert("this".to_string());
         }
+    }
+
+    /// The parameters of the functions this file calls with, or passes beside,
+    /// a carried value. A call that names a carried function and nothing else
+    /// carried, such as the owner's own, hands it nothing.
+    fn fed_parameters(&self) -> Vec<Span> {
+        let mut fed: BTreeSet<&str> = BTreeSet::new();
+        for node in &self.nodes {
+            let (span, callee, tag_only) = match (&node.shape, node.parent) {
+                (Shape::Call(callee), _) => (node.span, *callee, false),
+                (Shape::Tag(tag), Some(element)) => (self.nodes[element].span, *tag, true),
+                _ => continue,
+            };
+            let hands_over = self.nodes.iter().any(|inner| {
+                holds(span, inner.span)
+                    && inner.span != callee
+                    && match &inner.shape {
+                        Shape::Name(name) => self.carried.contains(name),
+                        Shape::Loader => true,
+                        _ => false,
+                    }
+            });
+            if hands_over {
+                let reach = if tag_only { callee } else { span };
+                fed.extend(self.nodes.iter().filter_map(|inner| match &inner.shape {
+                    Shape::Name(name) if holds(reach, inner.span) => Some(name.as_str()),
+                    _ => None,
+                }));
+            }
+        }
+        let is_fed = |target: Span| {
+            self.nodes.iter().any(|node| {
+                holds(target, node.span)
+                    && matches!(&node.shape, Shape::Binding(name) | Shape::Name(name)
+                        if fed.contains(name.as_str()))
+            })
+        };
+        let functions: Vec<Span> = self
+            .nodes
+            .iter()
+            .filter_map(|node| match &node.shape {
+                Shape::Function(Some(name), _) if is_fed(*name) => Some(node.span),
+                // `const isRemote = (kind) => ..`, wrapped or not.
+                Shape::Store {
+                    target,
+                    value: Some(value),
+                    ..
+                } if is_fed(*target) => Some(*value),
+                _ => None,
+            })
+            .collect();
+        self.nodes
+            .iter()
+            .filter(|node| matches!(node.shape, Shape::Binding(_)))
+            .filter(|node| {
+                // A parameter meets its function before any body.
+                self.ancestors(node)
+                    .find(|above| matches!(above.shape, Shape::Function(..) | Shape::Container))
+                    .is_some_and(|above| {
+                        matches!(above.shape, Shape::Function(name, _) if name != Some(node.span))
+                            && functions
+                                .iter()
+                                .any(|function| holds(*function, above.span))
+                    })
+            })
+            .map(|node| node.span)
+            .collect()
     }
 
     fn targets_in(&self, span: Span) -> Vec<Span> {

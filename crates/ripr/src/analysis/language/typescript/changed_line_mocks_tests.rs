@@ -214,3 +214,38 @@ fn a_line_that_is_not_the_one_in_the_file_keeps_the_limit() {
     assert!(!read(4, "return n + 1;", "return n + 2;"));
     assert!(!read(50, "return n + 1;", "return n + 2;"));
 }
+
+/// The edited function takes a parameter that this file fills from the mock.
+#[test]
+fn an_edit_to_a_function_the_file_feeds_from_the_mock_keeps_the_limit() -> Result<(), String> {
+    let edit = "function isBig(n: number) {\n  return n > 10;\n}\n";
+    let arrow = "const isBig = (n: number) => n > 10;\n";
+    let component = "function Row({ n }: { n: number }) {\n  return <b>{n > 10}</b>;\n}\n";
+    let bodies = [
+        format!("{edit}export const f = (xs: number[]) => xs.map(generateId).filter(isBig);\n"),
+        format!("{arrow}export const f = (xs: number[]) => xs.map(generateId).filter(isBig);\n"),
+        format!("{edit}export const f = () => isBig(generateId());\n"),
+        format!(
+            "{edit}export function f(xs: number[]) {{\n  const ids = xs.map(generateId);\n  return ids.filter((id) => isBig(id));\n}}\n"
+        ),
+        // Through a helper's own parameter.
+        format!(
+            "{edit}function twice(m: number) {{\n  return isBig(m * 2);\n}}\nexport const f = () => twice(generateId());\n"
+        ),
+        format!("{component}export const F = () => <Row n={{generateId()}} />;\n"),
+    ];
+    for body in &bodies {
+        read_all(&[(body.as_str(), "n >= 10", "n > 10")], false)?;
+    }
+    // Controls: the file calls it with nothing from the mock.
+    let free = [
+        format!("{edit}export const f = (n: number) => [generateId(), isBig(n)];\n"),
+        format!(
+            "{component}export const F = () => <Row n={{3}} />;\nexport const g = generateId;\n"
+        ),
+    ];
+    for body in &free {
+        read_all(&[(body.as_str(), "n >= 10", "n > 10")], true)?;
+    }
+    Ok(())
+}

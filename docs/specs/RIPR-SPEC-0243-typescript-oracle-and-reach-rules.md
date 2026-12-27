@@ -3728,7 +3728,9 @@ A project that maps the name to a workspace file keeps the rules above.
 A mock on the owner's path limits an edit only when it can bear on the
 changed line (#21731). The limit is not chosen when the replaced text and its
 replacement name nothing that can hold a value from an import that is, or
-reaches, a mocked module; no branch on such a value can skip the line or leave
+reaches, a mocked module (a parameter can, when the file calls the function with
+such a value or passes it beside one, as `kinds.map(normalize).filter(isRemote)`
+does); no branch on such a value can skip the line or leave
 the owner early; and the changed value goes only into the owner's result, or
 decides a branch that runs nothing of the kind. A sibling field, array element
 or JSX part that holds the mocked value does not matter: in
