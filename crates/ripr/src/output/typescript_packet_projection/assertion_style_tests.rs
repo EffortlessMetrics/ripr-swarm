@@ -352,6 +352,26 @@ fn an_async_owner_is_awaited_in_every_style() {
             "expect(await load(50)).toStrictEqual(expected)",
         ),
         (
+            Matcher,
+            "await expect(load(50)).resolves.toMatchObject({ id: 1 })",
+            "expect(await load(50)).toEqual(expected)",
+        ),
+        (
+            Matcher,
+            "await expect(load(50)).resolves.toHaveProperty('id', 1)",
+            "expect(await load(50)).toEqual(expected)",
+        ),
+        (
+            NodeAssert,
+            "assert.partialDeepStrictEqual(await load(50), { id: 1 })",
+            "assert.deepStrictEqual(await load(50), expected)",
+        ),
+        (
+            Ava,
+            "t.like(await load(50), { id: 1 })",
+            "t.deepEqual(await load(50), expected)",
+        ),
+        (
             NodeAssert,
             "assert.deepStrictEqual(load(50), [1])",
             "assert.deepStrictEqual(await load(50), expected)",

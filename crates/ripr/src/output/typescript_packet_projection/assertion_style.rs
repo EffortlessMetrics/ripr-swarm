@@ -216,7 +216,8 @@ pub(super) fn respell_awaited(
 
 /// The equality check of `value` in the structural form that the related
 /// assertion `oracle` uses, or `None` when it compares by identity. `toBe` and
-/// `strictEqual` fail for every array or object literal.
+/// `strictEqual` fail for every array or object literal. A check of one part
+/// (`toMatchObject`, `toHaveLength`) becomes the check of the whole.
 fn structural_equality(
     value: &str,
     argument: &str,
@@ -232,24 +233,39 @@ fn structural_equality(
     };
     Some(match style {
         AssertionStyle::Matcher => {
-            let matcher = own(&["toStrictEqual", "toEqual"])?;
+            let matcher = match own(&["toStrictEqual"]) {
+                Some(strict) => strict,
+                None => {
+                    own(&[
+                        "toEqual",
+                        "toMatchObject",
+                        "toHaveProperty",
+                        "toHaveLength",
+                        "toContain",
+                        "toContainEqual",
+                    ])?;
+                    "toEqual"
+                }
+            };
             format!("expect({value}).{matcher}({argument})")
         }
         AssertionStyle::NodeAssert => {
-            let check = own(&["deepStrictEqual", "deepEqual"])?;
+            let check = own(&["deepStrictEqual", "deepEqual"])
+                .or_else(|| own(&["partialDeepStrictEqual"]).map(|_| "deepStrictEqual"))?;
             format!("assert.{check}({value}, {argument})")
         }
         AssertionStyle::NodeTestContext => {
-            let check = own(&["deepStrictEqual", "deepEqual"])?;
+            let check = own(&["deepStrictEqual", "deepEqual"])
+                .or_else(|| own(&["partialDeepStrictEqual"]).map(|_| "deepStrictEqual"))?;
             format!("t.assert.{check}({value}, {argument})")
         }
         AssertionStyle::Ava => {
-            own(&["deepEqual"])?;
+            own(&["deepEqual", "like"])?;
             format!("t.deepEqual({value}, {argument})")
         }
         AssertionStyle::Chai => {
             if !oracle.contains(".deep.") {
-                own(&["eql", "eqls"])?;
+                own(&["eql", "eqls", "property", "include", "members", "lengthOf"])?;
             }
             format!("expect({value}).to.deep.equal({argument})")
         }

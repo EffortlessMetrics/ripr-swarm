@@ -530,6 +530,14 @@ fn a_structural_check_stays_structural_in_the_shape() -> Result<(), String> {
             "expect(await p).toEqual(expected)",
         ),
         (
+            "expect(load(50)).toMatchObject({ id: 1 });",
+            "expect(await load(50)).toEqual(expected)",
+        ),
+        (
+            "await expect(load(49)).resolves.toHaveProperty('id', 1);",
+            "expect(await load(50)).toEqual(expected)",
+        ),
+        (
             "await expect(load(49)).resolves.toEqual({ id: 1 });",
             "expect(await load(50)).toEqual(expected)",
         ),

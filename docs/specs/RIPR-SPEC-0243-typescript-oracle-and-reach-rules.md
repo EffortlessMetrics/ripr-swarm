@@ -1372,9 +1372,10 @@ The rule covers `toBe`, `toEqual`, `toStrictEqual`, `node:assert`, AVA and
 chai equality. A non-literal expected value may itself be a promise and keeps
 its reading. The suggested shape for such an owner awaits the call in the
 related test's own style (`expect(await load(50)).toBe(expected)`,
-`assert.strictEqual(await load(50), expected)`). A test that compares structures
-keeps its own check (`expect(await load(50)).toEqual(expected)`), because no
-object is identical to a literal. A throw shape waits for
+`assert.strictEqual(await load(50), expected)`). A test that compares a structure, or
+part of one (`toEqual`, `toMatchObject`, `deepEqual`), gets a structural check
+(`expect(await load(50)).toEqual(expected)`), because no object is identical to
+a literal. A throw shape waits for
 the rejection. A local that holds the promise is awaited too
 (`expect(await p).toBe(expected)`). A local is left as written when everything the
 test body writes to it is read as a plain value: an awaited expression, a
