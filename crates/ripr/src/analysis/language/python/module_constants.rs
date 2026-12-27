@@ -45,6 +45,7 @@ use std::sync::Arc;
 mod imported_patch;
 
 mod spelled_names;
+use spelled_names::names_spelled_as_data;
 
 /// A module-scope name bound once to a scalar literal and never rebound.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1096,7 +1097,7 @@ pub(super) fn with_module_rebinding(
     // walrus by scope, so any target counts and a local one only declines.
     rewritten_names.extend(walrus_target_names(source).into_iter().map(str::to_string));
     if dynamic {
-        rewritten_names.extend(spelled_names::names_spelled_as_data(source));
+        rewritten_names.extend(names_spelled_as_data(source));
     }
     rewritten_names.sort();
     rewritten_names.dedup();
