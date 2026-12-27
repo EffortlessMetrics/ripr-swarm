@@ -1,0 +1,10 @@
+# Registers the input copy for method and associated-function owners of
+# `ripr agent stub` (#17454) under RIPR-SPEC-0122.
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/src/analysis/test_stub/tests.rs::boundary_stub_copies_method_inputs_from_an_existing_test",
+]
+code = [
+  "crates/ripr/src/analysis/test_stub/reused_inputs.rs",
+]

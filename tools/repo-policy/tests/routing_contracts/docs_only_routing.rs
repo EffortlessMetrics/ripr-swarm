@@ -2168,3 +2168,21 @@ fn extension_surface_selection_sees_deletions_renames_odd_names_and_ambiguous_ba
     assert!(outputs.contains("selected=true"), "{outputs}");
     Ok(())
 }
+
+/// A docs-only queue entry compiles the whole `ripr` crate on a 16 GB runner,
+/// so the job's swap goes in before its first build and nothing can skip it.
+#[test]
+fn docs_gate_adds_swap_before_its_first_build() -> TestResult {
+    let gate = job("docs-gate")?;
+    let marker = "      - name: Add swap headroom for the ripr test builds\n        run: |\n";
+    assert_eq!(gate.matches(marker).count(), 1);
+    let (before, _) = gate.split_once(marker).ok_or("swap step")?;
+    for build in ["cargo policy", "cargo test", "cargo xtask"] {
+        assert!(
+            !before.contains(&format!("run: {build}"))
+                && !before.contains(&format!("          {build}")),
+            "`{build}` runs before the swap step"
+        );
+    }
+    Ok(())
+}

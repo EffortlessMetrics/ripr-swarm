@@ -7,6 +7,15 @@ use super::registration_tables::{
 };
 use super::*;
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "policy:6453-activation-projection: shared witness integration follows in #6391"
+    )
+)]
+pub(super) mod activation;
+
 #[path = "tests_extract_inline_loader.rs"]
 mod inline_loader;
 
@@ -568,8 +577,14 @@ fn extract_tests_expanding_suite_factories(
                 test.member_replacements_in_file = replacements.clone();
             }
         }
+        // Only a module-table write reads a key from a `const` (#21706).
+        let table_keys = if source.contains("require.cache[") {
+            super::function_replacement::sole_string_consts(&ret.program)
+        } else {
+            Default::default()
+        };
         let function_replacements =
-            super::function_replacement::replaced_function_member_names(source);
+            super::function_replacement::replaced_function_member_names(source, &table_keys);
         if !function_replacements.is_empty() {
             let function_replacements: Shared<_> = function_replacements.into();
             for test in &mut tests {

@@ -1,0 +1,2 @@
+crates/ripr/tests/unseen_rebinding_reach.rs|Command::new|2|21514-unseen-rebinding-reach|Fixture setup runs local git (init/commit) and the test runs the built ripr binary on the generated repository; no network or shell.
+crates/ripr/tests/unseen_rebinding_reach.rs|use std::process::Command|1|21514-unseen-rebinding-reach|Import for the git fixture setup and the ripr binary invocation above.
