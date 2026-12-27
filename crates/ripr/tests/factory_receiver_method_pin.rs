@@ -241,6 +241,11 @@ fn a_receiver_whose_builder_is_not_certain_is_not_credited() -> Result<(), Strin
             ),
             "let _ = factory_receiver::Version::parse(\"1\").map(|v| v.is_prerelease());\n    assert!(version::<Rival>(\"1.0.0-a\").is_prerelease());".to_string(),
         ),
+        // An attribute that may be a macro rewrites the helper.
+        (
+            format!("{import}#[testkit::builder]\n{HELPER}"),
+            "assert!(version(\"1.0.0-a\").is_prerelease());".to_string(),
+        ),
         // More than the call decides the condition.
         (
             format!("{import}{HELPER}"),
