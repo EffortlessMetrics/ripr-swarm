@@ -722,7 +722,10 @@ fn a_repeated_seam_advice_points_at_the_seam_that_printed_it() -> Result<(), Str
     let mut other_evidence = first.clone();
     other_evidence.seam_id = "probe:three".to_string();
     other_evidence.evidence = vec!["no test observes a value".to_string()];
-    report.changed_seams = vec![first, same, other_evidence];
+    let mut other_step = first.clone();
+    other_step.seam_id = "probe:four".to_string();
+    other_step.recommended_next_step = Some("Check the error.".to_string());
+    report.changed_seams = vec![first, same, other_evidence, other_step];
 
     let human = render_diff_report_human(&report);
     assert_eq!(
@@ -740,7 +743,8 @@ fn a_repeated_seam_advice_points_at_the_seam_that_printed_it() -> Result<(), Str
         "{human}"
     );
     assert!(
-        human.contains("    evidence: no test observes a value\n"),
+        human.contains("    evidence: no test observes a value\n")
+            && human.contains("    next action: Check the error.\n"),
         "{human}"
     );
     assert_eq!(

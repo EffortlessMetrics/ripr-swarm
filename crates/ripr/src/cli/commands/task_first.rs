@@ -1266,12 +1266,16 @@ fn no_eligible_seam_message(
     // #11883: the next step leads on its own sentence and the reasons follow
     // as one bullet each, instead of one unwrapped line with the command last.
     // #15615: an open change may sit beside repairable spots outside it, so
-    // its lead scopes "none is ready" to the changed lines.
-    let scope = if change == NoEligibleChange::OpenOnChange {
-        " on your changed lines"
-    } else {
-        ""
-    };
+    // its lead scopes "none is ready" to the changed lines. `continue` prints no
+    // reasons, so no row says that spots elsewhere are ready: whenever the
+    // change decided the outcome, its lead is scoped too (#20589).
+    let decided_by_change = change != NoEligibleChange::Other;
+    let scope =
+        if change == NoEligibleChange::OpenOnChange || (decided_by_change && reasons.is_empty()) {
+            " on your changed lines"
+        } else {
+            ""
+        };
     let mut message = format!(
         "ripr found {total_seams} {noun} in the code under {root}; none is ready for an automatic repair{scope}. {next}"
     );
