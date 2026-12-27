@@ -28,11 +28,13 @@ use super::module_constants::visit_exprs_in_statements;
 use super::owner_result_field::{
     class_level_binds, dedent, is_literal, names_identifier, plain_identifier, text_of,
 };
+use super::owners_tests::decorator_names;
 use super::related_tests::{
-    PythonRelatedCandidate, PythonRelationKind, owner_class_locals, owner_module_paths,
+    PythonRelatedCandidate, PythonRelationKind, import_source_module_matches_owner,
+    owner_class_locals, submodule_receivers,
 };
 use super::source_facts::parse_module_result;
-use super::{PythonAssertion, PythonFramework, PythonOwner, PythonTest};
+use super::{PythonAssertion, PythonFixtureDef, PythonFramework, PythonOwner, PythonTest};
 use crate::domain::{OracleStrength, OwnerKind, ProbeFamily};
 use rustpython_parser::Mode;
 use rustpython_parser::ast::{self, Expr, ExprContext, Mod, Stmt};
@@ -633,12 +635,71 @@ fn straight_line_getter_returns(
             == 1
 }
 
-/// The test's reads of the owner property, when every use of the attribute,
-/// the class and the bound locals is one this module reads; `None` refuses
-/// the test.
+/// Only `@pytest.mark.parametrize` may wrap a readable property-read test.
+fn is_pytest_parametrize_decorator(decorator: &str) -> bool {
+    decorator == "parametrize"
+        || decorator.ends_with(".parametrize")
+        || decorator.ends_with("mark.parametrize")
+}
+
+fn property_read_decorators_allowed(decorators: &[String]) -> bool {
+    decorators
+        .iter()
+        .all(|decorator| is_pytest_parametrize_decorator(decorator))
+}
+
+/// Drop module-qualified spellings whose receiver alias is rebound or shared.
+fn property_read_class_locals(test: &PythonTest, owner: &PythonOwner, class: &str) -> Vec<String> {
+    owner_class_locals(test, owner, class)
+        .into_iter()
+        .filter(|local| {
+            local
+                .split_once('.')
+                .map_or(true, |(alias, _)| import_alias_is_unique(test, alias))
+        })
+        .collect()
+}
+
+fn import_alias_is_unique(test: &PythonTest, alias: &str) -> bool {
+    let mut same = test.imports.iter().filter(|import| import.alias == alias);
+    let Some(first) = same.next() else {
+        return false;
+    };
+    same.next().is_none()
+        && !test.imports.iter().any(|other| {
+            other.alias == first.alias
+                && (other.imported != first.imported || other.source_module != first.source_module)
+        })
+}
+
+/// Class spellings readable from a fixture definition's imports.
+fn fixture_class_locals(def: &PythonFixtureDef, owner: &PythonOwner, class: &str) -> Vec<String> {
+    let mut locals = Vec::new();
+    let imports = def
+        .imports
+        .iter()
+        .chain(def.scope_imports.iter().map(|(_, import)| import));
+    for import in imports {
+        if import.imported == class
+            && !import.alias.is_empty()
+            && !locals.contains(&import.alias)
+            && import_source_module_matches_owner(import, owner, &def.file)
+        {
+            locals.push(import.alias.clone());
+        }
+        for receiver in submodule_receivers(import, owner, &def.file) {
+            let qualified = format!("{receiver}.{class}");
+            if !locals.contains(&qualified) {
+                locals.push(qualified);
+            }
+        }
+    }
+    locals
+}
+
 fn property_reads(test: &PythonTest, owner: &PythonOwner) -> Option<PropertyReads> {
     if test.framework != PythonFramework::Pytest
-        || !test.decorators.is_empty()
+        || !property_read_decorators_allowed(&test.decorators)
         || test.qualified_name != test.name
         || !test.body_text.is_ascii()
         || !names_identifier(&test.body_text, &owner.name)
@@ -649,8 +710,7 @@ fn property_reads(test: &PythonTest, owner: &PythonOwner) -> Option<PropertyRead
         return None;
     }
     let class = owner.class_path.as_str();
-    let class_locals = owner_class_locals(test, owner, class);
-    if class_locals.is_empty() || !property_read_parameters_allowed(test, owner, class) {
+    if !property_read_parameters_allowed(test, owner, class) {
         return None;
     }
     let rebinding = &test.constant_rebinding;
@@ -666,21 +726,6 @@ fn property_reads(test: &PythonTest, owner: &PythonOwner) -> Option<PropertyRead
     {
         return None;
     }
-    let direct_imports = test
-        .imports
-        .iter()
-        .filter(|import| import.imported == class && import.alias == class)
-        .filter(|import| owner_module_paths(&owner.file).contains(&import.source_module))
-        .count();
-    let module_imports = test
-        .imports
-        .iter()
-        .filter(|import| import.imported.is_empty() && !import.alias.is_empty())
-        .filter(|import| owner_module_paths(&owner.file).contains(&import.source_module))
-        .count();
-    if direct_imports + module_imports != 1 {
-        return None;
-    }
     let source = dedent(&test.body_text);
     if !source.trim_start().starts_with("def ") {
         return None;
@@ -692,10 +737,11 @@ fn property_reads(test: &PythonTest, owner: &PythonOwner) -> Option<PropertyRead
     let [Stmt::FunctionDef(function)] = module.body.as_slice() else {
         return None;
     };
-    if !function.decorator_list.is_empty() {
+    if !property_read_decorators_allowed(&decorator_names(&function.decorator_list)) {
         return None;
     }
     let body = &function.body;
+    let body_class_locals = property_read_class_locals(test, owner, class);
     if !body.iter().all(|stmt| {
         matches!(
             stmt,
@@ -713,7 +759,7 @@ fn property_reads(test: &PythonTest, owner: &PythonOwner) -> Option<PropertyRead
         if bindings.contains(fixture) {
             return None;
         }
-        let input = fixture_return_construction(test, owner, fixture, class, &class_locals)?;
+        let input = fixture_return_construction(test, owner, fixture, class)?;
         bindings.push(fixture.clone());
         binding_inputs.push((fixture.clone(), input));
     }
@@ -721,7 +767,7 @@ fn property_reads(test: &PythonTest, owner: &PythonOwner) -> Option<PropertyRead
         let Stmt::Assign(assign) = stmt else {
             continue;
         };
-        if !is_class_construction(&assign.value, &class_locals) {
+        if !is_class_construction(&assign.value, &body_class_locals) {
             continue;
         }
         let [Expr::Name(target)] = assign.targets.as_slice() else {
@@ -736,16 +782,21 @@ fn property_reads(test: &PythonTest, owner: &PythonOwner) -> Option<PropertyRead
         }
         bindings.push(name);
     }
+    if bindings.is_empty() && body_class_locals.is_empty() {
+        return None;
+    }
     let mut uses = PropertyUses::default();
     visit_exprs_in_statements(body, &mut |expr| {
-        uses.record(expr, class, &class_locals, &owner.name, &bindings);
+        uses.record(expr, class, &body_class_locals, &owner.name, &bindings);
     });
     if uses.refused || uses.reads == 0 || uses.binding_loads != uses.binding_reads {
         return None;
     }
     let exact_assertions = body
         .iter()
-        .filter_map(|stmt| exact_read_assertion(stmt, &class_locals, &owner.name, &bindings, test))
+        .filter_map(|stmt| {
+            exact_read_assertion(stmt, &body_class_locals, &owner.name, &bindings, test)
+        })
         .filter_map(|stmt| text_of(&source, ast::Ranged::range(stmt)))
         .map(|text| text.trim().to_string())
         .collect();
@@ -754,7 +805,7 @@ fn property_reads(test: &PythonTest, owner: &PythonOwner) -> Option<PropertyRead
         let Expr::Attribute(attribute) = expr else {
             return;
         };
-        if !is_property_read(expr, &class_locals, &owner.name, &bindings) {
+        if !is_property_read(expr, &body_class_locals, &owner.name, &bindings) {
             return;
         }
         match attribute.value.as_ref() {
@@ -875,12 +926,15 @@ fn fixture_return_construction(
     owner: &PythonOwner,
     fixture: &str,
     class: &str,
-    class_locals: &[String],
 ) -> Option<ConstructionInput> {
     if !literal_owner_instance_fixture(test, owner, fixture) {
         return None;
     }
     let def = test.fixture_defs.iter().find(|def| def.name == fixture)?;
+    let class_locals = fixture_class_locals(def, owner, class);
+    if class_locals.is_empty() {
+        return None;
+    }
     let source = dedent(&def.body_text);
     let Ok(Mod::Module(module)) = parse_module_result(Path::new("<python-fixture-body>"), &source)
     else {
@@ -907,7 +961,7 @@ fn fixture_return_construction(
     let Expr::Call(call) = return_expr else {
         return None;
     };
-    if !is_class_construction(return_expr, class_locals)
+    if !is_class_construction(return_expr, &class_locals)
         && !matches!(call.func.as_ref(), Expr::Name(name) if name.id.as_str() == class)
     {
         return None;

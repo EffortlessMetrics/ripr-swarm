@@ -150,6 +150,42 @@ fn an_unreadable_fixture_receiver_keeps_property_specific_advice() -> Result<(),
 }
 
 #[test]
+#[test]
+fn a_conftest_literal_instance_fixture_without_test_import_is_exposed() -> Result<(), String> {
+    let source = owner_source("10");
+    let conftest =
+        "import pytest\n\nfrom m import Box\n\n\n@pytest.fixture\ndef box():\n    return Box(12)\n";
+    let test_src = "def test_room(box):\n    assert box.room == 10\n";
+    assert_exposed(
+        &classify_box_workspace(
+            &[
+                (OWNER_PATH, &source),
+                ("tests/conftest.py", conftest),
+                ("tests/test_m.py", test_src),
+            ],
+            test_src,
+        )?,
+        "conftest fixture",
+    )?;
+    Ok(())
+}
+
+#[test]
+fn a_reimported_module_alias_does_not_credit_property_reads() -> Result<(), String> {
+    let source = owner_source("10");
+    let test_src = "from m import Box\nimport m as impl\nimport other as impl\n\n\ndef test_room():\n    assert impl.Box(12).room == 10\n";
+    let finding = classify_box(test_src, &source)?;
+    if finding.class == ExposureClass::Exposed
+        && finding.alignment_reason.as_deref() == Some(CREDIT)
+    {
+        return Err(
+            "competing `impl` imports must not credit `m.Box.room` through a rebound alias".into(),
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_non_exact_property_comparison_keeps_the_limit() -> Result<(), String> {
     let source = owner_source("10");
     let test_src = "from m import Box\n\n\ndef test_room():\n    assert Box(12).room\n";
