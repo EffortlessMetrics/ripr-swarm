@@ -254,6 +254,11 @@ mod execution {
     ) -> Result<bool, String> {
         let flag = |value| if value { "true" } else { "false" };
         let expression = expression
+            // The repository guard (policy/repository-guard.toml) holds in ripr-swarm.
+            .replace(
+                "github.repository == 'EffortlessMetrics/ripr-swarm'",
+                "true",
+            )
             .replace("contains(toJSON(inputs), '\"subject_sha\"')", flag(called))
             .replace(
                 "github.event_name != 'pull_request'",

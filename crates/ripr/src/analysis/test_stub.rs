@@ -2223,10 +2223,24 @@ fn variant_pattern(variant: &str, self_type: Option<&str>, scope: PathScope<'_>)
     Some(format!("{path} {{ .. }}"))
 }
 
+/// True when `text` names `binding` as a whole identifier that is not a
+/// field or method after `.` (#20654). A substring test let `n` and `d`
+/// match the word `bound`, and a parameter `limit` match `cfg.limit`, so
+/// inputs that cannot affect the boundary were told to meet it. This reads
+/// text, not syntax: a name inside a string literal, a path segment
+/// (`Kind::n`) or a shadowing local still counts.
+fn names_input(text: &str, binding: &str) -> bool {
+    word_offsets(text, binding).into_iter().any(|at| {
+        let head = &text[..at];
+        // `a.n` is a field, `0..n` is a range end.
+        !head.ends_with('.') || head.ends_with("..")
+    })
+}
+
 fn input_hint(seam: &RepoSeam, binding: &str) -> String {
     match seam.required_discriminator() {
         RequiredDiscriminator::BoundaryValue { description }
-            if description.contains(binding) && !description.trim().is_empty() =>
+            if names_input(description, binding) =>
         {
             match relational_boundary(seam).or_else(|| logical_split(seam)) {
                 Some(boundary) => format!(" so that {boundary}"),

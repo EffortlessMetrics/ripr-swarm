@@ -120,6 +120,19 @@ jobs:
             "RIPR_EXTENSION=$(Join-Path $extract 'extension')" >> $env:GITHUB_ENV
           } finally { Pop-Location }
 
+      - name: Build the actionable-queue producer before the watched iterations
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # The trusted journey's first launch runs `cargo test --locked -p xtask --bin xtask <test>`
+          # with CARGO_BUILD_JOBS=1 (editors/vscode/test/actionableQueueFixture.ts). Cold, that
+          # compile took 795-870 s of iteration 1's 900 s watchdog in run 51701521070, so the
+          # watchdog fired mid-suite and reported the cold build as a hang. Build the same Cargo
+          # selection here (a test filter and --message-format change what runs, not what compiles),
+          # so every watched iteration starts warm and the watchdog measures the editor journey.
+          cargo test --locked -p xtask --bin xtask --no-run
+          if ($LASTEXITCODE -ne 0) { throw "producer warm-up build failed with exit $LASTEXITCODE" }
+
       - name: Time the Windows server probe phases
         shell: pwsh
         working-directory: editors/vscode

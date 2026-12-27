@@ -26,7 +26,7 @@ fn editor_plain_stop_condition_rewrites_exactly_one_producer_entry() {
 
 use super::{
     parse_exception_discriminator, pytest_boundary_parametrization, pytest_exception_assertion,
-    recommended_test_shape, stop_conditions, suggested_assertion,
+    recommended_test_shape, stop_conditions, suggested_assertion, unittest_exception_assertion,
 };
 use crate::domain::ProbeFamily;
 
@@ -154,6 +154,37 @@ fn exception_assertion_uses_matching_message_when_available() {
         pytest_exception_assertion("raises ValueError matching \"positive required\""),
         "with pytest.raises(ValueError, match=\"positive required\"): ..."
     );
+}
+
+/// #20254: a discriminator that names only the exception still names it.
+#[test]
+fn exception_assertion_names_the_exception_without_a_message() {
+    assert_eq!(
+        pytest_exception_assertion("raises TooLongError"),
+        "with pytest.raises(TooLongError): ..."
+    );
+    assert_eq!(
+        unittest_exception_assertion("raises TypeError"),
+        "with self.assertRaises(TypeError): ..."
+    );
+    for unnamed in [
+        "message \"end must be\"",
+        "raises make_error(1)",
+        "raises err",
+        "raises errors.make",
+        "raises self.Error",
+        "raises ctx.Error",
+        "raises NOT_FOUND",
+        "raises Err",
+        "raises 1Error",
+        "raises ",
+    ] {
+        assert_eq!(
+            pytest_exception_assertion(unnamed),
+            "with pytest.raises(<expected exception>): ...",
+            "{unnamed}"
+        );
+    }
 }
 
 #[test]

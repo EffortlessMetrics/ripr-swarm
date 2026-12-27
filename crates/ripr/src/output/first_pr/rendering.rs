@@ -85,7 +85,10 @@ pub(super) fn start_here_cli_summary(
     let state = string_path(selected, &["state"]).unwrap_or_else(|| "unknown".to_string());
     let mut out = String::new();
     out.push_str(&format!("Start here: {}\n", display_path(markdown_path)));
-    let manual_review = selected["reason_code"] == "changed_gaps_without_repair_start";
+    let manual_review = matches!(
+        selected["reason_code"].as_str(),
+        Some("changed_gaps_without_repair_start" | "source_currentness_unavailable")
+    );
     let label = if manual_review {
         "manual review needed"
     } else {
@@ -294,6 +297,20 @@ fn cli_safe_next_action(state: &str, selected: &Value, preflight_needs_attention
                 .to_string()
         }
         "blocked_artifact" if selected["reason_code"] == "changed_gaps_without_repair_start" => "inspect the changed behavior and its tests with the diff check below".to_string(),
+        "blocked_artifact" if selected["reason_code"] == "source_currentness_unavailable" => {
+            if string_path(selected, &["next_command"]).is_some() {
+                "read the findings with the check below; first-pr has no repair to hand you"
+                    .to_string()
+            } else {
+                "read the findings by hand; first-pr has no repair to hand you".to_string()
+            }
+        }
+        // The recovery reason below prints the message once.
+        _ if string_path(selected, &["message"]).is_some()
+            && string_path(selected, &["next_command"]).is_some() =>
+        {
+            "run the next command below; the recovery reason says why".to_string()
+        }
         _ => string_path(selected, &["message"]).unwrap_or_else(|| {
             "resolve the blocked start-here state before repair work".to_string()
         }),
