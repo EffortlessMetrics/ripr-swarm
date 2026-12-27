@@ -19,14 +19,27 @@
 //! `Object.assign(ns, { owner: fake })` writes the same members (#17990):
 //! each key of an object-literal source is recorded on the target, and a
 //! source that is not an object literal (or holds a spread or a computed
-//! key) may write any member. A write to the module table
-//! (`require.cache[...] = ...`) or to the loader (`Module.prototype.require
-//! = ...`) can hand a later `require` any substitute module, so either one
-//! replaces every member of every object.
+//! key) may write any member. A write to the loader
+//! (`Module.prototype.require = ...`) can hand a later `require` any
+//! substitute module, so it replaces every member of every object. A write to
+//! the module table (`require.cache[key] = ...`) does the same for an owner
+//! whose module `key` may name (#21706): only a key read as a relative or
+//! bare string whose last segment differs from the owner's module name is
+//! ruled out, because the table is keyed by absolute resolved file names, and
+//! only when the file reaches the table by no other means and names no loader
+//! hook.
 //!
 //! Not modeled: a replacement made by a helper in another file, and a
 //! restore that returns the real function before a sibling test calls it
 //! (that sibling loses its relation).
+
+use std::collections::BTreeMap;
+
+use oxc_ast::ast::{
+    BindingIdentifier, BindingPattern, Expression, Program, VariableDeclarationKind,
+    VariableDeclarator,
+};
+use oxc_ast_visit::Visit;
 
 use super::related_tests::{
     awaited_import_binding_before, has_member_call_boundary, is_javascript_identifier_char,
@@ -38,6 +51,23 @@ use super::{TypeScriptOwner, TypeScriptTest, ts_mask_literals_and_comments};
 /// may be replaced (a whole-object stub or a computed member name on a target
 /// that is not a plain identifier).
 pub(crate) const FUNCTION_REPLACEMENT_ANY: &str = "*";
+
+/// Prefix of the entry for a module-table write (#21706). It is followed by
+/// `*` when the key may name any module, else by the last segment of the
+/// key without its script extension. Dots are written as `,` so that no
+/// consumer of the `local.member` forms reads the entry as one.
+const TABLE_WRITE: &str = "!table:";
+
+/// What in a test file may replace the owner function.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum OwnerReplacement {
+    /// A replacement names the owner.
+    Named,
+    /// A loader write or a whole-object replacement that names no member.
+    Unnamed,
+    /// A module-table write whose key may name the owner's module.
+    ModuleTable,
+}
 
 /// Argument lists longer than this are not scanned; the call then replaces
 /// every name.
@@ -67,21 +97,23 @@ const MAX_ARGUMENT_BYTES: usize = 8192;
 /// mentions `mockImplementation`; an object-literal third argument is Node's
 /// options bag and replaces nothing), and a `spyOn` whose value is fabricated
 /// anywhere in the file. An `Object.assign` whose target is rooted at an
-/// identifier records the keys its sources write, and a module-table or
-/// loader write records [`FUNCTION_REPLACEMENT_ANY`] (#17990). A match on a
-/// comment line is not read.
+/// identifier records the keys its sources write, a loader write records
+/// [`FUNCTION_REPLACEMENT_ANY`] (#17990) and a module-table write records a
+/// [`TABLE_WRITE`] entry for its key (#21706). `string_consts` is
+/// [`sole_string_consts`] of the file. A match on a comment line is not read.
 ///
 /// A `replace` whose first argument is an array literal and whose second is
 /// not a string literal records nothing (#20570): radash calls its own
 /// `_.replace(['a'], item, match)`, and an array written in the call is never
 /// the module that holds the owner, whichever function `replace` names. Any
 /// other target the text does not place keeps the "any member" entry.
-pub(crate) fn replaced_function_member_names(source: &str) -> Vec<String> {
+pub(crate) fn replaced_function_member_names(
+    source: &str,
+    string_consts: &BTreeMap<String, String>,
+) -> Vec<String> {
     let mut names = std::collections::BTreeSet::new();
     record_object_assign_writes(source, &mut names);
-    if writes_module_table_or_loader(source) {
-        names.insert(FUNCTION_REPLACEMENT_ANY.to_string());
-    }
+    record_module_table_and_loader_writes(source, string_consts, &mut names);
     let file_reimplements_mocks = source.contains("mockImplementation");
     for word in [
         "stub",
@@ -193,24 +225,36 @@ fn is_array_literal(argument: &str) -> bool {
     false
 }
 
-/// `true` when the test's file replaces the owner function: an entry names
-/// the owner (or `default` for a default-exported owner) through a local the
-/// file imports or the test body binds with `await import(...)`, or on a
-/// target that is not rooted at an identifier. A
-/// global or body-local target (`console`, `Date`, a fixture object) is not
-/// the owner's module. The import's source is not compared with the owner's
-/// module, so a barrel namespace (`import * as lib from '../src'`) is covered
-/// and a wrong tie only withholds.
+/// `true` when the test's file replaces the owner function, see
+/// [`owner_replacement_in_file`].
 pub(crate) fn owner_function_replaced_in_file(
     test: &TypeScriptTest,
     owner: &TypeScriptOwner,
     graph: &super::ReExportIndex,
 ) -> bool {
+    owner_replacement_in_file(test, owner, graph).is_some()
+}
+
+/// How the test's file may replace the owner function: an entry names the
+/// owner (or `default` for a default-exported owner) through a local the
+/// file imports or the test body binds with `await import(...)`, or on a
+/// target that is not rooted at an identifier. A global or body-local target
+/// (`console`, `Date`, a fixture object) is not the owner's module. The
+/// import's source is not compared with the owner's module, so a barrel
+/// namespace (`import * as lib from '../src'`) is covered and a wrong tie
+/// only withholds. An entry that names the owner is preferred over an
+/// unnamed replacement, and that over a module-table write.
+pub(crate) fn owner_replacement_in_file(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    graph: &super::ReExportIndex,
+) -> Option<OwnerReplacement> {
     let names_owner =
         |member: &str| member == owner.name || (owner.exported_as_default && member == "default");
-    test.function_replacements_in_file.iter().any(|entry| {
-        if entry == FUNCTION_REPLACEMENT_ANY {
-            return true;
+    let entries = &test.function_replacements_in_file;
+    let named = entries.iter().any(|entry| {
+        if entry == FUNCTION_REPLACEMENT_ANY || entry.starts_with(TABLE_WRITE) {
+            return false;
         }
         match entry.split_once('.') {
             None => names_owner(entry),
@@ -224,7 +268,86 @@ pub(crate) fn owner_function_replaced_in_file(
                         || awaited_import_bindings(&test.body_text).any(|binding| binding == local))
             }
         }
-    })
+    });
+    if named {
+        Some(OwnerReplacement::Named)
+    } else if entries
+        .iter()
+        .any(|entry| entry == FUNCTION_REPLACEMENT_ANY)
+    {
+        Some(OwnerReplacement::Unnamed)
+    } else {
+        entries
+            .iter()
+            .any(|entry| table_write_may_replace(entry, owner))
+            .then_some(OwnerReplacement::ModuleTable)
+    }
+}
+
+/// `true` when `entry` is a module-table write whose key may name the
+/// owner's module: an unreadable key, or one ending in the module's file
+/// stem (the directory name too for an `index` module). Case is ignored.
+pub(crate) fn table_write_may_replace(entry: &str, owner: &TypeScriptOwner) -> bool {
+    let Some(key) = entry.strip_prefix(TABLE_WRITE) else {
+        return false;
+    };
+    if key == "*" {
+        return true;
+    }
+    let names = |part: Option<&std::ffi::OsStr>| {
+        part.and_then(std::ffi::OsStr::to_str)
+            .is_some_and(|part| part.replace('.', ",").eq_ignore_ascii_case(key))
+    };
+    let stem = owner.file.file_stem();
+    names(stem)
+        || (stem.is_some_and(|stem| stem == "index")
+            && names(owner.file.parent().and_then(std::path::Path::file_name)))
+}
+
+/// The names the file binds exactly once, as a `const` initialised with a
+/// string literal or a template without substitutions. Any other binding of
+/// the same name anywhere in the file (a parameter, a second declaration, an
+/// import) drops it, so a reference to the name reads that string.
+pub(crate) fn sole_string_consts(program: &Program<'_>) -> BTreeMap<String, String> {
+    #[derive(Default)]
+    struct Bindings {
+        count: BTreeMap<String, usize>,
+        strings: BTreeMap<String, String>,
+    }
+    impl<'a> Visit<'a> for Bindings {
+        fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
+            *self.count.entry(id.name.to_string()).or_default() += 1;
+        }
+
+        fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+            if declarator.kind == VariableDeclarationKind::Const
+                && let BindingPattern::BindingIdentifier(id) = &declarator.id
+            {
+                let value = match &declarator.init {
+                    Some(Expression::StringLiteral(literal)) => Some(literal.value.to_string()),
+                    Some(Expression::TemplateLiteral(template))
+                        if template.expressions.is_empty() =>
+                    {
+                        template
+                            .quasis
+                            .first()
+                            .and_then(|quasi| quasi.value.cooked.as_ref())
+                            .map(ToString::to_string)
+                    }
+                    _ => None,
+                };
+                if let Some(value) = value {
+                    self.strings.insert(id.name.to_string(), value);
+                }
+            }
+            oxc_ast_visit::walk::walk_variable_declarator(self, declarator);
+        }
+    }
+    let mut bindings = Bindings::default();
+    bindings.visit_program(program);
+    let Bindings { count, mut strings } = bindings;
+    strings.retain(|name, _| count.get(name) == Some(&1));
+    strings
 }
 
 /// Record the members each `Object.assign(target, source, ...)` writes on a
@@ -298,48 +421,229 @@ fn object_literal_keys(argument: &str) -> Option<Vec<&str>> {
     Some(keys)
 }
 
-/// `true` when the file assigns an entry of the CommonJS module table
-/// (`require.cache[key] = ...`) or replaces the loader
-/// (`Module.prototype.require = ...`). A `delete require.cache[key]` only
-/// forces a fresh load of the real module and is not a write. Text inside
-/// a string, template or comment is not code and is not read.
-fn writes_module_table_or_loader(source: &str) -> bool {
+/// Record each assignment to an entry of the CommonJS module table
+/// (`require.cache[key] = ...`) as a [`TABLE_WRITE`] entry, and a replaced
+/// loader (`Module.prototype.require = ...`) as
+/// [`FUNCTION_REPLACEMENT_ANY`]. The key is read (#21706) only when every
+/// mention of the table is a subscript write or a `delete`; with any other
+/// mention, or a resolver or loader hook, each write may name any module.
+/// A `delete require.cache[key]` alone only forces a fresh load of the real
+/// module and is not a write. Text inside a string, template or comment is
+/// not code and is not read for writes.
+fn record_module_table_and_loader_writes(
+    source: &str,
+    string_consts: &BTreeMap<String, String>,
+    names: &mut std::collections::BTreeSet<String>,
+) {
     // Read code only: a string or comment that spells a table write
     // (`const example = "require.cache[id] = stub"`) writes nothing. When
     // the mask cannot keep offsets, the raw text is read, which only
     // withholds.
     let masked = ts_mask_literals_and_comments(source);
-    let source = if masked.len() == source.len() {
+    let code = if masked.len() == source.len() {
         masked.as_str()
     } else {
         source
     };
-    const TABLE: &str = "require.cache[";
-    let table_write = source.match_indices(TABLE).any(|(idx, _)| {
-        if in_comment_line(source, idx) {
-            return false;
-        }
-        let rest = &source[idx + TABLE.len()..];
-        let mut depth = 1usize;
-        for (offset, ch) in rest.char_indices() {
-            match ch {
-                '[' => depth += 1,
-                ']' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return assignment_follows(&rest[offset + 1..]);
-                    }
+    let writes_table = code.match_indices("require.cache[").any(|(idx, table)| {
+        !in_comment_line(code, idx)
+            && subscript_end(&code[idx + table.len()..])
+                .is_some_and(|end| assignment_follows(&code[idx + table.len() + end + 1..]))
+    });
+    if writes_table {
+        record_table_keys(source, code, string_consts, names);
+    }
+    const LOADER: &str = ".prototype.require";
+    if code.match_indices(LOADER).any(|(idx, _)| {
+        !in_comment_line(code, idx) && assignment_follows(&code[idx + LOADER.len()..])
+    }) {
+        names.insert(FUNCTION_REPLACEMENT_ANY.to_string());
+    }
+}
+
+/// Names that can redirect what a later `require` loads, so no key then says
+/// which module a table write replaces.
+const LOADER_HOOKS: [&str; 7] = [
+    "_resolveFilename",
+    "_findPath",
+    "_load",
+    "_extensions",
+    "_pathCache",
+    "registerHooks",
+    "extensions",
+];
+
+/// `true` when the file names a resolver or loader hook. The unmasked text is
+/// read, because a hook is often named by a string
+/// (`sinon.stub(Module, '_resolveFilename')`); a comment or an unrelated
+/// string that spells one only withholds.
+fn names_loader_hook(source: &str) -> bool {
+    // `extensions` alone is an ordinary word: only `require.extensions` and
+    // `Module.extensions` count.
+    let hook = LOADER_HOOKS.iter().any(|hook| {
+        word_offsets(source, hook).any(|at| {
+            *hook != "extensions"
+                || source[..at].ends_with("require.")
+                || source[..at].ends_with("Module.")
+        })
+    });
+    // `register` from `node:module` installs resolve and load hooks.
+    hook || (["node:module", "'module'", "\"module\""]
+        .iter()
+        .any(|specifier| source.contains(specifier))
+        && word_offsets(source, "register").next().is_some())
+}
+
+/// Offsets of `word` in `text` where no identifier character adjoins it.
+fn word_offsets<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = usize> + 'a {
+    text.match_indices(word).filter_map(move |(at, _)| {
+        let joined = text[..at]
+            .chars()
+            .next_back()
+            .is_some_and(is_javascript_identifier_char)
+            || text[at + word.len()..]
+                .chars()
+                .next()
+                .is_some_and(is_javascript_identifier_char);
+        (!joined).then_some(at)
+    })
+}
+
+/// The offset of the `]` closing a subscript whose text starts `after` its `[`.
+fn subscript_end(after: &str) -> Option<usize> {
+    let mut depth = 1usize;
+    for (offset, ch) in after.char_indices() {
+        match ch {
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(offset);
                 }
-                _ => {}
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Record the entries of a file that writes `require.cache`: one per
+/// subscript write of `require.cache` or `Module._cache`, carrying its key,
+/// and an any-module entry when the table is reached any other way (a
+/// property write on an entry, an alias, `Object.assign`, a reassignment, a
+/// read, `require` held as a value).
+fn record_table_keys(
+    source: &str,
+    code: &str,
+    string_consts: &BTreeMap<String, String>,
+    names: &mut std::collections::BTreeSet<String>,
+) {
+    let any = format!("{TABLE_WRITE}*");
+    // `createRequire(...)` builds a `require` that may be held under any name,
+    // so its `.cache` is not told apart from another object's.
+    let unread = names_loader_hook(source) || word_offsets(code, "createRequire").next().is_some();
+    // `require` passed or bound as a value can reach `.cache` under a name
+    // this scan does not follow (`const r = require`, `require['cache']`).
+    let require_escapes = word_offsets(code, "require").any(|at| {
+        let before = code[..at].trim_end();
+        let after = code[at + "require".len()..].trim_start();
+        let declared = ["const", "let", "var", "typeof"]
+            .iter()
+            .any(|keyword| before.ends_with(keyword));
+        !in_comment_line(code, at)
+            && !before.ends_with('.')
+            && !declared
+            && !after.starts_with(['(', '.', '?'])
+    });
+    if require_escapes {
+        names.insert(any.clone());
+    }
+    for word in ["cache", "_cache"] {
+        for at in word_offsets(code, word) {
+            if in_comment_line(code, at) {
+                continue;
+            }
+            let before = code[..at].trim_end();
+            // `_cache` is the loader's table on any receiver; `cache` only as
+            // a member of `require`.
+            if word == "cache" {
+                let Some(receiver) = before.strip_suffix('.') else {
+                    continue;
+                };
+                let receiver = receiver.trim_end().trim_end_matches('?').trim_end();
+                let of_require = word_offsets(receiver, "require")
+                    .last()
+                    .is_some_and(|start| start + "require".len() == receiver.len());
+                if !of_require {
+                    continue;
+                }
+            }
+            let Some(inner) = code[at + word.len()..].trim_start().strip_prefix('[') else {
+                names.insert(any.clone());
+                continue;
+            };
+            let Some(end) = subscript_end(inner) else {
+                names.insert(any.clone());
+                continue;
+            };
+            let after = inner[end + 1..].trim_start();
+            if assignment_follows(after) {
+                // The key is read from the unmasked text.
+                let start = code.len() - inner.len();
+                let key = source
+                    .get(start..start + end)
+                    .filter(|_| !unread)
+                    .and_then(|key| table_key_segment(key.trim(), string_consts));
+                names.insert(format!("{TABLE_WRITE}{}", key.as_deref().unwrap_or("*")));
+                continue;
+            }
+            // A `delete` of the whole entry only forces a fresh load.
+            let mut head = before;
+            while let Some(receiver) = head.strip_suffix('.') {
+                head = receiver
+                    .trim_end()
+                    .trim_end_matches('?')
+                    .trim_end_matches(is_javascript_identifier_char)
+                    .trim_end();
+            }
+            let deletes = head.strip_suffix("delete").is_some_and(|rest| {
+                !rest
+                    .chars()
+                    .next_back()
+                    .is_some_and(is_javascript_identifier_char)
+            });
+            if !deletes || after.starts_with(['.', '[', '(', '?']) {
+                names.insert(any.clone());
             }
         }
-        false
-    });
-    const LOADER: &str = ".prototype.require";
-    table_write
-        || source.match_indices(LOADER).any(|(idx, _)| {
-            !in_comment_line(source, idx) && assignment_follows(&source[idx + LOADER.len()..])
-        })
+    }
+}
+
+/// The last segment, without its script extension, of a module-table key
+/// read as a plain string literal or a [`sole_string_consts`] name. `None`
+/// when the key may name any module: any other expression, or an absolute
+/// path, which could name a module that re-exports the owner.
+fn table_key_segment(key: &str, string_consts: &BTreeMap<String, String>) -> Option<String> {
+    let value = plain_string_literal(key).or_else(|| string_consts.get(key).map(String::as_str))?;
+    if value.starts_with(['/', '\\']) || value.contains([':', '\\']) {
+        return None;
+    }
+    let segment = value.split('/').rfind(|part| !part.is_empty())?;
+    const EXTENSIONS: [&str; 10] = [
+        "js", "cjs", "mjs", "jsx", "ts", "cts", "mts", "tsx", "json", "node",
+    ];
+    let stem = match segment.rsplit_once('.') {
+        Some((stem, extension))
+            if EXTENSIONS
+                .iter()
+                .any(|known| extension.eq_ignore_ascii_case(known)) =>
+        {
+            stem
+        }
+        _ => segment,
+    };
+    // `.`, `..` and `*` name no file of their own.
+    (!matches!(stem, "" | "." | ".." | "*")).then(|| stem.replace('.', ","))
 }
 
 /// `true` when the line holding `idx` is a comment up to `idx`: it starts

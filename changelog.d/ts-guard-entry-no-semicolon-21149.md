@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: a guard that no related test call enters is read when the statement before it ends at its line break instead of a semicolon, so code written without semicolons no longer reads `exposed` on a line inside a block the tests skip. A line break after an operator, a comma, a keyword such as `return`, or another `if`, `for` or `while` head still joins the next line, and statements inside a `switch` clause are read as before (#21149).

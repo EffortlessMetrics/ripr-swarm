@@ -71,9 +71,29 @@ impl GuardedArmGap {
 /// related call enters. Returns `None` when the line is unguarded, when any
 /// observed input may enter the arm, or when static evidence cannot read the
 /// enclosing structure — every one keeps the caller's existing verdict.
-/// `every_path_is_read` answers whether the rows hold every input the tests
-/// give the owner; it is asked only before a raising call is set aside.
+/// A call that raises above the line counts as one that may enter.
 pub(super) fn python_guarded_arm_gap(
+    owner: &PythonOwner,
+    owner_source: &str,
+    changed_line: usize,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> Option<GuardedArmGap> {
+    arm_gap_beside_raising_calls(
+        owner,
+        owner_source,
+        changed_line,
+        related_candidates,
+        focus,
+        &|| false,
+    )
+}
+
+/// [`python_guarded_arm_gap`] with the calls that raise above the line set
+/// aside (`raising_calls.rs`). `every_path_is_read` answers whether the rows
+/// hold every input the tests give the owner; it is asked only before a
+/// raising call is set aside.
+pub(super) fn arm_gap_beside_raising_calls(
     owner: &PythonOwner,
     owner_source: &str,
     changed_line: usize,

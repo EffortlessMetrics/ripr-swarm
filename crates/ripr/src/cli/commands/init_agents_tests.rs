@@ -44,7 +44,7 @@ fn block_fits_the_budget_and_names_the_stop_rules() {
         "DONE",
         "STOP and report",
         "verify is refused with no gap row: only `limits=` remain",
-        "`verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to FIND",
+        "`verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to WRITE with this report as your FIND",
         // #17745: listed unconfirmed rows are gaps, the existing suite runs
         // once, and `unanalyzed=` never means force-adding ignored files.
         "`unconfirmed_gaps=` rows are gaps too (advisory)",
@@ -389,14 +389,17 @@ fn python_block_names_pytest_and_does_not_promise_guided_repair() {
         "a missing `verify=` line",
         "empty scope, no changed behavior, partial analysis",
         "verify is refused with no gap row: only `limits=` remain",
-        "`verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to FIND",
+        "`verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to WRITE with this report as your FIND",
         // #17745: listed unconfirmed rows are gaps, the existing suite runs
         // once, and `unanalyzed=` never means force-adding ignored files.
         "`unconfirmed_gaps=` rows are gaps too (advisory)",
         "`unanalyzed=`: `git add -N` a file only if your change needs it",
         "Never force-add ignored generated files.",
         "the change may be unintended",
-        "after 3 exact-assert tests",
+        "after one more exact-assert test, or after your third `ripr check`",
+        // #20723: agents ran 3 to 5 checks; tests first and a stated run budget cut that to 2.
+        "2 `ripr check` runs in total is normal, 3 is the limit",
+        "DETAIL  Optional, most gaps do not need it.",
         "exits 2 or 3",
         "same root, `--base` and `--worktree` on the saved source",
     ] {

@@ -94,10 +94,12 @@ bind:
   ahead of it would let the call reach the line. A call is set aside only when
   the tests give the owner no input the rows do not show, and every related
   call, whatever its assertion, is excluded or raises first: a helper, an alias, a
-  fixture or `map(clamp, ...)` in the test file keeps the existing verdict, and
-  so does a test in another file that imports the owner's module or one whose
-  module-level imports lead to it. A path in another file that no such import
-  shows (an import inside a function, a fixture of another `conftest.py`, an
+  fixture, `map(clamp, ...)` or `apply(cap, 9)`, where `cap` calls the owner,
+  in the test file keeps the existing verdict, and so does a test in another
+  file that imports the owner's module itself, a name of it that may lead to
+  the owner, or a module whose module-level imports lead to it. A path in
+  another file that no such import shows (an import inside a function or a
+  `try`, a fixture of another `conftest.py`, an
   inherited test method, `pytest.importorskip`) is not seen: the finding then
   reads as it does without the raising call, as every reading of this rule does
   (#22016).
@@ -106,8 +108,11 @@ bind:
   beside a raising call.
   A test of another function of the module is accepted when nothing that
   function names leads back to the owner and nothing on the way imports from
-  outside the standard library. A class and its methods are accepted on the same
-  terms, as RIPR-SPEC-0028 says (#22099). A method, a decorated owner (other than
+  outside the standard library, uses `global`, calls the result of a call or a
+  subscript, or uses a known way to look a name up at run time (`getattr`,
+  `globals()`, `module.__dict__`, `inspect`). A class and its methods are
+  accepted on the same terms, as RIPR-SPEC-0028 says (#22099). A method, a
+  decorated owner (other than
   `staticmethod` and `classmethod`), a `raises` block nested in the test's own
   `try` or `with`, a bare `raises`, and a call that raises for any other reason
   (`int("a")` above the line) keep the existing verdict.
@@ -773,7 +778,8 @@ text is display only and never feeds a decision:
   Fixtures
   `python_expected_raise_beside_value_weakly_exposed` and
   `python_expected_raise_beside_entered_control` and their honesty corpus
-  rows pin the pair end to end.
+  rows pin the pair end to end. `tests/python_raising_call_api.rs` runs every
+  `raises` form in a test class through the public API.
 
 - `analysis::language::python::handler_entry_tests` (#17965) covers the
   unentered handler and `else` clause, the entering-input controls, the

@@ -12,7 +12,7 @@ pub(crate) mod diagnostic_origin;
 mod diff;
 mod diff_scope_filter;
 #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
-pub(crate) mod disk_spelling;
+pub(crate) use ripr_contract::analysis::disk_spelling;
 mod executable_tests;
 mod extract;
 mod facts;
@@ -22,6 +22,9 @@ pub(crate) use facts::index_build_probe;
 pub(crate) use facts::{rust_source_raw_offset, rust_source_text};
 mod generated_rust_corpus;
 mod generator_header;
+// Raw `go list` record decoding. Crate-internal: no command reaches it yet,
+// and it is not part of the published library surface.
+pub(crate) mod go_list;
 pub(crate) use generated_rust_corpus::{
     absent_changed_rust_file_limitations, generated_rust_recovery,
 };
@@ -36,13 +39,16 @@ pub(crate) use input_facts::{
     publish_scoped_intake as publish_scoped_intake_facts, published as published_input_facts,
     with_input_facts_capture,
 };
+// Syntax-first Go package ownership from a selected snapshot. Crate-internal:
+// no command reaches it yet, and it is not part of the published library surface.
+pub(crate) mod go_package;
 pub(crate) mod language;
 pub(crate) mod language_outcome;
 mod linguist_attributes;
 mod name_letter;
 pub(crate) mod new_test_target;
 pub(crate) mod owner_opt_out;
-pub(crate) mod path_glob;
+pub(crate) use ripr_contract::analysis::path_glob;
 mod pipeline;
 pub(crate) use name_letter::{is_name_byte_at, is_name_letter, starts_value_name};
 pub(crate) mod python_env;
@@ -64,8 +70,11 @@ pub(crate) use pipeline::{
     DIFF_CHANGED_PYTHON_LINE_LIMIT_ENV, DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT_ENV,
     diff_changed_python_line_limit, diff_changed_typescript_line_limit,
 };
-pub(crate) use pipeline::{capture_disclosures, emit_disclosure, with_git_range_input};
+pub(crate) use pipeline::{
+    GitRangeScope, capture_disclosures, emit_disclosure, with_git_range_input,
+};
 pub(crate) use pipeline::{names_parsed_file_limitation, unsupported_diff_outcomes};
+pub(crate) use syntax::enable_process_assertion_readings;
 mod diff_intake_disclosure;
 pub(crate) mod evidence_only;
 /// Honest seam-count reports for repo-scope inventory progress (#8643).
@@ -93,7 +102,7 @@ pub(crate) mod seams;
 mod sort;
 #[cfg(test)]
 mod source_role_corpus;
-pub(crate) mod source_text;
+pub(crate) use ripr_contract::analysis::source_text;
 pub(crate) mod stale_raised_type_pin;
 mod submodule_worktree_note;
 pub(crate) mod summary;
@@ -104,7 +113,7 @@ mod trybuild_fixtures;
 pub(crate) mod verus;
 /// Process-wide real-parse counts behind the same opt-in trace (#17484), so a
 /// per-change test can budget parse work without judging wall time.
-pub(crate) mod work_counts;
+pub(crate) use ripr_contract::analysis::work_counts;
 pub(crate) use test_changes::{DiffTestChanges, diff_test_changes};
 pub(crate) mod test_grip_evidence;
 pub(crate) mod test_stub;
@@ -154,6 +163,7 @@ pub(crate) use diff::{
     untrack_artifacts_command, working_tree_has_tracked_changes,
     working_tree_has_uncommitted_changes, worktree_tracked_content_matches_commit,
 };
+pub(crate) use diff::{editor_next_step_for_unresolved_base, editor_next_step_outside_git};
 /// Shared RIPR-SPEC-0084 default-base authority and pinned analysis-range
 /// diff assembly (#4003): the one named owner for badge input base/diff,
 /// consumed by the analysis route and the xtask badge route alike. Neither
@@ -273,8 +283,11 @@ pub(crate) use workspace::is_regular_source_below_root;
 pub(crate) use workspace::is_test_surface;
 pub(crate) use workspace::is_test_surface_path;
 pub(crate) use workspace::path_enters_ignored_dir;
+#[cfg(test)]
+pub(crate) use workspace::resolve_workspace_root;
 pub(crate) use workspace::seeds_diff_probes;
 pub(crate) use workspace::seeds_repo_seams;
+pub(crate) use workspace::{ImplicitRootReason, resolve_project_root};
 pub(crate) use workspace::{UnlinkedPythonTests, discover_python_test_files};
 pub(crate) use workspace::{normalize_path, package_root, reverse_dependent_scope_expansion};
 
@@ -349,6 +362,15 @@ pub(crate) fn workspace_rust_files(root: &Path) -> Vec<PathBuf> {
 pub(crate) fn workspace_has_rust_source(root: &Path) -> bool {
     workspace::discover_readable_rust_files(root, &Default::default())
         .is_ok_and(|(files, unreadable)| !files.is_empty() || !unreadable.is_empty())
+}
+
+/// The Cargo project to name instead of `root` when `root` holds Rust sources
+/// inside a package but declares no manifest (#20825). Python and
+/// TypeScript subdirectories are analyzable where they are.
+pub(crate) fn rust_subdirectory_of_cargo_package(
+    root: &Path,
+) -> Option<workspace::EnclosingCargoPackage> {
+    workspace::enclosing_cargo_package(root).filter(|_| workspace_has_rust_source(root))
 }
 
 /// Why a ledger-supplied rerun anchor is not strictly root-relative, or `None`
@@ -1788,10 +1810,10 @@ pub(crate) mod git_candidate_execution;
 #[cfg(test)]
 mod git_candidate_entry_tests;
 
-pub(crate) mod input_boundary;
 #[cfg(test)]
 pub(crate) use pipeline::diff_pipeline_entry_count;
 #[cfg(test)]
 pub(crate) use pipeline::injected_adapter_panic;
+pub(crate) use ripr_contract::analysis::input_boundary;
 
 pub(crate) use workspace::cargo_input_identity;

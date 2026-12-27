@@ -13,6 +13,11 @@ tests = [
   "crates/ripr/src/analysis/language/python/raising_calls_tests.rs::a_test_of_another_function_is_read_when_it_stays_apart",
   "crates/ripr/src/analysis/language/python/raising_calls_tests.rs::an_unorderable_argument_that_is_not_expected_to_raise_keeps_credit",
   "crates/ripr/src/analysis/language/python/raising_calls_tests.rs::only_mixed_kinds_raise_when_ordered",
+  "crates/ripr/tests/python_raising_call_api.rs::a_call_that_raises_at_the_guard_gives_no_credit",
+  "crates/ripr/tests/python_raising_call_api.rs::a_function_also_handed_to_other_code_keeps_credit",
+  "crates/ripr/tests/python_raising_call_api.rs::a_raises_call_in_a_file_no_rule_reads_keeps_credit",
+  "crates/ripr/tests/python_raising_call_api.rs::a_caller_of_the_function_in_another_test_file_keeps_credit",
+  "crates/ripr/src/analysis/language/python/raising_calls_tests.rs::a_function_that_leads_to_the_owner_keeps_credit_as_a_value",
 ]
 fixtures = [
   "fixtures/python_expected_raise_beside_value_weakly_exposed",

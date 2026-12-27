@@ -14,13 +14,23 @@ use std::path::Path;
 /// Classify the line of `owner` that holds `7` (the edit of `6`) against the
 /// indented test `body`.
 fn classify(owner: &str, body: &str) -> Result<ExposureClass, String> {
+    classify_importing("size_of, other", owner, body)
+}
+
+fn classify_importing(names: &str, owner: &str, body: &str) -> Result<ExposureClass, String> {
     let index = owner
         .lines()
         .position(|line| line.contains('7'))
         .ok_or("owner has the edited line")?;
     let new_line = owner.lines().nth(index).ok_or("line")?;
-    let test =
-        format!("import pytest\nfrom src.m import size_of, other\n\n\ndef test_f():\n{body}");
+    let head = format!("import pytest\nfrom src.m import {names}\n\n\n");
+    let test = if body.contains("self.") {
+        format!("{head}class TestF:\n    def test_f(self):\n{body}")
+            .replace("\n    ", "\n        ")
+            .replace("\n        def test_f", "\n    def test_f")
+    } else {
+        format!("{head}def test_f():\n{body}")
+    };
     let owners = extract_owners(Path::new("src/m.py"), owner);
     let tests = extract_tests(Path::new("tests/test_m.py"), &test);
     classify_change_with_context(
@@ -52,6 +62,8 @@ fn a_call_whose_guard_comparison_raises_does_not_run_the_arm() -> Result<(), Str
         "    with pytest.raises(TypeError):\n        size_of(None, 5)\n",
         "    with pytest.raises(TypeError):\n        size_of(4, None)\n",
         "    pytest.raises(TypeError, size_of, 'a', 5)\n",
+        "    self.assertRaises(TypeError, size_of, 'a', 5)\n",
+        "    self.assertRaisesRegex(TypeError, 'not supported', size_of, 'a', 5)\n",
     ] {
         let body = format!("{raising}    assert size_of(4, 5) == 4\n");
         assert_class(GUARDED, &body, ExposureClass::WeaklyExposed)?;
@@ -185,6 +197,7 @@ fn a_raising_call_beside_an_unread_path_keeps_credit() -> Result<(), String> {
         "\n\ndef test_larger():\n    assert size_of(9, 5)\n",
         "\n\ndef test_larger():\n    pytest.raises(ValueError, size_of, 9, 5)\n",
         "\n\ndef test_larger():\n    [pytest.raises(ValueError, size_of, 9, 5)]\n",
+        "    self.assertRaisesRegex(TypeError, size_of, other, 9)\n",
         "\n\ndef test_larger():\n    pytest.raises(TypeError, other, 'size_of')\n    [pytest.raises(ValueError, size_of, 9, 5)]\n",
         "    assert size_of(4, 5) == 4\n\n\ndef larger(size):\n    return size_of(size, 5)\n\n\ndef test_larger():\n    assert larger(9) == 7\n",
     ] {
@@ -275,8 +288,85 @@ fn a_test_of_another_function_is_read_when_it_stays_apart() -> Result<(), String
             "def other(size):\n    return globals()['size_' + 'of'](size, 5)\n",
             ExposureClass::Exposed,
         ),
+        (
+            "def other(size):\n    return sys.modules[__name__].__dict__['size_' + 'of'](size, 5)\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "def other(size):\n    return core.__dict__['size_' + 'of'](size, 5)\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "def other(size):\n    return operator.attrgetter('size_' + 'of')(core)(size, 5)\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "def other(size):\n    return operator.methodcaller('size_' + 'of', size, 5)(core)\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "def other(size):\n    return dict(inspect.getmembers(core))['size_' + 'of'](size, 5)\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "def other(size):\n    return runpy.run_path(__file__)['size_' + 'of'](size, 5)\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "def other(size):\n    return sys._getframe().f_globals['size_' + 'of'](size, 5)\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "def other(size):\n    return __builtins__['ev' + 'al']('size_' + 'of(size, 5)')\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "def other(size):\n    return logging.config.BaseConfigurator({}).resolve('m.size_' + 'of')(size, 5)\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "def other(size):\n    call = pydoc.locate('m.size_' + 'of')\n    return call(size, 5)\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "def other(size):\n    return size - len(other.__name__) + 3\n",
+            ExposureClass::WeaklyExposed,
+        ),
     ] {
         assert_class(&format!("{GUARDED}\n\n{other}"), body, class)?;
+    }
+    Ok(())
+}
+
+/// A function that calls the changed one is another way to it wherever a test
+/// hands it on, not only where a test calls it.
+#[test]
+fn a_function_that_leads_to_the_owner_keeps_credit_as_a_value() -> Result<(), String> {
+    let owner = format!(
+        "\"\"\"size_of keeps to LIMIT.\"\"\"\n__all__ = ['size_of', 'other', 'LIMIT']\n\n\n{GUARDED}\n\ndef other(size):\n    return size_of(size, 5)\n\n\ndef run(step, size):\n    return step(size)\n\n\nLIMIT = 4\n"
+    );
+    let raises = "    with pytest.raises(TypeError):\n        size_of('a', 5)\n";
+    for (more, class) in [
+        ("assert run(other, 9) == 7", ExposureClass::Exposed),
+        (
+            "assert run(step=other, size=9) == 7",
+            ExposureClass::Exposed,
+        ),
+        (
+            "steps = [other]\n    assert steps[0](9) == 7",
+            ExposureClass::Exposed,
+        ),
+        (
+            "assert list(map(other, [9])) == [7]",
+            ExposureClass::Exposed,
+        ),
+        ("assert run(abs, 9) == 9", ExposureClass::WeaklyExposed),
+        ("assert LIMIT == 4", ExposureClass::WeaklyExposed),
+    ] {
+        let body =
+            format!("{raises}    assert size_of(4, 5) == 4\n\n\ndef test_run():\n    {more}\n");
+        let class_of = classify_importing("size_of, other, run, LIMIT", &owner, &body)?;
+        assert_eq!(class_of, class, "{more}");
     }
     Ok(())
 }
