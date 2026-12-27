@@ -3896,6 +3896,8 @@ spec = "docs/specs/RIPR-SPEC-0026-language-adapter-contract.md"
 tests = [
   "crates/ripr/tests/generator_header_skip.rs::generator_headed_typescript_and_python_files_have_no_finding_and_are_named",
   "crates/ripr/tests/generator_header_skip.rs::a_header_that_does_not_claim_generation_keeps_the_file_analyzed",
+  "crates/ripr/tests/generator_header_skip.rs::a_migration_that_django_generated_has_no_finding_and_is_named",
+  "crates/ripr/src/analysis/generator_header/django_migration_tests.rs",
   "crates/ripr/src/analysis/generator_header_tests.rs::generator_markers_in_comments_are_headers",
   "crates/ripr/src/analysis/generator_header_tests.rs::code_lines_and_partial_markers_are_not_headers",
   "crates/ripr/src/analysis/generator_header_tests.rs::only_the_first_five_lines_are_read",
@@ -3973,6 +3975,7 @@ fixtures = [
 ]
 code = [
   "crates/ripr/src/analysis/generator_header.rs",
+  "crates/ripr/src/analysis/generator_header/django_migration.rs",
   "crates/ripr/Cargo.toml",
   "crates/ripr/src/config.rs",
   "crates/ripr-contract/src/config/typescript.rs",
@@ -12218,6 +12221,7 @@ tests = [
   "crates/ripr/src/output/human/tests.rs::bounded_human_output_speaks_plain_language_only",
   "crates/ripr/src/output/human/triage/tests.rs::start_here_prefers_exposed_production_over_unknown_test_file",
   "crates/ripr/src/output/human/triage/tests.rs::start_here_prefers_weak_production_over_unknown_test_file",
+  "crates/ripr/src/output/human/triage/tests.rs::start_here_prefers_a_limited_weak_finding_over_an_unclassified_change",
   "crates/ripr/src/output/human/triage/tests.rs::start_here_breaks_an_evidence_tie_by_class_before_path",
   "crates/ripr/src/output/human/triage/tests.rs::start_here_keeps_static_limited_when_all_probes_are_unknown",
   "crates/ripr/src/output/human/triage/tests.rs::start_here_does_not_demote_production_unknown_below_test_decisive",
@@ -14007,6 +14011,10 @@ tests = [
   "crates/ripr/src/analysis/classify/helper_transfer/method_hop_tests.rs",
   "crates/ripr/src/analysis/classify/argument_fold/parse_helper.rs::tests",
   "crates/ripr/src/analysis/language/rust/tests.rs::diff_analysis_evaluates_exact_boundary_from_test_inputs",
+  "crates/ripr/tests/guarded_disjunction_boundary.rs::an_input_at_the_boundary_of_an_unchanged_operand_is_not_exposed",
+  "crates/ripr/tests/guarded_disjunction_boundary.rs::an_input_at_the_changed_operand_boundary_stays_exposed",
+  "crates/ripr/tests/guarded_disjunction_boundary.rs::an_input_at_which_the_swapped_operand_agrees_is_not_exposed",
+  "crates/ripr/tests/guarded_disjunction_boundary.rs::an_input_that_separates_the_swapped_operand_stays_exposed",
 ]
 fixtures = [
   "fixtures/rust_multi_site_helper_reach",
@@ -20506,6 +20514,7 @@ name = "Rust mock call-count side flip"
 spec = "docs/specs/RIPR-SPEC-0305-rust-mock-call-count-side-flip.md"
 tests = [
   "crates/ripr/src/analysis/classifier/evidence/side_flip/mock_count/tests.rs::the_corpus_shape_reads_and_counts",
+  "crates/ripr/tests/verdict_binding_controls.rs::a_mock_count_exposes_a_guard_only_when_called_on_both_sides_of_its_edge",
   "crates/ripr/src/analysis/classifier/evidence/side_flip/mock_count/tests.rs::other_owner_shapes_the_rule_reads",
   "crates/ripr/src/analysis/classifier/evidence/side_flip/mock_count/tests.rs::other_test_shapes_the_rule_counts",
   "crates/ripr/src/analysis/classifier/evidence/side_flip/mock_count/tests.rs::tests_the_count_cannot_vouch_for_are_not_counted",
@@ -20973,6 +20982,11 @@ tests = [
   "crates/ripr/tests/typescript_wrapped_constructor_receiver.rs::a_construction_passed_through_a_wrapper_does_not_expose_the_owner",
   "crates/ripr/tests/typescript_wrapped_constructor_receiver.rs::a_direct_construction_still_exposes_the_owner",
   "fixtures/typescript_effect_owner_result_local_alias",
+  "crates/ripr/src/analysis/language/typescript/tests/method_result_side_channel_tests.rs::local_holding_a_method_call_result_does_not_confirm_the_side_channel",
+  "crates/ripr/src/analysis/language/typescript/tests/method_result_side_channel_tests.rs::bound_method_result_reads_like_the_inline_method_call",
+  "crates/ripr/src/analysis/language/typescript/tests/method_result_side_channel_tests.rs::side_channel_observers_keep_their_credit",
+  "crates/ripr/src/analysis/language/typescript/tests/method_result_side_channel_tests.rs::a_field_read_off_the_method_result_keeps_its_credit",
+  "fixtures/typescript_effect_method_result_local",
   "crates/ripr/tests/typescript_effect_owner_result_alias.rs::a_value_built_only_from_the_owner_call_does_not_observe_its_side_effect",
   "crates/ripr/tests/typescript_effect_owner_result_alias.rs::a_value_the_effect_target_also_feeds_still_observes_the_changed_effect",
   "fixtures/typescript_effect_owner_result_derived_values",

@@ -943,8 +943,9 @@ wrong credits.
      where nothing else can supply the name. The workspace must declare it
      exactly once, as a non-generic unit struct (`struct Unit;`), and in the
      test's own file. Every other spelling of the name in the workspace must
-     be an `impl` header, a method call (`Unit.f(..)`) or a `let`
-     initializer (`= Unit;`). No workspace `macro_rules!` matcher may take an
+     be an `impl` header, a method call (`Unit.f(..)`), a `let`
+     initializer (`= Unit;`) or a path that the parser reads as a type or
+     an expression (`u: &Unit`, `run(Unit)`, #21430). No workspace `macro_rules!` matcher may take an
      `ident` or `tt` fragment, no file that defines a macro may spell the
      name (one `struct Unit;` in a macro body declares a type per
      invocation), every workspace glob import must be a `crate`,
@@ -1801,7 +1802,14 @@ snapshot; a strong related oracle never substitutes for a missing premise.
    A bounded read-only `cargo metadata --offline --locked --format-version 1`
    dependency receipt must resolve the owning package's nonoptional regular
    extern binding `anyhow` to that exact package ID; spelling or a manifest
-   version requirement alone is insufficient. Before this query, capture both
+   version requirement alone is insufficient. When Cargo itself refuses that
+   query with an exit code, repeat it once with `--filter-platform` and the
+   host triple `cargo -vV` reports: offline metadata for every platform needs
+   locked packages that a build on this host never downloads. The filter drops
+   only edges and packages no host build uses. A conditional declaration of the
+   dependency stays listed and stays refused, and the lockfile, checksum and
+   resolved-edge checks are the same. When no host answer exists, the first
+   refusal stands. Before the first query, capture both
    legacy `config` and `config.toml` at every `.cargo` directory from the query
    working directory through its filesystem ancestors, plus both files in the
    effective `CARGO_HOME` (or Cargo's default home). Use Cargo's canonical
@@ -4641,11 +4649,16 @@ hand-written function with the same tails does.
   Rust file, or more than 200,000 walked entries, leaves it incomplete, so
   the exception degrades to the conservative refusal on such checkouts
   rather than crediting from a partial inventory. A symlink is inert for the
-  inventory only when it links a directory whose canonical path lies inside
-  the root, outside any `.git`, and no listed manifest directory or Rust file
-  lies at or below it (#17451: ripgrep's `HomebrewFormula -> pkg/brew`). A
-  file link is never inert, because its own name decides what Cargo reads
-  through it (`sub/Cargo.toml -> ../tmpl/sub.toml` is a manifest). A declared `[lib] path` whose `..` steps
+  inventory only when its canonical target lies inside the root, outside any
+  `.git`, and one of two holds. It links a directory, and no listed manifest
+  directory or Rust file lies at or below it (#17451: ripgrep's
+  `HomebrewFormula -> pkg/brew`). Or it links a regular file, and neither the
+  link nor the target is named `Cargo.toml` or `*.rs`, ASCII case ignored
+  (#20685: rust-url's `url/LICENSE-MIT -> ../LICENSE-MIT`). The names matter
+  because a file link's own name decides what Cargo reads through it
+  (`sub/Cargo.toml -> ../tmpl/sub.toml` is a manifest). The same kind of file
+  link does not stop the reading of a workspace member outside the index,
+  which decides whether that member may compile an indexed file. A declared `[lib] path` whose `..` steps
   back out of a symlink leaves the library-root inventory incomplete, since
   its lexical spelling would name another file than the one Cargo opens. A composition (`#[path]`, `include!`)
   of a withheld binary from any admitted file, nested packages included,
@@ -5848,7 +5861,19 @@ absolute path is not read, and more than 256 distinct member directories
 leaves the root ineligible. `workspace.exclude` is not applied here. This check only decides whether
 the metadata process runs. Offline locked Cargo metadata must resolve one canonical package
 and the importing package's unique package edge with matching normal/dev contexts. Optional, renamed,
-conditional, path/git/alternate-registry and ambiguous edges refuse. This uses
+conditional, path/git/alternate-registry and ambiguous edges refuse.
+
+Offline Cargo refuses that resolved graph whenever any locked package was never
+downloaded: in a fresh clone, in a CI job that only runs ripr, and after a build,
+which skips packages for other platforms. When it exits with a code, the edge is
+established from `cargo metadata --no-deps` (the same offline, locked and bounded
+process) and the workspace lockfile instead, and only for `serde_json`. The
+lockfile must hold exactly one `serde_json`, at an audited version, source and
+checksum. Every workspace member must have exactly one sourceless lock entry
+with its name and version, that entry must name each dependency the member
+declares, and each crates.io requirement must admit a locked version; otherwise
+Cargo would have to change the lock, and the receipt is refused. The importing
+package's declaration keeps every refusal above. This uses
 rule 7a's existing bounded metadata process and strict configuration snapshot;
 ambient registry and ancestor/nested source replacements refuse. Windows environment names are canonicalized before registry/home checks. Manifest/config/
 lock identity is checked once per importing file per analysis and rechecked by
@@ -6260,6 +6285,32 @@ field through a verified setter before reading it does not. Any other shape
 (no `before`, a different path or field list, a spread, every field changed,
 a non-literal) keeps today's reading. The rule only downgrades and is not a
 runtime claim.
+
+When the one changed field (#21142) is written `value.unwrap_or(K)` and only the literal
+`K` changed, an `assert_eq!` that reads that field and expects a literal equal
+to neither `K` does not confirm the change. The field held the expected value on
+the old version, so the default was not used and both versions return it. This
+holds however the input was built, and also when the changed field is on a line
+of its own. An assertion that expects the old or the new default keeps the
+credit.
+
+The tests are `crates/ripr/tests/untaken_field_default.rs`.
+
+### A bare import of a sibling module is the crate's own path (#21161)
+
+The same-name import gate refuses a name that a test's file imports from a path
+outside the crate. In a file under `src/`, a top-level `use enc::f;` whose first
+segment is a module declared at the top level of the same file (`mod enc;`) is
+read as `use self::enc::f;`, which is the same path. So tests in `lib.rs` that
+reach the function through `mod enc; pub use enc::f;` earn the credit the
+`self::` spelling earns. The pin on a bare call follows the same path into the
+child module, unless the file also imports from `::enc` or the crate root has a
+second module of that name. The other identity checks are unchanged: a same-named
+item of another module earns nothing. A file outside `src/` keeps the refusal,
+because `mod common; use common::f;` in `tests/it.rs` names the test crate's own
+item.
+
+The tests are `crates/ripr/tests/sibling_module_import.rs`.
 
 ### A returned bare comparison is read at its boundary (#9094)
 
@@ -6675,3 +6726,34 @@ so it reads as an always-failing statement (#19186) and is not credited.
 This rule only withholds credit. Reading a guard ripr could decide on
 literals (`if over(5)`, where both versions answer `false`) is not part of
 it. The tests are `crates/ripr/tests/predicate_assert_run_context.rs`.
+
+### Constant and static receivers (#20378)
+
+`CROCKFORD.encode(4)` calls `Encoding::encode` when `CROCKFORD` is a `const`
+or `static` whose written type is `Encoding`. ripr reads that type from the
+item, the same way it reads a `let` with a written type, for both questions
+it asks: does the test call the owner, and does the assertion compare the
+owner's own result.
+
+The item must be in the test's own file. The test may name it directly
+(through `use super::*` or `use super::CROCKFORD`), by a `self::`, `super::`
+or `crate::` path, or through `let e = CROCKFORD;`. The reading is refused,
+and the finding stays as it was, when:
+
+- the test binds the name itself, has its own `use` or glob, or calls a macro
+  ripr does not know, since each can put another item behind the name;
+- the module has the name twice, or has an item macro call that could define
+  it, or the item carries an attribute such as `#[cfg]`;
+- the written type is generic or a path, or the type's name means something
+  else in the test module than in the item's module.
+
+The receiver's fields are inputs, so an item can hide a change. With
+`shift: 0`, `data + self.shift` and `data - self.shift` agree, and the test
+passes on both. ripr evaluates the old and new owner with the item's value
+and gives no credit when they agree. When it cannot read the value and the
+changed owner reads `self`, it gives no credit either. The same holds when it
+cannot evaluate the owner, as with `format!("{}", data + self.shift)`. A test
+that contains `mut` is treated as an unread value, because the copy may be
+changed first, and so is a local the test binds more than once.
+
+The tests are `crates/ripr/tests/item_receiver_pin.rs`.

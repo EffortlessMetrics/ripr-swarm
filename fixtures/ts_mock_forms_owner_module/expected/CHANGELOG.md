@@ -534,3 +534,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — ts_mock_forms_owner_module (44)
+
+Reason:
+RIPR-SPEC-0319: the mocked_module text no longer claims the changed code is mocked (#21410)
+
+Command:
+`cargo xtask goldens bless ts_mock_forms_owner_module --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

@@ -264,6 +264,21 @@ pub(in crate::analysis::language::python) fn body_passes_a_call_result(
 pub(in crate::analysis::language::python) fn exception_body_statements(
     assertion: &PythonAssertion,
 ) -> Option<Vec<Stmt>> {
+    body_statements(assertion, false)
+}
+
+/// [`exception_body_statements`] for a body whose recorded text lost the
+/// first line's indentation (`check_retries(-1)` then `        Config(..)`):
+/// the first line takes the second's indentation. Only the repair card's
+/// description of the body reads this (#20225); credit keeps the strict
+/// reading.
+pub(in crate::analysis::language::python) fn exception_body_statements_reindented(
+    assertion: &PythonAssertion,
+) -> Option<Vec<Stmt>> {
+    body_statements(assertion, true)
+}
+
+fn body_statements(assertion: &PythonAssertion, reindent_first: bool) -> Option<Vec<Stmt>> {
     let gate_text = assertion.gate_text.as_str();
     let rest = gate_text
         .strip_prefix(assertion.text.as_str())?
@@ -287,7 +302,20 @@ pub(in crate::analysis::language::python) fn exception_body_statements(
     };
     // The body keeps its own relative indentation; one more level under a
     // header makes it a parseable suite whatever its base indent.
-    let suite: String = rest.lines().map(|line| format!(" {line}\n")).collect();
+    let indent = rest
+        .lines()
+        .nth(1)
+        .filter(|_| reindent_first)
+        .and_then(|line| line.get(..line.len() - line.trim_start().len()))
+        .unwrap_or("");
+    let suite: String = rest
+        .lines()
+        .enumerate()
+        .map(|(index, line)| {
+            let lead = if index == 0 { indent } else { "" };
+            format!(" {lead}{line}\n")
+        })
+        .collect();
     let Ok(Mod::Module(module)) =
         parse_module_result(Path::new("<exception-body>"), &format!("if 1:\n{suite}"))
     else {

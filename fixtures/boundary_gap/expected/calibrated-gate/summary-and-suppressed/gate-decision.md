@@ -20,7 +20,7 @@ Advisory: 1
 
 ## Suppressed
 
-- src/pricing.rs:89 weakly_gripped — configured-hidden or suppressed candidate preserved as `severity_off`
+- src/pricing.rs:89 weakly_gripped — changed gap switched off by severity settings in ripr.toml; kept visible as suppressed, not resolved
 
 ## Limits
 
