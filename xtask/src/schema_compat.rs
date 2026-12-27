@@ -200,7 +200,10 @@ fn contains_reference(schema: &Value) -> bool {
         return true;
     }
     object.iter().any(|(key, value)| match key.as_str() {
-        "$defs" | "definitions" | "properties" | "patternProperties" | "dependentSchemas" => value
+        // Draft-07 `dependencies` values are either arrays of property names
+        // (instance data) or schemas. `contains_reference` ignores the arrays.
+        "$defs" | "definitions" | "properties" | "patternProperties" | "dependentSchemas"
+        | "dependencies" => value
             .as_object()
             .is_some_and(|children| children.values().any(contains_reference)),
         "items"
@@ -1206,6 +1209,77 @@ mod tests {
         ));
     }
 
+    /// Inventory the schema positions across the draft-07 and 2020-12 inputs
+    /// this compatibility gate accepts. Array-form `dependencies` and
+    /// `dependentRequired` are property-name data, not schemas.
+    #[test]
+    fn reference_scan_covers_draft_schema_positions() -> Result<(), String> {
+        let reference = json!({"$ref":"#/definitions/missing"});
+        for keyword in [
+            "items",
+            "additionalItems",
+            "contains",
+            "additionalProperties",
+            "unevaluatedItems",
+            "unevaluatedProperties",
+            "propertyNames",
+            "if",
+            "then",
+            "else",
+            "not",
+            "contentSchema",
+        ] {
+            let schema = json!({keyword: reference.clone()});
+            if !contains_reference(&schema) {
+                return Err(format!("reference scan missed schema keyword {keyword}"));
+            }
+        }
+        for keyword in ["allOf", "anyOf", "oneOf", "prefixItems"] {
+            let schema = json!({keyword: [reference.clone()]});
+            if !contains_reference(&schema) {
+                return Err(format!(
+                    "reference scan missed schema-list keyword {keyword}"
+                ));
+            }
+        }
+        for keyword in [
+            "$defs",
+            "definitions",
+            "properties",
+            "patternProperties",
+            "dependentSchemas",
+            "dependencies",
+        ] {
+            let schema = json!({keyword: {"x": reference.clone()}});
+            if !contains_reference(&schema) {
+                return Err(format!(
+                    "reference scan missed schema-map keyword {keyword}"
+                ));
+            }
+        }
+        let draft07_items = json!({"items":[reference]});
+        if !contains_reference(&draft07_items) {
+            return Err("reference scan missed draft-07 array-form items".into());
+        }
+
+        for data in [
+            json!({"const":{"$ref":"instance data"}}),
+            json!({"enum":[{"$ref":"instance data"}]}),
+            json!({"default":{"$ref":"instance data"}}),
+            json!({"examples":[{"$ref":"instance data"}]}),
+            json!({"properties":{"$ref":{"type":"string"}}}),
+            json!({"dependencies":{"x":["$ref"]}}),
+            json!({"dependentRequired":{"x":["$ref"]}}),
+        ] {
+            if contains_reference(&data) {
+                return Err(format!(
+                    "reference scan treated instance data as a schema: {data}"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// A retained arm does not prove a new `anyOf` sibling safe when that
     /// sibling contains a reference: resolution can fail before the retained
     /// arm is reached, so the checker fails closed instead.
@@ -1230,6 +1304,7 @@ mod tests {
         for added_arm in [
             json!({"properties":{"x":{"$ref":"#/$defs/missing"}}}),
             json!({"contentSchema":{"$ref":"#/$defs/missing"}}),
+            json!({"dependencies":{"x":{"$ref":"#/$defs/missing"}}}),
         ] {
             let nested = json!({"anyOf":[{"type":"string"},added_arm]});
             if !matches!(assess(&old, &nested), Compat::Violations(_)) {
@@ -1245,6 +1320,8 @@ mod tests {
         for arm in [
             json!({"const":{"$ref":"instance data, not a schema"}}),
             json!({"properties":{"$ref":{"type":"string"}}}),
+            json!({"dependencies":{"x":["$ref"]}}),
+            json!({"dependencies":{"x":false}}),
         ] {
             let candidate = json!({"anyOf":[object.clone(),arm]});
             if !matches!(

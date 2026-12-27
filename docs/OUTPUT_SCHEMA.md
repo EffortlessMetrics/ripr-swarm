@@ -246,7 +246,11 @@ accepted by the gate. That predicate supports literal `const` values, string
 `required` lists of distinct names. It also accepts nonnegative integer
 `minItems` and `maxItems` bounds and recursively checks schemas under `items`
 and `properties`, up to 32 levels. References, combinators and other keywords
-fall outside this proof. The compatibility tests
+fall outside this proof. The ordinary retained-`anyOf` widening proof also
+fails closed when an added sibling contains a schema-position reference, since
+reference resolution can fail before the retained arm is reached; the scan
+includes draft-07 `dependencies` object and boolean schemas while treating
+array dependency lists as instance data. The compatibility tests
 `added_any_of_preserves_a_repeated_scalar_guard_only` and
 `published_check_root_widening_does_not_admit_overlapping_cache_receipts`
 cover this implication and an enclosing exclusive alternative.
