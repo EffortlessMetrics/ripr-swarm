@@ -38,7 +38,7 @@ use sha2::{Digest, Sha256};
 /// rendering additionally substitutes the install version, the pin
 /// first line, and artifact paths, which the `generated_workflow_*` and
 /// `install_version_*` tests pin at the rendered level.
-const TEMPLATE_SHA256: &str = "20760566a4e6e674749b3e2c219fd976d6c737b33426cc0054741dfe2ca2731a";
+const TEMPLATE_SHA256: &str = "5b05920bdf6f9121a0399647a82c607e45985b0de6f9689a02acc9d984bfb995";
 
 #[test]
 fn template_matches_the_pinned_bytes() {

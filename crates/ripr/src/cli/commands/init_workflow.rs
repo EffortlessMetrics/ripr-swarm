@@ -44,6 +44,7 @@ env:
   RIPR_GATE_BASELINE: ${{ vars.RIPR_GATE_BASELINE || '' }}
   RIPR_PILOT_TIMEOUT_MS: ${{ vars.RIPR_PILOT_TIMEOUT_MS || '' }} # optional positive milliseconds; empty keeps the pilot's default deadline
   RIPR_COMMENT_MODE: ${{ vars.RIPR_COMMENT_MODE || 'off' }} # off, plan or inline
+  RIPR_SUPPRESSION_POLICY: ${{ vars.RIPR_SUPPRESSION_POLICY || '' }} # optional override; when empty, ci-packet applies [suppressions] path from ripr.toml when that file exists
   RIPR_SUMMARY_COMMENT: ${{ vars.RIPR_SUMMARY_COMMENT || 'true' }} # "false" turns off the one summary comment on the pull request
 
 defaults:
