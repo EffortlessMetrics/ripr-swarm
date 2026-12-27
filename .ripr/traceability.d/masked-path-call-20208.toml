@@ -1,0 +1,7 @@
+# A masked path call reads like the masked imported call (#20208).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/masked_wrapper_operand.rs::a_masked_path_call_reads_like_the_imported_call",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/operand_change/tests.rs::a_path_call_is_read_like_the_bare_call",
+]

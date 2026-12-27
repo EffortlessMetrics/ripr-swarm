@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_unrecognized_runner.rs|Command::new|1|typescript-preview|#16962: integration test runs the worktree-built ripr binary against isolated temp TypeScript workspaces to prove an unrecognised test runner makes an empty relation set static_unknown while a recognised runner keeps no_static_path; no shell, network, or user-repository mutation.

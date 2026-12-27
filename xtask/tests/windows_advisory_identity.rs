@@ -274,19 +274,21 @@ fn invoke_with_build(
     fs::write(root.0.join("build.log"), build_log).map_err(|e| e.to_string())?;
     fs::write(root.0.join("build.status"), build_status).map_err(|e| e.to_string())?;
     xtask_bin::output(|command| {
+        // Keep the diagnostic inside its 240-character budget even below a long reader temp path.
         command
+            .current_dir(&root.0)
             .arg("windows-advisory-summary")
             .arg("--run1")
-            .arg(root.0.join("run1.log"))
+            .arg("run1.log")
             .arg("--run1-status")
-            .arg(root.0.join("run1.status"))
+            .arg("run1.status")
             .arg("--run2")
-            .arg(root.0.join("run2.log"))
+            .arg("run2.log")
             .arg("--run2-status")
-            .arg(root.0.join("run2.status"))
+            .arg("run2.status")
             .arg("--expected-targets")
-            .arg(root.0.join("build.log"))
-            .arg(root.0.join("build.status"));
+            .arg("build.log")
+            .arg("build.status");
     })
     .map_err(|error| format!("launch summarizer: {error}"))
 }

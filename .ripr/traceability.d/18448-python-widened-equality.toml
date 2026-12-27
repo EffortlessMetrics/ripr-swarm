@@ -1,0 +1,13 @@
+[[extend]]
+id = "RIPR-SPEC-0028"
+code = ["crates/ripr/src/analysis/language/python/boundary/predicate_edit/equality_order.rs"]
+tests = [
+  "crates/ripr/src/analysis/language/python/boundary/predicate_edit/equality_order/tests.rs::formatted_returns_compare_the_actual_fields_and_their_types",
+  "crates/ripr/src/analysis/language/python/classify/tests.rs::widening_equality_requires_a_distinguishing_return_assertion",
+  "crates/ripr/src/analysis/language/python/classify/tests.rs::a_widened_equality_checks_the_other_assertions_and_the_missing_input",
+]
+fixtures = ["fixtures/python_widened_equality_boundary", "fixtures/python_widened_equality_changed_return"]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = ["fixtures/python_widened_equality_boundary", "fixtures/python_widened_equality_changed_return"]

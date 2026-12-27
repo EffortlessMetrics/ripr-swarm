@@ -21,7 +21,7 @@ impl TempRepo {
     fn create(lib: &str, diff: &str) -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
-            "ripr-local-macro-{}-{}",
+            "ripr-local-macro-limit-{}-{}",
             std::process::id(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));

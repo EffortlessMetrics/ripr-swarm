@@ -1,0 +1,20 @@
+{
+  "id": "python_guard_and_before_call_true_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_guard_and_before_call_true_control",
+  "vector": "true_operand_ahead_of_a_call_in_an_and_guard_keeps_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+# Repair refusal on a package with no tests names the stub route (#15279 item 2).
+[[extend]]
+id = "RIPR-SPEC-0011"
+tests = [
+  "crates/ripr/tests/task_first_facade/no_tests_layout_stub_route.rs::repair_on_a_package_without_tests_names_the_stub_route_that_works",
+]

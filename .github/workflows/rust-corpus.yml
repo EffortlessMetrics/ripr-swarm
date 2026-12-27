@@ -28,6 +28,7 @@ concurrency:
 
 jobs:
   corpus:
+    if: github.repository == 'EffortlessMetrics/ripr-swarm'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
