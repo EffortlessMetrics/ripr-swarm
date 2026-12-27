@@ -4,7 +4,7 @@ use std::path::Path;
 
 #[test]
 fn one_module_read_serves_every_changed_line() -> Result<(), String> {
-    let source = "class A:\n    def __init__(self, x):\n        self.x = x\n\n\nclass B:\n    def __init__(self, y):\n        self.y = y\n\n\nclass C:\n    pass\n";
+    let source = "class First:\n    def __init__(self, x):\n        self.x = x\n\n\nclass Second:\n    def __init__(self, y):\n        self.y = y\n\n\nclass Third:\n    pass\n";
     let file = Path::new("src/bank.py");
     let reads = || CONSTRUCTOR_READS.with(std::cell::Cell::get);
     let line = |source: &str, class: &str| {
@@ -12,13 +12,13 @@ fn one_module_read_serves_every_changed_line() -> Result<(), String> {
     };
     let start = reads();
     for _ in 0..8 {
-        assert_eq!(line(source, "A"), Some(2));
-        assert_eq!(line(source, "B"), Some(7));
-        assert_eq!(line(source, "C"), None);
+        assert_eq!(line(source, "First"), Some(2));
+        assert_eq!(line(source, "Second"), Some(7));
+        assert_eq!(line(source, "Third"), None);
     }
     assert_eq!(reads() - start, 1);
     // Another text of the same file is read again.
-    assert_eq!(line(&format!("\n{source}"), "A"), Some(3));
+    assert_eq!(line(&format!("\n{source}"), "First"), Some(3));
     assert_eq!(reads() - start, 2);
     Ok(())
 }
