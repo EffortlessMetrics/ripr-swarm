@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_table_forms.rs|Command::new|1|typescript-preview|#21890: integration test runs the worktree-built ripr binary against isolated temporary TypeScript workspaces to read the class of an edit tested by a table; no shell, network, or user-repository mutation.
