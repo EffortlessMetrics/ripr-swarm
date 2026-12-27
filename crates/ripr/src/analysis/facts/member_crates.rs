@@ -1221,11 +1221,10 @@ impl MemberCrates {
             if manifest.get("lib").is_some_and(|lib| {
                 lib.get("proc-macro").is_some() || lib.get("proc_macro").is_some()
             }) || chain.iter().any(|directory| {
-                ["config.toml", "config"].iter().any(|name| {
-                    crate::analysis::committed_source::exists_at(
-                        &directory.join(".cargo").join(name),
-                    )
-                })
+                use crate::analysis::committed_source::exists_at;
+                ["config.toml", "config"]
+                    .iter()
+                    .any(|name| exists_at(&directory.join(".cargo").join(name)))
             }) {
                 return false;
             }
@@ -1631,10 +1630,7 @@ impl MemberCrates {
         for directory in chain.iter().skip(package_index) {
             for name in ["config", "config.toml"] {
                 let config = directory.join(".cargo").join(name);
-                if crate::analysis::committed_source::absent_at_head(&config) {
-                    continue;
-                }
-                match std::fs::symlink_metadata(config) {
+                match crate::analysis::committed_source::entry_kind_at(&config) {
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                     _ => return None,
                 }

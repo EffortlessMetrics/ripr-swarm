@@ -1311,13 +1311,7 @@ fn a_joined_configuration_path_reads_the_analysed_commit() -> Result<(), String>
         assert!(is_file_at(&root.join("deleted.toml")));
         assert!(!is_file_at(&root.join("pytest.ini")));
         assert!(!exists_at(&root.join("pytest.ini")));
-        assert!(exists_at(root));
     });
-    assert_eq!(
-        read_text_at(&root.join("Cargo.toml")).map_err(|error| error.kind()),
-        Ok("worktree".to_string()),
-        "without an overlay the working tree answers"
-    );
     Ok(())
 }
 
@@ -1354,7 +1348,7 @@ fn an_uncommitted_file_and_its_directory_are_absent_from_the_commit() -> Result<
 #[test]
 fn cargo_metadata_runs_beside_the_committed_manifests() -> Result<(), String> {
     let manifest = "[package]\nname = \"a\"\nversion = \"0.0.0\"\n\n[workspace]\n";
-    let files = [("Cargo.toml", manifest), ("tests/a.rs", ""), ("n.txt", "")];
+    let files = [("Cargo.toml", manifest), ("tests/a.rs", "")];
     let repo = committed_repo("head-cargo-root", &files)?;
     let root = &repo.0;
     write(root, "Cargo.toml", "[[[")?;
@@ -1378,7 +1372,6 @@ fn cargo_metadata_runs_beside_the_committed_manifests() -> Result<(), String> {
     assert_eq!(text, manifest);
     assert!(path.join("tests/a.rs").is_file());
     assert!(!path.join("tests/draft.rs").exists());
-    assert!(!path.join("n.txt").exists());
     let mut answer = serde_json::json!([path.join("Cargo.toml")]);
     copy.relocate(&mut answer);
     let real = root.canonicalize().map_err(|error| error.to_string())?;

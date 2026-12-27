@@ -813,7 +813,6 @@ fn restored_directory(path: &Path) -> bool {
 
 /// What a joined `path` is at the analysed snapshot, as
 /// [`std::fs::symlink_metadata`] would say in a clean checkout.
-#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
 pub(crate) fn entry_kind_at(path: &Path) -> std::io::Result<EntryKind> {
     if file_presence_at(path) == Some(true) {
         Ok(EntryKind::File)

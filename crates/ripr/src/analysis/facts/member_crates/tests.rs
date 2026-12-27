@@ -702,6 +702,24 @@ fn binary_macro_boundaries_refuse_library_targets_in_build_output() -> Result<()
     Ok(())
 }
 
+/// #21936: a configuration `HEAD` holds decides, also once the disk lost it.
+#[test]
+fn a_committed_cargo_configuration_missing_on_disk_keeps_features_unknown() -> Result<(), String> {
+    use crate::analysis::committed_source::{CommittedSourceOverlay, with_overlay};
+    let files = [("Cargo.toml", PRICING), (".cargo/config", "")];
+    let root = temp_workspace("lost-config", &files)?;
+    for (committed, known) in [(None, true), (Some(&b""[..]), false)] {
+        let entries = [(".cargo/config", None), (".cargo/config.toml", committed)];
+        let overlay = CommittedSourceOverlay::from_entries(&root, entries);
+        let features = with_overlay(Some(overlay.into()), || {
+            MemberCrates::new(&root).features_possibly_enabled(Path::new("src/lib.rs"))
+        });
+        assert_eq!(features.is_some(), known, "{committed:?}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
 #[test]
 fn sibling_library_overlap_reads_the_selected_manifest_epoch() -> Result<(), String> {
     use crate::analysis::committed_source::{CommittedSourceOverlay, with_overlay};
