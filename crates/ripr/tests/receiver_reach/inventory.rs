@@ -37,7 +37,7 @@ const ORIGINAL_CASES: &[&str] = &[
     "receiver_reach::method_helper_reach::self_computed_entry_expectation_is_not_credited",
     "receiver_reach::method_helper_reach::smoke_assertion_through_entry_stays_weak",
     "receiver_reach::method_helper_reach::transformed_tail_method_result_is_not_credited",
-    "receiver_reach::method_helper_reach::variable_receiver_entry_is_not_credited",
+    "receiver_reach::method_helper_reach::variable_receiver_entry_lends_reach_and_no_credit",
     "receiver_reach::method_helper_reach::wrong_owner_method_is_not_credited",
     "receiver_reach::method_helper_reach::wrong_receiver_tail_forwarding_is_not_credited",
 ];

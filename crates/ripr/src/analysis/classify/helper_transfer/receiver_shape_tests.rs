@@ -143,14 +143,34 @@ fn own_line_constructed_receivers_bind() -> Result<(), String> {
     Ok(())
 }
 
+/// #21301: a local that holds a value the caller builds relates the caller's
+/// tests, and lends no argument and no receiver.
 #[test]
-fn own_line_receiver_that_is_not_a_constructed_local_type_stays_unbound() -> Result<(), String> {
+fn a_local_holding_a_built_value_carries_reach_and_no_value() -> Result<(), String> {
     for (label, top_body) in [
         (
             "variable on its own line",
             "    let p = P { s: n };\n    p\n    .go()",
         ),
         ("variable call line", "    let p = P { s: n };\n    p.go()"),
+    ] {
+        let source = lib("        self.unit()", top_body);
+        expect_chain(&source, label)?;
+        let (_, chain) = hops_above_unit(&[("src/lib.rs", &source)])?;
+        assert!(
+            chain
+                .hops
+                .last()
+                .is_some_and(|hop| hop.reach_only() && hop.arguments.is_empty()),
+            "{label}: {chain:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn own_line_receiver_that_is_not_a_constructed_local_type_stays_unbound() -> Result<(), String> {
+    for (label, top_body) in [
         ("call result", "    make()\n    .go()"),
         (
             "lowercase path call",

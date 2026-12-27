@@ -1057,16 +1057,20 @@ fn a_call_inside_a_nested_fn_of_parse_is_not_a_call_of_parse() -> Result<(), Str
     )
 }
 
+/// #21301: a `const` beside the call leaves the call where it was, so the
+/// helper still runs `Version::parse`. An item that holds the call does not.
 #[test]
-fn a_const_in_the_helper_body_is_refused_like_any_item() -> Result<(), String> {
-    assert_refused(
-        Files::helper(),
-        Files::helper().edit(
-            "tests/util/mod.rs",
-            "    Version::parse(text).unwrap()\n}\n\npub(super) fn version_err",
-            "    const UNUSED: usize = 0;\n    Version::parse(text).unwrap()\n}\n\npub(super) fn version_err",
-        ),
-    )
+fn a_const_beside_the_call_in_the_helper_body_keeps_the_chain() -> Result<(), String> {
+    let beside = Files::helper().edit(
+        "tests/util/mod.rs",
+        "    Version::parse(text).unwrap()\n}\n\npub(super) fn version_err",
+        "    const UNUSED: usize = 0;\n    Version::parse(text).unwrap()\n}\n\npub(super) fn version_err",
+    )?;
+    let findings = beside.findings()?;
+    assert_no_exposed(&findings);
+    assert_reach_only_class(&findings);
+    assert_eq!(call_related(&findings), vec![TEST_NAME.to_string()]);
+    Ok(())
 }
 
 // ---- #5334 repairs: a dead test or dead call does not relate (the direct
