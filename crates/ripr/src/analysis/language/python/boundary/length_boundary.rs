@@ -38,7 +38,7 @@ use super::guarded_rebinding::owner_function;
 use super::inserted_guard::EnteringLength;
 use super::{
     AddedCode, BoundaryActivation, CallRow, ObservedCalls, PythonBoundaryEvidence, call_form,
-    candidate_call_rows, discarded_call, predicate_condition, setup_side,
+    candidate_call_names, candidate_call_rows, discarded_call, predicate_condition, setup_side,
     strong_owner_call_rows_detail, test_body_after_header, unrebound_constants,
 };
 use crate::analysis::language::python::approx_band::parse_expression;
@@ -621,13 +621,60 @@ pub(super) fn expects_an_exception(
         .any(may_expect_an_exception)
 }
 
-/// Whether the call's own statement asserts an empty result.
-fn asserted_empty(row: &CallRow) -> bool {
-    let text = row.text.trim();
-    text.starts_with("assert not ")
-        || (text.starts_with("assert ") && text.contains(") is None"))
-        || text.starts_with("self.assertIsNone(")
-        || text.starts_with("self.assertFalse(")
+/// Whether the call's own statement asserts that the call, by one of `names`,
+/// gives an empty result, and asserts nothing else.
+fn asserted_empty(row: &CallRow, names: &[String]) -> bool {
+    let statement = row
+        .expansion
+        .and_then(|case| row.text.get(..case.statement_len))
+        .unwrap_or(&row.text);
+    let Ok(Mod::Module(module)) =
+        parse_module_result(std::path::Path::new("t.py"), statement.trim())
+    else {
+        return false;
+    };
+    let [statement] = module.body.as_slice() else {
+        return false;
+    };
+    let is_none = |expr: &Expr| matches!(expr, Expr::Constant(value) if value.value.is_none());
+    let value = match statement {
+        Stmt::Assert(assert) => match assert.test.as_ref() {
+            Expr::UnaryOp(not) if not.op == ast::UnaryOp::Not => not.operand.as_ref(),
+            Expr::Compare(is)
+                if is.ops.as_slice() == [CmpOp::Is] && is.comparators.iter().all(is_none) =>
+            {
+                is.left.as_ref()
+            }
+            _ => return false,
+        },
+        Stmt::Expr(check) => match check.value.as_ref() {
+            Expr::Call(call) => match (call.func.as_ref(), call.args.first()) {
+                (Expr::Attribute(check), Some(value))
+                    if ["assertIsNone", "assertFalse"].contains(&check.attr.as_str()) =>
+                {
+                    value
+                }
+                _ => return false,
+            },
+            _ => return false,
+        },
+        _ => return false,
+    };
+    let value = match value {
+        Expr::Await(wait) => wait.value.as_ref(),
+        value => value,
+    };
+    let Expr::Call(call) = value else {
+        return false;
+    };
+    let called = match call.func.as_ref() {
+        Expr::Name(name) => name.id.as_str(),
+        Expr::Attribute(name) => name.attr.as_str(),
+        _ => return false,
+    };
+    names
+        .iter()
+        .any(|name| name.rsplit('.').next() == Some(called))
 }
 
 fn may_expect_an_exception(test: &PythonTest) -> bool {
@@ -830,12 +877,15 @@ pub(super) fn evidence(
     {
         for candidate in related_candidates {
             let raises = may_expect_an_exception(candidate.test);
+            let names = candidate_call_names(owner, candidate, method_call);
             let (rows, _, unread) =
                 candidate_call_rows(owner, &constants, candidate, method_call, skip, false);
             guard.settled_unread |= raises && unread;
             for row in &rows {
                 match row_length(row, &guard.parameter) {
-                    Some(length) if raises || asserted_empty(row) => guard.settled.push(length),
+                    Some(length) if raises || asserted_empty(row, &names) => {
+                        guard.settled.push(length)
+                    }
                     None if raises => guard.settled_unread = true,
                     _ => {}
                 }

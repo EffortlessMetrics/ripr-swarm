@@ -2593,6 +2593,23 @@ pub(super) fn owner_call_rows_for_candidate(
     (!gaps && !rows.is_empty()).then_some(rows)
 }
 
+/// The names a related test calls the owner by.
+fn candidate_call_names(
+    owner: &PythonOwner,
+    candidate: &PythonRelatedCandidate<'_>,
+    method_call: bool,
+) -> Vec<String> {
+    match candidate.forwarder {
+        // A pure forwarder returns `owner(<its own parameters>)`, so its
+        // arguments bind the owner's parameters as they stand (#19203).
+        Some(forwarder) if !method_call => {
+            super::caller_rows::forwarder_call_names(forwarder, candidate.test)
+        }
+        Some(_) => Vec::new(),
+        None => owner_call_names(owner, candidate.test, method_call),
+    }
+}
+
 /// One related test's owner-call rows, whether some call went unbound or
 /// none was recognized, and whether some recognized call went unbound or
 /// passed a bare name the reader could not bind.
@@ -2640,15 +2657,7 @@ fn candidate_call_rows(
         .rsplit_once('.')
         .map(|(class, _)| class)
         .filter(|class| !class.is_empty() && *class != "<module>");
-    let names = match candidate.forwarder {
-        // A pure forwarder returns `owner(<its own parameters>)`, so its
-        // arguments bind the owner's parameters as they stand (#19203).
-        Some(forwarder) if !method_call => {
-            super::caller_rows::forwarder_call_names(forwarder, candidate.test)
-        }
-        Some(_) => Vec::new(),
-        None => owner_call_names(owner, candidate.test, method_call),
-    };
+    let names = candidate_call_names(owner, candidate, method_call);
     for name in names {
         for (first_line, text) in &sources {
             for (offset, arglist) in call_arglists_with_offsets(text, &name, method_call) {

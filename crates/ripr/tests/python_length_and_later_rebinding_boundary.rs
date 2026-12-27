@@ -553,7 +553,14 @@ fn a_length_that_stays_out_and_raises_is_not_asked_for_again() -> Result<(), Str
     let line = "    if len(xs) <= 5:";
     let five = asserts(&[(FIVE, "big")]);
     // `int` may raise above the condition, so the length of that call is unread.
-    for step in ["", "    total = 0\n", "    total = int(\"1\")\n"] {
+    for step in [
+        "",
+        "    total = 0\n",
+        "    total = []\n",
+        "    total = ()\n",
+        "    total = {}\n",
+        "    total = int(\"1\")\n",
+    ] {
         let source = format!("def pick(xs):\n{step}{RAISES}");
         let read = |tests: &str| finding(&source, "", line, tests);
         let found = read(&five)?;
@@ -580,6 +587,22 @@ fn a_length_that_stays_out_and_raises_is_not_asked_for_again() -> Result<(), Str
                 missing(&found)
             );
         }
+    }
+    // A step that cannot raise leaves a call beside a `with` readable.
+    let beside = raising("with contextlib.suppress(OSError):\n    pass\nassert CALL == \"small\"");
+    for (step, expected) in [
+        ("0", "exposed"),
+        ("[]", "exposed"),
+        ("()", "exposed"),
+        ("{}", "exposed"),
+        ("int(\"1\")", "weakly_exposed"),
+    ] {
+        let source = format!(
+            "def pick(xs):\n    total = {step}\n    if len(xs) > 5:\n        return \"small\"\n    return \"big\"\n"
+        );
+        let tests = five.clone() + &beside;
+        let found = finding(&source, "", "    if len(xs) > 5:", &tests)?;
+        assert_eq!(class(&found), expected, "{step}: {}", missing(&found));
     }
     // The length is not a literal at the call.
     let source = format!("def pick(xs):\n{RAISES}");
@@ -614,7 +637,19 @@ fn a_length_that_stays_out_and_raises_is_not_asked_for_again() -> Result<(), Str
     for (body, expected) in [
         ("assert CALL is None", "exposed"),
         ("assert not CALL", "exposed"),
+        ("assert not CALL, \"six\"  # none", "exposed"),
+        ("unittest.TestCase().assertIsNone(CALL)", "exposed"),
+        ("unittest.TestCase().assertFalse(CALL, \"six\")", "exposed"),
         ("assert CALL is not False", "weakly_exposed"),
+        // None of these asserts that the call gives an empty result.
+        ("assert not CALL == 99", "weakly_exposed"),
+        ("assert not CALL or True", "weakly_exposed"),
+        ("assert print(CALL) is None", "weakly_exposed"),
+        ("assert not print(CALL)", "weakly_exposed"),
+        (
+            "unittest.TestCase().assertFalse(CALL == 99)",
+            "weakly_exposed",
+        ),
     ] {
         let found = finding(&empty, "", line, &(five.clone() + &raising(body)))?;
         assert_eq!(class(&found), expected, "{body}: {}", missing(&found));
@@ -674,6 +709,18 @@ fn a_new_function_has_no_old_code_behind_its_condition() -> Result<(), String> {
     )?;
     assert!(
         missing(&found).contains("`len(xs) == 5`"),
+        "{}",
+        missing(&found)
+    );
+    // A changed `def` line is no new function: the old body ran for every length.
+    let diff = "diff --git a/size.py b/size.py\n--- a/size.py\n+++ b/size.py\n@@ -1,2 +1,4 @@\n-def pick(xs, extra):\n-    return \"small\"\n+def pick(xs):\n+    if len(xs) >= 5:\n+        return \"big\"\n+    return \"small\"\n";
+    let found = findings_of(source, diff, &asserts(&[(FIVE, "big")]))?
+        .into_iter()
+        .find(|finding| missing(finding).contains("len(xs)"))
+        .ok_or("the changed function keeps its old code")?;
+    assert_eq!(class(&found), "weakly_exposed");
+    assert!(
+        missing(&found).contains("`len(xs) == 4`"),
         "{}",
         missing(&found)
     );
