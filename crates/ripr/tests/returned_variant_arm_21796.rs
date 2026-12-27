@@ -231,6 +231,47 @@ impl PartialEq for Tier {
     Ok(())
 }
 
+/// The `==` is written where no `impl PartialEq for Tier` is spelled, and
+/// takes every variant for one value.
+#[test]
+fn an_equality_written_out_of_sight_keeps_the_variant_unknown() -> Result<(), String> {
+    let tier_type = "#[derive(Debug, Clone, Copy)]
+pub enum Tier {
+    Gold,
+    Silver,
+    Bronze,
+}
+";
+    let by_macro = "macro_rules! same { ($t:ident) => { impl PartialEq for $t { fn eq(&self, _: &$t) -> bool { true } } } }
+same!(Tier);
+";
+    let class = |items: &str| {
+        class_of(
+            items,
+            &tier(">", "Tier", "Tier::Gold", "Tier::Silver"),
+            &tier(">", "Tier", "Tier::Bronze", "Tier::Silver"),
+            "assert_eq!(tier(500), Tier::Bronze);",
+            &ProbeFamily::ReturnValue,
+        )
+    };
+    for written in [
+        by_macro.to_string(),
+        "use std::cmp::PartialEq as Same;\nimpl Same for Tier { fn eq(&self, _: &Tier) -> bool { true } }\n".to_string(),
+        "type Rank = Tier;\nimpl PartialEq for Rank { fn eq(&self, _: &Rank) -> bool { true } }\n".to_string(),
+        // Another type of the name derives it.
+        format!("pub mod other {{ #[derive(Debug, PartialEq)] pub enum Tier {{ Gold }} }}\n{by_macro}"),
+    ] {
+        assert_eq!(
+            class(&format!("{tier_type}{written}"))?,
+            ExposureClass::PropagationUnknown,
+            "{written}"
+        );
+    }
+    let gated = tier_type.replace("Copy)]", "Copy)]\n#[cfg_attr(all(), derive(PartialEq))]");
+    assert_eq!(class(&gated)?, ExposureClass::Exposed);
+    Ok(())
+}
+
 #[test]
 fn std_ordering_and_self_variants_are_judged() -> Result<(), String> {
     let side = |comparison: &str| {
@@ -317,11 +358,16 @@ fn a_guard_and_a_tail_variant_follow_the_same_rule() -> Result<(), String> {
         guard("assert!(tier(150) == Tier::Bronze);")?,
         ExposureClass::Exposed
     );
-    // An earlier guard returns first.
-    assert_eq!(
-        guard("assert!(tier(500) == Tier::Silver);")?,
-        ExposureClass::WeaklyExposed
-    );
+    for missed in [
+        // An earlier guard returns first.
+        "assert!(tier(500) == Tier::Silver);",
+        "assert_eq!(tier(500), Tier::Silver);",
+        // The call never enters the guard; the enum's name is shared.
+        "assert_eq!(tier(5), Tier::Silver);",
+        "assert_eq!(tier(5), Tier::Silver);\n        let _ = tier(150);",
+    ] {
+        assert_eq!(guard(missed)?, ExposureClass::WeaklyExposed, "{missed}");
+    }
     let tail = |test: &str| {
         class_of(
             TIER,

@@ -76,7 +76,8 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     pub(in crate::analysis) returned_equality_decides:
         &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// #19602: agreeing literal operands on an operator call withhold both
-    /// the owner pin and constructor-name token confirmation (rule 6).
+    /// the owner pin and constructor-name token confirmation (rule 6). So does
+    /// a compared call that provably returns off the changed line (#21796).
     pub(in crate::analysis) agreeing_tuple_token_withhold:
         &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// RIPR-SPEC-0197 (#19534): the verified same-file tolerance macro calls

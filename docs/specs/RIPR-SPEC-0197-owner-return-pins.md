@@ -3569,8 +3569,8 @@ position (the tail, or the tail of an `if` branch there) reaches the return
 too. A name in capitals (`Tier::DEFAULT`) is a constant, not a variant.
 
 That sink stays unknown when `==` on the enum may take two variants for one
-value: the enum has a hand-written `PartialEq`, or no workspace file declares
-it. `Ordering::Less`, `Equal` and `Greater` are read as std's when the
+value: the enum has a hand-written `PartialEq`, a workspace declaration of its
+name does not derive `PartialEq` itself, or no workspace file declares it. `Ordering::Less`, `Equal` and `Greater` are read as std's when the
 workspace declares no `Ordering`.
 
 A pin of a changed arm, tail or guard `return` is credited when all of these
@@ -3587,6 +3587,10 @@ hold:
 - the call's literal arguments statically run the owner onto that line, by
   the reached-tail rules (earlier guards and conditions fold);
 - the expected operand is the value one of the two versions returns there.
+
+When the call provably returns off that line, a name the assertion shares with
+the line (`Tier` in `assert_eq!(f(2), Tier::Silver)` beside a changed
+`return Tier::Bronze;`) confirms nothing.
 
 Limits kept: a changed `bool` arm and a constant or field arm are still
 `propagation_unknown`, a match arm keeps its own reading, and
@@ -3619,13 +3623,16 @@ The credit stays when `eq` reads as different for the values the change swaps:
   counted field that differs is enough.
 
 Any other `eq` (a helper call, a statement, a payload comparison) is unread, and
-an unread `eq` withholds. An assertion is not withheld when one side is another
+an unread `eq` withholds. So does the `==` of a type that the owner's own file
+declares without deriving `PartialEq` when no `impl PartialEq` for it is found:
+a macro, a type alias or `use PartialEq as X` may write it. There an operand
+must spell a value of the type, since the type may have no `==` at all. An assertion is not withheld when one side is another
 type: a literal, a cast, `format!`, a plain field, or a getter that returns a
 primitive. `matches!`, a `match`, a derived `PartialEq`, an
 `impl PartialEq<Other>`, and a type the workspace does not declare keep the
 reading they had. Limits kept: a type that only embeds such a type (a derived
-struct with a `Tier` field) keeps its credit, and the repository seam report
-does not apply this rule.
+struct with a `Tier` field) and a type alias as the return type keep their
+credit, and the repository seam report does not apply this rule.
 
 ### Guard returns the closed subset separates (#14387)
 

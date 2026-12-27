@@ -88,9 +88,10 @@ pub(super) fn pushed_element_may_compare_leniently(literal: &str, index: &RustIn
 }
 
 /// #21796: whether `==` on the enum of the returned `variant` path may take
-/// two variants for one value: it is hand-written, or the enum is not
-/// declared in the workspace and is not std's comparison `Ordering`. A bare
-/// `Self` is read as `self_type`.
+/// two variants for one value: it is hand-written, a declaration of that name
+/// does not derive `PartialEq` itself (a macro, an alias or a renamed trait
+/// may write it), or the enum is not declared in the workspace and is not
+/// std's comparison `Ordering`. A bare `Self` is read as `self_type`.
 pub(super) fn returned_variant_may_compare_leniently(
     variant: &str,
     self_type: Option<&str>,
@@ -101,7 +102,9 @@ pub(super) fn returned_variant_may_compare_leniently(
         _ => variant.to_string(),
     };
     if !pushed_element_may_compare_leniently(&spelled, index) {
-        return false;
+        return element_type_names(&spelled).is_none_or(|element| {
+            !super::returned_equality::every_declaration_derives_equality(&element.type_name, index)
+        });
     }
     let std_ordering = matches!(spelled.rsplit("::").nth(1), Some("Ordering"))
         && matches!(

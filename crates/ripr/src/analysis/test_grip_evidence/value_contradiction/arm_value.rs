@@ -116,9 +116,6 @@ impl ReturnedValueChange {
             Some((oracle, body)) => (oracle.as_str(), body.as_str()),
             None => (oracle_text, test.body.as_str()),
         };
-        let Some(arguments) = single_compared_owner_call_in(owner, oracle, body, false) else {
-            return false;
-        };
         let expected: Vec<_> = assertion_operands(oracle, body)
             .into_iter()
             .filter(|operand| owner_call_arguments(operand.text.trim(), &owner.name).is_none())
@@ -128,13 +125,44 @@ impl ReturnedValueChange {
         };
         closed_value(expected.text.trim(), &self.return_type).is_some_and(|expected| {
             same_value(&expected, &self.before) || same_value(&expected, &self.after)
-        }) && call_reaches_tail(
+        }) && self.reached_by(owner, oracle, body, constant) == Some(true)
+    }
+
+    /// Whether the one owner call `oracle_text` compares provably returns
+    /// elsewhere than on the changed line, so both versions give it the same
+    /// value. A name the assertion shares with that line (the enum's own, in
+    /// `Tier::Silver`) then says nothing about the change.
+    pub(in crate::analysis) fn missed_by(
+        &self,
+        owner: &FunctionSummary,
+        oracle_text: &str,
+        qualified_owner_path: Option<&str>,
+        test: &TestSummary,
+        constant: &dyn Fn(&str) -> Option<(String, String)>,
+    ) -> bool {
+        let spelled = spell_owner_bare(owner, oracle_text, qualified_owner_path, test);
+        let (oracle, body) = match &spelled {
+            Some((oracle, body)) => (oracle.as_str(), body.as_str()),
+            None => (oracle_text, test.body.as_str()),
+        };
+        self.reached_by(owner, oracle, body, constant) == Some(false)
+    }
+
+    fn reached_by(
+        &self,
+        owner: &FunctionSummary,
+        oracle: &str,
+        body: &str,
+        constant: &dyn Fn(&str) -> Option<(String, String)>,
+    ) -> Option<bool> {
+        let arguments = single_compared_owner_call_in(owner, oracle, body, false)?;
+        call_reaches_tail(
             owner,
             SeamTail::Value(&self.text),
             self.line,
             &arguments,
             constant,
-        ) == Some(true)
+        )
     }
 }
 

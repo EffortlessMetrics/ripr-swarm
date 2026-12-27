@@ -340,3 +340,45 @@ impl PartialEq for Point {{
     assert!(is_exposed(&by_both, &make("n"), &make("n + 1"), whole)?);
     Ok(())
 }
+
+/// The `impl` is spelled where no `impl PartialEq for Point` is: the type does
+/// not derive `PartialEq`, so its `==` is written somewhere unread.
+#[test]
+fn an_equality_written_out_of_sight_withholds_the_pin() -> Result<(), String> {
+    let point = "#[derive(Debug)]
+pub struct Point {
+    pub id: u32,
+    pub hits: u32,
+}
+";
+    let make = |hits: &str| {
+        format!("pub fn make(n: u32) -> Point {{\n    Point {{ id: 1, hits: {hits} }}\n}}")
+    };
+    let whole = "assert_eq!(make(3), Point { id: 1, hits: 4 });";
+    for written in [
+        "macro_rules! same { ($t:ident) => { impl PartialEq for $t { fn eq(&self, _: &$t) -> bool { true } } } }\nsame!(Point);\n",
+        "use std::cmp::PartialEq as Same;\nimpl Same for Point { fn eq(&self, _: &Point) -> bool { true } }\n",
+        "type Spot = Point;\nimpl PartialEq for Spot { fn eq(&self, _: &Spot) -> bool { true } }\n",
+    ] {
+        let items = format!("{point}{written}");
+        assert!(
+            !is_exposed(&items, &make("n"), &make("n + 1"), whole)?,
+            "{written}"
+        );
+        assert!(
+            is_exposed(
+                &items,
+                &make("n"),
+                &make("n + 1"),
+                "assert_eq!(make(3).hits, 4);"
+            )?,
+            "{written}"
+        );
+    }
+    let gated = point.replace(
+        "#[derive(Debug)]",
+        "#[derive(Debug)]\n#[cfg_attr(all(), derive(PartialEq))]",
+    );
+    assert!(is_exposed(&gated, &make("n"), &make("n + 1"), whole)?);
+    Ok(())
+}

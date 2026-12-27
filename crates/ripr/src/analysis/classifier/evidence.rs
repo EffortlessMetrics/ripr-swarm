@@ -2335,18 +2335,40 @@ impl ClassifiedProbeEvidence {
                 context.index,
             )
         });
-        let agreeing_tuple_token_withhold = |test: &TestSummary, assertion: &OracleFact| {
-            [owner_return_pin.as_ref(), tuple_rule6_withhold_pin.as_ref()]
-                .into_iter()
-                .flatten()
-                .any(|pin| {
-                    pin.agreeing_tuple_rule6_withholds_token(
-                        test,
-                        assertion,
-                        context.index,
-                        pin_syntax,
-                    )
+        let returned_value_missed = |test: &TestSummary, assertion: &OracleFact| {
+            context
+                .owner_fn
+                .zip(returned_value_change.as_ref())
+                .is_some_and(|(owner, change)| {
+                    owner_types_are_primitive()
+                        && !crate::analysis::classify::test_body_shadows_owner(test, &owner.name)
+                        && change.missed_by(
+                            owner,
+                            &assertion.text,
+                            crate::analysis::classify::own_crate_qualified_owner_path(
+                                context.index,
+                                test,
+                                owner,
+                            )
+                            .as_deref(),
+                            test,
+                            &owner_constant,
+                        )
                 })
+        };
+        let agreeing_tuple_token_withhold = |test: &TestSummary, assertion: &OracleFact| {
+            returned_value_missed(test, assertion)
+                || [owner_return_pin.as_ref(), tuple_rule6_withhold_pin.as_ref()]
+                    .into_iter()
+                    .flatten()
+                    .any(|pin| {
+                        pin.agreeing_tuple_rule6_withholds_token(
+                            test,
+                            assertion,
+                            context.index,
+                            pin_syntax,
+                        )
+                    })
         };
         // #18663: only a workspace the index read completely, and an owner
         // whose sole change is a plain `return Err(..)` line, can name the

@@ -29,12 +29,18 @@ use ra_ap_syntax::{
 /// of the two versions for one.
 pub(in crate::analysis) struct ReturnedEquality<'a> {
     subject: HandwrittenEq,
+    /// The `impl` was found. Without it the type may have no `==` at all, so
+    /// only an operand that spells the type shows that one runs.
+    implemented: bool,
     index: &'a RustIndex,
 }
 
 impl<'a> ReturnedEquality<'a> {
     /// `None` when no type the owner returns has a hand-written `eq`, or when
-    /// every such `eq` reads as telling the changed value from the old one.
+    /// every such `eq` reads as telling the changed value from the old one. A
+    /// type its own file declares without deriving `PartialEq` has one too: a
+    /// macro, an alias or a renamed trait may write it where no `impl
+    /// PartialEq for` that type is spelled.
     pub(in crate::analysis) fn establish(
         probe: &Probe,
         owner: &FunctionSummary,
@@ -51,11 +57,8 @@ impl<'a> ReturnedEquality<'a> {
         ) {
             return None;
         }
-        let candidates = handwritten_eqs(index);
-        if candidates.is_empty() {
-            return None;
-        }
         let after = Returns::read(&owner.body, &owner.name)?;
+        let candidates = handwritten_eqs(index);
         let self_type = super::impl_self_type_name(&owner.id.0);
         for name in named_types(&after.declared, self_type.as_deref()) {
             let eqs: Vec<&FunctionSummary> = candidates
@@ -63,16 +66,22 @@ impl<'a> ReturnedEquality<'a> {
                 .filter(|(self_ty, _)| *self_ty == name)
                 .map(|(_, function)| *function)
                 .collect();
-            if eqs.is_empty() {
-                continue;
-            }
-            let Some(definition) = definition(&name, owner, index) else {
+            let implemented = !eqs.is_empty();
+            let definition = if implemented {
+                definition(&name, owner, index)
+            } else {
+                underived(&own_declarations(&name, owner, index))
+            };
+            let Some(definition) = definition else {
                 continue;
             };
             let subject = HandwrittenEq::new(
                 name,
                 definition,
-                eqs.iter().map(|function| function.body.as_str()),
+                // An `eq` that is not found is one body that does not read.
+                eqs.iter()
+                    .map(|function| function.body.as_str())
+                    .chain((!implemented).then_some("")),
                 &|field| candidates.iter().any(|(name, _)| name == field),
                 index
                     .functions()
@@ -84,7 +93,11 @@ impl<'a> ReturnedEquality<'a> {
                 self_type: self_type.as_deref(),
             };
             if reading.may_agree(probe, owner, old_line, &after) {
-                return Some(Self { subject, index });
+                return Some(Self {
+                    subject,
+                    implemented,
+                    index,
+                });
             }
         }
         None
@@ -141,12 +154,13 @@ impl<'a> ReturnedEquality<'a> {
     }
 
     /// One side that is the type decides; so do two sides whose type is not
-    /// read. A side of another type means another `==`.
+    /// read when the type is known to have an `==`. A side of another type
+    /// means another `==`.
     fn compares(&self, left: &ast::Expr, right: &ast::Expr, locals: &Locals) -> bool {
         match (self.side(left, locals), self.side(right, locals)) {
             (Side::Subject, _) | (_, Side::Subject) => true,
             (Side::Other, _) | (_, Side::Other) => false,
-            (Side::Unread, Side::Unread) => true,
+            (Side::Unread, Side::Unread) => self.implemented,
         }
     }
 
@@ -630,34 +644,54 @@ fn handwritten_eqs(index: &RustIndex) -> Vec<(String, &FunctionSummary)> {
 /// else the first in the workspace that does not derive `PartialEq`. `None`
 /// for a derived one, and for a type the workspace does not declare.
 fn definition(name: &str, owner: &FunctionSummary, index: &RustIndex) -> Option<Definition> {
-    let files = index.files();
-    let read = |source: &str| {
-        if !source.contains(&format!("struct {name}")) && !source.contains(&format!("enum {name}"))
-        {
-            return Vec::new();
-        }
-        parse_clean_source_file_memoized(source)
-            .map(|parse| {
-                parse
-                    .tree()
-                    .syntax()
-                    .descendants()
-                    .filter_map(ast::Adt::cast)
-                    .filter(|adt| adt.name().is_some_and(|found| found.text() == name))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default()
-    };
-    let mut found = files
-        .get(&owner.file)
-        .map(|facts| read(facts.data().source.as_ref()))
-        .unwrap_or_default();
+    let mut found = own_declarations(name, owner, index);
     if found.is_empty() {
-        found = files
-            .values()
-            .flat_map(|facts| read(facts.data().source.as_ref()))
-            .collect();
+        found = workspace_declarations(name, index);
     }
+    underived(&found)
+}
+
+fn own_declarations(name: &str, owner: &FunctionSummary, index: &RustIndex) -> Vec<ast::Adt> {
+    index
+        .files()
+        .get(&owner.file)
+        .map(|facts| declarations(name, facts.data().source.as_ref()))
+        .unwrap_or_default()
+}
+
+fn workspace_declarations(name: &str, index: &RustIndex) -> Vec<ast::Adt> {
+    index
+        .files()
+        .values()
+        .flat_map(|facts| declarations(name, facts.data().source.as_ref()))
+        .collect()
+}
+
+/// #21796: whether every declaration of `name` in the workspace derives
+/// `PartialEq` itself, so no `==` of it is written where ripr does not look.
+pub(super) fn every_declaration_derives_equality(name: &str, index: &RustIndex) -> bool {
+    let found = workspace_declarations(name, index);
+    !found.is_empty() && found.iter().all(derives_equality)
+}
+
+fn declarations(name: &str, source: &str) -> Vec<ast::Adt> {
+    if !source.contains(&format!("struct {name}")) && !source.contains(&format!("enum {name}")) {
+        return Vec::new();
+    }
+    parse_clean_source_file_memoized(source)
+        .map(|parse| {
+            parse
+                .tree()
+                .syntax()
+                .descendants()
+                .filter_map(ast::Adt::cast)
+                .filter(|adt| adt.name().is_some_and(|found| found.text() == name))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn underived(found: &[ast::Adt]) -> Option<Definition> {
     found
         .iter()
         .find(|adt| !derives_equality(adt))
