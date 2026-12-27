@@ -182,17 +182,14 @@ fn an_unseen_macro_handed_another_name_keeps_the_credit() -> Result<(), String> 
 fn macro_calls_in_the_test_body_keep_the_class_the_body_scan_gives_them() -> Result<(), String> {
     // A path-qualified or non-std statement macro in the body is already
     // opaque to the generated-body handling (#12320), independent of this
-    // guard: `reachable_unrevealed` before and after. Pinned so a drift in
-    // either direction shows.
+    // guard. Nothing in it spells an exit, so it is an unknown that names the
+    // macro, not a gap (#20465). Pinned so a drift in either direction shows.
     let qualified = format!("std::println!();\n        {CALLS}");
-    assert_eq!(
-        class_of("", "", &qualified)?,
-        ExposureClass::ReachableUnrevealed
-    );
+    assert_eq!(class_of("", "", &qualified)?, ExposureClass::StaticUnknown);
     let handed = format!("run_with!(helper);\n        {CALLS}");
     assert_eq!(
         class_of("", "    fn helper() {}\n", &handed)?,
-        ExposureClass::ReachableUnrevealed
+        ExposureClass::StaticUnknown
     );
     Ok(())
 }
