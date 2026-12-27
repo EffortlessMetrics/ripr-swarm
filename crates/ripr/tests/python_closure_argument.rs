@@ -62,6 +62,17 @@ fn classify(
     from: &str,
     to: &str,
 ) -> Result<String, String> {
+    classify_if_any(label, source, tests, from, to)?
+        .ok_or_else(|| format!("expected one finding for {label}"))
+}
+
+fn classify_if_any(
+    label: &str,
+    source: &str,
+    tests: &str,
+    from: &str,
+    to: &str,
+) -> Result<Option<String>, String> {
     let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!(
         "ripr-18096-{label}-{}-{counter}",
@@ -107,12 +118,15 @@ fn classify(
     let findings = value["findings"]
         .as_array()
         .ok_or_else(|| format!("no findings array:\n{text}"))?;
+    if findings.is_empty() {
+        return Ok(None);
+    }
     let [finding] = findings.as_slice() else {
         return Err(format!("expected one finding:\n{text}"));
     };
     finding["classification"]
         .as_str()
-        .map(str::to_string)
+        .map(|class| Some(class.to_string()))
         .ok_or_else(|| format!("no classification:\n{text}"))
 }
 
@@ -174,5 +188,137 @@ fn rebound_guard_variable_is_not_read_from_the_default() -> Result<(), String> {
         "permitted(\"note\")",
     )?;
     assert_ne!(class, "weakly_exposed");
+    Ok(())
+}
+
+/// An unreachable element contributes no behavior. A call in the iterable,
+/// filter or fallback still runs and must keep its finding.
+#[test]
+fn skipped_comprehension_element_is_not_an_observed_edit() -> Result<(), String> {
+    let tests =
+        "from shop.timeline import lookup\n\ndef test_lookup():\n    assert lookup() == 'before'\n";
+    for (label, expression, skipped) in [
+        (
+            "false",
+            "[f('before') for f in (str,) if False] or 'before'",
+            true,
+        ),
+        ("empty", "{f('before') for f in ()} or 'before'", true),
+        ("dict", "{0: f('before') for f in []} or 'before'", true),
+        (
+            "key",
+            "{f('before'): 0 for f in (str,) if False} or 'before'",
+            true,
+        ),
+        ("live", "[f('before') for f in (str,) if True][0]", false),
+        (
+            "iterable",
+            "[item for item in f('before') if False] or seen[0]",
+            false,
+        ),
+        (
+            "filter",
+            "[item for item in (str,) if f('before') if False] or seen[0]",
+            false,
+        ),
+        ("sibling", "[item for item in ()] or f('before')", false),
+    ] {
+        let prefix = if skipped {
+            "def lookup(flag=None):\n    def f(x):\n        return flag is None or x\n"
+        } else {
+            "def lookup():\n    seen = []\n    def f(x):\n        seen.append(x)\n        return x\n"
+        };
+        let source = format!("{prefix}    return {expression}\n");
+        let result = classify_if_any(label, &source, tests, "f('before')", "f('change')")?;
+        assert_eq!(result.is_none(), skipped, "{label}");
+    }
+    // Token positions on the two sides need not agree. The extra space
+    // moves the call, but it remains in the unreachable element.
+    let spaced = "def lookup():\n    return [ f('before') for f in ()] or 'before'\n";
+    for (label, from, to) in [
+        ("tighten", "[ f('before')", "[f('change')"),
+        ("widen", "[ f('before')", "[   f('change')"),
+    ] {
+        assert_eq!(
+            classify_if_any(label, spaced, tests, from, to)?,
+            None,
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+/// A comprehension target or lambda parameter can supply the callable even
+/// when an outer closure of that name would ignore its argument (#19111).
+#[test]
+fn expression_local_callee_keeps_the_observed_argument() -> Result<(), String> {
+    // Compare the full result so the independent list-element alignment
+    // gate does not decide the verdict for a subscripted comprehension.
+    let tests = "from shop.timeline import lookup\n\ndef test_lookup():\n    assert [lookup()] == ['before']\n";
+    for (label, expression) in [
+        ("list", "[permitted('before') for permitted in (str,)][0]"),
+        ("set", "{permitted('before') for permitted in (str,)}.pop()"),
+        (
+            "dict",
+            "{0: permitted('before') for permitted in (str,)}[0]",
+        ),
+        (
+            "generator",
+            "next(permitted('before') for permitted in (str,))",
+        ),
+        (
+            "destructured",
+            "[permitted('before') for permitted, _ in [(str, 0)]][0]",
+        ),
+        (
+            "outer",
+            "[[permitted('before') for _ in (0,)] for permitted in (str,)][0][0]",
+        ),
+        (
+            "multiline",
+            "[\n        permitted('before')\n        for permitted in (str,)\n    ][0]",
+        ),
+        (
+            "lambda",
+            "(lambda permitted:\n        permitted('before')\n    )(str)",
+        ),
+    ] {
+        let source = format!(
+            "def lookup(flag=None):\n    def permitted(x):\n        return flag is None or x\n    return {expression}\n"
+        );
+        assert_eq!(
+            classify(label, &source, tests, "'before'", "'changed'")?,
+            "exposed",
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+/// The first iterable runs outside the comprehension scope. A separate
+/// expression on the same physical line also keeps the real closure.
+#[test]
+fn outer_closure_still_ignores_the_argument_outside_the_shadow() -> Result<(), String> {
+    let tests =
+        "from shop.timeline import lookup\n\ndef test_lookup():\n    assert [lookup()] == [True]\n";
+    for (label, expression) in [
+        (
+            "iterable",
+            "[permitted for permitted in (permitted('before'),)][0]",
+        ),
+        (
+            "sibling",
+            "([permitted for permitted in (str,)], permitted('before'))[1]",
+        ),
+    ] {
+        let source = format!(
+            "def lookup(flag=None):\n    def permitted(x):\n        return flag is None or x\n    return {expression}\n"
+        );
+        assert_eq!(
+            classify(label, &source, tests, "'before'", "'changed'")?,
+            "weakly_exposed",
+            "{label}"
+        );
+    }
     Ok(())
 }

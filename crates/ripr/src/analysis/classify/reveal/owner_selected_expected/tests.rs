@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::reveal"))]
 //! #17876: the two expected-operand shapes that may hold the owner's value.
 
 use super::*;

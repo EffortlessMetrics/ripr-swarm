@@ -1,0 +1,28 @@
+{
+  "id": "python_star_import_rival_binding_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_star_import_rival_binding_control",
+  "vector": "reexport_star_source_all_excludes_name_control",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "expected_finding_owner",
+      "owner": "python:pkg/core.py::limit"
+    }
+  ]
+}

@@ -49,7 +49,7 @@ export function assertContextPacket(value: unknown, expected: RootExpectation): 
   assert.deepStrictEqual(packet.forbidden_files, [expected.source]);
   const recommended = object(packet.recommended_test);
   assert.strictEqual(recommended.file, expected.relatedTest);
-  assert.strictEqual(recommended.name, `${expected.symbol}_boundary_discriminator`);
+  assert.strictEqual(recommended.name, `${expected.symbol}_boundary_test`);
   assert.ok(Array.isArray(packet.related_existing_tests));
   assert.deepStrictEqual(packet.related_existing_tests.map((test: unknown) => {
     const entry = object(test);
@@ -120,7 +120,11 @@ export function assertActionTargets(commands: CommandObservation[], expected: Ro
         assert.strictEqual(typeof target.command, 'string');
         const tokens = assertCommandRoot(target.command, expected);
         if (['ripr.copyAgentPacketCommand', 'ripr.copyAgentBriefCommand',
-          'ripr.copyAfterSnapshotCommand', 'ripr.copyAgentVerifyCommand'].includes(command.command)) {
+          'ripr.copyAgentVerifyCommand'].includes(command.command)) {
+          assert.deepStrictEqual(tokens.slice(-2), ['--out', artifact]);
+        }
+        if (command.command === 'ripr.copyAfterSnapshotCommand') {
+          assert.ok(!tokens.includes('--base'));
           assert.strictEqual(tokens[tokens.length - 2], '>');
           assert.strictEqual(normalized(tokens[tokens.length - 1]), normalized(path.join(expected.root, artifact)));
         }

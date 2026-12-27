@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Tests for the short-circuiting local closure argument gate (#18096).
 
 use super::owners_tests::{extract_owners, extract_tests};

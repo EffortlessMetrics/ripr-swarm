@@ -89,11 +89,6 @@ struct Packet {
 }
 
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
-    // Fail fast on the wrong host before the nightly path builds two
-    // release binaries; `build_packet` keeps the same check for direct use.
-    if !cfg!(unix) {
-        return Err("warm-ab runs on a Unix host only".to_string());
-    }
     let options = parse_args(args)?;
     match &options.nightly {
         Some(plan) => nightly::run(&options, plan),
@@ -244,9 +239,6 @@ pub(crate) fn parse_args(args: &[String]) -> Result<Options, String> {
 }
 
 fn build_packet(options: &Options) -> Result<Packet, String> {
-    if !cfg!(unix) {
-        return Err("warm-ab runs on a Unix host only".to_string());
-    }
     let resolve = |path: &Path| {
         fs::canonicalize(path)
             .map_err(|error| format!("failed to resolve {}: {error}", path.display()))
@@ -275,12 +267,25 @@ struct Prepared {
     cache: PathBuf,
 }
 
+/// The file extension the measured copy keeps, so the copy can still start on
+/// a host that resolves a program by its extension. A binary without an
+/// extension keeps none.
+fn extension_of(binary: &Path) -> String {
+    binary
+        .extension()
+        .map(|extension| format!(".{}", extension.to_string_lossy()))
+        .unwrap_or_default()
+}
+
 /// Measure private copies so a rebuild during the run cannot change the bytes
 /// under test, and give each side its own cache so neither warms the other.
 fn prepare(source: &Path, name: &str, run_root: &Path) -> Result<Prepared, String> {
     let source = fs::canonicalize(source)
         .map_err(|error| format!("failed to resolve {}: {error}", source.display()))?;
-    let binary = run_root.join(format!("ripr-{name}"));
+    // The measured copy keeps the executable's own file extension, because a
+    // host that resolves a program by its extension cannot start an
+    // extensionless copy.
+    let binary = run_root.join(format!("ripr-{name}{}", extension_of(&source)));
     fs::copy(&source, &binary)
         .map_err(|error| format!("failed to copy {}: {error}", source.display()))?;
     let bytes = fs::read(&binary)

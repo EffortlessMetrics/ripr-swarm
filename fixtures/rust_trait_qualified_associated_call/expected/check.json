@@ -48,7 +48,7 @@
         {"stage":"observe","state":"yes","confidence":"medium"},
         {"stage":"discriminate","state":"yes","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach make: makes", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: Square(n * 3)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator yes: Strong oracle found: exact value or pattern assertion", "local flow reaches returned value: Square(n * 3) (line 7)", "related test src/lib.rs:14 makes uses strong exact value oracle: assert_eq!(<Square as Make>::make(2).0, 4);", "source assertion argument value 4 at line 15", "source function argument value n = 2 at line 15"],
+      "evidence_path": ["reach yes: Related tests appear to reach make: makes", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: Square(n * 3)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator yes: Strong oracle found: exact value or pattern assertion", "local flow reaches returned value: Square(n * 3) (line 7)", "related test src/lib.rs:14 makes uses strong exact value oracle: assert_eq!(<Square as Make>::make(2).0, 4);", "source assertion argument value 4 at line 15"],
       "flow_sinks": [
         {"kind":"return_value","text":"Square(n * 3)","line":7}
       ],
@@ -63,11 +63,6 @@
             "line": 15,
             "value": "4",
             "context": "assertion_argument"
-          },
-          {
-            "line": 15,
-            "value": "n = 2",
-            "context": "function_argument"
           }
         ],
         "missing_discriminators": [
@@ -78,11 +73,6 @@
           "line": 15,
           "value": "4",
           "context": "assertion_argument"
-        },
-        {
-          "line": 15,
-          "value": "n = 2",
-          "context": "function_argument"
         }
       ],
       "missing_discriminators": [

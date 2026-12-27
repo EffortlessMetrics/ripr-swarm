@@ -1,0 +1,12 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 9aa89f0..66a3139 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,6 +1,6 @@
+ pub struct Bag(pub Vec<u32>);
+ pub fn add(v: &mut Vec<u32>, x: u32) {
+-    v.push(x * 2);
++    v.push(x + 2);
+ }
+ 
+ #[cfg(test)]

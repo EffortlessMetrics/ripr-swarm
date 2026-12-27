@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::seam_cache"))]
 use super::*;
 
 fn scratch(name: &str) -> Result<PathBuf, String> {

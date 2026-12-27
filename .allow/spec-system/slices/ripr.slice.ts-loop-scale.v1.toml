@@ -1,0 +1,73 @@
+schema_version = "2.0"
+id = "ripr.slice.ts-loop-scale.v1"
+generation = 1
+
+source_issue = "issue:20152"
+design_reference = "RIPR-SPEC-0243"
+change_class = "behavior_change"
+
+claim_boundary = """
+Case 1 of #20152 only: a TypeScript `for...of` body that scales the loop
+variable into an accumulator (`t += x * 2` becoming `t += x * 3` in
+`sum(xs)`) read `exposed` although the only related test passes
+`sum([0])`, whose scaled total is `0` under both factors. A new
+loop-scale reader in
+crates/ripr/src/analysis/language/typescript/loop_scale_guard.rs proves
+the narrow accumulator shape (one `= 0` initializer, the changed `+=` as
+the only other write, one `return` of the accumulator after the loop)
+and sums every observed owner call's array-literal argument under both
+factors: when no observed call's totals differ, the post-ladder verdict
+reads `weakly_exposed`; a call whose totals differ keeps `exposed`, and
+any unreadable input keeps the verdict. Graduates the pinned scenario
+into the evidence-promotion honesty corpus as
+`ts_loop_scale_zero_input` backed by
+`fixtures/typescript_loop_scale_zero_input`, with
+`fixtures/typescript_loop_scale_nonzero_input_control` keeping the
+discriminating control at `exposed`. Cases 2-4 of #20152 are not in this
+slice. No gate, schema, output-shape, or support-tier changes; no
+existing golden drift expected.
+"""
+
+non_goals = [
+  "#20152 case 2 (a const bound to an empty array literal in the test body)",
+  "#20152 case 3 (a braced loop as the one statement of a braceless if)",
+  "#20152 case 4 (a labeled if head; owned by PR #20161)",
+  "the it.each spelling of case 4 (needs #20151 table-row reading)",
+  "accumulator shapes with early returns, breaks, or a second loop statement",
+  "support-tier promotion for typescript (stays preview/advisory)",
+]
+
+return_conditions = [
+  "Return to root if any existing golden drifts under the new reader.",
+  "Return to root if the guard flips any finding to repair_packet_ready: true.",
+  "Return to root if the corpus case cannot graduate without weakening an existing charter assertion.",
+]
+
+owned_seams = [
+  "seam:ripr:analysis:language-typescript-loop-scale",
+  "seam:ripr:fixtures:typescript-loop-scale-zero-input",
+]
+
+shared_seams = [
+  "seam:ripr:fixtures:evidence-promotion-honesty-corpus",
+  "seam:ripr:output:golden-fixture-outputs",
+]
+
+forbidden_seams = [
+  "seam:ripr:xtask:honesty-gate-implementation",
+  "seam:ripr:analysis:language-python-adapter",
+  "seam:ripr:output:schema-shape",
+]
+
+[[requirement_delta]]
+requirement_id = "RIPR-SPEC-0243"
+requirement_generation = 1
+
+[implementation_claim]
+status = "implemented"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

@@ -1,0 +1,11 @@
+# Registers the exception-body end for the constructor-raise credit: a
+# rule 14 comparison after the `with` block is not part of the body
+# (#19746 item 5) under RIPR-SPEC-0028.
+[[extend]]
+id = "RIPR-SPEC-0028"
+fixtures = [
+  "fixtures/python_constructor_raise_error_compared_after_block",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/verdict_corpus_tests.rs::a_comparison_after_the_with_block_keeps_the_constructor_raise_credit",
+]

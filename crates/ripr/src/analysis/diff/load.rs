@@ -489,31 +489,65 @@ struct WorktreeOriginCacheEntry {
 /// re-resolves).
 const WORKTREE_ORIGIN_CACHE_MAX_ENTRIES: usize = 32;
 
+/// Cache-slot key: the workspace root plus the configured base argument (the
+/// LSP may carry a session-configured base; `None` means default-base
+/// resolution). The tuple key keeps non-UTF-8 roots distinct (`Path::display`
+/// would lossily collapse them); the stored entry, not the key, carries the
+/// identity shas, so a stale entry can only be served after its shas verify.
 type WorktreeOriginCache =
     std::collections::HashMap<(PathBuf, Option<String>), WorktreeOriginCacheEntry>;
 
 static WORKTREE_ORIGIN_CACHE: std::sync::Mutex<Option<WorktreeOriginCache>> =
     std::sync::Mutex::new(None);
 
-/// Cache-slot key: the workspace root plus the configured base argument (the
-/// LSP may carry a session-configured base; `None` means default-base
-/// resolution). The tuple key keeps non-UTF-8 roots distinct (`Path::display`
-/// would lossily collapse them); the stored entry, not the key, carries the
-/// identity shas, so a stale entry can only be served after its shas verify.
+/// Verified serves, counted per cache slot (the workspace root plus the
+/// configured base argument). The count is attributed to the slot, not to the
+/// process: a serve on another root must not move the number a test reads for
+/// its own root, because the suite runs the loader from many threads at once
+/// (#19232).
 #[cfg(test)]
-pub(crate) static WORKTREE_ORIGIN_CACHE_HITS: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
+type WorktreeOriginCacheHit = (PathBuf, Option<String>);
+
+/// The verified serves recorded for each cache slot.
+#[cfg(test)]
+type WorktreeOriginCacheHits = Vec<(WorktreeOriginCacheHit, usize)>;
 
 #[cfg(test)]
-pub(crate) fn worktree_origin_cache_hits() -> usize {
-    WORKTREE_ORIGIN_CACHE_HITS.load(std::sync::atomic::Ordering::SeqCst)
+static WORKTREE_ORIGIN_CACHE_HITS: std::sync::Mutex<WorktreeOriginCacheHits> =
+    std::sync::Mutex::new(Vec::new());
+
+/// The verified serves recorded for one cache slot.
+#[cfg(test)]
+pub(crate) fn worktree_origin_cache_hits(root: &Path, base: Option<&str>) -> usize {
+    let key = (root.to_path_buf(), base.map(str::to_string));
+    WORKTREE_ORIGIN_CACHE_HITS
+        .lock()
+        .ok()
+        .and_then(|hits| {
+            hits.iter()
+                .find(|(slot, _)| slot == &key)
+                .map(|(_, count)| *count)
+        })
+        .unwrap_or(0)
+}
+
+/// Record one verified serve for a cache slot.
+#[cfg(test)]
+fn record_worktree_origin_cache_hit(key: &WorktreeOriginCacheHit) {
+    if let Ok(mut hits) = WORKTREE_ORIGIN_CACHE_HITS.lock() {
+        match hits.iter().position(|(slot, _)| slot == key) {
+            Some(index) => hits[index].1 += 1,
+            None => hits.push((key.clone(), 1)),
+        }
+    }
 }
 
 #[cfg(test)]
 static WORKTREE_ORIGIN_CACHE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Serializes the origin-cache tests: the hit counter is process-global, so
-/// concurrent cache tests would race each other's deltas.
+/// Serializes the origin-cache tests against each other: they share the
+/// process-global cache, so one test's store must not land inside another's
+/// assertion window.
 #[cfg(test)]
 pub(crate) fn worktree_origin_cache_test_lock() -> std::sync::MutexGuard<'static, ()> {
     WORKTREE_ORIGIN_CACHE_TEST_LOCK
@@ -597,7 +631,7 @@ fn cached_worktree_origin(
     };
     if verified {
         #[cfg(test)]
-        WORKTREE_ORIGIN_CACHE_HITS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        record_worktree_origin_cache_hit(&key);
         Some(entry)
     } else {
         None
@@ -1779,49 +1813,21 @@ fn unborn_route(root: &Path) -> String {
     ))
 }
 
-/// Repository facts that explain why no default base resolved and which
-/// `--base` would work: an unborn HEAD has nothing to diff, a shallow CI
-/// checkout never fetched its base branch, and a repository whose default
-/// branch is not `main`/`master` (`trunk`, `develop`) names its branches.
-/// Empty when none applies or Git cannot answer.
-fn default_base_failure_context(root: &Path, git_timeout: Option<Duration>) -> String {
-    match probe_head_ref_state(root, git_timeout) {
-        HeadRefState::Unreadable(message) => return format!(" {message}"),
-        HeadRefState::Unborn => {
-            return format!(
-                " This repository has no commits yet; {}.",
-                unborn_route(root)
-            );
-        }
-        HeadRefState::Unknown => return String::new(),
-        HeadRefState::Resolved => {}
-    }
-    let single_branch = origin_tracks_a_single_branch(root, git_timeout);
-    if is_shallow_repository(root, git_timeout) {
-        if single_branch {
-            // `git clone --depth N` is single-branch: `--unshallow` deepens
-            // the one tracked branch and fetches no base branch at all.
-            return format!(
-                " This is a shallow clone that tracks a single branch, so it never fetched a \
-                 base branch; widen it with `{WIDEN_ORIGIN_COMMAND}`, then fetch with \
-                 `git fetch --unshallow origin`."
-            );
-        }
-        return " This is a shallow clone that did not fetch a base branch; fetch it with \
-                `git fetch --unshallow origin` (in GitHub Actions, set `fetch-depth: 0` on \
-                actions/checkout)."
-            .to_string();
-    }
-    // A full single-branch clone has the same hole: the base branch was
-    // never fetched, and the branches listed below are only this one.
-    let single_branch_note = if single_branch {
-        format!(
-            " This clone tracks a single branch; fetch the others with \
-             `{WIDEN_ORIGIN_COMMAND}` and `git fetch origin`."
-        )
-    } else {
-        String::new()
-    };
+/// The branches `ripr check` can suggest when no default base resolves.
+struct BaseBranches {
+    /// The checked-out branch, empty on a detached `HEAD`.
+    current: Vec<String>,
+    /// Up to five other branches sharing history with `HEAD`, likeliest first.
+    related: Vec<String>,
+    /// Probed branches with no merge base with `HEAD`.
+    unrelated: Vec<String>,
+    /// False when more branches exist than the bounded probe covers.
+    all_checked: bool,
+}
+
+/// The one branch search behind both the check-time refusal and doctor's
+/// recommended first command.
+fn base_branches(root: &Path, git_timeout: Option<Duration>) -> BaseBranches {
     let git_lines = |args: &[&str]| -> Vec<String> {
         crate::git::run_git_output_with_deadline(root, args, git_timeout)
             .ok()
@@ -1915,6 +1921,153 @@ fn default_base_failure_context(root: &Path, git_timeout: Option<Duration>) -> S
             unrelated.push(name);
         }
     }
+    BaseBranches {
+        current,
+        related,
+        unrelated,
+        all_checked,
+    }
+}
+
+/// What can be run next when no default base resolves (#17363 item 10), so
+/// a recommendation never carries a placeholder base.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum NoDefaultBaseStep {
+    /// Another branch shares history with `HEAD` and lacks `commits` of it:
+    /// the current branch's upstream, else the closest such branch.
+    OtherBranch { name: String, commits: u64 },
+    /// No such branch; `HEAD` has a parent commit.
+    LastCommit,
+    /// `HEAD` is the first commit: only uncommitted edits can be compared.
+    FirstCommit,
+    /// The base branch was not fetched into this shallow clone.
+    ShallowClone,
+    /// `analysis.base_ref` is set; the repair is to the configuration.
+    ConfiguredBase,
+    /// Git did not answer, so no command is established.
+    Unknown,
+}
+
+/// The branch to compare `HEAD` with, and how many commits of `HEAD` it
+/// lacks. A branch lacking none contains `HEAD`, so `name...HEAD` is empty and
+/// it is no first command even though `ripr check` accepts it.
+///
+/// The current branch's upstream wins when it qualifies. Otherwise the
+/// candidate lacking the fewest commits wins, ties kept in candidate order:
+/// a long-merged leftover branch loses to any closer one. When the closest
+/// branch is several commits back it is still the answer, since comparing with
+/// a branch is what `ripr check` does with a default base; doctor says how
+/// many commits that covers.
+fn base_branch_for_head(root: &Path, git_timeout: Option<Duration>) -> Option<(String, u64)> {
+    let git_line = |args: &[&str]| -> Option<String> {
+        let output = crate::git::run_git_output_with_deadline(root, args, git_timeout).ok()?;
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+    };
+    let commits_lacking = |name: &str| -> Option<u64> {
+        git_line(&["rev-list", "--count", &format!("{name}..HEAD")])?
+            .parse()
+            .ok()
+            .filter(|commits| *commits > 0)
+    };
+    // Exits non-zero with no upstream or a detached `HEAD`.
+    if let Some(upstream) = git_line(&["rev-parse", "--abbrev-ref", "@{upstream}"])
+        && git_line(&["merge-base", &upstream, "HEAD"]).is_some()
+        && let Some(commits) = commits_lacking(&upstream)
+    {
+        return Some((upstream, commits));
+    }
+    base_branches(root, git_timeout)
+        .related
+        .into_iter()
+        .filter_map(|name| commits_lacking(&name).map(|commits| (name, commits)))
+        .min_by_key(|(_, commits)| *commits)
+}
+
+/// Classify the next step from the same facts `ripr check`'s refusal reports.
+pub(crate) fn no_default_base_step(
+    root: &Path,
+    git_timeout: Option<Duration>,
+) -> NoDefaultBaseStep {
+    if !matches!(
+        probe_head_ref_state(root, git_timeout),
+        HeadRefState::Resolved
+    ) {
+        return NoDefaultBaseStep::Unknown;
+    }
+    if !matches!(crate::config::configured_base_ref(root), Ok(None)) {
+        return NoDefaultBaseStep::ConfiguredBase;
+    }
+    if is_shallow_repository(root, git_timeout) {
+        return NoDefaultBaseStep::ShallowClone;
+    }
+    if let Some((name, commits)) = base_branch_for_head(root, git_timeout) {
+        return NoDefaultBaseStep::OtherBranch { name, commits };
+    }
+    // `--verify --quiet` exits 1 for a parent that does not exist; only that
+    // answer establishes a first commit.
+    match crate::git::run_git_output_with_deadline(
+        root,
+        &["rev-parse", "--verify", "--quiet", "HEAD~1^{commit}"],
+        git_timeout,
+    ) {
+        Ok(output) if output.status.success() => NoDefaultBaseStep::LastCommit,
+        Ok(output) if output.status.code() == Some(1) => NoDefaultBaseStep::FirstCommit,
+        Ok(_) | Err(_) => NoDefaultBaseStep::Unknown,
+    }
+}
+
+/// Repository facts that explain why no default base resolved and which
+/// `--base` would work: an unborn HEAD has nothing to diff, a shallow CI
+/// checkout never fetched its base branch, and a repository whose default
+/// branch is not `main`/`master` (`trunk`, `develop`) names its branches.
+/// Empty when none applies or Git cannot answer.
+fn default_base_failure_context(root: &Path, git_timeout: Option<Duration>) -> String {
+    match probe_head_ref_state(root, git_timeout) {
+        HeadRefState::Unreadable(message) => return format!(" {message}"),
+        HeadRefState::Unborn => {
+            return format!(
+                " This repository has no commits yet; {}.",
+                unborn_route(root)
+            );
+        }
+        HeadRefState::Unknown => return String::new(),
+        HeadRefState::Resolved => {}
+    }
+    let single_branch = origin_tracks_a_single_branch(root, git_timeout);
+    if is_shallow_repository(root, git_timeout) {
+        if single_branch {
+            // `git clone --depth N` is single-branch: `--unshallow` deepens
+            // the one tracked branch and fetches no base branch at all.
+            return format!(
+                " This is a shallow clone that tracks a single branch, so it never fetched a \
+                 base branch; widen it with `{WIDEN_ORIGIN_COMMAND}`, then fetch with \
+                 `git fetch --unshallow origin`."
+            );
+        }
+        return " This is a shallow clone that did not fetch a base branch; fetch it with \
+                `git fetch --unshallow origin` (in GitHub Actions, set `fetch-depth: 0` on \
+                actions/checkout)."
+            .to_string();
+    }
+    // A full single-branch clone has the same hole: the base branch was
+    // never fetched, and the branches listed below are only this one.
+    let single_branch_note = if single_branch {
+        format!(
+            " This clone tracks a single branch; fetch the others with \
+             `{WIDEN_ORIGIN_COMMAND}` and `git fetch origin`."
+        )
+    } else {
+        String::new()
+    };
+    let BaseBranches {
+        current,
+        related,
+        unrelated,
+        all_checked,
+    } = base_branches(root, git_timeout);
     let listed = |names: &[String]| {
         names
             .iter()
@@ -3216,6 +3369,80 @@ pub fn probe_working_tree_tracked_changes_within(
     }
 }
 
+/// Whether the tracked working tree under `root` holds exactly the content of
+/// one commit (#19023).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum WorktreeCommitMatch {
+    /// Every tracked path under `root` has the commit's content.
+    Matches,
+    /// At least one tracked path differs: an uncommitted edit, staged or not,
+    /// or a checkout of some other commit.
+    Differs,
+    /// The comparison did not run or did not answer. Never read as a match.
+    Unverified(String),
+}
+
+/// Compare the tracked working tree under `root` with `commit`.
+///
+/// A command that takes its diff from commits but reads evidence from files
+/// on disk uses this to say when the two are not the same subject. One
+/// `git diff --quiet <commit> -- .` answers for both an uncommitted tracked
+/// edit and a checkout that is not at `commit`. Untracked files are not
+/// compared, as in [`working_tree_has_tracked_changes`]. `commit` must be a
+/// resolved object id; anything else is `Unverified` without spawning git, so
+/// an unresolved revision can never be read as an option or as a match.
+pub(crate) fn worktree_tracked_content_matches_commit(
+    root: &Path,
+    commit: &str,
+    deadline: Option<Duration>,
+) -> WorktreeCommitMatch {
+    let is_object_id =
+        matches!(commit.len(), 40 | 64) && commit.bytes().all(|byte| byte.is_ascii_hexdigit());
+    if !is_object_id {
+        return WorktreeCommitMatch::Unverified(format!("`{commit}` is not a resolved commit id"));
+    }
+    let result = crate::git::run_git_output_with_deadline(
+        root,
+        &[
+            // Under `core.autocrlf` (the Windows Git default) `core.safecrlf`
+            // prints an "LF will be replaced by CRLF" warning for an edited
+            // LF file. That stderr text would turn a real difference into
+            // Unverified below. The setting only warns; it does not change
+            // what is compared (#19665).
+            "-c",
+            "core.safecrlf=false",
+            "diff",
+            "--quiet",
+            "--no-ext-diff",
+            crate::git::SUBMODULE_POINTERS_ONLY,
+            commit,
+            "--",
+            ".",
+        ],
+        deadline.or(Some(WORKING_TREE_PROBE_DEADLINE)),
+    );
+    match result {
+        Ok(out) => match out.status.code() {
+            Some(0) => WorktreeCommitMatch::Matches,
+            // `--quiet` prints nothing for a real difference. Outside a
+            // repository git falls back to its no-index mode and also exits
+            // 1, with an error on stderr; that is not an answer.
+            Some(1) if out.stderr.iter().all(u8::is_ascii_whitespace) => {
+                WorktreeCommitMatch::Differs
+            }
+            _ => {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let detail = stderr.lines().next().unwrap_or("unknown git error");
+                WorktreeCommitMatch::Unverified(format!(
+                    "git diff exited with {}: {detail}",
+                    out.status
+                ))
+            }
+        },
+        Err(err) => WorktreeCommitMatch::Unverified(format!("git could not be run: {err}")),
+    }
+}
+
 /// The stderr warning for a failed working-tree probe (#2074). Pure so the
 /// exact phrasings ("git could not be run", "git status exited with") are
 /// unit-testable without capturing stderr.
@@ -3414,13 +3641,40 @@ impl GitOperation {
     }
 }
 
+/// The interrupted Git operation and its finish/abort commands, shared by the
+/// doctor advisory and the human `Start here` block so both name one next step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GitOperationStep {
+    pub(crate) name: &'static str,
+    pub(crate) finish: &'static str,
+    pub(crate) abort: &'static str,
+}
+
+/// The operation in progress with its finish/abort commands, or `None` when
+/// none is in progress (or Git did not answer).
+pub(crate) fn git_operation_step(
+    root: &Path,
+    git_timeout: Option<Duration>,
+) -> Option<GitOperationStep> {
+    let operation = git_operation_in_progress(root, git_timeout)?;
+    let (name, finish, abort) = operation.name_and_commands();
+    Some(GitOperationStep {
+        name,
+        finish,
+        abort,
+    })
+}
+
 /// Doctor's advisory for an interrupted Git operation, or `None` when none is
 /// in progress (or Git did not answer). It shares the marker probe with the
 /// check-time warning so the two surfaces cannot disagree, and states the next
 /// step once: finish or abort the operation, then rerun.
 pub(crate) fn git_operation_advisory(root: &Path, git_timeout: Option<Duration>) -> Option<String> {
-    let operation = git_operation_in_progress(root, git_timeout)?;
-    let (name, finish, abort) = operation.name_and_commands();
+    let GitOperationStep {
+        name,
+        finish,
+        abort,
+    } = git_operation_step(root, git_timeout)?;
     Some(format!(
         "this repository is mid-{name}: while conflict markers remain, `ripr check` does not read \
          their regions as changes and exits 2 (analysis incomplete); \

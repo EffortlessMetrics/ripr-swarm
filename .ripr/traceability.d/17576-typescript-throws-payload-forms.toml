@@ -1,0 +1,35 @@
+# Registers the node:assert error-instance, AVA instanceOf-with-message and template-message throws payload tests and fixtures (#17576) under RIPR-SPEC-0243 and the honesty corpus (RIPR-SPEC-0108).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/throws_payload_form_tests.rs::a_node_assert_builtin_error_instance_reads_as_an_exact_error",
+  "crates/ripr/src/analysis/language/typescript/tests/throws_payload_form_tests.rs::other_node_assert_error_instances_stay_broad",
+  "crates/ripr/src/analysis/language/typescript/tests/throws_payload_form_tests.rs::an_ava_instance_of_with_a_message_reads_as_an_exact_error",
+  "crates/ripr/src/analysis/language/typescript/tests/throws_payload_form_tests.rs::an_error_instance_credits_only_a_separating_message_and_class",
+  "crates/ripr/src/analysis/language/typescript/tests/throws_payload_form_tests.rs::the_broad_error_next_step_names_the_runner_form",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/exact_message/tests.rs::a_builtin_error_instance_pins_name_and_message",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/exact_message/tests.rs::an_object_reads_its_message_and_class_check",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/exact_message/tests.rs::a_message_change_credits_only_a_separating_message",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/exact_message/tests.rs::a_full_message_against_a_template_with_the_same_holes_credits",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/exact_message/tests.rs::a_class_swap_with_the_same_message_credits_only_a_class_check",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/exact_message/tests.rs::a_change_before_the_throw_site_keeps_the_message_reading",
+]
+fixtures = [
+  "fixtures/typescript_node_assert_error_instance_message",
+  "fixtures/typescript_node_assert_message_object_class_swap",
+  "fixtures/typescript_node_assert_user_error_instance",
+  "fixtures/typescript_node_assert_throws_template_message",
+  "fixtures/typescript_ava_throws_instanceof_message",
+  "fixtures/typescript_ava_throws_instanceof_only",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_node_assert_error_instance_message",
+  "fixtures/typescript_node_assert_message_object_class_swap",
+  "fixtures/typescript_node_assert_user_error_instance",
+  "fixtures/typescript_node_assert_throws_template_message",
+  "fixtures/typescript_ava_throws_instanceof_message",
+  "fixtures/typescript_ava_throws_instanceof_only",
+]

@@ -764,7 +764,7 @@ pub struct ActivationEvidence {
 /// Next-step text for a finding whose related test has a strong check that
 /// ripr cannot tie to the changed line. The TypeScript classifier writes it
 /// and the preview card reads it, so both stay in step (#12463).
-pub const STRONG_CHECK_UNTIED_NEXT_STEP: &str = "TypeScript preview advisory: the related test's check is already strong, but ripr cannot tie it to the changed line; exercise the changed branch with an input that flips it. No actionable repair packet is emitted until the target shape is explicit.";
+pub const STRONG_CHECK_UNTIED_NEXT_STEP: &str = "TypeScript preview advisory: the related test's check is already strong, but ripr cannot tie it to the changed line; check by hand whether that test already notices this change, and only if it does not, exercise the changed branch with an input that flips it. No actionable repair packet is emitted until the target shape is explicit.";
 
 /// One test related by ripr to a finding's changed behavior, with the
 /// assertion it uses. Relating a test is static evidence; it does not mean the test runs
@@ -1325,6 +1325,18 @@ impl Finding {
         self.related_tests
             .iter()
             .filter(|test| test.is_contributing())
+    }
+
+    /// The first contributing related test that calls the owner directly and
+    /// pins it with a strong oracle: positive evidence that an exact
+    /// assertion on the owner already exists (#15320). It says nothing about
+    /// which input the assertion supplies or which branch that input takes.
+    pub fn exact_owner_pin(&self) -> Option<&RelatedTest> {
+        self.oracle_related_tests().find(|test| {
+            test.relation_reason == Some(crate::domain::RelationReason::DirectOwnerCall)
+                && test.oracle_strength == crate::domain::OracleStrength::Strong
+                && test.oracle.is_some()
+        })
     }
 
     /// Public count projection without changing retained evidence or selection.

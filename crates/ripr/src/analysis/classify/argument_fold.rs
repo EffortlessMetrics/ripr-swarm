@@ -11,7 +11,9 @@
 
 mod parse_helper;
 
-use super::value_transfer::{EvalOutcome, ExactInputs, TypedValue, evaluate_initializer};
+use super::value_transfer::{
+    EvalOutcome, ExactInputs, TypedValue, evaluate_initializer, fold_literal_integer,
+};
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::rust_index::{RustIndex, TestSummary};
 use crate::analysis::syntax::parse_clean_source_file;
@@ -35,13 +37,17 @@ pub(super) struct FoldScope<'a> {
 }
 
 impl<'a> FoldScope<'a> {
-    /// The scope of `test`'s own file in `index`.
+    /// The scope of `test`'s own file in `index`. A doc example is its own
+    /// crate, so its declarations come from its synthetic source, never from
+    /// the file that holds the comment (#19478).
     pub(super) fn of_test(test: &TestSummary, index: &'a RustIndex) -> Self {
         Self {
-            file_source: index
-                .files()
-                .get(&test.file)
-                .map(|facts| facts.data().source.as_ref()),
+            file_source: index.doctest_source(test).or_else(|| {
+                index
+                    .files()
+                    .get(&test.file)
+                    .map(|facts| facts.data().source.as_ref())
+            }),
             test_line: test.start_line,
             property_singleton: index.proptest_singleton_value(test),
         }
@@ -83,6 +89,48 @@ impl<'a> FoldScope<'a> {
             return None;
         };
         self.sees_declaration(&masked, at).then_some(value)
+    }
+
+    /// The test's file source, when the scope knows it.
+    pub(super) fn file_source(self) -> Option<&'a str> {
+        self.file_source
+    }
+
+    /// Whether the one `const` of the file named `name` has the literal
+    /// initializer zero (#19595).
+    pub(super) fn zero_const(self, name: &str) -> bool {
+        self.const_value(name)
+            .is_some_and(|value| value.trim_start_matches('0').is_empty())
+    }
+
+    /// Whether the one `const`/`static` of the file named `name` has a
+    /// closed literal fold to zero (`= 1 - 1;`, #19988), under the same
+    /// single-declaration and visibility guards as [`Self::const_value`].
+    pub(super) fn folded_const_is_zero(self, name: &str) -> bool {
+        let Some(source) = self.file_source else {
+            return false;
+        };
+        if !is_const_like(name) || file_imports(source, name) {
+            return false;
+        }
+        let masked = mask_comments_and_strings(source);
+        let [at] = [
+            declaration_offsets(&masked, "const", name),
+            declaration_offsets(&masked, "static", name),
+        ]
+        .concat()[..] else {
+            return false;
+        };
+        if !self.sees_declaration(&masked, at) {
+            return false;
+        }
+        let Some(initializer) = masked[at..]
+            .split_once('=')
+            .map(|(_, rest)| rest.split(';').next().unwrap_or(rest))
+        else {
+            return false;
+        };
+        fold_literal_integer(initializer).as_deref() == Some("0")
     }
 
     /// The decimal value the one nullary free function `fn name() -> u64 { 1000 }`
@@ -367,7 +415,7 @@ fn is_decimal(text: &str) -> bool {
 }
 
 /// `LIMIT`, `MAX_ORDER`: an upper-case constant name.
-fn is_const_like(name: &str) -> bool {
+pub(super) fn is_const_like(name: &str) -> bool {
     name.starts_with(|ch: char| ch.is_ascii_uppercase())
         && name
             .chars()

@@ -1,0 +1,20 @@
+{
+  "id": "rust_field_collection_method_arg_helper",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_field_collection_method_arg_helper",
+  "vector": "a_twin_fed_a_helper_value_through_an_inline_method_argument",
+  "probe_family": "side_effect",
+  "assertions": [
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

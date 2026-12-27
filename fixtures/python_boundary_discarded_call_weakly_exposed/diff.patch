@@ -1,0 +1,11 @@
+diff --git a/src/shop.py b/src/shop.py
+--- a/src/shop.py
++++ b/src/shop.py
+@@ -3,6 +3,6 @@ class Cache:
+         self.maxsize = maxsize
+ 
+     def expire(self, now, deadline):
+-        if now < deadline:
++        if now <= deadline:
+             return []
+         return ["expired"]

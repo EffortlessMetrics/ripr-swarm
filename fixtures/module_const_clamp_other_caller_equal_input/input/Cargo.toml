@@ -1,0 +1,4 @@
+[package]
+name = "module_const_clamp_other_caller_equal_input"
+version = "0.1.0"
+edition = "2024"

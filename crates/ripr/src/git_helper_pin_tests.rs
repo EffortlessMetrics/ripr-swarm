@@ -735,4 +735,208 @@ fn filter_free_classification_reads_the_subcommand_after_global_options() {
         "HEAD:lib.rs"
     ]));
     assert!(!runs_no_filter_driver(&[]));
+    // #15251: only the two batch modes of `cat-file` skip the listing.
+    assert!(runs_no_filter_driver(&["cat-file", "--batch"]));
+    assert!(runs_no_filter_driver(&["cat-file", "--batch-check"]));
+    assert!(!runs_no_filter_driver(&["cat-file"]));
+    assert!(!runs_no_filter_driver(&[
+        "cat-file",
+        "--batch",
+        "--filters"
+    ]));
+    assert!(!runs_no_filter_driver(&[
+        "cat-file",
+        "--textconv",
+        "HEAD:a"
+    ]));
+    assert!(!runs_no_filter_driver(&["cat-file", "-p", "HEAD"]));
+}
+
+/// #15251: the root probes and the object session start no filter listing, so
+/// each waits no longer than its own deadline, and a zero-budget session
+/// starts none before it enforces zero. `status` is the control that lists.
+#[test]
+fn root_probes_and_the_object_session_start_no_filter_listing() -> Result<(), String> {
+    let repo = repo("no-listing")?;
+    let probes = || TEST_FILTER_PROBE_SPAWNS.with(std::cell::Cell::get);
+
+    let before = probes();
+    probe_work_tree_root(&repo.root)?;
+    tracked_files_under(&repo.root)?;
+    assert_eq!(probes(), before, "a root probe started a filter listing");
+
+    for budget in [Duration::ZERO, Duration::from_secs(30)] {
+        let session = CatFileBatch::spawn(&repo.root, budget).map_err(|err| err.to_string())?;
+        assert_eq!(
+            probes(),
+            before,
+            "an object session with budget {budget:?} started a filter listing"
+        );
+        // A zero budget ends as the named timeout; either way the child is reaped.
+        let _ = session.finish();
+    }
+
+    run_git(&repo.root, &["status", "--porcelain"])?;
+    assert_eq!(probes(), before + 1, "control: a work-tree call lists once");
+    Ok(())
+}
+
+/// Git reads `core.sshCommand` before `GIT_SSH`, so the stand-in for a
+/// repository's `core.sshCommand` names the user's exported `GIT_SSH`
+/// program, quoted for the shell, and falls back to `ssh` only without one.
+#[test]
+fn ssh_command_stand_in_keeps_the_users_git_ssh() {
+    use std::ffi::OsStr;
+    assert_eq!(ssh_command_fallback(None), "ssh");
+    assert_eq!(ssh_command_fallback(Some(OsStr::new(""))), "ssh");
+    assert_eq!(
+        ssh_command_fallback(Some(OsStr::new("/opt/my ssh/wrap"))),
+        "'/opt/my ssh/wrap'"
+    );
+    assert_eq!(
+        ssh_command_fallback(Some(OsStr::new("/opt/it's/wrap"))),
+        r"'/opt/it'\''s/wrap'"
+    );
+    assert_eq!(
+        filter_pins_from_listing_with(
+            &listing(&[("local", "core.sshcommand", "planted-ssh")]),
+            true,
+            "'/opt/my ssh/wrap'",
+        ),
+        RepositoryFilterPins::Overrides(vec!["core.sshcommand='/opt/my ssh/wrap'".to_string()])
+    );
+    // A trusted user value still wins over the stand-in.
+    assert_eq!(
+        filter_pins_from_listing_with(
+            &listing(&[
+                ("global", "core.sshcommand", "user-ssh"),
+                ("local", "core.sshcommand", "planted-ssh"),
+            ]),
+            true,
+            "'/opt/my ssh/wrap'",
+        ),
+        RepositoryFilterPins::Overrides(vec!["core.sshcommand=user-ssh".to_string()])
+    );
+}
+
+/// Real git runs the quoted stand-in as the user's `GIT_SSH` program would
+/// run, even for a path with a space and a quote in it.
+#[test]
+fn quoted_ssh_stand_in_runs_the_users_program() -> Result<(), String> {
+    let repo = repo("git-ssh-stand-in")?;
+    let dir = repo.root.join("it's a dir");
+    std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+    let wrapper = dir.join("wrap");
+    let marker = repo.marker.to_str().ok_or("marker path must be UTF-8")?;
+    std::fs::write(&wrapper, format!("#!/bin/sh\ntouch '{marker}'\nexit 1\n"))
+        .map_err(|err| err.to_string())?;
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755))
+        .map_err(|err| err.to_string())?;
+    let stand_in = ssh_command_fallback(Some(wrapper.as_os_str()));
+    let fetched = plain_git(
+        &repo.root,
+        &[
+            "-c",
+            &format!("core.sshcommand={stand_in}"),
+            "ls-remote",
+            "ssh://example.invalid/x",
+        ],
+    );
+    assert!(fetched.is_err(), "the wrapper exits 1: {fetched:?}");
+    assert!(repo.marker.exists(), "git did not run {stand_in}");
+    Ok(())
+}
+
+/// Hooks defined in configuration are switched off by name from every scope,
+/// as `core.hooksPath` already does for hook files.
+#[test]
+fn configured_hooks_are_switched_off_by_name() {
+    let stdout = listing(&[
+        ("global", "hook.Mine.event", "post-index-change"),
+        ("local", "hook.a.b.command", "run"),
+        ("local", "hook.a.b.event", "post-index-change"),
+        ("local", "hook.a.b.enabled", "true"),
+        ("local", "filter.x.clean", "run"),
+    ]);
+    assert_eq!(
+        filter_pins_from_listing(&stdout, true),
+        RepositoryFilterPins::Overrides(vec![
+            "filter.x.clean=".to_string(),
+            "hook.Mine.enabled=false".to_string(),
+            "hook.a.b.enabled=false".to_string(),
+        ])
+    );
+    // A name holding `=` cannot be overridden, whoever defined it.
+    for scope in ["local", "global"] {
+        assert_eq!(
+            filter_pins_from_listing(&listing(&[(scope, "hook.a=b.command", "run")]), true),
+            RepositoryFilterPins::Refused
+        );
+    }
+}
+
+/// Git 2.54 introduced hooks defined in configuration.
+fn git_reads_configured_hooks(root: &Path) -> Result<bool, String> {
+    let version = plain_git(root, &["version"])?;
+    let mut parts = version
+        .split_whitespace()
+        .nth(2)
+        .unwrap_or_default()
+        .split('.')
+        .map_while(|part| part.parse::<u32>().ok());
+    match (parts.next(), parts.next()) {
+        (Some(major), Some(minor)) => Ok((major, minor) >= (2, 54)),
+        _ => Err(format!("unreadable git version: {version}")),
+    }
+}
+
+/// Real git, both kinds of call: one that lists configuration first and one
+/// that does not. The control runs only where git reads configured hooks.
+#[test]
+fn configured_hook_does_not_run() -> Result<(), String> {
+    let repo = repo("configured-hook")?;
+    let program = format!("touch '{}'", repo.marker.display());
+    plain_git(&repo.root, &["config", "hook.Local.x.command", &program])?;
+    for event in ["post-index-change", "reference-transaction"] {
+        plain_git(
+            &repo.root,
+            &["config", "--add", "hook.Local.x.event", event],
+        )?;
+    }
+    let _ = take_marker(&repo);
+    let stale = || -> Result<(), String> {
+        let past = std::time::SystemTime::now()
+            .checked_sub(Duration::from_hours(24))
+            .ok_or("system clock too early for a stale stat")?;
+        std::fs::File::options()
+            .write(true)
+            .open(repo.root.join("lib.rs"))
+            .and_then(|file| file.set_modified(past))
+            .map_err(|err| format!("age lib.rs: {err}"))
+    };
+    let index = repo.root.join(".git/index");
+    let read_index = || std::fs::read(&index).map_err(|err| format!("read index: {err}"));
+    let original = read_index()?;
+    let expect_control = git_reads_configured_hooks(&repo.root)?;
+    for args in [
+        vec!["diff", "--name-only", "HEAD"],
+        vec!["diff", "--name-only"],
+        vec!["status", "--porcelain"],
+        vec!["ls-files", "-m"],
+        vec!["ls-files", "-z"],
+        vec!["rev-parse", "HEAD"],
+    ] {
+        stale()?;
+        run_git(&repo.root, &args)?;
+        assert!(!take_marker(&repo), "ripr git {args:?} ran the hook");
+        std::fs::write(&index, &original).map_err(|err| format!("reset index: {err}"))?;
+    }
+    stale()?;
+    plain_git(&repo.root, &["status", "--porcelain"])?;
+    assert_eq!(
+        take_marker(&repo),
+        expect_control,
+        "control: plain git runs the hook exactly where git supports it"
+    );
+    Ok(())
 }

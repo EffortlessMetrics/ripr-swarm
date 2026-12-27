@@ -13,6 +13,7 @@
 
 use crate::output::ci_summary::gate_verdict::GateVerdict;
 use crate::output::review_comments::digest::ReviewDigest;
+use crate::output::review_comments_receipt::HeadUnbound;
 use serde_json::{Value, json};
 
 /// First line of the comment. Only a comment posted by the workflow's own
@@ -74,7 +75,10 @@ pub(crate) fn summary_request(
     {
         return None;
     }
-    let body = render_body(&digest, head_sha, run_url, gate);
+    // #19107: what the run receipt says about the files the report was read
+    // from decides how the footer may name the head commit.
+    let head_unbound = HeadUnbound::of_guidance(guidance);
+    let body = render_body(&digest, head_sha, run_url, gate, head_unbound);
     Some(match existing {
         Some(id) => SummaryRequest {
             method: "PATCH",
@@ -147,6 +151,7 @@ fn render_body(
     head_sha: &str,
     run_url: &str,
     gate: &GateState,
+    head_unbound: Option<HeadUnbound>,
 ) -> String {
     let mut body = format!("{SUMMARY_MARKER}\n### RIPR test-evidence review\n\n");
     if let Some(verdict) = &gate.verdict {
@@ -162,24 +167,17 @@ fn render_body(
         body.push_str(&format!("Changed-line findings requiring manual review: {}. First: {} — {}. Inspect the changed behavior and its tests in the diff check report.\n\n", digest.limited.len(), code(&format!("{}:{}", text(&row["file"]), row["line"])), code(&crate::output::review_comments::digest::limitation_label(row))));
     }
     if digest.is_clean() {
-        body.push_str("RIPR found no weak-evidence spots in this revision (static, advisory; not a statement that the tests are sufficient).\n");
+        body.push_str("RIPR found no weak-evidence spots on the changed lines of this revision (static, advisory; not a statement that the tests are sufficient).\n");
     }
     if !rows.is_empty() {
-        let spots = if total == 1 {
-            "1 changed-behavior spot".to_string()
-        } else {
-            format!("{total} changed-behavior spots")
-        };
         body.push_str(&format!(
-            "{spots} where the tests may not notice a wrong result.\n\n"
+            "{} where the tests may not notice a wrong result.\n\n",
+            digest.changed_spots()
         ));
         body.push_str("| Where | Changed code | What the tests may miss |\n| --- | --- | --- |\n");
         for row in rows.iter().take(MAX_ROWS) {
-            let place = format!(
-                "{}:{}",
-                text(&row["seam"]["file"]),
-                row["seam"]["line"].as_u64().unwrap_or(0)
-            );
+            let (file, line) = crate::output::review_comments::digest::row_location(row);
+            let place = format!("{}:{line}", clean(&file));
             body.push_str(&format!(
                 "| {} | {} | {} |\n",
                 code(&place),
@@ -201,23 +199,53 @@ fn render_body(
             body.push_str(&format!("\nStart the top repair: `{command}`\n"));
         }
     }
+    // Cards with no test to suggest are counted apart from the weak spots
+    // and never given a "what the tests may miss" cell (#20318).
+    if let (Some(count), Some(row)) = (digest.no_suggestion_line(), digest.no_suggestion.first()) {
+        let (file, line) = crate::output::review_comments::digest::row_location(row);
+        let place = format!("{}:{line}", clean(&file));
+        let lead = if rows.is_empty() { "" } else { "\n" };
+        body.push_str(&format!(
+            "{lead}{count}. First: {} — {}. Review the change and its tests by hand; the reason is in the full report.\n",
+            code(&place),
+            changed_code(row)
+        ));
+    }
+    if let Some(context) = digest.context_note() {
+        body.push_str(&format!("\n{context}\n"));
+    }
     if let Some(url) = safe_url(run_url) {
         body.push_str(&format!("\n[Full report and artifacts]({url})\n"));
     }
-    let sha: String = head_sha.chars().take(7).collect();
-    if gate.can_block() {
-        body.push_str(&format!(
-            "\n<sub>Static evidence for {}. Not a mutation run and not coverage. Not advisory: `RIPR_GATE_MODE` is set to {}, so this check can block merging.</sub>\n",
-            code(&sha),
-            code(&gate.mode)
-        ));
-    } else {
-        body.push_str(&format!(
-            "\n<sub>Advisory static evidence for {}. Not a mutation run, not coverage, and it does not block merging.</sub>\n",
-            code(&sha)
-        ));
-    }
+    body.push_str(&footer(head_sha, gate, head_unbound));
     body
+}
+
+/// The closing line: what the evidence describes and whether the check can
+/// block. When the run receipt says the report was read from files that are
+/// not, or were not shown to be, the head commit, the line says that instead
+/// of calling the report evidence for that commit (#19107).
+fn footer(head_sha: &str, gate: &GateState, head_unbound: Option<HeadUnbound>) -> String {
+    let sha: String = head_sha.chars().take(7).collect();
+    let subject = match head_unbound {
+        None => format!("static evidence for {}.", code(&sha)),
+        Some(unbound) => format!(
+            "static evidence read from a working tree that {} {}, so it does not describe that commit.",
+            unbound.relation(),
+            code(&sha)
+        ),
+    };
+    if gate.can_block() {
+        let subject = subject.replacen("static", "Static", 1);
+        format!(
+            "\n<sub>{subject} Not a mutation run and not coverage. Not advisory: `RIPR_GATE_MODE` is set to {}, so this check can block merging.</sub>\n",
+            code(&gate.mode)
+        )
+    } else {
+        format!(
+            "\n<sub>Advisory {subject} Not a mutation run, not coverage, and it does not block merging.</sub>\n"
+        )
+    }
 }
 
 /// The changed expression and the short name of its owner, or the seam kind
@@ -227,10 +255,9 @@ fn changed_code(row: &Value) -> String {
         .as_str()
         .filter(|owner| !owner.trim().is_empty());
     let Some(expression) = non_blank(&row["seam"]["expression"]) else {
-        return code(&format!(
-            "{} in {}",
-            text(&row["kind"]),
-            clean(owner.unwrap_or("unknown"))
+        // A gap-ledger card has no seam or owner: its kind alone (#17926).
+        return code(&clean(
+            &crate::output::review_comments::digest::row_behavior(row),
         ));
     };
     let expression = if expression.chars().count() > MAX_CELL_CHARS {
@@ -242,9 +269,9 @@ fn changed_code(row: &Value) -> String {
     };
     match owner.and_then(|owner| owner.rsplit("::").next()) {
         Some(short) if !short.trim().is_empty() => {
-            format!("{} in {}", code(&expression), code(short.trim()))
+            format!("{} in {}", expression_code(&expression), code(short.trim()))
         }
-        _ => code(&expression),
+        _ => expression_code(&expression),
     }
 }
 
@@ -274,13 +301,49 @@ fn text(value: &Value) -> String {
 /// One line, no markup or mention can survive: the text comes from the
 /// analyzed pull request.
 fn clean(raw: &str) -> String {
+    clean_for(raw, Angles::Parenthesize)
+}
+
+/// What `clean_for` does with `<` and `>`.
+#[derive(Clone, Copy)]
+enum Angles {
+    Parenthesize,
+    /// Keep only those that read as an operator (#17926): the text is plain
+    /// Markdown, so a `<` before a tag name, `/`, `!` or `?` must not survive.
+    KeepComparisons,
+    Keep,
+}
+
+/// `clean`, except that with `Angles::Keep` the `<` and `>` are kept: GitHub
+/// renders a code span literally, so no HTML can start there, and a changed
+/// comparison such as `a >= b` must not read as `a )= b` (#18748). The
+/// backtick (which would end the span) and `|` (which would end the table
+/// cell) are still replaced.
+fn clean_for(raw: &str, angles: Angles) -> String {
     let mut out = String::new();
-    for ch in raw.chars().take(MAX_CELL_CHARS) {
+    let mut chars = raw.chars().take(MAX_CELL_CHARS).peekable();
+    while let Some(ch) = chars.next() {
         match ch {
             '`' => out.push('\''),
             '|' => out.push('/'),
-            '<' => out.push('('),
-            '>' => out.push(')'),
+            '<' | '>' => {
+                // One decision for the whole run, so a shift such as `>>`
+                // is never half replaced.
+                let mut run = String::from(ch);
+                while let Some(next) = chars.next_if(|next| matches!(next, '<' | '>')) {
+                    run.push(next);
+                }
+                let keep = match angles {
+                    Angles::Keep => true,
+                    Angles::Parenthesize => false,
+                    Angles::KeepComparisons => reads_as_operator(&out, &run, chars.clone()),
+                };
+                if keep {
+                    out.push_str(&run);
+                } else {
+                    out.extend(run.chars().map(|c| if c == '<' { '(' } else { ')' }));
+                }
+            }
             '@' => out.push_str("@\u{200b}"),
             '\r' | '\n' | '\t' => out.push(' '),
             // Controls and bidi/format marks that reorder or hide text.
@@ -293,15 +356,50 @@ fn clean(raw: &str) -> String {
     out
 }
 
+/// Whether a run of `<`/`>` in a quoted expression is a comparison, shift or
+/// arrow. A run holding `<` is kept only before `=`, whitespace or a number,
+/// so a kept `<` can never start a tag, comment or autolink.
+fn reads_as_operator(before: &str, run: &str, after: impl Iterator<Item = char> + Clone) -> bool {
+    let next = after.clone().next();
+    next == Some('=')
+        // Not form feed: it is dropped from the output, which would join the
+        // `<` to whatever follows it.
+        || (before.ends_with(' ') && matches!(next, Some(' ' | '\t' | '\r' | '\n')))
+        // `=>`: a closing angle alone opens nothing.
+        || (before.ends_with('=') && run.chars().all(|c| c == '>'))
+        || starts_numeric_operand(after)
+}
+
+// Look only within the cell's length limit. A sign or decimal point
+// alone is insufficient, so text such as `<-tag>` still gets cleaned.
+fn starts_numeric_operand(mut chars: impl Iterator<Item = char>) -> bool {
+    let mut first = chars.find(|ch| !ch.is_ascii_whitespace());
+    if matches!(first, Some('+' | '-')) {
+        first = chars.find(|ch| !ch.is_ascii_whitespace());
+    }
+    if first == Some('.') {
+        first = chars.next();
+    }
+    matches!(first, Some('0'..='9'))
+}
+
 fn code(raw: &str) -> String {
     format!("`{}`", clean(raw))
 }
 
+/// The changed expression as a code span. Only here are `<` and `>` kept:
+/// the expression is the code under review, and a comparison must read as
+/// written (#18748). Other code spans (paths, gate text) keep `clean`.
+fn expression_code(raw: &str) -> String {
+    format!("`{}`", clean_for(raw, Angles::Keep))
+}
+
 /// Cleaned plain text for a table cell outside a code span: the emphasis,
-/// link and entity markup `clean` leaves alone is escaped as well.
+/// link and entity markup `clean` leaves alone is escaped as well. Comparison,
+/// shift and arrow operators keep their `<` and `>` (#17926).
 fn prose(raw: &str) -> String {
     let mut out = String::new();
-    for ch in clean(raw).chars() {
+    for ch in clean_for(raw, Angles::KeepComparisons).chars() {
         match ch {
             '&' => out.push_str("&amp;"),
             '\\' | '*' | '_' | '[' | ']' | '~' | '!' | '#' => {

@@ -74,6 +74,7 @@ pub(crate) use ripr_contract::value_origins;
 // Crate-internal typed error authority (#4859). Git invocation timeout is
 // the first migrated family; later slices extend this enum.
 pub(crate) use ripr_contract::core_error;
+pub(crate) use ripr_contract::diff_scope_guard;
 // Bounded reads for user-named CLI file and stdin inputs (#4480).
 mod bounded_input;
 // Public application error boundary (#1986).
@@ -176,6 +177,12 @@ pub use app::{
 /// consumer never needs the `#[doc(hidden)]` modules to annotate,
 /// pattern-match, or re-render a result.
 pub use app::{Mode, OutputFormat};
+/// Production-to-provider receipt projection (#11532); used by installed provider
+/// adapters and external orchestrators after analysis completes.
+pub use app::{
+    ProductionProviderBindings, ProductionRiprAnalysisDisposition, ProductionRiprAnalysisResult,
+    project_production_ripr_analysis_receipt,
+};
 pub use domain::{AnalysisScope, LanguageFileCount, SourceCurrentness, Summary};
 /// Domain model types exposed as part of the stable public contract.
 pub use domain::{

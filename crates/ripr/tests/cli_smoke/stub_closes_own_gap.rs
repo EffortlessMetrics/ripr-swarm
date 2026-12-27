@@ -56,7 +56,7 @@ fn a_filled_return_value_stub_is_credited_with_observing_the_value() -> Result<(
         let out = String::from_utf8_lossy(&check.stdout).into_owned();
         let err = String::from_utf8_lossy(&check.stderr).into_owned();
         assert!(
-            out.contains("find_sku_return_value_discriminator"),
+            out.contains("find_sku_return_value_test"),
             "the filled stub must be the related test: {out}\n{err}"
         );
         assert!(

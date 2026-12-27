@@ -1,0 +1,9 @@
+diff --git a/deadrows/checks.py b/deadrows/checks.py
+--- a/deadrows/checks.py
++++ b/deadrows/checks.py
+@@ -7,4 +7,4 @@
+ 
+ 
+ def nonnegative(n):
+-    return n >= 0
++    return n > 0

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Predicate boundary witness through a free function call (#16496).
 //!
 //! The asserted value must be the whole owner call, or a modeled
@@ -77,6 +78,7 @@ fn evaluate(imports: &str, body: &str, label: &str) -> Result<Row, String> {
         pin_facts: None,
         equality_negation: false,
         reexport_index: Some(&index),
+        witness_literals: None,
     };
     Ok(Row {
         relation: candidate.relation,

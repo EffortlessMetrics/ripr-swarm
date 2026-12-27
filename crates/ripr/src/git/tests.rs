@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "git"))]
 use super::*;
 use crate::analysis::cancellation::{AnalysisAbortKind, AnalysisCancellationToken, with_token};
 use serial_test::serial;
@@ -1178,11 +1179,10 @@ fn a_cancelled_analysis_spawns_no_git_call_and_reports_the_cancellation() -> Res
     Ok(())
 }
 
-/// #15148 review: a deadline that expires after the batch session's
-/// entry but during its filter listing still starts no session. The
-/// budget clock answers live once (the listing's own pre-spawn check)
-/// and expired afterwards, so an entry-only checkpoint would pass and
-/// spawn the session with a refused filter-pin call.
+/// #15148 review: a deadline that expires while the batch session is being
+/// set up still starts no session. Since #15251 the session starts no filter
+/// listing (`cat-file --batch` cannot run a filter driver), so the first
+/// budget check is the one that guards the spawn; it reads expired here.
 #[test]
 fn a_deadline_that_expires_during_the_batch_filter_listing_starts_no_session() -> Result<(), String>
 {
@@ -1195,11 +1195,8 @@ fn a_deadline_that_expires_during_the_batch_filter_listing_starts_no_session() -
         started,
         Duration::from_millis(1),
         std::sync::Arc::new(move || {
-            if clock_checks.fetch_add(1, Ordering::Relaxed) < 1 {
-                started
-            } else {
-                started + Duration::from_secs(1)
-            }
+            clock_checks.fetch_add(1, Ordering::Relaxed);
+            started + Duration::from_secs(1)
         }),
     );
     match with_token(&token, || {
@@ -1217,8 +1214,8 @@ fn a_deadline_that_expires_during_the_batch_filter_listing_starts_no_session() -
             token.observed_abort()
         ));
     }
-    if checks.load(Ordering::Relaxed) < 2 {
-        return Err("the budget clock was not consulted after the listing".to_string());
+    if checks.load(Ordering::Relaxed) < 1 {
+        return Err("the budget clock was not consulted before the spawn".to_string());
     }
     Ok(())
 }
@@ -2338,6 +2335,97 @@ fn tracked_files_under_distinguishes_tracked_from_untracked() -> Result<(), Stri
     result
 }
 
+/// Write the entries Git reads as a repository into `dir`, plus one cache
+/// entry under `cache`, and commit them as ordinary files.
+fn commit_repository_layout(root: &Path, dir: &Path, cache: &Path) -> Result<(), String> {
+    for (path, body) in [
+        (dir.join("HEAD"), "ref: refs/heads/main\n"),
+        (dir.join("objects").join("keep"), ""),
+        (dir.join("refs").join("keep"), ""),
+        (cache.join("entry.json"), "{}"),
+    ] {
+        let parent = path.parent().ok_or("fixture path has a parent")?;
+        std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+        std::fs::write(&path, body).map_err(|err| err.to_string())?;
+    }
+    fixture_git(root, &["add", "--force", "."])?;
+    fixture_git(
+        root,
+        &[
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "user.name=t",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--quiet",
+            "-m",
+            "fixture",
+        ],
+    )
+}
+
+fn expect_layout_refusal(dir: &Path) -> Result<(), String> {
+    match tracked_files_under(dir) {
+        Err(message)
+            if message.contains("has the layout of a Git repository")
+                && message.contains("point RIPR_CACHE_DIR outside the repository") =>
+        {
+            Ok(())
+        }
+        other => Err(format!(
+            "a directory laid out as a repository must be refused, got {other:?}"
+        )),
+    }
+}
+
+/// #17514: tracked files that give the cache directory the layout of a Git
+/// directory must not make the probe answer "nothing tracked".
+#[test]
+fn tracked_files_under_refuses_a_directory_with_repository_layout() -> Result<(), String> {
+    let root = probe_repo("layout")?;
+    let cache = root.join("cache");
+    let result = commit_repository_layout(&root, &cache, &cache)
+        .and_then(|()| expect_layout_refusal(&cache));
+    let _ = std::fs::remove_dir_all(&root);
+    result
+}
+
+/// The same layout on a directory between the cache directory and the
+/// work-tree root.
+#[test]
+fn tracked_files_under_refuses_repository_layout_above_the_directory() -> Result<(), String> {
+    let root = probe_repo("layout-above")?;
+    let parent = root.join("target").join("ripr");
+    let cache = parent.join("cache");
+    let result = commit_repository_layout(&root, &parent, &cache)
+        .and_then(|()| expect_layout_refusal(&cache));
+    let _ = std::fs::remove_dir_all(&root);
+    result
+}
+
+/// Control for the layout tests: the work-tree root is judged by its `.git`
+/// marker, so the same entries there leave the ordinary answers in place.
+#[test]
+fn tracked_files_under_judges_the_work_tree_root_by_its_marker() -> Result<(), String> {
+    let root = probe_repo("layout-root")?;
+    let cache = root.join("cache");
+    let untracked = root.join("other");
+    let result = commit_repository_layout(&root, &root, &cache).and_then(|()| {
+        if !tracked_files_under(&cache)? {
+            return Err("a tracked entry below the work-tree root must be reported".into());
+        }
+        std::fs::create_dir_all(&untracked).map_err(|err| err.to_string())?;
+        if tracked_files_under(&untracked)? {
+            return Err("an untracked directory must not read as repository-shipped".into());
+        }
+        Ok(())
+    });
+    let _ = std::fs::remove_dir_all(&root);
+    result
+}
+
 /// An unreadable (here: absent) directory cannot establish "no tracked
 /// files"; it must be an `Err`, never a silent `Ok(false)` admission.
 #[test]
@@ -2371,4 +2459,54 @@ fn probe_work_tree_root_separates_root_from_inside_and_errors_when_absent() -> R
         "absent directory must not verify: {absent:?}"
     );
     Ok(())
+}
+
+fn outside_changes_fixture(root_has_changes: bool) -> OutsideRootChanges {
+    OutsideRootChanges {
+        root: PathBuf::from("/repo/pkg a"),
+        top: PathBuf::from("/repo"),
+        paths: vec!["b/x.py".to_string(), "b/y.py".to_string()],
+        base: None,
+        root_has_changes: false,
+    }
+    .with_root_changes(root_has_changes)
+}
+
+#[test]
+fn outside_root_command_names_the_base_the_files_were_listed_against() {
+    let changes = OutsideRootChanges {
+        base: Some("release base".to_string()),
+        ..outside_changes_fixture(true)
+    };
+    // The base is quoted with the host's shell rule: single quotes on Unix,
+    // double quotes on Windows (#19665).
+    let expected = format!(
+        "ripr check --root /repo --base {}",
+        crate::agent::loop_commands::shell_arg("release base")
+    );
+    assert_eq!(changes.command(), expected);
+    assert!(changes.note().contains(&format!("Run `{expected}`")));
+}
+
+#[test]
+fn outside_root_note_for_an_unchanged_root_keeps_its_original_wording() {
+    let changes = outside_changes_fixture(false);
+    assert!(!changes.root_has_changes());
+    assert_eq!(
+        changes.note(),
+        "ripr: the analysis root `/repo/pkg a` has no changes, but 2 file(s) changed elsewhere in this repository (`b/x.py`, `b/y.py`). Run `ripr check --root /repo` to analyze them."
+    );
+}
+
+#[test]
+fn outside_root_note_for_a_changed_root_says_the_files_were_not_analyzed() {
+    let changes = outside_changes_fixture(true);
+    assert!(changes.root_has_changes());
+    let note = changes.note();
+    assert_eq!(
+        note,
+        "ripr: 2 file(s) changed elsewhere in this repository (`b/x.py`, `b/y.py`) are outside the analysis root `/repo/pkg a` and were not analyzed. Run `ripr check --root /repo` to analyze them too."
+    );
+    assert!(!note.contains("has no changes"), "{note}");
+    assert_eq!(format!("ripr: {}.", changes.partial_scope_sentence()), note);
 }

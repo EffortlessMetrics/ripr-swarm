@@ -1,0 +1,2 @@
+crates/ripr/tests/python_guarded_arm_caller_rows.rs|Command::new|1|cli-tests|#19203: runs the built ripr binary (`check --diff`) against an isolated temp workspace to prove a strong test reaching the owner through a same-module caller refuses the guarded-arm reading. No shell, network, or user-repository mutation.
+crates/ripr/tests/python_guarded_arm_caller_rows.rs|use std::process::Command|1|cli-tests|Import for the exact-binary spawn site described above.

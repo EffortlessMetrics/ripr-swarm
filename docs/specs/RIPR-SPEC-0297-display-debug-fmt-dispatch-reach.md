@@ -22,6 +22,7 @@ Linked issues:
 
 - #8999 (dogfood: test asserting the exact Debug string is not linked to the
   changed `impl Debug::fmt`)
+- #5334 (pinned text of a returned error)
 
 Linked PRs:
 
@@ -138,6 +139,66 @@ fallible receipt) confirms such an edit without an admitted output pin. Existing
 is observation of the changed output, not execution or macro binding. Debug
 owners retain their prior handling. No actionability widens.
 
+### Pinned text of a returned error (#5334)
+
+`assert_eq!(parse("").unwrap_err().to_string(), "input was empty")` names
+neither `fmt` nor the error's type, so no typing rule above relates it, and a
+changed message read "No reachable tests were found". The pin is credited, as
+`helper_owner_call` and `exposed`, when all of these hold:
+
+- Writers. The changed `Display::fmt`, in its old and its new version, holds
+  only `match` and `if`/`else` selections that each end in one
+  `write!(f, "literal", ..)` or `f.write_str("literal")` into its own formatter.
+  A body that only selects a literal with `let text = match ..;` and then writes
+  `text` once is read as those literals. Selectors do not name the formatter.
+  Any other branch, and a workspace `macro_rules! write`, refuses the whole `fmt`.
+- Text. A placeholder may write anything. With that reading, the pinned text can
+  be written by the changed line and no other writer of the new `fmt`, and by no
+  writer of the old one. A test that still expects the old text is credited the
+  other way round. The assertion then cannot hold with both texts, whatever the
+  test's input is, so the input is not read.
+- One line. The changed line is the only changed line that supplies the pinned
+  text, and its own literal is new. When a selected literal and the tail that
+  prints it both changed, when only the tail did, or when two lines of one literal
+  did, the text does not say which line the test needs, and none is credited.
+- Guard. A `predicate` finding on the line keeps its own reading when the branch's
+  conditions or format arguments changed too: the text shows which branch wrote
+  it, not where a changed condition turns. A
+  widened pattern, a guard without a comparison or a changed format argument on a
+  reworded line has no finding of its own, so that line's credit says nothing
+  about it.
+- Producer. The value is the `Err` of a direct call: `f(..).unwrap_err()`,
+  `f(..).expect_err(..)`, `f(..).err().unwrap()`, or the test's only binding of a
+  name to one of those. `f` is a free function declared in the same item list as
+  the `impl`, returns `Result<_, T>` (or a plain alias of it declared there) with
+  the `impl`'s bare self type, and is the function the test's call reaches (the
+  RIPR-SPEC-0197 call identity). No workspace type but an alias is named `Result`,
+  and no alias of that name is in the declaring file.
+- Formatting. One side is `v.to_string()`, or the test's only, immutable binding
+  of a name to that, to `format!("{}", v)` or to `format!("{v}")`. The other side
+  is a string literal, or `.to_string()` or `.to_owned()` of one. No `to_string`
+  of the type or of a workspace trait competes, and no macro can declare one.
+- Execution. The assertion is a statement of the test's own body, in a test with
+  no `return`, and passes the RIPR-SPEC-0197 assertion admission. A `?` or a
+  process exit before it is not read.
+
+Recorded limits, which keep the reading they had:
+
+- the function is in another file or module than the `impl`, is an associated
+  function or `str::parse`, is called through a `pub use`, or shares its name with
+  another workspace function;
+- a `match` or `map_err` takes the error out, or the match is partial, such as
+  `contains`;
+- only the tail's text around a selected literal changed, the tail's literal has
+  several lines, or a longer literal gained or lost a line or changed on a line
+  without a quote;
+- a branch writes only a placeholder, as `write!(f, "{inner}")` does for a wrapped
+  error, since it may write any text;
+- the declaring file has a `type Result<T> = ..` alias or a standard-library glob,
+  or the `impl` is beside a macro call or a workspace glob while some workspace
+  macro may declare a `Result`;
+- a free `to_string` function is anywhere in the workspace.
+
 ### A helper whose one caller is a `fmt` (#8999)
 
 A changed helper (`sanitize_label`) that `writeln!(f, "{}", sanitize_label(l))`
@@ -200,7 +261,9 @@ literal `if false` / `while false` (an `else` branch stays live), the
 statement under `#[cfg(any())]` or `#[cfg(false)]`, a free nested `fn` whose name
 nothing else mentions (methods inside a local `impl`/`trait`/`mod` are called
 implicitly or by the harness and stay live), a `let name = |..| ..;` closure whose binding is never
-mentioned again (or is `_`), and the statements (not the hoisted items) after a top-level `return`.
+mentioned again (or is `_`), the statements (not the hoisted items) after a top-level `return`,
+and the argument of a plain or `std::`/`core::`-rooted `stringify!(..)`, which only spells its
+tokens as a string (#20090).
 Shapes that do not match exactly stay live, so this only removes credit from
 dead code. It applies to the direct route and the helper-entry route alike
 because both go through `test_dispatches_to_fmt`.
@@ -225,6 +288,35 @@ re-exported type is not credited). A same-named type with the same `Display`
 impl in another package makes the formatted type declared twice, so no test
 relates in either package.
 
+Implicit dispatch is not reach for every test (#20090). An owner whose only
+path to a test runs through a trait `fmt` impl (`Display::fmt` calling a
+changed helper) is reached only through formatting. Such a test may supply the
+oracle only when it can run that `fmt`: it names one of the impl self types
+(or a workspace alias of one, `use path::Version as V;` or `type V =
+path::Version;`, followed through alias chains), names any capitalized
+identifier outside the standard prelude (a `const` or `static` such as `BIG`,
+a glob-imported variant, a type path such as `Config::default()`, also as an
+inline format argument `{BIG}`), names any `const` or `static` item declared
+in the workspace (a lowercase `static big_one` too), calls an indexed function,
+test helper or another test, or invokes an opaque macro. A same-file test that only formats a plain number names none of these
+and calls nothing the workspace defines, so its assertion is not credited. A
+generic or non-identifier self type, a non-`fmt` implicit method on the path,
+or a `fmt` that is not a trait impl keeps the earlier behavior. The rule only
+removes credit; it never raises a class.
+
+Formatter-option branches (#20090). A block of the `fmt` body that runs only
+when the caller set a formatter option (the `else` of `if f.width().is_none()`
+or `f.precision().is_none()`; the `then` of `.is_some()`, `if let Some(w) =
+f.width()`, `f.alternate()`, `f.sign_plus()`, `f.sign_minus()` or
+`f.sign_aware_zero_pad()`; the `else` of `!f.alternate()`, where `f` is the
+parameter typed `&mut Formatter`) is not run by a test whose format strings use
+only plain placeholders (`{}`, `{name}`, `{0}`, `{:?}`) and whose called
+workspace functions do the same. A changed line wholly inside such a block, and
+a helper whose every call in the `fmt` body sits inside one, get no formatting
+reach from that test. Any format spec (`{:20}`, `{:#}`, `{:.3}`, `{:w$}`), an
+`else if` chain, a `match` or a combined guard keeps the reach. The rule only
+removes reach; it never raises a class.
+
 ## Required Evidence
 
 - Positive: Debug and Display via `format!`, `write!`, `println!`,
@@ -238,7 +330,8 @@ relates in either package.
   `m.to_string();`, an unknown condition, the `else` of a literal `if false`,
   a called closure and a called nested fn; negative for a literal `if false`
   or `while false` block, `#[cfg(any())]`, code after `return`, a never-called
-  closure and a never-called nested fn, on the direct route and on the
+  closure, a never-called nested fn and a `stringify!` argument (positive for
+  formatting beside one, #20090), on the direct route and on the
   helper-entry route (`crates/ripr/tests/fmt_dispatch_live_reach.rs`).
 - Dead code in `fmt` (#8999): negative for a changed line in a literal
   `if false` block or after a top-level `return` of `fmt`, and for a helper
@@ -277,20 +370,29 @@ relates in either package.
 
 ## Test Mapping
 
+- `crates/ripr/tests/display_error_text.rs`: the pinned error text (#5334) and
+  the texts, functions and branches that do not count.
 - `crates/ripr/tests/fmt_dispatch_live_reach.rs`: public-API controls for
   dropped, conditional and provably dead formatting calls.
-- `crates/ripr/src/analysis/classify/related_tests/fmt_live.rs`: the `tests`
+- `crates/ripr/src/analysis/classify/related_tests/fmt_live/tests.rs`: the `tests`
   module, one test per dead-code shape and its live counterpart.
 - `crates/ripr/tests/fmt_body_dead_flow.rs`: public-API controls for dead
   control flow inside the `fmt` body, direct and helper-entry routes.
+- `crates/ripr/tests/fmt_implicit_dispatch_proximity.rs`: a same-file test
+  that cannot run the `fmt` impl supplies no oracle; one that formats the type
+  keeps its credit.
+- `crates/ripr/tests/fmt_option_branch_reach.rs`: a width-only `fmt` branch
+  is not reached by plain formatting and stays reached by `{:6}`.
+- `crates/ripr/src/analysis/classify/related_tests/fmt_option_branch.rs`: the
+  `tests` module, guard shapes and placeholder specs.
 - `crates/ripr/tests/fmt_helper_entry_package_scope.rs`: multi-package
   workspaces for the in-package rule.
 - `crates/ripr/tests/fmt_helper_entry_dispatch.rs`: public-API controls for
   the helper-entry route, asserting the rendered `propagation_unknown` class.
-- `crates/ripr/src/analysis/classify/related_tests/fmt_dispatch.rs`: the
+- `crates/ripr/src/analysis/classify/related_tests/fmt_dispatch/tests.rs`: the
   `tests` module, one test per Required Evidence bullet, plus the Display
   string pin tests.
-- `crates/ripr/src/analysis/classify/propagation_witness.rs`:
+- `crates/ripr/src/analysis/classify/propagation_witness/tests.rs`:
   `fmt_owner_tail_line_reads_only_a_write_into_the_formatter_parameter`.
 - `fixtures/rust-verdict-corpus` case `spec0236-seam-boundary-via-display-impl`
   (helper `suffix` called only by `Display::fmt`; verdict `gap` -> `limited`,
@@ -300,6 +402,8 @@ relates in either package.
 
 ## Implementation Mapping
 
+- `crates/ripr/src/analysis/classify/display_text_flow.rs`:
+  `evaluate_display_text_flow` (#5334).
 - `crates/ripr/src/analysis/classify/related_tests/fmt_live.rs`: `live_body`,
   `line_is_dead`, `calls_only_in_dead_code`.
 - `crates/ripr/src/analysis/classify/related_tests/fmt_dispatch.rs`:
@@ -312,6 +416,14 @@ relates in either package.
   `calls_owner` and `owner_call_relation_reason` wiring.
 - `crates/ripr/src/analysis/classify/related_tests/fmt_dispatch.rs`:
   `assertion_pins_display_string`.
+- `crates/ripr/src/analysis/classify/transitive_reach.rs`:
+  `fmt_only_dispatch_types`, `with_type_aliases`, `with_value_item_names`,
+  `names_capitalized_item` and
+  `OwnerReach::fmt_dispatch_may_run`.
+- `crates/ripr/src/analysis/classify/related_tests/fmt_option_branch.rs`:
+  `line_needs_format_option`, `calls_only_under_format_option`,
+  `formats_without_options`; wired in `related_tests.rs` through
+  `test_sets_no_format_option`.
 - `crates/ripr/src/analysis/classify/propagation_witness.rs`:
   `format_tail_witness` reads the `write!(f, ..)` tail of a `fmt` owner.
 - `crates/ripr/src/analysis/classifier/evidence.rs`: admits the Display

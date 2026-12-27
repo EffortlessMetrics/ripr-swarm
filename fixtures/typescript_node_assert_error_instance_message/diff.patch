@@ -1,0 +1,13 @@
+diff --git a/index.js b/index.js
+index 569ac87..3588361 100644
+--- a/index.js
++++ b/index.js
+@@ -2,7 +2,7 @@
+ 
+ function parse (header) {
+   if (!header.includes('/')) {
+-    throw new TypeError('invalid media type')
++    throw new TypeError('invalid media-type')
+   }
+   return header.toLowerCase()
+ }

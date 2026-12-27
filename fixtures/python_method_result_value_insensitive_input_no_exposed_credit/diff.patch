@@ -1,0 +1,9 @@
+diff --git a/src/counter.py b/src/counter.py
+--- a/src/counter.py
++++ b/src/counter.py
+@@ -7,4 +7,4 @@ class Counter:
+         return cls(int(text))
+ 
+     def step(self):
+-        return self.v + 1
++        return self.v * 2

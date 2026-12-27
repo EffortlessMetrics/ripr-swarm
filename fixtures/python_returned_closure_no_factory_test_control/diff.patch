@@ -1,0 +1,11 @@
+diff --git a/src/floats.py b/src/floats.py
+--- a/src/floats.py
++++ b/src/floats.py
+@@ -4,6 +4,6 @@ def make_safe(parse_float):
+ 
+     def safe(x):
+         v = parse_float(x)
+-        if isinstance(v, (dict, list)):
++        if isinstance(v, (dict,)):
+             raise ValueError("parse_float must not return dicts or lists")
+         return v

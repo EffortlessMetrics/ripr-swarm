@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/implementation_table_tests.rs::namespace_picks_follow_a_stable_import_or_both_literal_tags",
+  "crates/ripr/src/analysis/language/typescript/tests/implementation_table_tests.rs::namespace_picks_check_loop_conditions_before_crediting_calls",
+  "crates/ripr/src/analysis/language/typescript/tests/implementation_table_tests.rs::namespace_picks_require_the_called_declaration_to_be_exported",
+  "crates/ripr/src/analysis/language/typescript/tests/implementation_table_tests.rs::namespace_picks_refuse_a_replaced_or_unselected_implementation",
+  "crates/ripr/src/analysis/language/typescript/tests/implementation_table_tests.rs::namespace_picks_relate_forwarded_values_without_oracle_credit",
+]

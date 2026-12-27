@@ -46,7 +46,7 @@ Evidence
   - related test tests/test_fmt.py:10 test_rounding_by_fmt uses strong exact value oracle: assert rounding_by_fmt(fmt, value) == pytest.approx(expected)
 
 Weakness
-  - Analysis limit (syntax ripr does not model): a related Python test compares the result with `approx(...)` (an explicit `rel=`/`abs=` band, or pytest's default `rel=1e-6`); the preview adapter does not evaluate the tolerance band here, so it cannot tell whether a numeric edit stays inside it. Verify with a runtime test or tighten the tolerance
+  - Analysis limit (syntax ripr does not model): a related Python test compares the result with `approx(...)` (an explicit `rel=`/`abs=` band, or pytest's default `rel=1e-6`, `abs=1e-12`); the preview adapter does not evaluate the tolerance band here, so it cannot tell whether a numeric edit stays inside it. Verify with a runtime test or tighten the tolerance
 
 Stop reasons:
   - ripr could not model this change well enough to classify it (static_probe_unknown)

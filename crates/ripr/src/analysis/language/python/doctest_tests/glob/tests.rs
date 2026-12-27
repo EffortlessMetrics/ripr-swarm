@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! `--doctest-glob` text-file doctests (#17649). Negatives state the ways a
 //! text file could be read as reaching a function it does not run.
 

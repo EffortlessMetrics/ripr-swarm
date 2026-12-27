@@ -27,9 +27,9 @@
         "assertion_shape": "assert_eq!(discounted_total(100, 10), 90)",
         "candidate_values": [],
         "intent": "No extra recommendation expected when the focused test changed.",
-        "near_test": "discounted_total_boundary_discriminator",
+        "near_test": "discounted_total_boundary_test",
         "recommended_file": "tests/pricing.rs",
-        "recommended_name": "discounted_total_boundary_discriminator"
+        "recommended_name": "discounted_total_boundary_test"
       }
     },
     {
@@ -62,7 +62,7 @@
         "intent": "Add one focused discriminator test.",
         "near_test": "generic_rule_applies_above_threshold",
         "recommended_file": "tests/generic_rules.rs",
-        "recommended_name": "generic_rule_boundary_discriminator"
+        "recommended_name": "generic_rule_boundary_test"
       }
     },
     {
@@ -141,7 +141,7 @@
         "intent": "Add one focused discriminator test.",
         "near_test": "macro_total_above_threshold",
         "recommended_file": "tests/macros.rs",
-        "recommended_name": "macro_total_boundary_discriminator"
+        "recommended_name": "macro_total_boundary_test"
       },
       "summary_reason": "no safe changed-line placement was available for this seam"
     }

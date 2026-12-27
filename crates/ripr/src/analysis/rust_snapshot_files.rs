@@ -196,10 +196,12 @@ fn stem_names_snapshot(stem: &str, name: &str) -> bool {
         .rsplit_once('-')
         .filter(|(_, digits)| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
         .map(|(rest, _)| rest);
-    [Some(core), counted]
-        .into_iter()
-        .flatten()
-        .any(|core| core == name || core.ends_with(&format!("__{name}")))
+    [Some(core), counted].into_iter().flatten().any(|core| {
+        core == name
+            || core
+                .strip_suffix(name)
+                .is_some_and(|prefix| prefix.ends_with("__"))
+    })
 }
 
 /// One analysis run's listing of the workspace's `.snap` files, read on first

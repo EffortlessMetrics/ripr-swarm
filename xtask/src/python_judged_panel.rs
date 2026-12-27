@@ -28,7 +28,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use serde::de::{self, MapAccess, SeqAccess, Visitor};
+pub(crate) use crate::corpus_identity::parse_json_without_duplicate_keys;
+use crate::corpus_identity::{normalize_path, order_diagnostics};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// Retained, immutable panel inventory. Never written by this module.
@@ -62,7 +63,7 @@ pub(crate) const KNOWN_LIMITATION_QUALITIES: [&str; 4] =
 /// The product-contract StaticLimitKind vocabulary, mirrored exactly from
 /// `crates/ripr-contract/src/domain/language.rs` (`StaticLimitKind::as_str`). Do not
 /// invent kinds here; extend the product enum first, then this mirror.
-const KNOWN_STATIC_LIMIT_KINDS: [&str; 39] = [
+const KNOWN_STATIC_LIMIT_KINDS: [&str; 40] = [
     "dynamic_dispatch",
     "metaprogramming",
     "missing_import_graph",
@@ -102,6 +103,7 @@ const KNOWN_STATIC_LIMIT_KINDS: [&str; 39] = [
     "activation_boundary_input_unresolved",
     "rust_gated_doctest_unread",
     "rust_unowned_literal_reader_unresolved",
+    "test_activation_unresolved",
 ];
 /// Historical sweep renditions are hand-trimmed; a retained anchor line within
 /// this distance of the rendition's changed position is disclosed as a warning.
@@ -292,83 +294,6 @@ pub(crate) fn row_kind(item: &PythonJudgedPanelItem) -> RowKind {
     } else {
         RowKind::Carryover
     }
-}
-
-struct StrictJson(serde_json::Value);
-
-impl<'de> Deserialize<'de> for StrictJson {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(StrictJsonVisitor)
-    }
-}
-
-struct StrictJsonVisitor;
-
-impl<'de> Visitor<'de> for StrictJsonVisitor {
-    type Value = StrictJson;
-
-    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("JSON without duplicate object keys")
-    }
-
-    fn visit_bool<E: de::Error>(self, value: bool) -> Result<Self::Value, E> {
-        Ok(StrictJson(value.into()))
-    }
-
-    fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
-        Ok(StrictJson(value.into()))
-    }
-
-    fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
-        Ok(StrictJson(value.into()))
-    }
-
-    fn visit_f64<E: de::Error>(self, value: f64) -> Result<Self::Value, E> {
-        serde_json::Number::from_f64(value)
-            .map(serde_json::Value::Number)
-            .map(StrictJson)
-            .ok_or_else(|| E::custom("non-finite JSON number"))
-    }
-
-    fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
-        Ok(StrictJson(value.into()))
-    }
-
-    fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
-        Ok(StrictJson(serde_json::Value::Null))
-    }
-
-    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-        Ok(StrictJson(serde_json::Value::Null))
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut sequence: A) -> Result<Self::Value, A::Error> {
-        let mut values = Vec::new();
-        while let Some(StrictJson(value)) = sequence.next_element()? {
-            values.push(value);
-        }
-        Ok(StrictJson(serde_json::Value::Array(values)))
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        let mut values = serde_json::Map::new();
-        while let Some(key) = map.next_key::<String>()? {
-            let StrictJson(value) = map.next_value()?;
-            if values.insert(key.clone(), value).is_some() {
-                return Err(de::Error::custom(format!("duplicate object key `{key}`")));
-            }
-        }
-        Ok(StrictJson(serde_json::Value::Object(values)))
-    }
-}
-
-pub(crate) fn parse_json_without_duplicate_keys(
-    body: &str,
-) -> Result<serde_json::Value, serde_json::Error> {
-    let mut deserializer = serde_json::Deserializer::from_str(body);
-    let StrictJson(value) = StrictJson::deserialize(&mut deserializer)?;
-    deserializer.end()?;
-    Ok(value)
 }
 
 fn load_envelope_at(root: &Path, display: &str) -> Result<PythonJudgedPanelEnvelope, String> {
@@ -565,8 +490,7 @@ fn disclosed_rate(value: Option<f64>) -> String {
 pub(crate) fn check_inventory_at(root: &Path, displays: &[&str]) -> Result<CheckReport, String> {
     let loaded = load_validated_inventory(root, displays)?;
     let (_, mut warnings) = validate_inventory(root, &loaded);
-    warnings.sort();
-    warnings.dedup();
+    order_diagnostics(&mut warnings);
     Ok(CheckReport {
         aggregates: derive_aggregates(&loaded),
         warnings,
@@ -590,8 +514,7 @@ pub(crate) fn load_validated_inventory(
         })
         .collect::<Result<Vec<_>, String>>()?;
     let (mut violations, _) = validate_inventory(root, &loaded);
-    violations.sort();
-    violations.dedup();
+    order_diagnostics(&mut violations);
     if !violations.is_empty() {
         return Err(format!(
             "Python judged PR panel inventory under `{}` has {} semantic violation(s):\n- {}\nrerun: {RERUN_COMMAND}",
@@ -1235,10 +1158,6 @@ fn is_confined_relative_path(path: &Path) -> bool {
                 Component::CurDir | Component::ParentDir | Component::RootDir
             )
         })
-}
-
-fn normalize_path(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/")
 }
 
 /// Parses a unified diff into file sections with per-hunk added (new-file

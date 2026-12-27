@@ -91,6 +91,20 @@ impl<'index> TargetedCallSyntax<'index> {
         source_provenance_admitted: bool,
         macro_unambiguous: impl Fn(usize, &str) -> bool,
     ) -> Vec<TargetedCallOccurrence> {
+        let mut calls =
+            self.production_occurrences(test, source_provenance_admitted, macro_unambiguous);
+        calls.retain(|call| call.name != test.name);
+        calls
+    }
+
+    /// Two production functions in different modules may share a name.
+    /// Keep parsed calls of that name so the caller can resolve the path.
+    pub(in crate::analysis) fn production_occurrences(
+        &self,
+        test: &TestSummary,
+        source_provenance_admitted: bool,
+        macro_unambiguous: impl Fn(usize, &str) -> bool,
+    ) -> Vec<TargetedCallOccurrence> {
         let mut occurrences = Vec::new();
         let facts = self.index.files().get(&test.file);
         let mut files = self.files.borrow_mut();
@@ -504,11 +518,10 @@ fn collect(
             continue;
         };
         let line = lines.line(TextSize::from(name_offset));
-        if name == test.name
-            || !test
-                .calls
-                .iter()
-                .any(|call| call.name == name && call.line == line)
+        if !test
+            .calls
+            .iter()
+            .any(|call| call.name == name && call.line == line)
         {
             continue;
         }

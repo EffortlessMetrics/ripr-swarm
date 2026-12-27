@@ -1,0 +1,347 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "case": {
+      "type": "object",
+      "required": [
+        "id",
+        "base_tree_sha256",
+        "head_tree_sha256",
+        "diff_sha256",
+        "changed_path",
+        "owner",
+        "probe",
+        "base_span",
+        "head_span",
+        "test",
+        "subtest",
+        "table_row",
+        "helper",
+        "cgo_enabled",
+        "expected_direction",
+        "expected_class",
+        "limitation",
+        "evidence",
+        "judgment",
+        "runtime_evidence",
+        "miss_risks"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "base_tree_sha256": {
+          "type": "string",
+          "minLength": 1
+        },
+        "head_tree_sha256": {
+          "type": "string",
+          "minLength": 1
+        },
+        "diff_sha256": {
+          "type": "string",
+          "minLength": 1
+        },
+        "changed_path": {
+          "const": "subject.go"
+        },
+        "owner": {
+          "type": "string",
+          "minLength": 1
+        },
+        "probe": {
+          "enum": [
+            null,
+            "return_value",
+            "predicate"
+          ]
+        },
+        "base_span": {
+          "$ref": "#/$defs/span"
+        },
+        "head_span": {
+          "$ref": "#/$defs/span"
+        },
+        "test": {
+          "type": "string",
+          "minLength": 1
+        },
+        "subtest": {
+          "type": [
+            "null",
+            "string"
+          ],
+          "minLength": 1
+        },
+        "table_row": {
+          "type": [
+            "null",
+            "string"
+          ],
+          "minLength": 1
+        },
+        "helper": {
+          "type": [
+            "null",
+            "string"
+          ],
+          "minLength": 1
+        },
+        "cgo_enabled": {
+          "type": "boolean"
+        },
+        "expected_direction": {
+          "enum": [
+            "should_gap",
+            "should_stay_quiet",
+            "should_limit"
+          ]
+        },
+        "expected_class": {
+          "enum": [
+            "equivalent_result",
+            "exact_exposure",
+            "limited",
+            "missing_activation",
+            "missing_discriminator",
+            "missing_relation",
+            "zero_behavioral_probes"
+          ]
+        },
+        "limitation": {
+          "enum": [
+            null,
+            "go_assembly_or_linkname",
+            "go_cgo_boundary",
+            "go_dynamic_table_or_subtest",
+            "go_excluded_by_context",
+            "go_interface_dispatch",
+            "opaque_custom_assertion_helper",
+            "unsupported_syntax"
+          ]
+        },
+        "evidence": {
+          "type": "object",
+          "required": [
+            "relation",
+            "activation",
+            "propagation",
+            "observation",
+            "discrimination"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "relation": {
+              "type": "string",
+              "minLength": 1
+            },
+            "activation": {
+              "type": "string",
+              "minLength": 1
+            },
+            "propagation": {
+              "type": "string",
+              "minLength": 1
+            },
+            "observation": {
+              "type": "string",
+              "minLength": 1
+            },
+            "discrimination": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "judgment": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "required": [
+                "independent_judgment_ref",
+                "terminal_label"
+              ],
+              "properties": {
+                "independent_judgment_ref": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "terminal_label": {
+                  "enum": [
+                    "accurate",
+                    "false_actionable",
+                    "false_exposed",
+                    "conservative_under_credit"
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          ]
+        },
+        "runtime_evidence": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "required": [
+                "runtime_evidence_ref"
+              ],
+              "properties": {
+                "runtime_evidence_ref": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "additionalProperties": false
+            }
+          ]
+        },
+        "miss_risks": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "enum": [
+              "false_actionable",
+              "false_exposed",
+              "conservative_under_credit"
+            ]
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "expected_class": {
+                "const": "zero_behavioral_probes"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "probe": {
+                "type": "null"
+              },
+              "expected_direction": {
+                "const": "should_stay_quiet"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "probe": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "span": {
+      "type": "object",
+      "required": [
+        "text",
+        "bytes",
+        "line",
+        "columns"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1
+        },
+        "bytes": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "columns": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    }
+  },
+  "type": "object",
+  "required": [
+    "version",
+    "repository",
+    "source",
+    "feature",
+    "language_config",
+    "parser",
+    "goos",
+    "goarch",
+    "currentness",
+    "non_claims",
+    "cases"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "const": "go-synthetic-input/v1"
+    },
+    "repository": {
+      "const": "EffortlessMetrics/ripr-swarm"
+    },
+    "source": {
+      "const": "owned_synthetic"
+    },
+    "feature": {
+      "const": "lang-go"
+    },
+    "language_config": {
+      "const": [
+        "go"
+      ]
+    },
+    "parser": {
+      "const": "authored-source/no-parser-run"
+    },
+    "goos": {
+      "const": "linux"
+    },
+    "goarch": {
+      "const": "amd64"
+    },
+    "currentness": {
+      "const": "Only the pinned source, diff and build context."
+    },
+    "non_claims": {
+      "const": [
+        "Independent judgment",
+        "Runtime observation",
+        "Go support"
+      ]
+    },
+    "cases": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/case"
+      }
+    }
+  }
+}

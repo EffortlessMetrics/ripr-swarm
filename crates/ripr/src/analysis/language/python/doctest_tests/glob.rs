@@ -32,6 +32,9 @@ use rustpython_parser::ast::{Expr, Mod, Stmt};
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
+mod watch_inputs;
+pub(crate) use watch_inputs::PythonDoctestInputs;
+
 /// The most directory entries the walk visits.
 const MAX_WALK_ENTRIES: usize = 4096;
 
@@ -57,8 +60,8 @@ impl GlobDoctests {
         let Some(section) = pytest_section(root) else {
             return Self::default();
         };
-        let globs = section.doctest_globs();
-        if globs.is_empty() || globs.iter().any(|glob| !readable_glob(glob)) {
+        let globs = readable_globs(&section);
+        if globs.is_empty() {
             return Self::default();
         }
         let files = text_files(root, &globs, &section)
@@ -195,6 +198,21 @@ fn refuses_examples(file: &Path, text: &str) -> bool {
     refused
 }
 
+fn readable_globs(section: &PytestSection) -> Vec<String> {
+    let globs = section.doctest_globs();
+    if globs.iter().all(|glob| readable_glob(glob)) {
+        globs
+    } else {
+        Vec::new()
+    }
+}
+
+fn matches_collection(section: &PytestSection, globs: &[String], relative: &Path) -> bool {
+    section.under_testpaths(relative)
+        && relative_text(relative)
+            .is_some_and(|path| globs.iter().any(|glob| glob_matches(glob, &path)))
+}
+
 /// A glob this reader matches like pytest's `fnmatch_ex`: `*` and `?` only.
 /// A character class or an absolute pattern is not read.
 fn readable_glob(glob: &str) -> bool {
@@ -247,11 +265,7 @@ fn text_files(root: &Path, globs: &[String], section: &PytestSection) -> Vec<Pat
             if !kind.is_file() || name.ends_with(".py") {
                 continue;
             }
-            let Some(path) = relative_text(&relative) else {
-                continue;
-            };
-            if globs.iter().any(|glob| glob_matches(glob, &path))
-                && section.under_testpaths(&relative)
+            if matches_collection(section, globs, &relative)
                 && conftests_allow_collection(root, &relative)
             {
                 found.push(relative);

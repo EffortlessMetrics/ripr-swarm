@@ -35,7 +35,7 @@ Evidence
   - infection yes: Reachable tests can plausibly activate this changed behavior
   - propagation yes: Complete propagation witness reaches constructed field: lift: 1
   - observation yes: A related test observes a value or effect near the changed behavior
-  - discriminator weak: Discriminator unconfirmed: no field-value assertion observes the constructed field
+  - discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression
   - local flow reaches constructed field: lift: 1 (line 8)
   - related test src/lib.rs:16 shift_beside_built_point uses strong exact value oracle: assert_eq!(expected.lift, 1); misses: no assertion pins `lift: 1`
   - source function argument value dx = 3 at line 18

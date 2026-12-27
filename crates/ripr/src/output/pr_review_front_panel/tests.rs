@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 use crate::output::first_pr::{
     MANUAL_VERIFY_LABEL, RECEIPT_AFTER_VERIFY_LABEL, VERIFY_AFTER_EDIT_LABEL,
@@ -1705,4 +1706,22 @@ fn fixture_path(repo_root: &Path, path: &Path) -> String {
         Ok(relative) => display_path(relative),
         Err(_) => display_path(path),
     }
+}
+
+/// A backtick in a command does not close the code span it is shown in.
+#[test]
+fn a_backtick_in_a_command_stays_inside_its_code_span() -> Result<(), String> {
+    let command = "ripr agent repair 'a` ![x](https://example.com)'";
+    let mut input = blank_panel_input();
+    input.first_action_path = Some("first-action.json".to_string());
+    input.first_action_json = Some(Ok(first_action_json(Some(command))));
+    let (_issue, _json, markdown) = rendered_panel(input)?;
+    assert_eq!(
+        markdown
+            .matches(&format!("- Repair start: ``{command}``\n"))
+            .count(),
+        2,
+        "{markdown}"
+    );
+    Ok(())
 }

@@ -1,0 +1,6 @@
+[[extend]]
+id = "RIPR-SPEC-0108"
+tests = [
+  "crates/ripr/src/analysis/classify/helper_transfer/multi_caller_tests.rs::reach_only_chains_through_several_display_callers_keep_the_first",
+  "crates/ripr/src/analysis/classify/helper_transfer/multi_caller_tests.rs::a_binding_chain_among_several_reached_callers_keeps_the_decline",
+]

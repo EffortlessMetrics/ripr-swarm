@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::extract"))]
 use super::*;
 use crate::analysis::facts::LetBindingFact;
 
@@ -5,6 +6,7 @@ fn binding(line: usize, name: &str) -> LetBindingFact {
     LetBindingFact {
         line,
         name: name.to_string(),
+        shadow_after_offset: 0,
     }
 }
 
@@ -33,20 +35,32 @@ fn fact_fn_defeat_requires_exact_name_and_nonempty_callee() {
 }
 
 #[test]
-fn fact_let_shadow_is_first_matching_line_and_positional() {
+fn fact_let_shadow_is_first_matching_offset_and_positional() {
+    fn offset_binding(line: usize, name: &str, shadow_after_offset: u32) -> LetBindingFact {
+        LetBindingFact {
+            line,
+            name: name.to_string(),
+            shadow_after_offset,
+        }
+    }
     let bindings = vec![
-        binding(0, "result"),
-        binding(1, "try_parse_summary"),
-        binding(1, "aux"),
-        binding(4, "try_parse_summary"),
+        offset_binding(0, "result", 10),
+        offset_binding(1, "try_parse_summary", 20),
+        offset_binding(1, "aux", 25),
+        offset_binding(4, "try_parse_summary", 40),
     ];
     assert_eq!(
         fact_body_let_shadow_line(&bindings, "try_parse_summary"),
-        Some(1),
-        "the FIRST matching binding line wins"
+        Some(20),
+        "the earliest matching shadow offset wins"
     );
-    assert_eq!(fact_body_let_shadow_line(&bindings, "result"), Some(0));
-    assert_eq!(fact_body_let_shadow_line(&bindings, "aux"), Some(1));
+    assert_eq!(fact_body_let_shadow_line(&bindings, "result"), Some(10));
+    assert_eq!(fact_body_let_shadow_line(&bindings, "aux"), Some(25));
+    assert_eq!(
+        fact_body_let_shadow_line(&[offset_binding(0, "absent", 0)], "absent"),
+        None,
+        "legacy zero-offset facts expose no shadow-after offset"
+    );
     assert_eq!(
         fact_body_let_shadow_line(&bindings, "expect_response"),
         None,
@@ -136,5 +150,351 @@ fn extract_pattern_words_matches_the_lexical_whole_word_class() {
                 .any(|name| name == word),
             "`{word}` must NOT tokenize out of `{pattern}` (prefix/substring is another name)"
         );
+    }
+}
+
+#[test]
+fn scoped_shadow_ignores_a_genuine_call_in_the_last_match_arm() {
+    let body = "match v {\n    Some(x) => helper(x),\n    _ => owner(1)\n}\n";
+    assert!(
+        !test_body_scoped_shadow_at_line(body, "owner"),
+        "the last arm's body is not a pattern; a genuine owner(..) call must not shadow"
+    );
+}
+
+#[test]
+fn scoped_shadow_keeps_a_real_match_arm_binding() {
+    let body = "match v {\n    Some(owner) => helper(x),\n    _ => other(1)\n}\n";
+    assert!(
+        test_body_scoped_shadow_at_line(body, "owner"),
+        "a real arm binding of owner must still shadow"
+    );
+}
+
+/// #19494: a completed `match` before a later arm must not pull `owner` from
+/// between the two matches into the later arm's pattern.
+#[test]
+fn scoped_shadow_ignores_owner_call_between_two_match_blocks() {
+    let body = "let a = 1u32;\nlet first = match a { 1 => 1, _ => 2 };\nassert_eq!(owner(100), 90);\nlet second = match first { 1 => 3, _ => 4 };";
+    assert!(
+        !test_body_scoped_shadow_at_line(body, "owner"),
+        "owner between two match expressions must not be read as an arm binding"
+    );
+}
+
+#[test]
+fn scoped_shadow_table_covers_each_scanned_form() {
+    let cases = [
+        ("for pattern", "for owner in items { use_it(); }", true),
+        ("for other", "for item in items { use_it(); }", false),
+        (
+            "if let pattern",
+            "if let Some(owner) = value { use_it(); }",
+            true,
+        ),
+        (
+            "if let other",
+            "if let Some(item) = value { use_it(); }",
+            false,
+        ),
+        (
+            "while let pattern",
+            "while let Some(owner) = value { use_it(); }",
+            true,
+        ),
+        (
+            "while let other",
+            "while let Some(item) = value { use_it(); }",
+            false,
+        ),
+        ("closure parameter", "let f = |owner| owner;", true),
+        ("closure other", "let f = |item| item;", false),
+        ("nested fn parameter", "fn helper(owner: i32) { }", true),
+        ("nested fn other", "fn helper(item: i32) { }", false),
+        (
+            "match arm binding",
+            "match v { Some(owner) => helper(x), _ => other(1) }",
+            true,
+        ),
+        (
+            "match arm other",
+            "match v { Some(item) => helper(x), _ => other(1) }",
+            false,
+        ),
+        (
+            "last arm bare call",
+            "match v { Some(x) => helper(x), _ => owner(1) }",
+            false,
+        ),
+        (
+            "last arm block call",
+            "match v { Some(x) => helper(x), _ => { owner(1) } }",
+            false,
+        ),
+        (
+            "last arm binding",
+            "match v { Some(x) => helper(x), owner => owner(1) }",
+            true,
+        ),
+        (
+            "tuple pattern binding",
+            "match pair { (owner, _) => owner(100, 100), _ => 0 }",
+            true,
+        ),
+        (
+            "struct pattern binding",
+            "match pair { Foo { owner, .. } => owner(100, 100), _ => 0 }",
+            true,
+        ),
+        (
+            "nested tuple pattern binding",
+            "match pair { Some((owner, _)) => owner(100, 100), _ => 0 }",
+            true,
+        ),
+        (
+            "slice pattern binding",
+            "match pair { [owner, _] => owner(100, 100), _ => 0 }",
+            true,
+        ),
+    ];
+    for (label, body, expected) in cases {
+        assert_eq!(
+            test_body_scoped_shadow_at_line(body, "owner"),
+            expected,
+            "{label}: {body}"
+        );
+    }
+}
+
+#[test]
+fn scoped_shadow_ignores_block_arm_body_without_trailing_comma() {
+    let body = "match n { 0 => { assert_eq!(owner(1), 2); } _ => {} }";
+    assert!(
+        !test_body_scoped_shadow_at_line(body, "owner"),
+        "a prior block-bodied arm must not pollute a later wildcard pattern"
+    );
+}
+
+#[test]
+fn scoped_shadow_keeps_guard_binding_with_block_guard() {
+    let body = "match v { Some(owner) if { ready() } => owner(1), _ => 0 }";
+    assert!(
+        test_body_scoped_shadow_at_line(body, "owner"),
+        "bindings live in the pattern before `if`, not inside the guard block"
+    );
+}
+
+#[test]
+fn scoped_shadow_ignores_bitwise_or_chained_calls() {
+    let body = "assert_eq!(1 | owner(100) | 4, 7);";
+    assert!(
+        !test_body_scoped_shadow_at_line(body, "owner"),
+        "bitwise `|` must not pair as a closure parameter list"
+    );
+}
+
+#[test]
+fn scoped_shadow_sees_closure_after_bitwise_or_expression() {
+    let body = "let flags = a | b; let run = |owner| owner(1);";
+    assert!(
+        test_body_scoped_shadow_at_line(body, "owner"),
+        "a real closure after a statement boundary must still shadow"
+    );
+}
+
+#[test]
+fn scoped_shadow_ignores_fn_suffix_in_identifier_before_later_call() {
+    let body = "let run_fn = 1;\nassert_eq!(owner(1), 2);\n";
+    assert!(
+        !test_body_scoped_shadow_at_line(body, "owner"),
+        "a trailing `fn` inside an identifier must not pair with a later call paren list"
+    );
+}
+
+#[test]
+fn scoped_shadow_sees_if_let_struct_pattern_binding() {
+    let body = "if let Point { owner, .. } = p { owner(1); }";
+    assert!(
+        test_body_scoped_shadow_at_line(body, "owner"),
+        "struct patterns in if let must still shadow the callee name"
+    );
+}
+
+#[test]
+fn scoped_shadow_for_loop_with_utf8_pattern_does_not_panic() {
+    assert!(
+        !test_body_scoped_shadow_at_line("for café in items { use_item(); }", "owner"),
+        "non-ASCII in the for-loop pattern must not panic during separator scanning"
+    );
+}
+
+#[test]
+fn scoped_shadow_ignores_owner_between_impl_for_and_for_loop() {
+    let body = "impl Trait for Mock {}\nassert_eq!(owner(100), 90);\nfor item in items {}";
+    assert!(
+        !test_body_scoped_shadow_at_line(body, "owner"),
+        "`impl Trait for` must not pair with a later `for` loop's `in`"
+    );
+}
+
+#[test]
+fn scoped_shadow_sees_compact_if_let_binding_without_spaces_around_equals() {
+    let body = "if let Some(owner)=value { owner(1); }";
+    assert!(
+        test_body_scoped_shadow_at_line(body, "owner"),
+        "compact `if let` must still read the pattern before a lone `=`"
+    );
+}
+
+#[test]
+fn scoped_shadow_sees_nested_delimiters_inside_match_arm_patterns() {
+    assert!(test_body_scoped_shadow_at_line(
+        "match pair { Some((owner, _)) => owner(100, 100), _ => 0 }",
+        "owner"
+    ));
+    assert!(test_body_scoped_shadow_at_line(
+        "match pair { [owner, _] => owner(100, 100), _ => 0 }",
+        "owner"
+    ));
+}
+
+#[test]
+fn lexical_fallback_two_match_shape_does_not_shadow_owner_for_direct_credit() {
+    use crate::analysis::classify::test_body_shadows_owner;
+    use crate::analysis::facts::{CallFact, SharedFactSlice, TestSummary};
+    use std::path::PathBuf;
+
+    let body = "let a = 1u32;\nlet first = match a { 1 => 1, _ => 2 };\nassert_eq!(kb(100), 100000);\nlet second = match first { 1 => 3, _ => 4 };";
+    let test = TestSummary {
+        name: "boundary".to_string(),
+        file: PathBuf::from("tests/lexical_fallback.rs"),
+        start_line: 1,
+        end_line: 6,
+        body: body.to_string().into(),
+        calls: vec![CallFact {
+            line: 3,
+            name: "kb".to_string(),
+            text: "assert_eq!(kb(100), 100000);".into(),
+        }]
+        .into(),
+        assertions: Vec::new(),
+        attrs: SharedFactSlice::empty(),
+        literals: SharedFactSlice::empty(),
+        nested_fn_names: SharedFactSlice::empty(),
+        let_bindings: SharedFactSlice::empty(),
+        generated: None,
+    };
+    assert!(
+        !test_body_shadows_owner(&test, "kb"),
+        "lexical fallback must not treat owner between match blocks as bound"
+    );
+
+    let shadowed = TestSummary {
+        body: "match v { Some(kb) => x, _ => 0 }\nassert_eq!(kb(1), 1000);"
+            .to_string()
+            .into(),
+        ..test
+    };
+    assert!(
+        test_body_shadows_owner(&shadowed, "kb"),
+        "negative control: a real match-arm binding must still shadow the whole body"
+    );
+}
+
+#[test]
+fn an_unrecovered_call_offset_fails_closed_on_the_bindings_own_line() {
+    // #20192: `{ let owner = |..| 7; owner(1) }` on one line. Without the
+    // call's offset the line alone cannot tell the initializer from a call
+    // after the `;`, so the binding's own line reads as shadowed.
+    let bindings = vec![LetBindingFact {
+        line: 4,
+        name: "owner".to_string(),
+        shadow_after_offset: 40,
+    }];
+    assert!(!fact_body_shadows_callee_at_line(
+        &[],
+        &bindings,
+        "owner",
+        3
+    ));
+    assert!(fact_body_shadows_callee_at_line(&[], &bindings, "owner", 4));
+    assert!(fact_body_shadows_callee_at_line(&[], &bindings, "owner", 5));
+}
+
+#[test]
+fn the_body_tells_an_initializer_from_a_call_after_the_let_on_one_line() {
+    // #20199 beside #20192: on the binding's own line only the body says
+    // which side of the `;` a call is on.
+    let shadowed = |line: &str| {
+        let body = format!("fn t() {{\n    {line}\n}}");
+        let after = body.find(';').map_or(0, |at| at + 1);
+        let bindings = [LetBindingFact {
+            line: 1,
+            name: "owner".to_string(),
+            shadow_after_offset: u32::try_from(after).unwrap_or(0),
+        }];
+        ShadowAuthority::ParserBodyFacts {
+            nested_fn_names: &[],
+            let_bindings: &bindings,
+        }
+        .body_shadows_callee_on_line_of(&body, "owner", 1)
+    };
+    for live in [
+        "let owner = owner(1);",
+        "let owner = owner(1); assert_eq!(owner, 1);",
+        "let owner: i32 = i32::from(owner(1)); // owner(2)",
+        "assert_eq!((owner(1), { let owner = 1; owner }), (1, 1));",
+    ] {
+        assert!(!shadowed(live), "{live}");
+    }
+    for hidden in [
+        "assert_eq!({ let owner = |_| 7; owner(1) }, 7);",
+        "let owner = owner(1); owner (2)",
+        "let owner = \"owner(1)\"; owner::<u8>(2)",
+        "let owner = 1;",
+        "assert_eq!({ if let owner = f { owner(1) } else { 0 } }, 7);",
+    ] {
+        assert!(shadowed(hidden), "{hidden}");
+    }
+}
+
+#[test]
+fn a_call_with_more_code_after_it_on_its_line_recovers_its_offset() {
+    // #20192: the captured call text is only `owner(100, 100)`, while the
+    // line goes on with `}, 777);`.
+    let body = "{\n    assert_eq!({ let owner = |_: i32, _: i32| 777; owner(100, 100) }, 777);\n}";
+    let at = direct_call_start_offset_in_body(body, 1, "owner", "owner(100, 100)");
+    assert_eq!(at, body.find("owner(100"));
+    // The whole rest of the line as call text still matches, as before.
+    let rest = "owner(100, 100) }, 777);";
+    assert_eq!(
+        direct_call_start_offset_in_body(body, 1, "owner", rest),
+        body.find("owner(100")
+    );
+    // A call text that matches neither way is not recovered.
+    assert_eq!(
+        direct_call_start_offset_in_body(body, 1, "owner", "owner(5, 5)"),
+        None
+    );
+}
+
+#[test]
+fn a_let_that_ends_on_the_call_line_defeats_a_call_known_only_by_line() {
+    let body = "fn probe() {\n    let score = |a| a; score(1);\n    score(2);\n}";
+    let after = body.find("; score").map_or(0, |at| at + 1);
+    let bindings = [LetBindingFact {
+        line: 1,
+        name: "score".to_string(),
+        shadow_after_offset: u32::try_from(after).unwrap_or(0),
+    }];
+    let parsed = ShadowAuthority::ParserBodyFacts {
+        nested_fn_names: &[],
+        let_bindings: &bindings,
+    };
+    for authority in [parsed, ShadowAuthority::LexicalMaskedBody] {
+        assert!(!authority.body_may_shadow_callee_on_line(body, "score", 0));
+        assert!(authority.body_may_shadow_callee_on_line(body, "score", 1));
+        assert!(authority.body_may_shadow_callee_on_line(body, "score", 2));
+        assert!(!authority.body_may_shadow_callee_on_line(body, "other", 1));
     }
 }

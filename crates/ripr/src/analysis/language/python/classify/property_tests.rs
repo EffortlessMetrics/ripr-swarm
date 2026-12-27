@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Shrinking semantic source inputs, not synthetic Rust stage tuples (#12927).
 use super::super::owners_tests::{extract_owners, extract_tests};
 use super::classify_change_with_source;

@@ -9,15 +9,19 @@
 //! discriminate it.
 //!
 //! The rule reads one line shape: `return <expr>` or `<name> = <expr>`,
-//! where the old and new lines lex to the same tokens except one or more
-//! `int` or `float` literals, and `<expr>` uses only literals, owner
-//! parameters the body never rebinds, arithmetic, comparisons, conditional
-//! expressions and the unshadowed builtin `round` with one argument. Each
-//! strong related call (`boundary.rs`) must bind every parameter the
-//! expression names to a literal; both versions are evaluated with the
-//! module-value evaluator (`module_value.rs`), and every call must give the
-//! same value of the same type, a float bit for bit. Anything the evaluator
-//! does not model, a raise included, leaves the verdict to the other rules.
+//! where the old and new expressions have the same supported shape except
+//! one or more `int` or `float` literals, and `<expr>` uses only literals,
+//! owner parameters the body never rebinds, arithmetic, comparisons,
+//! conditional expressions, the unshadowed builtin `round` with one argument
+//! or a bounded non-negative digit count, and one plain f-string replacement
+//! field. Each strong related call (`boundary.rs`) must bind every parameter
+//! the expression names to a literal or pure integer constant; both versions
+//! are evaluated with the module-value evaluator (`module_value.rs`), and
+//! every call must give the same value of the same type, a float bit for
+//! bit. A plain numeric interpolation is compared by that type and value
+//! rather than by approximating Python's float rendering. Anything the
+//! evaluator does not model, a raise included, leaves the verdict to the
+//! other rules.
 //!
 //! An assignment is read as well as a `return`: the parameters are stable,
 //! so the assigned name holds the same value under both versions wherever
@@ -32,16 +36,19 @@
 use super::arm_activation::builtin_names_intact;
 use super::assertion_selection::PythonAssertionFocus;
 use super::boundary::strong_owner_call_values;
-use super::call_variant::{PythonCallVariantEvidence, spellings};
+use super::call_variant::PythonCallVariantEvidence;
+use super::module_callees::calls_own_name;
 use super::module_value::names_stdlib_module;
 use super::module_value::{Scope, Value, evaluate};
 use super::related_tests::{
-    PythonRelatedCandidate, PythonRelationKind, helper_owner_call_candidates,
+    PythonRelatedCandidate, PythonRelationKind, cross_module_callers_exceed_cap,
+    helper_caller_walk_incomplete, helper_owner_call_candidates,
     import_source_module_matches_owner, owner_module_callees,
 };
 use super::{PythonOwner, PythonTest};
 use crate::domain::OwnerKind;
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
+use rustpython_parser::text_size::{TextRange, TextSize};
 use rustpython_parser::{Mode, Tok, lexer::lex, parse};
 
 /// The largest non-negative integer the discriminator search tries.
@@ -67,7 +74,20 @@ pub(super) fn python_constant_arithmetic_evidence(
         // spells.
         return None;
     }
-    let (old_expr, new_expr, old_text, new_text) = changed_expression(old_line, new_line)?;
+    let Some((old_expr, new_expr, old_text, new_text)) = changed_expression(old_line, new_line)
+    else {
+        // The string twin: a changed string literal in a method chain over
+        // one parameter (#17798).
+        return super::string_transform::python_string_transform_evidence(
+            old_line,
+            new_line,
+            line,
+            owner,
+            owner_source,
+            related_candidates,
+            focus,
+        );
+    };
     let mut params = Vec::new();
     if !readable(&old_expr, &mut params) || !readable(&new_expr, &mut params) {
         return None;
@@ -104,7 +124,10 @@ pub(super) fn python_constant_arithmetic_evidence(
             .iter()
             .map(|param| Some((param.clone(), literal(row.values.get(param)?)?)))
             .collect::<Option<_>>()?;
-        if !same_value(&run(&old_expr, &bindings)?, &run(&new_expr, &bindings)?) {
+        if !same_value(
+            &run_for_comparison(&old_expr, &bindings)?,
+            &run_for_comparison(&new_expr, &bindings)?,
+        ) {
             return None;
         }
     }
@@ -137,7 +160,7 @@ pub(super) fn python_constant_arithmetic_evidence(
 
 /// Whether `line` starts a statement of the owner's own body that every
 /// call reaches; see [`straight_prefix`].
-fn runs_on_every_call(source: &str, owner: &PythonOwner, line: usize) -> bool {
+pub(super) fn runs_on_every_call(source: &str, owner: &PythonOwner, line: usize) -> bool {
     straight_prefix(source, owner, line).is_some()
 }
 
@@ -258,7 +281,10 @@ pub(super) fn changed_expression_is_equivalent(
     else {
         return false;
     };
-    match (run(&old_expr, &bindings), run(&new_expr, &bindings)) {
+    match (
+        run_for_comparison(&old_expr, &bindings),
+        run_for_comparison(&new_expr, &bindings),
+    ) {
         (Some(old), Some(new)) => same_value(&old, &new),
         _ => false,
     }
@@ -309,6 +335,10 @@ pub(super) type RunOwnersAndTests<'a> = (&'a [PythonOwner], &'a [PythonTest]);
 /// - The owner's own module names neither the owner nor any other function
 ///   of the run outside a function body, so no import-time call computes a
 ///   value a test imports.
+/// - No function of the owner's module that the owner calls, directly or
+///   through other functions of that module, calls the owner back
+///   (`owner_called_back`), so the owner does not re-enter itself with an
+///   input the rows do not show (#19538).
 /// - Those files import only the owner's module, under the imported names
 ///   or a spelling of the owner the row reader resolves (`import src.lib`,
 ///   `from src.lib import months as m`), the standard library and pytest,
@@ -319,11 +349,18 @@ pub(super) type RunOwnersAndTests<'a> = (&'a [PythonOwner], &'a [PythonTest]);
 /// - The code of those files outside their test functions (module scope,
 ///   class bodies, `setUp`, helpers) names neither the owner nor any other
 ///   function of the run (`outside_test_names`).
-/// - No test anywhere in the run calls a source caller of the owner, same
-///   module or one cross-module hop (`helper_owner_call_candidates`).
+/// - No test that can run anywhere in the run calls a source caller of the
+///   owner, same module or one cross-module hop
+///   (`helper_owner_call_candidates`; a test that `never_runs` shows cannot
+///   run passes no input and is not counted), and
+///   that walk followed every caller: one a bound left unfollowed may have a
+///   test of its own (`helper_caller_walk_incomplete`,
+///   `cross_module_callers_exceed_cap`, #18927).
 ///
 /// Not seen: a test in another file that reaches the owner only through a
-/// helper defined in a test-support module beyond those hops.
+/// helper defined in a test-support module beyond those hops, a function of
+/// another module that the owner calls and that calls the owner back, and a
+/// call through a dynamically fetched module (`sys.modules[__name__]`).
 pub(super) fn owner_paths_enumerated(
     owner: &PythonOwner,
     owner_source: Option<&str>,
@@ -346,6 +383,19 @@ pub(super) fn owner_paths_enumerated(
     if module_names.iter().any(run_names) {
         return false;
     }
+    // A function of the owner's module that the owner calls, and that calls
+    // the owner back, re-enters the changed line with an input no test row
+    // spells: `months(1)` returning `default_months()`, which returns
+    // `months(137)` (#19538). The test calls only the owner, so the caller
+    // scans below see no other path. A caller the owner never reaches is a
+    // helper, which those scans already read through its own tests.
+    if owner_source.is_some_and(|source| owner_called_back(source, owner)) {
+        return false;
+    }
+    let method = matches!(
+        owner.owner_kind,
+        Some(OwnerKind::Method | OwnerKind::ClassMethod)
+    );
     // Code outside the test functions runs too: a module-level
     // `EXPECTED = months(137)`, a `setUp` storing `self.big = months(137)`,
     // a class attribute or a helper. A file whose code there names the owner
@@ -402,10 +452,6 @@ pub(super) fn owner_paths_enumerated(
     };
     // A method owner's rows read `obj.<owner>(...)` on any receiver; a
     // function's rows read only the spellings `owner_module_callees` gives.
-    let method = matches!(
-        owner.owner_kind,
-        Some(OwnerKind::Method | OwnerKind::ClassMethod)
-    );
     let plain = |test: &PythonTest| {
         let callees = owner_module_callees(test, owner);
         imports_closed(test, &callees)
@@ -433,7 +479,14 @@ pub(super) fn owner_paths_enumerated(
                     .any(|candidate| candidate.test.file == test.file)
             })
             .all(plain)
-        && helper_owner_call_candidates(owner, owners, all_tests).is_empty()
+        // A test that provably never runs passes no input at all, so it is
+        // not another path (Devin review of #19080); a conditionally active
+        // one may run and keeps the verdict.
+        && helper_owner_call_candidates(owner, owners, all_tests)
+            .iter()
+            .all(|helper| super::test_activation::never_runs(helper.candidate.test).is_some())
+        && !helper_caller_walk_incomplete(owner, owners)
+        && !cross_module_callers_exceed_cap(owner, owners)
 }
 
 /// Every name a test file spells outside its test functions and import
@@ -449,7 +502,7 @@ pub(super) fn names_outside_tests(source: &str, module: &[Stmt]) -> Option<Vec<S
 /// import, so they are read; only its `def` name and body are skipped. None
 /// when the file or an f-string does not lex, or an f-string quotes text
 /// around a replacement field the token scan cannot read.
-fn names_outside(
+pub(super) fn names_outside(
     source: &str,
     module: &[Stmt],
     skipped_def: impl Fn(&str) -> bool,
@@ -486,18 +539,24 @@ fn names_outside(
             skipped.push(span(ast::Ranged::range(statement)));
         }
     }
+    // The token walk reads the file in source order, so one forward cursor
+    // over each set of ranges answers every containment question. Scanning
+    // the whole set per token cost time quadratic in the number of selected
+    // functions (#17318).
+    let mut skipped = RangeCursor::new(skipped);
+    let mut defs = RangeCursor::new(defs);
     let mut names = std::collections::BTreeSet::new();
     let mut after_def = false;
     for result in lex(source, Mode::Module) {
         let (tok, range) = result.ok()?;
         let at = usize::from(range.start());
         let follows_def = std::mem::replace(&mut after_def, matches!(tok, Tok::Def));
-        if skipped.iter().any(|span| span.contains(&at)) {
+        if skipped.contains(at) {
             continue;
         }
         match tok {
             // A selected function's own name binds it; it calls nothing.
-            Tok::Name { .. } if follows_def && defs.iter().any(|def| def.contains(&at)) => {}
+            Tok::Name { .. } if follows_def && defs.contains(at) => {}
             Tok::Name { name } => {
                 names.insert(name);
             }
@@ -509,6 +568,55 @@ fn names_outside(
         }
     }
     Some(names.into_iter().collect())
+}
+
+/// Source ranges answered with one forward cursor.
+///
+/// The token walk asks about offsets that only move forward, so each range
+/// is stepped over once instead of rescanned for every token; that scan was
+/// quadratic in the number of selected functions (#17318). Ranges that
+/// overlap or touch are merged, so the answer is the same as "is this
+/// offset inside any of them".
+struct RangeCursor {
+    ranges: Vec<std::ops::Range<usize>>,
+    next: usize,
+}
+
+impl RangeCursor {
+    /// The ranges sorted by start, with the ones that overlap or touch
+    /// merged into one.
+    fn new(mut ranges: Vec<std::ops::Range<usize>>) -> Self {
+        ranges.sort_by_key(|range| (range.start, range.end));
+        let mut merged: Vec<std::ops::Range<usize>> = Vec::with_capacity(ranges.len());
+        for range in ranges {
+            if let Some(last) = merged.last_mut()
+                && range.start <= last.end
+            {
+                last.end = last.end.max(range.end);
+                continue;
+            }
+            merged.push(range);
+        }
+        Self {
+            ranges: merged,
+            next: 0,
+        }
+    }
+
+    /// Whether `at` falls inside one of the ranges. `at` must not move
+    /// backwards.
+    fn contains(&mut self, at: usize) -> bool {
+        while self
+            .ranges
+            .get(self.next)
+            .is_some_and(|range| range.end <= at)
+        {
+            self.next += 1;
+        }
+        self.ranges
+            .get(self.next)
+            .is_some_and(|range| range.contains(&at))
+    }
 }
 
 /// The names an f-string's text spells, read by lexing the whole text as
@@ -536,6 +644,221 @@ fn fstring_names(text: &str) -> Option<Vec<String>> {
         }
     }
     Some(names)
+}
+
+/// Whether the owner reaches itself through functions of its own module
+/// (#19538): the owner calls `fallback()`, which calls `owner(...)`, so the
+/// changed line runs again on an input no test spells. Recursion counts.
+/// Functions are the module's top-level `def`s and the methods of its
+/// top-level classes; a nested `def` reads as part of the function holding
+/// it. Calls are read from the tokens (`calls_in`): comments and string
+/// literals do not count. Source the parser or lexer refuses, or an owner
+/// whose `def` is not found, counts as called back.
+fn owner_called_back(source: &str, owner: &PythonOwner) -> bool {
+    let Ok(Mod::Module(module)) = parse(source, Mode::Module, "<owner>") else {
+        return true;
+    };
+    let mut functions: Vec<(&str, TextRange, bool)> = Vec::new();
+    for stmt in &module.body {
+        match stmt {
+            Stmt::FunctionDef(function) => functions.push((&function.name, function.range, false)),
+            Stmt::AsyncFunctionDef(function) => {
+                functions.push((&function.name, function.range, false));
+            }
+            Stmt::ClassDef(class) => {
+                for inner in &class.body {
+                    match inner {
+                        Stmt::FunctionDef(method) => {
+                            functions.push((&method.name, method.range, true))
+                        }
+                        Stmt::AsyncFunctionDef(method) => {
+                            functions.push((&method.name, method.range, true));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut tokens = Vec::new();
+    for result in lex(source, Mode::Module) {
+        let Ok((tok, range)) = result else {
+            return true;
+        };
+        if !matches!(tok, Tok::Indent | Tok::Dedent) {
+            tokens.push((tok, range));
+        }
+    }
+    let plain: Vec<Tok> = tokens.iter().map(|(tok, _)| tok.clone()).collect();
+    let imported = import_bound_names(&plain);
+    // The owner's `def` line, as a byte offset into the source.
+    let def_offset = source
+        .split_inclusive('\n')
+        .take(owner.start_line.saturating_sub(1))
+        .map(str::len)
+        .sum::<usize>();
+    let Some(start) = functions.iter().position(|(name, range, _)| {
+        *name == owner.name.as_str()
+            && u32::try_from(def_offset).is_ok_and(|offset| range.contains(TextSize::new(offset)))
+    }) else {
+        return true;
+    };
+    let mut seen = vec![false; functions.len()];
+    let mut queue = vec![start];
+    seen[start] = true;
+    while let Some(at) = queue.pop() {
+        let (_, range, _) = functions[at];
+        let body: Vec<&Tok> = tokens
+            .iter()
+            .filter(|(_, token_range)| range.contains_range(*token_range))
+            .map(|(tok, _)| tok)
+            .collect();
+        let called = calls_in(&body, &functions, &imported);
+        if called.contains(&owner.name.as_str()) {
+            return true;
+        }
+        for (index, (name, _, _)) in functions.iter().enumerate() {
+            if !seen[index] && called.contains(name) {
+                seen[index] = true;
+                queue.push(index);
+            }
+        }
+    }
+    false
+}
+
+/// Which of `functions`' names the `body` tokens call: a bare `name(` (not a
+/// `def name(` header); `recv.name(` on any receiver when some function so
+/// named is a method; and for a module function, `mod.name(` whose receiver
+/// chain starts at a name an import of the module binds (`import src.lib`).
+/// Another receiver (`"a-b".count("-")`, `text.count(sep)`, `xs[0].count()`)
+/// calls another object's method. An f-string replacement field that spells
+/// `name(` counts on any receiver.
+fn calls_in<'a>(
+    body: &[&Tok],
+    functions: &[(&'a str, TextRange, bool)],
+    imported: &[&str],
+) -> Vec<&'a str> {
+    let known = |spelled: &str| {
+        functions
+            .iter()
+            .find(|(name, _, _)| *name == spelled)
+            .map(|(name, _, _)| *name)
+    };
+    let method = |spelled: &str| {
+        functions
+            .iter()
+            .any(|(name, _, is_method)| *is_method && *name == spelled)
+    };
+    let is = |index: Option<usize>, want: &Tok| {
+        index
+            .and_then(|i| body.get(i))
+            .is_some_and(|tok| *tok == want)
+    };
+    let mut called = Vec::new();
+    for (i, tok) in body.iter().enumerate() {
+        if let Tok::String { value, kind, .. } = tok
+            && kind.is_any_fstring()
+        {
+            let fields = fstring_fields(value);
+            for (name, _, _) in functions {
+                if calls_own_name(&fields, name) && !called.contains(name) {
+                    called.push(*name);
+                }
+            }
+            continue;
+        }
+        let Tok::Name { name: spelled } = tok else {
+            continue;
+        };
+        let Some(name) = known(spelled) else {
+            continue;
+        };
+        let before = i.checked_sub(1);
+        if !is(Some(i + 1), &Tok::Lpar) || is(before, &Tok::Def) || called.contains(&name) {
+            continue;
+        }
+        let reaches = if !is(before, &Tok::Dot) || method(name) {
+            true
+        } else {
+            // Walk the receiver chain back to its root: `src.lib.months(`.
+            let mut at = i;
+            let mut rooted = true;
+            while is(at.checked_sub(1), &Tok::Dot) {
+                match at.checked_sub(2) {
+                    Some(prior) if matches!(body.get(prior), Some(Tok::Name { .. })) => at = prior,
+                    // A literal, call or subscript receiver.
+                    _ => {
+                        rooted = false;
+                        break;
+                    }
+                }
+            }
+            rooted
+                && matches!(body.get(at), Some(Tok::Name { name: root }) if imported.contains(&root.as_str()))
+        };
+        if reaches {
+            called.push(name);
+        }
+    }
+    called
+}
+
+/// The replacement-field text of an f-string body, one field per line:
+/// `{n} of {count(4)}` gives `n` and `count(4)`. Doubled braces are literal
+/// text, not fields.
+fn fstring_fields(value: &str) -> String {
+    let mut fields = String::new();
+    let mut depth = 0usize;
+    let mut chars = value.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '{' | '}' if depth == 0 && chars.peek() == Some(&c) => {
+                chars.next();
+            }
+            '{' => {
+                if depth > 0 {
+                    fields.push(c);
+                }
+                depth += 1;
+            }
+            '}' if depth > 0 => {
+                depth -= 1;
+                fields.push(if depth == 0 { '\n' } else { c });
+            }
+            _ if depth > 0 => fields.push(c),
+            _ => {}
+        }
+    }
+    fields
+}
+
+/// Names the module's `import` statements bind, at any depth: the `as` name,
+/// else the first name of each item (`import src.lib` binds `src`,
+/// `from src import lib` binds `lib`).
+fn import_bound_names(tokens: &[Tok]) -> Vec<&str> {
+    let mut names = Vec::new();
+    for (i, tok) in tokens.iter().enumerate() {
+        if *tok != Tok::Import {
+            continue;
+        }
+        let end = tokens[i..]
+            .iter()
+            .position(|t| matches!(t, Tok::Newline | Tok::Semi | Tok::EndOfFile))
+            .map_or(tokens.len(), |offset| i + offset);
+        for item in tokens[i + 1..end].split(|t| *t == Tok::Comma) {
+            let alias = item
+                .iter()
+                .position(|t| *t == Tok::As)
+                .and_then(|at| item.get(at + 1));
+            let bound = alias.or_else(|| item.iter().find(|t| matches!(t, Tok::Name { .. })));
+            if let Some(Tok::Name { name }) = bound {
+                names.push(name.as_str());
+            }
+        }
+    }
+    names
 }
 
 /// Whether a test's text names the owner, under its own name or a bare
@@ -634,41 +957,137 @@ fn body_calls_enumerated(body: &str, owner: &str, callees: &[String], method: bo
 }
 
 /// The old and new expression of a `return <expr>` or `<name> = <expr>`
-/// line pair whose only differing tokens are numeric literals, with their
-/// source spellings.
+/// line pair whose expressions have the same supported shape and differ at
+/// one or more numeric literals, with their source spellings. The token scan
+/// cannot see inside an f-string (the lexer yields it as one string token),
+/// so the comparison is structural; the per-input evaluation below remains
+/// the semantic guard.
 fn changed_expression(old_line: &str, new_line: &str) -> Option<(Expr, Expr, String, String)> {
     // A line that also changes its block changes which code runs around it.
     let indent = |line: &str| line.len() - line.trim_start().len();
     if old_line.get(..indent(old_line)) != new_line.get(..indent(new_line)) {
         return None;
     }
-    let old_tokens = spellings(old_line)?;
-    let new_tokens = spellings(new_line)?;
-    if old_tokens.len() != new_tokens.len() {
-        return None;
-    }
-    let numeric = |tok: &Tok| matches!(tok, Tok::Int { .. } | Tok::Float { .. });
-    let mut changed = false;
-    for ((old_tok, old_text), (new_tok, new_text)) in old_tokens.iter().zip(&new_tokens) {
-        if old_tok == new_tok && old_text == new_text {
-            continue;
-        }
-        if !numeric(old_tok) || !numeric(new_tok) {
-            return None;
-        }
-        changed = true;
-    }
-    if !changed {
-        return None;
-    }
     let (old_target, old_expr, old_text) = statement_expression(old_line)?;
     let (new_target, new_expr, new_text) = statement_expression(new_line)?;
-    (old_target == new_target).then_some((old_expr, new_expr, old_text, new_text))
+    if old_target != new_target || !shape_difference(&old_expr, &new_expr)? {
+        return None;
+    }
+    Some((old_expr, new_expr, old_text, new_text))
+}
+
+/// Whether two expressions have the same shape in the grammar [`readable`]
+/// models and, when they do, whether a numeric literal differs. Numeric
+/// literal positions match whatever their values are; every other constant,
+/// name, operator and f-string literal must be identical. None means the
+/// shapes differ or the grammar is outside the rule.
+fn shape_difference(old: &Expr, new: &Expr) -> Option<bool> {
+    match (old, new) {
+        (Expr::Constant(old), Expr::Constant(new)) => match (&old.value, &new.value) {
+            (
+                ast::Constant::Int(_) | ast::Constant::Float(_),
+                ast::Constant::Int(_) | ast::Constant::Float(_),
+            ) => Some(old.value != new.value),
+            (ast::Constant::Bool(old), ast::Constant::Bool(new)) => (old == new).then_some(false),
+            _ => None,
+        },
+        (Expr::Name(old), Expr::Name(new)) => (old.id == new.id).then_some(false),
+        (Expr::UnaryOp(old), Expr::UnaryOp(new)) => {
+            if old.op != new.op {
+                return None;
+            }
+            shape_difference(&old.operand, &new.operand)
+        }
+        (Expr::BinOp(old), Expr::BinOp(new)) => {
+            if old.op != new.op {
+                return None;
+            }
+            fold_shape_difference(
+                [
+                    (old.left.as_ref(), new.left.as_ref()),
+                    (old.right.as_ref(), new.right.as_ref()),
+                ]
+                .into_iter(),
+            )
+        }
+        (Expr::BoolOp(old), Expr::BoolOp(new)) => {
+            if old.op != new.op || old.values.len() != new.values.len() {
+                return None;
+            }
+            fold_shape_difference(old.values.iter().zip(&new.values))
+        }
+        (Expr::IfExp(old), Expr::IfExp(new)) => fold_shape_difference(
+            [
+                (old.test.as_ref(), new.test.as_ref()),
+                (old.body.as_ref(), new.body.as_ref()),
+                (old.orelse.as_ref(), new.orelse.as_ref()),
+            ]
+            .into_iter(),
+        ),
+        (Expr::Compare(old), Expr::Compare(new)) => {
+            if old.ops != new.ops || old.comparators.len() != new.comparators.len() {
+                return None;
+            }
+            fold_shape_difference(
+                [(old.left.as_ref(), new.left.as_ref())]
+                    .into_iter()
+                    .chain(old.comparators.iter().zip(&new.comparators)),
+            )
+        }
+        (Expr::Call(old), Expr::Call(new)) => {
+            if !matches!(old.func.as_ref(), Expr::Name(name) if name.id.as_str() == "round")
+                || !matches!(new.func.as_ref(), Expr::Name(name) if name.id.as_str() == "round")
+                || !old.keywords.is_empty()
+                || !new.keywords.is_empty()
+                || old.args.len() != new.args.len()
+            {
+                return None;
+            }
+            fold_shape_difference(old.args.iter().zip(&new.args))
+        }
+        (Expr::JoinedStr(old), Expr::JoinedStr(new)) => {
+            if old.values.len() != new.values.len() {
+                return None;
+            }
+            let mut numeric = false;
+            for (old, new) in old.values.iter().zip(&new.values) {
+                numeric |= match (old, new) {
+                    (Expr::Constant(old), Expr::Constant(new)) => match (&old.value, &new.value) {
+                        (ast::Constant::Str(old), ast::Constant::Str(new)) => {
+                            (old == new).then_some(false)?
+                        }
+                        _ => return None,
+                    },
+                    (Expr::FormattedValue(old), Expr::FormattedValue(new)) => {
+                        if old.conversion != ast::ConversionFlag::None
+                            || new.conversion != ast::ConversionFlag::None
+                            || old.format_spec.is_some()
+                            || new.format_spec.is_some()
+                        {
+                            return None;
+                        }
+                        shape_difference(&old.value, &new.value)?
+                    }
+                    _ => return None,
+                };
+            }
+            Some(numeric)
+        }
+        _ => None,
+    }
+}
+
+fn fold_shape_difference<'a>(pairs: impl Iterator<Item = (&'a Expr, &'a Expr)>) -> Option<bool> {
+    let mut numeric = false;
+    for (old, new) in pairs {
+        numeric |= shape_difference(old, new)?;
+    }
+    Some(numeric)
 }
 
 /// The assigned name (or None for a `return`), the expression and its
 /// spelling of a one-statement line.
-fn statement_expression(line: &str) -> Option<(Option<String>, Expr, String)> {
+pub(super) fn statement_expression(line: &str) -> Option<(Option<String>, Expr, String)> {
     let text = line.trim();
     let Mod::Module(module) = parse(text, Mode::Module, "<changed line>").ok()? else {
         return None;
@@ -691,8 +1110,8 @@ fn statement_expression(line: &str) -> Option<(Option<String>, Expr, String)> {
 }
 
 /// Whether the evaluator models every node of the expression, collecting the
-/// names it reads. Calls other than one-argument `round` are refused here, so
-/// the evaluator's model, receiver and forwarder paths never apply.
+/// names it reads. Calls other than `round` are refused here, so the
+/// evaluator's model, receiver and forwarder paths never apply.
 fn readable(expr: &Expr, names: &mut Vec<String>) -> bool {
     match expr {
         Expr::Constant(constant) => matches!(
@@ -723,7 +1142,29 @@ fn readable(expr: &Expr, names: &mut Vec<String>) -> bool {
         Expr::Call(call) => {
             matches!(call.func.as_ref(), Expr::Name(name) if name.id.as_str() == "round")
                 && call.keywords.is_empty()
-                && matches!(call.args.as_slice(), [argument] if readable(argument, names))
+                && match call.args.as_slice() {
+                    [argument] => readable(argument, names),
+                    [argument, digits] => readable(argument, names) && readable(digits, names),
+                    _ => false,
+                }
+        }
+        // One plain replacement field with fixed literal text around it. The
+        // value is compared by type and exact numeric bits rather than by a
+        // rendered string, so adjacent replacements (whose output boundary is
+        // ambiguous) and user formatting stay outside the rule.
+        Expr::JoinedStr(joined) => {
+            let mut replacements = 0usize;
+            joined.values.iter().all(|part| match part {
+                Expr::Constant(constant) => matches!(constant.value, ast::Constant::Str(_)),
+                Expr::FormattedValue(formatted)
+                    if formatted.conversion == ast::ConversionFlag::None
+                        && formatted.format_spec.is_none() =>
+                {
+                    replacements += 1;
+                    readable(&formatted.value, names)
+                }
+                _ => false,
+            }) && replacements == 1
         }
         _ => false,
     }
@@ -743,33 +1184,86 @@ fn calls_round(expr: &Expr) -> bool {
         Expr::Compare(compare) => {
             calls_round(&compare.left) || compare.comparators.iter().any(calls_round)
         }
+        Expr::JoinedStr(joined) => joined.values.iter().any(calls_round),
+        Expr::FormattedValue(formatted) => calls_round(&formatted.value),
         _ => false,
+    }
+}
+
+fn scope<'a>(bindings: &'a [(String, Value)], zero: &'a Value) -> Scope<'a> {
+    Scope {
+        constant: "",
+        value: zero,
+        parameters: Some(bindings),
+        constant_spellings: &[],
+        reader_spellings: &[],
+        reader: None,
+        model: None,
+        receiver: None,
+        floats: true,
+        callee: None,
     }
 }
 
 /// The expression's value with the parameters bound; None when the evaluator
 /// cannot decide it.
-fn run(expr: &Expr, bindings: &[(String, Value)]) -> Option<Value> {
-    evaluate(
-        expr,
-        &Scope {
-            constant: "",
-            value: &Value::Int(0),
-            parameters: Some(bindings),
-            constant_spellings: &[],
-            reader_spellings: &[],
-            reader: None,
-            model: None,
-            receiver: None,
-            floats: true,
-            callee: None,
-        },
-    )
+pub(super) fn run(expr: &Expr, bindings: &[(String, Value)]) -> Option<Value> {
+    let zero = Value::Int(0);
+    evaluate(expr, &scope(bindings, &zero))
+}
+
+/// A value used only to decide whether old and new render alike. For the one
+/// plain replacement field admitted in an f-string, this is a type-and-bits
+/// key rather than Python's rendered text: equal keys imply equal values and
+/// therefore equal rendering, while collisions across different value kinds
+/// only refuse the gate conservatively.
+fn run_for_comparison(expr: &Expr, bindings: &[(String, Value)]) -> Option<Value> {
+    let zero = Value::Int(0);
+    comparison_value(expr, &scope(bindings, &zero))
+}
+
+fn comparison_value(expr: &Expr, scope: &Scope<'_>) -> Option<Value> {
+    let Expr::JoinedStr(joined) = expr else {
+        return evaluate(expr, scope);
+    };
+    let mut out = String::new();
+    for part in &joined.values {
+        let value = match part {
+            Expr::Constant(constant) => match &constant.value {
+                ast::Constant::Str(value) => value.clone(),
+                _ => return None,
+            },
+            Expr::FormattedValue(formatted)
+                if formatted.conversion == ast::ConversionFlag::None
+                    && formatted.format_spec.is_none() =>
+            {
+                comparison_key(&evaluate(&formatted.value, scope)?)?
+            }
+            _ => return None,
+        };
+        if out.len().checked_add(value.len())? > 64 * 1024 {
+            return None;
+        }
+        out.push_str(&value);
+    }
+    Some(Value::Str(out))
+}
+
+/// An injective key of the scalar values the evaluator can interpolate. A
+/// table has no plain `str` rendering this rule relies on.
+fn comparison_key(value: &Value) -> Option<String> {
+    match value {
+        Value::Int(value) => Some(format!("i:{value}")),
+        Value::Bool(value) => Some(format!("b:{value}")),
+        Value::Float(value) => Some(format!("f:{:016x}", value.to_bits())),
+        Value::Str(value) => Some(format!("s:{}:{value}", value.len())),
+        Value::Table(_) => None,
+    }
 }
 
 /// A call's literal argument as a value: a number, a bool or a string, with
 /// a sign; None for anything else.
-fn literal(text: &str) -> Option<Value> {
+pub(super) fn literal(text: &str) -> Option<Value> {
     let Mod::Expression(expression) = parse(text.trim(), Mode::Expression, "<argument>").ok()?
     else {
         return None;

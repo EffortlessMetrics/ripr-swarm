@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::facts"))]
 use super::*;
 
 fn facts(path: &str, source: &str) -> FileFacts {

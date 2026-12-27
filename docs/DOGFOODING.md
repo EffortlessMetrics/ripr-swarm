@@ -92,8 +92,9 @@ two JSON files. It needs registry access and Git.
 - Do not use full `repo-exposure-json` as the normal badge, receipt, top-file,
   or packet-queue input. Full exposure dumps require explicit operator intent
   and cleanup after inspection.
-- Raise `RIPR_COMPACT_REPO_SEAM_CACHE_MAX_SEAMS` only for the command that needs
-  a large-repo cache write, after checking disk headroom.
+- Raise `RIPR_REPO_SEAM_CACHE_LIMIT` or `RIPR_CLASSIFIED_SEAM_CACHE_SHARD_BYTES`
+  only for the command that needs a larger full classified cache write, after
+  checking disk headroom.
 - When `ripr` finds a real gap in its own code, add a fixture or regression
   test before changing the analyzer.
 - Do not use `ripr` findings as blocking CI until the SARIF policy and

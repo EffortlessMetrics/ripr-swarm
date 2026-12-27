@@ -78,7 +78,7 @@ pub(in crate::cli) fn first_action(args: &[String]) -> Result<(), String> {
     let mut reads = super::SuppliedInputReads::default();
     let mut pr_guidance_sha256 = None;
     let pr_guidance_json = options.pr_guidance.as_ref().map(|path| {
-        let read = crate::bounded_input::read_artifact_bytes_and_text(path).map_err(|err| {
+        let read = crate::bounded_input::read_regular_artifact_bytes_and_text(path).map_err(|err| {
             format!(
                 "read PR guidance {} failed: {}; check that the --pr-guidance path exists and is readable, then rerun `ripr first-action`",
                 output::baseline_delta::display_path(path),

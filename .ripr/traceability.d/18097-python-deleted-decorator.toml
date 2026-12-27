@@ -1,0 +1,6 @@
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_deleted_decorator.rs::a_deleted_permission_decorator_abstains_on_its_function",
+  "crates/ripr/tests/python_deleted_decorator.rs::a_deleted_method_decorator_is_one_record_and_a_deleted_function_lends_none",
+]

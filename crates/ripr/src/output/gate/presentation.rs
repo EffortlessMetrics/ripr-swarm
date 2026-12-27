@@ -6,7 +6,7 @@ use super::model::{
 use super::{LIMITS_NOTE, SCHEMA_VERSION};
 use crate::app::causal_projection::insert_canonical_delta_fields;
 use crate::output::first_pr::{ProofPathLabels, REPAIR_AFTER_PHASE_LABEL, REPAIR_AFTER_PHASE_STEP};
-use crate::output::markdown::{code_span, inline_prose};
+use crate::output::markdown::{code_span, inline_prose, table_cell_text};
 use crate::output::review_comments::LLM_PROMPT_VERIFY_SENTENCE;
 use serde_json::{Value, json};
 use std::fmt::Write as _;
@@ -70,15 +70,23 @@ fn subject_json(subject: &super::model::GateSubject) -> Value {
             if let Some(producer) = &input.producer_subject
                 && let Some(object) = entry.as_object_mut()
             {
-                object.insert(
-                    "producer_subject".to_string(),
-                    json!({
-                        "root_identity": producer.root_identity,
-                        "base_sha": producer.base_sha,
-                        "head_sha": producer.head_sha,
-                        "reusable_cache_identity": producer.reusable_cache_identity,
-                    }),
-                );
+                let mut subject = json!({
+                    "root_identity": producer.root_identity,
+                    "base_sha": producer.base_sha,
+                    "head_sha": producer.head_sha,
+                    "reusable_cache_identity": producer.reusable_cache_identity,
+                });
+                // #19107: present only when the receipt is not bound to its
+                // head commit, so a bound receipt renders as it always has.
+                if let Some(limitation) = producer.worktree_limitation
+                    && let Some(fields) = subject.as_object_mut()
+                {
+                    fields.insert(
+                        "worktree_limitation".to_string(),
+                        Value::String(limitation.category().to_string()),
+                    );
+                }
+                object.insert("producer_subject".to_string(), subject);
             }
             (name.clone(), entry)
         })
@@ -136,6 +144,25 @@ pub(crate) fn render_gate_decision_markdown(report: &GateDecisionReport) -> Stri
     out.push_str(&format!("Blocking: {}\n", report.summary.blocking));
     out.push_str(&format!("Acknowledged: {}\n", report.summary.acknowledged));
     out.push_str(&format!("Advisory: {}\n\n", report.summary.advisory));
+    if let Some(counts) = report
+        .analysis_scope
+        .as_ref()
+        .and_then(|scope| scope.get("diff_review_file_counts"))
+        .and_then(Value::as_object)
+    {
+        out.push_str("| Diff review language | Changed production files reviewed | Changed files without an adapter |\n");
+        out.push_str("| --- | ---: | ---: |\n");
+        for (language, row) in counts {
+            if let (Some(reviewed), Some(unsupported)) = (
+                row["reviewed_changed_production_files"].as_u64(),
+                row["unsupported_changed_files"].as_u64(),
+            ) {
+                let label = table_cell_text(&code_span(language));
+                let _ = writeln!(out, "| {label} | {reviewed} | {unsupported} |");
+            }
+        }
+        out.push('\n');
+    }
     if super::advisory_from_visible_only_posture_alone(report) {
         out.push_str(VISIBLE_ONLY_POSTURE_NOTE);
         out.push_str("\n\n");
@@ -201,6 +228,22 @@ pub(crate) fn render_gate_decision_markdown(report: &GateDecisionReport) -> Stri
         }
         out.push('\n');
     }
+    // #10166: coverage accepted on in-tree inputs only says so in plain words.
+    if let Some(note) = report
+        .analysis_scope
+        .as_ref()
+        .filter(|scope| {
+            scope
+                .get("workspace_inputs_compared")
+                .and_then(Value::as_str)
+                == Some("in_tree_only")
+        })
+        .and_then(|scope| scope.get("workspace_inputs_note").and_then(Value::as_str))
+    {
+        out.push_str("## Workspace inputs compared\n\n");
+        out.push_str(&inline_prose(note));
+        out.push_str("\n\n");
+    }
     out.push_str("## Limits\n\n");
     out.push_str(LIMITS_NOTE);
     out.push('\n');
@@ -237,6 +280,15 @@ pub(crate) fn gate_decision_unavailable_inputs(report: &GateDecisionReport) -> V
         }
     }
     inputs
+}
+
+/// The warning that the guidance describes another commit, for stderr (#20359).
+pub(crate) fn gate_decision_other_commit_warning(report: &GateDecisionReport) -> Option<&str> {
+    report
+        .warnings
+        .iter()
+        .find(|warning| warning.starts_with(super::OTHER_COMMIT_GUIDANCE))
+        .map(String::as_str)
 }
 
 /// Extract the first actionable detail from a failing gate report so the
@@ -493,6 +545,14 @@ fn decision_json(decision: &GateDecision) -> Value {
         object.insert(
             "canonical_gap_id".to_string(),
             Value::String(canonical_gap_id.clone()),
+        );
+    }
+    if let Some(check_gap_id) = &decision.check_gap_id
+        && let Some(object) = value.as_object_mut()
+    {
+        object.insert(
+            "check_gap_id".to_string(),
+            Value::String(check_gap_id.clone()),
         );
     }
     if let Some(delta) = &decision.causal_delta

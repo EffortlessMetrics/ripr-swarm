@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! #17786: `assert(actual === literal)` reads as an exact-value check.
 
 use super::*;

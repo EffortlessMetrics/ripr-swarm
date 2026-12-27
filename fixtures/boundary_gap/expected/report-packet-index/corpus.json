@@ -162,6 +162,25 @@
         ]
       },
       "reason": "Coverage/grip context should be easy to find but must not be presented as runtime confirmation."
+    },
+    {
+      "id": "malformed_agent_receipt",
+      "scenario": "the agent receipt is JSON but has no object fields",
+      "packet_root": "fixtures/boundary_gap/expected/report-packet-index/malformed-agent-receipt/packet",
+      "expected_report": "fixtures/boundary_gap/expected/report-packet-index/malformed-agent-receipt/index.json",
+      "expected_markdown": "fixtures/boundary_gap/expected/report-packet-index/malformed-agent-receipt/index.md",
+      "expected": {
+        "status": "warn",
+        "missing_expected": 0,
+        "failures": 0,
+        "warnings": 1,
+        "start_here_available": false,
+        "gate_authority_present": false,
+        "required_groups": [
+          "validation_receipts"
+        ]
+      },
+      "reason": "The index retains the malformed receipt and its recovery command without crediting it as evidence."
     }
   ],
   "runner_note": "Each case renders through the production route: `canonical_command` is run with `packet_root` as the working directory, and its output is compared to `expected_report` and `expected_markdown`. The `expected` block below is checked against the rendered report, not against the committed golden."

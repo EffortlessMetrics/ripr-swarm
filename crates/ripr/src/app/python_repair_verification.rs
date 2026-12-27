@@ -879,6 +879,7 @@ fn write_after_verification_snapshot(root: &Path) -> Result<(String, String), St
     )?
     .with_rust_inventory(
         report.corpus_key.as_ref(),
+        report.portable_workspace_identity.as_deref(),
         &report.analyzed_production_files,
     );
     let path = root.join(AFTER_VERIFICATION_SNAPSHOT_REL);

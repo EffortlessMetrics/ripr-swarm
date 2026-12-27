@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 use crate::output::gap_decision_ledger::{GapAnchor, GapRepairRoute};
 use crate::output::gate::model::{GateCandidate, GatePlacement};
@@ -35,6 +36,7 @@ fn complete_candidate() -> GateCandidate {
         gap_id: None,
         gap_kind: None,
         canonical_gap_id: Some("gap:shared".to_string()),
+        check_gap_id: None,
         seam_id: Some("seam-a".to_string()),
         gap_state: Some("actionable".to_string()),
         static_class: Some("weakly_gripped".to_string()),

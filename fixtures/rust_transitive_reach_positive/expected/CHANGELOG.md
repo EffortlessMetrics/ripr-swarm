@@ -891,3 +891,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — rust_transitive_reach_positive (43)
+
+Reason:
+RIPR-SPEC-0088: a reach-family static limitation's Next replaces the generic transitive_reach_unresolved Next (#18905)
+
+Command:
+`cargo xtask goldens bless rust_transitive_reach_positive --reason "..."`
+
+Updated:
+- `expected/human-full.txt`

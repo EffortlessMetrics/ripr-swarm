@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::*;
 use crate::lsp::git_ref_watch::{LOOSE_REFS, REFTABLE_STACK, RefWatchPath, ref_watch_paths};
 use crate::lsp::tests::{lsp_scope_git_output, run_lsp_scope_git, unique_lsp_test_root};

@@ -1,0 +1,25 @@
+{
+  "id": "18930-rust-bare-constructor-rival-root-type",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_bare_constructor_rival_root_type",
+  "vector": "bare_tuple_constructor_head_names_the_test_files_own_same_named_type",
+  "control": "must_stay_reachable_unrevealed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "reachable_unrevealed"
+    }
+  ]
+}

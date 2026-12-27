@@ -4,6 +4,8 @@
 
 #[cfg(test)]
 pub(crate) use ripr_contract::analysis_outcome::ANALYSIS_OUTCOME_CLAIM_BOUNDARY;
+#[cfg(feature = "lang-typescript")]
+pub(crate) use ripr_contract::analysis_outcome::TYPESCRIPT_DISCOVERY_LIMIT_RECOVERY;
 pub(crate) use ripr_contract::analysis_outcome::{
     AnalysisIdentity, AnalysisLimitation, AnalysisLimitationKind, AnalysisOutcome,
     AnalysisOutcomeCounts, AnalysisOutcomeKind, AnalysisRecovery, AnalysisRecoveryKind,

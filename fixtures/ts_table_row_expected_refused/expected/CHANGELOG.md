@@ -206,3 +206,26 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — ts_table_row_expected_refused (19)
+
+Reason:
+RIPR-SPEC-0122: on a changed comparison the unresolved-expected-value advice names the boundary case (#17780)
+
+Command:
+`cargo xtask goldens bless ts_table_row_expected_refused --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — ts_table_row_expected_refused (20)
+
+Reason:
+RIPR-SPEC-0122: say ripr could not tell instead of claiming a gap (#20570)
+
+Command:
+`cargo xtask goldens bless ts_table_row_expected_refused --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

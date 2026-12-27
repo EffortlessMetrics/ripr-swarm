@@ -53,7 +53,8 @@ Options:
                    walks up to the enclosing workspace or package, or the git
                    top level; `--root .` pins this directory.
   --seam-id ID     Select one visible seam by ID.
-  --out PATH       Workflow output directory (relative to --root; must stay inside it). Defaults to target/ripr/workflow.
+  --out PATH       Workflow output directory (relative to --root; must stay
+                   inside it). Defaults to target/ripr/workflow.
   --json           Emit one machine-readable JSON document instead of the
                    `Wrote <path>` / `Next: <cmd>` prose lines:
                      {"schema_version": "0.1", "workflow": {"workflow_manifest": <path>,
@@ -73,7 +74,9 @@ with the cause on stderr.
 "#;
 pub(super) const AGENT_BRIEF_HELP: &str = r#"Write a bounded brief for a coding agent over the current diff or change.
 
-Usage: ripr agent brief [--root PATH] (--diff PATH|--base REV|--files PATHS|--seam-id ID) --json [--max-seams N] [--line-ranges]
+Usage: ripr agent brief [--root PATH]
+                        (--diff PATH|--base REV|--files PATHS|--seam-id ID)
+                        --json [--max-seams N] [--line-ranges] [--out PATH]
 
 Options:
   --root PATH      Workspace root. Defaults to the current directory, then
@@ -92,6 +95,9 @@ Options:
   --line-ranges    JSON-only lossless grouped inclusive changed-line ranges.
                    Minifies output; requires --json. May grow for many files.
                    Does not truncate locations or change the seam cap.
+  --out PATH       Write the brief to a file instead of stdout. Relative paths
+                   resolve against --root, and missing directories are
+                   created. A refusal writes no file.
 
 When --files or --base produces a working set that matches no seams, the brief
 falls back to all repo-actionable seams. This scope-widening is disclosed in
@@ -104,8 +110,9 @@ tests, edit files, change cache behavior, or touch LSP/MCP surfaces.
 "#;
 pub(super) const AGENT_PACKET_HELP: &str = r#"Write a per-change handoff packet for a coding agent.
 
-Usage: ripr agent packet [--root PATH] --seam-id ID --json
+Usage: ripr agent packet [--root PATH] --seam-id ID --json [--out PATH]
        ripr agent packet [--root PATH] --gap-ledger PATH --gap-id ID --json
+                         [--out PATH]
 
 Options:
   --root PATH        Workspace root. Defaults to the current directory, then
@@ -117,6 +124,9 @@ Options:
                      the current directory.
   --gap-id ID        Select a GapRecord by gap_id or canonical_gap_id.
   --json             Required until a human packet surface exists.
+  --out PATH         Write the packet to a file instead of stdout. Relative
+                     paths resolve against --root, and missing directories
+                     are created. A refusal writes no file.
 
 The packet command expands a seam selected by `ripr agent brief` into the
 existing agent-seam-packets-json envelope with one packet. With `--gap-ledger`,
@@ -167,7 +177,9 @@ prose only, like the sibling verify and repair commands.
 
 pub(super) const AGENT_STUB_HELP: &str = r#"Write a compiling Rust test stub for one gap, ready to fill and run (Rust files only).
 
-Usage: ripr agent stub [--root PATH] (--seam-id ID | --at FILE:LINE [--kind FAMILY]) [--write] [--json]
+Usage: ripr agent stub [--root PATH]
+                       (--seam-id ID | --at FILE:LINE [--kind FAMILY]) [--write]
+                       [--json]
 
 Options:
   --root PATH      Workspace root. Defaults to the current directory, then
@@ -246,13 +258,15 @@ the prose; without `--json` stdout stays empty on a refusal.
 
 pub(super) const AGENT_VERIFY_HELP: &str = r#"Verify static-evidence movement between a before and after snapshot.
 
-Usage: ripr agent verify [--root PATH] --before PATH --after PATH [--gap-id ID] --json
+Usage: ripr agent verify [--root PATH] --before PATH --after PATH [--gap-id ID]
+                         --json [--out PATH]
 
 Options:
   --root PATH      Workspace root. Defaults to the current directory, then
                    walks up to the enclosing workspace or package, or the git
                    top level; `--root .` pins this directory.
-  --before PATH    Before `repo-exposure-json` or `check-findings-json` snapshot.
+  --before PATH    Before `repo-exposure-json` or `check-findings-json`
+                   snapshot.
   --after PATH     After snapshot of the same format.
   --gap-id ID      Bind the result to one canonical gap id (for example
                    `gap:typescript:typescript_preview:1a2b3c4d`) in two
@@ -261,6 +275,10 @@ Options:
                    absence from the after snapshot is never closure. Any other
                    outcome is a named refusal (exit `3`, empty stdout).
   --json           Required until a human verify surface exists.
+  --out PATH       Write the comparison to a file instead of stdout. Relative
+                   paths resolve against --root, and missing directories are
+                   created. A refusal writes no file, and a path that names
+                   --before or --after is refused.
 
 The verify command compares two saved static artifacts (`repo-exposure-json`,
 or `check-findings-json` for a diff-scoped TypeScript gap) and emits
@@ -271,23 +289,26 @@ LSP/MCP surfaces.
 
 Refusal contract: a typed verify refusal — drifted analysis inputs
 (`analysis input identities differ`) or no repository movement between the
-artifacts — names the cause on stderr, exits `3`, and leaves stdout empty
-. Other rejections (unreadable or invalid artifacts, lineage
-or metadata mismatches) exit `2`.
+artifacts — names the cause on stderr, exits `3`, and leaves stdout empty.
+Other rejections (unreadable or invalid artifacts, lineage or metadata
+mismatches) exit `2`.
 
 Movement vocabulary: the JSON output uses two related fields:
   - `change` (per-item): improved | changed | regressed | unchanged | new | resolved
-  - `gap_movement` (per-item): closed | persisted | new
-Precedence: `change: improved` means the grip class moved up; `gap_movement: closed`
-means the gap disappeared entirely. A gap can persist even when grip improves.
+  - `gap_movement` (per-item): closed | opened | improved | regressed |
+    changed | unchanged
+Precedence: `change: improved` means the grip class moved up; `gap_movement:
+closed` means the item no longer needs attention. A gap can stay open
+(`gap_movement: improved`) even when grip improves.
 
-The stdout document is the artifact `ripr agent receipt --verify-json` reads;
-save it in the verify loop, for example:
-  ripr agent verify --before before.repo-exposure.json --after after.repo-exposure.json --json > agent-verify.json
+The document is the artifact `ripr agent receipt --verify-json` reads; save it
+in the verify loop, for example:
+  ripr agent verify --before before.repo-exposure.json --after after.repo-exposure.json --json --out agent-verify.json
 "#;
 pub(super) const AGENT_VERIFY_EXECUTE_HELP: &str = r#"Execute one validated producer-owned verification route.
 
-Usage: ripr agent verify-execute [--root PATH] --packet PATH --result-json PATH --authorize --json [--cancel-after-ms N]
+Usage: ripr agent verify-execute [--root PATH] --packet PATH --result-json PATH
+                                 --authorize --json [--cancel-after-ms N]
 
 Options:
   --root PATH          Workspace root. Defaults to the current directory, then
@@ -330,7 +351,9 @@ prove adequacy, or grant gate or merge authority.
 "#;
 pub(super) const AGENT_RECEIPT_HELP: &str = r#"Write a provenance receipt with bounded next-action guidance for one change.
 
-Usage: ripr agent receipt [--root PATH] --verify-json PATH --seam-id ID [--attempt ID] --json [--test NAME] [--command CMD] [--out PATH]
+Usage: ripr agent receipt [--root PATH] --verify-json PATH --seam-id ID
+                          [--attempt ID] --json [--test NAME] [--command CMD]
+                          [--out PATH]
 
 Options:
   --root PATH         Workspace root. Defaults to the current directory, then
@@ -347,9 +370,10 @@ Options:
   --json              Required until a human receipt surface exists.
   --test NAME         Optional focused test added or changed by the agent.
   --command CMD       Optional verification command that was run. Repeatable.
-  --out PATH          Write the JSON receipt to a file instead of stdout. A
-                      relative path resolves against the resolved root, not
-                      the current directory.
+  --out PATH          Write the workflow receipt to a file instead of stdout.
+                      Relative paths resolve against --root. To include it in
+                      `ripr agent review-summary`, use
+                      --out target/ripr/reports/agent-receipt.json.
 
 The receipt command narrows a saved agent verify artifact to one seam and adds
 handoff metadata for review. The verify JSON path and the before/after snapshot
@@ -362,7 +386,8 @@ change cache behavior, or touch LSP/MCP surfaces.
 "#;
 pub(super) const AGENT_STATUS_HELP: &str = r#"Report local agent-loop artifact state and the next command to run.
 
-Usage: ripr agent status [--root PATH] [--store PATH] [--attempt ID] [--json] [--out PATH]
+Usage: ripr agent status [--root PATH] [--store PATH] [--attempt ID] [--json]
+                         [--out PATH]
 
 Options:
   --root PATH      Workspace root. Defaults to the current directory, then
@@ -380,7 +405,8 @@ Options:
                    malformed or unbound attempt is reported as the typed
                    corrupt_or_unavailable result, never as another attempt's
                    state.
-  --json           Emit the machine-readable status report. Human Markdown is the default.
+  --json           Emit the machine-readable status report. Human Markdown is
+                   the default.
   --out DIR        Must resolve to the default workflow directory
                    (target/ripr/workflow); any other path fails closed
                    because agent status reads only that directory.
@@ -406,7 +432,8 @@ Options:
   --root PATH      Workspace root. Defaults to the current directory, then
                    walks up to the enclosing workspace or package, or the git
                    top level; `--root .` pins this directory.
-  --json           Emit the machine-readable review summary. Human Markdown is the default.
+  --json           Emit the machine-readable review summary. Human Markdown is
+                   the default.
 
 The review-summary command reads existing agent-loop artifacts and joins agent
 status, receipt, workflow, operator cockpit, repo exposure, LSP cockpit when
@@ -416,21 +443,25 @@ tests, edit files, change cache behavior, or touch LSP/MCP surfaces.
 "#;
 pub(super) const AGENT_REPAIR_HELP: &str = r#"Run the before/edit/after repair transaction and its verification phase for one named gap.
 
-Usage: ripr agent repair [--root PATH] [--store PATH] --seam-id ID --phase before [--json]
-       ripr agent repair [--root PATH] [--store PATH] --gap-id ID [--base REF] --phase before [--json]
-       ripr agent repair [--root PATH] [--store PATH] (--attempt ID|--seam-id ID) --phase after [--json]
+Usage: ripr agent repair [--root PATH] [--store PATH] --seam-id ID
+                         --phase before [--json]
+       ripr agent repair [--root PATH] [--store PATH] --gap-id ID [--base REF]
+                         --phase before [--json]
+       ripr agent repair [--root PATH] [--store PATH]
+                         (--attempt ID|--seam-id ID) --phase after [--json]
            [--test-result FILE]
-       ripr agent repair [--root PATH] [--store PATH] --attempt ID --phase verify [--json]
+       ripr agent repair [--root PATH] [--store PATH] --attempt ID
+                         --phase verify [--json]
            [--verify-authorized --verify-authority ID] [--verify-rollback]
 
 Options:
   --root PATH          Workspace root. Defaults to the current directory, then
-                       walks up to the enclosing workspace or package, or the git
-                       top level; `--root .` pins this directory. A member-
+                       walks up to the enclosing workspace or package, or the
+                       git top level; `--root .` pins this directory. A member-
                        relative `file:line` --seam-id is refused when a
                        workspace-root file with the same path suffix exists,
-                       even without a root finding there; use `--root .` or
-                       a seam or gap ID.
+                       even without a root finding there; use `--root .` or a
+                       seam or gap ID.
   --store PATH         Explicit repair-attempt store, resolved against --root.
                        Defaults to `target/ripr/repair-attempts`. Missing
                        explicit stores do not fall back to the default.
@@ -505,19 +536,18 @@ Options:
                        checks that the result is bound to this attempt and the
                        current HEAD, names the selected test file, and has at
                        least one test that ran in that file or module, and that
-                       no failure falls outside it and that the events it reports
-                       close (every started test ends, every announced suite
-                       finishes), then records the normalized result with the
-                       attempt as a caller-reported claim.
-                       Required to finish an attempt that follows a new-test
-                       proposal (it must count a test and fail none; for an
-                       inline proposal, a passing test must be one the file
-                       did not define when the attempt began); optional
-                       otherwise. Anything else is
+                       no failure falls outside it and that the events it
+                       reports close (every started test ends, every announced
+                       suite finishes), then records the normalized result with
+                       the attempt as a caller-reported claim. Required to
+                       finish an attempt that follows a new-test proposal (it
+                       must count a test and fail none; for an inline proposal,
+                       a passing test must be one the file did not define when
+                       the attempt began); optional otherwise. Anything else is
                        refused and the attempt keeps waiting. Rust test files
                        only; save the file outside the checkout. A finish that
-                       stops after the receipt evaluation began shows as
-                       limited in status; start a new attempt.
+                       stops after the receipt evaluation began shows as limited
+                       in status; start a new attempt.
 
 The ordinary repair path is:
 

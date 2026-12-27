@@ -17,6 +17,88 @@ use super::receipt_lifecycle::{
 };
 
 pub(crate) const AGENT_RECEIPT_SCHEMA_VERSION: &str = "0.5";
+
+/// Identify the current writer's document for diagnostic routing only. No
+/// path or command from the input is run, and this establishes no evidence.
+pub(crate) fn is_agent_workflow_receipt(value: &Value) -> bool {
+    let text = |pointer| {
+        value
+            .pointer(pointer)
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+    };
+    let Some(seam_id) = text("/seam/seam_id") else {
+        return false;
+    };
+    let Some(status) =
+        expected_agent_receipt_status_for_projection(text("/analysis_outcome_status"))
+    else {
+        return false;
+    };
+
+    value["tool"] == "ripr"
+        && value["schema_version"] == AGENT_RECEIPT_SCHEMA_VERSION
+        && value["status"] == status
+        && [
+            "kind",
+            "canonical_gap_id",
+            "verify_command",
+            "verify_status",
+            "current_head",
+            "written_at",
+        ]
+        .iter()
+        .all(|key| value.get(key).is_none())
+        && text("/provenance/seam_id") == Some(seam_id)
+        && text("/verification/status") == Some(VERIFICATION_NOT_RUN)
+        && value["verification"]["commands_run"]
+            .as_array()
+            .is_some_and(|commands| commands.iter().all(Value::is_string))
+        && analysis_outcome_matches_projection(value)
+        && text("/seam/change").is_some_and(|change| Some(change) == text("/provenance/movement"))
+        && text("/summary/next_action/kind").is_some()
+        && value
+            .get("test_changed")
+            .is_some_and(|v| v.is_null() || v.is_string())
+        && [
+            ("before", "before_artifact"),
+            ("after", "after_artifact"),
+            ("agent_verify_json", "verify_artifact"),
+        ]
+        .iter()
+        .all(|(input, artifact)| {
+            let path = &value["inputs"][input];
+            let recorded = &value["provenance"][artifact];
+            path.as_str().is_some_and(|s| !s.trim().is_empty())
+                && recorded["path"]
+                    .as_str()
+                    .is_some_and(|s| !s.trim().is_empty())
+                && recorded["sha256"]
+                    .as_str()
+                    .and_then(|s| s.strip_prefix("sha256:"))
+                    .is_some_and(|hex| {
+                        hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())
+                    })
+        })
+}
+
+/// The producer pairs `analysis_outcome_status` with the outcome it projects:
+/// `complete` and `incomplete` carry the outcome object; `missing` and
+/// `invalid` carry `null` and an error string
+/// (`analysis_outcome_projection`, `unavailable_analysis_outcome_projection`).
+/// Any other pairing is not producer output, so it gets the generic refusal
+/// (#16329).
+fn analysis_outcome_matches_projection(value: &Value) -> bool {
+    let outcome = value.get("analysis_outcome");
+    match value["analysis_outcome_status"].as_str() {
+        Some("complete" | "incomplete") => outcome.is_some_and(Value::is_object),
+        Some("missing" | "invalid") => {
+            outcome.is_some_and(Value::is_null) && value["analysis_outcome_error"].is_string()
+        }
+        _ => false,
+    }
+}
+
 /// RIPR-SPEC-0135 verification-axis state for a receipt that ran no command.
 pub(crate) const VERIFICATION_NOT_RUN: &str = "verification_not_run";
 /// RIPR-SPEC-0135 non-claim every static-only receipt carries.

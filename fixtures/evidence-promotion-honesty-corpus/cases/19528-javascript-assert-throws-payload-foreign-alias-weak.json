@@ -1,0 +1,25 @@
+{
+  "id": "javascript_assert_throws_payload_foreign_alias_weak",
+  "language": "javascript",
+  "tier": "pure",
+  "source_fixture": "fixtures/javascript_assert_throws_payload_foreign_alias_weak",
+  "vector": "error_payload_wraps_a_foreign_alias_of_the_owner_name",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "error_path",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

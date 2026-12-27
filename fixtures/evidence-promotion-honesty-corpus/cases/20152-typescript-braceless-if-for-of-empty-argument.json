@@ -1,0 +1,24 @@
+{
+  "id": "typescript_braceless_if_for_of_empty_argument",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_braceless_if_for_of_empty_argument",
+  "vector": "empty_array_never_enters_a_braced_loop_under_a_braceless_if",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "reachable_unrevealed"
+    }
+  ]
+}

@@ -102,6 +102,22 @@ impl RiprConfig {
         &self.perl
     }
 
+    /// The `[perl] producer` that a run may invoke (#20507). An explicit
+    /// `languages.enabled` list that leaves `perl` out switches the managed
+    /// exporter off, as it does every other language section (#17526); the
+    /// loader warns that the key has no effect. Without an explicit list the
+    /// key itself is the opt-in, as before.
+    pub(crate) fn active_perl_producer(&self) -> Option<&str> {
+        let languages = &self.languages;
+        if self.languages_enabled_explicit
+            && !languages.enabled.contains(&LanguageId::Perl)
+            && !languages.uncompiled_configured.contains(&LanguageId::Perl)
+        {
+            return None;
+        }
+        self.perl.producer()
+    }
+
     pub(crate) fn source_text(&self) -> Option<&str> {
         self.source_text.as_deref()
     }
@@ -517,10 +533,14 @@ pub struct LanguagesConfig {
     pub rust: RustLanguageConfig,
     pub python: PythonLanguageConfig,
     pub typescript: TypescriptLanguageConfig,
-    /// Languages an inherited `ripr.toml` enables that this binary was built
-    /// without (#16130). They are not in `enabled`; the diff pipeline names
-    /// their changed files in a `language_adapter_unavailable` limitation so
-    /// the run does not read as complete over them.
+    /// Languages this binary was built without that the configuration would
+    /// otherwise analyze. Two cases fill it: an inherited ancestor
+    /// `ripr.toml` that lists such a language (#16130), and a `ripr.toml`
+    /// without a `[languages] enabled` list in a detected Python project, run
+    /// on a binary without `lang-python` (#17502). They are not in
+    /// `enabled`; the diff pipeline names their changed files in a
+    /// `language_adapter_unavailable` limitation so the run does not read as
+    /// complete over them.
     pub(crate) uncompiled_configured: Vec<LanguageId>,
 }
 
@@ -749,7 +769,7 @@ impl BunUbProfileConfig {
 /// A severity value from `[severity.findings]` or `[severity.seams]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConfigSeverity {
-    /// `"off"`: not reported. Valid for seams only.
+    /// `"off"`: not reported. Valid for seams and for `exposed` findings (#17602).
     Off,
     /// `"info"`: reported as information; a GitHub `notice` annotation.
     Info,

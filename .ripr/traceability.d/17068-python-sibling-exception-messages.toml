@@ -1,0 +1,20 @@
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/classify/tests.rs::sibling_raise_message_pin_preserves_explicit_and_joined_class_writes",
+  "crates/ripr/src/analysis/language/python/classify/tests.rs::base_exception_sibling_message_pin_reads_only_the_matching_raise",
+]
+fixtures = [
+  "fixtures/python_base_exception_sibling_message",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/message_pin.rs",
+  "crates/ripr/src/analysis/language/python/module_constants.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/evidence-promotion-honesty-corpus/cases/17068-python-base-exception-sibling-message.json",
+  "fixtures/python_base_exception_sibling_message",
+]

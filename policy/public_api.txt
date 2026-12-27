@@ -269,6 +269,11 @@ pub use ripr::provider_contract::RIPR_CROSS_LANGUAGE_EDGE_REGISTRY_SCHEMA_VERSIO
 pub use ripr::provider_contract::RIPR_ADAPTER_SUBSTRATE_QUALIFICATION_SCHEMA_VERSION # unstable
 pub use ripr::RiprAnalysisReceiptV1 # unstable
 pub use ripr::RiprAnalysisRequestV1 # unstable
+# #11532: production-to-receipt projection beside provider_contract; #3310 wires CLI.
+pub use ripr::ProductionProviderBindings # unstable
+pub use ripr::ProductionRiprAnalysisDisposition # unstable
+pub use ripr::ProductionRiprAnalysisResult # unstable
+pub use ripr::project_production_ripr_analysis_receipt # unstable
 pub use ripr::RiprEvidence # stable
 pub use ripr::RiprEvidenceSubjectV1 # unstable
 pub use ripr::RiprProviderCapabilityDescriptorV1 # unstable
@@ -391,6 +396,10 @@ pub use ripr::app::collect_context_with_input # unstable
 pub use ripr::app::explain_finding # unstable
 pub use ripr::app::explain_finding_with_config # unstable
 pub use ripr::app::explain_finding_with_input # unstable
+pub use ripr::app::ProductionProviderBindings # unstable
+pub use ripr::app::ProductionRiprAnalysisDisposition # unstable
+pub use ripr::app::ProductionRiprAnalysisResult # unstable
+pub use ripr::app::project_production_ripr_analysis_receipt # unstable
 pub use ripr::app::pr_summary::PrEvidenceSummaryJson # unstable
 pub use ripr::app::pr_summary::build_pr_evidence_summary # unstable
 pub use ripr::app::pr_summary::render_evidence_summary_md # unstable
@@ -433,6 +442,7 @@ pub use ripr::domain::CommandPlatform # unstable
 pub use ripr::domain::CommandRole # unstable
 pub use ripr::domain::CommandSpec # unstable
 pub use ripr::domain::CommandSpecValidationError # unstable
+pub use ripr::domain::CommandId # unstable
 pub use ripr::domain::ComparisonConfidence # unstable
 pub use ripr::domain::ComparisonCoverage # unstable
 pub use ripr::domain::Confidence # unstable
@@ -497,6 +507,7 @@ pub use ripr::domain::NextActionTransition # unstable
 pub use ripr::domain::ORACLE_ALIGNMENT_VALUES # unstable
 pub use ripr::domain::OracleKind # unstable
 pub use ripr::domain::OracleStrength # unstable
+pub use ripr::domain::OperationalIdentityParseError # unstable
 pub use ripr::domain::OwnerKind # unstable
 pub use ripr::domain::Probe # unstable
 pub use ripr::domain::ProbeFamily # unstable
@@ -531,6 +542,7 @@ pub use ripr::domain::RepairCardSubject # unstable
 pub use ripr::domain::RepairCardTarget # unstable
 pub use ripr::domain::RepairCardTestKind # unstable
 pub use ripr::domain::RepairCardV1 # unstable
+pub use ripr::domain::ReceiptId # unstable
 pub use ripr::domain::RevealEvidence # unstable
 pub use ripr::domain::RiprEvidence # unstable
 pub use ripr::domain::SOURCE_CURRENTNESS_VALUES # unstable

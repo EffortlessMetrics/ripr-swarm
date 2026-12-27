@@ -42,14 +42,29 @@ versioned producer-owned comparison. Only `introduced_by_change`,
 blocking count. Resolved, existing, adjacent, baseline, and unknown
 attributions remain visible but non-blocking. Missing, ambiguous, or low
 coverage comparison evidence is disclosed and fails closed rather than being
-treated as a complete causal comparison.
+treated as a complete causal comparison. The artifact applies only to the
+commits it records: a delta left from another branch or an older head, or one
+that records no commit, is ignored with a warning and cannot turn a blocker
+into an advisory (#18061). With `--pr-guidance` carrying a `run_receipt`, both
+the base and the head commit must match; without one the gate can bind only the
+checkout's `HEAD`, so a delta for the same head computed against another base is
+not detected. Pass the guidance from the same run to bind the base too.
 
-The smallest local run needs only `--pr-guidance` (or `--gap-ledger`):
-`--mode` defaults to `visible-only`, `--out` to
+Guidance also names the commit it was written for. When that is not the
+checkout's `HEAD`, `gate evaluate` still evaluates it, warns in the report and
+on stderr, and reports `advisory` where it would have reported `pass`, because
+a leftover or cached `comments.json` describes other code (#20359). Guidance
+for a pull request's own head is accepted on GitHub's merge checkout of that
+pull request. Guidance with a `schema_version` this ripr does not support is a
+`config_error`.
+
+The smallest local run needs only `--pr-guidance` (or `--gap-ledger`); without
+either, `gate evaluate` exits 2. `--mode` defaults to `visible-only`, `--out` to
 `target/ripr/reports/gate-decision.json` under `--root`, and `--out-md` to
 `--out` with a `.md` extension. Pass `--mode calibrated-gate` (with
-`--baseline`) to evaluate this policy. Other inputs refine the decision when
-available:
+`--baseline`) to evaluate this policy. `ripr gate check --base REV` runs
+`review-comments` and `gate evaluate` in one command and defaults to
+`acknowledgeable`. Other inputs refine the decision when available:
 
 | Input | Effect |
 | --- | --- |
@@ -64,7 +79,9 @@ available:
 
 Missing optional inputs remain visible as warnings, unknown confidence, or
 omitted input fields. Missing required inputs for the selected mode produce
-`config_error` with a repair-oriented Markdown report.
+`config_error` with a repair-oriented Markdown report. When `gate check` cannot
+produce its PR guidance, for example because the base does not resolve in a
+shallow checkout, both reports carry that failure and its next step (#20358).
 
 ## Modes
 
@@ -77,6 +94,11 @@ The gate mode is the policy boundary:
 | `acknowledgeable` | yes, unless acknowledged | You want policy-eligible findings to require a visible waiver label such as `ripr-waive`. |
 | `baseline-check` | yes, for new baseline misses | You have an explicit baseline and want to avoid failing on old known gaps. |
 | `calibrated-gate` | yes, narrowly | You have baseline and calibration inputs and want only new, high-confidence, policy-eligible gaps to block. |
+
+`calibrated-gate` also blocks, with no calibration input, when a changed Rust
+file could not be parsed, or when a changed file is missing from the working
+tree ([exit codes](EXIT_CODES.md)). A Python or TypeScript file with a syntax
+error did not block it in our runs: the gate reported `pass`.
 
 Every mode writes the same JSON and Markdown surfaces. Blocking modes return a
 non-zero exit only after writing `target/ripr/reports/gate-decision.json` and
@@ -95,9 +117,10 @@ For blocking, acknowledged, and advisory decisions, the Markdown report expands
 the structured gate repair route into the exact gap/seam identity, missing
 observation, focused test target and intent, verify/receipt commands, and
 producer-owned inspection command. Incomplete routes remain visible with their
-named missing fields and no fabricated command. Generated GitHub CI appends this
-same Markdown report to the step summary, so no artifact download is needed to
-read the route.
+named missing fields and no fabricated command. The generated GitHub job summary
+names the gate mode and status, plus the first blocking reason when blocked. For
+the full route, download `ripr/reports/gate-decision.md` from the `ripr-reports`
+artifact.
 
 ## Waivers And Suppressions
 
@@ -151,6 +174,13 @@ Copyable generated-CI adoption examples live in
 external repository; do not fork the generated workflow just to change gate
 mode.
 
+To reproduce a generated-CI gate decision locally, run `ripr gate check --base
+origin/main --mode baseline-check --baseline .ripr/gate-baseline.json`; see
+[Reproduce the CI gate locally](ADOPTING_IN_CI.md#reproduce-the-ci-gate-locally).
+`gate check` produces its own PR guidance and does not take the calibration
+inputs above; supply those through `ripr review-comments` and `ripr gate
+evaluate`.
+
 The baseline create, diff, and shrink-only update workflow lives in
 [Baseline ledger workflow](BASELINE_LEDGER_WORKFLOW.md). Use that workflow
 before moving from visible decisions to `baseline-check`.
@@ -162,9 +192,9 @@ When `RIPR_GATE_MODE` is set, the generated workflow:
 3. runs `ripr gate evaluate` after PR guidance exists;
 4. runs `ripr baseline diff` when `RIPR_GATE_BASELINE` and
    `gate-decision.json` are present;
-5. appends an at-a-glance gate summary plus `gate-decision.md` to the GitHub
-   job summary;
-6. summarizes `baseline-debt-delta.{json,md}` when present;
+5. shows the gate mode and status in the GitHub job summary;
+6. writes `baseline-debt-delta.{json,md}` when a baseline and gate decision are
+   present;
 7. uploads gate and baseline delta artifacts with the `ripr-reports` artifact
    packet;
 8. fails only when the explicit mode produces `blocked` or `config_error`.
@@ -194,6 +224,13 @@ visible-only report with every count at zero and no warnings recorded nothing,
 and its Markdown report says so under the counts. To get an enforcing `pass` or
 `blocked` result, pass `--mode acknowledgeable`, `--mode baseline-check`, or
 `--mode calibrated-gate`.
+
+The evaluator copies the review-comments warning
+`preview_language_findings_not_projected` (changed Python, TypeScript or
+JavaScript files were not judged) into the decision's `warnings`, so such a run
+does not read `pass`. The warning adds, removes and blocks no candidate, so exit
+codes are unchanged. `ripr baseline create` repeats it, since the baseline it
+writes does not cover those findings either.
 
 Candidate decisions are `blocking`, `acknowledged`, `advisory`, `suppressed`,
 or `not_applicable`. Review the per-candidate `gate_reason` before changing a

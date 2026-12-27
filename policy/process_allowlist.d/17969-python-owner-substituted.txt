@@ -1,0 +1,2 @@
+crates/ripr/tests/python_owner_substituted.rs|Command::new|1|cli-tests|#17969: runs the built ripr binary (`check --diff`) against an isolated temp workspace to show a test body that replaces the changed owner is not credited and one that leaves it in place is. No shell, network, or user-repository mutation.
+crates/ripr/tests/python_owner_substituted.rs|use std::process::Command|1|cli-tests|Import for the exact-binary spawn site described above.

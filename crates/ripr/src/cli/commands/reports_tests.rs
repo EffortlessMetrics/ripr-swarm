@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::super::tests::{
     args, repo_root, unique_command_test_dir, unique_repo_relative_test_dir,
 };
@@ -453,6 +454,11 @@ fn gap_ledger_from(
     input: &Path,
     out: &Path,
 ) -> Result<serde_json::Value, String> {
+    // A relative `--out` resolves under `--root` (#18181); pass the output
+    // absolute so it names the file this helper reads back from the cwd.
+    let out = &std::env::current_dir()
+        .map_err(|err| format!("cwd: {err}"))?
+        .join(out);
     let out_md = out.with_extension("md");
     super::reports(&args(&[
         "gap-ledger",

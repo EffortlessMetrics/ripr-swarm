@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::test_grip_evidence"))]
 use super::*;
 
 fn read(summary: &str, state: StageState) -> Option<String> {

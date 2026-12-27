@@ -151,6 +151,9 @@ fn other_members_targets_and_table_deletes_stay_exposed() -> Result<(), String> 
         ),
         format!("delete require.cache[require.resolve('../lib/calc')];\n{REQUIRE}{TEST}"),
         format!("{REQUIRE}// Object.assign(calc, {{ price: () => 6 }});\n{TEST}"),
+        // A string or template that spells a table or loader write is not one.
+        format!("const example = \"require.cache[id] = stub\";\n{REQUIRE}{TEST}"),
+        format!("const note = `Module.prototype.require = fake`;\n{REQUIRE}{TEST}"),
         "const { price } = require('../lib/calc');\ntest('price', () => {\n  assert.strictEqual(price(2), 6);\n});\n".to_string(),
     ] {
         assert_eq!(read(&rest)?, exposed(), "{rest}");

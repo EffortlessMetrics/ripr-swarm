@@ -369,6 +369,10 @@ ripr fails closed to static_unknown with no card -> limitation_quality = "precis
 
 ## Test Mapping
 
+- `xtask/src/python_judged_panel.rs::retained_and_alternate_inventories_validate`
+- `xtask/src/python_judged_panel.rs::loader_rejects_identity_vocabulary_and_parse_rot`
+- `xtask/src/python_judged_panel.rs::anchor_proofs_reject_traversal_missing_and_target_drift`
+
 The panel now has a typed loader and semantic validator
 (`xtask/src/python_judged_panel.rs`, `cargo xtask python-judged-panel check`),
 an offline replay lane (`xtask/src/python_judged_panel_replay.rs`,

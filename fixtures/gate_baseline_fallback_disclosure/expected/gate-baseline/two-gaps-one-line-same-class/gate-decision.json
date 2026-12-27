@@ -3,6 +3,7 @@
   "decisions": [
     {
       "canonical_gap_id": "gap:alpha000000000004",
+      "check_gap_id": "gap:rust:src/pricing.rs:pricing::discounted_total:predicate_boundary:predicate:amount==discount_threshold",
       "decision": "advisory",
       "evidence": {
         "assertion_shape": "assert_eq!(discounted_total(/* boundary input for amount == discount_threshold */), /* expected */)",
@@ -67,6 +68,7 @@
     },
     {
       "canonical_gap_id": "gap:beta0000000000005",
+      "check_gap_id": "gap:rust:src/pricing.rs:pricing::discounted_total:predicate_boundary:predicate:amount==0",
       "decision": "blocking",
       "evidence": {
         "assertion_shape": "assert_eq!(discounted_total(/* boundary input for amount == 0 */), /* expected */)",
@@ -167,7 +169,7 @@
         "content_hash": "sha256:c423558e9c664de86960734fb5488191491fd46067079752ae7894e5c2f44ce0"
       },
       "pr_guidance": {
-        "content_hash": "sha256:0a05faaa264dcd9164102b20ba6747bb931d63c3ba331508e66305c134547c24"
+        "content_hash": "sha256:68c3108def63a940a113d2d5fbfc34e77ece189b8344a27d89fa1d3a864b59ae"
       }
     }
   },

@@ -1,0 +1,6 @@
+# Registers the fail-closed factory client reading under RIPR-SPEC-0028 (#19407).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/route_apps/tests.rs::a_factory_client_another_fixture_can_rebind_is_unidentified",
+]

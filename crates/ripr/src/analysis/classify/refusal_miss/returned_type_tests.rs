@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::refusal_miss"))]
 use super::{is_property_result_type, returned_type};
 
 fn property(body: &str) -> bool {

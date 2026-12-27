@@ -7,6 +7,10 @@ describe("discountedTotal", () => {
     expect(discountedTotal(9999)).toBe(9999);
   });
 
+  it("discounts a zero subtotal against the zero threshold", () => {
+    expect(discountedTotal(0)).toBe(-500);
+  });
+
   it("discounts an above-threshold subtotal", () => {
     expect(discountedTotal(10001)).toBe(9501);
   });

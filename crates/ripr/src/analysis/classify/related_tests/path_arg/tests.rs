@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::related_tests"))]
 //! End-to-end proofs for the `Type::method` path-value relation (#11199).
 //!
 //! Each case parses real source, seeds the real predicate probe and runs the

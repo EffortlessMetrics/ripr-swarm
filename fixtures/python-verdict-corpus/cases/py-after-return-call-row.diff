@@ -1,0 +1,12 @@
+diff --git a/deadrows/checks.py b/deadrows/checks.py
+--- a/deadrows/checks.py
++++ b/deadrows/checks.py
+@@ -3,7 +3,7 @@
+ 
+ 
+ def at_least_ten(n):
+-    return n >= 10
++    return n > 10
+ 
+ 
+ def nonnegative(n):

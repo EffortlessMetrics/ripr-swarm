@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::perl"))]
 use super::*;
 
 const OWNER: &str = "owner:lib/Shop/Pricing.pm:sub:Shop::Pricing::tier_label:473-612";

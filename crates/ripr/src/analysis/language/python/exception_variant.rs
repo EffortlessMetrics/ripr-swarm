@@ -31,29 +31,9 @@ use super::{PythonAssertion, PythonFramework, PythonOracleShape, PythonOwner, Py
 use crate::analysis::stale_raised_type_pin::StaleRaisedTypePin;
 use crate::domain::{OracleKind, OwnerKind};
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
-use std::collections::BTreeSet;
 use std::path::Path;
 
-/// A local module or package can implement a different `pytest.raises`.
-/// Reuse the workspace's bounded import roots and compiled-module index;
-/// source entries are checked physically even when excluded from source facts.
-pub(super) fn pytest_import_unshadowed(
-    root: &Path,
-    import_roots: &BTreeSet<&Path>,
-    extension_names: Option<&BTreeSet<String>>,
-) -> bool {
-    let module = Path::new("pytest.py");
-    import_roots.contains(Path::new(""))
-        && extension_names
-            .is_some_and(|names| !super::module_value::shadowed_by_extension(names, module))
-        && !super::module_value::compiled_package_shadow(root, import_roots, module)
-        && import_roots.iter().all(|directory| {
-            matches!(
-                std::fs::symlink_metadata(root.join(directory).join(module)),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound
-            )
-        })
-}
+mod stale_alias;
 
 pub(super) struct ExceptionVariantCredit<'a> {
     pub(super) test: &'a PythonTest,
@@ -208,7 +188,7 @@ fn plain_class_import<'a>(
 
 /// How many times `name` is spelled as a whole identifier in `text`, strings
 /// and comments included.
-fn identifier_count(text: &str, name: &str) -> usize {
+pub(super) fn identifier_count(text: &str, name: &str) -> usize {
     text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
         .filter(|word| *word == name)
         .count()
@@ -652,7 +632,7 @@ fn context_credits<'a>(
 ///
 /// Fails open (no fact) for any shape it cannot read exactly: a raise that is
 /// not one `raise Name(...)` or `raise Name` line (a dotted `mod.Exc` is never
-/// read), an expected class that is dotted, a tuple with any member other than
+/// read), an unresolved expected class, a tuple with any member other than
 /// the old class, a related test that names the new class anywhere, an assertion expecting another
 /// class, or a class hierarchy it cannot resolve within the module and the
 /// builtin exception table.
@@ -662,6 +642,7 @@ pub(super) fn stale_raised_type_pins(
     module_source: Option<&str>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
+    alias_scope: Option<(&PythonOwner, &PythonOwner)>,
 ) -> Vec<StaleRaisedTypePin> {
     stale_pins(
         line_text,
@@ -669,6 +650,7 @@ pub(super) fn stale_raised_type_pins(
         module_source,
         related_candidates,
         focus,
+        alias_scope,
     )
     .unwrap_or_default()
 }
@@ -679,6 +661,7 @@ fn stale_pins(
     module_source: Option<&str>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
+    alias_scope: Option<(&PythonOwner, &PythonOwner)>,
 ) -> Option<Vec<StaleRaisedTypePin>> {
     let old_type = raised_type_name(old_line_text?)?;
     let new_type = raised_type_name(line_text)?;
@@ -698,6 +681,8 @@ fn stale_pins(
         return None;
     }
     let mut pins = Vec::new();
+    let mut used_alias = false;
+    let mut plain_tests = Vec::new();
     for candidate in oracle_tests {
         for assertion in candidate
             .test
@@ -705,15 +690,27 @@ fn stale_pins(
             .iter()
             .filter(|assertion| is_strong_error_variant(assertion) && focus.admits(assertion))
         {
-            if !expected_classes(&assertion.text)?
-                .iter()
-                .all(|class| *class == old_type)
-            {
-                return None;
-            }
-            // The test module may rebind the expected name
-            // (`from builtins import TypeError as ValueError`), so a renamed
-            // import, or any import of a builtin class name, is not read.
+            read_expected(&assertion.text, |expected| {
+                if plain_expected_classes(expected)
+                    .is_some_and(|names| names.iter().all(|class| *class == old_type))
+                {
+                    plain_tests.push(candidate.test);
+                    return Some(());
+                }
+                let (owner, module) = alias_scope?;
+                if !stale_alias::resolves(
+                    expected,
+                    candidate.test,
+                    owner,
+                    module,
+                    &old_type,
+                    &new_type,
+                ) {
+                    return None;
+                }
+                used_alias = true;
+                Some(())
+            })?;
             // A test that rebinds the expected name (`ValueError = Exception`)
             // may accept the new class: a builtin name bound anywhere in the
             // test module, or a workspace name bound other than by one plain
@@ -754,6 +751,16 @@ fn stale_pins(
     }
     if pins.is_empty() || !known_not_subclass(module_source?, &new_type, &old_type)? {
         return None;
+    }
+    if used_alias {
+        let (owner, module) = alias_scope?;
+        if !plain_tests
+            .iter()
+            .all(|test| stale_alias::same_plain_class(test, owner, &old_type))
+            || !stale_alias::classes_intact(module_source?, owner, module, &old_type, &new_type)
+        {
+            return None;
+        }
     }
     pins.sort_by(|left, right| (&left.test, &left.assertion).cmp(&(&right.test, &right.assertion)));
     pins.dedup();
@@ -921,6 +928,47 @@ pub(super) fn builtin_new_outside_local_old(source: &str, new: &str, old: &str) 
         })
 }
 
+/// The builtin class a changed one-line `raise` constructs, then its
+/// ancestors, when the owner module leaves that builtin untouched (#19813).
+/// `None` when the line is not such a raise, the name is not a builtin
+/// exception, the module binds or spells it anywhere other than after
+/// `raise` / `except`, or its constructor may build another class.
+pub(super) fn raised_builtin_chain(line_text: &str, owner_source: &str) -> Option<Vec<String>> {
+    let name = raised_type_name(line_text)?;
+    let chain = builtin_chain(&name)?;
+    if chain
+        .iter()
+        .any(|ancestor| CONSTRUCTOR_CHECKED_EXCEPTIONS.contains(ancestor))
+    {
+        return None;
+    }
+    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<module>"), owner_source) else {
+        return None;
+    };
+    let facts = ModuleBindingFacts::of(owner_source, &module.body);
+    (facts.unbound(&name) && only_raised_or_declared(owner_source, &name, 0))
+        .then(|| chain.into_iter().map(str::to_string).collect())
+}
+
+/// The classes an exception assertion expects, read exactly by
+/// [`expected_classes`], when every one is a builtin exception outside
+/// `raised_chain` (#19813). Such an assertion cannot catch that raise, as
+/// long as the test module leaves the names untouched; the caller checks
+/// that against the test's bindings.
+pub(super) fn expected_builtins_outside(
+    assertion_text: &str,
+    raised_chain: &[String],
+) -> Option<Vec<String>> {
+    let classes = expected_classes(assertion_text)?;
+    classes
+        .iter()
+        .all(|class| {
+            (class == "BaseException" || builtin_exception_parent(class).is_some())
+                && !raised_chain.contains(class)
+        })
+        .then_some(classes)
+}
+
 /// Builtin exceptions whose constructor maps or validates its arguments, so a
 /// raise of one (or of a class derived from one) may raise another class.
 const CONSTRUCTOR_CHECKED_EXCEPTIONS: [&str; 6] = [
@@ -1077,6 +1125,12 @@ pub(super) fn builtin_exception_parent(name: &str) -> Option<&'static str> {
 /// each a plain name or a non-empty tuple of plain names. A dotted name, a
 /// starred or computed element, or a duplicated keyword is unreadable.
 pub(super) fn expected_classes(assertion_text: &str) -> Option<Vec<String>> {
+    read_expected(assertion_text, plain_expected_classes)
+}
+
+/// Keep the import-aware reading private to the advisory pin producer.
+/// Exposure credit still uses only the plain names above.
+fn read_expected<T>(assertion_text: &str, read: impl FnOnce(&Expr) -> Option<T>) -> Option<T> {
     let Ok(Mod::Module(module)) =
         parse_module_result(Path::new("<expected-class>"), assertion_text.trim())
     else {
@@ -1109,6 +1163,10 @@ pub(super) fn expected_classes(assertion_text: &str) -> Option<Vec<String>> {
     if keywords.next().is_some() {
         return None;
     }
+    read(expected)
+}
+
+fn plain_expected_classes(expected: &Expr) -> Option<Vec<String>> {
     let plain = |expression: &Expr| match expression {
         Expr::Name(name) => Some(name.id.to_string()),
         _ => None,
@@ -1332,16 +1390,13 @@ fn deferred_body(body: &[Stmt]) -> bool {
     deferred
 }
 
-fn test_bindings_intact(
+fn stable_test_bindings(
     test: &PythonTest,
     owner: &PythonOwner,
     old_type: &str,
     new_type: &str,
-    expected: &str,
-    expected_kind: ClassKind<'_>,
 ) -> bool {
     let rebinding = &test.constant_rebinding;
-    let owner_modules = owner_module_paths(&owner.file);
     test.framework == PythonFramework::Pytest
         && test.name == test.qualified_name
         && test.decorators.is_empty()
@@ -1376,6 +1431,19 @@ fn test_bindings_intact(
                 && import.alias == "pytest"
                 && import.source_module.is_empty()
         })
+}
+
+fn test_bindings_intact(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    old_type: &str,
+    new_type: &str,
+    expected: &str,
+    expected_kind: ClassKind<'_>,
+) -> bool {
+    let rebinding = &test.constant_rebinding;
+    let owner_modules = owner_module_paths(&owner.file);
+    stable_test_bindings(test, owner, old_type, new_type)
         && test.imports.iter().any(|import| {
             import.imported == owner.name
                 && import.alias == owner.name
@@ -1477,7 +1545,7 @@ fn disjoint(old: &str, old_kind: ClassKind<'_>, new: &str, new_kind: ClassKind<'
 /// exactly that class. `OSError` and its subclasses are left out (an `errno`
 /// argument selects a different subclass), as are the `Unicode*Error` classes
 /// (fixed constructor arity), `StopIteration` and `SyntaxError`.
-fn builtin_exception_ancestors(name: &str) -> Option<&'static [&'static str]> {
+pub(super) fn builtin_exception_ancestors(name: &str) -> Option<&'static [&'static str]> {
     Some(match name {
         "ArithmeticError" | "AssertionError" | "AttributeError" | "BufferError" | "EOFError"
         | "ImportError" | "LookupError" | "NameError" | "RuntimeError" | "TypeError"

@@ -316,7 +316,9 @@ gap-ledger producer now carries an optional typed `GapRecord.seam_id` and an
 optional exact `repair_route.inspection_command` through the normalized gate
 route. Rows that omit either producer-owned fact remain visibly
 `incomplete_repair_route`; duplicate or conflicting seam identities fail closed
-as a named ledger configuration error. Configured acknowledgeable mode can
+as a named ledger configuration error. Rows that share a canonical gap id but
+each name their own seam at their own line are separate gaps, not a conflict
+(#20367). Configured acknowledgeable mode can
 block a complete route with typed seam identity. A ledger row missing that
 identity stays advisory in baseline-check mode (#1933, #2249).
 
@@ -469,6 +471,10 @@ closed `delta_attribution` values. Only `introduced_by_change`,
 `baseline_existing`, and `comparison_unknown` remain visible context and do not
 block by themselves. Incomplete, ambiguous, or unknown comparison coverage is
 disclosed and fails closed; it is never treated as a complete causal comparison.
+The artifact applies only when its recorded `base.commit` and `head.commit`
+match the run's PR guidance receipt (or, with no receipt, when `head.commit`
+matches the checkout's `HEAD`). Any other artifact is ignored with a warning,
+so a stale workspace file cannot downgrade a blocking new gap (#18061).
 
 ### Resolved and regressed evidence
 

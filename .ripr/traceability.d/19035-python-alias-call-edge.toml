@@ -1,0 +1,16 @@
+# A Python caller that calls a helper through a local alias is a reach-only caller-walk edge (#19035), RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/helper_owner_call_tests.rs::given_a_caller_that_calls_the_helper_through_a_local_alias_then_the_test_is_related",
+  "crates/ripr/src/analysis/language/python/helper_owner_call_tests.rs::given_an_alias_the_caller_never_calls_or_that_names_no_module_function_then_no_edge",
+  "crates/ripr/src/analysis/language/python/helper_owner_call_tests.rs::given_six_stacked_diamonds_then_the_top_caller_is_related_and_the_walk_is_not_cut",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::an_alias_the_holder_calls_relates_the_test",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/module_callees.rs",
+  "crates/ripr/src/analysis/language/python/related_tests.rs",
+]
+fixtures = [
+  "fixtures/python_helper_called_through_local_alias",
+]

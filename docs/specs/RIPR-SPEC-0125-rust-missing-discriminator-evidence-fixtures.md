@@ -51,7 +51,9 @@ regression contract, not a support or repair-readiness claim.
 - `cargo xtask fixtures rust_missing_discriminator_evidence` executes the
   minimized control and compares its static output to the checked-in golden.
 - `cargo xtask check-fixture-contracts` validates the BDD fixture shape.
-- `pilot-mappings.json` is the exact-head evidence inventory for #1601 PR2.
+- `fixtures/rust_missing_discriminator_evidence/pilot-mappings.json` records
+  the four pilot observations for #1601 PR2. Check each candidate and head
+  separately, even when the observations share the same fixture control.
 
 ## Claim boundary
 

@@ -273,3 +273,27 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_call_removal_unbound_argument (23)
+
+Reason:
+RIPR-SPEC-0122: strong-but-untied TypeScript weak finding shows as note and carries the untied_strong_oracle evidence fact; class unchanged (#19531)
+
+Command:
+`cargo xtask goldens bless typescript_call_removal_unbound_argument --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — typescript_call_removal_unbound_argument (24)
+
+Reason:
+RIPR-SPEC-0122: say ripr could not tell instead of claiming a gap (#20570)
+
+Command:
+`cargo xtask goldens bless typescript_call_removal_unbound_argument --reason "..."`
+
+Updated:
+- `expected/human.txt`

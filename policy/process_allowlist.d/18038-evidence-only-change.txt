@@ -1,0 +1,2 @@
+crates/ripr/tests/evidence_only_change.rs|Command::new|1|cli-tests|#18038: runs the built ripr binary (`check`) against an isolated temporary Cargo workspace with fixed in-memory sources. No shell, network, or user-repository mutation.
+crates/ripr/tests/evidence_only_change.rs|use std::process::Command|1|cli-tests|#18038: import for the one built-binary `check` run against an isolated temporary Cargo workspace; see the Command::new entry.

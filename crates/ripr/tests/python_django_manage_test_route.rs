@@ -46,6 +46,16 @@ fn run(manage_py: Option<&str>, test_module: &str) -> Result<Run, String> {
 /// [`run`] with the Django project under `dir` (`""` for the root, or
 /// `"name/"` for a nested project that declares itself with `setup.py`).
 fn run_in(dir: &str, manage_py: Option<&str>, test_module: &str) -> Result<Run, String> {
+    run_module(dir, manage_py, "tests_utils.py", test_module)
+}
+
+/// [`run_in`] with the test module under the given file name.
+fn run_module(
+    dir: &str,
+    manage_py: Option<&str>,
+    file_name: &str,
+    test_module: &str,
+) -> Result<Run, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let parent = std::env::temp_dir();
     fs::create_dir_all(&parent).map_err(|error| format!("mkdir {}: {error}", parent.display()))?;
@@ -71,7 +81,7 @@ fn run_in(dir: &str, manage_py: Option<&str>, test_module: &str) -> Result<Run, 
     write_file(root, &format!("{dir}app/__init__.py"), "")?;
     write_file(root, &format!("{dir}app/tests/__init__.py"), "")?;
     write_file(root, &format!("{dir}app/utils.py"), OWNER_NEW)?;
-    write_file(root, &format!("{dir}app/tests/tests_utils.py"), test_module)?;
+    write_file(root, &format!("{dir}app/tests/{file_name}"), test_module)?;
     write_file(
         root,
         "change.diff",
@@ -222,13 +232,14 @@ fn routes_without_django_manage_py_evidence_stay_unittest() -> Result<(), String
         "{}",
         plain.finding
     );
-    // A Django test module that configures settings itself already runs
-    // under unittest; manage.py beside it does not rewrite or downgrade it.
+    // A Django test module that names settings and calls `django.setup()`
+    // already runs under unittest; manage.py beside it does not rewrite or
+    // downgrade it.
     let configured = run(
         Some(MANAGE_PY),
         &DJANGO_TEST.replace(
             "from django.test import TestCase\n",
-            "import os\n\nos.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"proj.settings\")\n\nfrom django.test import TestCase\n",
+            "import os\n\nimport django\n\nos.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"proj.settings\")\ndjango.setup()\n\nfrom django.test import TestCase\n",
         ),
     )?;
     assert_eq!(
@@ -237,17 +248,37 @@ fn routes_without_django_manage_py_evidence_stay_unittest() -> Result<(), String
         "{}",
         configured.finding
     );
+    // Naming settings without `django.setup()` leaves the app registry
+    // unloaded under plain unittest (#17837); manage.py test loads it.
+    let settings_only = run(
+        Some(MANAGE_PY),
+        &DJANGO_TEST.replace(
+            "from django.test import TestCase\n",
+            "import os\n\nos.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"proj.settings\")\n\nfrom django.test import TestCase\n",
+        ),
+    )?;
+    assert_eq!(
+        route(&settings_only.finding),
+        (
+            Some(format!("python manage.py test {LABEL}")),
+            Some("medium".to_string()),
+            Some("manage_py".to_string()),
+        ),
+        "{}",
+        settings_only.finding
+    );
     Ok(())
 }
 
 #[test]
 fn pytest_route_in_a_django_project_is_unchanged() -> Result<(), String> {
     let pytest_test = "import django\n\nfrom app import utils\n\n\ndef test_parts():\n    assert utils.parts(5) == \"5 minutes\"\n";
-    let run = run(Some(MANAGE_PY), pytest_test)?;
+    // pytest does not collect `tests_utils.py` (#20122).
+    let run = run_module("", Some(MANAGE_PY), "test_utils.py", pytest_test)?;
     let command = evidence_value(&run.finding, "suggested_verify_command: ");
     assert_eq!(
         command.as_deref(),
-        Some("python -m pytest app/tests/tests_utils.py::test_parts"),
+        Some("python -m pytest app/tests/test_utils.py::test_parts"),
         "{}",
         run.finding
     );
@@ -292,6 +323,56 @@ fn nested_django_project_runs_manage_py_test_from_its_directory() -> Result<(), 
         Some("unconfigured"),
         "{}",
         root_only.finding
+    );
+    Ok(())
+}
+
+/// #18643: a settings write counts only where loading the file runs it. A
+/// function nothing calls on import configures nothing, and a `manage.py`
+/// whose `main()` no `__main__` guard calls is not a runner that names
+/// settings.
+#[test]
+fn settings_write_in_code_that_never_runs_is_not_configuration() -> Result<(), String> {
+    let unittest = format!("python -m unittest {LABEL}");
+    let uncalled = DJANGO_TEST.replace(
+        "from django.test import TestCase\n",
+        "import os\n\nimport django\n\n\ndef configure():\n    os.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"proj.settings\")\n\n\ndjango.setup()\n\nfrom django.test import TestCase\n",
+    );
+    assert_ne!(uncalled, DJANGO_TEST, "the fixture edit applied");
+    let never_run = run(None, &uncalled)?;
+    assert_eq!(
+        route(&never_run.finding),
+        (
+            Some(unittest.clone()),
+            Some("low".to_string()),
+            Some("unconfigured".to_string()),
+        ),
+        "{}",
+        never_run.finding
+    );
+    // The same function called at module level does run on import.
+    let called = uncalled.replace("django.setup()\n", "configure()\ndjango.setup()\n");
+    assert_ne!(called, uncalled, "the fixture edit applied");
+    let runs = run(None, &called)?;
+    assert_eq!(
+        route(&runs.finding),
+        (Some(unittest.clone()), Some("high".to_string()), None),
+        "{}",
+        runs.finding
+    );
+    // `main()` is defined but the script never calls it.
+    let idle_manage_py = MANAGE_PY.replace("if __name__ == \"__main__\":\n    main()\n", "");
+    assert_ne!(idle_manage_py, MANAGE_PY, "the fixture edit applied");
+    let idle = run(Some(&idle_manage_py), DJANGO_TEST)?;
+    assert_eq!(
+        route(&idle.finding),
+        (
+            Some(unittest),
+            Some("low".to_string()),
+            Some("unconfigured".to_string()),
+        ),
+        "{}",
+        idle.finding
     );
     Ok(())
 }

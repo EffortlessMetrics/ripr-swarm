@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::extract"))]
 use super::{
     assertion_compares_only_literals, assertion_oracle_text, equality_assertion_arguments,
 };
@@ -34,6 +35,18 @@ fn literal_only_assertions_are_recognized_and_reads_are_not() {
     ] {
         assert!(!assertion_compares_only_literals(text), "{text}");
     }
+}
+
+#[test]
+fn wrapped_assert_eq_oracle_text_retains_multiline_owner_call() {
+    let text = "assert_eq!(\n            decode_to_slice(b\"6\", &mut output_3),\n            Err(FromHexError::OddLength)\n        );";
+    let oracle = assertion_oracle_text(text);
+    assert!(
+        oracle
+            .as_ref()
+            .is_some_and(|oracle| oracle.contains("decode_to_slice")),
+        "oracle must retain the owner call across wrapped lines: {oracle:?}"
+    );
 }
 
 #[test]

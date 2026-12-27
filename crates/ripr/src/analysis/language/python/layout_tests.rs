@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Project-relative module names (`related_tests::apply_project_module_names`),
 //! established end to end through `analyze_diff`: a module of a nested Python
 //! project is imported by its project-relative name (`from core import limit`
@@ -319,7 +320,7 @@ fn a_package_reexport_beside_a_same_named_module_claims_no_bare_name() -> Result
 
 /// Repo-scan counterpart: the class `build_repo_evidence` (the production
 /// path of repository scans) gives line 2 of `owner_file` (#13737).
-fn repo_scan_class(
+pub(super) fn repo_scan_class(
     label: &str,
     files: &[(&str, &str)],
     owner_file: &str,
@@ -741,6 +742,62 @@ fn a_sibling_project_import_of_a_shared_name_relates_no_test() -> Result<(), Str
     )?;
     if control.class == ExposureClass::NoStaticPath {
         return Err("control: the relation was withdrawn without a rival definition".to_string());
+    }
+    Ok(())
+}
+
+const CHARGES_TEST: &str =
+    "from charges import limit\n\n\ndef test_limit():\n    assert limit(10) == False\n";
+
+/// #20822: projects a and b define `limit` in modules of different names, and
+/// project b's test imports its own.
+fn differently_named_modules(
+    rival_file: &'static str,
+    rival: &'static str,
+) -> Vec<(&'static str, &'static str)> {
+    vec![
+        ("svc/a/pyproject.toml", PROJECT),
+        ("svc/b/pyproject.toml", PROJECT),
+        ("svc/a/pricing.py", CORE_PY),
+        (rival_file, rival),
+        ("svc/b/tests/test_charges.py", CHARGES_TEST),
+    ]
+}
+
+#[test]
+fn a_sibling_projects_own_module_binds_its_same_named_function() -> Result<(), String> {
+    let rival = "def limit(n):\n    return n > 99\n";
+    for rival_file in ["svc/b/charges.py", "svc/b/src/charges.py"] {
+        let files = differently_named_modules(rival_file, rival);
+        let finding = analyze_one_line("own-module-rival", &files, "svc/a/pricing.py", 2)?;
+        if finding.class != ExposureClass::NoStaticPath {
+            return Err(format!(
+                "{rival_file}: project b's own `limit` related to project a's: {:?}",
+                finding.class
+            ));
+        }
+        let scan = repo_scan_class("own-module-rival-scan", &files, "svc/a/pricing.py")?;
+        if scan != ExposureClass::NoStaticPath {
+            return Err(format!("{rival_file}: repo scan gave {scan:?}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_import_no_directory_above_the_test_defines_keeps_the_name_relation() -> Result<(), String> {
+    // Nothing affirms which `limit` the test loads: the imported module
+    // defines no `limit`, or it belongs to a third project.
+    let defines = "def limit(n):\n    return n > 99\n";
+    for (rival_file, rival) in [
+        ("svc/b/charges.py", "from elsewhere import limit\n"),
+        ("svc/c/charges.py", defines),
+    ] {
+        let files = differently_named_modules(rival_file, rival);
+        let finding = analyze_one_line("own-module-control", &files, "svc/a/pricing.py", 2)?;
+        if finding.class == ExposureClass::NoStaticPath {
+            return Err(format!("{rival_file}: the relation was withdrawn"));
+        }
     }
     Ok(())
 }

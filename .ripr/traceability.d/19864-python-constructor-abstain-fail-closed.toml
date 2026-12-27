@@ -1,0 +1,13 @@
+# Constructor rows that abstain fail closed instead of keeping the oracle verdict (#19864), RIPR-SPEC-0028.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/verdict_corpus_tests.rs::constructor_calls_place_inputs_at_a_constructor_boundary",
+  "crates/ripr/src/analysis/language/python/verdict_corpus_tests.rs::an_unused_marker_alias_keeps_the_constructor_rows",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/boundary.rs",
+]
+fixtures = [
+  "fixtures/python_constructor_base_class_off_boundary_no_credit",
+]

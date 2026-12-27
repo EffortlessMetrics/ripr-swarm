@@ -1256,22 +1256,33 @@ mod unix_stubs {
     #[test]
     fn an_aborting_stub_is_a_process_abort_row_and_the_work_root_is_removed() -> TestResult {
         let root = scratch("abort")?;
+        // #19660: a core-dump handler on a loaded runner (apport,
+        // systemd-coredump) can hold the dying stub past a 5 s deadline, so
+        // the rows read `nonterminal_deadline`. The stub turns its own core
+        // dump off, and the deadline is generous: it only bounds a stuck
+        // run, since an abort ends the row at once.
         let binary = stub(
             &root,
-            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'ripr 0.0.0 (stub)'; exit 0; fi\nkill -ABRT $$\n",
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'ripr 0.0.0 (stub)'; exit 0; fi\nulimit -c 0 2>/dev/null\nkill -ABRT $$\n",
         )?;
-        let packet = build_packet(&stub_options(&root, binary))?;
+        let mut options = stub_options(&root, binary);
+        options.deadline = Duration::from_secs(60);
+        let packet = build_packet(&options)?;
         let leftover = root
             .join("work")
             .read_dir()
             .map(|mut entries| entries.next().is_some());
         let _ = fs::remove_dir_all(&root);
-        if packet
+        let other: Vec<String> = packet
             .rows
             .iter()
-            .any(|row| row.result != RowResult::ProcessAbort)
-        {
-            return Err("every row of an aborting binary must be process_abort".to_string());
+            .filter(|row| row.result != RowResult::ProcessAbort)
+            .map(|row| format!("{:?} ({})", row.result, row.detail))
+            .collect();
+        if !other.is_empty() {
+            return Err(format!(
+                "every row of an aborting binary must be process_abort: {other:?}"
+            ));
         }
         if packet.aggregate != Aggregate::Failed {
             return Err(format!("aborting binary earned {:?}", packet.aggregate));

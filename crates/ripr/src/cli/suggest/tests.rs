@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::*;
 
 /// #14086: `gate check` and `gate evaluate` share one help body. Each
@@ -167,6 +168,22 @@ fn unknown_argument_still_points_at_help_without_a_near_match() {
         message,
         "unknown check argument \"--totally-unrelated-flag\". Run `ripr check --help --all`."
     );
+}
+
+/// #17342: a wrapped `Usage:` form keeps its continuation-line flags for
+/// the owning command only; a sibling's continuation lines do not leak.
+#[test]
+fn known_flags_read_wrapped_usage_continuation_lines() {
+    let body = "Usage: ripr demo alpha [--root PATH]\n                       [--wrapped-flag PATH]\n       ripr demo beta [--root PATH]\n                      [--beta-only PATH]\n\nOptions:\n  --root PATH  Root.\n";
+    let flags = known_flags("demo alpha", body);
+    assert!(flags.contains(&"--wrapped-flag"), "{flags:?}");
+    assert!(!flags.contains(&"--beta-only"), "{flags:?}");
+    assert!(is_usage_continuation(
+        "                       [--wrapped-flag PATH]"
+    ));
+    assert!(!is_usage_continuation(
+        "       ripr demo beta [--root PATH]"
+    ));
 }
 
 /// #15201: `--all` only widens `--help`, and check rejects it alone, so a

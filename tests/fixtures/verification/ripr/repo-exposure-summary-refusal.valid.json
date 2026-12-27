@@ -1,0 +1,67 @@
+{
+  "basis": "canonical_actionable_gap",
+  "format": "repo-exposure-summary-json",
+  "limitations": [
+    {
+      "category": "base_unresolvable",
+      "message": "check: base revision \"no-such\" does not resolve to a commit in .",
+      "repair_route": "analysis/base-resolution"
+    }
+  ],
+  "limits": {
+    "top_files_limit": 25,
+    "top_files_total": 0,
+    "top_files_truncated": false
+  },
+  "metadata": {
+    "base": "no-such",
+    "head": "HEAD",
+    "mode": "draft",
+    "root": "."
+  },
+  "metrics": {
+    "canonical_gap_records": 0,
+    "grip_class": {
+      "activation_unknown": 0,
+      "discrimination_unknown": 0,
+      "intentional": 0,
+      "observation_unknown": 0,
+      "opaque": 0,
+      "propagation_unknown": 0,
+      "reachable_unrevealed": 0,
+      "strongly_gripped": 0,
+      "suppressed": 0,
+      "ungripped": 0,
+      "weakly_gripped": 0
+    },
+    "headline_eligible_seams": 0,
+    "raw_actionable_seam_records": 0,
+    "raw_seams": 0,
+    "suppressed_exposure_gaps": 0,
+    "unsuppressed_exposure_gaps": 0
+  },
+  "reason_breakdown": {
+    "actionability": {},
+    "gap_state": {},
+    "grip_class": {
+      "activation_unknown": 0,
+      "discrimination_unknown": 0,
+      "intentional": 0,
+      "observation_unknown": 0,
+      "opaque": 0,
+      "propagation_unknown": 0,
+      "reachable_unrevealed": 0,
+      "strongly_gripped": 0,
+      "suppressed": 0,
+      "ungripped": 0,
+      "weakly_gripped": 0
+    },
+    "seam_kind": {}
+  },
+  "ripr_version": "0.11.0",
+  "run_status": "refused",
+  "schema_version": "0.1",
+  "scope": "repo",
+  "tool": "ripr",
+  "top_files": []
+}

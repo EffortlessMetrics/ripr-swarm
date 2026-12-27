@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::gap_admission"))]
 use super::*;
 use std::path::PathBuf;
 

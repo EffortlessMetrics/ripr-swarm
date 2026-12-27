@@ -1,0 +1,21 @@
+{
+  "id": "typescript_for_of_filled_array_argument",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_for_of_filled_array_argument",
+  "vector": "array_literal_with_elements_runs_the_for_of_body_and_keeps_credit",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

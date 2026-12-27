@@ -3,11 +3,12 @@
 //!
 //! A `trybuild::TestCases` runner compiles each `tests/ui/*.rs` file and
 //! compares the compiler output with the sibling `.stderr` snapshot (a
-//! compile-fail file) or runs the file (a pass file). Those files are
-//! compile-time expectation fixtures, not `#[test]` functions with assertions
-//! ripr can extract, so a diff that adds or edits them contributes no oracle
-//! evidence. The disclosure is advisory text only: it never feeds
-//! classification, the analysis outcome or any machine-readable output.
+//! compile-fail file) or runs the file (a pass file). Selected pass files
+//! named by a qualified `trybuild::TestCases` runner contribute assertion
+//! evidence from `fn main` (#6646); stderr pins and unmatched fixtures still
+//! do not. A diff that adds or edits any `tests/ui` fixture is still named on
+//! stderr for human review. The disclosure is advisory text only: it never
+//! feeds classification, the analysis outcome or any machine-readable output.
 //!
 //! A path under `tests/ui` alone is not enough; the owning crate's manifest
 //! must also declare `trybuild`, so an unrelated `tests/ui` directory (a
@@ -64,7 +65,7 @@ pub(super) fn trybuild_fixture_disclosure_message(
 /// a `tests/ui/**` fixture path, or `None` when the path is not a fixture
 /// file. Exactly one `tests/ui` component pair must appear (else ambiguous, `None`), and the file must
 /// sit below `ui` with a fixture extension.
-fn fixture_crate_dir(path: &Path) -> Option<String> {
+pub(crate) fn fixture_crate_dir(path: &Path) -> Option<String> {
     let extension = path.extension()?.to_str()?;
     if !FIXTURE_EXTENSIONS.contains(&extension) {
         return None;
@@ -108,7 +109,7 @@ fn read_manifest(path: &Path) -> Option<toml::Table> {
 /// manifest that Cargo selects by rules this helper does not model (nearest
 /// ancestor, explicit `[package].workspace`), and Cargo ignores a member-level
 /// `package` beside it. Failing closed there under-names rather than over-names.
-fn manifest_declares_trybuild(root: &Path, crate_dir: &str) -> bool {
+pub(crate) fn manifest_declares_trybuild(root: &Path, crate_dir: &str) -> bool {
     let Some(manifest) = read_manifest(&root.join(crate_dir).join("Cargo.toml")) else {
         return false;
     };

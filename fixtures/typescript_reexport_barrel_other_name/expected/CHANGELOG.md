@@ -405,3 +405,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_reexport_barrel_other_name (35)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral no-related-test reason; projects on mocha/node:test are not told Jest/Vitest (#18348)
+
+Command:
+`cargo xtask goldens bless typescript_reexport_barrel_other_name --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

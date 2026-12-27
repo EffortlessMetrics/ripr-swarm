@@ -1,0 +1,18 @@
+# A bare test input that a parent module's import binds to a constant is not read as an enum variant by arm selection (#19659).
+[[extend]]
+id = "RIPR-SPEC-0229"
+tests = [
+  "crates/ripr/tests/match_arm_bare_input_constant.rs::a_constant_imported_by_the_parent_is_not_read_as_the_variant",
+  "crates/ripr/tests/match_arm_bare_input_constant.rs::an_aliased_or_glob_imported_parent_constant_is_not_read_as_the_variant",
+  "crates/ripr/tests/match_arm_bare_input_constant.rs::a_constant_imported_by_a_non_root_parent_is_not_read_as_the_variant",
+  "crates/ripr/tests/match_arm_bare_input_constant.rs::a_constant_re_exported_by_a_foreign_parent_is_not_read_as_the_variant",
+  "crates/ripr/tests/match_arm_bare_input_constant.rs::an_inline_test_module_sees_its_parents_constant_import",
+  "crates/ripr/tests/match_arm_bare_input_constant.rs::a_parent_that_imports_the_variant_keeps_its_reading",
+  "crates/ripr/tests/match_arm_bare_input_constant.rs::a_variant_glob_in_a_sibling_scope_does_not_exempt_a_constant_glob",
+  "crates/ripr/tests/match_arm_bare_input_constant.rs::a_constant_declared_by_the_parent_is_not_read_as_the_variant",
+  "crates/ripr/tests/match_arm_bare_input_constant.rs::a_standard_library_glob_in_the_parent_keeps_the_variant_reading",
+  "crates/ripr/tests/match_arm_bare_input_constant.rs::a_raw_identifier_in_the_parent_binds_the_same_name",
+  "crates/ripr/tests/match_arm_bare_input_constant.rs::a_workspace_module_named_like_the_standard_library_is_not_exempt",
+  "crates/ripr/tests/match_arm_bare_input_constant.rs::importing_the_library_root_itself_keeps_the_exemption",
+]
+fixtures = ["fixtures/match_arm_parent_imported_constant_not_credited"]

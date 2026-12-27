@@ -2,13 +2,12 @@ use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use flate2::{Compression, GzBuilder, read::GzDecoder};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{hex_lower, payload, producer, sha256_file};
+use super::{hex_lower, payload, producer, sha256_file, unique_dir_suffix};
 use crate::policy::distribution::{
     DistributionContract, TargetContract, load_distribution_contract,
 };
@@ -258,14 +257,7 @@ fn verify_package(
 ) -> Result<(String, Vec<u8>), String> {
     let bytes = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
     let digest = hex_lower(&Sha256::digest(&bytes));
-    let temp = std::env::temp_dir().join(format!(
-        "ripr-npm-verify-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_nanos()
-    ));
+    let temp = std::env::temp_dir().join(format!("ripr-npm-verify-{}", unique_dir_suffix()?));
     fs::create_dir(&temp).map_err(|e| format!("create verification directory: {e}"))?;
     let result = verify_package_inner(&bytes, identity, contract, &temp);
     let cleanup =
@@ -483,14 +475,7 @@ pub(super) fn produce(
     verify_qualification(&build_bytes, &expected_qualification)?;
     manifest(&identity, &contract)?;
     fs::create_dir_all(out_dir).map_err(|e| format!("create output directory: {e}"))?;
-    let staging = out_dir.join(format!(
-        ".npm-native-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_nanos()
-    ));
+    let staging = out_dir.join(format!(".npm-native-{}", unique_dir_suffix()?));
     fs::create_dir(&staging).map_err(|e| format!("create npm staging directory: {e}"))?;
     let result = (|| {
         let package_name = tarball_name(&target.npm_package, &identity.version);
@@ -638,14 +623,8 @@ mod tests {
 
     #[test]
     fn failed_receipt_promotion_removes_owned_package_and_allows_retry() -> Result<(), String> {
-        let root = std::env::temp_dir().join(format!(
-            "ripr-npm-promotion-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(|e| e.to_string())?
-                .as_nanos()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("ripr-npm-promotion-{}", unique_dir_suffix()?));
         fs::create_dir(&root).map_err(|e| e.to_string())?;
         let source_receipt = root.join("source.json");
         let output_package = root.join("output.tgz");
@@ -686,14 +665,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn package_maps_payload_and_rejects_metadata_bytes_and_mode_mutations() -> Result<(), String> {
-        let root = std::env::temp_dir().join(format!(
-            "ripr-npm-test-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(|e| e.to_string())?
-                .as_nanos()
-        ));
+        let root = std::env::temp_dir().join(format!("ripr-npm-test-{}", unique_dir_suffix()?));
         fs::create_dir(&root).map_err(|e| e.to_string())?;
         let source = root.join("payload");
         fs::create_dir(&source).map_err(|e| e.to_string())?;
@@ -915,14 +887,7 @@ mod tests {
             .as_array()
             .ok_or("launcher platform map missing")?;
         assert_eq!(platforms.len(), contract.target.len());
-        let root = std::env::temp_dir().join(format!(
-            "ripr-npm-family-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(|e| e.to_string())?
-                .as_nanos()
-        ));
+        let root = std::env::temp_dir().join(format!("ripr-npm-family-{}", unique_dir_suffix()?));
         fs::create_dir(&root).map_err(|e| e.to_string())?;
         let mut packed = Vec::new();
         for row in &contract.target {

@@ -1,0 +1,14 @@
+# Registers the helper-parameter literal expected side (#20007) under RIPR-SPEC-0228.
+[[extend]]
+id = "RIPR-SPEC-0228"
+code = [
+  "crates/ripr/src/analysis/classify/reveal.rs",
+  "crates/ripr/src/analysis/classify/reveal/helper_literal_argument.rs",
+]
+fixtures = [
+  "fixtures/rust_field_collection_helper_literal_argument",
+  "fixtures/rust_field_collection_wrapped_helper",
+]
+tests = [
+  "crates/ripr/src/analysis/classify/reveal/tests.rs::a_helper_parameter_fed_only_literals_keeps_the_plain_verdict",
+]

@@ -1,0 +1,9 @@
+diff --git a/src/flag.ts b/src/flag.ts
+index 1111111..2222222 100644
+--- a/src/flag.ts
++++ b/src/flag.ts
+@@ -1,3 +1,3 @@
+ export function isKnownFlag(value: unknown): boolean {
+-  return ["no"].some((flag) => flag == value);
++  return ["no", "01"].some((flag) => flag == value);
+ }

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::syntax"))]
 use super::*;
 use crate::analysis::syntax::nesting_parse_calls;
 
@@ -21,5 +22,5 @@ fn memoized_gates_match_the_direct_reading_and_parse_once_per_run() {
         );
     }
     let parses = nesting_parse_calls() - before;
-    assert_eq!(parses, 2, "one parse per distinct (name, line) in a run");
+    assert_eq!(parses, 1, "one parse per distinct text in a run");
 }

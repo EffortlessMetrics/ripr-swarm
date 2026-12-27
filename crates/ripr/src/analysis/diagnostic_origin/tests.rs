@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::diagnostic_origin"))]
 use super::*;
 use crate::analysis::rust_index::FileFacts;
 use crate::domain::{

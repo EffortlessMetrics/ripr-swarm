@@ -123,6 +123,13 @@ fn a_target_gate_a_native_host_does_not_settle_keeps_the_assertion_uncredited() 
         "[build]\ntarget = \"wasm32-unknown-unknown\"\n",
         "[build]\ntarget = [\"x86_64-unknown-linux-gnu\", \"wasm32-wasip1\"]\n",
         "[build\n",
+        // #17877: Cargo merges an included file, which may set the target.
+        // The file need not exist here: the key alone leaves the build
+        // target unread.
+        "include = [\"wasm.toml\"]\n",
+        "include = \"wasm.toml\"\n",
+        "include = [{ path = \"wasm.toml\", optional = true }]\n",
+        "include = []\n\n[env]\nTMPDIR = { value = \"target\", relative = true }\n",
     ] {
         assert_ne!(
             class_with("#[cfg(not(target_family = \"wasm\"))]\n", Some(config))?,

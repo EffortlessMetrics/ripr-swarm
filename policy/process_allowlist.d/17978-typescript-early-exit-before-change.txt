@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_early_exit_before_change.rs|Command::new|1|typescript-preview|#17978: integration test runs the worktree-built ripr binary against isolated temporary TypeScript workspaces to compare test calls that take and get past an early return before the changed line; no shell, network, or user-repository mutation.

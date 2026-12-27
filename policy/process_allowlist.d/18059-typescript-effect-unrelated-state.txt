@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_effect_unrelated_state_assertion.rs|Command::new|1|typescript-preview|#18059: integration test runs the worktree-built ripr binary against isolated temporary TypeScript fixtures to compare a side-effect edit whose asserted state is unrelated with one whose statement writes it; no shell, network, or user-repository mutation.

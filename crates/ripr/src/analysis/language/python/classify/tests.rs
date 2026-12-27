@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Discriminator narration must follow the final classification, not oracle rank.
 
 use super::super::owners_tests::{extract_owners, extract_tests};
@@ -5,7 +6,7 @@ use super::super::related_tests::TestLookup;
 use super::classify_change_with_old;
 use super::classify_change_with_source;
 use crate::domain::{
-    ExposureClass, Finding, OracleStrength, ProbeFamily, StageState, StaticLimitKind,
+    ExposureClass, Finding, OracleKind, OracleStrength, ProbeFamily, StageState, StaticLimitKind,
 };
 use std::path::Path;
 
@@ -145,6 +146,172 @@ fn unittest_list_equal_preserves_ast_call_identity() -> Result<(), String> {
         assert_ne!(finding.class, ExposureClass::Exposed, "{tests}");
         assert_ne!(finding.ripr.reveal.discriminate.state, StageState::Yes);
     }
+    Ok(())
+}
+
+/// #18735: method-result locals credit a changed list index only when the
+/// assertion subscripts that index.
+#[test]
+fn method_result_local_list_index_subscript_observes_changed_index() -> Result<(), String> {
+    let source = "class View:\n    def pairs(self):\n        return [10, 7]\n";
+    let exposed = "from src.subject import View\n\n\ndef test_pairs():\n    response = View().pairs()\n    assert response[0] == 10\n";
+    let finding = classify_case_with_source(
+        source,
+        exposed,
+        3,
+        "        return [20, 7]",
+        "        return [10, 7]",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    let weak = "from src.subject import View\n\n\ndef test_pairs():\n    response = View().pairs()\n    assert response[1] == 7\n";
+    let finding = classify_case_with_source(
+        source,
+        weak,
+        3,
+        "        return [20, 7]",
+        "        return [10, 7]",
+    )?;
+    assert_ne!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+/// #18735 review: a list the method changes or wraps before it returns moves
+/// its elements, so index 0 of the result is not element 0 of the changed
+/// line. Each assertion passes before and after the edit.
+#[test]
+fn method_result_local_moved_list_index_is_not_the_changed_element() -> Result<(), String> {
+    for (after, assertion) in [
+        ("        out.reverse()\n        return out\n", "r[0] == 7"),
+        ("        out.sort()\n        return out\n", "r[0] == 7"),
+        ("        return sorted(out)\n", "r[0] == 7"),
+        (
+            "        out.insert(0, 1)\n        return out\n",
+            "r[0] == 1",
+        ),
+        ("        out.pop(0)\n        return out\n", "r[0] == 7"),
+        ("        del out[0]\n        return out\n", "r[0] == 7"),
+        ("        return out[1:]\n", "r[0] == 7"),
+        ("        return out[::-1]\n", "r[0] == 7"),
+        ("        return [1] + out\n", "r[0] == 1"),
+        ("        return [1, out]\n", "r[0] == 1"),
+        ("        return [out[1], out[0]]\n", "r[0] == 7"),
+        ("        out = [1, 2]\n        return out\n", "r[0] == 1"),
+        (
+            "        if xs:\n            out = [1, 2]\n        return out\n",
+            "r[0] == 1",
+        ),
+        ("        out[0] = 1\n        return out\n", "r[0] == 1"),
+        (
+            "        if not xs:\n            return out\n        out.reverse()\n        return out\n",
+            "r[0] == 7",
+        ),
+        (
+            "        if not xs:\n            return out\n        return [1, 2]\n",
+            "r[0] == 1",
+        ),
+        (
+            "        if xs == 0:\n            return out\n        return list(reversed(out))\n",
+            "r[0] == 7",
+        ),
+        (
+            "        def g(): return out\n        g().reverse()\n        return out\n",
+            "r[0] == 7",
+        ),
+        (
+            "        try:\n            return out\n        finally:\n            out.reverse()\n",
+            "r[0] == 7",
+        ),
+        (
+            "        if xs: out[0] = 5\n        return out\n",
+            "r[0] == 5",
+        ),
+        ("        out[-2] = 5\n        return out\n", "r[0] == 5"),
+        (
+            "        note = f\"{out.reverse()}\"\n        return out\n",
+            "r[0] == 7",
+        ),
+        (
+            "        note = f\"{out.__setitem__(0, 1)}\"\n        return out\n",
+            "r[0] == 7",
+        ),
+        (
+            "        def cb(): f\"{out.reverse()}\"\n        cb()\n        return out\n",
+            "r[0] == 7",
+        ),
+        (
+            "        cb = lambda: f\"{out.reverse()}\"\n        cb()\n        return out\n",
+            "r[0] == 7",
+        ),
+        (
+            "        note = f\"{len(out)}\"\n        return out\n",
+            "r[0] == 7",
+        ),
+    ] {
+        let source =
+            format!("class View:\n    def pairs(self, xs):\n        out = [10, 7]\n{after}");
+        let tests = format!(
+            "from src.subject import View\n\n\ndef test_pairs():\n    r = View().pairs([1])\n    assert {assertion}\n"
+        );
+        let finding = classify_case_with_source(
+            &source,
+            &tests,
+            3,
+            "        out = [20, 7]",
+            "        out = [10, 7]",
+        )?;
+        assert_ne!(finding.class, ExposureClass::Exposed, "{after}");
+    }
+    let finding = classify_case_with_source(
+        "class View:\n    def pairs(self, xs):\n        out = [10, 7]\n        return out\n",
+        "from src.subject import View\n\n\ndef test_pairs():\n    r = View().pairs([1])\n    assert r[0] == 10\n",
+        3,
+        "        out = [20, 7]",
+        "        out = [10, 7]",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+/// #18735 review: try/else return with a `finally` return must not index-credit.
+#[test]
+fn method_result_local_list_index_try_else_finally_withholds() -> Result<(), String> {
+    let source = "class View:\n    def pairs(self, xs):\n        try:\n            pass\n        except ValueError:\n            pass\n        else:\n            return [10, 7]\n        finally:\n            return [1, 7]\n";
+    let test = "from src.subject import View\n\n\ndef test_pairs():\n    r = View().pairs([1, 2, 3])\n    assert r[0] == 1\n";
+    let finding = classify_case_with_source(
+        source,
+        test,
+        8,
+        "            return [20, 7]",
+        "            return [10, 7]",
+    )?;
+    assert_ne!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+/// #18735: list-index credit does not survive mutating uses before `return name`.
+#[test]
+fn method_result_local_list_index_withholds_after_mutation() -> Result<(), String> {
+    let source = "class View:\n    def pairs(self):\n        out = [10, 7]\n        out.reverse()\n        return out\n";
+    let test = "from src.subject import View\n\n\ndef test_pairs():\n    response = View().pairs()\n    assert response[0] == 7\n";
+    let finding = classify_case_with_source(
+        source,
+        test,
+        3,
+        "        out = [20, 7]",
+        "        out = [10, 7]",
+    )?;
+    assert_ne!(finding.class, ExposureClass::Exposed);
+    let comprehension =
+        "class View:\n    def squares(self, xs):\n        return [x * x for x in xs]\n";
+    let comp_test = "from src.subject import View\n\n\ndef test_squares():\n    r = View().squares([2])\n    assert r[0] == 4\n";
+    let finding = classify_case_with_source(
+        comprehension,
+        comp_test,
+        3,
+        "        return [x * x * x for x in xs]",
+        "        return [x * x for x in xs]",
+    )?;
+    assert_ne!(finding.class, ExposureClass::Exposed);
     Ok(())
 }
 
@@ -483,6 +650,29 @@ fn classify_case(
     let tests = extract_tests(Path::new("tests/test_subject.py"), tests);
     classify_change_with_old(file, line, after, Some(before), &owners, &tests)
         .ok_or_else(|| "behavioral fixture must produce a finding".to_string())
+}
+
+/// [`classify_case`] with the changed file's text, as production passes it.
+fn classify_case_with_source(
+    source: &str,
+    tests: &str,
+    line: usize,
+    before: &str,
+    after: &str,
+) -> Result<Finding, String> {
+    let file = Path::new("src/subject.py");
+    let owners = extract_owners(file, source);
+    let tests = extract_tests(Path::new("tests/test_subject.py"), tests);
+    classify_change_with_source(
+        file,
+        line,
+        after,
+        Some(before),
+        &owners,
+        &tests,
+        Some(source),
+    )
+    .ok_or_else(|| "behavioral fixture must produce a finding".to_string())
 }
 
 #[test]
@@ -1313,8 +1503,9 @@ fn normal_path_oracle_does_not_credit_the_changed_error_path_summary() -> Result
         "        raise KeyError(\"empty\")",
     )?;
     // The exact value assertion observes another behavior family, so it is
-    // neither the row's oracle nor credited as a strong-but-orthogonal
-    // observer: the finding names the missing exception discriminator (#5572).
+    // not credited as a strong-but-orthogonal observer: the finding names the
+    // missing exception discriminator (#5572) and the row shows the assertion
+    // ungraded (#20254).
     assert_eq!(finding.class, ExposureClass::WeaklyExposed);
     assert_eq!(finding.ripr.reveal.discriminate.state, StageState::Weak);
     assert_eq!(
@@ -1322,7 +1513,14 @@ fn normal_path_oracle_does_not_credit_the_changed_error_path_summary() -> Result
         "Python preview adapter found no strong discriminator; missing proof: `raises KeyError matching \"empty\"`."
     );
     assert_eq!(finding.related_tests.len(), 1);
-    assert_eq!(finding.related_tests[0].oracle, None);
+    assert_eq!(
+        finding.related_tests[0].oracle.as_deref(),
+        Some("assert parse(\"42\") == 42")
+    );
+    assert_eq!(
+        finding.related_tests[0].miss,
+        Some(crate::domain::RelatedTestMiss::ObservationUnconfirmed)
+    );
     assert_eq!(
         finding.related_tests[0].oracle_strength,
         OracleStrength::Unknown
@@ -1404,9 +1602,10 @@ fn predicate_boundary_off_boundary_exact_oracle_is_weakly_exposed() -> Result<()
         finding.activation.missing_discriminators
     );
     assert!(
-        finding.missing.iter().any(|line| line.contains(
-            "Some strong related calls have unresolved inputs, so static evidence cannot determine whether they reach the changed boundary"
-        )),
+        finding
+            .missing
+            .iter()
+            .any(|line| line.contains("cannot bind `item.on_hand` to a test input")),
         "{:?}",
         finding.missing
     );
@@ -3006,6 +3205,190 @@ fn fallthrough_return_with_disjoint_early_exits_words_at_least_one() -> Result<(
     Ok(())
 }
 
+const GRADE_SOURCE: &str = "def grade(score):\n    if score >= 90:\n        return \"A\"\n    if score >= 70:\n        return \"D\"\n    return \"F\"\n";
+
+/// #17848: the reason for an unreached guarded line must be true of every
+/// input. `grade(95)` satisfies
+/// `score >= 70` but returns at `score >= 90` first, and `grade(10)` fails
+/// the guard, so no observed input runs the changed return.
+#[test]
+fn early_exit_before_an_enclosing_guard_keeps_its_rows_off_the_guarded_line() -> Result<(), String>
+{
+    let finding = classify_replaced_case(
+        GRADE_SOURCE,
+        "from src.subject import grade\n\ndef test_grade():\n    assert grade(95) == \"A\"\n    assert grade(10) == \"F\"\n",
+        5,
+        "        return \"C\"",
+        "        return \"D\"",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    let reason = missing_boundary(&finding, "not (score >= 90) and score >= 70")
+        .ok_or_else(|| format!("missing discriminator absent: {finding:?}"))?;
+    // One row exits early and the other fails the guard: neither "each input
+    // exits" nor "no input satisfies the guard" is true of both.
+    assert!(
+        reason.contains(
+            "each strong related test input either satisfies a preceding early-exit condition (`score >= 90`) and exits the owner before the changed line, or leaves an enclosing guard (`score >= 70`) untaken"
+        ),
+        "{reason}"
+    );
+    assert!(
+        !reason.contains("no strong related test input satisfies"),
+        "{reason}"
+    );
+    assert!(observed(&finding, "score = 95"), "{finding:?}");
+    assert!(observed(&finding, "score = 10"), "{finding:?}");
+    Ok(())
+}
+
+/// The exit sentence is kept for rows that take it, and left out when no row
+/// does: with only `grade(10)` the guard alone explains the unreached line.
+#[test]
+fn early_exit_before_an_enclosing_guard_is_named_only_when_a_row_takes_it() -> Result<(), String> {
+    let only_exit = classify_replaced_case(
+        GRADE_SOURCE,
+        "from src.subject import grade\n\ndef test_grade():\n    assert grade(95) == \"A\"\n",
+        5,
+        "        return \"C\"",
+        "        return \"D\"",
+    )?;
+    assert_eq!(
+        only_exit.class,
+        ExposureClass::WeaklyExposed,
+        "{only_exit:?}"
+    );
+    let reason = missing_boundary(&only_exit, "not (score >= 90) and score >= 70")
+        .ok_or_else(|| format!("missing discriminator absent: {only_exit:?}"))?;
+    assert!(
+        reason.contains("each strong related test input satisfies at least one preceding early-exit condition (`score >= 90`)"),
+        "{reason}"
+    );
+    // `grade(95)` does satisfy `score >= 70`; it only exits first.
+    assert!(
+        !reason.contains("no strong related test input satisfies"),
+        "{reason}"
+    );
+    let only_guard = classify_replaced_case(
+        GRADE_SOURCE,
+        "from src.subject import grade\n\ndef test_grade():\n    assert grade(10) == \"F\"\n",
+        5,
+        "        return \"C\"",
+        "        return \"D\"",
+    )?;
+    assert_eq!(
+        only_guard.class,
+        ExposureClass::WeaklyExposed,
+        "{only_guard:?}"
+    );
+    let reason = missing_boundary(&only_guard, "not (score >= 90) and score >= 70")
+        .ok_or_else(|| format!("missing discriminator absent: {only_guard:?}"))?;
+    assert!(!reason.contains("early-exit"), "{reason}");
+    assert!(
+        reason.contains("no strong related test input satisfies `score >= 70`"),
+        "{reason}"
+    );
+    Ok(())
+}
+
+/// Two nested guards, each satisfied by one input but never both: no guard is
+/// unsatisfied, so the reason names the pair instead.
+#[test]
+fn nested_guards_satisfied_by_different_inputs_are_not_called_unsatisfied() -> Result<(), String> {
+    let finding = classify_replaced_case(
+        "def grade(score):\n    if score >= 70:\n        if score <= 80:\n            return \"D\"\n    return \"F\"\n",
+        "from src.subject import grade\n\ndef test_grade():\n    assert grade(95) == \"F\"\n    assert grade(10) == \"F\"\n",
+        4,
+        "            return \"C\"",
+        "            return \"D\"",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    let reason = finding
+        .activation
+        .missing_discriminators
+        .first()
+        .map(|missing| missing.reason.clone())
+        .ok_or_else(|| format!("missing discriminator absent: {finding:?}"))?;
+    assert!(
+        reason.contains("each strong related test input leaves an enclosing guard ("),
+        "{reason}"
+    );
+    assert!(
+        !reason.contains("no strong related test input satisfies"),
+        "{reason}"
+    );
+    Ok(())
+}
+
+/// The reason names an exit only when an input takes it and a guard only when
+/// an input fails it. `hash(a)` cannot be evaluated here, so nothing is said
+/// about whether an input satisfies it.
+#[test]
+fn a_reason_names_only_the_exits_taken_and_the_guards_failed() -> Result<(), String> {
+    const TWO_EXITS: &str = "def f(a, b, c):\n    if a >= 90:\n        return \"A\"\n    if a < 0:\n        return \"X\"\n    if hash(b) > 0:\n        if c > 0:\n            return \"D\"\n    return \"F\"\n";
+    const UNREAD_OUTER: &str = "def f(a, b, c):\n    if hash(a) > 0:\n        if c > 0:\n            return \"D\"\n    return \"F\"\n";
+    const NESTED: &str = "def f(a, b, c):\n    if a > 0:\n        if c > 0:\n            return \"D\"\n    return \"F\"\n";
+    const UNREAD_PART: &str = "def f(a, b, c):\n    if a > 0 and len(str(b)) > 0:\n        if c > 0:\n            return \"D\"\n    return \"F\"\n";
+    for (source, line, calls, want, absent) in [
+        (
+            TWO_EXITS,
+            8,
+            "    assert f(95, 1, 1) == \"A\"\n    assert f(10, 1, 0) == \"F\"\n",
+            "either satisfies a preceding early-exit condition (`a >= 90`) and exits the owner before the changed line, or leaves an enclosing guard (`c > 0`) untaken",
+            ["a < 0", "hash(b)"],
+        ),
+        (
+            TWO_EXITS,
+            8,
+            "    assert f(95, 1, 1) == \"A\"\n",
+            "satisfies at least one preceding early-exit condition (`a >= 90`)",
+            ["a < 0", "hash(b)"],
+        ),
+        (
+            UNREAD_OUTER,
+            4,
+            "    assert f(1, 1, 0) == \"F\"\n",
+            "no strong related test input satisfies `c > 0`",
+            ["hash(a)", "early-exit"],
+        ),
+        (
+            UNREAD_PART,
+            4,
+            "    assert f(1, 1, 0) == \"F\"\n",
+            "no strong related test input satisfies `c > 0`",
+            ["len(str(b))", "early-exit"],
+        ),
+        // One input fails the outer guard and the other is not evaluated
+        // there, so no single guard is known to fail for both.
+        (
+            NESTED,
+            4,
+            "    assert f(-1, 1, 1) == \"F\"\n    assert f(abs(1), 1, 0) == \"F\"\n",
+            "leaves an enclosing guard (`a > 0`, `c > 0`) untaken",
+            ["no strong related test input satisfies", "early-exit"],
+        ),
+    ] {
+        let finding = classify_replaced_case(
+            source,
+            &format!("from src.subject import f\n\ndef test_f():\n{calls}"),
+            line,
+            "            return \"C\"",
+            "            return \"D\"",
+        )?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+        let reason = finding
+            .activation
+            .missing_discriminators
+            .first()
+            .map(|missing| missing.reason.clone())
+            .ok_or_else(|| format!("missing discriminator absent: {finding:?}"))?;
+        assert!(reason.contains(want), "{calls}\n{reason}");
+        for text in absent {
+            assert!(!reason.contains(text), "{calls}\n{text}\n{reason}");
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn fallthrough_return_ignores_early_exit_text_inside_a_docstring() -> Result<(), String> {
     // The `if`/`return` lines live in the docstring, so they are not code and
@@ -3137,7 +3520,9 @@ fn else_arm_that_does_not_close_an_if_chain_stays_exposed() -> Result<(), String
             "        return 0",
         ),
         (
-            "def f(x, force):\n    if x > 0 or force:\n        return 1\n    else:\n        return 0\n",
+            // `x > 0 or force` is read since #17965 (`guard_or_len_tests`);
+            // an operand that is a call still is not.
+            "def f(x, force):\n    if check(force) or x > 0:\n        return 1\n    else:\n        return 0\n",
             "from src.subject import f\n\ndef test_f():\n    assert f(5, False) == 1\n",
             5,
             "        return 0",
@@ -4684,6 +5069,87 @@ fn message_only_change_stays_exposed_when_a_bound_comparison_rejects_the_old_mes
     Ok(())
 }
 
+const LOAD_SOURCE: &str = "def load(fp):\n    try:\n        fp.read()\n    except AttributeError:\n        raise TypeError(\"File must be opened in binary mode\") from None\n    return \"\"\n";
+const LOAD_OLD: &str = "        raise TypeError(\"File must be opened in binary mode\") from None";
+const LOAD_NEW: &str =
+    "        raise TypeError(\"File should be opened in binary mode\") from None";
+
+fn classify_load_message_change(tests: &str) -> Result<Finding, String> {
+    let file = Path::new("src/subject.py");
+    let owners = extract_owners(file, LOAD_SOURCE);
+    let tests = extract_tests(Path::new("tests/test_subject.py"), tests);
+    let source = LOAD_SOURCE.replace(LOAD_OLD, LOAD_NEW);
+    classify_change_with_source(
+        file,
+        5,
+        LOAD_NEW,
+        Some(LOAD_OLD),
+        &owners,
+        &tests,
+        Some(&source),
+    )
+    .ok_or_else(|| "expected a finding".to_string())
+}
+
+#[test]
+fn assertin_literal_membership_pins_changed_exception_message() -> Result<(), String> {
+    let tests = "import unittest\nfrom io import StringIO\nfrom src.subject import load\n\nclass LoadTests(unittest.TestCase):\n    def test_incorrect_load(self):\n        with self.assertRaises(TypeError) as exc_info:\n            load(StringIO(\"x=1\"))\n        self.assertIn(\n            str(exc_info.exception),\n            (\"File must be opened in binary mode\", \"bytes object expected; got str\"),\n        )\n";
+    let finding = classify_load_message_change(tests)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    assert_eq!(finding.related_tests.len(), 1, "{finding:?}");
+    assert_eq!(
+        finding.related_tests[0].oracle_strength,
+        OracleStrength::Strong,
+        "{finding:?}"
+    );
+    assert_eq!(
+        finding.related_tests[0].oracle_kind,
+        OracleKind::ExactErrorVariant,
+        "{finding:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn assertin_conjunct_and_chain_pins_changed_exception_message() -> Result<(), String> {
+    let tests = "import pytest\nfrom io import StringIO\nfrom src.subject import load\n\ndef test_incorrect_load():\n    with pytest.raises(TypeError) as exc_info:\n        load(StringIO(\"x=1\"))\n    assert len(exc_info.value.args) == 1 and str(exc_info.value) in (\n        \"File must be opened in binary mode\",\n        \"bytes object expected; got str\",\n    )\n";
+    let finding = classify_load_message_change(tests)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn assertin_literal_set_conjunct_pins_changed_exception_message() -> Result<(), String> {
+    let tests = "import pytest\nfrom io import StringIO\nfrom src.subject import load\n\ndef test_incorrect_load():\n    with pytest.raises(TypeError) as exc_info:\n        load(StringIO(\"x=1\"))\n    assert len(exc_info.value.args) == 1 and str(exc_info.value) in {\n        \"File must be opened in binary mode\",\n        \"bytes object expected; got str\",\n    }\n";
+    let finding = classify_load_message_change(tests)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn assertin_literal_membership_fails_closed_when_both_messages_match() -> Result<(), String> {
+    let tests = "import unittest\nfrom io import StringIO\nfrom src.subject import load\n\nclass LoadTests(unittest.TestCase):\n    def test_incorrect_load(self):\n        with self.assertRaises(TypeError) as exc_info:\n            load(StringIO(\"x=1\"))\n        self.assertIn(\n            str(exc_info.exception),\n            (\"File must be opened in binary mode\", \"File should be opened in binary mode\"),\n        )\n";
+    let finding = classify_load_message_change(tests)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn assertin_membership_fails_closed_for_dynamic_container() -> Result<(), String> {
+    let tests = "import unittest\nfrom io import StringIO\nfrom src.subject import load\n\nMSG = \"File must be opened in binary mode\"\n\nclass LoadTests(unittest.TestCase):\n    def test_incorrect_load(self):\n        with self.assertRaises(TypeError) as exc_info:\n            load(StringIO(\"x=1\"))\n        self.assertIn(str(exc_info.exception), (MSG, \"bytes object expected; got str\"))\n";
+    let finding = classify_load_message_change(tests)?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn assertin_membership_fails_closed_for_unrelated_exception_read() -> Result<(), String> {
+    let tests = "import unittest\nfrom io import StringIO\nfrom src.subject import load\n\nclass LoadTests(unittest.TestCase):\n    def test_incorrect_load(self):\n        with self.assertRaises(TypeError) as exc_info:\n            load(StringIO(\"x=1\"))\n        other = ValueError(\"x\")\n        self.assertIn(str(other), (\"File must be opened in binary mode\", \"bytes object expected; got str\"))\n";
+    let finding = classify_load_message_change(tests)?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
 // #16972: a literal pattern that matches neither the old nor the new message
 // of the changed raise pins a sibling raise of the same owner, so it does not
 // credit the message edit.
@@ -4729,6 +5195,32 @@ fn message_only_change_under_a_sibling_raise_pattern_is_weakly_exposed() -> Resu
 }
 
 #[test]
+fn base_exception_sibling_message_pin_reads_only_the_matching_raise() -> Result<(), String> {
+    let file = Path::new("src/subject.py");
+    let source = SIBLING_SOURCE.replace("ValueError", "BaseException");
+    let owners = extract_owners(file, &source);
+    for (pattern, input, expected) in [
+        ("too large", 10, ExposureClass::WeaklyExposed),
+        ("at least zero", -1, ExposureClass::Exposed),
+    ] {
+        let text = sibling_tests("BaseException", &[(pattern, input)]);
+        let tests = extract_tests(Path::new("tests/test_subject.py"), &text);
+        let finding = classify_change_with_source(
+            file,
+            3,
+            &CHECK_NEW_LINE.replace("ValueError", "BaseException"),
+            Some(&CHECK_OLD_LINE.replace("ValueError", "BaseException")),
+            &owners,
+            &tests,
+            Some(&source),
+        )
+        .ok_or_else(|| format!("no finding for {pattern}"))?;
+        assert_eq!(finding.class, expected, "{pattern}: {finding:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn message_only_change_stays_exposed_when_a_pattern_pins_the_changed_raise() -> Result<(), String> {
     // A sibling pattern does not hide one that matches exactly one message of
     // the changed raise: the old text only (the test still expects it) or the
@@ -4752,16 +5244,82 @@ fn message_only_change_stays_exposed_when_a_pattern_pins_the_changed_raise() -> 
     Ok(())
 }
 
+// #17016: when the unchanged sibling raise carries the same OLD message, a
+// stale pattern can pass on that sibling without executing the edited raise.
+const SAME_MESSAGE_SIBLING_SOURCE: &str = "def check(x):\n    if x < 0:\n        raise ValueError(\"negative value: must be at most zero\")\n    if x > 9:\n        raise ValueError(\"negative value: must be at least zero\")\n    return x\n";
+
+#[test]
+fn same_message_sibling_pattern_without_raise_reach_is_weakly_exposed() -> Result<(), String> {
+    for tests in [
+        // The input intentionally cannot be read: static evidence knows the
+        // assertion may hit either raise, so the stale pattern must not credit
+        // the edited one.
+        "import unittest\nfrom src.subject import check\n\nclass T(unittest.TestCase):\n    def test_large(self):\n        self.assertRaisesRegex(ValueError, \"at least zero\", lambda: check(int(\"10\")))\n",
+        "import pytest\nfrom src.subject import check\n\ndef test_large():\n    with pytest.raises(ValueError, match=\"at least zero\"):\n        check(int(\"10\"))\n",
+        // A local alias row is not resolved by the call-row reader. Withhold
+        // credit rather than letting a later direct call that the first raise
+        // may prevent from running prove reach.
+        "import pytest\nfrom src.subject import check\n\ndef test_large():\n    with pytest.raises(ValueError, match=\"at least zero\"):\n        runner = check\n        runner(int(\"10\"))\n        check(-1)\n",
+    ] {
+        let finding = classify_message_change(SAME_MESSAGE_SIBLING_SOURCE, tests)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{tests}: {finding:?}"
+        );
+        let reason = missing_boundary(&finding, "message \"negative value: must be at most zero\"")
+            .ok_or_else(|| format!("missing discriminator absent: {finding:?}"))?;
+        assert!(reason.contains("unchanged sibling raise"), "{reason}");
+        assert!(reason.contains("`at least zero`"), "{reason}");
+    }
+    Ok(())
+}
+
+#[test]
+fn chained_same_message_sibling_without_raise_reach_is_weakly_exposed() -> Result<(), String> {
+    // #17016 review: `from None` only changes the traceback; the unchanged
+    // sibling still raises `ValueError` with the old message.
+    let source = SAME_MESSAGE_SIBLING_SOURCE.replace(
+        "raise ValueError(\"negative value: must be at least zero\")",
+        "raise ValueError(\"negative value: must be at least zero\") from None",
+    );
+    if !source.contains("from None") {
+        return Err("fixture rewrite did not apply".to_string());
+    }
+    let finding = classify_message_change(
+        &source,
+        "import pytest\nfrom src.subject import check\n\ndef test_large():\n    with pytest.raises(ValueError, match=\"at least zero\"):\n        check(int(\"10\"))\n",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    let reason = missing_boundary(&finding, "message \"negative value: must be at most zero\"")
+        .ok_or_else(|| format!("missing discriminator absent: {finding:?}"))?;
+    assert!(reason.contains("unchanged sibling raise"), "{reason}");
+    Ok(())
+}
+
+#[test]
+fn same_message_sibling_pattern_reaching_the_changed_raise_stays_exposed() -> Result<(), String> {
+    // `check(-1)` provably enters the edited `x < 0` arm, so the stale pattern
+    // really does discriminate the message edit even though the sibling exists.
+    let finding = classify_message_change(
+        SAME_MESSAGE_SIBLING_SOURCE,
+        "import pytest\nfrom src.subject import check\n\ndef test_negative():\n    with pytest.raises(ValueError, match=\"at least zero\"):\n        check(-1)\n",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
 #[test]
 fn sibling_raise_pattern_fails_open_when_str_may_not_be_the_message() -> Result<(), String> {
-    // A custom class may define `__str__`, `KeyError` quotes its argument, and
+    // A custom class that defines `__str__` (an empty one keeps the message,
+    // #17973), `KeyError` quotes its argument, and
     // a module-level rebinding of the builtin can be either: a pattern that
     // misses the raw messages is not read as pinning another raise.
     let custom = SIBLING_SOURCE
         .replace("ValueError(\"negative", "BadInput(\"negative")
         .replace(
             "def check",
-            "class BadInput(Exception):\n    pass\n\n\ndef check",
+            "class BadInput(Exception):\n    def __str__(self):\n        return \"bad input\"\n\n\ndef check",
         );
     let custom_old = CHECK_OLD_LINE.replace("ValueError", "BadInput");
     let custom_new = CHECK_NEW_LINE.replace("ValueError", "BadInput");
@@ -4773,7 +5331,7 @@ fn sibling_raise_pattern_fails_open_when_str_may_not_be_the_message() -> Result<
     for (source, line, new_line, old_line, exception) in [
         (
             custom.as_str(),
-            7,
+            8,
             custom_new.as_str(),
             custom_old.as_str(),
             "BadInput",
@@ -4844,21 +5402,120 @@ fn sibling_raise_pattern_reads_the_with_and_match_forms() -> Result<(), String> 
 }
 
 #[test]
-fn sibling_raise_pattern_fails_open_without_an_unwrapped_sibling_raise() -> Result<(), String> {
-    // A matches-neither pattern pins another raise only when the owner holds
-    // one and no `try` / `with` could re-raise the changed message wrapped in
-    // text the pattern does match.
-    let lone = "def check(x):\n    if x < 0:\n        raise ValueError(\"negative value: must be at most zero\")\n    return x\n";
-    let finding =
-        classify_message_change(lone, &sibling_tests("ValueError", &[("too large", 10)]))?;
+fn matches_neither_pattern_reads_without_a_sibling_raise_or_with_an_unrelated_try()
+-> Result<(), String> {
+    // #17580: the related test passes before the edit, so a pattern that can
+    // match neither message pins a raise elsewhere, whether a sibling of the
+    // owner or one in a callee (wcwidth `clip`, whose other `match=` patterns
+    // pin its painter's raises). A `try` / `with` of the owner that does not
+    // enclose the changed raise cannot catch it (python-semver
+    // `Version.parse`).
+    let lone = "def paint(x):\n    if x > 9:\n        raise ValueError(\"too large\")\n    return x\n\n\ndef check(x):\n    if x < 0:\n        raise ValueError(\"negative value: must be at most zero\")\n    return paint(x)\n";
+    let try_elsewhere = "def check(x):\n    try:\n        x = int(x)\n    except ValueError:\n        pass\n    if x < 0:\n        raise ValueError(\"negative value: must be at most zero\")\n    with open(\"/dev/null\"):\n        pass\n    return x\n";
+    for (shape, source, line) in [("lone raise", lone, 9), ("try elsewhere", try_elsewhere, 7)] {
+        let file = Path::new("src/subject.py");
+        let owners = extract_owners(file, source);
+        let tests_text = sibling_tests("ValueError", &[("too large", 10)]);
+        let tests = extract_tests(Path::new("tests/test_subject.py"), &tests_text);
+        let finding = classify_change_with_source(
+            file,
+            line,
+            CHECK_NEW_LINE,
+            Some(CHECK_OLD_LINE),
+            &owners,
+            &tests,
+            Some(source),
+        )
+        .ok_or_else(|| format!("{shape}: message change must produce a finding"))?;
+        let reason = missing_boundary(&finding, "message \"negative value: must be at most zero\"")
+            .ok_or_else(|| format!("{shape}: missing discriminator absent: {finding:?}"))?;
+        assert!(reason.contains("matches neither"), "{shape}: {reason}");
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{shape}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn test_side_translation_keeps_exposed_credit() -> Result<(), String> {
+    // #17580 review: a test that catches the raise inside its own assertion
+    // and re-raises it as another class or with other text observes this
+    // message after all (real pytest goes red when it changes), so neither
+    // the other-class nor the matches-neither reading may remove the credit.
+    let head = "import pytest\nimport unittest\nfrom contextlib import contextmanager\nfrom src.subject import check\n";
+    let index = "\ndef test_index():\n    with pytest.raises(IndexError, match=\"must be at most zero\"):\n        try:\n            check(int(\"-1\"))\n        except ValueError as err:\n            raise IndexError(str(err))\n";
+    let unittest_index = "\nclass T(unittest.TestCase):\n    def test_index(self):\n        with self.assertRaisesRegex(IndexError, \"must be at most zero\"):\n            try:\n                check(int(\"-1\"))\n            except ValueError as err:\n                raise IndexError(str(err))\n";
+    let prefixed = "\ndef test_prefixed():\n    with pytest.raises(ValueError, match=\"bad: negative value: must be at most\"):\n        try:\n            check(int(\"-1\"))\n        except ValueError as err:\n            raise ValueError(\"bad: \" + str(err))\n";
+    let wrapper = "\n@contextmanager\ndef as_index():\n    try:\n        yield\n    except ValueError as err:\n        raise IndexError(str(err))\n\ndef test_wrapped():\n    with pytest.raises(IndexError, match=\"must be at most zero\"):\n        with as_index():\n            check(int(\"-1\"))\n";
+    let combined = "\n@contextmanager\ndef as_index():\n    try:\n        yield\n    except ValueError as err:\n        raise IndexError(str(err))\n\ndef test_wrapped():\n    with pytest.raises(IndexError, match=\"must be at most zero\"), as_index():\n        check(int(\"-1\"))\n";
+    let helper = "\ndef run(x):\n    try:\n        return check(x)\n    except ValueError as err:\n        raise IndexError(str(err))\n\ndef test_helper():\n    with pytest.raises(IndexError, match=\"must be at most zero\"):\n        run(int(\"-1\"))\n        check(int(\"-1\"))\n";
+    let method = "\nclass T(unittest.TestCase):\n    def run_check(self, x):\n        try:\n            return check(x)\n        except ValueError as err:\n            raise IndexError(str(err))\n\n    def test_index(self):\n        with self.assertRaisesRegex(IndexError, \"must be at most zero\"):\n            self.run_check(int(\"-1\"))\n            check(int(\"-1\"))\n";
+    let parenthesized = combined.replace(
+        "with pytest.raises(IndexError, match=\"must be at most zero\"), as_index():",
+        "with (pytest.raises(IndexError, match=\"must be at most zero\"), as_index()):",
+    );
+    let spaced_helper = helper.replace("        run(int", "        run (int");
+    let spaced_method = method.replace("self.run_check(int", "self . run_check (int");
+    assert_ne!(parenthesized, combined, "parenthesized variant must differ");
+    assert_ne!(spaced_helper, helper, "spaced helper variant must differ");
+    assert_ne!(spaced_method, method, "spaced method variant must differ");
+    for (shape, body) in [
+        ("pytest other class", index),
+        ("unittest other class", unittest_index),
+        ("prefixed message", prefixed),
+        ("nested with", wrapper),
+        ("multi-item with", combined),
+        ("same-file helper", helper),
+        ("self method", method),
+        ("parenthesized with", parenthesized.as_str()),
+        ("spaced helper call", spaced_helper.as_str()),
+        ("spaced self method", spaced_method.as_str()),
+    ] {
+        let tests = format!("{head}{body}");
+        let finding = classify_message_change(SIBLING_SOURCE, &tests)?;
+        assert!(
+            missing_boundary(&finding, "message \"negative value: must be at most zero\"")
+                .is_none(),
+            "{shape}: {finding:?}"
+        );
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{shape}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn sibling_raise_pattern_fails_open_when_the_changed_raise_may_be_wrapped() -> Result<(), String> {
+    // A `try` / `with` around the changed raise could re-raise its message
+    // wrapped in text the pattern does match, and a raise in a nested `def`
+    // may run under such a block, so a matches-neither pattern is not read.
+    let nested = "def check(x):\n    def fail():\n        raise ValueError(\"negative value: must be at most zero\")\n    if x > 9:\n        raise ValueError(\"too large\")\n    try:\n        if x < 0:\n            fail()\n    except ValueError as error:\n        raise ValueError(f\"check: {error}\")\n    return x\n";
+    let file = Path::new("src/subject.py");
+    let owners = extract_owners(file, nested);
+    let tests_text = sibling_tests(
+        "ValueError",
+        &[("check. negative value. must be at least", -1)],
+    );
+    let tests = extract_tests(Path::new("tests/test_subject.py"), &tests_text);
+    let finding = classify_change_with_source(
+        file,
+        3,
+        CHECK_NEW_LINE,
+        Some(CHECK_OLD_LINE),
+        &owners,
+        &tests,
+        Some(nested),
+    )
+    .ok_or_else(|| "nested raise: message change must produce a finding".to_string())?;
     assert!(
         missing_boundary(&finding, "message \"negative value: must be at most zero\"").is_none(),
-        "lone raise: {finding:?}"
-    );
-    assert_eq!(
-        finding.class,
-        ExposureClass::Exposed,
-        "lone raise: {finding:?}"
+        "nested raise: {finding:?}"
     );
 
     let try_wrapped = "def check(x):\n    try:\n        if x < 0:\n            raise ValueError(\"negative value: must be at most zero\")\n        if x > 9:\n            raise ValueError(\"too large\")\n    except ValueError as error:\n        raise ValueError(f\"check: {error}\")\n    return x\n";
@@ -4891,6 +5548,61 @@ fn sibling_raise_pattern_fails_open_without_an_unwrapped_sibling_raise() -> Resu
             ExposureClass::Exposed,
             "{shape}-wrapped raise: {finding:?}"
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn sibling_raise_message_pin_preserves_explicit_and_joined_class_writes() -> Result<(), String> {
+    let imports = "import unittest\nfrom src import subject\nfrom src.subject import check\n\nclass TaggedError(ValueError):\n    def __str__(self):\n        return 'tag: ' + super().__str__()\n\n";
+    let class = "class T(unittest.TestCase):\n";
+    let setup = "    def setUp(self):\n        subject.ValueError = TaggedError\n";
+    let test = "    def test_message(self):\n";
+    for (setup, writer, pattern, input, expected) in [
+        (
+            setup,
+            "",
+            "tag: negative value: must be at least",
+            "-1",
+            ExposureClass::Exposed,
+        ),
+        (
+            "",
+            "setattr(subject, 'Value' 'Error', TaggedError)",
+            "tag: negative value: must be at least",
+            "-1",
+            ExposureClass::Exposed,
+        ),
+        (
+            "",
+            "vars(subject)['Value' 'Error'] = TaggedError",
+            "tag: negative value: must be at least",
+            "-1",
+            ExposureClass::Exposed,
+        ),
+        (
+            "",
+            r"setattr(subject, 'Va\x6cue' 'Error', TaggedError)",
+            "tag: negative value: must be at least",
+            "-1",
+            ExposureClass::Exposed,
+        ),
+        (
+            "",
+            "setattr(subject, 'ValueError' 'Other', TaggedError)",
+            "too large",
+            "10",
+            ExposureClass::WeaklyExposed,
+        ),
+        ("", "", "too large", "10", ExposureClass::WeaklyExposed),
+    ] {
+        // The dynamic namespace read adds a wildcard for the file. Only a
+        // write naming this exception changes the message-pin decision.
+        let text = format!(
+            "{imports}namespace = globals()\n\n{class}{setup}{test}        {writer}\n        self.assertRaisesRegex(ValueError, '{pattern}', lambda: check(int('{input}')))\n"
+        );
+        let finding = classify_message_change(SIBLING_SOURCE, &text)?;
+        assert_eq!(finding.class, expected, "{text}: {finding:?}");
     }
     Ok(())
 }
@@ -5123,8 +5835,6 @@ fn local_message_change_stays_unresolved_unless_the_raise_is_the_only_use() -> R
         "def check(x):\n    if x < 0:\n        msg = \"negative value: must be at most zero\"\n        msg = msg2(x)\n        raise ValueError(msg)\n    return x\n",
         // The raise transforms the message.
         "def check(x):\n    if x < 0:\n        msg = \"negative value: must be at most zero\"\n        raise ValueError(msg.upper())\n    return x\n",
-        // The raise chains a cause.
-        "def check(x):\n    if x < 0:\n        msg = \"negative value: must be at most zero\"\n        raise ValueError(msg) from None\n    return x\n",
         // The name is a parameter the caller can bind.
         "def check(x, msg=None):\n    if x < 0:\n        msg = \"negative value: must be at most zero\"\n        raise ValueError(msg)\n    return x\n",
         // Dynamic scope access can rebind the name.
@@ -6349,6 +7059,99 @@ fn loop_boundary_math_infinity_seeded_selector_is_infection_unknown() -> Result<
             "{seed}: {before} -> {after}: {finding:?}"
         );
         assert!(finding.recommended_next_step.is_none(), "{finding:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn loop_boundary_imported_inf_and_commented_seed_are_infection_unknown() -> Result<(), String> {
+    // #12954 residual: `from math import inf` with `best = -inf` is the same
+    // infinity seed as `-math.inf`, and a trailing comment on a recognised
+    // seed line does not change the seed.
+    for (source, before, after, expected, line) in [
+        (
+            "from math import inf\n\ndef largest(xs):\n    best = -inf\n    for x in xs:\n        if x >= best:\n            best = x\n    return best\n",
+            "        if x > best:",
+            "        if x >= best:",
+            5,
+            6,
+        ),
+        (
+            "from math import inf\n\ndef largest(xs):\n    best = inf\n    for x in xs:\n        if x <= best:\n            best = x\n    return best\n",
+            "        if x < best:",
+            "        if x <= best:",
+            1,
+            6,
+        ),
+        (
+            "def largest(xs):\n    best = float(\"-inf\")  # seed\n    for x in xs:\n        if x >= best:\n            best = x\n    return best\n",
+            "        if x > best:",
+            "        if x >= best:",
+            5,
+            4,
+        ),
+    ] {
+        let tests = format!(
+            "from src.subject import largest\n\ndef test_largest():\n    assert largest([1, 5, 3]) == {expected}\n"
+        );
+        let finding = classify_edit_case(source, &tests, line, before, after)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::InfectionUnknown,
+            "{source}: {before} -> {after}: {finding:?}"
+        );
+        assert!(finding.recommended_next_step.is_none(), "{finding:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn loop_boundary_imported_inf_seed_needs_an_unrebound_import() -> Result<(), String> {
+    let edit = ("        if x > best:", "        if x >= best:");
+    let tests = "from src.subject import largest\n\ndef test_largest():\n    assert largest([1, 5, 3]) == 5\n";
+    let selector = "    best = -inf\n    for x in xs:\n        if x >= best:\n            best = x\n    return best\n";
+    for (label, source, line) in [
+        // Rebound after the import.
+        (
+            "rebound",
+            format!("from math import inf\ninf = 0.0\n\ndef largest(xs):\n{selector}"),
+            7,
+        ),
+        // Imported from somewhere else.
+        (
+            "other module",
+            format!("from helpers import inf\n\ndef largest(xs):\n{selector}"),
+            6,
+        ),
+        // Aliased import binds another name, not `inf`.
+        (
+            "aliased",
+            format!("from math import inf as infinity\n\ndef largest(xs):\n{selector}"),
+            6,
+        ),
+        // No import at all.
+        ("no import", format!("def largest(xs):\n{selector}"), 4),
+        // A relative import can bind a package-local `inf`, not the stdlib one.
+        (
+            "relative import",
+            format!("from .math import inf\n\ndef largest(xs):\n{selector}"),
+            6,
+        ),
+        // A namespace write replaces the imported binding.
+        (
+            "globals write",
+            format!(
+                "from math import inf\nglobals()[\"inf\"] = 0.0\n\ndef largest(xs):\n{selector}"
+            ),
+            7,
+        ),
+    ] {
+        let finding = classify_edit_case(&source, tests, line, edit.0, edit.1)?;
+        assert_ne!(
+            finding.class,
+            ExposureClass::InfectionUnknown,
+            "{label}: {finding:?}"
+        );
     }
     Ok(())
 }
@@ -8146,5 +8949,509 @@ fn parametrized_splat_length_checks_the_result_selected_by_each_guard() -> Resul
         exact,
     )?;
     assert_eq!(separated.class, ExposureClass::Exposed, "{separated:?}");
+    Ok(())
+}
+
+#[test]
+fn a_rebinding_in_an_untaken_arm_does_not_hide_predicate_agreement() -> Result<(), String> {
+    let source = "def label(n, unit='B'):\n    if unit == 'K':\n        n = n // 1024\n    if n <= 1:\n        return 'one'\n    return f'{n}{unit}'\n";
+    let classify = |assertion: &str| {
+        classify_edit_case(
+            source,
+            &format!("from src.subject import label\n\ndef test_label():\n    {assertion}\n"),
+            4,
+            "    if n == 1:",
+            "    if n <= 1:",
+        )
+    };
+    for assertion in ["assert label(5) == '5B'", "assert label(1) == 'one'"] {
+        let finding = classify(assertion)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+        assert!(
+            finding
+                .missing
+                .iter()
+                .any(|entry| entry.contains("same truth value")),
+            "{finding:?}"
+        );
+    }
+    let formatted = "def label(\n    n, unit='B',\n):\n    # Convert only kilobytes.\n    if unit == 'K':\n        n = n // 1024\n\n    if n <= 1:\n        return 'one'\n    return f'{n}{unit}'\n";
+    let finding = classify_edit_case(
+        formatted,
+        "from src.subject import label\n\ndef test_label():\n    assert label(5) == '5B'\n",
+        8,
+        "    if n == 1:",
+        "    if n <= 1:",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    for assertion in [
+        "assert label(0) == '0B'",
+        "assert label(5, 'K') == '0K'",
+        "assert label(5) == '5B'\n    assert label(0) == '0B'",
+    ] {
+        assert_eq!(
+            classify(assertion)?.class,
+            ExposureClass::Exposed,
+            "{assertion}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_added_comparison_requires_a_row_that_changes_the_condition() -> Result<(), String> {
+    let source = "def label(n, unit='B'):\n    if n == 1 and unit != 'K':\n        return 'one'\n    return f'{n}{unit}'\n";
+    let classify = |assertion: &str| {
+        classify_edit_case(
+            source,
+            &format!("from src.subject import label\n\ndef test_label():\n    {assertion}\n"),
+            2,
+            "    if n == 1:",
+            "    if n == 1 and unit != 'K':",
+        )
+    };
+    // The added operand is the whole edit, so the advice names it and the
+    // input that reaches it (#18855), not only the two unequal conditions.
+    let input = "inputs where `unit != 'K'` is false and every other operand is true";
+    for (assertion, observed) in [
+        (
+            "assert label(5) == '5B'",
+            "`unit != 'K'` is never evaluated",
+        ),
+        (
+            "assert label(1) == 'one'",
+            "the same value before and after the edit",
+        ),
+    ] {
+        let finding = classify(assertion)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+        assert!(
+            finding
+                .missing
+                .iter()
+                .any(|entry| entry.contains(observed) && entry.contains(input)),
+            "{finding:?}"
+        );
+    }
+    // Each row satisfies one conjunct, but neither call separates the versions.
+    let mixed = "assert label(5, 'K') == '5K'\n    assert label(1, 'B') == 'one'";
+    assert_eq!(classify(mixed)?.class, ExposureClass::WeaklyExposed);
+    for assertion in [
+        "assert label(1, 'K') == 'one'",
+        "assert label(True, 'K') == 'one'",
+    ] {
+        assert_eq!(classify(assertion)?.class, ExposureClass::Exposed);
+    }
+    // The explicit input 5 misses the change; the recursive call on (1, 'K')
+    // separates the versions.
+    let recursive = "def label(n, unit='B'):\n    if n == 1 and unit != 'K':\n        return 'one'\n    if n > 1:\n        return label(1, 'K')\n    return 'other'\n";
+    let finding = classify_edit_case(
+        recursive,
+        "from src.subject import label\n\ndef test_label():\n    assert label(5) == 'one'\n",
+        2,
+        "    if n == 1:",
+        "    if n == 1 and unit != 'K':",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn widening_equality_requires_a_distinguishing_return_assertion() -> Result<(), String> {
+    let file = Path::new("src/subject.py");
+    let before = "    if n == 1:";
+    for (op, input, expected, fallback, class) in [
+        ("<=", 0, "0B", "f'{n}{unit}'", ExposureClass::Exposed),
+        ("<=", 1, "one", "f'{n}{unit}'", ExposureClass::WeaklyExposed),
+        ("<=", 2, "2B", "f'{n}{unit}'", ExposureClass::WeaklyExposed),
+        (">=", 0, "0B", "f'{n}{unit}'", ExposureClass::WeaklyExposed),
+        (">=", 1, "one", "f'{n}{unit}'", ExposureClass::WeaklyExposed),
+        (">=", 2, "2B", "f'{n}{unit}'", ExposureClass::Exposed),
+        ("<=", 0, "one", "'one'", ExposureClass::WeaklyExposed),
+        ("<=", 0, "neither", "'other'", ExposureClass::WeaklyExposed),
+    ] {
+        let after = format!("    if n {op} 1:");
+        let source = format!(
+            "def label(n, unit='B'):\n{after}\n        return 'one'\n    return {fallback}\n"
+        );
+        let tests = format!(
+            "from src.subject import label\n\ndef test_label():\n    assert label({input}) == '{expected}'\n"
+        );
+        let finding = super::classify_change_with_context(
+            file,
+            2,
+            &after,
+            Some(before),
+            &extract_owners(file, &source),
+            &extract_tests(Path::new("tests/test_subject.py"), &tests),
+            super::PythonNoBehaviorContext {
+                sole_line_replacement: true,
+                ..Default::default()
+            },
+            Some(&source),
+        )
+        .ok_or("missing predicate finding")?;
+        assert_eq!(finding.class, class, "{op} {input} {expected}: {finding:?}");
+        assert!(
+            !finding
+                .evidence
+                .iter()
+                .any(|s| s == "missing_discriminator: n == 1"),
+            "{finding:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_widened_equality_checks_the_other_assertions_and_the_missing_input() -> Result<(), String> {
+    let file = Path::new("src/subject.py");
+    for (bound, fallback, assertions, expected) in [
+        (
+            "1",
+            "'different'",
+            "assert label(0) == 'different'\n    assert label(1) == 'same'",
+            ExposureClass::Exposed,
+        ),
+        (
+            "1",
+            "'different'",
+            "assert label(1) == 'same'\n    assert label(0) == 'different'",
+            ExposureClass::Exposed,
+        ),
+        (
+            "1",
+            "'different'",
+            "assert label(1) == 'never'\n    assert label(0) == 'different'",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "1",
+            "'different'",
+            "assert label(0) == 'different'\n    assert label(1) == 'never'",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "1",
+            "'same'",
+            "assert label(1) == 'same'",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "n",
+            "'different'",
+            "assert label(1) == 'same'",
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        let old = format!("    if n == {bound}:");
+        let new = format!("    if n <= {bound}:");
+        let src = format!("def label(n):\n{new}\n        return 'same'\n    return {fallback}\n");
+        let test_src =
+            format!("from src.subject import label\n\ndef test_label():\n    {assertions}\n");
+        let finding = super::classify_change_with_context(
+            file,
+            2,
+            &new,
+            Some(&old),
+            &extract_owners(file, &src),
+            &extract_tests(Path::new("tests/test_subject.py"), &test_src),
+            super::PythonNoBehaviorContext {
+                sole_line_replacement: true,
+                ..Default::default()
+            },
+            Some(&src),
+        )
+        .ok_or("expected a predicate finding")?;
+        assert_eq!(finding.class, expected, "{bound} {assertions}: {finding:?}");
+        if fallback == "'same'" || bound == "n" {
+            assert!(
+                !finding
+                    .evidence
+                    .iter()
+                    .any(|s| s.starts_with("missing_discriminator: n < ")),
+                "{finding:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+// #18345: the related-row reorder keys on the attributes a changed line reads
+// through `self.` / `cls.`, with and without leading underscores, and never on
+// a longer receiver (`myself.`), a chained attribute (`a.self.`, the inner
+// receiver of `self.self.`) or a method call (`self._clamp(`).
+#[test]
+fn self_attribute_names_reads_self_and_cls_attributes_only() {
+    assert_eq!(
+        super::self_attribute_names("if table_width > self._max_table_width:"),
+        vec![
+            "_max_table_width".to_string(),
+            "max_table_width".to_string()
+        ]
+    );
+    assert_eq!(
+        super::self_attribute_names("return cls.limit + myself.other + a.self.x"),
+        vec!["limit".to_string()]
+    );
+    assert!(super::self_attribute_names("if value > limit:").is_empty());
+    assert_eq!(
+        super::self_attribute_names("if self.self.depth > self._clamp(x):"),
+        vec!["self".to_string()]
+    );
+}
+
+// #18375 review: a plain, annotated or tuple assignment target is a store,
+// not a read; an augmented target reads first; a subscript or deeper
+// attribute target reads the attribute it indexes.
+#[test]
+fn self_attribute_names_skips_store_targets_and_keeps_reads() {
+    let names = |line: &str| super::self_attribute_names(line);
+    assert_eq!(
+        names("        self.output = self.limit"),
+        vec!["limit".to_string()]
+    );
+    assert_eq!(
+        names("self.output: int = self.limit"),
+        vec!["limit".to_string()]
+    );
+    assert_eq!(names("self.a, self.b = self.c, 1"), vec!["c".to_string()]);
+    assert_eq!(names("self.a = self.b = self.c"), vec!["c".to_string()]);
+    assert!(names("        self.output = value").is_empty());
+    assert!(names("    self.output: int").is_empty());
+    assert_eq!(
+        names("self.count += self.step"),
+        vec!["count".to_string(), "step".to_string()]
+    );
+    assert_eq!(
+        names("self.items[self.key] = value"),
+        vec!["items".to_string(), "key".to_string()]
+    );
+    assert_eq!(names("self.inner.depth = 1"), vec!["inner".to_string()]);
+    assert_eq!(
+        names("return self.a == self.b"),
+        vec!["a".to_string(), "b".to_string()]
+    );
+    assert_eq!(names("if self.ready: x = 1"), vec!["ready".to_string()]);
+    assert_eq!(
+        names("result = call(limit=self.limit)"),
+        vec!["limit".to_string()]
+    );
+    assert_eq!(names("x = '=' if self.on else 0"), vec!["on".to_string()]);
+}
+
+#[test]
+fn self_attribute_names_reads_attributes_on_continuation_lines() {
+    let names = |line: &str| super::self_attribute_names(line);
+    // Keyword arguments on a continuation line of a call are not targets.
+    assert_eq!(
+        names("    width=self.width, indent=self.indent,"),
+        vec!["width".to_string(), "indent".to_string()]
+    );
+    assert_eq!(names("    self.b, key=1,"), vec!["b".to_string()]);
+    assert_eq!(names("    self.b, key=1)"), vec!["b".to_string()]);
+    assert_eq!(
+        names("    self.k: self.v,  # entry"),
+        vec!["k".to_string(), "v".to_string()]
+    );
+    assert_eq!(names("return self.a, lambda v=1: v"), vec!["a".to_string()]);
+    // Controls: a whole assignment statement still stores its targets.
+    assert_eq!(names("self.a, self.b = self.c, 1"), vec!["c".to_string()]);
+    assert_eq!(
+        names("self.out = call(self.limit,"),
+        vec!["limit".to_string()]
+    );
+    assert_eq!(
+        names("self.out = call(self.limit)  # note,"),
+        vec!["limit".to_string()]
+    );
+}
+
+// #18946 review: a comment or a plain string literal names no attribute read
+// (an f-string replacement field does), and a parenthesized or bracketed
+// unpacking target stores its attributes.
+#[test]
+fn self_attribute_names_ignores_comments_and_plain_strings() {
+    let names = |line: &str| super::self_attribute_names(line);
+    assert_eq!(
+        names("if value >= self.limit:  # independent of self.label"),
+        vec!["limit".to_string()]
+    );
+    assert_eq!(
+        names("x = 'self.label' if self.on else \"cls.other\""),
+        vec!["on".to_string()]
+    );
+    // Control: an f-string replacement field reads its attribute.
+    assert_eq!(
+        names("text = f\"{self.limit} of {self.label}\""),
+        vec!["limit".to_string(), "label".to_string()]
+    );
+}
+
+#[test]
+fn self_attribute_names_skips_bracketed_unpacking_stores() {
+    let names = |line: &str| super::self_attribute_names(line);
+    assert_eq!(
+        names("(self.output, self.status) = self.limit, 1"),
+        vec!["limit".to_string()]
+    );
+    assert_eq!(
+        names("[self.output, self.status] = self.limit, 1"),
+        vec!["limit".to_string()]
+    );
+    // Controls: a subscript inside the group and a right-hand tuple read.
+    assert_eq!(
+        names("(self.items[self.key], self.status) = value, 1"),
+        vec!["items".to_string(), "key".to_string()]
+    );
+    assert_eq!(
+        names("result = (self.a, self.b)"),
+        vec!["a".to_string(), "b".to_string()]
+    );
+}
+
+#[test]
+fn text_names_identifier_matches_whole_identifiers_only() {
+    assert!(super::text_names_identifier(
+        "t.max_table_width = 5",
+        "max_table_width"
+    ));
+    assert!(!super::text_names_identifier(
+        "t.max_table_widths = 5",
+        "max_table_width"
+    ));
+    assert!(!super::text_names_identifier(
+        "t._max_table_width_x",
+        "max_table_width"
+    ));
+    assert!(!super::text_names_identifier("no match here", "limit"));
+}
+
+// #17580: an assertion expecting only builtin classes the changed raise is
+// not an instance of never catches it, whatever its pattern or joined
+// comparison (python-semver `Version.parse`: `pytest.raises(IndexError,
+// match=...)` and `pytest.raises(TypeError) as e` beside the sibling
+// `match="maximum length"`).
+#[test]
+fn other_class_assertion_does_not_credit_a_message_edit() -> Result<(), String> {
+    let head = "import pytest\nfrom src.subject import check\n\ndef test_value():\n    assert check(1) == 1\n";
+    let index = "\ndef test_index():\n    with pytest.raises(IndexError, match=\"part undefined\"):\n        check(int(\"10\"))\n";
+    let type_compare = "\ndef test_type():\n    with pytest.raises(TypeError) as error:\n        check(None)\n    assert str(error.value) == \"negative value: must be at least zero\"\n";
+    let tuple = "\ndef test_tuple():\n    with pytest.raises((IndexError, TypeError), match=\"negative value: must be at least\"):\n        check(int(\"-1\"))\n";
+    let sibling = "\ndef test_large():\n    with pytest.raises(ValueError, match=\"too large\"):\n        check(int(\"10\"))\n";
+    for (shape, tests, needle) in [
+        (
+            "index only",
+            format!("{head}{index}"),
+            "another exception class (`IndexError`)",
+        ),
+        (
+            "type with a comparison",
+            format!("{head}{type_compare}"),
+            "`TypeError`",
+        ),
+        ("tuple", format!("{head}{tuple}"), "`IndexError, TypeError`"),
+        (
+            "beside a sibling pattern",
+            format!("{head}{index}{type_compare}{sibling}"),
+            "other strong related error assertions expect only another exception class (`IndexError`, `TypeError`)",
+        ),
+    ] {
+        let finding = classify_message_change(SIBLING_SOURCE, &tests)?;
+        let reason = missing_boundary(&finding, "message \"negative value: must be at most zero\"")
+            .ok_or_else(|| format!("{shape}: missing discriminator absent: {finding:?}"))?;
+        assert!(reason.contains(needle), "{shape}: {reason}");
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{shape}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn class_that_may_catch_the_raise_keeps_its_credit() -> Result<(), String> {
+    // `Exception` and a custom class may catch a `ValueError`; a test module
+    // that binds `IndexError` to `ValueError` makes it the raised class; an
+    // assertion that names the raised class itself is read by its pattern.
+    // Each one tells the old message apart, so the credit stays.
+    let head = "import pytest\nfrom src.subject import check\n\ndef test_value():\n    assert check(1) == 1\n";
+    let rebound = "import pytest\nfrom src.subject import check\n\nIndexError = ValueError\n\ndef test_value():\n    assert check(1) == 1\n";
+    let compare = |class: &str| {
+        format!(
+            "\ndef test_message():\n    with pytest.raises({class}) as error:\n        check(int(\"-1\"))\n    assert str(error.value) == \"negative value: must be at least zero\"\n"
+        )
+    };
+    let imported = "import pytest\nfrom src.subject import check\nfrom src.errors import IndexError\n\ndef test_value():\n    assert check(1) == 1\n";
+    for (shape, tests) in [
+        ("Exception", format!("{head}{}", compare("Exception"))),
+        ("custom class", format!("{head}{}", compare("BadInput"))),
+        (
+            "rebound name",
+            format!("{rebound}{}", compare("IndexError")),
+        ),
+        (
+            "imported name",
+            format!("{imported}{}", compare("IndexError")),
+        ),
+        ("raised class", format!("{head}{}", compare("ValueError"))),
+    ] {
+        let finding = classify_message_change(SIBLING_SOURCE, &tests)?;
+        assert!(
+            missing_boundary(&finding, "message \"negative value: must be at most zero\"")
+                .is_none(),
+            "{shape}: {finding:?}"
+        );
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{shape}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn two_step_message_reads_the_wrapping_block_around_its_raise() -> Result<(), String> {
+    // #17580 review: in the two-step `msg = "..."` form the changed line is
+    // the assignment, so the enclosing-block check reads the resolved
+    // `raise ValueError(msg)`. A `try` around that raise (not the assignment)
+    // can re-raise the message wrapped, and a pattern on the wrapped text
+    // tells the edit apart; without the `try` the matches-neither pattern pins
+    // the sibling raise.
+    let wrapped = "def check(x):\n    if x > 9:\n        raise ValueError(\"too large\")\n    if x < 0:\n        msg = \"negative value: must be at most zero\"\n        try:\n            raise ValueError(msg)\n        except ValueError as error:\n            raise ValueError(f\"check: {error}\")\n    return x\n";
+    let plain = "def check(x):\n    if x > 9:\n        raise ValueError(\"too large\")\n    if x < 0:\n        msg = \"negative value: must be at most zero\"\n        raise ValueError(msg)\n    return x\n";
+    for (shape, source, pattern, class) in [
+        (
+            "try around the raise",
+            wrapped,
+            "check. negative value. must be at least",
+            ExposureClass::Exposed,
+        ),
+        ("no try", plain, "too large", ExposureClass::WeaklyExposed),
+    ] {
+        let file = Path::new("src/subject.py");
+        let owners = extract_owners(file, source);
+        let tests_text = sibling_tests("ValueError", &[(pattern, -1)]);
+        let tests = extract_tests(Path::new("tests/test_subject.py"), &tests_text);
+        let finding = classify_change_with_source(
+            file,
+            5,
+            LOCAL_NEW_LINE,
+            Some(LOCAL_OLD_LINE),
+            &owners,
+            &tests,
+            Some(source),
+        )
+        .ok_or_else(|| format!("{shape}: message change must produce a finding"))?;
+        assert_eq!(
+            missing_boundary(&finding, "message \"negative value: must be at most zero\"")
+                .is_some(),
+            class == ExposureClass::WeaklyExposed,
+            "{shape}: {finding:?}"
+        );
+        assert_eq!(finding.class, class, "{shape}: {finding:?}");
+    }
     Ok(())
 }

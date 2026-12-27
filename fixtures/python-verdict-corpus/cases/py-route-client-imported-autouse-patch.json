@@ -1,0 +1,44 @@
+{
+  "case_id": "py-route-client-imported-autouse-patch",
+  "subject_id": "authored-py-pytest-route-client-patches",
+  "diff": "cases/py-route-client-imported-autouse-patch.diff",
+  "anchor": {
+    "file": "routeclients/shelf.py",
+    "line": 8
+  },
+  "edit_kind": "behavior_change",
+  "behavior_family": "value_return",
+  "test_shape": "pytest_client_fixture_patched_by_an_imported_autouse_fixture",
+  "hard_case": "the client fixture is built over the route's own app, but an autouse fixture imported into the conftest from a workspace module replaces the client's get",
+  "truth": {
+    "state": "not_discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "python -m pytest -q -p no:cacheprovider",
+    "toolchain": "Python 3.13.18, pytest 9.2.0, x86_64-linux",
+    "mutants": [
+      {
+        "replacement": "return {\"rows\": 4}",
+        "mutated_line": null,
+        "outcome": "tests_passed",
+        "failing_test": null,
+        "equivalence_review": "not equivalent: the shelf row count changes, but the patched client never calls the route"
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "gap",
+    "acceptable_verdicts": [
+      "gap",
+      "limited"
+    ]
+  },
+  "reasoning": "`tests/patched/conftest.py` builds `client` over `routeclients.shelf.app` and imports `stub_routes` from `support.patches`. That module defines `stub_routes` as an autouse fixture that takes `client` and replaces its `get` with a stub returning `{\"rows\": 3}`, so the exact assertion never reads the route and the edit and the mutant both pass. Before #19385 the relation identified the owner's app and the finding read `weakly_exposed` with a repair card. An autouse fixture reachable from the test's scope that spells the client fixture's name now leaves the application unidentified. The truth table allows either `gap` or `limited` for an undiscriminated edit. The row's job is to fail as `false_exposed` if route-response credit (#14149) ever promotes this patched client to `exposed`.",
+  "labeling_observation": {
+    "ripr_commit": "6a6017da",
+    "full_checkout_verdict": "limited",
+    "full_checkout_classifications": [
+      "static_unknown"
+    ],
+    "excerpt_parity": "matched"
+  }
+}

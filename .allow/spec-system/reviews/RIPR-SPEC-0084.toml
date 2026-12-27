@@ -1,0 +1,17 @@
+schema_version = "1"
+producer = "xtask specs close"
+spec_id = "RIPR-SPEC-0084"
+spec_path = "docs/specs/RIPR-SPEC-0084-default-base-resolution.md"
+content_digest = "sha256:bdc4707cbf1f5559264c047a39f48b42317ded6bbed52b016f21eea2f5e6a78c"
+status_observed = "proposed"
+observed_at = "2026-12-13"
+reviewed_by = "Claude repair of the main merge on PR #19265 for #2708 (verified by landing PR review)"
+disposition = "retain_proposed_named_evidence_gap"
+disposition_detail = "The typed default-base resolver uses deadline-aware Git probes. The mapped controls cover remote HEAD, fallback candidates and unusable references. Re-observed after the main merge added the configured base key (#17771) and the transport-program reset (#17489) with their mapped tests. A newcomer exercise on a master-default or no-remote repository remains outstanding."
+reasons_inspected = []
+evidence_refs = []
+limitations = []
+receipt_id = "sha256:ab37586e64a9bbbe6520647ad5e773f14e00dc78c87f62d7237ebb372d3211f9"
+predecessor_receipt_id = "sha256:e9efac18b9cba0f47a2dad67c0f071f1ad732b90ddd030720910003df2cbd8c8"
+claim_boundary = "An asserted, content-bound record that this exact spec content was observed by the named reviewer and reached the labeled advisory maintenance disposition; the PR review that lands the receipt is the verification act."
+non_claims = ["specification correctness or completeness", "normative document status, requirement lifecycle, implementation, evidence, or support state", "acceptance, deprecation, supersession, migration, merge eligibility, or branch protection"]

@@ -1,0 +1,10 @@
+# Registers module-helper reach through a method's same-class dunder entries (#17472 slice 2) under RIPR-SPEC-0028.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/dunder_helper_reach_tests.rs::given_operator_reaches_module_helper_through_a_method_then_weakly_reached",
+  "crates/ripr/src/analysis/language/python/dunder_helper_reach_tests.rs::given_operator_that_does_not_reach_the_calling_method_then_no_static_path",
+]
+fixtures = [
+  "fixtures/python_operator_method_helper_reach",
+]

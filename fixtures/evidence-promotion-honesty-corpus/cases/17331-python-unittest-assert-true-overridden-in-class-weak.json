@@ -1,0 +1,32 @@
+{
+  "id": "python_unittest_assert_true_overridden_in_class_weak",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_unittest_assert_true_overridden_in_class_weak",
+  "vector": "an_assert_true_the_test_class_overrides_with_a_no_op_cannot_discriminate",
+  "control": "must_stay_weakly_exposed",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    },
+    {
+      "type": "expected_related_test",
+      "name": "test_is_bulk",
+      "file": "tests/test_orders.py",
+      "line": 10,
+      "kind": "smoke_only",
+      "strength": "smoke"
+    }
+  ]
+}

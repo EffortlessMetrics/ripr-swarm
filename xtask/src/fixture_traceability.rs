@@ -1,11 +1,8 @@
 //! Derive a reviewable fixture-link fragment from the fixture owners' declarations.
 
 use std::collections::BTreeSet;
-use std::path::Path;
 
-use crate::{
-    fixture_dirs, is_spec_id, load_traceability_behaviors, normalize_path, read_text_lossy,
-};
+use crate::{fixture_dirs, normalize_path, read_text_lossy};
 
 pub(super) fn declared_specs(text: &str) -> impl Iterator<Item = &str> {
     text.lines()
@@ -14,23 +11,7 @@ pub(super) fn declared_specs(text: &str) -> impl Iterator<Item = &str> {
 }
 
 pub(super) fn fragment(spec: &str) -> Result<String, String> {
-    if !is_spec_id(spec) {
-        return Err(format!("expected RIPR-SPEC-NNNN, got `{spec}`"));
-    }
-    let (behaviors, violations) =
-        load_traceability_behaviors(Path::new(".ripr/traceability.toml"))?;
-    if !violations.is_empty() {
-        return Err(violations.join("\n"));
-    }
-    let mut matching = behaviors
-        .iter()
-        .filter(|entry| entry.id.as_deref() == Some(spec));
-    let behavior = matching
-        .next()
-        .ok_or_else(|| format!("no registered behavior for {spec}"))?;
-    if matching.next().is_some() {
-        return Err(format!("multiple behaviors declare {spec}"));
-    }
+    let behavior = crate::trace_behavior_for_links(spec)?;
     let registered: BTreeSet<_> = behavior.fixtures.iter().collect();
     let mut additions = Vec::new();
     for dir in fixture_dirs()? {

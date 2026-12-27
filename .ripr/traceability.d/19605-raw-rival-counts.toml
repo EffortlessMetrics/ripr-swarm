@@ -1,0 +1,12 @@
+[[extend]]
+id = "RIPR-SPEC-0172"
+tests = [
+  "crates/ripr/tests/glob_call_identity.rs::a_raw_named_rival_withholds_credit_like_a_plain_one_at_each_counting_site",
+]
+code = [
+  "crates/ripr/src/analysis/classify/call_identity.rs",
+  "crates/ripr/src/analysis/classify/binding_return_flow.rs",
+  "crates/ripr/src/analysis/classify/mask_pin.rs",
+  "crates/ripr/src/analysis/classifier/evidence/tuple_match_derived.rs",
+  "crates/ripr/src/analysis/classifier/evidence/tuple_match/direct.rs",
+]

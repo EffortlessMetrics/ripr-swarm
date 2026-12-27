@@ -1,0 +1,2 @@
+crates/ripr/tests/closure_literal_row_tables.rs|Command::new|2|closure-literal-row-tables|#14215: compiles the scratch lib with `rustc --test` and runs the built test binary to show each credited closure-table shape passes on the correct owner and catches the wrong one; no network or credential operation.
+crates/ripr/tests/closure_literal_row_tables.rs|use std::process::Command|1|closure-literal-row-tables|#14215: imports Command only for the bounded rustc and test-binary invocations described above.

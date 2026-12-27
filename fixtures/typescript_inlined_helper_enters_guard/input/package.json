@@ -1,0 +1,1 @@
+{"name":"probe","type":"module","devDependencies":{"vitest":"^3.2.4","typescript":"^5.9.3"},"scripts":{"test":"vitest run"}}

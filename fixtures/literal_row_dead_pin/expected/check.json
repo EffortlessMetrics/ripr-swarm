@@ -1,0 +1,301 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/literal_row_dead_pin/input",
+  "summary": {"changed_rust_files":1,"probes":2,"findings":2,"exposed":0,"weakly_exposed":2,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:720024bc7684c9ff793cf8334c99435be44a00fed62548dd63b113cd17b019e4","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":2,"finding_count":2},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_lib.rs:predicate:63b83c61",
+      "canonical_gap_id": "gap:rust:src/lib.rs:over:predicate_boundary:predicate:qty==10",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:over:predicate_boundary:predicate:qty==10",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "over",
+        "behavior_kind": "predicate_boundary",
+        "probe_kind": "predicate",
+        "normalized_discriminator": "qty==10"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.92,
+      "probe": {
+        "id": "probe:src_lib.rs:predicate:63b83c61",
+        "family": "predicate",
+        "delta": "control",
+        "file": "./src/lib.rs",
+        "line": 2,
+        "expression": "qty >= 10"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach over: a_panic_between_the_pins, an_exit_between_the_pins"},
+        "infect": {"state":"weak","confidence":"medium","summary":"Related tests contain input values, but the equality-boundary check is missing"},
+        "propagate": {"state":"yes","confidence":"medium","summary":"Changed behavior appears to influence returned value: qty >= 10"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"yes","confidence":"medium","summary":"Strong oracle found: exact value or pattern assertion"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"weak","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"medium"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"yes","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach over: a_panic_between_the_pins, an_exit_between_the_pins", "infection weak: Related tests contain input values, but the equality-boundary check is missing", "propagation yes: Changed behavior appears to influence returned value: qty >= 10", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator missing: `qty == 10`; related oracle: Strong oracle found: exact value or pattern assertion", "local flow reaches returned value: qty >= 10 (line 2)", "related test tests/dead.rs:4 a_panic_between_the_pins uses strong exact value oracle: assert_eq!(over(9), false);", "related test tests/dead.rs:14 an_exit_between_the_pins uses strong exact value oracle: assert_eq!(over(9), false);", "source assertion argument value false at line 5", "source function argument value qty = 9 at line 5", "source assertion argument value false at line 15", "source function argument value qty = 9 at line 15", "missing discriminator qty == 10: No related test call uses qty equal to 10; observed qty values: 9; target 10 value: 10"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"qty >= 10","line":2}
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Changed behavior appears to influence returned value: qty >= 10", "Related tests appear to reach over: a_panic_between_the_pins, an_exit_between_the_pins", "Related tests contain input values, but the equality-boundary check is missing", "Strong oracle found: exact value or pattern assertion"],
+      "missing": ["Missing check value: qty == 10"],
+      "assertion_texts": {
+        "5": "assert_eq!(over(9), false);",
+        "15": "assert_eq!(over(9), false);"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 5,
+            "value": "false",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 5,
+            "value": "qty = 9",
+            "context": "function_argument"
+          },
+          {
+            "line": 15,
+            "value": "false",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 15,
+            "value": "qty = 9",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+          {
+            "value": "qty == 10",
+            "reason": "No related test call uses qty equal to 10; observed qty values: 9; target 10 value: 10",
+            "flow_sink": {"kind":"return_value","text":"qty >= 10","line":2}
+          }
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 5,
+          "value": "false",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 5,
+          "value": "qty = 9",
+          "context": "function_argument"
+        },
+        {
+          "line": 15,
+          "value": "false",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 15,
+          "value": "qty = 9",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+        {
+          "value": "qty == 10",
+          "reason": "No related test call uses qty equal to 10; observed qty values: 9; target 10 value: 10",
+          "flow_sink": {"kind":"return_value","text":"qty >= 10","line":2}
+        }
+      ],
+      "related_tests_total": 2,
+      "related_tests": [
+        {
+          "name": "a_panic_between_the_pins",
+          "file": "tests/dead.rs",
+          "line": 4,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(over(9), false);",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "missing_input",
+          "why": "no test input reaches `qty == 10`"
+        },
+        {
+          "name": "an_exit_between_the_pins",
+          "file": "tests/dead.rs",
+          "line": 14,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(over(9), false);",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "missing_input",
+          "why": "no test input reaches `qty == 10`"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Add boundary tests for below, equal, and above the changed threshold with exact assertions.",
+      "suggested_next_action": "Add boundary tests for below, equal, and above the changed threshold with exact assertions.",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    },
+    {
+      "id": "probe:src_lib.rs:return_value:23a22a72",
+      "canonical_gap_id": "gap:rust:src/lib.rs:over:return_value:return_value:qty>=10",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:over:return_value:return_value:qty>=10",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "over",
+        "behavior_kind": "return_value",
+        "probe_kind": "return_value",
+        "normalized_discriminator": "qty>=10"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.92,
+      "probe": {
+        "id": "probe:src_lib.rs:return_value:23a22a72",
+        "family": "return_value",
+        "delta": "value",
+        "file": "./src/lib.rs",
+        "line": 2,
+        "expression": "qty >= 10"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach over: a_panic_between_the_pins, an_exit_between_the_pins"},
+        "infect": {"state":"weak","confidence":"medium","summary":"Related tests contain input values, but the equality-boundary check is missing"},
+        "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches returned value: qty >= 10"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"yes","confidence":"medium","summary":"Strong oracle found: exact value or pattern assertion"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"weak","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"yes","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach over: a_panic_between_the_pins, an_exit_between_the_pins", "infection weak: Related tests contain input values, but the equality-boundary check is missing", "propagation yes: Complete propagation witness reaches returned value: qty >= 10", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator missing: `qty == 10`; related oracle: Strong oracle found: exact value or pattern assertion", "local flow reaches returned value: qty >= 10 (line 2)", "related test tests/dead.rs:4 a_panic_between_the_pins uses strong exact value oracle: assert_eq!(over(9), false);", "related test tests/dead.rs:14 an_exit_between_the_pins uses strong exact value oracle: assert_eq!(over(9), false);", "source assertion argument value false at line 5", "source function argument value qty = 9 at line 5", "source assertion argument value false at line 15", "source function argument value qty = 9 at line 15", "missing discriminator qty == 10: No related test call uses qty equal to 10; observed qty values: 9; target 10 value: 10"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"qty >= 10","line":2}
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches returned value: qty >= 10", "Related tests appear to reach over: a_panic_between_the_pins, an_exit_between_the_pins", "Related tests contain input values, but the equality-boundary check is missing", "Strong oracle found: exact value or pattern assertion"],
+      "missing": ["Missing check value: qty == 10"],
+      "assertion_texts": {
+        "5": "assert_eq!(over(9), false);",
+        "15": "assert_eq!(over(9), false);"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 5,
+            "value": "false",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 5,
+            "value": "qty = 9",
+            "context": "function_argument"
+          },
+          {
+            "line": 15,
+            "value": "false",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 15,
+            "value": "qty = 9",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+          {
+            "value": "qty == 10",
+            "reason": "No related test call uses qty equal to 10; observed qty values: 9; target 10 value: 10",
+            "flow_sink": {"kind":"return_value","text":"qty >= 10","line":2}
+          }
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 5,
+          "value": "false",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 5,
+          "value": "qty = 9",
+          "context": "function_argument"
+        },
+        {
+          "line": 15,
+          "value": "false",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 15,
+          "value": "qty = 9",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+        {
+          "value": "qty == 10",
+          "reason": "No related test call uses qty equal to 10; observed qty values: 9; target 10 value: 10",
+          "flow_sink": {"kind":"return_value","text":"qty >= 10","line":2}
+        }
+      ],
+      "related_tests_total": 2,
+      "related_tests": [
+        {
+          "name": "a_panic_between_the_pins",
+          "file": "tests/dead.rs",
+          "line": 4,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(over(9), false);",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "missing_input",
+          "why": "no test input reaches `qty == 10`"
+        },
+        {
+          "name": "an_exit_between_the_pins",
+          "file": "tests/dead.rs",
+          "line": 14,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(over(9), false);",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "missing_input",
+          "why": "no test input reaches `qty == 10`"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "The related test `an_exit_between_the_pins` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns. Missing discriminator: `qty == 10`.",
+      "suggested_next_action": "The related test `an_exit_between_the_pins` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns. Missing discriminator: `qty == 10`.",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    }
+  ]
+}

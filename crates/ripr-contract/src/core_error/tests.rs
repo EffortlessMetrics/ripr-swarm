@@ -255,9 +255,7 @@ fn check_failure_lookalike_message_stays_on_the_fallback() {
             "{text}"
         );
     }
-    // Scope-guard messages are still untyped until #4861, so they read
-    // as the fallback here; the CLI routes them to the frozen renderer
-    // before this projection ever sees them.
+    // Text alone never acquires the typed diff-scope guard.
     let guard = CoreError::message("diff_scope_oversized: 3 lines exceed the limit");
     assert_eq!(guard.check_failure_kind(), None);
     assert_eq!(

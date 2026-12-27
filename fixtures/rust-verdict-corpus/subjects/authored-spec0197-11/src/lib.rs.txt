@@ -1,0 +1,15 @@
+pub fn over(qty: u32) -> bool {
+    qty >= 10
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zeroed_rows_hide_the_threshold() {
+        [(10, 0), (9, 0)]
+            .iter()
+            .for_each(|(q, e)| assert_eq!(over(*q) as u32 * 0, *e));
+    }
+}

@@ -12,6 +12,7 @@ use super::super::rust_index::{RustIndex, TestSummary};
 use super::operand_pin::{
     has_control_flow, is_identifier, matching_paren, top_level_items, whole_word_count,
 };
+use crate::analysis::syntax::unraw_identifier;
 use crate::domain::{OracleKind, RelationReason};
 use ra_ap_syntax::{AstNode, ast};
 
@@ -49,7 +50,7 @@ impl PointerMaskGate {
             || index
                 .functions()
                 .iter()
-                .filter(|function| function.name == owner_name)
+                .filter(|function| unraw_identifier(&function.name) == unraw_identifier(owner_name))
                 .count()
                 != 1
         {

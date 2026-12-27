@@ -20,9 +20,36 @@ fn main() {
     run_startup(startup::run);
 }
 
-fn run_startup(startup_run: impl FnOnce() -> Result<(), CommandError>) {
+/// Stack for the startup thread (#19665). The process main thread's stack is
+/// set by the platform (1 MiB on Windows, 8 MiB typical on Linux), and
+/// recursive source parsing (`rustpython_parser`, f-string field re-parsing)
+/// overflowed it on Windows for a one-line `raise`. The commands run on a
+/// thread with the same stack the check analysis worker already uses; the
+/// reservation is address space, committed only as the stack is touched.
+const STARTUP_STACK_BYTES: usize = 16 * 1024 * 1024;
+
+type StartupOutcome = std::thread::Result<Result<(), CommandError>>;
+
+/// Run `f`, turning a panic into the `Err` payload of the outcome.
+fn run_caught(f: fn() -> Result<(), CommandError>) -> StartupOutcome {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+}
+
+/// A fn pointer is `Copy + Send + 'static`, so the spawned thread gets a copy
+/// and a failed spawn can still run the same command inline on the main
+/// thread. The spawn-failure fallback is not exercised by a test: forcing
+/// `Builder::spawn` to fail needs resource exhaustion.
+fn run_startup(startup_run: fn() -> Result<(), CommandError>) {
     install_panic_hook();
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(startup_run)) {
+    let spawned = std::thread::Builder::new()
+        .name("ripr-main".to_string())
+        .stack_size(STARTUP_STACK_BYTES)
+        .spawn(move || run_caught(startup_run));
+    let outcome = match spawned {
+        Ok(handle) => handle.join().unwrap_or_else(Err),
+        Err(_) => run_caught(startup_run),
+    };
+    match outcome {
         Ok(Ok(())) => {}
         Ok(Err(err)) => {
             report_failure(&err);
@@ -33,8 +60,9 @@ fn run_startup(startup_run: impl FnOnce() -> Result<(), CommandError>) {
 }
 
 /// Install a panic hook so an unexpected panic produces a recognizable
-/// `ripr:` error message. The top-level startup boundary maps a main-thread
-/// panic to code 2; worker panics remain available to their joiners (#2660).
+/// `ripr:` error message. The startup boundary (the `ripr-main` thread, or the
+/// main thread if that thread cannot be spawned) maps a panic escaping the
+/// command to code 2; worker panics remain available to their joiners (#2660).
 /// A typed command error keeps its own contract instead: failures exit 2 and
 /// blocking decisions / typed refusals exit 3 (docs/EXIT_CODES.md).
 fn install_panic_hook() {
@@ -142,7 +170,7 @@ fn write_stderr_report(report: std::fmt::Arguments<'_>) {
     let _ = writeln!(std::io::stderr().lock(), "{report}");
 }
 
-/// The panic-boundary exit code. A main-thread panic is an internal error,
+/// The panic-boundary exit code. A panic escaping the startup thread is an internal error,
 /// indistinguishable operationally from any other "could not complete"
 /// condition, so it stays on code 2. Blocking decisions and typed refusals
 /// take the dedicated code 3 through `CommandError::exit_code` instead.

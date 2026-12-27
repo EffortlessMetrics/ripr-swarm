@@ -15,8 +15,11 @@
 //! tied for first, so it cannot name a row with a weaker grade, a recorded
 //! miss or no established path, and it changes no class, count or decision.
 //! A row is matched by the identity of its assertion statement, never by a
-//! test or owner name; two rows that retain the same statement supply the
-//! same input, so either is a correct headline and producer order decides.
+//! test or owner name. A fact records its line but not its test, and the same
+//! statement text can stand in two tests that bind different locals
+//! (`assert_eq!(total(n), expected);`), so a fact names a row only when that
+//! row is the single related test retaining its statement. When more than
+//! one row retains it, the fact decides nothing and producer order stands.
 
 use super::{Finding, RelatedTest, ValueContext, ValueFact};
 
@@ -64,9 +67,21 @@ impl Finding {
             return first;
         }
         let rank = self.headline_row_rank(first);
+        // The single row retaining `fact`'s statement, over every listed
+        // row: a second holder of the same text makes the fact ambiguous
+        // even when that holder is ineligible, ranked lower or only examined.
+        let only_supplier = |fact: &ValueFact| {
+            let mut suppliers = self.related_tests.iter().filter(|row| supplies(row, fact));
+            let row = suppliers.next()?;
+            suppliers.next().is_none().then_some(row)
+        };
+        let picks: Vec<&RelatedTest> = facts
+            .iter()
+            .filter_map(|fact| only_supplier(fact))
+            .collect();
         self.oracle_related_tests()
             .filter(|row| eligible(row) && self.headline_row_rank(row) == rank)
-            .find(|row| facts.iter().any(|fact| supplies(row, fact)))
+            .find(|row| picks.iter().any(|pick| std::ptr::eq(*pick, *row)))
             .unwrap_or(first)
     }
 }

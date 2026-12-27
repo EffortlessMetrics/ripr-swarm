@@ -1,0 +1,13 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 27e7022..e982c56 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -4,7 +4,7 @@ const Zero: Option<u32> = Some(0);
+ pub fn pick(a: Option<u32>) -> u32 {
+     match a {
+         Zero => 1,
+-        Some(_) => 2,
++        Some(_) => 5,
+         _ => 3,
+     }
+ }

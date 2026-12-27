@@ -325,3 +325,27 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_local_registration (27)
+
+Reason:
+RIPR-SPEC-0027: the TypeScript unindexed-test limitation names its recovery as checking those tests, not a failure (#18347)
+
+Command:
+`cargo xtask goldens bless typescript_local_registration --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — typescript_local_registration (28)
+
+Reason:
+RIPR-SPEC-0122: no-static-path repair-start tail names inspection first
+
+Command:
+`cargo xtask goldens bless typescript_local_registration --reason "..."`
+
+Updated:
+- `expected/human.txt`

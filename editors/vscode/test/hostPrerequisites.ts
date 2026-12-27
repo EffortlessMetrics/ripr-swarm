@@ -7,9 +7,21 @@ import { redactHostDiagnosticsPrefix, redactHostDiagnosticsTail } from './hostDi
 
 // The source-checkout frontdoor owns this one reset implementation so the npm
 // command can invalidate evidence before a report or compiler failure as well.
-export const { resetEditorSetupEvidence } = require(path.resolve(__dirname, '../../test/developerSetup.cjs')) as {
+const { resetEditorSetupEvidence, editorDownloadSettings } = require(path.resolve(__dirname, '../../test/developerSetup.cjs')) as {
+  editorDownloadSettings: (env: NodeJS.ProcessEnv) => { instruction?: string };
   resetEditorSetupEvidence: (artifactRoot: string) => { publishedReceipt: string; failureLog: string };
 };
+
+export { resetEditorSetupEvidence };
+
+// Node can report an address-family connection failure as just
+// "AggregateError". Keep the cause and leave room for an actionable hint.
+// Never dump the nested errors, which can include connection details.
+export function editorDownloadFailure(error: unknown, env?: NodeJS.ProcessEnv): string {
+  const hint = env && error instanceof AggregateError ? editorDownloadSettings(env).instruction : undefined;
+  const suffix = hint ? '\n' + hint : '';
+  return redactHostDiagnosticsPrefix(String(error), 2048 - Buffer.byteLength(suffix)).toString('utf8') + suffix;
+}
 
 const DOWNLOAD_ATTEMPTS = 3;
 const HOST_TIMEOUT_MS = 60_000;
@@ -27,7 +39,8 @@ export async function downloadVSCodeWithRetry(
       return await downloadAndUnzipVSCode({ cachePath, extensionDevelopmentPath });
     } catch (caught) {
       lastError = caught;
-      console.warn(`VS Code download attempt ${attempt}/${DOWNLOAD_ATTEMPTS} failed: ${String(caught)}`);
+      const detail = editorDownloadFailure(caught, attempt === DOWNLOAD_ATTEMPTS ? process.env : undefined);
+      console.warn(`VS Code download attempt ${attempt}/${DOWNLOAD_ATTEMPTS} failed: ${detail}`);
       if (attempt < DOWNLOAD_ATTEMPTS) {
         await new Promise<void>((resolve) => setTimeout(resolve, attempt * 5000));
       }

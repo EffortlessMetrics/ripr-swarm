@@ -33,7 +33,7 @@
       "silent"
     ]
   },
-  "reasoning": "The test mocks `../src/other24` (which `priceOtherMocked` does not import) and pins `expect(priceOtherMocked(150)).toBe(140)`; the edit makes it 130 and the test fails. ripr reports `exposed` with static_limit_kind `mocked_module`, gap_state static_limitation, and still emits `typescript_mock_only_observer`. (spec says today exposed + mocked_module with typescript_mock_only_observer present; target drops that limitation - still present). Spec cells: RIPR-SPEC-0243 example 24",
+  "reasoning": "The test mocks `../src/other24` (which `priceOtherMocked` does not import) and pins `expect(priceOtherMocked(150)).toBe(140)`; the edit makes it 130 and the test fails. Before #17574 ripr reported `exposed` with static_limit_kind `mocked_module`, gap_state static_limitation, and still emits `typescript_mock_only_observer`. (spec says today exposed + mocked_module with typescript_mock_only_observer present; target drops that limitation - still present). Spec cells: RIPR-SPEC-0243 example 24 Since #17574 the mocked `../src/other24` is off the owner's path (neither the owner's module, an import of it, nor an importer of it), so the mock is dropped and ripr reports `exposed` with no `mocked_module` limit and no `typescript_mock_only_observer`.",
   "labeling_observation": {
     "ripr_commit": "1273096",
     "full_checkout_verdict": "credited",

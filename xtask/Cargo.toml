@@ -92,6 +92,11 @@ test = true
 name = "mandatory_partitions"
 required-features = ["automation"]
 
+[[test]]
+name = "kani_version_probe"
+path = "tests/kani_version_probe.rs"
+required-features = ["automation"]
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # Safe session, wait-without-reap and PID-handle operations for the isolated
 # policy-facade test. Other capture callers keep their existing ownership.

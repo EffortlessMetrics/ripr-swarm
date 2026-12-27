@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 use super::local_identifier_declared_in_test_body;
 
 #[test]

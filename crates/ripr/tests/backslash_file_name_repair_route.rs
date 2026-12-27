@@ -14,7 +14,7 @@ const LIB_OLD: &str = "pub fn discount(total: u32) -> u32 {\n    if total > 100 
 const WEAK_TEST: &str = "use pricing::discount;\n\n#[test]\nfn big_orders_get_discount() {\n    assert_eq!(discount(200), 190);\n}\n";
 
 const BOUNDARY_TEST: &str =
-    "\n#[test]\nfn discount_boundary_discriminator() {\n    assert_eq!(discount(100), 90);\n}\n";
+    "\n#[test]\nfn discount_boundary_test() {\n    assert_eq!(discount(100), 90);\n}\n";
 
 /// One file named `a\b.rs` inside `src/`.
 const BACKSLASH_LIB: &str = "src/a\\b.rs";

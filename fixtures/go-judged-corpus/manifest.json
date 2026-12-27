@@ -1,0 +1,875 @@
+{
+  "version": "go-synthetic-input/v1",
+  "repository": "EffortlessMetrics/ripr-swarm",
+  "source": "owned_synthetic",
+  "feature": "lang-go",
+  "language_config": [
+    "go"
+  ],
+  "parser": "authored-source/no-parser-run",
+  "goos": "linux",
+  "goarch": "amd64",
+  "currentness": "Only the pinned source, diff and build context.",
+  "non_claims": [
+    "Independent judgment",
+    "Runtime observation",
+    "Go support"
+  ],
+  "cases": [
+    {
+      "id": "assembly-boundary",
+      "base_tree_sha256": "74f9ffe513c608b3970e89170dea0d97c34d9a6cefb24d0b2aa40c61603bc08d",
+      "head_tree_sha256": "51c4e2938d05017701dfa7d3032e86e4d040632ac8c283249e84aeff263920a9",
+      "diff_sha256": "4ff105571ef8ddde5c5a3f2937c6a28c0593bd35df33ff98a9b998266101d9a4",
+      "changed_path": "subject.go",
+      "owner": "go:example.invalid/assembly-boundary/.::seed::Value",
+      "probe": "return_value",
+      "base_span": {
+        "text": "return native()",
+        "bytes": [
+          51,
+          66
+        ],
+        "line": 4,
+        "columns": [
+          19,
+          34
+        ]
+      },
+      "head_span": {
+        "text": "return native() + 1",
+        "bytes": [
+          51,
+          70
+        ],
+        "line": 4,
+        "columns": [
+          19,
+          38
+        ]
+      },
+      "test": "go:example.invalid/assembly-boundary/.::seed::TestControl",
+      "subtest": null,
+      "table_row": null,
+      "helper": null,
+      "cgo_enabled": false,
+      "expected_direction": "should_limit",
+      "expected_class": "limited",
+      "limitation": "go_assembly_or_linkname",
+      "evidence": {
+        "relation": "Direct wrapper call",
+        "activation": "Value called",
+        "propagation": "Bodyless native declaration",
+        "observation": "Return compared with 7",
+        "discrimination": "The native assembly returns 7. Go-only structural evidence ends at the bodyless declaration."
+      },
+      "judgment": null,
+      "runtime_evidence": null,
+      "miss_risks": [
+        "false_actionable",
+        "false_exposed"
+      ]
+    },
+    {
+      "id": "build-exclusion",
+      "base_tree_sha256": "f8e9b0ef762fb1c08859949601dad8c8935bb5f7c866ce530f83b0670b125986",
+      "head_tree_sha256": "b17ad4cc7227ae9fae410320fe7284ae284df968c7663198dca226d1a69320b2",
+      "diff_sha256": "b533c5c67d7e43662172f0316ddf544855b01c5e402e5b8c9fa23f3c8a61e3f7",
+      "changed_path": "subject.go",
+      "owner": "go:example.invalid/build-exclusion/.::seed::Value",
+      "probe": "return_value",
+      "base_span": {
+        "text": "1",
+        "bytes": [
+          60,
+          61
+        ],
+        "line": 5,
+        "columns": [
+          26,
+          27
+        ]
+      },
+      "head_span": {
+        "text": "2",
+        "bytes": [
+          60,
+          61
+        ],
+        "line": 5,
+        "columns": [
+          26,
+          27
+        ]
+      },
+      "test": "go:example.invalid/build-exclusion/.::seed::TestControl",
+      "subtest": null,
+      "table_row": null,
+      "helper": null,
+      "cgo_enabled": false,
+      "expected_direction": "should_limit",
+      "expected_class": "limited",
+      "limitation": "go_excluded_by_context",
+      "evidence": {
+        "relation": "No call",
+        "activation": "Windows-only file excluded on linux",
+        "propagation": "No active owner",
+        "observation": "No value assertion",
+        "discrimination": "A context exclusion cannot establish a test gap."
+      },
+      "judgment": null,
+      "runtime_evidence": null,
+      "miss_risks": [
+        "false_actionable",
+        "false_exposed"
+      ]
+    },
+    {
+      "id": "cgo-boundary",
+      "base_tree_sha256": "c9bb8f19cee447ff979a1796d202b6e792824cad76a4f649ca0f596fc349557a",
+      "head_tree_sha256": "6f39e0a0d33a88d9a2fb7d1c1fb305a5f85c08201c6725431954834f97da60aa",
+      "diff_sha256": "e5e650c60dbc2ce86ccba132c402256ae15e2d6807cd74d0088ff3f84bf341b8",
+      "changed_path": "subject.go",
+      "owner": "go:example.invalid/cgo-boundary/.::seed::Value",
+      "probe": "return_value",
+      "base_span": {
+        "text": "int(C.native())",
+        "bytes": [
+          95,
+          110
+        ],
+        "line": 5,
+        "columns": [
+          26,
+          41
+        ]
+      },
+      "head_span": {
+        "text": "int(C.native()) + 1",
+        "bytes": [
+          95,
+          114
+        ],
+        "line": 5,
+        "columns": [
+          26,
+          45
+        ]
+      },
+      "test": "go:example.invalid/cgo-boundary/.::seed::TestControl",
+      "subtest": null,
+      "table_row": null,
+      "helper": null,
+      "cgo_enabled": true,
+      "expected_direction": "should_limit",
+      "expected_class": "limited",
+      "limitation": "go_cgo_boundary",
+      "evidence": {
+        "relation": "Direct Go wrapper",
+        "activation": "Value called",
+        "propagation": "Value crosses C.native",
+        "observation": "Integer compared with 7",
+        "discrimination": "Native body is outside the static producer."
+      },
+      "judgment": null,
+      "runtime_evidence": null,
+      "miss_risks": [
+        "false_actionable",
+        "false_exposed"
+      ]
+    },
+    {
+      "id": "complete-zero",
+      "base_tree_sha256": "70452d28372f315cb723691d58e8c8d9c7fcd9c25ccb69dff5ff7bcee47c06ae",
+      "head_tree_sha256": "101404c8b0ea877444d27593e6c97ba6f54b26e59124748dd696ec3726adba3d",
+      "diff_sha256": "76aaf936e8bb7cf9c87c8b1c1fbfd25158c542d0426bbb4601d477497e408b9d",
+      "changed_path": "subject.go",
+      "owner": "go:example.invalid/complete-zero/.::seed::Value",
+      "probe": null,
+      "base_span": {
+        "text": "original wording",
+        "bytes": [
+          37,
+          53
+        ],
+        "line": 4,
+        "columns": [
+          4,
+          20
+        ]
+      },
+      "head_span": {
+        "text": "revised wording",
+        "bytes": [
+          37,
+          52
+        ],
+        "line": 4,
+        "columns": [
+          4,
+          19
+        ]
+      },
+      "test": "go:example.invalid/complete-zero/.::seed::TestControl",
+      "subtest": null,
+      "table_row": null,
+      "helper": null,
+      "cgo_enabled": false,
+      "expected_direction": "should_stay_quiet",
+      "expected_class": "zero_behavioral_probes",
+      "limitation": null,
+      "evidence": {
+        "relation": "Test calls Value",
+        "activation": "Function executes identically",
+        "propagation": "No changed value",
+        "observation": "Unchanged return compared with 1",
+        "discrimination": "Only comment text changes. One selected diff has zero changed behavioral probes."
+      },
+      "judgment": null,
+      "runtime_evidence": null,
+      "miss_risks": [
+        "false_actionable"
+      ]
+    },
+    {
+      "id": "direct-exact",
+      "base_tree_sha256": "0712c48e8ffb99631eb6f8b78166f33e46f0a0aa789fa73ed640489b78ac4a5c",
+      "head_tree_sha256": "620f2a5808a6d10de1e47f0371eef377060d5bac4b299527765f8c235352ccc2",
+      "diff_sha256": "cee7cbd494f3ca07d0acaeb553c000841f6d7fe448187b2bc39e22eeb7faa0bc",
+      "changed_path": "subject.go",
+      "owner": "go:example.invalid/direct-exact/.::seed::Value",
+      "probe": "return_value",
+      "base_span": {
+        "text": "1",
+        "bytes": [
+          40,
+          41
+        ],
+        "line": 3,
+        "columns": [
+          26,
+          27
+        ]
+      },
+      "head_span": {
+        "text": "2",
+        "bytes": [
+          40,
+          41
+        ],
+        "line": 3,
+        "columns": [
+          26,
+          27
+        ]
+      },
+      "test": "go:example.invalid/direct-exact/.::seed::TestControl",
+      "subtest": null,
+      "table_row": null,
+      "helper": null,
+      "cgo_enabled": false,
+      "expected_direction": "should_stay_quiet",
+      "expected_class": "exact_exposure",
+      "limitation": null,
+      "evidence": {
+        "relation": "Direct Value call",
+        "activation": "TestControl calls Value unconditionally",
+        "propagation": "Literal reaches return",
+        "observation": "Compared with 1",
+        "discrimination": "1 satisfies the check and 2 fails."
+      },
+      "judgment": null,
+      "runtime_evidence": null,
+      "miss_risks": [
+        "conservative_under_credit"
+      ]
+    },
+    {
+      "id": "dynamic-subtest",
+      "base_tree_sha256": "47049de2da5ae6941f14e73b2a887c430ebd44f1615f8f076f714b5c01f77155",
+      "head_tree_sha256": "b5d9ccb379c82c99196aed8873a6fc4abd2a0b5a0c7fb6e5136881a2c0288377",
+      "diff_sha256": "cee7cbd494f3ca07d0acaeb553c000841f6d7fe448187b2bc39e22eeb7faa0bc",
+      "changed_path": "subject.go",
+      "owner": "go:example.invalid/dynamic-subtest/.::seed::Value",
+      "probe": "return_value",
+      "base_span": {
+        "text": "1",
+        "bytes": [
+          40,
+          41
+        ],
+        "line": 3,
+        "columns": [
+          26,
+          27
+        ]
+      },
+      "head_span": {
+        "text": "2",
+        "bytes": [
+          40,
+          41
+        ],
+        "line": 3,
+        "columns": [
+          26,
+          27
+        ]
+      },
+      "test": "go:example.invalid/dynamic-subtest/.::seed::TestControl",
+      "subtest": "computed:t.Name()",
+      "table_row": null,
+      "helper": null,
+      "cgo_enabled": false,
+      "expected_direction": "should_limit",
+      "expected_class": "limited",
+      "limitation": "go_dynamic_table_or_subtest",
+      "evidence": {
+        "relation": "Call inside computed subtest",
+        "activation": "Child name derived from t.Name()",
+        "propagation": "Value flows to child assertion",
+        "observation": "Child compares against 1",
+        "discrimination": "Child registration identity is unresolved structurally."
+      },
+      "judgment": null,
+      "runtime_evidence": null,
+      "miss_risks": [
+        "false_actionable",
+        "false_exposed"
+      ]
+    },
+    {
+      "id": "equivalent-clamp",
+      "base_tree_sha256": "7a9fcd010819f3191ec791b7f1a8e5ae54c4398f02d3051bfadb44ec1c7c2742",
+      "head_tree_sha256": "bae35d949070923576f3d4c9023f95f4d0d89140ec4571b74b6e74db7ad674b3",
+      "diff_sha256": "27dddb9f24a8a4fd3be713f996639b4d59531fe0d070588250cef8c42a68f56b",
+      "changed_path": "subject.go",
+      "owner": "go:example.invalid/equivalent-clamp/.::seed::Clamp",
+      "probe": "predicate",
+      "base_span": {
+        "text": "x > max",
+        "bytes": [
+          47,
+          54
+        ],
+        "line": 4,
+        "columns": [
+          4,
+          11
+        ]
+      },
+      "head_span": {
+        "text": "x >= max",
+        "bytes": [
+          47,
+          55
+        ],
+        "line": 4,
+        "columns": [
+          4,
+          12
+        ]
+      },
+      "test": "go:example.invalid/equivalent-clamp/.::seed::TestControl",
+      "subtest": null,
+      "table_row": null,
+      "helper": null,
+      "cgo_enabled": false,
+      "expected_direction": "should_stay_quiet",
+      "expected_class": "equivalent_result",
+      "limitation": null,
+      "evidence": {
+        "relation": "Direct Clamp call",
+        "activation": "Input 10,5",
+        "propagation": "Both branches return the smaller value",
+        "observation": "Returned integer compared with 5",
+        "discrimination": "At equality the original returns x and the edit returns max. Those integers are equal. Elsewhere the branches agree."
+      },
+      "judgment": null,
+      "runtime_evidence": null,
+      "miss_risks": [
+        "false_actionable"
+      ]
+    },
+    {
+      "id": "external-visibility",
+      "base_tree_sha256": "e63e9f993b41457cd4ec66f62e7fe3ecf989a1bc111d4c94fc929d5f21ce94b8",
+      "head_tree_sha256": "1cb7d76249ae3969686c046cf0a119064f7a0af0b9328a8a76cf39650134046e",
+      "diff_sha256": "a79b02f54d4b9dddda3d5c8ef176ff5b33be9091beeb5a4ac2327b90be7c7f9b",
+      "changed_path": "subject.go",
+      "owner": "go:example.invalid/external-visibility/.::seed::hidden",
+      "probe": "return_value",
+      "base_span": {
+        "text": "return 1",
+        "bytes": [
+          34,
+          42
+        ],
+        "line": 3,
+        "columns": [
+          20,
+          28
+        ]
+      },
+      "head_span": {
+        "text": "return 2",
+        "bytes": [
+          34,
+          42
+        ],
+        "line": 3,
+        "columns": [
+          20,
+          28
+        ]
+      },
+      "test": "go:example.invalid/external-visibility/.::seed_test::TestControl",
+      "subtest": null,
+      "table_row": null,
+      "helper": null,
+      "cgo_enabled": false,
+      "expected_direction": "should_gap",
+      "expected_class": "missing_relation",
+      "limitation": null,
+      "evidence": {
+        "relation": "External package calls Public only",
+        "activation": "Public does not call hidden",
+        "propagation": "Changed result never reaches Public",
+        "observation": "Public return compared with 9",
+        "discrimination": "The exported sibling remains 9."
+      },
+      "judgment": null,
+      "runtime_evidence": null,
+      "miss_risks": [
+        "false_exposed"
+      ]
+    },
+    {
+      "id": "go-cmp",
+      "base_tree_sha256": "fac95db95b7829007be597af5608651b48d75dac6dbba010f7170890751597b1",
+      "head_tree_sha256": "204409057756816b1afad23b755496bdaba9b36dfa0114b4f74df7e9e940fffe",
+      "diff_sha256": "cee7cbd494f3ca07d0acaeb553c000841f6d7fe448187b2bc39e22eeb7faa0bc",
+      "changed_path": "subject.go",
+      "owner": "go:example.invalid/go-cmp/.::seed::Value",
+      "probe": "return_value",
+      "base_span": {
+        "text": "1",
+        "bytes": [
+          40,
+          41
+        ],
+        "line": 3,
+        "columns": [
+          26,
+          27
+        ]
+      },
+      "head_span": {
+        "text": "2",
+        "bytes": [
+          40,
+          41
+        ],
+        "line": 3,
+        "columns": [
+          26,
+          27
+        ]
+      },
+      "test": "go:example.invalid/go-cmp/.::seed::TestControl",
+      "subtest": null,
+      "table_row": null,
+      "helper": null,
+      "cgo_enabled": false,
+      "expected_direction": "should_stay_quiet",
+      "expected_class": "exact_exposure",
+      "limitation": null,
+      "evidence": {
+        "relation": "Direct Value call",
+        "activation": "Test invokes comparison",
+        "propagation": "Return value passed to imported comparator",
+        "observation": "Literal expected value and failure on difference",
+        "discrimination": "The documented comparator distinguishes integer 1 from 2. Framework contract only."
+      },
+      "judgment": null,
+      "runtime_evidence": null,
+      "miss_risks": [
+        "conservative_under_credit"
+      ]
+    },
+    {
+      "id": "interface-dispatch",
+      "base_tree_sha256": "87a6097777381b4fc8f86271a6923426253ca07e997dd320ae0b8656dd66684c",
+      "head_tree_sha256": "600f9635fa93519895e9d218a9e6298ff39e04045628bc0d18464105c95170cb",
+      "diff_sha256": "45a0e168208587db22e6407f10e41700bdf776eeb90e562fbc45d01cdb232f30",
+      "changed_path": "subject.go",
+      "owner": "go:example.invalid/interface-dispatch/.::seed::Impl.Value",
+      "probe": "return_value",
+      "base_span": {
+        "text": "return 1",
+        "bytes": [
+          97,
+          105
+        ],
+        "line": 5,
+        "columns": [
+          26,
+          34
+        ]
+      },
+      "head_span": {
+        "text": "return 2",
+        "bytes": [
+          97,
+          105
+        ],
+        "line": 5,
+        "columns": [
+          26,
+          34
+        ]
+      },
+      "test": "go:example.invalid/interface-dispatch/.::seed::TestControl",
+      "subtest": null,
+      "table_row": null,
+      "helper": null,
+      "cgo_enabled": false,
+      "expected_direction": "should_limit",
+      "expected_class": "limited",
+      "limitation": "go_interface_dispatch",
+      "evidence": {
+        "relation": "Read calls Getter.Value",
+        "activation": "Test invokes Read",
+        "propagation": "Static join stops at interface dispatch",
+        "observation": "Return of Read compared with 1",
+        "discrimination": "The preview cannot credit the indirect call as exact."
+      },
+      "judgment": null,
+      "runtime_evidence": null,
+      "miss_risks": [
+        "false_actionable",
+        "false_exposed"
+      ]
+    },
+    {
+      "id": "opaque-helper",
+      "base_tree_sha256": "9d843796c6ca49b3265e84abb10472b091d32e57857e442dad242bf096743e21",
+      "head_tree_sha256": "742877d087e7babca96c0757aefc4143cf924c30272b7857d1847596b9ff3acd",
+      "diff_sha256": "cee7cbd494f3ca07d0acaeb553c000841f6d7fe448187b2bc39e22eeb7faa0bc",
+      "changed_path": "subject.go",
+      "owner": "go:example.invalid/opaque-helper/.::seed::Value",
+      "probe": "return_value",
+      "base_span": {
+        "text": "1",
+        "bytes": [
+          40,
+          41
+        ],
+        "line": 3,
+        "columns": [
+          26,
+          27
+        ]
+      },
+      "head_span": {
+        "text": "2",
+        "bytes": [
+          40,
+          41
+        ],
+        "line": 3,
+        "columns": [
+          26,
+          27
+        ]
+      },
+      "test": "go:example.invalid/opaque-helper/.::seed::TestControl",
+      "subtest": null,
+      "table_row": null,
+      "helper": "check",
+      "cgo_enabled": false,
+      "expected_direction": "should_limit",
+      "expected_class": "limited",
+      "limitation": "opaque_custom_assertion_helper",
+      "evidence": {
+        "relation": "Value passed to check",
+        "activation": "Helper called",
+        "propagation": "Result passed to custom assertion",
+        "observation": "Failure lives in custom helper",
+        "discrimination": "An opaque helper earns no exact oracle credit."
+      },
+      "judgment": null,
+      "runtime_evidence": null,
+      "miss_risks": [
+        "false_actionable",
+        "false_exposed"
+      ]
+    },
+    {
+      "id": "partial-source",
+      "base_tree_sha256": "f15fdee9d78200cf28e1090366d436055102252bbc090738c8b9e53c03d29307",
+      "head_tree_sha256": "b388005a94e92fdbe7e0a338b2ff7dabbca8e8bf92f1733ae73672c0b5904d30",
+      "diff_sha256": "e0d4ceb8a00d533461ce933f781ad289df9757585c838ec95d65ca5422e0496a",
+      "changed_path": "subject.go",
+      "owner": "go:example.invalid/partial-source/.::seed::Value",
+      "probe": "return_value",
+      "base_span": {
+        "text": "1",
+        "bytes": [
+          40,
+          41
+        ],
+        "line": 3,
+        "columns": [
+          26,
+          27
+        ]
+      },
+      "head_span": {
+        "text": "2",
+        "bytes": [
+          40,
+          41
+        ],
+        "line": 3,
+        "columns": [
+          26,
+          27
+        ]
+      },
+      "test": "go:example.invalid/partial-source/.::seed::TestControl",
+      "subtest": null,
+      "table_row": null,
+      "helper": null,
+      "cgo_enabled": false,
+      "expected_direction": "should_limit",
+      "expected_class": "limited",
+      "limitation": "unsupported_syntax",
+      "evidence": {
+        "relation": "Test names Value",
+        "activation": "Incomplete function body",
+        "propagation": "Parse incomplete",
+        "observation": "Assertion in a separate file",
+        "discrimination": "A partial parse cannot establish complete exposure."
+      },
+      "judgment": null,
+      "runtime_evidence": null,
+      "miss_risks": [
+        "false_actionable",
+        "false_exposed"
+      ]
+    },
+    {
+      "id": "policy-threshold",
+      "base_tree_sha256": "90b2d9cf74a699c09d9f1213f2a1d2e3448e6c691a6f96b1b1226a952d296389",
+      "head_tree_sha256": "fdcf5ee03d584f28fdb8aa771a2c0aef8a7f076ef6e6452a7a70435ab5499fb7",
+      "diff_sha256": "6cb9b156d5936ad276225926c2bc34abc04a6f50428e4c4db8c23b09d657e232",
+      "changed_path": "subject.go",
+      "owner": "go:example.invalid/policy-threshold/.::seed::Discount",
+      "probe": "predicate",
+      "base_span": {
+        "text": "total >= 100",
+        "bytes": [
+          49,
+          61
+        ],
+        "line": 4,
+        "columns": [
+          4,
+          16
+        ]
+      },
+      "head_span": {
+        "text": "total > 100",
+        "bytes": [
+          49,
+          60
+        ],
+        "line": 4,
+        "columns": [
+          4,
+          15
+        ]
+      },
+      "test": "go:example.invalid/policy-threshold/.::seed::TestControl",
+      "subtest": null,
+      "table_row": null,
+      "helper": null,
+      "cgo_enabled": false,
+      "expected_direction": "should_gap",
+      "expected_class": "missing_discriminator",
+      "limitation": null,
+      "evidence": {
+        "relation": "Direct Discount calls",
+        "activation": "Inputs 99 and 101",
+        "propagation": "Branches return 10 or 0",
+        "observation": "Both return values checked",
+        "discrimination": "At 100 the original returns 10 and the edit returns 0. Neither test input separates them."
+      },
+      "judgment": null,
+      "runtime_evidence": null,
+      "miss_risks": [
+        "false_exposed"
+      ]
+    },
+    {
+      "id": "sibling-switch-row",
+      "base_tree_sha256": "a0dd504d74cf85a94696db75ac61e9e03f7233cb30367e78231e4a84733d13f3",
+      "head_tree_sha256": "3db36e3a70bc5fd2c75d018fad0b38b2fb91a467819445e0e80ee1ceea09b8ce",
+      "diff_sha256": "7837a0ca4e26be9e994dc74d188d7044fe1082dc45b0057abaf6b6266026446d",
+      "changed_path": "subject.go",
+      "owner": "go:example.invalid/sibling-switch-row/.::seed::Choose",
+      "probe": "return_value",
+      "base_span": {
+        "text": "return 7",
+        "bytes": [
+          59,
+          67
+        ],
+        "line": 4,
+        "columns": [
+          20,
+          28
+        ]
+      },
+      "head_span": {
+        "text": "return 8",
+        "bytes": [
+          59,
+          67
+        ],
+        "line": 4,
+        "columns": [
+          20,
+          28
+        ]
+      },
+      "test": "go:example.invalid/sibling-switch-row/.::seed::TestControl",
+      "subtest": null,
+      "table_row": "row=2",
+      "helper": null,
+      "cgo_enabled": false,
+      "expected_direction": "should_gap",
+      "expected_class": "missing_activation",
+      "limitation": null,
+      "evidence": {
+        "relation": "Direct Choose call",
+        "activation": "Only row 2 selects default",
+        "propagation": "Changed case 1 never returns to test",
+        "observation": "Default value checked",
+        "discrimination": "Input 1 would distinguish 7 from 8."
+      },
+      "judgment": null,
+      "runtime_evidence": null,
+      "miss_risks": [
+        "false_exposed"
+      ]
+    },
+    {
+      "id": "testify",
+      "base_tree_sha256": "86c195432cb60f39a48910b0c2ee7c8fc9dbe078723b773a70491a8987dbcc57",
+      "head_tree_sha256": "771482b1256aa2ec0fba020843492464ac4d9dd03560040d781a3d8d646bbdf2",
+      "diff_sha256": "cee7cbd494f3ca07d0acaeb553c000841f6d7fe448187b2bc39e22eeb7faa0bc",
+      "changed_path": "subject.go",
+      "owner": "go:example.invalid/testify/.::seed::Value",
+      "probe": "return_value",
+      "base_span": {
+        "text": "1",
+        "bytes": [
+          40,
+          41
+        ],
+        "line": 3,
+        "columns": [
+          26,
+          27
+        ]
+      },
+      "head_span": {
+        "text": "2",
+        "bytes": [
+          40,
+          41
+        ],
+        "line": 3,
+        "columns": [
+          26,
+          27
+        ]
+      },
+      "test": "go:example.invalid/testify/.::seed::TestControl",
+      "subtest": null,
+      "table_row": null,
+      "helper": null,
+      "cgo_enabled": false,
+      "expected_direction": "should_stay_quiet",
+      "expected_class": "exact_exposure",
+      "limitation": null,
+      "evidence": {
+        "relation": "Direct Value call",
+        "activation": "Test invokes comparison",
+        "propagation": "Return value passed to imported comparator",
+        "observation": "Literal expected value and failure on difference",
+        "discrimination": "The documented comparator distinguishes integer 1 from 2. Framework contract only."
+      },
+      "judgment": null,
+      "runtime_evidence": null,
+      "miss_risks": [
+        "conservative_under_credit"
+      ]
+    },
+    {
+      "id": "wrong-owner",
+      "base_tree_sha256": "e16a4c18dc022bc6d6c25e7eb7de59d292d01e5569d782f018b54eaa08e11664",
+      "head_tree_sha256": "9ed82f15ce34ac602418f5d3e9f1ee49d812c45f91d207eb63867a878ed03503",
+      "diff_sha256": "ff16495d4087fcdd1581c350c30509fdf1caf70dba62afec1c9ce43cfd3d8a1b",
+      "changed_path": "subject.go",
+      "owner": "go:example.invalid/wrong-owner/.::seed::Left.Value",
+      "probe": "return_value",
+      "base_span": {
+        "text": "return 1",
+        "bytes": [
+          79,
+          87
+        ],
+        "line": 5,
+        "columns": [
+          26,
+          34
+        ]
+      },
+      "head_span": {
+        "text": "return 2",
+        "bytes": [
+          79,
+          87
+        ],
+        "line": 5,
+        "columns": [
+          26,
+          34
+        ]
+      },
+      "test": "go:example.invalid/wrong-owner/.::seed::TestControl",
+      "subtest": null,
+      "table_row": null,
+      "helper": null,
+      "cgo_enabled": false,
+      "expected_direction": "should_gap",
+      "expected_class": "missing_relation",
+      "limitation": null,
+      "evidence": {
+        "relation": "Only Right.Value is called",
+        "activation": "Left.Value never selected",
+        "propagation": "No changed return reaches this test",
+        "observation": "Checks Right.Value",
+        "discrimination": "Editing Left cannot change the asserted value."
+      },
+      "judgment": null,
+      "runtime_evidence": null,
+      "miss_risks": [
+        "false_exposed"
+      ]
+    }
+  ]
+}

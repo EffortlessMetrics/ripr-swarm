@@ -301,12 +301,10 @@ There is no third outcome.
 
 ## 2. Where the flip is implemented
 
-`crates/ripr/src/output/preview_actionability.rs` currently hardcodes
-`repair_packet_ready: false` at line 63. PR 7 replaces that literal with a
-computed value driven by §1:
+`crates/ripr/src/output/preview_actionability.rs` computes readiness from
+the projected record. The TypeScript branch uses the shared validator.
 
 ```rust
-// preview_actionability.rs (PR 7)
 let packet = typescript_gap_record_for(finding); // §3 projection, returns Option<GapRecord>
 let repair_packet_ready = packet
     .as_ref()
@@ -714,23 +712,18 @@ output: repair_packet_ready: false
 
 ## Test Mapping
 
-The §7.4 validator-parity tests live in:
-
-```text
-crates/ripr/src/output/typescript_packet_projection.rs::tests::
-  validator_parity_complete_finding_passes_shared_validator
-  validator_parity_missing_verify_command_returns_none
-  validator_parity_missing_oracle_expected_returns_none
-  validator_parity_dynamic_oracle_returns_none
-  validator_parity_wrong_category_returns_none
-  validator_parity_no_related_tests_returns_none
-  validator_parity_no_missing_discriminators_returns_none
-  validator_parity_cross_language_bridge_returns_none
-  canonical_gap_id_derives_from_finding_id
-  canonical_gap_id_normalizes_backslashes
-  projected_receipt_command_is_canonical_receipt_write
-  must_not_change_includes_preview_clause_via_shared_function
-```
+- `crates/ripr/src/output/typescript_packet_projection/tests.rs::validator_parity_complete_finding_passes_shared_validator`
+- `crates/ripr/src/output/typescript_packet_projection/tests.rs::validator_parity_missing_verify_command_returns_none`
+- `crates/ripr/src/output/typescript_packet_projection/tests.rs::validator_parity_missing_oracle_expected_returns_none`
+- `crates/ripr/src/output/typescript_packet_projection/tests.rs::validator_parity_dynamic_oracle_returns_none`
+- `crates/ripr/src/output/typescript_packet_projection/tests.rs::validator_parity_wrong_category_returns_none`
+- `crates/ripr/src/output/typescript_packet_projection/tests.rs::validator_parity_no_related_tests_returns_none`
+- `crates/ripr/src/output/typescript_packet_projection/tests.rs::validator_parity_no_missing_discriminators_returns_none`
+- `crates/ripr/src/output/typescript_packet_projection/tests.rs::validator_parity_cross_language_bridge_returns_none`
+- `crates/ripr/src/output/typescript_packet_projection/tests.rs::canonical_gap_id_derives_from_finding_id`
+- `crates/ripr/src/output/typescript_packet_projection/tests.rs::canonical_gap_id_normalizes_backslashes`
+- `crates/ripr/src/output/typescript_packet_projection/tests.rs::projected_receipt_command_is_canonical_receipt_write`
+- `crates/ripr/src/output/typescript_packet_projection/tests.rs::must_not_change_includes_preview_clause_via_shared_function`
 
 The eight fixtures serve as behavioral integration tests:
 
@@ -758,7 +751,7 @@ xtask/src/main.rs::repair_packet_authority_guard_tests::*
 
 ## Implementation Mapping
 
-The implementation adds two modules and modifies one:
+The projection and its consumers share the packet validator.
 
 ```text
 NEW  crates/ripr/src/output/typescript_packet_projection.rs
@@ -766,7 +759,7 @@ NEW  crates/ripr/src/output/typescript_packet_projection.rs
       canonical_gap_id, receipt_command, route_kind mapping)
 
 MOD  crates/ripr/src/output/preview_actionability.rs
-     (replaces hardcoded false at line 63 with computed repair_packet_ready
+     (uses computed repair_packet_ready
       via typescript_gap_record_for + validate_agent_gap_record_packet)
 
 MOD  crates/ripr/src/output/mod.rs
@@ -791,7 +784,7 @@ MOD  crates/ripr/src/lsp/gap_artifacts.rs
      (single actionable-packet render-field contract:
       require_actionable_packet_render_fields, called by the ingest boundary)
 
-MOD  crates/ripr/src/lsp/backend.rs
+MOD  crates/ripr/src/lsp/backend/command_handler.rs
      (command-time repair-packet renderer calls the shared render-field
       contract instead of re-walking packet fields)
 

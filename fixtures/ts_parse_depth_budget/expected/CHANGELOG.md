@@ -608,3 +608,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_parse_depth_budget (51)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral no-related-test reason; projects on mocha/node:test are not told Jest/Vitest (#18348)
+
+Command:
+`cargo xtask goldens bless ts_parse_depth_budget --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

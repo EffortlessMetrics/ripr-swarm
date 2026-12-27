@@ -1,0 +1,46 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/rust_unwrap_tail_exact_return_exposed/input
+
+Summary: 1 changed behavior(s) checked: 1 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+
+INFO ./src/lib.rs:6
+  id: probe:src_lib.rs:return_value:b1a7287a
+
+Changed
+  before: from_usize(current + 1).unwrap()
+  after:  from_usize(current + 2).unwrap()
+
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  src/lib.rs::increment
+  gap id (for scripts): gap:rust:src/lib.rs:increment:return_value:return_value:from_usize_current+2_.unwrap
+
+Static exposure
+  exposed (info, confidence 1.00)
+
+Evidence
+  - reach yes: Related tests appear to reach increment: test_up
+  - infection yes: Reachable tests can plausibly activate this changed behavior
+  - propagation yes: Complete propagation witness reaches returned value: from_usize(current + 2).unwrap()
+  - observation yes: A related test observes a value or effect near the changed behavior
+  - discriminator yes: Strong oracle found: exact value or pattern assertion
+  - local flow reaches returned value: from_usize(current + 2).unwrap() (line 6)
+  - related test src/lib.rs:12 test_up uses strong exact value oracle: assert_eq!(super::increment(3), 5);
+  - source assertion argument value 5 at line 13
+  - source function argument value current = 3 at line 13
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/rust_unwrap_tail_exact_return_exposed/input --diff <cwd>/fixtures/rust_unwrap_tail_exact_return_exposed/diff.patch --mode fast probe:src_lib.rs:return_value:b1a7287a
+  ripr context --root <cwd>/fixtures/rust_unwrap_tail_exact_return_exposed/input --diff <cwd>/fixtures/rust_unwrap_tail_exact_return_exposed/diff.patch --mode fast --at probe:src_lib.rs:return_value:b1a7287a

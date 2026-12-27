@@ -1,0 +1,6 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/inline_require_tests.rs::wrapper_arguments_can_replace_the_inline_loader",
+  "crates/ripr/src/analysis/language/typescript/inline_require_tests.rs::ordinary_functions_have_their_own_arguments",
+]

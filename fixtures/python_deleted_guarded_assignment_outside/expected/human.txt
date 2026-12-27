@@ -11,8 +11,8 @@ Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file(s), 1 changed line(s), 0 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
 
 Start here:
-  State: every finding left is on removed code, which is never an edit target
-  Safe next action: the diff removes code, and removed code is never an edit target, so nothing is selected for repair; static evidence on the removed code: 1 partly noticed. Rerun with --format human-full for the evidence on each removed line
+  State: every finding left is on removed code, so ripr suggests no new test
+  Safe next action: the diff removes code, so ripr suggests no new test; still check the removal: a test that appears to check removed behavior may need updating, and removed behavior no test checks deserves a manual look. Static evidence on the removed code: 1 partly noticed. Rerun with --format human-full for the evidence on each removed line
   Removed code (static evidence on the old lines, not a test result):
     - src/cart.py (old line 4) `result = total - 50` (kind: predicate): linked to a test, with only weak evidence of a check
 

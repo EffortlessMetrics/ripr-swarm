@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::probes"))]
 use super::{condition_of_single_head, old_condition_for_edit, same_leading_identifier};
 
 /// The pairing needs both lines: the new line's one head must hold

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 use super::{bracket_assigns_member_named, replacement_call_names_member};
 
 #[test]

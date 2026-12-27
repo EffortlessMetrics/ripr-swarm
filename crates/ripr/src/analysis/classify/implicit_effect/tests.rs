@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::implicit_effect"))]
 use super::*;
 use crate::analysis::facts::OracleFact;
 use crate::analysis::rust_index::{RustIndex, summarize_file};
@@ -26,7 +27,7 @@ fn workspace_expansion_scan_is_once_per_immutable_run() {
     for source in [
         "impl Drop for Elsewhere { fn drop(&mut self) {} }",
         "use std::ops::Drop as Destructor; impl Destructor for Elsewhere { fn drop(&mut self) {} }",
-        "macro_rules! hidden { () => {} }",
+        "macro_rules! hidden { () => {} } hidden!{}",
         "fn broken( {",
     ] {
         let path = PathBuf::from("src/unknown.rs");
@@ -119,7 +120,7 @@ fn drop_owner_admission_needs_a_complete_scan_and_one_impl() {
     );
     assert!(!admitted(&[guard, "type Held = Guard;"]), "alias");
     assert!(
-        !admitted(&[guard, "macro_rules! extra { () => {} }"]),
+        !admitted(&[guard, "macro_rules! extra { () => {} } extra!{}"]),
         "item macro"
     );
     assert!(
@@ -299,7 +300,7 @@ fn hidden_destructor_or_expansion_vetoes_the_proof() -> Result<(), String> {
     for extra in [
         "impl Drop for Counter { fn drop(&mut self) {} }",
         "impl std::ops::Drop for Counter { fn drop(&mut self) {} }",
-        "macro_rules! hidden { () => {} }",
+        "macro_rules! assert_eq { ($($t:tt)*) => {} }",
         "hidden_item!{}",
         "impl Custom for Counter {}",
         "type Alias = Counter;",
@@ -668,7 +669,16 @@ fn expansion_surface_scan_vetoes_unknown_forms() {
         "extern crate other as core;",
         "use std;",
         "use core;",
-        "macro_rules! m { () => {} }",
+        "macro_rules! vec { () => {} }",
+        "macro_rules! r#vec { () => {} }",
+        "macro_rules! assert_eq { ($($t:tt)*) => {} }",
+        "fn f() { assert!(m!()); }",
+        "fn f() { assert!(other::m!()); }",
+        "fn f() { assert!(other::vec![1].is_empty()); }",
+        "fn f() { assert_eq!(vec![m![]], vec![]); }",
+        "#[macro_use] extern crate other;",
+        "mod a { #[macro_use] mod m; }",
+        "#[macro_use] fn f() {}",
         "impl Drop for S { fn drop(&mut self) {} }",
         "impl other::Drop for S { fn drop(&mut self) {} }",
         "fn broken( {",
@@ -684,10 +694,22 @@ fn expansion_surface_scan_vetoes_unknown_forms() {
     assert!(renamed.excluded_receivers.contains("Counter"));
     assert!(renamed.excluded_receivers.contains("Summed"));
     // One vetoing source anywhere in the workspace vetoes every receiver.
-    assert!(!bounded(&[
-        "struct Counter;",
-        "macro_rules! m { () => {} }"
-    ]));
+    assert!(!bounded(&["struct Counter;", "fn f() { custom!(); }"]));
+    // #9407: a `macro_rules!` definition expands only where it is invoked,
+    // and every invocation passes the call check, so a definition whose name
+    // shadows no allowlisted macro, made visible by a top-level
+    // `#[macro_use] mod`, leaves the surface bounded.
+    for source in [
+        "macro_rules! m { () => {} }",
+        "#[macro_use] mod m;",
+        "#[macro_use] mod m { macro_rules! twice { ($e:expr) => { $e; $e } } }",
+        "fn f() { assert!(matches!(Some(1), Some(_))); assert_eq!(vec![1], vec![1]); }",
+        "fn f() { assert!(a != b); }",
+        "fn f() { assert_eq!(V { xs: vec![1] }, V { xs: vec![1] }); }",
+        "fn f() { assert!(!(a && b)); assert!(x && !(y)); assert_eq!(!(a), b); assert!(![a][0]); }",
+    ] {
+        assert!(bounded(&["struct Counter;", source]), "{source}");
+    }
 }
 
 #[test]

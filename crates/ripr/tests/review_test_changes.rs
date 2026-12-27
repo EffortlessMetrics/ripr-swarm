@@ -13,6 +13,18 @@ const PRODUCTION: &str = "pub fn price(points: u32) -> u32 {\n    if points > 10
 const TEST: &str = "#[test]\nfn above_threshold() {\n    assert_eq!(price(11), 20);\n    assert_eq!(price(20), 20);\n}\n";
 const SECOND_TEST: &str = "#[test]\nfn still_above() {\n    assert_eq!(price(12), 20);\n}\n";
 
+/// #18636: the else-branch value at line 5 that no fixture call enters is
+/// named in the review warnings as activation unknown.
+fn else_branch_named_activation_unknown(report: &Value) -> bool {
+    report["warnings"].as_array().is_some_and(|warnings| {
+        warnings.iter().any(|warning| {
+            warning["message"]
+                .as_str()
+                .is_some_and(|message| message.contains(".rs:5 is activation_unknown"))
+        })
+    })
+}
+
 struct Fixture(PathBuf);
 
 impl Fixture {
@@ -171,11 +183,11 @@ fn review_comments_discloses_removed_and_inline_test_edits()
         assert_resolved_test_attribution(&report)?;
         let comments = report["comments"].as_array().ok_or("missing comments")?;
         // #14392 makes the else-branch value its own `return_value` seam. The
-        // fixture's calls all take the `points >= 10` branch, so #14496 grades
-        // that seam weak and it is retained as a second, non-actionable card
-        // after the predicate gap.
-        if comments.len() != 2 {
-            return Err(format!("fixture must reach the predicate gap and the branch-local return gap: inline={inline}, edit={edit}: {report}").into());
+        // fixture's calls all take the `points >= 10` branch, so #18636 reads
+        // that seam's activation as unknown and the review names it as a
+        // warning instead of a second card.
+        if comments.len() != 1 {
+            return Err(format!("fixture must reach the predicate gap as the only card: inline={inline}, edit={edit}: {report}").into());
         }
         let card = comments.first().ok_or("missing recommendation")?;
         let near_test = if edit == "whole_test_delete" {
@@ -201,14 +213,9 @@ fn review_comments_discloses_removed_and_inline_test_edits()
                 report["summary"]["unchanged_tests"]
             ));
         }
-        let branch_local = comments.get(1).ok_or("missing branch-local card")?;
-        if branch_local["kind"] != "return_value"
-            || branch_local["gap_state"] != "unknown"
-            || branch_local["seam"]["expression"] != "10"
-            || branch_local["seam"]["line"] != 5
-        {
+        if !else_branch_named_activation_unknown(&report) {
             return Err(format!(
-                "the unreached else-branch value must be the retained second card: inline={inline}, edit={edit}: {report}"
+                "the unentered else-branch value must be named as activation unknown: inline={inline}, edit={edit}: {report}"
             )
             .into());
         }
@@ -266,9 +273,9 @@ fn review_comments_preserves_unchanged_tests_for_test_named_production()
             "legacy placement is unchanged"
         );
         // #14392 makes the else-branch value its own `return_value` seam; the
-        // calls never take that branch, so #14496 grades it weak and it is
-        // retained beside the predicate gap.
-        assert_eq!(report["summary"]["summary_only"], 2, "{report}");
+        // calls never take that branch, so #18636 reads its activation as
+        // unknown and the review names it as a warning instead of a card.
+        assert_eq!(report["summary"]["summary_only"], 1, "{report}");
         let cards = report["summary_only"]
             .as_array()
             .ok_or("missing summary_only")?;
@@ -276,11 +283,10 @@ fn review_comments_preserves_unchanged_tests_for_test_named_production()
         assert_eq!(card["kind"], "predicate_boundary");
         assert_eq!(card["grip_class"], "weakly_gripped");
         assert_eq!(card["suggested_test"]["near_test"], "above_threshold");
-        let branch_local = cards.get(1).ok_or("missing branch-local card")?;
-        assert_eq!(branch_local["kind"], "return_value", "{report}");
-        assert_eq!(branch_local["gap_state"], "unknown", "{report}");
-        assert_eq!(branch_local["seam"]["expression"], "10", "{report}");
-        assert_eq!(branch_local["seam"]["line"], 5, "{report}");
+        assert!(
+            else_branch_named_activation_unknown(&report),
+            "the unentered else-branch value is named as activation unknown: {report}"
+        );
         if report["summary"]["unchanged_tests"] != true {
             failures.push(format!(
                 "inline={inline}: expected unchanged tests: {report}"
@@ -353,12 +359,16 @@ fn review_comments_marks_whole_file_deletions_unresolved() -> Result<(), Box<dyn
         );
         let comments = report["comments"].as_array().ok_or("missing comments")?;
         // #14392 makes the else-branch value its own `return_value` seam; the
-        // calls never take that branch, so #14496 grades it weak and it is
-        // retained behind the predicate gap.
+        // calls never take that branch, so #18636 reads its activation as
+        // unknown and the review names it as a warning instead of a card.
         assert_eq!(
             comments.len(),
-            2,
-            "retain the recommendation and the branch-local gap: {report}"
+            1,
+            "retain the recommendation; the branch-local seam is not a card: {report}"
+        );
+        assert!(
+            else_branch_named_activation_unknown(&report),
+            "the unentered branch value is named as activation unknown: {report}"
         );
         let card = comments.first().ok_or("missing retained recommendation")?;
         assert_eq!(card["kind"], "predicate_boundary");
@@ -374,11 +384,6 @@ fn review_comments_marks_whole_file_deletions_unresolved() -> Result<(), Box<dyn
         assert_eq!(card["placement"]["path"], "src/lib.rs");
         assert_eq!(card["placement"]["side"], "RIGHT");
         assert_eq!(card["placement"]["line"], 2);
-        let branch_local = comments.get(1).ok_or("missing branch-local card")?;
-        assert_eq!(branch_local["kind"], "return_value", "{report}");
-        assert_eq!(branch_local["gap_state"], "unknown", "{report}");
-        assert_eq!(branch_local["seam"]["expression"], "10", "{report}");
-        assert_eq!(branch_local["seam"]["line"], 5, "{report}");
         assert_eq!(report["summary"]["suppressed"], 0);
         assert_eq!(report["status"], "advisory");
         assert_eq!(report["analysis_scope"]["downstream_consumable"], true);

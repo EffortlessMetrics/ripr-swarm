@@ -1,0 +1,13 @@
+# Registers the wrapped-compare later-assertion fix (#19658 item 1) under RIPR-SPEC-0228.
+[[extend]]
+id = "RIPR-SPEC-0228"
+code = [
+  "crates/ripr/src/analysis/classify/reveal.rs",
+]
+fixtures = [
+  "fixtures/rust_field_collection_wrapped_helper",
+]
+tests = [
+  "crates/ripr/src/analysis/classify/reveal/tests.rs::a_wrapped_comparison_before_a_later_assertion_is_withheld",
+  "crates/ripr/src/analysis/classify/reveal/tests.rs::macro_arguments_and_literal_indexes_are_read_in_place",
+]

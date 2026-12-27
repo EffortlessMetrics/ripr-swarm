@@ -807,7 +807,7 @@ enum ArtifactState {
 }
 
 fn artifact_state(spec: &ArtifactSpec) -> ArtifactState {
-    if !spec.path.exists() {
+    if !crate::bounded_input::repository_artifact_leaf_is_regular_file(&spec.path) {
         return ArtifactState::Missing;
     }
     if spec.kind != "json" {
@@ -821,7 +821,7 @@ fn artifact_state(spec: &ArtifactSpec) -> ArtifactState {
 /// directory, so every malformed path reports the same actionable reason:
 /// unreadable, invalid JSON, or valid JSON that is not an object.
 fn classify_json_file(path: &Path) -> ArtifactState {
-    match std::fs::read_to_string(path) {
+    match crate::bounded_input::read_repository_artifact(path) {
         Ok(text) => match serde_json::from_str::<Value>(&text) {
             Ok(Value::Object(_)) => ArtifactState::Available,
             Ok(_) => ArtifactState::Malformed("valid JSON but not a JSON object".to_string()),
@@ -1069,7 +1069,7 @@ fn first_action_is_stale(path: &Path) -> bool {
 
 fn read_json_status(spec: &ArtifactSpec) -> Option<String> {
     let path = spec.json_path.as_ref()?;
-    let text = std::fs::read_to_string(path).ok()?;
+    let text = crate::bounded_input::read_repository_artifact(path).ok()?;
     let value: Value = serde_json::from_str(&text).ok()?;
     value
         .get("decision")
@@ -1079,7 +1079,7 @@ fn read_json_status(spec: &ArtifactSpec) -> Option<String> {
 }
 
 fn read_markdown_status(path: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(path).ok()?;
+    let text = crate::bounded_input::read_repository_artifact(path).ok()?;
     for line in text.lines() {
         let Some(status) = line.strip_prefix("Status:") else {
             continue;

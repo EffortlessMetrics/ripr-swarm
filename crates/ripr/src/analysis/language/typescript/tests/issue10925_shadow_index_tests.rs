@@ -37,6 +37,8 @@ const BODIES: &[&str] = &[
     "it('j', () => {\n  const information = 1;\n  const priced = 2;\n  const catchy = 3;\n  function forward(fortune) {}\n  price + info + format + catch1 + forwardX;\n});",
     // Function declarations and class-like noise.
     "it('k', () => {\n  function price(a) { return a; }\n  async function fetchIt() {}\n  const run = async function () {};\n  price(1); fetchIt(); run();\n});",
+    // A spread operand is a use; a property of the same spelling is not.
+    "it('l', () => {\n  const total = [1];\n  use([...total], ... cost(2), x.owner, x?.a);\n  { const cost = 1; }\n});",
     // Empty and degenerate bodies.
     "",
     "{",
@@ -134,6 +136,8 @@ const SHAPES: &[&str] = &[
     "/* a\n b */ const @@ = 1;\n@@;",
     "const '@@\nconst @@ = 2;\n@@;",
     "call((@@) => 1);\ncall(@@)(x => x);",
+    "call((@@=>@@)(other));\ncall(@@  => @@);",
+    "call(@@/* gap */=> @@);\nconst f = (): typeof @@=> 0;",
     "if (a) {\n  for (const @@ of xs) { @@; }\n}\n@@;",
 ];
 

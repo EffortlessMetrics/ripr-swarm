@@ -1,0 +1,12 @@
+# An error-path repair skips a test whose expected exception class cannot catch the changed raise (#19813).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/related_tests/verify_command_tests.rs::error_path_repair_skips_a_test_whose_expected_class_cannot_catch_the_raise",
+  "crates/ripr/src/analysis/language/python/related_tests/verify_command_tests.rs::error_path_repair_has_no_placement_when_no_exception_test_can_catch",
+  "crates/ripr/src/analysis/language/python/related_tests/verify_command_tests.rs::a_rebound_expected_class_name_may_still_catch_the_raise",
+  "crates/ripr/src/analysis/language/python/exception_variant_tests.rs::raised_builtin_chain_reads_only_an_untouched_builtin_raise",
+]
+fixtures = [
+  "fixtures/python_error_message_repair_skips_uncatchable_class_test",
+]

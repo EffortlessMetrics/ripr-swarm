@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::probes"))]
 //! #14760: a line that only applies an identifier rename the same diff
 //! proves at the declaration seeds no probe; every unproven rename stays
 //! probed.
@@ -183,7 +184,7 @@ fn renaming_an_entry_point_is_never_proven() -> Result<(), String> {
         };
         let old = format!("fn {from}() {{\n    work();\n}}\n");
         let new = "fn run() {\n    work();\n}\n";
-        Ok(rename_only_lines(changed, new, &old)
+        Ok(rename_only_lines(changed, new, &old, &|_| false)
             .added
             .into_iter()
             .collect())

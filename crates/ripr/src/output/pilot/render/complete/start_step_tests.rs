@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::{is_outside_root, merged_commit_files};
 
 /// #16381: a held inline target joins the premise files once, after

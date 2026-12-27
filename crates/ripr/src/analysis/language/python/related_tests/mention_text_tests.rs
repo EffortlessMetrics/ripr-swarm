@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::super::owners_tests::{extract_owners, extract_tests};
 use super::{
     RelatedCandidateMemo, related_test_candidates, test_mention_text, test_text_mentions,

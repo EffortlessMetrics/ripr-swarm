@@ -1,5 +1,7 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::diff"))]
 use super::{expand_copy_destinations, expand_within, whole_file_as_added};
 use crate::analysis::diff::{ChangedFile, parse_unified_diff_with_metadata};
+use crate::diff_scope_guard::DiffScopeOversized;
 use std::path::PathBuf;
 
 fn unique_temp_dir(label: &str) -> Result<PathBuf, String> {
@@ -194,10 +196,12 @@ fn the_changed_line_ceiling_stops_the_first_copy_past_it() -> Result<(), String>
         &root,
         4,
     );
-    assert!(
+    assert_eq!(
         refusal
             .as_ref()
-            .is_err_and(|message| message.starts_with("diff_scope_oversized: at least 5 ")),
+            .err()
+            .and_then(|error| error.diff_scope_oversized()),
+        Some(&DiffScopeOversized::copied_at_least_changed_lines(4, 5)),
         "{refusal:?}"
     );
     assert_eq!(
@@ -221,4 +225,42 @@ fn whole_file_lines_are_numbered_from_one_without_endings() {
     assert_eq!(seen, vec![(1, 1, "a"), (2, 2, ""), (3, 3, "b")]);
     assert!(whole_file_as_added("", usize::MAX).is_empty());
     assert_eq!(whole_file_as_added("a\nb\nc\n", 2).len(), 2);
+}
+
+/// Only the copied file is new code. A file edited in the same diff keeps
+/// its own changed lines, whatever else it holds on disk.
+#[test]
+fn an_edited_file_beside_a_copy_keeps_its_own_lines() -> Result<(), String> {
+    let root = unique_temp_dir("beside")?;
+    write(root.join("src/fee.rs"), SOURCE)?;
+    write(root.join("src/lib.rs"), SOURCE)?;
+    let edit = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2 +2 @@\n-    amount - 1\n+    amount + 1\n";
+    let copy = "diff --git a/src/price.rs b/src/fee.rs\nsimilarity index 100%\ncopy from src/price.rs\ncopy to src/fee.rs\n";
+    let mut parsed = parse_unified_diff_with_metadata(&format!("{copy}{edit}"));
+    let expanded = expand_copy_destinations(
+        &mut parsed.changed_files,
+        &parsed.copy_destination_paths,
+        &root,
+    )?;
+    std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+    assert!(expanded);
+    let sizes: Vec<_> = parsed
+        .changed_files
+        .iter()
+        .map(|file| {
+            (
+                file.path.clone(),
+                file.added_lines.len(),
+                file.removed_lines.len(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        sizes,
+        [
+            (PathBuf::from("src/fee.rs"), 3, 0),
+            (PathBuf::from("src/lib.rs"), 1, 1),
+        ]
+    );
+    Ok(())
 }

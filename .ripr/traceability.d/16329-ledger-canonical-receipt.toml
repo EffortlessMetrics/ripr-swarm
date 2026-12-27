@@ -1,0 +1,15 @@
+# Rust ledger rows print and type the canonical receipt writer; workflow
+# receipts get the review-summary route only when it reads them (#16329).
+[[extend]]
+id = "RIPR-SPEC-0079"
+tests = [
+  "crates/ripr/tests/cli_smoke.rs::agent_receipt_requires_workflow_inputs_smoke",
+  "crates/ripr/tests/cli_smoke.rs::agent_receipt_writes_one_seam_handoff_json",
+  "crates/ripr/tests/receipt_ledger_round_trip.rs::rust_ledger_receipt_command_writes_a_receipt_the_ledger_check_accepts",
+  "crates/ripr/src/output/gap_decision_ledger/tests.rs::repo_exposure_typed_receipt_route_is_the_canonical_writer",
+  "crates/ripr/src/output/agent_receipt/tests.rs::workflow_receipt_recognition_follows_producer_shape",
+]
+code = [
+  "crates/ripr/src/output/gap_decision_ledger.rs",
+  "crates/ripr/src/output/agent_receipt.rs",
+]

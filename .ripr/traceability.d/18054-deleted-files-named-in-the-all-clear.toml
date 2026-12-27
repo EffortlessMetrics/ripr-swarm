@@ -1,0 +1,10 @@
+# Registers the #18054 stdout deletion disclosure under RIPR-SPEC-0083: the
+# all-clear beside other changes names the deleted files, and a deletion-only
+# github warning names the deletion instead of the diff format.
+[[extend]]
+id = "RIPR-SPEC-0083"
+tests = [
+  "crates/ripr/tests/check_deletion_only_scope_17931.rs::deletion_only_github_names_the_deletion_not_the_diff_format",
+  "crates/ripr/tests/check_deletion_only_scope_17931.rs::deleted_module_beside_its_mod_line_is_named_in_the_all_clear",
+  "crates/ripr/tests/check_deletion_only_scope_17931.rs::mod_line_removal_without_a_deletion_keeps_the_plain_all_clear",
+]

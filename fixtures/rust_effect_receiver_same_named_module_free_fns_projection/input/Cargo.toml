@@ -1,0 +1,4 @@
+[package]
+name = "rust_effect_receiver_same_named_module_free_fns_projection_fixture"
+version = "0.0.0"
+edition = "2024"

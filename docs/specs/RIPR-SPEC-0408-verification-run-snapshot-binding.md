@@ -88,7 +88,7 @@ prepared closure. No runtime mutation outcome or sufficiency claim.
 
 - `crates/ripr/src/analysis/verification_plan/snapshot_binding/tests.rs` —
   corpus acceptance, root relocation, plan identity, envelope reference.
-- `crates/ripr/src/analysis/verification_plan/snapshot_binding/decide.rs` —
+- `crates/ripr/src/analysis/verification_plan/snapshot_binding/decide/decide_tests.rs` —
   `decide_tests` compatibility and identity discriminators.
 - `xtask/src/fixture_contracts/general_validators.rs` — corpus structure gate.
 

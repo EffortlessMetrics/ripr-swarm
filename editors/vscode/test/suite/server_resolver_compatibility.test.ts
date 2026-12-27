@@ -1,12 +1,16 @@
 import * as assert from 'assert';
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { RiprConfig } from '../../src/config';
+import { installManagedServer } from '../../src/managedServerInstall';
 import { currentRiprPlatform } from '../../src/platform';
 import {
+  configuredWindowsBareCommand,
   expandConfiguredServerPath,
+  isWindowsBatchShim,
   missingServerRemedy,
   probeServerVersion,
   relativeConfiguredPathFailure,
@@ -14,7 +18,8 @@ import {
   resolveWindowsPathExecutable,
   serverLaunchCommand,
   ServerResolverRuntime,
-  serverVersionOlderThan
+  serverVersionOlderThan,
+  windowsBatchShimCommandLine
 } from '../../src/serverResolver';
 import { compatibleLspEvidence } from './testCompatibility';
 
@@ -65,6 +70,104 @@ suite('Server resolver compatibility fallback', () => {
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  suite('a server from an older release', () => {
+    const refused = (refusedVersion?: string): ServerResolverRuntime => ({
+      probeCandidate: async (_command, _source, detail) => ({
+        message: `${detail} is not LSP compatible.`,
+        detail: '[missing_required_capability] diagnosticProvider',
+        kind: 'other',
+        ...(refusedVersion ? { refusedVersion } : {})
+      })
+    });
+    const resolve = async (
+      overrides: Partial<RiprConfig>,
+      version?: string,
+      prepare: (root: string) => Promise<void> = async () => undefined
+    ) => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ripr-resolver-old-'));
+      const context = {
+        ...stubContext(root),
+        extension: { packageJSON: { version: '0.11.0' } }
+      } as unknown as vscode.ExtensionContext;
+      try {
+        await prepare(root);
+        const result = await resolveServer(context, { ...config(), ...overrides }, stubOutput(), refused(version));
+        assert.ok(!('command' in result), JSON.stringify(result));
+        return result as Exclude<typeof result, { command: string }>;
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    };
+    const configured = path.join(os.tmpdir(), 'pinned', 'ripr.exe');
+
+    test('is named as too old when ripr.server.path points at it', async () => {
+      const result = await resolve({ serverPath: configured }, 'ripr 0.10.0');
+      assert.strictEqual(
+        result.message,
+        `the server at ripr.server.path (${configured}) is ripr 0.10.0, too old for this extension (0.11.0).`
+      );
+      assert.match(result.remedy ?? '', /cargo install ripr --locked, or clear ripr\.server\.path/);
+      assert.match(result.detail, /missing_required_capability/);
+    });
+
+    test('is named as too old on PATH', async function () {
+      if (!currentRiprPlatform()) {
+        this.skip();
+        return;
+      }
+      const result = await resolve({ serverVersion: '' }, 'ripr 0.10.0');
+      assert.ok(result.detail.startsWith('ripr on PATH is ripr 0.10.0, too old for this extension (0.11.0).'), result.detail);
+      assert.match(result.remedy ?? '', /cargo install ripr --locked, or enable ripr\.server\.autoDownload/);
+    });
+
+    test('is named as too old when ripr.server.version pins it', async function () {
+      const platform = currentRiprPlatform();
+      if (!platform) {
+        this.skip();
+        return;
+      }
+      const version = '0.10.0';
+      const archive = Buffer.from('archive');
+      const result = await resolve({ serverVersion: version }, `ripr ${version}`, async (root) => {
+        await installManagedServer(
+          {
+            serversRoot: path.join(root, 'storage', 'servers'),
+            version,
+            platformTarget: platform.target,
+            executableName: platform.executableName,
+            archiveExtension: platform.archiveExtension
+          },
+          {
+            resolveArchive: async () => ({
+              bytes: archive,
+              manifestVersion: version,
+              expectedSha256: crypto.createHash('sha256').update(archive).digest('hex')
+            }),
+            extractArchive: async (_archivePath, destination) => {
+              await fs.promises.writeFile(path.join(destination, platform.executableName), 'server');
+            },
+            probeExecutable: async () => `ripr ${version}`
+          }
+        );
+      });
+      assert.ok(
+        result.detail.startsWith(
+          'ripr.server.version pins ripr 0.10.0, too old for this extension (0.11.0).'
+        ),
+        result.detail
+      );
+      assert.match(result.remedy ?? '', /Clear ripr\.server\.version/);
+    });
+
+    test('is not blamed for a refusal that has another cause', async () => {
+      for (const version of [undefined, 'ripr 0.11.0', 'ripr 0.12.0', 'custom build']) {
+        const result = await resolve({ serverPath: configured }, version);
+        assert.ok(result.message.endsWith('is not LSP compatible.'), result.message);
+        assert.match(result.remedy ?? '', /Fix or clear ripr\.server\.path/);
+      }
+    });
   });
 
   test('missing-server remedy only suggests enabling download when it is off', () => {
@@ -745,6 +848,29 @@ suite('Server resolver Windows PATH resolution (#17823)', () => {
     });
   }
 
+  test('a bare configured command resolves through PATH on Windows only', () => {
+    const shim = win('npm', 'ripr.cmd');
+    const asked: string[] = [];
+    const runtime: ServerResolverRuntime = {
+      resolvePathCommand: (command) => {
+        asked.push(command);
+        return command === 'ripr' || command === 'ripr.cmd' ? shim : undefined;
+      },
+      probeCandidate: async () => {
+        throw new Error('not probed');
+      }
+    };
+    assert.strictEqual(configuredWindowsBareCommand('ripr', runtime, 'win32'), shim);
+    assert.strictEqual(isWindowsBatchShim(configuredWindowsBareCommand('ripr', runtime, 'win32') ?? '', 'win32'), true);
+    assert.strictEqual(configuredWindowsBareCommand('ripr.cmd', runtime, 'win32'), shim);
+    assert.strictEqual(configuredWindowsBareCommand('other', runtime, 'win32'), undefined);
+    const explicit = win('tools', 'ripr.exe');
+    assert.strictEqual(configuredWindowsBareCommand(explicit, runtime, 'win32'), explicit);
+    assert.strictEqual(configuredWindowsBareCommand('ripr', runtime, 'linux'), 'ripr');
+    assert.strictEqual(configuredWindowsBareCommand('ripr', { probeCandidate: runtime.probeCandidate }, 'win32'), 'ripr');
+    assert.deepStrictEqual(asked, ['ripr', 'ripr', 'ripr.cmd', 'other']);
+  });
+
   test('resolveServer reports a missing PATH server without probing when nothing resolves', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ripr-resolver-path-none-'));
     const probed: string[] = [];
@@ -765,6 +891,41 @@ suite('Server resolver Windows PATH resolution (#17823)', () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+});
+
+suite('Server batch-file shim command line (#17823)', () => {
+  test('only a Windows .bat/.cmd command counts as a batch shim', () => {
+    assert.strictEqual(isWindowsBatchShim('ripr.cmd', 'win32'), true);
+    assert.strictEqual(isWindowsBatchShim('RIPR.BAT', 'win32'), true);
+    assert.strictEqual(isWindowsBatchShim('ripr.exe', 'win32'), false);
+    assert.strictEqual(isWindowsBatchShim('ripr', 'win32'), false);
+    assert.strictEqual(isWindowsBatchShim('ripr.cmd', 'linux'), false);
+  });
+
+  test('a shim command line quotes the spaced shim path and each spaced or backslashed argument', () => {
+    const shim = ['C:', 'Program Files', 'scoop', 'ripr.cmd'].join('\\');
+    const root = ['D:', 'work', 'my repo'].join('\\');
+    const result = windowsBatchShimCommandLine(shim, ['agent', 'status', '--root', root, '--json']);
+    assert.ok('commandLine' in result, JSON.stringify(result));
+    assert.strictEqual(result.commandLine, `"${shim}" agent status --root "${root}" --json`);
+  });
+
+  test('a shim whose own path cmd.exe would rewrite is refused', () => {
+    for (const shim of [['C:', 'Users', '100%', 'ripr.cmd'].join('\\'), ['C:', 'tools!', 'ripr.bat'].join('\\')]) {
+      const result = windowsBatchShimCommandLine(shim, ['agent', 'status']);
+      assert.ok('refusal' in result, JSON.stringify(result));
+      assert.ok(result.refusal.includes('ripr.server.path'), result.refusal);
+    }
+  });
+
+  for (const unsafe of ['100%', '%PATH%', 'wow!', 'say "hi"', 'a^b', 'line\nbreak']) {
+    test(`a shim refuses an argument cmd.exe would rewrite: ${JSON.stringify(unsafe)}`, () => {
+      const result = windowsBatchShimCommandLine('ripr.cmd', ['agent', 'status', '--root', unsafe]);
+      assert.ok('refusal' in result, JSON.stringify(result));
+      assert.ok(result.refusal.includes('ripr.server.path'), result.refusal);
+      assert.ok(result.refusal.includes(JSON.stringify(unsafe)), result.refusal);
+    });
+  }
 });
 
 function stubContext(root: string): vscode.ExtensionContext {

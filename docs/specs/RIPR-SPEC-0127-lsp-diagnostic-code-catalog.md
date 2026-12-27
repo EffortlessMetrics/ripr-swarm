@@ -163,6 +163,15 @@ reason that then loses authority to the store limit refreshes its marker to
 the new reason without repeating the once-per-episode disclosure. This is a
 static delivery limitation, not a finding, repair, or runtime outcome.
 
+An open document whose file a watched-file event reported deleted, and which
+was gone from disk when the event was handled (#20452), is disclosed with the
+reason `file_deleted_on_disk`: the text says the file no longer exists on disk
+and the recovery (`data.recovery` `restore_file`) is restoring it or closing
+the editor. The reason lifts when the file is seen on disk again or the client
+saves the buffer. A push client with no later publish for the URI receives an
+empty list, both when the refresh commits without the file and when the
+document closes.
+
 A never-saved document whose path lies outside the session's effective
 analyzed root (#15462) is disclosed with the reason `outside_analyzed_root`
 instead of `no_analyzed_saved_content`, because saving it can never give it
@@ -347,14 +356,14 @@ test-sufficiency claim.
   codes not resolving, closed recovery/actionability invariants, the named
   fixture families, instance-only stale join, typed unavailable recovery, and
   capability-invariant catalog state.
-- `diagnostics.rs::seam_diagnostic_tests::gap_record_diagnostic_fails_closed_for_unregistered_kind`
+- `crates/ripr/src/lsp/diagnostics/seam_diagnostic_tests.rs::gap_record_diagnostic_fails_closed_for_unregistered_kind`
   covers the emission site itself: a gap record whose kind is not a governed
   code produces no diagnostic, while a registered kind still emits one.
-- `diagnostics.rs::seam_diagnostic_tests::emitted_named_family_codes_keep_catalog_metadata`
+- `crates/ripr/src/lsp/diagnostics/seam_diagnostic_tests.rs::emitted_named_family_codes_keep_catalog_metadata`
   covers production constructors for pending, overflow, and unsupported
   markers: they keep their existing wire recovery ids and resolve to the
   catalog metadata for those families.
-- `analysis_pending_tests.rs::analysis_pending_marker_names_a_running_attempt_instead_of_asking_to_start_one`
+- `crates/ripr/src/lsp/backend/delivery_selection_parity_tests/analysis_pending_tests.rs::analysis_pending_marker_names_a_running_attempt_instead_of_asking_to_start_one`
   pins the pull marker's `analysis_running` route while an attempt is queued
   or running and the return to `save_or_refresh` after a failed state with no
   recorded failure;
@@ -369,17 +378,17 @@ test-sufficiency claim.
   pins `analysis_running` on a push save that retries a failed attempt; and
   `analysis_pending_tests.rs::analysis_pending_blocked_routes_win_over_a_running_attempt`
   pins blocked routes over a running attempt (#14447).
-- `lsp/tests.rs::hover_without_evidence_states_are_distinct_and_static` and
+- `crates/ripr/src/lsp/tests.rs::hover_without_evidence_states_are_distinct_and_static` and
   the two `backend.rs::pull_disclosure_dedup_tests::no_evidence_hover_*` tests pin the in-progress
   and clean-workspace hover states against their discriminating negatives
   (idle session, snapshot without `no_changed_lines`).
 - The existing LSP diagnostic unit tests continue to pass unchanged, pinning
   the byte-identical emitted code strings for known kinds.
-- `lsp/tests.rs::out_of_root_document_names_the_root_instead_of_save_then_refresh`
+- `crates/ripr/src/lsp/tests.rs::out_of_root_document_names_the_root_instead_of_save_then_refresh`
   pins the `outside_analyzed_root` pull marker, result id and workspace-status
   reason for a file outside the root, against an in-root never-saved file
   that keeps `save_then_refresh` (#15462).
-- `lsp/tests.rs::non_file_document_keeps_save_then_refresh_outside_a_root`
+- `crates/ripr/src/lsp/tests.rs::non_file_document_keeps_save_then_refresh_outside_a_root`
   pins that a buffer with no admitted file path (an `untitled:` document)
   keeps `no_analyzed_saved_content` while a root is set, and that no root
   keeps the stored reason (#15462).

@@ -6,7 +6,9 @@
 //! detection (`git diff --no-renames`).
 
 use super::model::{ChangedFile, ChangedLine};
-use super::parse::{DIFF_CHANGED_LINE_LIMIT_ENV, diff_changed_line_limit_from_env_core};
+use super::parse::diff_changed_line_limit_from_env_core;
+use crate::core_error::CoreError;
+use crate::diff_scope_guard::DiffScopeOversized;
 use std::path::{Path, PathBuf};
 
 /// Replace the changed lines of every copy destination with the whole file
@@ -20,11 +22,11 @@ pub(crate) fn expand_copy_destinations(
     changed_files: &mut [ChangedFile],
     copy_destinations: &[PathBuf],
     root: &Path,
-) -> Result<bool, String> {
+) -> Result<bool, CoreError> {
     if copy_destinations.is_empty() {
         return Ok(false);
     }
-    let limit = diff_changed_line_limit_from_env_core().map_err(String::from)?;
+    let limit = diff_changed_line_limit_from_env_core()?;
     expand_within(changed_files, copy_destinations, root, limit)
 }
 
@@ -38,7 +40,7 @@ fn expand_within(
     copy_destinations: &[PathBuf],
     root: &Path,
     limit: usize,
-) -> Result<bool, String> {
+) -> Result<bool, CoreError> {
     let payload = |file: &ChangedFile| file.added_lines.len() + file.removed_lines.len();
     let mut total = changed_files.iter().map(payload).sum::<usize>();
     let mut expanded = false;
@@ -63,13 +65,7 @@ fn expand_within(
         let added = whole_file_as_added(&source, allowance.saturating_add(1));
         if added.len() > allowance {
             let count = others.saturating_add(added.len());
-            return Err(format!(
-                "diff_scope_oversized: at least {count} changed lines, counting every line of \
-                 the files the diff creates by copy, exceed the {DIFF_CHANGED_LINE_LIMIT_ENV} \
-                 limit ({limit}); reading stopped before the remaining copied lines and \
-                 analysis was not run. Repair route: reduce the diff scope, run a narrower \
-                 diff, or raise the limit via {DIFF_CHANGED_LINE_LIMIT_ENV}=<number>."
-            ));
+            return Err(DiffScopeOversized::copied_at_least_changed_lines(limit, count).into());
         }
         total = others + added.len();
         expanded |= !added.is_empty();

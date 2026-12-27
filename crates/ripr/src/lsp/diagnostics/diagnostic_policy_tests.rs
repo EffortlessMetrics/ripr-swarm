@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::*;
 use crate::analysis_outcome::{
     AnalysisIdentity, AnalysisLimitation, AnalysisLimitationKind, AnalysisOutcome,
@@ -36,7 +37,7 @@ fn withheld_static_limit_keeps_the_run_limited() -> Result<(), String> {
     Ok(())
 }
 
-fn policy_finding() -> Finding {
+pub(super) fn policy_finding() -> Finding {
     Finding {
         analysis_scope: crate::domain::AnalysisScope::Diff,
         confidence_basis: Vec::new(),
@@ -216,6 +217,7 @@ fn complete_gap_record() -> GapRecord {
         authority_boundary: "advisory".to_string(),
         typescript_package_root: None,
         verify_cwd: None,
+        project_verify: None,
     }
 }
 
@@ -1022,8 +1024,15 @@ fn withheld_preview_findings_publish_passive_rows_at_changed_lines() -> Result<(
             .into_iter()
             .find(|row| row.range.start.line == 39)
             .ok_or("late row")?;
-        if !late_row.message.contains("no_static_path") {
-            return Err(format!("{file}: class must be named: {late_row:?}"));
+        // #19689: the class is named in plain words; the token stays in data.
+        if !late_row.message.contains("no static test path found")
+            || late_row.message.contains("no_static_path")
+            || late_row.data.as_ref().and_then(|data| data.get("class"))
+                != Some(&serde_json::json!("no_static_path"))
+        {
+            return Err(format!(
+                "{file}: class must be named in plain words: {late_row:?}"
+            ));
         }
         let markers = grouped
             .values()
@@ -1043,7 +1052,10 @@ fn withheld_preview_findings_publish_passive_rows_at_changed_lines() -> Result<(
             .ok_or("the folded marker must carry the anchor line summary")?;
         if marker.range.start.line != 6
             || !marker.message.starts_with("preview: 3 preview ")
-            || !marker.message.contains("This line: weakly_exposed for ")
+            || !marker
+                .message
+                .contains("This line: weak static evidence for ")
+            || marker.message.contains("weakly_exposed")
             || !marker.message.contains("(2 changes on this line)")
             || !marker.message.ends_with("not an actionable gap")
             || line["count"] != 2
@@ -1054,6 +1066,45 @@ fn withheld_preview_findings_publish_passive_rows_at_changed_lines() -> Result<(
         }
     }
     Ok(())
+}
+
+/// #19689: a withheld preview row names the function, not the qualified
+/// `<language>:<path>::<name>` owner id, and the class in plain words.
+#[test]
+fn withheld_preview_row_names_the_function_in_plain_words() {
+    let mut finding = preview_policy_finding(
+        LanguageId::TypeScript,
+        "source/utils/normalize.ts",
+        7,
+        "probe:ts",
+    );
+    finding.class = ExposureClass::NoStaticPath;
+    finding.probe.owner = Some(crate::domain::SymbolId(
+        "typescript:source/utils/normalize.ts::normalizeRequestMethod".to_string(),
+    ));
+    let row =
+        withheld_preview_row_diagnostic(Range::default(), &[&finding], "source/utils/normalize.ts");
+    assert_eq!(
+        row.message,
+        "preview typescript: no static test path found for `normalizeRequestMethod`, \
+         not an actionable gap"
+    );
+    let mut weak = finding.clone();
+    weak.class = ExposureClass::WeaklyExposed;
+    let mixed = withheld_preview_row_diagnostic(
+        Range::default(),
+        &[&finding, &weak],
+        "source/utils/normalize.ts",
+    );
+    assert_eq!(
+        mixed.message,
+        "preview typescript: no static test path found or weak static evidence for \
+         `normalizeRequestMethod` (2 changes on this line), not an actionable gap"
+    );
+    assert_eq!(
+        mixed.data.as_ref().and_then(|data| data.get("classes")),
+        Some(&serde_json::json!(["no_static_path", "weakly_exposed"]))
+    );
 }
 
 /// #15315 negative: only the preview marker absorbs a line row; the
@@ -1323,8 +1374,11 @@ fn withheld_preview_same_line_findings_aggregate_into_one_row() -> Result<(), St
         return Err(format!("one aggregated row expected: {rows:?}"));
     };
     if !row.message.contains("2 changes on this line")
-        || !row.message.contains("no_static_path")
-        || !row.message.contains("weakly_exposed")
+        || !row
+            .message
+            .contains("no static test path found or weak static evidence")
+        || row.message.contains("no_static_path")
+        || row.message.contains("weakly_exposed")
         || !row.message.contains("`alpha_fn`")
         || !row.message.contains("`beta_fn`")
     {
@@ -2402,6 +2456,44 @@ fn seam_not_enabled_outcome_names_the_enable_route() -> Result<(), String> {
     if !recovery.contains("session setting") || !recovery.contains("ripr.seamDiagnostics") {
         return Err(format!(
             "session seam override recovery must name the session route: {recovery}"
+        ));
+    }
+    Ok(())
+}
+
+/// #17602: `exposed = "off"` publishes no diagnostic for an exposed finding
+/// under the full profile; a diagnostic without a severity would read as an
+/// error in editor clients. The default severity still publishes it.
+#[test]
+fn full_profile_omits_an_exposed_finding_configured_off() -> Result<(), String> {
+    let mut finding = policy_finding();
+    finding.class = ExposureClass::Exposed;
+    let publish = |severity: &SeverityConfig| {
+        finding_diagnostics_by_uri_with_profile(
+            Path::new("/workspace"),
+            std::slice::from_ref(&finding),
+            severity,
+            true,
+            FindingDiagnosticProjection::new(
+                LspDiagnosticProfile::Full,
+                &PositionEncodingKind::UTF16,
+                &crate::analysis::diagnostic_origin::RustDiagnosticOrigins::default(),
+            ),
+        )
+    };
+    let default = publish(&SeverityConfig::default())?;
+    let published = default.values().flatten().count();
+    if published != 1 {
+        return Err(format!(
+            "control: default severity published {published} diagnostics"
+        ));
+    }
+    let mut off = SeverityConfig::default();
+    off.findings.exposed = crate::config::ConfigSeverity::Off;
+    let grouped = publish(&off)?;
+    if grouped.values().flatten().count() != 0 {
+        return Err(format!(
+            "exposed configured off still published: {grouped:?}"
         ));
     }
     Ok(())

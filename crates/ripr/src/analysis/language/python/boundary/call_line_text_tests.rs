@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::{CALL_ROW_TEXT_LIMIT, call_line_text};
 
 #[test]
@@ -59,4 +60,19 @@ fn exact_call_length_with_space_before_paren_keeps_the_closing_paren() {
     let call_len = "price".len() + spaces.len() + argument.len() + 2;
     let text = call_line_text(&body, offset, call_len);
     assert!(text.contains(&format!("({argument})")), "{text}");
+}
+
+#[test]
+fn ambiguous_call_locations_are_never_boundary_witnesses() {
+    let mut calls = super::ObservedCalls::default();
+    let file = std::path::Path::new("test_limits.py");
+    assert!(!calls.has_locations());
+    calls.record(file, 7, None);
+    assert!(calls.has_locations());
+    assert_eq!(calls.iter().count(), 0);
+    calls.record(file, 8, Some("assert eligible(10)"));
+    assert_eq!(
+        calls.iter().map(|(_, line, _)| *line).collect::<Vec<_>>(),
+        [8]
+    );
 }

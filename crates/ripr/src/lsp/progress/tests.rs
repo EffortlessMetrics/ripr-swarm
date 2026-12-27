@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::super::config::LspAnalysisConfig;
 use super::super::input_identity::LspAnalysisInputIdentity;
 use super::super::refresh_scheduler::{RefreshReason, RefreshScope};

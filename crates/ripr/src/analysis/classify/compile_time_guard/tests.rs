@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::compile_time_guard"))]
 use super::constrained_by_compile_time_assertion as guard;
 
 const SRC: &str = "pub const N: usize = 12;\nconst _: () = assert!(N <= 12);\npub const M: usize = 3;\npub fn n() -> usize { N }\n";

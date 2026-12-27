@@ -554,30 +554,7 @@ fn confined_typescript_package_directory(
     confined_nested_directory(workspace_root, &rel)
 }
 
-pub(crate) fn confined_nested_directory(
-    workspace_root: &std::path::Path,
-    rel: &str,
-) -> Option<std::path::PathBuf> {
-    use std::path::Component;
-    if rel == "." {
-        return None;
-    }
-    let rel_path = std::path::Path::new(rel);
-    if rel_path.is_absolute()
-        || rel_path
-            .components()
-            .any(|component| matches!(component, Component::ParentDir))
-    {
-        return None;
-    }
-    let joined = workspace_root.join(rel_path);
-    let workspace = workspace_root.canonicalize().ok()?;
-    let resolved = joined.canonicalize().ok()?;
-    if !resolved.is_dir() || !resolved.starts_with(&workspace) {
-        return None;
-    }
-    Some(resolved)
-}
+pub(crate) use crate::analysis::confined_path::confined_nested_directory;
 
 /// True when a Python record names a nonblank `verify_cwd` (and no TypeScript
 /// package root) that does not resolve to a directory under `workspace_root`.
@@ -649,6 +626,16 @@ pub(crate) fn selected_nested_verify_command_context(
                 "recovery": "The nested Python project directory named by verify_cwd is missing or outside the selected root; rerun ripr check from this checkout and regenerate the packet.",
             }),
         );
+    }
+    if record.get("project_verify").is_some()
+        && let Ok(typed) =
+            serde_json::from_value::<crate::output::gap_decision_ledger::GapRecord>(record.clone())
+        && typed.verification_commands.first().map(String::as_str) == Some(verify)
+        && let Some(project) =
+            crate::output::python_repair_card::ProjectPytestRoute::from_record(&typed)
+                .and_then(|route| route.bound(workspace_root))
+    {
+        context["project_verify"] = project;
     }
     let receipt_context = selected_command_context(workspace_root, receipt, receipt);
     if let Some(object) = context.as_object_mut() {
@@ -1414,6 +1401,12 @@ fn powershell_literal(value: &str) -> String {
     if value.len() >= 2 && value.starts_with('\'') && value.ends_with('\'') {
         return value.to_string();
     }
+    powershell_literal_from_value(value)
+}
+
+/// Quote raw argument data, including a path whose first and last characters
+/// are themselves apostrophes. Only command translation accepts existing syntax.
+fn powershell_literal_from_value(value: &str) -> String {
     let mut literal = String::from("'");
     for ch in value.chars() {
         literal.push(ch);
@@ -1446,3 +1439,6 @@ pub(crate) fn powershell_text_variant(command: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests;
+
+mod windows_python;
+pub(crate) use windows_python::windows_python_pytest_forms;

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Statement-order controls shared by instance and module effect observers.
 use super::classify::classify_change_with_source;
 use super::helper_assertions::apply_helper_assertions;

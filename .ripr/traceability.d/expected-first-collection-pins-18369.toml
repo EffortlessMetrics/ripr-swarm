@@ -1,0 +1,11 @@
+# Expected-first collection operands (#18369) under RIPR-SPEC-0094.
+[[extend]]
+id = "RIPR-SPEC-0094"
+tests = [
+  "crates/ripr/src/analysis/classify/propagation_witness/collection_argument/tests.rs::projection_shape_reads_an_expected_first_vec_literal",
+]
+fixtures = [
+  "fixtures/collection_argument_expected_first",
+  "fixtures/collection_argument_expected_first_tuple",
+  "fixtures/collection_argument_expected_first_other",
+]

@@ -327,19 +327,34 @@ pub(in crate::cli) fn known_flags<'a>(command: &str, help_text: &'a str) -> Vec<
     let section = option_section(command);
     let mut in_section = section.is_none();
     let mut in_usage_block = false;
+    let mut form_owned = false;
     let mut flags = Vec::new();
     for line in help_text.lines() {
         let trimmed = line.trim_start();
         if trimmed.starts_with("Usage:") {
             in_usage_block = true;
-            collect_usage_flags(line, command, &mut flags);
+            form_owned = usage_line_belongs_to_command(line, command);
+            if form_owned {
+                collect_usage_flags(line, &mut flags);
+            }
             continue;
         }
         // Wrapped usage blocks list one `ripr <command>` line per sibling
         // until the first line that is neither — the same block discipline
         // the parity gate's extractor applies.
         if in_usage_block && trimmed.starts_with("ripr ") {
-            collect_usage_flags(line, command, &mut flags);
+            form_owned = usage_line_belongs_to_command(line, command);
+            if form_owned {
+                collect_usage_flags(line, &mut flags);
+            }
+            continue;
+        }
+        // A long form wraps onto indented continuation lines that belong to
+        // the form above (#17342).
+        if in_usage_block && is_usage_continuation(line) {
+            if form_owned {
+                collect_usage_flags(line, &mut flags);
+            }
             continue;
         }
         in_usage_block = false;
@@ -390,10 +405,9 @@ pub(in crate::cli) fn known_flags<'a>(command: &str, help_text: &'a str) -> Vec<
 /// Token rules mirror the parity gate's usage scanner in `help.rs`: `--`
 /// preceded by the line start, whitespace, `[`, `(`, or `|`, so bracketed and
 /// alternation forms like `[--base REV|--diff PATH]` are covered.
-fn collect_usage_flags<'a>(line: &'a str, command: &str, flags: &mut Vec<&'a str>) {
-    if !usage_line_belongs_to_command(line, command) {
-        return;
-    }
+/// The caller has already checked, with [`usage_line_belongs_to_command`],
+/// that the line (or the form a continuation line wraps) is the command's own.
+fn collect_usage_flags<'a>(line: &'a str, flags: &mut Vec<&'a str>) {
     let bytes = line.as_bytes();
     let mut index = 0usize;
     while index + 1 < bytes.len() {
@@ -420,6 +434,14 @@ fn collect_usage_flags<'a>(line: &'a str, command: &str, flags: &mut Vec<&'a str
         }
         index = end;
     }
+}
+
+/// Whether a usage-block line continues the wrapped form above it: indented,
+/// and opening with an optional group, alternation, placeholder or flag
+/// rather than a new `ripr …` form (#17342).
+pub(in crate::cli) fn is_usage_continuation(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    line.starts_with(' ') && trimmed.starts_with(['[', '(', '<', '|', '-'])
 }
 
 /// Whether a usage-block line carries this command's own syntax.

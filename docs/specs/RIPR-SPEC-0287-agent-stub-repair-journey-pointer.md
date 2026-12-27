@@ -140,8 +140,10 @@ refusal is the honest resolution.
 - A `--seam-id` stub resolves a seam past the workspace seam cap (#14369),
   but `ripr agent repair --phase before` reads the capped inventory and
   refuses that seam. Such a stub stands and omits `next_repair`; a seam
-  inside the cap keeps its pointer, and the pointed-to start runs. The
-  same gap on `--at FILE:LINE` is tracked by #14377.
+  inside the cap keeps its pointer, and the pointed-to start runs. An
+  `--at FILE:LINE` stub of the same seam follows the same rule (#14377):
+  the seam is placed by the uncapped seam walk, and a seam past the cap,
+  or one the walk cannot place, keeps its stub without `next_repair`.
 - `agent stub --write` on a seam whose placement diverges from the packet
   surface refuses before writing, names both files and the supported
   route, and leaves the tree untouched.
@@ -156,19 +158,19 @@ refusal is the honest resolution.
 
 ## Test Mapping
 
-- `crates/ripr/src/app/test_stub.rs::tests::next_repair_names_the_start_and_the_agreeing_surface`
-- `crates/ripr/src/app/test_stub.rs::tests::next_repair_warns_when_the_stub_lands_outside_the_packet_surface`
-- `crates/ripr/src/app/test_stub.rs::tests::next_repair_stays_silent_when_the_repair_route_is_not_eligible`
-- `crates/ripr/src/app/test_stub.rs::tests::next_repair_stays_silent_when_the_class_is_configured_off`
+- `crates/ripr/src/app/test_stub/tests.rs::next_repair_names_the_start_and_the_agreeing_surface`
+- `crates/ripr/src/app/test_stub/tests.rs::next_repair_warns_when_the_stub_lands_outside_the_packet_surface`
+- `crates/ripr/src/app/test_stub/tests.rs::next_repair_stays_silent_when_the_repair_route_is_not_eligible`
+- `crates/ripr/src/app/test_stub/tests.rs::next_repair_stays_silent_when_the_class_is_configured_off`
   (a policy-omitted seam gets no start command, in both human output and JSON)
-- `crates/ripr/src/app/test_stub.rs::tests::next_repair_start_preserves_a_literal_backslash_unix_root`
+- `crates/ripr/src/app/test_stub/tests.rs::next_repair_start_preserves_a_literal_backslash_unix_root`
   (the quoted root renders exactly as the filesystem spells it)
-- `crates/ripr/src/app/test_stub.rs::tests::at_kind_stub_on_an_open_gap_is_not_strongly_gripped`
+- `crates/ripr/src/app/test_stub/tests.rs::at_kind_stub_on_an_open_gap_is_not_strongly_gripped`
   (extended: a `--at --kind` resolution carries no invented route)
-- `crates/ripr/src/cli/commands/agent_stub.rs::tests::next_repair_block_carries_the_start_command_and_surface`
+- `crates/ripr/src/cli/commands/agent_stub_tests.rs::next_repair_block_carries_the_start_command_and_surface`
   (extended: an agreeing placement omits `placement_divergence` entirely)
-- `crates/ripr/src/cli/commands/agent_stub.rs::tests::divergence_warning_names_both_files_and_the_consequence`
-- `crates/ripr/src/cli/commands/agent_stub.rs::tests::divergent_write_refuses_before_writing_with_actionable_guidance`
+- `crates/ripr/src/cli/commands/agent_stub_tests.rs::divergence_warning_names_both_files_and_the_consequence`
+- `crates/ripr/src/cli/commands/agent_stub_tests.rs::divergent_write_refuses_before_writing_with_actionable_guidance`
 - `crates/ripr/tests/agent_stub_compiles.rs::seam_id_stub_names_a_repair_start_only_when_the_capped_before_phase_finds_it`
   (past the cap the stub omits the pointer the capped before phase would refuse; in cap it runs)
 - `crates/ripr/tests/proposal_only_repair_start.rs::printed_kind_stub_stays_inside_the_retained_repair_cage`

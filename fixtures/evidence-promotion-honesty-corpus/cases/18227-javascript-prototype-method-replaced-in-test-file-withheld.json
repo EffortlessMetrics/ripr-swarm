@@ -1,0 +1,23 @@
+{
+  "id": "javascript_prototype_method_replaced_in_test_file_withheld",
+  "language": "javascript",
+  "tier": "pure",
+  "source_fixture": "fixtures/javascript_prototype_method_replaced_in_test_file_withheld",
+  "vector": "prototype_method_replaced_at_the_test_file_top_level_must_not_read_exposed",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "no_static_path"
+    }
+  ]
+}

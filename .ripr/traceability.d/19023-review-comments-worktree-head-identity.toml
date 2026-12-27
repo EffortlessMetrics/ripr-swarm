@@ -1,0 +1,9 @@
+# Registers the review-comments worktree-versus-head disclosure (#19023) under
+# RIPR-SPEC-0012. A fragment, so it does not edit the shared arrays.
+[[extend]]
+id = "RIPR-SPEC-0012"
+tests = [
+  "crates/ripr/src/cli/commands/review_comments_tests.rs::review_comments_binds_the_receipt_to_head_only_when_the_worktree_is_that_commit",
+  "crates/ripr/src/app/review_comments_receipt/tests.rs::a_worktree_that_is_not_head_withdraws_the_reusable_identity",
+  "crates/ripr/src/analysis/diff/load/tests.rs::worktree_commit_match_tells_the_head_commit_from_every_other_tracked_state",
+]

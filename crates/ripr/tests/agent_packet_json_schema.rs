@@ -137,6 +137,15 @@ fn write(path: &Path, text: &str) -> Result<(), String> {
     std::fs::write(path, text).map_err(|error| format!("write {}: {error}", path.display()))
 }
 
+/// Record the fixture checkout's `HEAD` as the delta's head commit: the
+/// consumers apply a canonical delta only to the head it compared (#18061).
+fn bind_delta_to_head(root: &Path, delta: &Value) -> Result<Value, String> {
+    let head = common::fixture_git::fixture_git_output(root, &["rev-parse", "HEAD"])?;
+    let mut delta = delta.clone();
+    delta["head"] = json!({"revision": "HEAD", "commit": head.trim()});
+    Ok(delta)
+}
+
 fn fixture_repo(root: &Path) -> Result<(), String> {
     fixture_repo_with(root, LIB, TESTS)
 }
@@ -618,6 +627,7 @@ fn seam_packets_with_delta(
         let dir = root.join("target/ripr/pr");
         std::fs::create_dir_all(&dir)
             .map_err(|error| format!("create {}: {error}", dir.display()))?;
+        let delta = bind_delta_to_head(&root, delta)?;
         write(&dir.join("canonical-delta.json"), &delta.to_string())?;
     }
     let root_arg = root.display().to_string();
@@ -1113,6 +1123,7 @@ fn gap_packet_documents() -> Result<[(&'static str, Value); 5], String> {
     let delta_dir = work.join("ripr/pr");
     std::fs::create_dir_all(&delta_dir).map_err(|error| format!("create pr dir: {error}"))?;
     let delta_path = delta_dir.join("canonical-delta.json");
+    let delta = bind_delta_to_head(&root, &delta)?;
     write(&delta_path, &delta.to_string())?;
     let (code, causal) = gap_packet(&root, &ledger, &repairable)?;
     std::fs::remove_file(&delta_path).map_err(|error| format!("remove delta: {error}"))?;

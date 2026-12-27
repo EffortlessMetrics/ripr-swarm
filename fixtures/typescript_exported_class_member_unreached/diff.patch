@@ -1,0 +1,23 @@
+diff --git a/src/queue.ts b/src/queue.ts
+index 7b4564c..8ae5e2a 100644
+--- a/src/queue.ts
++++ b/src/queue.ts
+@@ -1,15 +1,15 @@
+ const flushLimit = (size: number): number => {
+-    return size > 10 ? 10 : size;
++    return size >= 10 ? 10 : size;
+ };
+ 
+ function checkSize(size: number): void {
+-    if (size < 0) {
++    if (size <= 0) {
+         throw new RangeError('size must not be negative');
+     }
+ }
+ 
+ function clamp(value: number): number {
+-    return value < 1 ? 1 : value;
++    return value <= 1 ? 1 : value;
+ }
+ 
+ export class Queue {

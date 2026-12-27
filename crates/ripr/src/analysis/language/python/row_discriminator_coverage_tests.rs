@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::PythonOracleShape;
 use super::row_discriminator_coverage::{
     PythonRowDiscriminatorCoverage, evaluate_row_discriminator_coverage,

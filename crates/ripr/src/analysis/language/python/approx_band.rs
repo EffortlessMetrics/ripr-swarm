@@ -104,6 +104,9 @@ pub(super) fn python_band_reading(
     let mut banded = Vec::new();
     let mut unbanded_strong = false;
     let mut only_default_bands = true;
+    // The narrowest default band among the bare `approx(<number>)` pins, or
+    // None once one of them has an expected value this cannot read (#17881).
+    let mut narrowest_default: Option<f64> = Some(f64::INFINITY);
     for candidate in related_candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
@@ -116,10 +119,18 @@ pub(super) fn python_band_reading(
         if assertion.oracle_strength.rank() < OracleStrength::Strong.rank() {
             continue;
         }
-        if super::static_limits::approx_call_has_band(&assertion.gate_text) {
+        if super::static_limits::approx_call_has_band(&assertion.gate_text)
+            || super::approx_behind_name::assertion_compares_through_explicit_approx_band(
+                candidate.test,
+                assertion,
+            )
+        {
             banded.push((candidate.test, assertion));
             only_default_bands = false;
         } else if approx_call_has_default_band(&assertion.gate_text) {
+            narrowest_default = narrowest_default
+                .zip(default_band_width(&assertion.gate_text))
+                .map(|(narrowest, width)| narrowest.min(width));
             banded.push((candidate.test, assertion));
         } else {
             unbanded_strong = true;
@@ -133,8 +144,16 @@ pub(super) fn python_band_reading(
     // it only nudges a numeric literal by a margin that band could absorb
     // (#17641): `+ 1e-9`, `3.14159265` -> `3.14159266`.
     let unread = if only_default_bands
-        && !old_line.is_some_and(|old_line| sub_tolerance_literal_edit(old_line, new_line))
-    {
+        && !old_line.is_some_and(|old_line| {
+            sub_tolerance_literal_edit(old_line, new_line)
+                || narrowest_default.is_some_and(|band| {
+                    literal_edit_within(old_line, new_line, band)
+                        // A scaled product leaves a non-zero expected
+                        // value's band (#19429); around zero the other
+                        // factor may be zero, so that stays unread.
+                        && !(band > 1e-12 && factor_literal_edit(old_line, new_line))
+                })
+        }) {
         PythonBandReading::NotBanded
     } else {
         PythonBandReading::Unread
@@ -297,18 +316,36 @@ impl ReturnEdit {
         if compare.ops.len() != 1 || !matches!(compare.ops[0], ast::CmpOp::Eq) {
             return None;
         }
+        let call_offset = test
+            .body_text
+            .find(assertion.gate_text.trim())
+            .unwrap_or(test.body_text.len());
+        let left = compare.left.as_ref();
         let right = compare.comparators.first()?;
-        let (call, band) = match (compare.left.as_ref(), right) {
-            (call @ Expr::Call(_), band @ Expr::Call(_)) => {
-                if approx_name(call) {
-                    (band, call)
-                } else {
-                    (call, band)
-                }
-            }
-            _ => return None,
+        let (call, band_expr) = if matches!(left, Expr::Call(_))
+            && !comparison_is_approx_band(left, test, call_offset)
+        {
+            (left, right)
+        } else if (matches!(right, Expr::Call(_))
+            && !comparison_is_approx_band(right, test, call_offset))
+            || comparison_is_approx_band(left, test, call_offset)
+        {
+            (right, left)
+        } else if comparison_is_approx_band(right, test, call_offset) {
+            (left, right)
+        } else {
+            return None;
         };
-        let band = Band::read(band, test)?;
+        let band_source = super::approx_behind_name::resolve_explicit_pytest_approx_expression(
+            band_expr,
+            test,
+            call_offset,
+        )
+        .or_else(|| {
+            (matches!(band_expr, Expr::Call(_)) && approx_name(band_expr))
+                .then(|| band_expr.clone())
+        })?;
+        let band = Band::read(&band_source, test)?;
         let Expr::Call(call_expr) = call else {
             return None;
         };
@@ -333,7 +370,7 @@ impl ReturnEdit {
                 }
             }
         }
-        let bindings = bind_arguments(owner, call_expr, self.receiver_class.is_some())?;
+        let bindings = bind_arguments(owner, call_expr, self.receiver_class.is_some(), test)?;
         let old = self.old.evaluate(&bindings)?;
         let new = self.new.evaluate(&bindings)?;
         let tolerance = band.tolerance();
@@ -391,14 +428,22 @@ impl Band {
         let Expr::Call(call) = call else {
             return None;
         };
-        if !approx_name(&Expr::Call(call.clone()))
-            || !resolves_to_pytest_approx(&call.func, test)
-            || call.args.is_empty()
-            || call.args.len() > 4
-        {
+        if !resolves_pytest_approx_callee(&call.func, test) || call.args.len() > 4 {
             return None;
         }
-        let expected = band_value(call.args.first()?, test)?;
+        // `expected` is positional or passed by keyword; both together is a
+        // `TypeError`, and neither is not a comparison.
+        let keyword_expected = call.keywords.iter().find(|keyword| {
+            keyword
+                .arg
+                .as_ref()
+                .is_some_and(|name| name.as_str() == "expected")
+        });
+        let expected = match (call.args.first(), keyword_expected) {
+            (Some(argument), None) => band_value(argument, test)?,
+            (None, Some(keyword)) => band_value(&keyword.value, test)?,
+            _ => return None,
+        };
         let (mut rel, mut abs) = (None, None);
         let mut given = [false; 3];
         for (index, argument) in call.args.iter().enumerate().skip(1) {
@@ -413,6 +458,7 @@ impl Band {
         for keyword in &call.keywords {
             let name = keyword.arg.as_ref()?.as_str();
             let slot = match name {
+                "expected" => continue,
                 "rel" => 0,
                 "abs" => 1,
                 "nan_ok" => 2,
@@ -448,8 +494,9 @@ impl Band {
     }
 }
 
-/// Whether the assertion compares through a bare `approx(<expected>)`: one
-/// non-spread argument, so pytest's default band applies (#17641).
+/// Whether the assertion compares through a bare `approx(<expected>)` or
+/// `approx(expected=<expected>)`: one non-spread argument, so pytest's
+/// default band applies (#17641).
 fn approx_call_has_default_band(assertion: &str) -> bool {
     [false, true]
         .into_iter()
@@ -460,9 +507,18 @@ fn approx_call_has_default_band(assertion: &str) -> bool {
             let arguments = super::no_behavior::split_top_level_args(arglist);
             matches!(arguments.as_slice(), [only] if {
                 let only = only.trim();
-                !only.is_empty() && !only.starts_with('*') && !only.contains('=')
+                let value = keyword_value(only, "expected").unwrap_or(only);
+                !value.is_empty() && !value.starts_with('*') && !value.contains('=')
             })
         })
+}
+
+/// The value of a `name=value` keyword argument, or `None` when `argument`
+/// is not that keyword (`name == value` is a comparison, not a keyword).
+fn keyword_value<'a>(argument: &'a str, name: &str) -> Option<&'a str> {
+    let rest = argument.strip_prefix(name)?.trim_start();
+    let value = rest.strip_prefix('=')?;
+    (!value.starts_with('=')).then(|| value.trim_start())
 }
 
 /// The relative change, and the absolute change, below which a numeric
@@ -505,6 +561,134 @@ fn sub_tolerance_literal_edit(old_line: &str, new_line: &str) -> bool {
         .into_iter()
         .chain(unmatched_old)
         .any(|value| value.abs() <= SUB_TOLERANCE_LITERAL)
+}
+
+/// The width of pytest's default band around a bare `approx(<number>)`:
+/// the larger of `1e-6 * |expected|` and `1e-12`. None unless the single
+/// argument is one plain decimal literal, optionally signed.
+fn default_band_width(assertion: &str) -> Option<f64> {
+    let mut widths = [false, true]
+        .into_iter()
+        .flat_map(|attribute| {
+            super::no_behavior::call_arglists_with_offsets(assertion, "approx", attribute)
+        })
+        .map(|(_, arglist)| {
+            let text = arglist.trim();
+            let unsigned = text.strip_prefix(['-', '+']).unwrap_or(text).trim();
+            // A finite decimal, with or without a signed exponent
+            // (`1.000001e6` is the same expected value as `1000001`, review
+            // on #18257). Hex, complex and named values stay unread.
+            match numeric_literals(unsigned).as_slice() {
+                [expected]
+                    if unsigned.bytes().all(|byte| {
+                        byte.is_ascii_digit()
+                            || matches!(byte, b'.' | b'_' | b'e' | b'E' | b'+' | b'-')
+                    }) && unsigned.replace('_', "").parse::<f64>().is_ok() =>
+                {
+                    Some((1e-6 * expected.abs()).max(1e-12))
+                }
+                _ => None,
+            }
+        });
+    let first = widths.next()??;
+    widths.try_fold(first, |narrowest, width| Some(narrowest.min(width?)))
+}
+
+/// Whether the edit replaces numeric literals, one for one, and no replaced
+/// literal moves by more than `band` (#17881): `int(text) * 1000000 + 1` to
+/// `+ 2` under `approx(1000001)` moves the result by 1, inside
+/// `1e-6 * 1000001`. The literal's effect on the result is not evaluated, so
+/// this names an edit the band may absorb, and the caller abstains.
+fn literal_edit_within(old_line: &str, new_line: &str, band: f64) -> bool {
+    let old = numeric_literals(old_line);
+    let new = numeric_literals(new_line);
+    let mut changed = old
+        .iter()
+        .zip(&new)
+        .filter(|(before, after)| before.to_bits() != after.to_bits())
+        .peekable();
+    old.len() == new.len()
+        && changed.peek().is_some()
+        && changed.all(|(before, after)| (before - after).abs() <= band)
+}
+
+/// Whether the edit only replaces one numeric literal that is a factor or
+/// divisor of a returned pure product (#19429): `return int(text) * 2` to
+/// `* 3`. Both lines are `return <expr>` where the expression is `*` and `/`
+/// (and unary minus) down to each changed literal, every other operand is
+/// unchanged, and each changed literal is non-zero and moves by more than
+/// [`SUB_TOLERANCE_LITERAL`] of itself. Such an edit scales the whole result
+/// by that ratio, far outside a default band of `1e-6` relative, so the
+/// expected-value band of [`literal_edit_within`] does not apply to it. A
+/// sum beside the product (`x * 2 + 1`), a literal under a sum inside a
+/// factor (`(x + 1) * k`) and a literal in a call argument are not this
+/// shape.
+fn factor_literal_edit(old_line: &str, new_line: &str) -> bool {
+    let read = |line: &str| {
+        let text = line.trim().strip_prefix("return ")?.to_string();
+        let expr = parse_expression(&text)?;
+        Some((text, expr))
+    };
+    let (Some((old_text, old)), Some((new_text, new))) = (read(old_line), read(new_line)) else {
+        return false;
+    };
+    let mut changed = 0usize;
+    // Exactly one literal: two changed factors can cancel (`x * 2 / 2` to
+    // `x * 3 / 3`) and leave the result where it was.
+    factor_edit_walk(&old, &new, &old_text, &new_text, &mut changed) && changed == 1
+}
+
+/// Parallel walk for [`factor_literal_edit`]: false as soon as the two
+/// expressions differ anywhere other than a scaled numeric factor.
+fn factor_edit_walk(
+    old: &Expr,
+    new: &Expr,
+    old_text: &str,
+    new_text: &str,
+    changed: &mut usize,
+) -> bool {
+    if expression_text(old, old_text)
+        .zip(expression_text(new, new_text))
+        .is_some_and(|(before, after)| before == after)
+    {
+        return true;
+    }
+    match (old, new) {
+        (Expr::BinOp(before), Expr::BinOp(after))
+            if before.op == after.op
+                && matches!(before.op, ast::Operator::Mult | ast::Operator::Div) =>
+        {
+            factor_edit_walk(&before.left, &after.left, old_text, new_text, changed)
+                && factor_edit_walk(&before.right, &after.right, old_text, new_text, changed)
+        }
+        (Expr::UnaryOp(before), Expr::UnaryOp(after))
+            if before.op == after.op && matches!(before.op, ast::UnaryOp::USub) =>
+        {
+            factor_edit_walk(&before.operand, &after.operand, old_text, new_text, changed)
+        }
+        (Expr::Constant(_), Expr::Constant(_)) => {
+            let empty = BTreeMap::new();
+            let (Some(before), Some(after)) = (evaluate(old, &empty), evaluate(new, &empty)) else {
+                return false;
+            };
+            *changed += 1;
+            before != 0.0
+                && after != 0.0
+                && (before - after).abs() > SUB_TOLERANCE_LITERAL * before.abs().max(after.abs())
+        }
+        _ => false,
+    }
+}
+
+/// The source of `expr` inside `text`, without whitespace. `text` is what
+/// [`parse_expression`] parsed, which it wraps as `_ = (\n{text}\n)`.
+fn expression_text(expr: &Expr, text: &str) -> Option<String> {
+    const WRAP: usize = "_ = (\n".len();
+    let range = expr.range();
+    let slice = text.get(
+        range.start().to_usize().checked_sub(WRAP)?..range.end().to_usize().checked_sub(WRAP)?,
+    )?;
+    Some(slice.split_whitespace().collect())
 }
 
 /// The decimal numeric literals of a line, in order (`1`, `2.5`, `.5`,
@@ -552,6 +736,22 @@ fn near_edge(distance: f64, tolerance: f64) -> bool {
     (distance - tolerance).abs() <= EDGE_MARGIN * tolerance.abs().max(1.0)
 }
 
+fn comparison_is_approx_band(side: &Expr, test: &PythonTest, call_offset: usize) -> bool {
+    match side {
+        Expr::Call(call)
+            if approx_name(side) && resolves_pytest_approx_callee(&call.func, test) =>
+        {
+            true
+        }
+        _ => super::approx_behind_name::resolve_explicit_pytest_approx_expression(
+            side,
+            test,
+            call_offset,
+        )
+        .is_some(),
+    }
+}
+
 fn approx_name(expr: &Expr) -> bool {
     let Expr::Call(call) = expr else {
         return false;
@@ -565,26 +765,80 @@ fn approx_name(expr: &Expr) -> bool {
 /// not patched through an attribute and the module's bindings enumerable. A
 /// project helper also named `approx` may read its second argument as an
 /// absolute tolerance (or anything else), so its band is not read (#13723).
+pub(super) fn resolves_pytest_approx_callee(func: &Expr, test: &PythonTest) -> bool {
+    resolves_to_pytest_approx(func, test)
+}
+
 fn resolves_to_pytest_approx(func: &Expr, test: &PythonTest) -> bool {
-    let Some(name) = expr_full_name(func) else {
-        return false;
-    };
-    let (alias, source_module, imported) = match name.as_str() {
-        "approx" => ("approx", "pytest", "approx"),
-        "pytest.approx" => ("pytest", "", "pytest"),
-        _ => return false,
-    };
     let rebinding = &test.constant_rebinding;
-    let imported_from_pytest = test
-        .imports
+    let stable_alias = |alias: &str| -> bool {
+        !rebinding.rebinds(alias) && !rebinding.module_opaque && !rebinding.assigns_attribute(alias)
+    };
+    match func {
+        Expr::Name(name) => {
+            let alias = name.id.as_str();
+            if alias == "approx" {
+                return pytest_approx_import(test, "approx", "pytest", "approx")
+                    && stable_alias("approx")
+                    && !rebinding.assigns_attribute("approx");
+            }
+            test.imports
+                .iter()
+                .rev()
+                .find(|import| import.alias == alias)
+                .is_some_and(|import| {
+                    import.source_module == "pytest" && import.imported == "approx"
+                })
+                && stable_alias(alias)
+        }
+        Expr::Attribute(attribute) if attribute.attr.as_str() == "approx" => {
+            if let Expr::Name(root) = attribute.value.as_ref() {
+                let alias = root.id.as_str();
+                if alias == "pytest" {
+                    return pytest_approx_import(test, "pytest", "", "pytest")
+                        && stable_alias("pytest")
+                        && !rebinding.assigns_attribute("approx");
+                }
+                test.imports
+                    .iter()
+                    .rev()
+                    .find(|import| import.alias == alias)
+                    .is_some_and(|import| {
+                        import.imported == "pytest" && import.source_module.is_empty()
+                    })
+                    && stable_alias(alias)
+                    && !rebinding.assigns_attribute("approx")
+            } else {
+                false
+            }
+        }
+        _ => {
+            let Some(name) = expr_full_name(func) else {
+                return false;
+            };
+            let (alias, source_module, imported) = match name.as_str() {
+                "approx" => ("approx", "pytest", "approx"),
+                "pytest.approx" => ("pytest", "", "pytest"),
+                _ => return false,
+            };
+            pytest_approx_import(test, alias, source_module, imported)
+                && stable_alias(alias)
+                && !rebinding.assigns_attribute("approx")
+        }
+    }
+}
+
+fn pytest_approx_import(
+    test: &PythonTest,
+    alias: &str,
+    source_module: &str,
+    imported: &str,
+) -> bool {
+    test.imports
         .iter()
         .rev()
         .find(|import| import.alias == alias)
-        .is_some_and(|import| import.source_module == source_module && import.imported == imported);
-    imported_from_pytest
-        && !rebinding.rebinds(alias)
-        && !rebinding.module_opaque
-        && !rebinding.assigns_attribute("approx")
+        .is_some_and(|import| import.source_module == source_module && import.imported == imported)
 }
 
 fn call_name(func: &Expr) -> Option<&str> {
@@ -694,32 +948,58 @@ impl OwnerDefinition {
     }
 }
 
+/// Whether an `lru_cache(...)` call passes only literals that cannot be the
+/// decorated function: `maxsize` (first positional or keyword) an int or
+/// `None`, `typed` (second positional or keyword) a bool, no other keyword,
+/// no further positional, no `*`/`**` unpacking. A callable `maxsize` with a
+/// bool `typed` is treated by CPython as the user function and replaces it.
+pub(super) fn lru_cache_arguments_are_size_literals(call: &ast::ExprCall) -> bool {
+    let is_size = |value: &Expr| {
+        matches!(
+            value,
+            Expr::Constant(constant)
+                if matches!(constant.value, ast::Constant::Int(_) | ast::Constant::None)
+        )
+    };
+    let is_flag = |value: &Expr| {
+        matches!(
+            value,
+            Expr::Constant(constant) if matches!(constant.value, ast::Constant::Bool(_))
+        )
+    };
+    let positional = call
+        .args
+        .iter()
+        .enumerate()
+        .all(|(index, arg)| match index {
+            0 => is_size(arg),
+            1 => is_flag(arg),
+            _ => false,
+        });
+    positional
+        && call.keywords.iter().all(|keyword| {
+            match keyword.arg.as_ref().map(|name| name.as_str()) {
+                Some("maxsize") => is_size(&keyword.value),
+                Some("typed") => is_flag(&keyword.value),
+                _ => false,
+            }
+        })
+}
+
 /// `functools.lru_cache` / `functools.cache` return the decorated function's
 /// own result for equal arguments, and this evaluation reads only arithmetic
 /// over the arguments, so the cache cannot change the value (#13723). The
 /// name must resolve to `functools` (the shared transparency check) and be
 /// bound once in the owner's module; `lru_cache` may be called with only a
-/// literal `maxsize` and `typed` (a callable first argument makes it wrap
-/// that callable instead). `cached_property` turns the function into a
-/// descriptor and is not read.
+/// literal `maxsize` and `typed` (a callable argument makes it wrap that
+/// callable instead; see `lru_cache_arguments_are_size_literals`). The decision
+/// keys on the canonical member the name imports, not its spelling.
+/// `cached_property` turns the function into a descriptor and is not read.
 fn memoizing_decorator(decorator: &Expr, owner: &PythonOwner, facts: &ModuleBindingFacts) -> bool {
     let (target, arguments_read) = match decorator {
         Expr::Call(call) => (
             call.func.as_ref(),
-            call.args.is_empty() && call.keywords.iter().all(|keyword| {
-                match keyword.arg.as_ref().map(|name| name.as_str()) {
-                    Some("maxsize") => matches!(
-                        &keyword.value,
-                        Expr::Constant(constant)
-                            if matches!(constant.value, ast::Constant::Int(_) | ast::Constant::None)
-                    ),
-                    Some("typed") => matches!(
-                        &keyword.value,
-                        Expr::Constant(constant) if matches!(constant.value, ast::Constant::Bool(_))
-                    ),
-                    _ => false,
-                }
-            }),
+            lru_cache_arguments_are_size_literals(call),
         ),
         other => (other, true),
     };
@@ -728,15 +1008,30 @@ fn memoizing_decorator(decorator: &Expr, owner: &PythonOwner, facts: &ModuleBind
     };
     let last = name.rsplit('.').next().unwrap_or_default();
     let first = name.split('.').next().unwrap_or_default();
-    let called = matches!(decorator, Expr::Call(_));
     arguments_read
-        && (last == "lru_cache" || (last == "cache" && !called))
+        && memoization_member_followable(
+            super::static_limits::functools_memoization_member(&name, &owner.imports),
+            matches!(decorator, Expr::Call(_)),
+        )
         && owner.decorators.contains(&name)
         && is_imported_functools_memoization_decorator(&name, &owner.imports)
         && facts.bound_once(first)
         // `functools.lru_cache = ...` replaces the decorator under a bound
         // `functools`, so a write to the decorator's own name refuses it.
         && !facts.may_assign_attribute(last)
+}
+
+/// Whether the canonical `functools` member keeps the decorated function's own
+/// behavior in this form: `cache` only bare (it takes no arguments), and
+/// `lru_cache` bare or called. `cached_property` and anything unresolved fail
+/// closed. Shared with the owner transparency rule so both resolve the
+/// imported member, not the spelling (`cache as lru_cache` is `cache`).
+pub(super) fn memoization_member_followable(member: Option<&str>, called: bool) -> bool {
+    match member {
+        Some("lru_cache") => true,
+        Some("cache") => !called,
+        _ => false,
+    }
 }
 
 /// The owner's class when a fresh instance of it calls the method's own
@@ -888,6 +1183,7 @@ fn bind_arguments(
     owner: &PythonOwner,
     call: &ast::ExprCall,
     skip_receiver: bool,
+    test: &PythonTest,
 ) -> Option<BTreeMap<String, f64>> {
     let receiver = usize::from(skip_receiver);
     if skip_receiver
@@ -913,10 +1209,7 @@ fn bind_arguments(
     }
     let mut bindings = BTreeMap::new();
     for (parameter, argument) in positional.iter().zip(&call.args) {
-        bindings.insert(
-            parameter.name.clone(),
-            evaluate(argument, &BTreeMap::new())?,
-        );
+        bindings.insert(parameter.name.clone(), call_argument_value(argument, test)?);
     }
     for keyword in &call.keywords {
         let name = keyword.arg.as_ref()?.as_str();
@@ -926,7 +1219,7 @@ fn bind_arguments(
         if bindings
             .insert(
                 parameter.name.clone(),
-                evaluate(&keyword.value, &BTreeMap::new())?,
+                call_argument_value(&keyword.value, test)?,
             )
             .is_some()
         {
@@ -943,6 +1236,44 @@ fn bind_arguments(
         }
     }
     Some(bindings)
+}
+
+fn call_argument_value(argument: &Expr, test: &PythonTest) -> Option<f64> {
+    if let Expr::Name(name) = argument
+        && let Some(value) = parametrize_numeric_argument(test, name.id.as_str())
+    {
+        return Some(value);
+    }
+    evaluate(argument, &BTreeMap::new())
+}
+
+/// A `@pytest.mark.parametrize` argvalue that every recorded case agrees on.
+fn parametrize_numeric_argument(test: &PythonTest, name: &str) -> Option<f64> {
+    if !test
+        .direct_parametrized
+        .iter()
+        .any(|argname| argname == name)
+    {
+        return None;
+    }
+    let cases = test.parametrize.as_ref()?;
+    let values = cases
+        .cases
+        .iter()
+        .filter_map(|row| row.get(name))
+        .map(|text| evaluate(&parse_expression(text)?, &BTreeMap::new()))
+        .collect::<Option<Vec<_>>>()?;
+    if values.is_empty() {
+        return None;
+    }
+    let first = values[0];
+    if values
+        .iter()
+        .any(|value| (*value - first).abs() > f64::EPSILON)
+    {
+        return None;
+    }
+    Some(first)
 }
 
 /// Evaluate `+ - * /` arithmetic over numeric literals and bound names.

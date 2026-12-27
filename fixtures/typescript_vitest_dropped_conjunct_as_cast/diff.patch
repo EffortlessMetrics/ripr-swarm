@@ -1,0 +1,11 @@
+diff --git a/src/validate.ts b/src/validate.ts
+index 4735969..61d7669 100644
+--- a/src/validate.ts
++++ b/src/validate.ts
+@@ -1,5 +1,5 @@
+ const REGEX = /^[0-9a-f]{4}$/i;
+ 
+ export function validate(id: unknown) {
+-  return typeof id === 'string' && REGEX.test(id);
++  return REGEX.test(id as string);
+ }

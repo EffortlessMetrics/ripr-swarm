@@ -1,0 +1,9 @@
+diff --git a/src/version.py b/src/version.py
+--- a/src/version.py
++++ b/src/version.py
+@@ -1,4 +1,4 @@
+ class Version:
+     @staticmethod
+     def bump(n):
+-        return n + 1
++        return n + 2

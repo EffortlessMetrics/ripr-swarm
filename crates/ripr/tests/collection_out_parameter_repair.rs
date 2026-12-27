@@ -690,7 +690,7 @@ fn repair_brief_for_other_gaps_is_unchanged() -> Result<(), String> {
     let brief = started_brief(&repo)?;
     for wanted in [
         "assertion shape: assert_eq!(discounted(",
-        "add one new test function (suggested `discounted_boundary_discriminator`) to tests/t.rs; leave production code and existing tests unchanged",
+        "add one new test function (suggested `discounted_boundary_test`) to tests/t.rs; leave production code and existing tests unchanged",
     ] {
         if !brief.contains(wanted) {
             return Err(format!("boundary brief must contain {wanted:?}:\n{brief}"));

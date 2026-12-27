@@ -1,0 +1,13 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index be2c3c3..a873577 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -2,7 +2,7 @@ pub fn discount(qty: u32, price: u32) -> u32 {
+     if price == 0 {
+         return 0;
+     }
+-    if qty > 10 {
++    if qty >= 10 {
+         price / 2
+     } else {
+         price

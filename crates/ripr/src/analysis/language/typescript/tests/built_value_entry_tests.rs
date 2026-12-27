@@ -449,10 +449,13 @@ fn spaced_or_generic_member_declaration_is_not_a_call() {
 fn built_class_that_alone_reads_a_module_constant_reaches_it() {
     let source = "export function lookup(key: string): number {\n  return new Reader().get(key);\n}\nconst TABLE: Record<string, number> = { a: 1 };\nconst Reader = (function () {\n  class Reader {\n    get(key: string): number {\n      return TABLE[key];\n    }\n  }\n  return Reader;\n})();\n";
     assert_eq!(entry_hops(source, "TABLE"), [("lookup".to_string(), 2)]);
-    // Control: a write to the table anywhere in the module refuses it.
+    // Control: a write to the table anywhere in the module refuses the
+    // value-read edge; the writer still references it, so it is a closure
+    // entry at most (#18675).
     let mutated =
         format!("{source}export function set(key: string): void {{\n  TABLE[key] = 2;\n}}\n");
-    assert!(entry_names(&mutated, "TABLE").is_empty());
+    assert!(call_entry_names(&mutated, "TABLE").is_empty());
+    assert!(entry_names(&mutated, "TABLE").contains(&"set".to_string()));
 }
 
 #[test]

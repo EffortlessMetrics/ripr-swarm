@@ -75,6 +75,12 @@ The report must:
 
 ## Behavior
 
+Without `--root`, `ripr zero status` resolves the workspace root the way
+`ripr check` does (#18180); the default and relative `--out` / `--out-md` paths
+are written under that root, never the invocation directory, and are first
+judged against that root so a committed `target` link is refused. Supplied input
+paths are read as typed.
+
 The report reads existing artifacts and writes a repo-level RIPR Zero status
 summary. It should:
 
@@ -267,7 +273,7 @@ The JSON report uses schema version `0.1`:
     }
   ],
   "warnings": [
-    "5 baseline entries are missing review metadata"
+    "5 baseline entries are missing review metadata; set owner and review_after (YYYY-MM-DD) under each entry's `review` object in the baseline file (docs/BASELINE_LEDGER_WORKFLOW.md#review-metadata)"
   ],
   "limits_note": "Read-only advisory RIPR Zero status over existing static RIPR artifacts; gate-decision remains the pass/fail authority."
 }
@@ -434,6 +440,8 @@ The report must not hide acknowledged, suppressed, stale, invalid, or
 missing-input entries.
 
 ## Test Mapping
+
+- `crates/ripr/tests/cli_smoke/root_anchored_ledger_outputs.rs::zero_status_anchors_reports_to_the_resolved_root` pins root-anchored report paths from a foreign directory and a subdirectory (#18180).
 
 The implementation adds tests for:
 

@@ -69,3 +69,39 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_vitest_renamed_import_off_boundary (7)
+
+Reason:
+RIPR-SPEC-0122: a patch-only (--diff, no --base) check names the missing base as the reason no gap-bound repair start is offered, instead of the Rust-only seam inventory or an incomplete packet (#17363)
+
+Command:
+`cargo xtask goldens bless typescript_vitest_renamed_import_off_boundary --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — typescript_vitest_renamed_import_off_boundary (8)
+
+Reason:
+RIPR-SPEC-0079: use the canonical receipt filename for the printed gap ID (#16330)
+
+Command:
+`cargo xtask goldens bless typescript_vitest_renamed_import_off_boundary --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`
+
+## Pending — typescript_vitest_renamed_import_off_boundary (9)
+
+Reason:
+RIPR-SPEC-0246 rule 11 amendment (#17885): a suite titled with the owner's name no longer hides the tested calls, so the test reads as missing the boundary input instead of unconfirmed
+
+Command:
+`cargo xtask goldens bless typescript_vitest_renamed_import_off_boundary --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

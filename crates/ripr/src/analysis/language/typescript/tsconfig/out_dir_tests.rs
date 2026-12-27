@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Build-output (`outDir`) mapping controls (#4551): a relative import of
 //! `tsc` output maps back to the TypeScript source only through the root
 //! tsconfig.json's own `outDir`/`rootDir`, and only onto an existing file.

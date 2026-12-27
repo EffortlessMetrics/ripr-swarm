@@ -1,4 +1,4 @@
-use super::{OMITTED_PROPERTY, judged_only};
+use super::{OMITTED_EXPOSED_PROPERTY, OMITTED_PROPERTY, Omitted, judged_only};
 use serde_json::{Value, json};
 
 fn result(rule: &str, line: u64) -> Value {
@@ -23,7 +23,7 @@ fn rules(document: &Value) -> Vec<String> {
 }
 
 #[test]
-fn unjudged_findings_leave_the_upload_and_judged_ones_stay() -> Result<(), String> {
+fn unjudged_and_exposed_findings_leave_the_upload_and_gaps_stay() -> Result<(), String> {
     let sarif = json!({
         "version": "2.1.0",
         "runs": [{
@@ -41,7 +41,13 @@ fn unjudged_findings_leave_the_upload_and_judged_ones_stay() -> Result<(), Strin
         }],
     });
     let (text, omitted) = judged_only(&sarif.to_string())?;
-    assert_eq!(omitted, 3);
+    assert_eq!(
+        omitted,
+        Omitted {
+            unjudged: 3,
+            exposed: 1
+        }
+    );
     let document: Value = serde_json::from_str(&text).map_err(|err| err.to_string())?;
     assert_eq!(
         rules(&document),
@@ -49,11 +55,11 @@ fn unjudged_findings_leave_the_upload_and_judged_ones_stay() -> Result<(), Strin
             "ripr.finding.weakly_exposed",
             "ripr.finding.no_static_path",
             "ripr.finding.reachable_unrevealed",
-            "ripr.finding.exposed",
         ]
     );
     let properties = &document["runs"][0]["properties"];
     assert_eq!(properties[OMITTED_PROPERTY], json!(3));
+    assert_eq!(properties[OMITTED_EXPOSED_PROPERTY], json!(1));
     assert_eq!(properties["existing"], json!(true), "{properties}");
     assert_eq!(document["runs"][0]["tool"], sarif["runs"][0]["tool"]);
     assert!(text.ends_with("}\n"));
@@ -67,7 +73,7 @@ fn a_judged_only_file_is_kept_and_states_zero() -> Result<(), String> {
         "runs": [{"results": [result("ripr.finding.weakly_exposed", 1)]}, {"results": []}],
     });
     let (text, omitted) = judged_only(&sarif.to_string())?;
-    assert_eq!(omitted, 0);
+    assert_eq!(omitted, Omitted::default());
     let document: Value = serde_json::from_str(&text).map_err(|err| err.to_string())?;
     assert_eq!(rules(&document), ["ripr.finding.weakly_exposed"]);
     assert_eq!(
@@ -77,6 +83,52 @@ fn a_judged_only_file_is_kept_and_states_zero() -> Result<(), String> {
     assert_eq!(
         document["runs"][1]["properties"][OMITTED_PROPERTY],
         json!(0)
+    );
+    assert_eq!(
+        document["runs"][0]["properties"][OMITTED_EXPOSED_PROPERTY],
+        json!(0)
+    );
+    Ok(())
+}
+
+/// #18963: one line can carry a gap from one probe and an `exposed` reading
+/// from another. Only the gap is uploaded, and a file whose findings are all
+/// `exposed` uploads no result, so code scanning has nothing to comment on.
+#[test]
+fn a_mixed_line_uploads_only_the_gap_and_an_all_exposed_file_uploads_nothing() -> Result<(), String>
+{
+    let mixed = json!({
+        "version": "2.1.0",
+        "runs": [{"results": [
+            result("ripr.finding.weakly_exposed", 257),
+            result("ripr.finding.exposed", 257),
+        ]}],
+    });
+    let (text, omitted) = judged_only(&mixed.to_string())?;
+    assert_eq!(
+        omitted,
+        Omitted {
+            unjudged: 0,
+            exposed: 1
+        }
+    );
+    let document: Value = serde_json::from_str(&text).map_err(|err| err.to_string())?;
+    assert_eq!(rules(&document), ["ripr.finding.weakly_exposed"]);
+
+    let covered = json!({
+        "version": "2.1.0",
+        "runs": [{"results": [
+            result("ripr.finding.exposed", 10),
+            result("ripr.finding.exposed", 20),
+        ]}],
+    });
+    let (text, omitted) = judged_only(&covered.to_string())?;
+    assert_eq!(omitted.exposed, 2);
+    let document: Value = serde_json::from_str(&text).map_err(|err| err.to_string())?;
+    assert!(rules(&document).is_empty(), "{text}");
+    assert_eq!(
+        document["runs"][0]["properties"][OMITTED_EXPOSED_PROPERTY],
+        json!(2)
     );
     Ok(())
 }

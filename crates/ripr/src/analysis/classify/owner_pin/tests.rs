@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::owner_pin"))]
 mod json_construction;
 mod module_local_glob;
 mod retention_parity;
@@ -484,6 +485,7 @@ fn module_edge(
         declaration: format!("mod {name};"),
         line,
         requires_test,
+        block_level: false,
     }
 }
 
@@ -1872,6 +1874,57 @@ fn gate(body: &str, changed: &str) -> Option<ReturnPathGate> {
     return_path_gate(body, changed, body[..at].matches('\n').count())
 }
 
+/// #19471: a method call evaluates its receiver on every call, so a change
+/// inside the receiver of a non-combinator method (`collect`) or of an
+/// element-wise `map` through a named function runs on every input. A call
+/// whose own arguments hold a closure, and a combinator that may return
+/// something other than the receiver's contents, keep the change
+/// conditional.
+#[test]
+fn a_change_in_a_map_or_collect_receiver_runs_on_every_input() {
+    let body = |tail: &str| format!("fn tags(list: &str) -> Vec<String> {{\n    {tail}\n}}");
+    let gate_from =
+        |after: &str, before: &str| return_path_gate_from(&body(after), after, Some(before), 1);
+    for (after, before) in [
+        (
+            "list.split(';').map(String::from).collect()",
+            "list.split(',').map(String::from).collect()",
+        ),
+        (
+            "list.lines().skip(2).map(String::from).collect()",
+            "list.lines().skip(1).map(String::from).collect()",
+        ),
+    ] {
+        assert!(
+            matches!(gate_from(after, before), Some(ReturnPathGate::Any)),
+            "{after}"
+        );
+    }
+    for (after, before) in [
+        // The changed value flows through the `map` closure beside it.
+        (
+            "list.split(';').map(|t| t.trim().to_string()).collect()",
+            "list.split(',').map(|t| t.trim().to_string()).collect()",
+        ),
+        // The change is inside the `map` closure.
+        (
+            "list.split(',').map(|t| t.trim_end().to_string()).collect()",
+            "list.split(',').map(|t| t.trim().to_string()).collect()",
+        ),
+        // `and` / `or` may return their argument instead of the receiver.
+        ("first(list).and(second(2))", "first(list).and(second(1))"),
+        (
+            "first(list.trim()).or(second(list))",
+            "first(list).or(second(list))",
+        ),
+    ] {
+        assert!(
+            !matches!(gate_from(after, before), Some(ReturnPathGate::Any)),
+            "{after}"
+        );
+    }
+}
+
 /// #6578: with the changed line's old text, only the part that differs
 /// must run on every input. An unchanged closure elsewhere in the tail does
 /// not make the change conditional.
@@ -2945,7 +2998,8 @@ fn item_container_stops_at_the_nearest_item() {
         item("show", true).map(|item| item.container),
         Some(FunctionContainer::TraitImpl {
             trait_path: "Show".to_string(),
-            self_ty: "Wrapper<T>".to_string()
+            self_ty: "Wrapper<T>".to_string(),
+            impl_generics: Some("<T>".to_string()),
         })
     );
     assert_eq!(
@@ -6097,6 +6151,7 @@ fn a_crate_local_site_another_crate_can_compile_stays_workspace_wide() {
         declaration: String::new(),
         line: 1,
         requires_test: false,
+        block_level: false,
     };
     let refused = |helper: &str,
                    edges: Vec<SourceRoleProvenanceEdge>,
@@ -7633,7 +7688,7 @@ fn each_refusal_names_the_gate_that_failed() {
     let pin = "assert_eq!(weight(4), 12);";
     assert_eq!(refusal(pin, ""), None);
     assert_eq!(
-        refusal(&format!("for _ in 0..2 {{ {pin} }}"), ""),
+        refusal(&format!("for _ in 0..rounds() {{ {pin} }}"), ""),
         conditional("a `for` loop, which may run zero times")
     );
     assert_eq!(
@@ -7656,9 +7711,40 @@ fn each_refusal_names_the_gate_that_failed() {
         conditional("the scrutinee of a `match`")
     );
     assert_eq!(
-        refusal(&format!("match true {{ _ => {{ {pin} }} }}"), ""),
+        refusal(
+            &format!("match true {{ true => {{ {pin} }} false => {{}} }}"),
+            ""
+        ),
         conditional("a `match` arm")
     );
+    // #18800: the one arm through which the test can finish runs, so a lone
+    // irrefutable arm and an arm beside only diverging arms are on the path.
+    assert_eq!(
+        refusal(&format!("match true {{ _ => {{ {pin} }} }}"), ""),
+        None
+    );
+    assert_eq!(
+        refusal(
+            &format!("match true {{ true => {{ {pin} }} false => panic!() }}"),
+            ""
+        ),
+        None
+    );
+    // An arm that binds a name, has a guard, or sits beside an arm that can
+    // finish is refused.
+    for arm_head in ["x => { {pin} }", "true if weight(1) == 1 => { {pin} }"] {
+        assert_eq!(
+            refusal(
+                &format!(
+                    "match true {{ {} _ => panic!() }}",
+                    arm_head.replace("{pin}", pin)
+                ),
+                ""
+            ),
+            conditional("a `match` arm"),
+            "{arm_head}"
+        );
+    }
     assert_eq!(
         refusal(&format!("while {{ {check}; false }} {{}}"), ""),
         conditional("the condition of a `while` loop")
@@ -7768,6 +7854,10 @@ fn a_for_loop_over_a_non_empty_array_runs_its_assertion() {
         format!("for (x, want) in [(4, weight(4))] {{ {pin} }}"),
         format!("for (x, want) in [(4, Wrap::of(12))] {{ {pin} }}"),
         format!("for (x, want) in [({{ 4 }}, 12), (FOUR + 1, 15), (ROWS[0], 12)] {{ {pin} }}"),
+        // A range of integer literals holding at least one value runs its
+        // body too (#17829); its names are never constant rows.
+        format!("for x in 0..4 {{ let want = x * 3; {pin} }}"),
+        format!("for x in 4..=4 {{ let want = 12; {pin} }}"),
     ] {
         assert_eq!(refusal(&admitted), None, "{admitted}");
     }
@@ -7777,7 +7867,10 @@ fn a_for_loop_over_a_non_empty_array_runs_its_assertion() {
         format!("let cases: [(u32, u32); 0] = [];\nfor (x, want) in cases {{ {pin} }}"),
         format!("for (x, want) in [(4, 12); 0] {{ {pin} }}"),
         format!("for (x, want) in rows() {{ {pin} }}"),
-        format!("for x in 0..4 {{ let want = x * 3; {pin} }}"),
+        format!("for x in 0..0 {{ let want = x * 3; {pin} }}"),
+        format!("for x in 4..0 {{ let want = x * 3; {pin} }}"),
+        format!("for x in 0..limit() {{ let want = x * 3; {pin} }}"),
+        format!("for x in (0..4).rev() {{ let want = x * 3; {pin} }}"),
         format!("for (x, want) in vec![(4, 12)] {{ {pin} }}"),
         format!("for (x, want) in [(4, 12)].iter().skip(1) {{ {pin} }}"),
         format!("for (x, want) in [] {{ {pin} }}"),
@@ -7951,7 +8044,7 @@ fn trusted_macro_scan_skips_files_only_once_every_name_is_ambiguous() {
         ),
     ] {
         let index = index(&files);
-        let (ambiguous, _, _, _) =
+        let (ambiguous, _, _, _, _) =
             trusted_macro_sites_in(&index, &TargetRoots::new(&index), &unresolved);
         assert_eq!(ambiguous, full_scan(&index), "{files:?}");
         assert_eq!(
@@ -14781,6 +14874,10 @@ fn a_standard_crate_glob_does_not_rebind_the_standard_assertion_macros() -> Resu
         "#[macro_use]\nextern crate core;\n",
         "#[macro_use(assert_eq)]\nextern crate std;\n",
         "#[macro_use]\nextern crate core as std;\n",
+        // #20652: `alloc` exports the standard `vec!` and `format!` only.
+        "#[macro_use]\nextern crate alloc;\n",
+        "#[cfg(feature = \"alloc\")]\n#[macro_use]\nextern crate alloc;\n",
+        "#[macro_use(vec)]\nextern crate alloc;\n",
     ] {
         assert_eq!(refusal_beside(sibling), None, "{sibling}");
     }
@@ -14816,12 +14913,14 @@ fn a_standard_crate_glob_does_not_rebind_the_standard_assertion_macros() -> Resu
     for sibling in [
         "extern crate other as std;\nuse std::io::prelude::*;\n",
         "extern crate other as std;\n",
-        // `alloc` has no manifest proof, so its alias stays foreign too.
+        // An alias asks for plain `alloc`, which has no proof as a root, so
+        // it stays foreign with or without `#[macro_use]`.
         "extern crate alloc as std;\n",
-        // `#[macro_use]` on any crate but `std` or `core` keeps its own
-        // refusal whatever the alias names; `alloc` has no manifest proof.
+        "#[macro_use]\nextern crate alloc as std;\n",
+        // `#[macro_use]` on any other crate keeps its own refusal whatever
+        // the alias names.
         "#[macro_use]\nextern crate other as std;\n",
-        "#[macro_use]\nextern crate alloc;\n",
+        "#[macro_use]\nextern crate other as alloc;\n",
         "#[macro_use]\nextern crate stdx;\n",
     ] {
         assert!(rebound(refusal_beside(sibling)), "{sibling}");
@@ -14842,6 +14941,18 @@ fn a_standard_crate_glob_does_not_rebind_the_standard_assertion_macros() -> Resu
     assert!(rebound(refusal_under(
         &renamed,
         "#[macro_use]\nextern crate core;\n"
+    )));
+    // #20652: a dependency renamed to `alloc` may export any macro.
+    let renamed_alloc = crate::analysis::facts::drop_in::temp_workspace(
+        "owner-pin-macro-use-alloc-renamed",
+        &[(
+            "Cargo.toml",
+            &manifest("alloc = { package = \"fake-alloc\", version = \"1\" }\n"),
+        )],
+    )?;
+    assert!(rebound(refusal_under(
+        &renamed_alloc,
+        "#[macro_use]\nextern crate alloc;\n"
     )));
     let aliased_elsewhere = index(&[
         (LIB, &format!("extern crate other as std;\n{WEIGHT_LIB}")),
@@ -15633,6 +15744,45 @@ fn priming_fans_the_workspace_macro_scan_out_once_and_lookups_only_read_it() -> 
     let leaked = pool.install(scan_fans_out);
     assert!(!leaked, "the priming fan-out must not outlive the prime");
 
+    // #18222: the owner-side non-returning macro scan is primed too, so a
+    // worker that asks for it later only reads the memo, and it holds what
+    // the unprimed in-line scan computes.
+    assert!(
+        primed_index
+            .call_identity_memos
+            .owner_macro_binding_sites
+            .get()
+            .is_some(),
+        "priming fills the owner-side macro scan"
+    );
+    let owner_after = pool.install(|| {
+        LAST_SCAN_FAN_OUT.with(|last| last.set(None));
+        let sites = format!("{:?}", owner_macro_binding_sites(&primed_index));
+        (sites, LAST_SCAN_FAN_OUT.with(std::cell::Cell::get))
+    });
+    assert_eq!(
+        owner_after.1, None,
+        "the owner-side lookup after priming must not scan"
+    );
+    let owner_in_line = pool.install(|| {
+        LAST_SCAN_FAN_OUT.with(|last| last.set(None));
+        let sites = format!("{:?}", owner_macro_binding_sites(&index));
+        (sites, LAST_SCAN_FAN_OUT.with(std::cell::Cell::get))
+    });
+    assert_eq!(
+        owner_in_line.1,
+        Some(false),
+        "unprimed, the owner-side scan runs in line"
+    );
+    assert!(
+        !owner_macro_binding_sites(&index).is_empty(),
+        "the fixture must yield owner-side sites, or the agreement below is vacuous"
+    );
+    assert_eq!(
+        owner_after.0, owner_in_line.0,
+        "primed and in-line owner scans agree"
+    );
+
     // Same answers whether or not the scan was primed.
     for name in assertion_context_macros() {
         for test_root in [None, Some(Path::new(TESTS))] {
@@ -16359,12 +16509,16 @@ fn an_integration_test_macro_argument_does_not_rebind_library_unit_test_assertio
         let result = refusal(&label, "", path, "")?;
         assert!(!rebound(&result), "{path}: {result:?}");
     }
-    // Controls: the wrapper inside the library, and a test file Cargo does
-    // not discover as a target, may each reach the unit test.
+    // #16197: nor does a wrapper in another library file, or in a test file
+    // Cargo does not discover. The unit test is compiled outside that
+    // expansion, where rustc refuses a rebound `assert!` as ambiguous (E0659).
     let in_library = refusal("in-library", "", "src/quick.rs", "mod quick;\n")?;
-    assert!(rebound(&in_library), "{in_library:?}");
+    assert!(!rebound(&in_library), "{in_library:?}");
     let undiscovered = refusal("undiscovered", "autotests = false\n", "tests/quick.rs", "")?;
-    assert!(rebound(&undiscovered), "{undiscovered:?}");
+    assert!(!rebound(&undiscovered), "{undiscovered:?}");
+    // Control: a wrapper in the unit test's own file may hold the test.
+    let own_file = refusal("own-file", "", "tests/quick.rs", wrapper)?;
+    assert!(rebound(&own_file), "{own_file:?}");
     Ok(())
 }
 
@@ -16444,6 +16598,199 @@ fn a_tail_if_err_arm_is_pinned_when_the_other_arm_cannot_build_its_variant() {
             "{}",
             refused.0
         );
+    }
+}
+
+/// #15274: an exit that ends in `map_err`, `ok_or` or `ok_or_else` builds
+/// `Ok(..)` or the one variant its argument spells, so it leaves the changed
+/// early return the owner's only source of its own variant.
+#[test]
+fn an_exit_that_converts_to_another_variant_leaves_the_early_error_return_pinned() {
+    let changed = "return Err(E::Invalid(0));";
+    let reads = |tail: &str| {
+        let body = format!(
+            "fn f(s: &str) -> Result<u32, E> {{\n    if s.starts_with('-') {{\n        {changed}\n    }}\n    {tail}\n}}"
+        );
+        matches!(
+            return_path_gate(&body, changed, 2),
+            Some(ReturnPathGate::ErrVariant { qualifier, variant, siblings, converters, .. })
+                if qualifier == "E"
+                    && variant == "Invalid"
+                    && siblings == ["Other"]
+                    && converters.len() == 1
+        )
+    };
+    for tail in [
+        "s.parse().map_err(|_| E::Other)",
+        "s.parse::<u32>().map_err(move |_e: ParseIntError| E::Other)",
+        "s.trim()\n        .parse()\n        .map_err(|e| E::Other(format!(\"{e}\")))",
+        "s.trim_end().parse().map_err(E::Other)",
+        "s.parse().ok().ok_or(E::Other)",
+        "s.find('x').ok_or_else(|| E::Other { at: s.len() })",
+        "s.parse().map_err(|_| crate::E::Other)",
+        "s.parse() // Any text.\n        .map_err(|_| E::Other) // Not a number.",
+    ] {
+        assert!(reads(tail), "{tail}");
+    }
+    for tail in [
+        // The conversion builds the changed variant.
+        "s.parse().map_err(|_| E::Invalid(0))",
+        "s.parse().map_err(E::Invalid)",
+        "s.find('x').ok_or(E::Invalid(0))",
+        // The converted value is not one spelled variant.
+        "s.parse().map_err(convert)",
+        "s.parse().map_err(|_| convert())",
+        "s.parse().map_err(|_| other)",
+        "s.parse().map_err(|_| E::Other.or(E::Invalid(0)))",
+        "s.parse().map_err(|_| { E::Other })",
+        "s.parse().map_err(|_| if s.is_empty() { E::Other } else { E::Invalid(0) })",
+        "s.parse().map_err(|_| external::E::Other)",
+        "s.parse().map_err(|_| F::Other)",
+        // The conversion is not the whole exit, also below a comment.
+        "s.parse().map_err(|_| E::Other) // fallback\n        .map_err(|_| E::Invalid(0))",
+        "s.parse().map_err(|_| E::Other) // fallback\n        .or(Err(E::Invalid(0)))",
+        "Err(E::Other) // fallback\n        .or(Err(E::Invalid(0)))",
+        "s.parse().map_err(|_| E::Other).or(retry(s))",
+        "s.parse().map_err(|_| E::Other) | retry(s)",
+        "retry(s.parse().map_err(|_| E::Other))",
+        "Digits { map_err: E::Other }.read()",
+        // Other shapes of the three calls.
+        "s.parse().or_else(|_| E::Other)",
+        "s.parse().map_err::<E, _>(|_| E::Other)",
+        "s.parse().map_err(|_, _| E::Other)",
+        "s.find('x').ok_or_else(|_| E::Other)",
+        "s.find('x').ok_or(|| E::Other)",
+        "s.parse().map_err(async |_| E::Other)",
+        "s.parse().map_err(#[cfg(a)] |_| E::Other)",
+        "map_err(|_| E::Other)",
+        // The receiver is not a standard `Result` or `Option` by its calls.
+        "read(s).map_err(E::Other)",
+        "self.read(s).map_err(E::Other)",
+        "Digits(s).map_err(|_| E::Other)",
+        "s.read().map_err(|_| E::Other)",
+        "s.map_err(|_| E::Other)",
+        "s.parse().ok_or(E::Other)",
+        "s.find('x').map_err(|_| E::Other)",
+        "s.find(pick(s)).ok_or(E::Other)",
+        "s.find('x').map(size).ok_or(E::Other)",
+        "crate::S.parse().map_err(|_| E::Other)",
+        // The receiver may leave with another error.
+        "read(s)?.map_err(|_| E::Other)",
+    ] {
+        assert!(!reads(tail), "{tail}");
+    }
+}
+
+/// #15274: a converted exit is read in the new owner only, so a diff that
+/// touches one of its lines, or no diff at all, leaves it unestablished.
+#[test]
+fn a_converted_exit_the_diff_touches_is_not_established() -> Result<(), String> {
+    let lib = "pub fn f(s: &str) -> Result<u32, E> {\n    if s.is_empty() {\n        return Err(E::Invalid(0));\n    }\n    s.parse()\n        .map_err(|_| E::Other)\n}\n";
+    let index = index(&[(LIB, lib)]);
+    let owner = index
+        .functions()
+        .iter()
+        .find(|owner| owner.name == "f")
+        .ok_or("owner")?;
+    let exit = [converting_exit::ConvertedExit {
+        receiver: "s".to_string(),
+        lines: 4..=5,
+    }];
+    let established = |changed| converting_exit::exits_established(&exit, owner, changed, &index);
+    assert!(established(Some(&[2, 3, 4])));
+    assert!(!established(Some(&[2, 3, 4, 6])));
+    assert!(!established(Some(&[5])));
+    assert!(!established(None));
+    assert!(converting_exit::exits_established(&[], owner, None, &index));
+    // An added comment delimiter may have uncovered the untouched exit.
+    let toggled = FunctionSummary {
+        body: owner
+            .body
+            .replace("is_empty() {", "is_empty() { /* */")
+            .into(),
+        ..owner.clone()
+    };
+    assert!(!converting_exit::exits_established(
+        &exit,
+        &toggled,
+        Some(&[2]),
+        &index
+    ));
+    assert!(converting_exit::exits_established(
+        &exit,
+        &toggled,
+        Some(&[3]),
+        &index
+    ));
+    Ok(())
+}
+
+/// #15274: the parameter's `str` is the primitive only while nothing in the
+/// scopes around the owner takes that name.
+#[test]
+fn a_converted_exit_needs_the_primitive_str() -> Result<(), String> {
+    use crate::analysis::classify::operand_pin::signature_leaves_primitive_name;
+    let plain = "pub fn f(s: &str) -> u8 { 1 }\n";
+    let generic = "pub fn f<str: Tr>(s: &str) -> u8 { 1 }\n";
+    for (lib, expected) in [
+        (plain.to_string(), true),
+        (
+            format!("#[derive(Debug, Other)]\npub enum E {{ A }}\n{plain}"),
+            true,
+        ),
+        (format!("{plain}mod tests {{ use super::*; }}\n"), true),
+        (format!("impl<T> W<T> {{ {plain} }}\n"), true),
+        (generic.to_string(), false),
+        (format!("impl<str> W<str> {{ {plain} }}\n"), false),
+        (format!("struct str;\n{plain}"), false),
+        (format!("type r#str = D;\n{plain}"), false),
+        (format!("use a::D as str;\n{plain}"), false),
+        (format!("use a::*;\n{plain}"), false),
+        (format!("declare!();\n{plain}"), false),
+    ] {
+        let index = index(&[(LIB, lib.as_str())]);
+        let owner = index
+            .functions()
+            .iter()
+            .find(|owner| owner.name == "f")
+            .ok_or("owner")?;
+        assert_eq!(
+            signature_leaves_primitive_name("str", owner, &index),
+            expected,
+            "{lib}"
+        );
+    }
+    Ok(())
+}
+
+/// #15274: the receiver's name must be a `&str` parameter wherever the owner
+/// uses it, since `parse` and the rest are standard only on that type.
+#[test]
+fn a_converted_exit_starts_from_a_str_parameter_bound_once() {
+    let reads = |text: &str| converting_exit::names_only_a_str_parameter(text, "s");
+    for text in [
+        "pub fn f(s: &str) -> u8 { s.len() }",
+        "fn f<'a>(n: u8, s: &'a str) -> u8 { debug!(\"{s}\"); n }",
+        "fn f(&self, mut s: &str) -> u8 { s = s.trim(); 1 }",
+    ] {
+        assert!(reads(text), "{text}");
+    }
+    for text in [
+        "fn f(s: Digits) -> u8 { 1 }",
+        "fn f(s: &Digits) -> u8 { 1 }",
+        "fn f(s: String) -> u8 { 1 }",
+        "fn f(s: &mut str) -> u8 { 1 }",
+        "fn f(s: &my::str) -> u8 { 1 }",
+        "fn f(s: &&str) -> u8 { 1 }",
+        "fn f(t: &str) -> u8 { s.len() }",
+        "fn f(s: &str) -> u8 { let s = Digits(s); 1 }",
+        "fn f(s: &str) -> u8 { match g() { Some(s) => 1, None => 2 } }",
+        "fn f(s: &str) -> u8 { bind!(s); 1 }",
+        "fn f(s: &str) -> u8 { let r#s = Digits; 1 }",
+        "fn f(s: &str) -> u8 { bind!(r#s); 1 }",
+        "fn f(s: &str) -> u8 { struct Digits; 1 }",
+    ] {
+        assert!(!reads(text), "{text}");
     }
 }
 

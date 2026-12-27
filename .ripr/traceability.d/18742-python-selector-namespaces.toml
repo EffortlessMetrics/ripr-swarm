@@ -1,0 +1,15 @@
+# Attribute, string-key and bytes-key selectors of a result local stay apart (#18742), RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/method_result_local/tests.rs::attributes_and_string_keys_are_separate_selectors",
+  "crates/ripr/src/analysis/language/python/method_result_local/tests.rs::line_selectors_read_stores_keys_and_keywords",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/method_result_local.rs",
+  "crates/ripr/src/analysis/language/python/method_result_local/nested.rs",
+]
+fixtures = [
+  "fixtures/python_method_result_local_attribute_key_weak",
+  "fixtures/python_method_result_local_bytes_key_exposed",
+]

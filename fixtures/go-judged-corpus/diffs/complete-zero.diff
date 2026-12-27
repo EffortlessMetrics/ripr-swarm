@@ -1,0 +1,5 @@
+--- a/subject.go
++++ b/subject.go
+@@ -4,1 +4,1 @@
+-	// original wording
++	// revised wording

@@ -1,0 +1,23 @@
+# Registers the collapsed-observation rule for a changed returned literal
+# (#17980) under RIPR-SPEC-0243 rule 24 and the honesty corpus (RIPR-SPEC-0108).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_collapsed_observation.rs::a_projection_equal_for_both_literals_does_not_witness_the_change",
+  "crates/ripr/tests/typescript_collapsed_observation.rs::a_projection_that_differs_between_the_literals_keeps_its_credit",
+  "crates/ripr/tests/typescript_collapsed_observation.rs::whole_value_and_uncomputed_projections_keep_their_credit",
+]
+fixtures = [
+  "fixtures/ts_collapsed_length_same_literal",
+  "fixtures/ts_collapsed_length_changed_literal",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/collapsed_observation_guard.rs::ts_changed_return_literal",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/ts_collapsed_length_same_literal",
+  "fixtures/ts_collapsed_length_changed_literal",
+]

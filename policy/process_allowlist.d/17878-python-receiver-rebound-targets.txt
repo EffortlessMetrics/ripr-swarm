@@ -1,0 +1,2 @@
+crates/ripr/tests/python_receiver_rebound_targets.rs|Command::new|1|python-preview|#17878: integration test runs the worktree-built ripr binary (CARGO_BIN_EXE_ripr) against isolated temporary Python fixtures to compare receiver rebinding forms with their controls; fixed argv, no shell, network, or user-repository mutation.
+crates/ripr/tests/python_receiver_rebound_targets.rs|use std::process::Command|1|python-preview|#17878: import for the single ripr binary spawn above.

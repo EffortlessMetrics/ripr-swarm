@@ -1,0 +1,205 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_dataclass_rebound_field_on_boundary_exposed/input",
+  "config_path": "<cwd>/fixtures/python_dataclass_rebound_field_on_boundary_exposed/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":1,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:bbb66c5a1758f3e8485f3a8f520a92caa0f1ddcebe40e5098c96e10136aebc1a","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_config.py:python_preview:4dce8c66",
+      "canonical_gap_id": "gap:python:src/config.py:Config.__post_init__:predicate_boundary:predicate:self.retries<=0",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:src/config.py:Config.__post_init__:predicate_boundary:predicate:self.retries<=0",
+        "language": "python",
+        "file": "src/config.py",
+        "owner": "Config.__post_init__",
+        "behavior_kind": "predicate_boundary",
+        "probe_kind": "predicate",
+        "normalized_discriminator": "self.retries<=0"
+
+      },
+      "classification": "exposed",
+      "severity": "info",
+      "confidence": 0.60,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:src_config.py:python_preview:4dce8c66",
+        "family": "predicate",
+        "delta": "control",
+        "file": "src/config.py",
+        "line": 9,
+        "expression": "        if self.retries <= 0:",
+        "owner": "python:src/config.py::Config.__post_init__"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"3 related Python test(s) found for owner `__post_init__`"},
+        "infect": {"state":"yes","confidence":"low","summary":"Changed Python predicate can alter branch selection: `if self.retries <= 0:`"},
+        "propagate": {"state":"weak","confidence":"low","summary":"Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink."},
+        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"yes","confidence":"low","summary":"Related Python test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"yes","confidence":"low"},
+        {"stage":"propagate","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"low"},
+        {"stage":"discriminate","state":"yes","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 3 related Python test(s) found for owner `__post_init__`", "infection yes: Changed Python predicate can alter branch selection: `if self.retries <= 0:`", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator yes: Related Python test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated.", "local flow reaches unknown sink: if self.retries <= 0: (line 9)", "related test tests/test_config.py:11 test_kept uses strong exact value oracle: assert Config(retries=2).retries == 2", "related test tests/test_config.py:6 test_negative uses strong exact error variant oracle: pytest.raises(ValueError, match=\"retries must be non-negative\")", "related test tests/test_config.py:15 test_zero uses strong exact value oracle: assert Config(retries=0).retries == 0", "source function argument value retries = -1 at line 8", "source function argument value self.retries = -1 at line 8", "source function argument value retries = 2 at line 12", "source function argument value self.retries = 2 at line 12", "source function argument value retries = 0 at line 16", "source function argument value self.retries = 0 at line 16", "source function argument value self.retries == 0 at line 16"],
+      "flow_sinks": [
+        {"kind":"unknown","text":"if self.retries <= 0:","line":9}
+      ],
+      "evidence": ["owner: Config.__post_init__", "owner_kind: method", "related_test_observer: tests/test_config.py:15", "test_framework: pytest (test_kept)", "test_verify_command: python -m pytest tests/test_config.py::test_kept (test_kept)", "related_test_relation: constructor_call (test_kept)", "test_oracle: exact_value strong (test_kept)", "test_oracle_shape: field_assertion (test_kept)", "test_framework: pytest (test_negative)", "test_verify_command: python -m pytest tests/test_config.py::test_negative (test_negative)", "related_test_relation: constructor_call (test_negative)", "test_oracle: exact_error_variant strong (test_negative)", "test_oracle_shape: exception_assertion (test_negative)", "test_framework: pytest (test_zero)", "test_verify_command: python -m pytest tests/test_config.py::test_zero (test_zero)", "related_test_relation: constructor_call (test_zero)", "test_oracle: exact_value strong (test_zero)", "test_oracle_shape: field_assertion (test_zero)"],
+      "missing": ["Related Python test reaches `__post_init__` with an `exact_value` oracle. Static evidence suggests the changed behavior is observed under an exact-value check."],
+      "assertion_texts": {
+        "8": "Config(retries=-1)",
+        "12": "assert Config(retries=2).retries == 2",
+        "16": "assert Config(retries=0).retries == 0"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 8,
+            "value": "retries = -1",
+            "context": "function_argument"
+          },
+          {
+            "line": 8,
+            "value": "self.retries = -1",
+            "context": "function_argument"
+          },
+          {
+            "line": 12,
+            "value": "retries = 2",
+            "context": "function_argument"
+          },
+          {
+            "line": 12,
+            "value": "self.retries = 2",
+            "context": "function_argument"
+          },
+          {
+            "line": 16,
+            "value": "retries = 0",
+            "context": "function_argument"
+          },
+          {
+            "line": 16,
+            "value": "self.retries = 0",
+            "context": "function_argument"
+          },
+          {
+            "line": 16,
+            "value": "self.retries == 0",
+            "context": "function_argument",
+            "provenance": "assert Config(retries=0).retries == 0 | self.retries = 0; literal operand 0"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 8,
+          "value": "retries = -1",
+          "context": "function_argument"
+        },
+        {
+          "line": 8,
+          "value": "self.retries = -1",
+          "context": "function_argument"
+        },
+        {
+          "line": 12,
+          "value": "retries = 2",
+          "context": "function_argument"
+        },
+        {
+          "line": 12,
+          "value": "self.retries = 2",
+          "context": "function_argument"
+        },
+        {
+          "line": 16,
+          "value": "retries = 0",
+          "context": "function_argument"
+        },
+        {
+          "line": 16,
+          "value": "self.retries = 0",
+          "context": "function_argument"
+        },
+        {
+          "line": 16,
+          "value": "self.retries == 0",
+          "context": "function_argument",
+          "provenance": "assert Config(retries=0).retries == 0 | self.retries = 0; literal operand 0"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 3,
+      "related_tests": [
+        {
+          "name": "test_kept",
+          "file": "tests/test_config.py",
+          "line": 11,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert Config(retries=2).retries == 2"
+        },
+        {
+          "name": "test_negative",
+          "file": "tests/test_config.py",
+          "line": 6,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_error_variant",
+          "oracle": "pytest.raises(ValueError, match=\"retries must be non-negative\")"
+        },
+        {
+          "name": "test_zero",
+          "file": "tests/test_config.py",
+          "line": 15,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert Config(retries=0).retries == 0"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Python preview: changed behavior is observed under a strong oracle; verify the assertion targets the changed behavior.",
+      "suggested_next_action": "Python preview: changed behavior is observed under a strong oracle; verify the assertion targets the changed behavior.",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "method",
+      "changed_sink": "retries",
+      "observed_sink": "assert Config(retries=2).retries == 2",
+      "oracle_alignment": "changed_sink_token",
+      "alignment_reason": "strong_oracle_observes_changed_sink_token",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["src/config.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/config.py","digest":"sha256:acf675f331c1210520a2715ef363ee327fb3a0c0c38743cd74ae23db2f9846bf"}]}
+}

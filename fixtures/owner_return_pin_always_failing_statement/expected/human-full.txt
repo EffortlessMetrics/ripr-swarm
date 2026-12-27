@@ -1,0 +1,64 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/owner_return_pin_always_failing_statement/input
+
+Summary: 1 changed behavior(s) checked: 0 exposed, 0 weakly_exposed, 1 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+
+WARNING ./src/lib.rs:2
+  id: probe:src_lib.rs:return_value:6ea804bb
+
+Changed
+  before: input * 2
+  after:  input * 3
+
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  src/lib.rs::weight
+  gap id (for scripts): gap:rust:src/lib.rs:weight:return_value:return_value:input*3
+
+Static exposure
+  reachable_unrevealed (warning, confidence 0.79)
+
+Evidence
+  - reach yes: Related tests appear to reach weight: pin_then_assert_false, pin_then_panic, pin_then_unequal_literals
+  - infection yes: Reachable tests can plausibly activate this changed behavior
+  - propagation yes: Complete propagation witness reaches returned value: input * 3
+  - observation no: No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)
+  - discriminator no: No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)
+  - local flow reaches returned value: input * 3 (line 2)
+  - related test tests/weight_tests.rs:10 pin_then_assert_false uses no oracle; misses: assertion inert: this test's assertion has a shape that can keep it from running as a standard check here
+  - related test tests/weight_tests.rs:16 pin_then_panic uses no oracle; misses: assertion inert: this test's assertion has a shape that can keep it from running as a standard check here
+  - related test tests/weight_tests.rs:4 pin_then_unequal_literals uses no oracle; misses: assertion inert: this test's assertion has a shape that can keep it from running as a standard check here
+  - related test tests/weight_tests.rs:22 unequal_literals_then_pin uses no oracle; misses: assertion inert: this test's assertion has a shape that can keep it from running as a standard check here
+  - source assertion argument value 12 at line 5
+  - source function argument value input = 4 at line 5
+  - source assertion argument value 1 at line 6
+  - source assertion argument value 2 at line 6
+  - source assertion argument value 12 at line 11
+  - source function argument value input = 4 at line 11
+  - source assertion argument value false at line 12
+  - source assertion argument value 12 at line 17
+  - source values (showing 8 of 13 read from related tests; full list in --format json)
+  - assertion not credited: `assert_eq!` in pin_then_assert_false at tests/weight_tests.rs:11: the test body holds `assert!(false)`, which fails whatever the owner returns, so the test fails on the old source too
+
+Weakness
+  - No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)
+  - No strong discriminator was detected
+
+Next step
+  ripr did not credit the `assert_eq!` in pin_then_assert_false at tests/weight_tests.rs:11; the "not credited" note says why. Remove or fix the statement that fails on every run so the test can pass when the owner is right
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/owner_return_pin_always_failing_statement/input --diff <cwd>/fixtures/owner_return_pin_always_failing_statement/diff.patch --mode fast probe:src_lib.rs:return_value:6ea804bb
+  ripr context --root <cwd>/fixtures/owner_return_pin_always_failing_statement/input --diff <cwd>/fixtures/owner_return_pin_always_failing_statement/diff.patch --mode fast --at probe:src_lib.rs:return_value:6ea804bb

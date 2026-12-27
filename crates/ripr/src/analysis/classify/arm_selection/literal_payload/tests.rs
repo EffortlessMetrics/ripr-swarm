@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::arm_selection"))]
 use super::super::{ArmSelection, PatternHead, input_head, judge_alternative, pattern_head};
 
 fn judge(pattern: &str, input: &str) -> ArmSelection {

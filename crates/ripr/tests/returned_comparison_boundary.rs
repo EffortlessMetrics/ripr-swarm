@@ -275,6 +275,28 @@ fn an_input_at_the_changed_boundary_keeps_the_returned_comparison_exposed() -> R
 }
 
 #[test]
+fn a_moved_inclusive_threshold_pairs_at_its_separating_input() -> Result<(), String> {
+    // #19799: `x >= 100` becomes `x >= 101`; only 100 separates them. Exact
+    // pins on 99 and 101 hold on both lines, so neither finding is exposed,
+    // although 101 is the new comparison's own `==` boundary.
+    let either_side = "use thr::thr;\n\n#[test]\nfn either_side() {\n    assert_eq!(thr(99), false);\n    assert_eq!(thr(101), true);\n}\n";
+    let got = findings("    x >= 101", "    x >= 100", either_side)?;
+    for name in ["predicate", "return_value"] {
+        let finding = family(&got, name)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+        assert_eq!(finding.ripr.infect.state, StageState::Weak, "{finding:?}");
+    }
+    // Control: the same test with the separating input asserted exactly.
+    let separating = "use thr::thr;\n\n#[test]\nfn at_old() {\n    assert_eq!(thr(100), false);\n    assert_eq!(thr(101), true);\n}\n";
+    let got = findings("    x >= 101", "    x >= 100", separating)?;
+    for name in ["predicate", "return_value"] {
+        let finding = family(&got, name)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_returned_compound_predicate_keeps_the_return_value_reading() -> Result<(), String> {
     // Control: only a bare comparison is read at its boundary; a compound
     // expression keeps the reading it had.
@@ -1913,5 +1935,62 @@ fn unobserved_discriminating_call_does_not_borrow_another_calls_oracle() -> Resu
     let returned = family(&findings, "return_value")?;
     assert_ne!(predicate.class, ExposureClass::Exposed, "{predicate:?}");
     assert_ne!(returned.class, ExposureClass::Exposed, "{returned:?}");
+    Ok(())
+}
+
+#[test]
+fn a_far_pin_in_one_test_and_a_bare_boundary_call_in_another_do_not_expose_the_return()
+-> Result<(), String> {
+    // #16114: `boundary` feeds 10 and 9 with no oracle; `far` pins the whole
+    // return at 100. `>=` -> `>` passes both, so no test discriminates.
+    let findings = findings(
+        "    x >= 10",
+        "    x > 10",
+        "use thr::thr;\n\n#[test]\nfn boundary() {\n    let _ = thr(10);\n    let _ = thr(9);\n}\n\n#[test]\nfn far() {\n    assert_eq!(thr(100), true);\n}\n",
+    )?;
+    for name in ["predicate", "return_value"] {
+        let finding = family(&findings, name)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{name}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_boundary_input_and_a_whole_return_pin_in_one_test_keep_the_return_exposed()
+-> Result<(), String> {
+    // #16114 control: the same test asserts both sides of the edge.
+    let findings = findings(
+        "    x >= 10",
+        "    x > 10",
+        "use thr::thr;\n\n#[test]\nfn edge() {\n    assert_eq!(thr(10), true);\n    assert_eq!(thr(9), false);\n}\n",
+    )?;
+    let return_value = family(&findings, "return_value")?;
+    assert_eq!(
+        return_value.class,
+        ExposureClass::Exposed,
+        "{return_value:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_bare_boundary_assert_in_one_test_and_a_far_pin_in_another_do_not_expose_the_return()
+-> Result<(), String> {
+    // The pairing needs the boundary input under an oracle in one test.
+    let findings = findings(
+        "    x >= 10",
+        "    x > 10",
+        "use thr::thr;\n\n#[test]\nfn edge() {\n    let _ = thr(10);\n    assert_eq!(thr(100), true);\n}\n",
+    )?;
+    let return_value = family(&findings, "return_value")?;
+    assert_ne!(
+        return_value.class,
+        ExposureClass::Exposed,
+        "{return_value:?}"
+    );
     Ok(())
 }

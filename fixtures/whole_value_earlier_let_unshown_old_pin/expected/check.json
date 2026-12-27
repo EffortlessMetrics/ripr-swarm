@@ -1,0 +1,582 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/whole_value_earlier_let_unshown_old_pin/input",
+  "summary": {"changed_rust_files":1,"probes":4,"findings":4,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":3,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:5d4f42a0a0143d43d95ed5eef4876d758d138e905420bfbe8e8e24e9a8fed9e4","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":5,"candidate_line_count":3,"probe_count":4,"finding_count":4},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_lib.rs:static_unknown:ad63e75c",
+      "canonical_gap_id": "gap:rust:src/lib.rs:version:static_unknown:static_unknown:let_k=2",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:version:static_unknown:static_unknown:let_k=2",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "version",
+        "behavior_kind": "static_unknown",
+        "probe_kind": "static_unknown",
+        "normalized_discriminator": "let_k=2"
+
+      },
+      "classification": "static_unknown",
+      "severity": "note",
+      "confidence": 0.50,
+      "probe": {
+        "id": "probe:src_lib.rs:static_unknown:ad63e75c",
+        "family": "static_unknown",
+        "delta": "unknown",
+        "file": "./src/lib.rs",
+        "line": 9,
+        "expression": "let k = 2;"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach version: builds_version"},
+        "infect": {"state":"unknown","confidence":"unknown","summary":"Changed syntax is not mapped to a high-confidence probe family"},
+        "propagate": {"state":"unknown","confidence":"low","summary":"No propagation model is available for this changed syntax"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"unknown","confidence":"low","summary":"Assertions exist, but oracle strength is unknown"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"unknown","confidence":"unknown"},
+        {"stage":"propagate","state":"unknown","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"unknown","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach version: builds_version", "infection unknown: Changed syntax is not mapped to a high-confidence probe family", "propagation unknown: No propagation model is available for this changed syntax", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator unknown: Assertions exist, but oracle strength is unknown", "local flow reaches unknown sink (line 9)", "related test src/lib.rs:23 builds_version uses whole object equality oracle, not graded against this probe: assert_eq!(version(1, 2, 3), Version { major: 1, minor: 9, patch: 3 });", "source assertion argument value 1 at line 24", "source assertion argument value 3 at line 24", "source assertion argument value 9 at line 24", "source function argument value major = 1 at line 24", "source function argument value minor = 2 at line 24", "source function argument value patch = 3 at line 24"],
+      "flow_sinks": [
+        {"kind":"unknown","text":"unknown sink","line":9}
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Assertions exist, but oracle strength is unknown", "Changed syntax is not mapped to a high-confidence probe family", "No propagation model is available for this changed syntax", "Related tests appear to reach version: builds_version", "binding_return_relation: changed binding `k` initializer `1` -> `2` reaches the returned expression `Version { major, minor: k, patch, }` at line 11 as a struct field", "binding_return_non_claim: named analyzer limitation only; the binding value is not evaluated and no test is credited for the changed binding"],
+      "missing": ["No strong discriminator was detected", "Syntax-first analysis cannot classify this change; inspect the changed behavior and its existing tests"],
+      "assertion_texts": {
+        "24": "assert_eq!(version(1, 2, 3), Version { major: 1, minor: 9, patch: 3 });"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 24,
+            "value": "1",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 24,
+            "value": "3",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 24,
+            "value": "9",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 24,
+            "value": "major = 1",
+            "context": "function_argument"
+          },
+          {
+            "line": 24,
+            "value": "minor = 2",
+            "context": "function_argument"
+          },
+          {
+            "line": 24,
+            "value": "patch = 3",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 24,
+          "value": "1",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 24,
+          "value": "3",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 24,
+          "value": "9",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 24,
+          "value": "major = 1",
+          "context": "function_argument"
+        },
+        {
+          "line": 24,
+          "value": "minor = 2",
+          "context": "function_argument"
+        },
+        {
+          "line": 24,
+          "value": "patch = 3",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "builds_version",
+          "file": "src/lib.rs",
+          "line": 23,
+          "oracle_strength": "unknown",
+          "oracle_kind": "whole_object_equality",
+          "oracle": "assert_eq!(version(1, 2, 3), Version { major: 1, minor: 9, patch: 3 });",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high"
+        }
+      ],
+      "stop_reasons": ["static_probe_unknown"],
+      "oracle_kind": "whole_object_equality",
+      "oracle_strength": "unknown",
+      "recommended_next_step": "Inspect the changed behavior and its existing tests; ripr has not established a test gap. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown.",
+      "suggested_next_action": "Inspect the changed behavior and its existing tests; ripr has not established a test gap. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown.",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    },
+    {
+      "id": "probe:src_lib.rs:static_unknown:d774b5a2",
+      "canonical_gap_id": "gap:rust:src/lib.rs:version:static_unknown:static_unknown:let_k=1",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:version:static_unknown:static_unknown:let_k=1",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "version",
+        "behavior_kind": "static_unknown",
+        "probe_kind": "static_unknown",
+        "normalized_discriminator": "let_k=1"
+
+      },
+      "classification": "static_unknown",
+      "severity": "note",
+      "confidence": 0.50,
+      "probe": {
+        "id": "probe:src_lib.rs:static_unknown:d774b5a2",
+        "family": "static_unknown",
+        "delta": "unknown",
+        "file": "./src/lib.rs",
+        "line": 9,
+        "expression": "let k = 1;"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach version: builds_version"},
+        "infect": {"state":"unknown","confidence":"unknown","summary":"Changed syntax is not mapped to a high-confidence probe family"},
+        "propagate": {"state":"unknown","confidence":"low","summary":"No propagation model is available for this changed syntax"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"unknown","confidence":"low","summary":"Assertions exist, but oracle strength is unknown"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"unknown","confidence":"unknown"},
+        {"stage":"propagate","state":"unknown","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"unknown","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach version: builds_version", "infection unknown: Changed syntax is not mapped to a high-confidence probe family", "propagation unknown: No propagation model is available for this changed syntax", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator unknown: Assertions exist, but oracle strength is unknown", "local flow reaches unknown sink (line 9)", "related test src/lib.rs:23 builds_version uses whole object equality oracle, not graded against this probe: assert_eq!(version(1, 2, 3), Version { major: 1, minor: 9, patch: 3 });", "source assertion argument value 1 at line 24", "source assertion argument value 3 at line 24", "source assertion argument value 9 at line 24", "source function argument value major = 1 at line 24", "source function argument value minor = 2 at line 24", "source function argument value patch = 3 at line 24"],
+      "flow_sinks": [
+        {"kind":"unknown","text":"unknown sink","line":9}
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Assertions exist, but oracle strength is unknown", "Changed syntax is not mapped to a high-confidence probe family", "No propagation model is available for this changed syntax", "Related tests appear to reach version: builds_version"],
+      "missing": ["No strong discriminator was detected", "Syntax-first analysis cannot classify this change; inspect the changed behavior and its existing tests"],
+      "assertion_texts": {
+        "24": "assert_eq!(version(1, 2, 3), Version { major: 1, minor: 9, patch: 3 });"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 24,
+            "value": "1",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 24,
+            "value": "3",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 24,
+            "value": "9",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 24,
+            "value": "major = 1",
+            "context": "function_argument"
+          },
+          {
+            "line": 24,
+            "value": "minor = 2",
+            "context": "function_argument"
+          },
+          {
+            "line": 24,
+            "value": "patch = 3",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 24,
+          "value": "1",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 24,
+          "value": "3",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 24,
+          "value": "9",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 24,
+          "value": "major = 1",
+          "context": "function_argument"
+        },
+        {
+          "line": 24,
+          "value": "minor = 2",
+          "context": "function_argument"
+        },
+        {
+          "line": 24,
+          "value": "patch = 3",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "builds_version",
+          "file": "src/lib.rs",
+          "line": 23,
+          "oracle_strength": "unknown",
+          "oracle_kind": "whole_object_equality",
+          "oracle": "assert_eq!(version(1, 2, 3), Version { major: 1, minor: 9, patch: 3 });",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high"
+        }
+      ],
+      "stop_reasons": ["static_probe_unknown"],
+      "oracle_kind": "whole_object_equality",
+      "oracle_strength": "unknown",
+      "recommended_next_step": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
+      "suggested_next_action": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
+      "language": "rust",
+      "base_line": 9,
+      "source_currentness": "base_deleted"
+    },
+    {
+      "id": "probe:src_lib.rs:static_unknown:4750934e",
+      "canonical_gap_id": "gap:rust:src/lib.rs:version:static_unknown:static_unknown:let__unused=0",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:version:static_unknown:static_unknown:let__unused=0",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "version",
+        "behavior_kind": "static_unknown",
+        "probe_kind": "static_unknown",
+        "normalized_discriminator": "let__unused=0"
+
+      },
+      "classification": "static_unknown",
+      "severity": "note",
+      "confidence": 0.50,
+      "probe": {
+        "id": "probe:src_lib.rs:static_unknown:4750934e",
+        "family": "static_unknown",
+        "delta": "unknown",
+        "file": "./src/lib.rs",
+        "line": 10,
+        "expression": "let _unused = 0;"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach version: builds_version"},
+        "infect": {"state":"unknown","confidence":"unknown","summary":"Changed syntax is not mapped to a high-confidence probe family"},
+        "propagate": {"state":"unknown","confidence":"low","summary":"No propagation model is available for this changed syntax"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"unknown","confidence":"low","summary":"Assertions exist, but oracle strength is unknown"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"unknown","confidence":"unknown"},
+        {"stage":"propagate","state":"unknown","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"unknown","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach version: builds_version", "infection unknown: Changed syntax is not mapped to a high-confidence probe family", "propagation unknown: No propagation model is available for this changed syntax", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator unknown: Assertions exist, but oracle strength is unknown", "local flow reaches unknown sink (line 10)", "related test src/lib.rs:23 builds_version uses whole object equality oracle, not graded against this probe: assert_eq!(version(1, 2, 3), Version { major: 1, minor: 9, patch: 3 });", "source assertion argument value 1 at line 24", "source assertion argument value 3 at line 24", "source assertion argument value 9 at line 24", "source function argument value major = 1 at line 24", "source function argument value minor = 2 at line 24", "source function argument value patch = 3 at line 24"],
+      "flow_sinks": [
+        {"kind":"unknown","text":"unknown sink","line":10}
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Assertions exist, but oracle strength is unknown", "Changed syntax is not mapped to a high-confidence probe family", "No propagation model is available for this changed syntax", "Related tests appear to reach version: builds_version"],
+      "missing": ["No strong discriminator was detected", "Syntax-first analysis cannot classify this change; inspect the changed behavior and its existing tests"],
+      "assertion_texts": {
+        "24": "assert_eq!(version(1, 2, 3), Version { major: 1, minor: 9, patch: 3 });"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 24,
+            "value": "1",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 24,
+            "value": "3",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 24,
+            "value": "9",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 24,
+            "value": "major = 1",
+            "context": "function_argument"
+          },
+          {
+            "line": 24,
+            "value": "minor = 2",
+            "context": "function_argument"
+          },
+          {
+            "line": 24,
+            "value": "patch = 3",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 24,
+          "value": "1",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 24,
+          "value": "3",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 24,
+          "value": "9",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 24,
+          "value": "major = 1",
+          "context": "function_argument"
+        },
+        {
+          "line": 24,
+          "value": "minor = 2",
+          "context": "function_argument"
+        },
+        {
+          "line": 24,
+          "value": "patch = 3",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "builds_version",
+          "file": "src/lib.rs",
+          "line": 23,
+          "oracle_strength": "unknown",
+          "oracle_kind": "whole_object_equality",
+          "oracle": "assert_eq!(version(1, 2, 3), Version { major: 1, minor: 9, patch: 3 });",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high"
+        }
+      ],
+      "stop_reasons": ["static_probe_unknown"],
+      "oracle_kind": "whole_object_equality",
+      "oracle_strength": "unknown",
+      "recommended_next_step": "Inspect the changed behavior and its existing tests; ripr has not established a test gap. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown.",
+      "suggested_next_action": "Inspect the changed behavior and its existing tests; ripr has not established a test gap. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown.",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    },
+    {
+      "id": "probe:src_lib.rs:field_construction:8b88ccc3",
+      "canonical_gap_id": "gap:rust:src/lib.rs:version:field_construction:field_construction:minor_k",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:version:field_construction:field_construction:minor_k",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "version",
+        "behavior_kind": "field_construction",
+        "probe_kind": "field_construction",
+        "normalized_discriminator": "minor_k"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.92,
+      "probe": {
+        "id": "probe:src_lib.rs:field_construction:8b88ccc3",
+        "family": "field_construction",
+        "delta": "value",
+        "file": "./src/lib.rs",
+        "line": 13,
+        "expression": "minor: k"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach version: builds_version"},
+        "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
+        "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches constructed field: minor: k"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no field-value assertion observes the constructed field"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"weak","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach version: builds_version", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches constructed field: minor: k", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no field-value assertion observes the constructed field", "local flow reaches constructed field: minor: k (line 13)", "related test src/lib.rs:23 builds_version uses strong whole object equality oracle: assert_eq!(version(1, 2, 3), Version { major: 1, minor: 9, patch: 3 });", "source assertion argument value 1 at line 24", "source assertion argument value 3 at line 24", "source assertion argument value 9 at line 24", "source function argument value major = 1 at line 24", "source function argument value minor = 2 at line 24", "source function argument value patch = 3 at line 24", "missing discriminator minor: k: No field-value assertion observes the constructed field: minor: k"],
+      "flow_sinks": [
+        {"kind":"struct_field","text":"minor: k","line":13}
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches constructed field: minor: k", "Discriminator unconfirmed: no field-value assertion observes the constructed field", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach version: builds_version"],
+      "missing": ["Missing check value: minor: k", "No strong discriminator was detected"],
+      "assertion_texts": {
+        "24": "assert_eq!(version(1, 2, 3), Version { major: 1, minor: 9, patch: 3 });"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 24,
+            "value": "1",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 24,
+            "value": "3",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 24,
+            "value": "9",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 24,
+            "value": "major = 1",
+            "context": "function_argument"
+          },
+          {
+            "line": 24,
+            "value": "minor = 2",
+            "context": "function_argument"
+          },
+          {
+            "line": 24,
+            "value": "patch = 3",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+          {
+            "value": "minor: k",
+            "reason": "No field-value assertion observes the constructed field: minor: k",
+            "flow_sink": {"kind":"struct_field","text":"minor: k","line":13}
+          }
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 24,
+          "value": "1",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 24,
+          "value": "3",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 24,
+          "value": "9",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 24,
+          "value": "major = 1",
+          "context": "function_argument"
+        },
+        {
+          "line": 24,
+          "value": "minor = 2",
+          "context": "function_argument"
+        },
+        {
+          "line": 24,
+          "value": "patch = 3",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+        {
+          "value": "minor: k",
+          "reason": "No field-value assertion observes the constructed field: minor: k",
+          "flow_sink": {"kind":"struct_field","text":"minor: k","line":13}
+        }
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "builds_version",
+          "file": "src/lib.rs",
+          "line": 23,
+          "oracle_strength": "strong",
+          "oracle_kind": "whole_object_equality",
+          "oracle": "assert_eq!(version(1, 2, 3), Version { major: 1, minor: 9, patch: 3 });",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "missing_exact_assertion",
+          "why": "no assertion pins `minor: k`"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "whole_object_equality",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Strengthen the related assertion so it discriminates the changed behavior.",
+      "suggested_next_action": "Strengthen the related assertion so it discriminates the changed behavior.",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    }
+  ]
+}

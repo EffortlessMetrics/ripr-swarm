@@ -2,7 +2,8 @@ use super::component_outcome::{AnalysisComponent, ComponentOutcome};
 use super::config::LspAnalysisConfig;
 use super::gap_artifacts::{
     GapArtifactKind, GapArtifactRejection, GapArtifactValidationContext, bind_portable_command,
-    validate_gap_artifact, validate_workspace_gap_artifact_report, workspace_path_is_safe,
+    editor_command_is_safe, validate_gap_artifact, validate_workspace_gap_artifact_report,
+    workspace_path_is_safe,
 };
 use super::state::{
     AnalysisFailureKind, AnalysisSnapshot, CommittedDiagnostics, DocumentStalenessReason,
@@ -19,13 +20,18 @@ use crate::analysis::inventory_classified_seams_at_with_config;
 use crate::analysis::language_outcome::LanguageCompletenessView;
 use crate::analysis::seams::SeamGripClass;
 use crate::analysis_outcome::AnalysisOutcome;
-use crate::app::causal_projection::{CausalDeltaArtifact, insert_canonical_delta_fields};
+use crate::app::causal_projection::{
+    CANONICAL_DELTA_RECOVERY, CanonicalDeltaLoad, CausalDeltaArtifact,
+    insert_canonical_delta_fields,
+};
 use crate::app::check_workspace_worktree_with_sources_open_rust_paths_and_progress;
 use crate::config::{ConfigSeverity, LspDiagnosticProfile, SeverityConfig};
 use crate::core_error::{CheckFailureKind, CoreError};
 #[cfg(test)]
 use crate::domain::RelatedTest;
-use crate::domain::{DiagnosticWitness, ExposureClass, Finding, LanguageId, LanguageStatus};
+use crate::domain::{
+    CommandSpec, DiagnosticWitness, ExposureClass, Finding, LanguageId, LanguageStatus,
+};
 use crate::output::gap_decision_ledger::{
     DEFAULT_GAP_DECISION_LEDGER_OUT, GapRecord, projection_eligible,
 };
@@ -580,7 +586,11 @@ pub(super) fn finding_diagnostics_by_uri_with_profile(
 ) -> Result<BTreeMap<Uri, Vec<Diagnostic>>, String> {
     let mut grouped = BTreeMap::<Uri, Vec<Diagnostic>>::new();
     for (primary, raw_findings) in canonical_finding_groups(findings) {
-        if !finding_is_visible_in_profile(projection.profile, &primary)
+        // A class configured `off` (only `exposed` can be, #17602) has no
+        // diagnostic: one without a severity reads as an error in clients.
+        if severity.for_exposure_in(&primary.class, &primary.probe.location.file)
+            == crate::config::ConfigSeverity::Off
+            || !finding_is_visible_in_profile(projection.profile, &primary)
             || file_has_parse_failure(
                 root,
                 &primary.probe.location.file,
@@ -638,6 +648,16 @@ pub(super) fn finding_diagnostics_by_uri_with_profile(
                     );
                 }
             }
+        }
+        // #21212: a row about removed code only is a Hint, also when its
+        // findings disagree; one with any current finding never is.
+        if raw_findings
+            .iter()
+            .all(|finding| finding.source_currentness.is_base_side())
+        {
+            diagnostic.severity = Some(DiagnosticSeverity::HINT);
+        } else if diagnostic.severity == Some(DiagnosticSeverity::HINT) {
+            diagnostic.severity = Some(DiagnosticSeverity::INFORMATION);
         }
         // Policy: clamp advisory findings to INFORMATION (never WARNING).
         // Also downgrade WARNING to INFORMATION when run is not "full".
@@ -793,11 +813,18 @@ fn normalize_path_values(root: &Path, value: &mut serde_json::Value, key: Option
                 *string = display_repo_path(root, Path::new(string)).to_string();
             } else if matches!(
                 key,
-                Some("explain_command" | "verification_commands" | "receipt_command")
+                Some(
+                    "explain_command"
+                        | "verification_commands"
+                        | "receipt_command"
+                        | "regeneration_commands"
+                        | "human_display"
+                )
             ) {
-                // The drill-in and gap verify/receipt commands name the
-                // checkout (#3948, #4001); equivalent checkouts must still
-                // share one cache identity.
+                // The drill-in, the gap verify/receipt/regeneration commands
+                // and a typed spec's display name the checkout (#3948,
+                // #4001); equivalent checkouts must still share one cache
+                // identity.
                 *string = project_bound_root(root, string);
             } else if key == Some("uri")
                 && let Ok(uri) = string.parse::<Uri>()
@@ -1005,10 +1032,14 @@ pub(super) fn empty_scope_diagnostic(snapshot: &AnalysisSnapshot) -> Diagnostic 
         snapshot.analysis_outcome.as_ref(),
         requested_base,
         false,
+        &snapshot.untracked_routed_paths,
     )
     .unwrap_or_else(|| super::backend::EMPTY_SCOPE_LSP_RETRY_ROUTE.to_string());
+    // #20388: untracked files are the unread input, so the route stages them.
     // #16992: a deletion-only saved diff gets no base retry.
-    let recovery = if snapshot.analysis_outcome.as_ref().is_some_and(|outcome| {
+    let recovery = if !snapshot.untracked_routed_paths.is_empty() {
+        super::backend::EMPTY_SCOPE_LSP_UNTRACKED_ROUTE
+    } else if snapshot.analysis_outcome.as_ref().is_some_and(|outcome| {
         super::backend::deletion_only_scope_disclosure(outcome, requested_base).is_some()
     }) {
         super::backend::EMPTY_SCOPE_LSP_DELETION_ROUTE
@@ -1059,10 +1090,20 @@ fn push_unlisted_language_not_analyzed(
         .unavailable_adapter
         .not_enabled_language(&relative, snapshot.language_view.as_ref())
     {
+        let nested_suffix = snapshot
+            .unavailable_adapter
+            .nested_python_disclosure(&snapshot.root)
+            .map(|disclosure| disclosure.lsp_notice_suffix());
+        let suffix = if language == crate::domain::LanguageId::Python {
+            nested_suffix.as_deref()
+        } else {
+            None
+        };
         diagnostics.push(language_not_analyzed_diagnostic(
             language,
             &relative.to_string_lossy().replace('\\', "/"),
             &super::config::LspAnalysisConfig::default(),
+            suffix,
         ));
     }
 }
@@ -1126,6 +1167,10 @@ pub(super) fn quarantine_withdrawal_diagnostic(reason: DocumentStalenessReason) 
         DocumentStalenessReason::SavedContentNotYetAnalyzed => (
             "await_analysis_or_refresh",
             "They return when ripr analyzes the saved file; run `ripr.refresh` if they do not.",
+        ),
+        DocumentStalenessReason::DeletedOnDisk => (
+            "restore_file",
+            "They return when the file exists again; restore it, or close this editor.",
         ),
         DocumentStalenessReason::OutsideAnalyzedRoot => (
             "open_repository_in_own_session",
@@ -1773,6 +1818,8 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
     let root = output.root;
     let base = output.base;
     let analysis_outcome = output.analysis_outcome;
+    // #20388: named by the producer only for an empty analysis scope.
+    let untracked_routed_paths = output.untracked_working_tree_source_paths;
     // Harness facts on the snapshot distinguish three states: no
     // registrations (repositories keep byte-identical output), facts
     // established by this run, and limited runs that disclose the run-status
@@ -1829,20 +1876,39 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
     );
     component_outcomes.push(cache_component_outcome(&gap_artifact_report.rejections));
 
-    let (causal_projection, causal_projection_warning) = CausalDeltaArtifact::load_optional(&root);
-    if let Some(warning) = causal_projection_warning {
-        component_outcomes.push(ComponentOutcome::failed(
-            AnalysisComponent::CausalProjection,
-            "causal_projection_unusable",
-            warning,
-            true,
-            "run ripr check to regenerate the causal delta artifact",
-        ));
-    } else if causal_projection.is_some() {
-        component_outcomes.push(ComponentOutcome::complete(
-            AnalysisComponent::CausalProjection,
-        ));
-    }
+    // #18061: the canonical delta applies only to the commit it compared. A
+    // file left from another branch or an older head is disclosed as stale,
+    // not projected onto the current checkout.
+    let causal_subject = crate::app::causal_projection::CausalDeltaSubject::checkout_head(&root);
+    let causal_projection = match CausalDeltaArtifact::read(&root, causal_subject.as_ref()) {
+        Ok(CanonicalDeltaLoad::Loaded(projection)) => {
+            component_outcomes.push(ComponentOutcome::complete(
+                AnalysisComponent::CausalProjection,
+            ));
+            Some(projection)
+        }
+        Ok(CanonicalDeltaLoad::Absent) => None,
+        Ok(CanonicalDeltaLoad::NotApplicable(reason)) => {
+            component_outcomes.push(ComponentOutcome::failed(
+                AnalysisComponent::CausalProjection,
+                "causal_projection_stale",
+                reason,
+                true,
+                CANONICAL_DELTA_RECOVERY,
+            ));
+            None
+        }
+        Err(error) => {
+            component_outcomes.push(ComponentOutcome::failed(
+                AnalysisComponent::CausalProjection,
+                "causal_projection_unusable",
+                format!("causal comparison artifact omitted from projection: {error}"),
+                true,
+                CANONICAL_DELTA_RECOVERY,
+            ));
+            None
+        }
+    };
 
     // Read, validate, and parse the gap decision ledger once per refresh so
     // the typed component outcome and the diagnostic projection share one
@@ -2066,6 +2132,7 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
         .iter()
         .map(|batch| (batch.uri.clone(), batch.diagnostics.clone()))
         .collect();
+    let start_here = super::start_here::StartHere::select(&root, &findings, config.repo_config());
     let snapshot = AnalysisSnapshot {
         root,
         rust_consumed_sources: consumed_sources,
@@ -2091,8 +2158,10 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
         out_of_scope_test_file_findings,
         owner_opt_out_findings,
         unavailable_adapter,
+        untracked_routed_paths,
         language_view,
         rust_diagnostic_origins: origins,
+        start_here,
     };
     Ok(WorkspaceDiagnostics { snapshot, batches })
 }
@@ -2200,14 +2269,19 @@ pub(super) const WITHHELD_FINDINGS_RECOVERY: &str = "to show them, set diagnosti
      (VS Code setting `ripr.diagnosticProfile`, or `[lsp] diagnostic_profile = \"full\"` in \
      ripr.toml) or run `ripr check`";
 
+/// Ends a withheld-findings marker that stands for findings on several lines
+/// (#21212): the marker sits on the one to read first.
+pub(super) const WITHHELD_LEAD_LINE_NOTE: &str = ". Of these, look at this line first";
+
 /// Most withheld-gap markers one analysis snapshot publishes (files in
 /// path order). The budget exempts the marker, so the producer bounds it; the
 /// status `withheld_findings` counts still disclose every withheld finding.
 pub(super) const MAX_WITHHELD_PREVIEW_MARKERS: usize = 50;
 
 /// One Hint on each file whose gap findings the actionable profile withheld
-/// (#11296, #11798), anchored on the first withheld finding, so an empty
-/// list never reads as a clean file. A preview-language file gets the
+/// (#11296, #11798), so an empty list never reads as a clean file. It is
+/// anchored on the withheld finding `ripr check` would lead with (#21212),
+/// not on the topmost line, which is often one ripr could not classify. A preview-language file gets the
 /// preview wording; every other file gets the static-gap wording under the
 /// same governed code. It carries no finding identity, repair data, or
 /// actionability, and the delivery budget exempts it.
@@ -2257,28 +2331,30 @@ fn append_withheld_preview_diagnostics(
                 &b.id,
             ))
         });
-        let Some(first) = members.first() else {
+        let Some(lead) = crate::output::human::lead_finding(&members, root, config.repo_config())
+            .or_else(|| members.first().copied())
+        else {
             continue;
         };
-        let Ok(uri) = file_uri_for_path(&absolute_finding_path(root, first)) else {
+        let Ok(uri) = file_uri_for_path(&absolute_finding_path(root, lead)) else {
             continue;
         };
         let anchor = diagnostic_for_finding_with_causal(
             root,
-            first,
+            lead,
             config.repo_config().severity(),
             None,
             &config.position_encoding,
             origins,
         );
-        let language = first.language.map(|language| language.as_str());
+        let language = lead.language.map(|language| language.as_str());
         let count = members.len();
         // #18817: name the setting each client actually has, in the words
         // the analysis-complete log already uses; `diagnosticProfile: full`
         // read as a VS Code setting that does not exist.
         let recovery = WITHHELD_FINDINGS_RECOVERY;
         let path = display_repo_path(root, &file).to_string();
-        let marker = if finding_is_withheld_preview_profile_finding(first) {
+        let mut marker = if finding_is_withheld_preview_profile_finding(lead) {
             withheld_preview_diagnostic(anchor.range, language, count, recovery, &path)
         } else {
             let mut classes = members
@@ -2289,6 +2365,13 @@ fn append_withheld_preview_diagnostics(
             classes.dedup();
             withheld_static_gap_diagnostic(anchor.range, count, &classes, recovery, &path)
         };
+        if members
+            .iter()
+            .any(|member| member.probe.location.line != lead.probe.location.line)
+        {
+            marker.message.push_str(WITHHELD_LEAD_LINE_NOTE);
+        }
+        let marker = marker_with_anchor_line_level(marker, &anchor);
         let marker_range = marker.range;
         let entry = grouped.entry(uri).or_default();
         let marker_index = entry.len();
@@ -2320,8 +2403,8 @@ fn append_withheld_preview_diagnostics(
             )
             .range;
             let row = withheld_preview_row_diagnostic(range, &line_members, &path);
-            // One hint per range (#15315): the marker is anchored on the
-            // first withheld finding, so that line's row would stack a second
+            // One hint per range (#15315): the marker is anchored on one
+            // withheld finding, so that line's row would stack a second
             // hint on the same range. Fold the row into the marker instead;
             // it spends no row slot because it adds no diagnostic.
             if range == marker_range
@@ -2394,6 +2477,16 @@ pub(super) fn withheld_preview_row_diagnostic(
         .collect::<Vec<_>>();
     classes.sort_unstable();
     classes.dedup();
+    // #19689: the message names each class in plain words (the vocabulary of
+    // the Rust withheld marker); `data.class`/`data.classes` keep the tokens.
+    let mut phrases = Vec::<&str>::new();
+    for member in line_findings {
+        let phrase = withheld_preview_wording::class_phrase(&member.class);
+        if !phrases.contains(&phrase) {
+            phrases.push(phrase);
+        }
+    }
+    let phrase_list = phrases.join(" or ");
     let count = line_findings.len();
     let language = finding.language.map_or("preview-language", |l| l.as_str());
     // Distinct subjects on the line, in finding order, bounded (#13442).
@@ -2416,7 +2509,7 @@ pub(super) fn withheld_preview_row_diagnostic(
                     format!("`{clipped}`")
                 }
             },
-            |owner| format!("`{owner}`"),
+            |owner| format!("`{}`", withheld_preview_wording::owner_name(&owner.0)),
         );
         if !subjects.contains(&subject) {
             subjects.push(subject);
@@ -2436,14 +2529,10 @@ pub(super) fn withheld_preview_row_diagnostic(
         )),
         source: Some("ripr".to_string()),
         message: if count == 1 {
-            format!(
-                "preview {language}: {} for {subject}, not an actionable gap",
-                finding.class.as_str()
-            )
+            format!("preview {language}: {phrase_list} for {subject}, not an actionable gap")
         } else {
             format!(
-                "preview {language}: {} for {subject} ({count} changes on this line), not an actionable gap",
-                classes.join(", ")
+                "preview {language}: {phrase_list} for {subject} ({count} changes on this line), not an actionable gap"
             )
         },
         data: Some(serde_json::json!({
@@ -2457,6 +2546,36 @@ pub(super) fn withheld_preview_row_diagnostic(
         })),
         ..Default::default()
     }
+}
+
+/// #6799: a withheld-findings marker borrows its anchor finding's range, so
+/// it also borrows the producer's word on whether that range is line-level.
+/// A coarse anchor's 0..120 span must not read as a column-precise marker,
+/// and a capped precise anchor keeps its hover end on the marker too.
+pub(super) fn marker_with_anchor_line_level(
+    mut marker: Diagnostic,
+    anchor: &Diagnostic,
+) -> Diagnostic {
+    let line_level = super::hover::is_line_level_diagnostic(anchor);
+    let hover_end = anchor
+        .data
+        .as_ref()
+        .and_then(|data| data.get("hover_end_character"))
+        .cloned();
+    if let Some(data) = marker
+        .data
+        .as_mut()
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        data.insert(
+            "line_level".to_string(),
+            serde_json::Value::Bool(line_level),
+        );
+        if let Some(end) = hover_end {
+            data.insert("hover_end_character".to_string(), end);
+        }
+    }
+    marker
 }
 
 /// The marker for a non-preview file whose gap findings the actionable
@@ -2565,6 +2684,9 @@ fn append_unavailable_language_diagnostics(
     view: Option<&LanguageCompletenessView>,
     grouped: &mut BTreeMap<Uri, Vec<Diagnostic>>,
 ) {
+    let nested_suffix = coverage
+        .nested_python_disclosure(root)
+        .map(|disclosure| disclosure.lsp_notice_suffix());
     for path in &coverage.named_paths {
         let Some(language) = coverage.not_enabled_language(Path::new(path), view) else {
             continue;
@@ -2572,10 +2694,17 @@ fn append_unavailable_language_diagnostics(
         let Ok(uri) = file_uri_for_path(&root.join(path)) else {
             continue;
         };
+        let suffix = if language == crate::domain::LanguageId::Python {
+            nested_suffix.as_deref()
+        } else {
+            None
+        };
         grouped
             .entry(uri)
             .or_default()
-            .push(language_not_analyzed_diagnostic(language, path, config));
+            .push(language_not_analyzed_diagnostic(
+                language, path, config, suffix,
+            ));
     }
 }
 
@@ -2733,8 +2862,10 @@ pub(super) fn language_not_analyzed_diagnostic(
     language: LanguageId,
     path: &str,
     config: &super::config::LspAnalysisConfig,
+    nested_python_suffix: Option<&str>,
 ) -> Diagnostic {
     let recovery = super::backend::language_adapter_not_enabled_recovery(language, Some(config), 1);
+    let nested = nested_python_suffix.unwrap_or("");
     let name = language.as_str();
     Diagnostic {
         range: Range::default(),
@@ -2745,7 +2876,7 @@ pub(super) fn language_not_analyzed_diagnostic(
         source: Some("ripr".to_string()),
         message: format!(
             "ripr did not analyze this file: the {name} adapter is not enabled, so having no \
-             findings here does not mean it is clean. Fix: {recovery}."
+             findings here does not mean it is clean. Fix: {recovery}.{nested}"
         ),
         data: Some(serde_json::json!({
             // Producer delivery stamp (#4325 model): the governed code is an
@@ -2875,14 +3006,15 @@ fn workspace_analysis_error_diagnostics(
             error,
         ));
     }
-    // Oversized-diff and cancellation retain their existing String owners.
-    let message = error.to_string();
-    if crate::analysis::is_diff_scope_oversized(&message) {
+    // #4861: classify the typed diff-scope family before Display; repo scope
+    // guards stay on the legacy no-snapshot `Err` path until a sibling slice
+    // types them.
+    if error.is_diff_scope_oversized() {
         return Ok(oversized_diff_limited_diagnostics(
             root,
             config,
             defer_seam_inventory,
-            message,
+            error.to_string(),
         ));
     }
     // The typed family survives `with_context`; classify before the Display
@@ -2981,8 +3113,10 @@ fn git_timeout_limited_diagnostics(
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     };
     WorkspaceDiagnostics {
         snapshot,
@@ -3018,7 +3152,7 @@ pub(super) fn oversized_diff_limited_diagnostics(
 ) -> WorkspaceDiagnostics {
     let component_outcomes = vec![ComponentOutcome::failed(
         AnalysisComponent::Diff,
-        crate::analysis::DIFF_SCOPE_OVERSIZED_PREFIX,
+        crate::diff_scope_guard::DIFF_SCOPE_OVERSIZED_KIND,
         message.clone(),
         false,
         "split the diff or raise the guarded budget as the diagnostic message names",
@@ -3090,8 +3224,10 @@ pub(super) fn oversized_diff_limited_diagnostics(
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     };
     WorkspaceDiagnostics { snapshot, batches }
 }
@@ -3897,7 +4033,7 @@ fn oversized_diff_error_converts_to_a_committed_limited_snapshot_with_one_warnin
             outcome.component.as_str()
         ));
     }
-    if outcome.kind != Some(crate::analysis::DIFF_SCOPE_OVERSIZED_PREFIX) {
+    if outcome.kind != Some(crate::diff_scope_guard::DIFF_SCOPE_OVERSIZED_KIND) {
         return Err(format!("expected the named kind, got {:?}", outcome.kind));
     }
     if outcome.findings_trustworthy {
@@ -3919,40 +4055,39 @@ fn oversized_diff_error_converts_to_a_committed_limited_snapshot_with_one_warnin
 
 #[cfg(test)]
 #[test]
-fn repo_scope_and_wrapped_guard_errors_do_not_convert() -> Result<(), String> {
-    // #2299: the conversion guard matches ONLY the raw, unwrapped
-    // `diff_scope_oversized` guard error — the distinct `repo_scope_oversized`
-    // guard (#2109), wrapped errors, and forged lookalikes keep the
-    // no-snapshot `Err` path.
+fn diff_scope_snapshot_requires_a_typed_guard_including_through_context() -> Result<(), String> {
+    // #2299 / #4861: conversion matches ONLY the typed diff-scope family —
+    let config = LspAnalysisConfig::default();
+    let convert = |error| {
+        workspace_analysis_error_diagnostics(Path::new("/workspace"), &config, false, error)
+    };
     for lookalike in [
         "repo_scope_oversized: 900 indexed files exceed the repo guard",
-        "workspace analysis failed: diff_scope_oversized: wrapped must not match",
-        "adiff_scope_oversized: forged prefix must not match",
-        "diff_scope_oversizedness: unrelated failure",
-        "diff_scope_oversized_metadata: unrelated failure",
-        "diff_scope_oversized",
-        "diff_scope_oversized : invalid delimiter",
-        "diff_scope_oversized\n: invalid delimiter",
-        "diff_scope_oversized\r\n: invalid delimiter",
-        " diff_scope_oversized: not raw",
-        "\ndiff_scope_oversized: not raw",
-        "ripr: diff_scope_oversized: wrapped",
-        "git_invocation_timeout: a different guard",
-        "review_guidance_oversized: a different guard",
+        "diff_scope_oversized: 900 indexed Rust files exceed the 800-file guard",
     ] {
-        if crate::analysis::is_diff_scope_oversized(lookalike) {
-            return Err(format!("non-guard error matched the guard: {lookalike}"));
+        if convert(CoreError::message(lookalike)).is_ok() {
+            return Err(format!(
+                "ordinary error produced a limited snapshot: {lookalike}"
+            ));
         }
     }
+    let typed =
+        CoreError::from(crate::diff_scope_guard::DiffScopeOversized::rust_indexed_files(900, 800));
     for error in [
-        "diff_scope_oversized: 900 indexed Rust files exceed the 800-file guard",
-        "diff_scope_oversized:	900 indexed files",
-        "diff_scope_oversized:\n900 indexed files",
+        typed.clone(),
+        typed.with_context("workspace analysis failed"),
     ] {
-        if !crate::analysis::is_diff_scope_oversized(error) {
-            return Err(format!(
-                "the named guard error must match the guard: {error:?}"
-            ));
+        let diagnostics = convert(error)?;
+        let limited = diagnostics
+            .snapshot
+            .component_outcomes
+            .iter()
+            .any(|outcome| {
+                outcome.kind == Some(crate::diff_scope_guard::DIFF_SCOPE_OVERSIZED_KIND)
+                    && !outcome.findings_trustworthy
+            });
+        if !limited || !diagnostics.snapshot.findings.is_empty() {
+            return Err("expected an empty snapshot with its typed diff-scope limitation".into());
         }
     }
     Ok(())
@@ -4198,6 +4333,30 @@ fn regeneration_specs_payload<S: serde::Serialize>(
     }
 }
 
+/// Bind one regeneration command to the selected root (#4001), or `None` when
+/// it is unsafe or names another root. The binder returns an unsafe payload
+/// unchanged, so safety is checked first.
+fn bound_regeneration_command(root: &Path, command: &str) -> Option<String> {
+    editor_command_is_safe(root, command)
+        .then(|| bind_portable_command(root, command))
+        .flatten()
+}
+
+/// The typed regeneration routes with their displays bound to `root` (#4001).
+/// Only the display changes: the argv, working directory and expected writes
+/// stay portable, so relocated checkouts keep one route identity. A spec whose
+/// display cannot be bound, or no longer validates once bound, is left out.
+fn bound_regeneration_specs(root: &Path, specs: &[CommandSpec]) -> Vec<CommandSpec> {
+    specs
+        .iter()
+        .filter_map(|spec| {
+            let mut bound = spec.clone();
+            bound.display = bound_regeneration_command(root, &spec.display)?;
+            bound.validate().is_ok().then_some(bound)
+        })
+        .collect()
+}
+
 fn gap_record_diagnostic_data_with_causal(
     root: &Path,
     ledger_path: &Path,
@@ -4216,15 +4375,24 @@ fn gap_record_diagnostic_data_with_causal(
             ],
         )
     };
-    let (regeneration_command_specs, regeneration_command_specs_error) = regeneration_specs_payload(
-        record
-            .command_specs
-            .as_ref()
-            .map(|specs| specs.regeneration.as_slice())
-            .unwrap_or(&[]),
-    );
+    let recorded_specs = record
+        .command_specs
+        .as_ref()
+        .map(|specs| specs.regeneration.as_slice())
+        .unwrap_or(&[]);
+    let bound_specs = bound_regeneration_specs(root, recorded_specs);
+    let regeneration_commands = record
+        .regeneration_commands
+        .iter()
+        .filter_map(|command| bound_regeneration_command(root, command))
+        .collect::<Vec<_>>();
+    let regeneration_withheld = bound_specs.len() < recorded_specs.len()
+        || regeneration_commands.len() < record.regeneration_commands.len();
+    let (regeneration_command_specs, regeneration_command_specs_error) =
+        regeneration_specs_payload(&bound_specs);
     let mut data = serde_json::json!({
         "schema_version": "0.1",
+        "line_level": true,
         "source": "gap_decision_ledger",
         "gap_ledger": display_repo_path(root, ledger_path),
         "diagnostic_id": diagnostic_id,
@@ -4250,7 +4418,7 @@ fn gap_record_diagnostic_data_with_causal(
             .iter()
             .filter_map(|command| bind_portable_command(root, command))
             .collect::<Vec<_>>(),
-        "regeneration_commands": record.regeneration_commands,
+        "regeneration_commands": regeneration_commands,
         "regeneration_command_specs": regeneration_command_specs,
         "receipt_command": record
             .receipt_command
@@ -4259,6 +4427,10 @@ fn gap_record_diagnostic_data_with_causal(
         "receipt": record.receipt,
         "authority_boundary": record.authority_boundary,
     });
+    if regeneration_withheld {
+        // The hover says a command was withheld instead of showing nothing.
+        data["regeneration_commands_withheld"] = serde_json::Value::Bool(true);
+    }
     if let Some(package_root) = record.typescript_package_root.as_deref()
         && let Some(object) = data.as_object_mut()
     {
@@ -4302,6 +4474,12 @@ fn gap_record_diagnostic_data_with_causal(
                 serde_json::Value::String(clipboard),
             );
         }
+    }
+    if let Some(project) =
+        crate::output::python_repair_card::ProjectPytestRoute::from_record(record)
+            .and_then(|route| route.bound(root))
+    {
+        data["project_verify"] = project;
     }
     if let Some(error) = regeneration_command_specs_error
         && let Some(object) = data.as_object_mut()
@@ -4425,6 +4603,7 @@ fn diagnostic_for_classified_seam_with_causal(
     let mut data = serde_json::json!({
         "schema_version": "0.1",
         "diagnostic_id": diagnostic_id,
+        "line_level": true,
         "seam_id": seam.id().as_str(),
         "seam_kind": seam.kind().as_str(),
         "grip_class": entry.class.as_str(),
@@ -4581,9 +4760,22 @@ fn diagnostic_for_finding_with_causal(
                 ],
             )
         });
+    let (range, expression_located) =
+        diagnostic_range_for_finding(root, finding, position_encoding, origins);
+    let line_level = origins
+        .for_finding(finding)
+        .is_some_and(|origin| {
+            origin.kind == crate::analysis::diagnostic_origin::OriginKind::CoarseZeroWidth
+        })
+        // An empty range has no column to hover, whatever the origin kind.
+        || range.start == range.end;
+    let hover_end = expression_located
+        .then(|| precise_hover_end(&range, line_level, finding, position_encoding))
+        .flatten();
     let mut data = serde_json::json!({
         "schema_version": "0.1",
         "diagnostic_id": diagnostic_id,
+        "line_level": line_level,
         "finding_id": finding.id.as_str(),
         "probe_id": finding.probe.id.to_string(),
         "classification": finding.class.as_str(),
@@ -4596,6 +4788,12 @@ fn diagnostic_for_finding_with_causal(
         },
     });
     if let Some(obj) = data.as_object_mut() {
+        if let Some(end) = hover_end {
+            obj.insert(
+                "hover_end_character".to_string(),
+                serde_json::Value::from(end),
+            );
+        }
         if let Some(language) = &finding.language {
             obj.insert(
                 "language".to_string(),
@@ -4674,10 +4872,24 @@ fn diagnostic_for_finding_with_causal(
         }
     }
     Diagnostic {
-        range: diagnostic_range_for_finding(root, finding, position_encoding, origins),
-        severity: lsp_severity(
+        range,
+        // The editor shows the same effective level as the human report,
+        // GitHub and SARIF: an unconfirmed-reach or base-side `warning` is
+        // Information, not a Warning-level test gap (#17756).
+        severity: lsp_severity(crate::output::finding_severity::lower_unsupported_warning(
             config.for_exposure_in(&finding.class, &finding.probe.location.file),
-        ),
+            finding,
+        ))
+        // VS Code sorts the Problems list by severity, then line. Evidence from
+        // removed code asks for no change, so it is a Hint: it stays readable
+        // in the file without standing above a live finding (#21212).
+        .map(|severity| {
+            if finding.source_currentness.is_base_side() {
+                DiagnosticSeverity::HINT
+            } else {
+                severity
+            }
+        }),
         code: Some(NumberOrString::String(
             super::diagnostic_catalog::finding_code(&finding.class),
         )),
@@ -4690,16 +4902,48 @@ fn diagnostic_for_finding_with_causal(
     }
 }
 
+/// #6799: a precise range is capped at the display width, so an expression
+/// longer than the cap keeps its true end for hover only. Without it, the
+/// tail of a long expression starting at column 0 would lose its hover once
+/// the capped `0..120` range stopped reading as whole-line. The end is the
+/// expression's own width from the range start, so text after the
+/// expression stays uncovered. `None` when nothing was cut off, for a
+/// line-level range, and for a multi-line expression. The caller only asks
+/// when the range starts at the expression itself (an exact origin, or the
+/// expression found verbatim on the saved line), never for a guessed start.
+fn precise_hover_end(
+    range: &Range,
+    line_level: bool,
+    finding: &Finding,
+    position_encoding: &PositionEncodingKind,
+) -> Option<u32> {
+    let expression = finding.probe.expression.as_str();
+    if line_level || range.start.line != range.end.line || expression.contains(['\n', '\r']) {
+        return None;
+    }
+    let end = range
+        .start
+        .character
+        .saturating_add(crate::lsp::position::character_width(
+            expression,
+            position_encoding,
+        ));
+    (end > range.end.character).then_some(end)
+}
+
 fn diagnostic_range_for_finding(
     root: &Path,
     finding: &Finding,
     position_encoding: &PositionEncodingKind,
     origins: &crate::analysis::diagnostic_origin::RustDiagnosticOrigins,
-) -> Range {
+) -> (Range, bool) {
     if let Some(origin) = origins.for_finding(finding) {
         // Numeric-only: a stored record, including coarse refusals, is not
         // replaced by a saved-line search. Absent maps keep the heuristic.
-        return crate::lsp::position::range_from_encoded_origin(origin, position_encoding);
+        return (
+            crate::lsp::position::range_from_encoded_origin(origin, position_encoding),
+            origin.kind == crate::analysis::diagnostic_origin::OriginKind::Exact,
+        );
     }
     let analyzer_line = finding.probe.location.line.saturating_sub(1) as u32;
     let column = finding.probe.location.column;
@@ -4707,19 +4951,30 @@ fn diagnostic_range_for_finding(
         Some((line, text)) => (line, Some(text)),
         None => (analyzer_line, None),
     };
-    crate::lsp::position::expression_span_range_on_saved_line(
+    // The range starts at the expression only when the saved line holds it
+    // verbatim; otherwise the start is a guess (#6799 hover end).
+    let located = !finding.probe.expression.is_empty()
+        && saved_line
+            .as_deref()
+            .is_some_and(|text| text.contains(finding.probe.expression.as_str()));
+    let range = crate::lsp::position::expression_span_range_on_saved_line(
         line,
         column,
         &finding.probe.expression,
         position_encoding,
         saved_line.as_deref(),
-    )
+    );
+    (range, located)
 }
 
 /// The saved line an editor shows for a finding, with its editor line index.
 fn saved_line_for_finding(root: &Path, finding: &Finding) -> Option<(u32, String)> {
     let path = absolute_finding_path(root, finding);
-    let contents = std::fs::read_to_string(path).ok()?;
+    // The checkout supplies this file and it is re-read at publication time,
+    // after the analysis snapshot. Refuse a non-regular file before `open` so
+    // a FIFO cannot block the sidecar; the diagnostic falls back to the
+    // analyzer line (#19029, the rule from #15275).
+    let contents = crate::bounded_input::read_repository_artifact(path).ok()?;
     let line_index = finding.probe.location.line.saturating_sub(1);
     saved_editor_line(&contents, line_index, &finding.probe.expression)
 }
@@ -5293,6 +5548,8 @@ fn absolute_related_test_path(root: &Path, test: &RelatedTest) -> PathBuf {
     absolute_join(root, &test.file)
 }
 
+mod withheld_preview_wording;
+
 #[cfg(test)]
 mod seam_diagnostic_tests;
 
@@ -5329,3 +5586,6 @@ mod camel_case_words_tests;
 
 #[cfg(test)]
 mod editor_root_remedy_tests;
+
+#[cfg(test)]
+mod saved_line_tests;

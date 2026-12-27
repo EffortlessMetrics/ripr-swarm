@@ -1,0 +1,16 @@
+schema_version = "1"
+producer = "xtask specs close"
+spec_id = "RIPR-SPEC-0093"
+spec_path = "docs/specs/RIPR-SPEC-0093-match-arm-blind-reach-downgrade.md"
+content_digest = "sha256:c832e811779977ae3eb130cc8610421ce10f927cf0add91e3219a15e18e2c92c"
+status_observed = "proposed"
+observed_at = "2026-12-11"
+reviewed_by = "OpenAI Codex review for #2708 (verified by landing PR review)"
+disposition = "retain_proposed_named_evidence_gap"
+disposition_detail = "The sibling-qualifier control preserves the unverified observation for the wrong match arm. The current classifier and retained test establish that narrow downgrade. The expanded terminal projection examples need a separate consumer replay before acceptance."
+reasons_inspected = []
+evidence_refs = []
+limitations = []
+receipt_id = "sha256:1b2a374f9885446b76120a7476163419aab0596f13afb9aef1b8109d69b24012"
+claim_boundary = "An asserted, content-bound record that this exact spec content was observed by the named reviewer and reached the labeled advisory maintenance disposition; the PR review that lands the receipt is the verification act."
+non_claims = ["specification correctness or completeness", "normative document status, requirement lifecycle, implementation, evidence, or support state", "acceptance, deprecation, supersession, migration, merge eligibility, or branch protection"]

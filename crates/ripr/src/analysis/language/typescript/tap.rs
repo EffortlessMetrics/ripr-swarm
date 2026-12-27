@@ -94,11 +94,19 @@ pub(super) fn esm_test_receivers(
     if uses.opaque
         || other_tap_import
         || (uses.registrations > 1 && !uses.callbacks_confined)
-        || super::tests_extract::extract_mocks_from_statements(&program.body, imports)
-            .iter()
-            .any(|mock| {
-                mock == "tap" || mock.starts_with("tap/") || mock == UNRESOLVED_MOCK_SPECIFIER
-            })
+        || super::tests_extract::extract_mocks_from_statements(
+            &program.body,
+            imports,
+            "",
+            Path::new("tap.test.js"),
+        )
+        .iter()
+        .any(|mock| {
+            let specifier = mock.specifier();
+            specifier == "tap"
+                || specifier.starts_with("tap/")
+                || specifier == UNRESOLVED_MOCK_SPECIFIER
+        })
     {
         names.clear();
     }

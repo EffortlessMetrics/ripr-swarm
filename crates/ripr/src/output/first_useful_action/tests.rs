@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::markdown::{push_wrapped_paragraph, str_or, with_period};
 use super::*;
 use crate::output::first_pr::{MANUAL_RECEIPT_LABEL, MANUAL_VERIFY_LABEL, VERIFY_AFTER_EDIT_LABEL};
@@ -317,6 +318,7 @@ fn first_useful_action_routes_gap_record_without_assistant_proof() -> Result<(),
         )),
         assistant_proof_json: None,
         gap_ledger_json: Some(Ok(r#"{
+  "schema_version": "0.1",
   "kind": "gap_decision_ledger",
   "records": [
     {
@@ -2836,6 +2838,7 @@ fn gap_route_input(repair_route_extra: &str) -> FirstUsefulActionInput {
         assistant_proof_json: None,
         gap_ledger_json: Some(Ok(format!(
             r#"{{
+  "schema_version": "0.1",
   "kind": "gap_decision_ledger",
   "records": [
     {{
@@ -2932,4 +2935,19 @@ fn unavailable_package_selects_refresh_for_the_original_gap() -> Result<(), Stri
     );
     assert!(report["commands"]["verify"].is_null());
     Ok(())
+}
+
+/// A backtick in a command does not close the code span it is shown in.
+#[test]
+fn a_backtick_in_a_command_stays_inside_its_code_span() {
+    let command = "pytest 'a` ![x](https://example.com)'";
+    let mut report = build_first_useful_action_report(bare_input());
+    report.commands.repair = Some(command.to_string());
+    report.commands.verify = Some(command.to_string());
+    let markdown = render_first_useful_action_markdown(&report);
+    assert_eq!(
+        markdown.matches(&format!("``{command}``")).count(),
+        2,
+        "{markdown}"
+    );
 }

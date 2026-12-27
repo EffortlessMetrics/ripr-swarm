@@ -1,0 +1,16 @@
+schema_version = "1"
+producer = "xtask specs close"
+spec_id = "RIPR-SPEC-0074"
+spec_path = "docs/specs/RIPR-SPEC-0074-repo-exposure-run-status.md"
+content_digest = "sha256:b4fb2a023e58ea4343ffedc416d0777e04a6b2a371b908b2d90aba4b5e7d44f4"
+status_observed = "proposed"
+observed_at = "2026-12-11"
+reviewed_by = "OpenAI Codex review for #2708 (verified by landing PR review)"
+disposition = "acceptance_candidate"
+disposition_detail = "The current tests distinguish configured, default and disabled limits. The cache, CLI, JSON, Markdown and SARIF controls exercise warm and limited runs and disclosures. This recommendation covers the run-status contract and preserves the existing exposure limits."
+reasons_inspected = []
+evidence_refs = []
+limitations = []
+receipt_id = "sha256:a561338b9c4365ee1a82db5712d1dc9c590436b5e41c986c1a2973712aa064c4"
+claim_boundary = "An asserted, content-bound record that this exact spec content was observed by the named reviewer and reached the labeled advisory maintenance disposition; the PR review that lands the receipt is the verification act."
+non_claims = ["specification correctness or completeness", "normative document status, requirement lifecycle, implementation, evidence, or support state", "acceptance, deprecation, supersession, migration, merge eligibility, or branch protection"]

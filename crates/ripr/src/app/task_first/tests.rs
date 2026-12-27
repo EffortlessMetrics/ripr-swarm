@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 /// A changed finding bound by location to one strongly gripped seam at
 /// line 88 (#15926 gripped-seam reading).
 fn gripped_reading_fixture() -> crate::analysis::ClassifiedSeam {
@@ -308,6 +309,7 @@ fn refusal_codes_are_unique_documented_and_render_one_line() -> Result<(), Strin
 
 use super::*;
 use crate::analysis::REPAIR_SEAM_CEILING;
+use std::collections::BTreeMap;
 
 /// A default-cap cut within the ceiling reruns at its exact total; an
 /// explicit limit, a repository past the ceiling and a complete inventory
@@ -1363,6 +1365,7 @@ pub(crate) fn gate_entry(
             missing_discriminators: Vec::new(),
             new_test_target: None,
             statically_contradicted_related_tests: 0,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         class,
     }
@@ -1378,6 +1381,23 @@ pub(crate) fn weak_related_test() -> crate::analysis::test_grip_evidence::Relate
         oracle_kind: crate::domain::OracleKind::RelationalCheck,
         oracle_strength: crate::domain::OracleStrength::Weak,
         evidence_summary: "relational assertion".to_string(),
+        relation_reason: crate::domain::RelationReason::DirectOwnerCall,
+        relation_confidence: crate::analysis::test_grip_evidence::RelationConfidence::High,
+    }
+}
+
+fn other_arm_pin_related_test() -> crate::analysis::test_grip_evidence::RelatedTestGrip {
+    crate::analysis::test_grip_evidence::RelatedTestGrip {
+        assertion_targets_non_function: None,
+        test_name: "pins_the_err_arm".to_string(),
+        file: std::path::PathBuf::from("tests/pricing.rs"),
+        line: 12,
+        test_target: None,
+        oracle_kind: crate::domain::OracleKind::ExactErrorVariant,
+        oracle_strength: crate::domain::OracleStrength::None,
+        evidence_summary:
+            "exact error-variant assertion on a different arm than this seam's returned value"
+                .to_string(),
         relation_reason: crate::domain::RelationReason::DirectOwnerCall,
         relation_confidence: crate::analysis::test_grip_evidence::RelationConfidence::High,
     }
@@ -2017,6 +2037,33 @@ fn route_not_ready_seam_is_refused_with_the_related_test_named() -> Result<(), S
     assert!(
         other_note.contains("not a headline repair target") && !other_note.contains("by hand"),
         "{other_note}"
+    );
+    Ok(())
+}
+
+#[test]
+fn repair_start_refusal_withholds_a_lone_different_arm_pin_as_related_test() -> Result<(), String> {
+    use crate::analysis::seams::SeamGripClass;
+    let config = crate::config::RiprConfig::default();
+    let policy = AgentBriefPolicy::from_config(&config);
+    let root = Path::new("/repo");
+    let pin_only = gate_entry(
+        SeamGripClass::WeaklyGripped,
+        vec![other_arm_pin_related_test()],
+    );
+    let refusal = repair_start_refusal_for_entry(root, &pin_only, policy)
+        .ok_or("the shared gate must refuse a route that is not ready")?;
+    assert_eq!(refusal.related_test, None);
+
+    let pin_and_weak = gate_entry(
+        SeamGripClass::WeaklyGripped,
+        vec![other_arm_pin_related_test(), weak_related_test()],
+    );
+    let refusal = repair_start_refusal_for_entry(root, &pin_and_weak, policy)
+        .ok_or("the shared gate must refuse a route that is not ready")?;
+    assert_eq!(
+        refusal.related_test.as_deref(),
+        Some("`at_threshold_runs` (tests/pricing.rs:12)")
     );
     Ok(())
 }
@@ -2783,6 +2830,64 @@ fn module_only_blocker_names_the_return_and_error_stub_routes() -> Result<(), St
     Ok(())
 }
 
+/// #12257 (`rust_slice_table_try_exit` shape): a test already calls the
+/// owner directly, so an unknown activation stage is a lack of static
+/// evidence, not a missing input. The refusal must say "unconfirmed", must
+/// not claim an input is missing, and must still offer the stub route that
+/// answers the missing boundary value. Eligibility stays fail-closed.
+#[test]
+fn unknown_activation_with_a_direct_call_is_worded_as_unconfirmed() -> Result<(), String> {
+    use crate::analysis::seams::SeamGripClass;
+    let config = crate::config::RiprConfig::default();
+    let policy = AgentBriefPolicy::from_config(&config);
+    let root = Path::new("/repo");
+    let direct = crate::analysis::test_grip_evidence::RelatedTestGrip {
+        assertion_targets_non_function: None,
+        test_name: "it_works".to_string(),
+        file: std::path::PathBuf::from("src/lib.rs"),
+        line: 14,
+        test_target: Some(
+            crate::analysis::test_grip_evidence::TestTargetEvidence::fixture(
+                "it_works",
+                std::path::Path::new("src/lib.rs"),
+                14,
+            ),
+        ),
+        oracle_kind: crate::domain::OracleKind::RelationalCheck,
+        oracle_strength: crate::domain::OracleStrength::Weak,
+        evidence_summary: "relational assertion".to_string(),
+        relation_reason: crate::domain::RelationReason::DirectOwnerCall,
+        relation_confidence: crate::analysis::test_grip_evidence::RelationConfidence::High,
+    };
+    let mut entry = gate_entry(SeamGripClass::ReachableUnrevealed, vec![direct]);
+    entry.evidence.activate = crate::domain::StageEvidence::new(
+        crate::domain::StageState::Unknown,
+        crate::domain::Confidence::Low,
+        "test stage",
+    );
+    assert!(!repair_packet_eligibility(&entry).eligible());
+    let refusal = repair_start_refusal_for_entry(root, &entry, policy)
+        .ok_or("an unknown-activation seam must be refused")?;
+    assert!(
+        refusal
+            .reason
+            .contains("static confirmation that a test input reaches the changed code"),
+        "{}",
+        refusal.reason
+    );
+    assert!(
+        !refusal
+            .reason
+            .contains("a test input that reaches the changed code")
+            && refusal
+                .reason
+                .contains("--kind predicate` for a fill-in skeleton"),
+        "{}",
+        refusal.reason
+    );
+    Ok(())
+}
+
 /// #10622: a predicate boundary whose only missing evidence is the
 /// boundary discriminator names the concrete manual route — the
 /// predicate stub derives the boundary input from the changed
@@ -3212,7 +3317,11 @@ fn terminal_reason_names_gap_bound_verify_only_for_typescript_family_languages()
     assert!(!python.contains("check-findings-json"), "{python}");
     assert!(!python.contains("analysis_complete"), "{python}");
     assert!(
-        python.contains("run the printed verify command"),
+        python.contains("If it names a missing discriminator"),
+        "{python}"
+    );
+    assert!(
+        python.contains("If it prints a verify command, run it."),
         "{python}"
     );
 }
@@ -3225,7 +3334,6 @@ fn plain_terminal_reason_swaps_only_jargon() {
     for (language, file) in [
         ("TypeScript", "src/pricing.ts"),
         ("JavaScript", "src/pricing.js"),
-        ("Python", "pricing/core.py"),
     ] {
         let shared = no_seam_inventory_reason(language, file);
         let plain = no_seam_inventory_reason_plain(language, file);

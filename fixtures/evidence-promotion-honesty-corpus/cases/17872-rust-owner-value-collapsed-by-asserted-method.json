@@ -1,0 +1,25 @@
+{
+  "id": "17872-rust-owner-value-collapsed-by-asserted-method",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/owner_value_collapsed_by_asserted_method",
+  "vector": "asserted_method_gives_one_result_for_old_and_new",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::owner_pin"))]
 use super::*;
 
 fn tail(body: &str) -> Option<AdaptorTail> {

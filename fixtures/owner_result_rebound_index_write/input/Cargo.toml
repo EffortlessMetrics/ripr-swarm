@@ -1,0 +1,8 @@
+[package]
+name = "owner_result_rebound_index_write_fixture"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "owner_result_rebound_index_write_fixture"
+path = "src/lib.rs"

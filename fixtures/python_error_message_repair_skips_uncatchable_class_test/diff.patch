@@ -1,0 +1,12 @@
+diff --git a/src/clip.py b/src/clip.py
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/clip.py
++++ b/src/clip.py
+@@ -1,6 +1,6 @@
+ def clip(text, end):
+     if end < -1:
+-        raise ValueError(f"end must be -1 or a nonnegative index, got {end}")
++        raise ValueError(f"end must be -1 or a non-negative index, got {end}")
+     if end > len(text):
+         raise IndexError("past the painted region")
+     return text[:end] if end >= 0 else text

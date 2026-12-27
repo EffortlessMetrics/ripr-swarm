@@ -39,7 +39,6 @@ Evidence
   - local flow reaches returned value: Cents(value.len() as u64 + 1) (line 12)
   - related test src/lib.rs:21 whole_units_convert_to_cents uses strong exact value oracle: assert_eq!(Cents::from(2u32), Cents(200)); misses: no established call path to the changed code; linked by name only
   - source assertion argument value 200 at line 22
-  - source function argument value value = 2 at line 22
 
 Weakness
   - No detected assertion observes the changed value, error, field, or effect

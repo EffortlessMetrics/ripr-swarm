@@ -58,6 +58,117 @@ mod configuration_permutation;
 #[path = "common/printed_words.rs"]
 mod printed_words;
 
+#[cfg(any(feature = "lang-typescript", feature = "lang-rust"))]
+#[path = "common/mod.rs"]
+mod common;
+#[cfg(feature = "lang-typescript")]
+#[path = "support/typescript_related_rows.rs"]
+mod typescript_related_rows;
+
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn typescript_rows_reach_diagnostic_data_and_related_information() -> Result<(), String> {
+    let dir = typescript_related_rows::workspace(false)?;
+    let root = dir.path();
+    let findings = typescript_related_rows::findings(root)?;
+    let mut session = LspSession::spawn()?;
+    let initialize = session.request("initialize", serde_json::json!({
+        "processId": null,
+        "rootUri": editor_file_uri(root)?,
+        "initializationOptions": { "baseRef": "HEAD", "checkMode": "instant", "diagnosticProfile": "full" },
+        "capabilities": {"textDocument":{"publishDiagnostics":{"relatedInformation":true}}}
+    }))?;
+    expect_result(&initialize, "initialize")?;
+    session.notify("initialized", Some(serde_json::json!({})))?;
+    let refresh_id = fire(
+        &mut session,
+        "workspace/executeCommand",
+        serde_json::json!({"command": "ripr.refresh", "arguments": []}),
+    )?;
+    let deadline = Instant::now() + ANALYSIS_TIMEOUT;
+    let mut diagnostics = Vec::new();
+    let mut refreshed = false;
+    while !refreshed
+        || !findings.iter().all(|f| {
+            diagnostics
+                .iter()
+                .any(|d: &serde_json::Value| d["data"]["finding_id"] == f["id"])
+        })
+    {
+        let message = session.await_message(deadline, "TypeScript refresh")?;
+        if message.get("id").and_then(serde_json::Value::as_u64) == Some(refresh_id) {
+            expect_result(&message, "ripr.refresh")?;
+            refreshed = true;
+            continue;
+        }
+        if message["method"] == "textDocument/publishDiagnostics"
+            && let Some(published) = message
+                .pointer("/params/diagnostics")
+                .and_then(serde_json::Value::as_array)
+        {
+            diagnostics.extend_from_slice(published);
+        }
+    }
+    for finding in findings {
+        let diagnostic = diagnostics
+            .iter()
+            .find(|d| d["data"]["finding_id"] == finding["id"])
+            .ok_or_else(|| format!("no diagnostic for {}", finding["id"]))?;
+        assert_eq!(
+            diagnostic["data"]["classification"],
+            finding["classification"]
+        );
+        // These singleton preview findings carry rows in the context packet
+        // and reasons in related information. There is no canonical group.
+        let response = session.request(
+            "workspace/executeCommand",
+            serde_json::json!({
+                "command": "ripr.collectContext",
+                "arguments": [{"finding_id": diagnostic["data"]["finding_id"]}]
+            }),
+        )?;
+        let packet = expect_result(&response, "ripr.collectContext")?;
+        typescript_related_rows::verify_rows(&finding["related_tests"], &packet["related_tests"])?;
+        let related = diagnostic["relatedInformation"]
+            .as_array()
+            .ok_or("no related information")?;
+        for row in finding["related_tests"]
+            .as_array()
+            .ok_or("no related tests")?
+        {
+            let name = row["name"].as_str().ok_or("no test name")?;
+            let item = related.iter().find(|i| {
+                i["message"]
+                    .as_str()
+                    .is_some_and(|message| message.starts_with(&format!("Related test `{name}` ")))
+            });
+            if let Some(why) = row["why"].as_str() {
+                let item =
+                    item.ok_or_else(|| format!("no related information for {name}: {related:?}"))?;
+                assert!(
+                    item["message"].as_str().is_some_and(|s| s.ends_with(why)),
+                    "{item}"
+                );
+                let file = row["file"].as_str().ok_or("no file")?;
+                assert!(
+                    item["location"]["uri"]
+                        .as_str()
+                        .and_then(editor_uri_path)
+                        .is_some_and(|path| path.ends_with(file)),
+                    "{item}"
+                );
+                assert_eq!(
+                    item["location"]["range"]["start"]["line"],
+                    row["line"].as_u64().ok_or("no line")? - 1
+                );
+            } else {
+                assert!(item.is_none(), "{item:?}");
+            }
+        }
+    }
+    shutdown_exit_and_wait(&mut session)
+}
+
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io::Read;
@@ -1131,6 +1242,53 @@ fn invalid_request_body_is_answered_and_the_session_keeps_serving() -> Result<()
         "bare JSON number",
     )?;
     refused_body_is_answered_and_the_session_keeps_serving(b"{nope", PARSE_ERROR, "non-JSON body")
+}
+
+/// #20778: header spellings the LSP base protocol allows (header names in
+/// any case, `charset=UTF-8`, a `Content-Type` without a charset, headers
+/// the server does not know) start a session like the plain
+/// `Content-Length` header instead of ending it with one `-32700`.
+#[test]
+fn allowed_header_spellings_start_the_session() -> Result<(), String> {
+    let cases: [(&str, &dyn Fn(usize) -> String); 4] = [
+        ("charset=UTF-8", &|length| {
+            format!(
+                "Content-Length: {length}\r\nContent-Type: application/vscode-jsonrpc; charset=UTF-8"
+            )
+        }),
+        ("Content-Type without a charset", &|length| {
+            format!("Content-Length: {length}\r\nContent-Type: application/vscode-jsonrpc")
+        }),
+        ("lowercase content-length", &|length| {
+            format!("content-length: {length}")
+        }),
+        ("three header lines", &|length| {
+            format!("Content-Length: {length}\r\nX-A: 1\r\nX-B: 2")
+        }),
+    ];
+    for (case, header) in cases {
+        let mut session = LspSession::spawn()?;
+        let id = session.next_id;
+        session.next_id += 1;
+        let body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "initialize",
+            "params": initialize_params(),
+        })
+        .to_string();
+        let mut frame = header(body.len()).into_bytes();
+        frame.extend_from_slice(b"\r\n\r\n");
+        frame.extend_from_slice(body.as_bytes());
+        session.send_raw(&frame)?;
+        let response = session.await_response(id, RESPONSE_TIMEOUT)?;
+        expect_result(&response, &format!("initialize with {case}"))?;
+        session.notify("initialized", Some(serde_json::json!({})))?;
+        let hover = session.request("textDocument/hover", hover_params())?;
+        expect_result(&hover, &format!("hover after {case}"))?;
+        shutdown_exit_and_wait(&mut session)?;
+    }
+    Ok(())
 }
 
 // ── `InitializeParams.processId` (documented limitation) ──
@@ -2454,6 +2612,68 @@ fn deleting_a_folder_outside_the_editor_retracts_the_diagnostics_below_it() -> R
         None,
         |count| count == 0,
     )?;
+    shutdown_exit_and_wait(&mut session)
+}
+
+/// VS Code keeps a deleted file's editor open and sends no `didClose`, so the
+/// watched-file events are the only signal for an open document too: the
+/// deletion retracts the findings (this session is a push client without
+/// version support), and the same bytes coming back serve them again with no
+/// save and no manual refresh.
+#[test]
+fn deleting_and_restoring_an_open_file_retracts_and_restores_its_findings() -> Result<(), String> {
+    let base = unique_compat_fixture_root("open-delete-restore")?;
+    let root = build_native_root_fixture(&base.path, "repo")?;
+    let relative = Path::new("src").join("lib.rs");
+    let lib = root.join(&relative);
+    let lib_uri = editor_file_uri(&lib)?;
+    let mut session = start_session_with_published_diagnostics(&root, &relative)?;
+    let source = fs::read_to_string(&lib).map_err(|err| format!("read fixture: {err}"))?;
+    session.notify(
+        "textDocument/didOpen",
+        Some(serde_json::json!({"textDocument": {
+            "uri": lib_uri, "languageId": "rust", "version": 1, "text": source
+        }})),
+    )?;
+
+    fs::remove_file(&lib).map_err(|err| format!("delete fixture file failed: {err}"))?;
+    session.notify(
+        "workspace/didChangeWatchedFiles",
+        Some(serde_json::json!({"changes": [{"uri": lib_uri, "type": 3}]})),
+    )?;
+    await_publish_for(
+        &mut session,
+        &lib_uri,
+        "the retraction for the deleted open file",
+        None,
+        |count| count == 0,
+    )?;
+
+    fs::write(&lib, &source).map_err(|err| format!("restore fixture file failed: {err}"))?;
+    session.notify(
+        "workspace/didChangeWatchedFiles",
+        Some(serde_json::json!({"changes": [{"uri": lib_uri, "type": 1}]})),
+    )?;
+    let deadline = Instant::now() + ANALYSIS_TIMEOUT;
+    loop {
+        let message = session.await_message(deadline, "the findings of the restored open file")?;
+        let findings_back = message
+            .pointer("/params/uri")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|uri| same_fixture_file_uri(uri, &lib_uri))
+            && message
+                .pointer("/params/diagnostics")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|rows| {
+                    !rows.is_empty()
+                        && rows
+                            .iter()
+                            .all(|row| row["code"] != "ripr-diagnostic-quarantine-withdrawn")
+                });
+        if findings_back {
+            break;
+        }
+    }
     shutdown_exit_and_wait(&mut session)
 }
 

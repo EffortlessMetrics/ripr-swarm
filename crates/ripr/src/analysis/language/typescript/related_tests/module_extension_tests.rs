@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 use super::*;
 
 /// Every routed TS/JS suffix must strip to the same module identity, so an

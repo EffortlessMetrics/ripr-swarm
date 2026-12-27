@@ -3,6 +3,7 @@ import * as vscode from 'vscode';
 import { RiprClientController, RiprClientRuntime, statusForRunStatus } from '../../src/client';
 import { RiprConfig } from '../../src/config';
 import {
+  canProjectFirstUsefulAction,
   shouldShowMainStatusBar,
   statusBarColors,
   statusText,
@@ -60,6 +61,26 @@ suite('Passive stale status presentation (#5319)', () => {
     assert.strictEqual(statusBarColors('stale'), undefined);
   });
 
+  test('after-save deferred spot inventory is disclosed without warning styling (#17414)', () => {
+    const text = statusText('analysisDeferred');
+    assert.strictEqual(text, '$(history) ripr: spots deferred');
+    assert.ok(!text.includes('$(warning)'), text);
+    assert.ok(!text.includes('$(check)'), 'deferred must not read as the healthy completed state');
+    assert.strictEqual(statusBarColors('analysisDeferred'), undefined);
+    assert.strictEqual(canProjectFirstUsefulAction('analysisDeferred'), false);
+  });
+
+  test('a finding-level static limit is disclosed without warning styling (#19689)', () => {
+    const text = statusText('analysisStaticLimit');
+    assert.strictEqual(text, '$(info) ripr: static limit');
+    assert.ok(!text.includes('$(warning)'), text);
+    assert.ok(!text.includes('$(check)'), 'a static limit must not read as the healthy completed state');
+    assert.notStrictEqual(text, statusText('analysisLimited'));
+    assert.strictEqual(statusBarColors('analysisStaticLimit'), undefined);
+    assert.ok(statusBarColors('analysisLimited'), 'a degraded limited run keeps its warning colours');
+    assert.strictEqual(canProjectFirstUsefulAction('analysisStaticLimit'), false);
+  });
+
   test('filtered findings keep a persistent distinct status', () => {
     assert.strictEqual(statusText('analysisFiltered'), '$(filter) ripr: findings hidden');
     assert.ok(statusBarColors('analysisFiltered'));
@@ -71,6 +92,38 @@ suite('Passive stale status presentation (#5319)', () => {
     // an incomplete run never claims the filtered state.
     assert.strictEqual(statusForRunStatus('full', { withheldCount: 0 }).kind, 'analysisReady');
     assert.notStrictEqual(statusForRunStatus('limited', { withheldCount: 3 }).kind, 'analysisFiltered');
+  });
+
+  test('a trusted status names the finding to look at first (#21212)', () => {
+    const startHere = { file: 'src/prefix.rs', line: 203, class: 'weakly_exposed' };
+    const place = 'Look at src/prefix.rs:203 first. ';
+    for (const [runStatus, input, kind] of [
+      ['full', { withheldCount: 3 }, 'analysisFiltered'],
+      ['full', {}, 'analysisReady'],
+      ['seams_deferred', { withheldCount: 3 }, 'analysisDeferred']
+    ] as const) {
+      const plain = statusForRunStatus(runStatus, input);
+      const led = statusForRunStatus(runStatus, { ...input, startHere });
+      assert.strictEqual(led.kind, kind);
+      assert.strictEqual(led.nextStep, `${place}${plain.nextStep}`);
+      assert.strictEqual(led.summary, plain.summary);
+    }
+    // A degraded or stale run keeps its recovery as the only step, and a
+    // malformed place is ignored.
+    for (const [runStatus, input] of [
+      ['stale', {}],
+      ['limited_partial_scope', {}],
+      ['full', { dirtyRoutedDocuments: ['src/prefix.rs'] }]
+    ] as const) {
+      assert.deepStrictEqual(
+        statusForRunStatus(runStatus, { ...input, startHere }),
+        statusForRunStatus(runStatus, input)
+      );
+    }
+    assert.deepStrictEqual(
+      statusForRunStatus('full', { startHere: { file: ' ', line: 3 } }),
+      statusForRunStatus('full', {})
+    );
   });
 
   test('degraded and failure kinds keep warning or error styling', () => {
@@ -137,6 +190,7 @@ suite('Passive stale status presentation (#5319)', () => {
 const MAIN_STATUS_BAR_VISIBILITY: Record<RiprStatusKind, boolean> = {
   disabled: false,
   noWorkspace: true,
+  noProject: true,
   workspaceUntrusted: true,
   workspaceAmbiguous: true,
   resolvingServer: true,
@@ -150,6 +204,8 @@ const MAIN_STATUS_BAR_VISIBILITY: Record<RiprStatusKind, boolean> = {
   analysisReady: true,
   analysisFiltered: true,
   analysisLimited: true,
+  analysisDeferred: true,
+  analysisStaticLimit: true,
   languageNotEnabled: true,
   gapActionable: true,
   gapNoAction: true,
@@ -234,7 +290,7 @@ suite('Show Status command (#5319)', () => {
         start: async () => undefined,
         stop: async () => undefined
       }),
-      createFileSystemWatcher: () => ({} as unknown as vscode.FileSystemWatcher),
+      createFileSystemWatcher: () => ({ dispose: () => undefined } as unknown as vscode.FileSystemWatcher),
       readFile: async () => undefined,
       runRipr: async () => '',
       writeClipboard: async () => undefined,
@@ -318,7 +374,7 @@ suite('Show Status command (#5319)', () => {
         start: async () => undefined,
         stop: async () => undefined
       }),
-      createFileSystemWatcher: () => ({} as unknown as vscode.FileSystemWatcher),
+      createFileSystemWatcher: () => ({ dispose: () => undefined } as unknown as vscode.FileSystemWatcher),
       readFile: async () => undefined,
       runRipr: async () => '',
       writeClipboard: async () => undefined,

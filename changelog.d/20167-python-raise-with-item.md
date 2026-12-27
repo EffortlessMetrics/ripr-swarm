@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a test that builds a class inside `pytest.raises` no longer counts as checking a raise in its constructor when the same `with` line also opens another context manager, such as `with pytest.raises(ValueError), contextlib.nullcontext(check_retries(-1)):`. That other item runs before the body and can raise the expected error itself, so the test passes whichever message the constructor raises (#20167).

@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_wrapped_constructor_receiver.rs|Command::new|1|cli-tests|#18620: runs the worktree-built ripr binary against isolated temporary TypeScript workspaces; no shell, network, or user-repository mutation.

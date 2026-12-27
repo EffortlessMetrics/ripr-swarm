@@ -55,3 +55,29 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_sibling_raise_message_pattern_no_credit (6)
+
+Reason:
+RIPR-SPEC-0028: an error-path repair targets the related test that asserts the exception, not a happy-path test (#17436)
+
+Command:
+`cargo xtask goldens bless python_sibling_raise_message_pattern_no_credit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — python_sibling_raise_message_pattern_no_credit (7)
+
+Reason:
+RIPR-SPEC-0224: a test that asserts only another behavior shows that assertion ungraded, with a matching confidence cap and repair wording (#20254)
+
+Command:
+`cargo xtask goldens bless python_sibling_raise_message_pattern_no_credit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

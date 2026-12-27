@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::workspace"))]
 use super::*;
 use crate::analysis::workspace::discover_rust_files;
 use std::fs;

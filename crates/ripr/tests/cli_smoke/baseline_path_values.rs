@@ -123,6 +123,8 @@ fn explicit_option_named_paths_and_unreadable_inputs_write_reports_then_refuse_w
             &[
                 "baseline",
                 "diff",
+                "--root",
+                ".",
                 "--baseline",
                 "./--baseline.json",
                 "--current",

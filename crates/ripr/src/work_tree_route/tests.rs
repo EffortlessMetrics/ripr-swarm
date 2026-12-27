@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "work_tree_route"))]
 use super::*;
 use crate::output::path::human_path;
 use std::path::PathBuf;

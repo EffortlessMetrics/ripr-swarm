@@ -1,0 +1,14 @@
+# Golden Output Changes
+
+## Pending — typescript_object_assign_stub (1)
+
+Reason:
+RIPR-SPEC-0243: Object.assign method replacement on a held receiver (#19707)
+
+Command:
+`cargo xtask goldens bless typescript_object_assign_stub --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

@@ -69,3 +69,38 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_into_from_cfg_gated_owner (7)
+
+Reason:
+RIPR-SPEC-0122: without confirmed reach the hand-written test step checks existing tests first (#2379)
+
+Command:
+`cargo xtask goldens bless rust_into_from_cfg_gated_owner --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — rust_into_from_cfg_gated_owner (8)
+
+Reason:
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
+
+Command:
+`cargo xtask goldens bless rust_into_from_cfg_gated_owner --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — rust_into_from_cfg_gated_owner (9)
+
+Reason:
+RIPR-SPEC-0197 (#15198): the changed impl is behind a cfg gate that may compile it out for a twin the test runs, so its tail no longer completes propagation (weakly_exposed -> propagation_unknown)
+
+Command:
+`cargo xtask goldens bless rust_into_from_cfg_gated_owner --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::*;
 
 fn hit(body: &str, dunder: &str) -> bool {

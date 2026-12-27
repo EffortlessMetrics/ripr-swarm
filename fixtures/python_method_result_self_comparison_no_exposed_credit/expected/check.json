@@ -1,0 +1,122 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_method_result_self_comparison_no_exposed_credit/input",
+  "config_path": "<cwd>/fixtures/python_method_result_self_comparison_no_exposed_credit/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:6fd544d0c520d41ed436fc7c128a15e703743bcf5070b3c1f2f50379b5fde30b","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_ver.py:python_preview:89036195",
+      "canonical_gap_id": "gap:python:src/ver.py:Version.bump_pre:predicate_boundary:predicate:token!=",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:src/ver.py:Version.bump_pre:predicate_boundary:predicate:token!=",
+        "language": "python",
+        "file": "src/ver.py",
+        "owner": "Version.bump_pre",
+        "behavior_kind": "predicate_boundary",
+        "probe_kind": "predicate",
+        "normalized_discriminator": "token!="
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "observation_not_confirmed", "summary": "the assertion is not confirmed to observe the changed value"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:src_ver.py:python_preview:89036195",
+        "family": "predicate",
+        "delta": "control",
+        "file": "src/ver.py",
+        "line": 24,
+        "expression": "        if token != \"\":",
+        "owner": "python:src/ver.py::Version.bump_pre"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `bump_pre`"},
+        "infect": {"state":"yes","confidence":"low","summary":"Changed Python predicate can alter branch selection: `if token != \"\":`"},
+        "propagate": {"state":"weak","confidence":"low","summary":"Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink."},
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"yes","confidence":"low"},
+        {"stage":"propagate","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `bump_pre`", "infection yes: Changed Python predicate can alter branch selection: `if token != \"\":`", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: if token != \"\": (line 24)", "related test tests/test_ver.py:4 test_bump_pre_is_repeatable uses strong exact value oracle: assert first == second"],
+      "flow_sinks": [
+        {"kind":"unknown","text":"if token != \"\":","line":24}
+      ],
+      "evidence": ["owner: Version.bump_pre", "owner_kind: method", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_ver.py", "suggested_test_name: test_bump_pre_is_repeatable", "suggested_test_node_id: tests/test_ver.py::test_bump_pre_is_repeatable", "suggested_verify_command: python -m pytest tests/test_ver.py::test_bump_pre_is_repeatable", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_bump_pre_is_repeatable)", "test_verify_command: python -m pytest tests/test_ver.py::test_bump_pre_is_repeatable (test_bump_pre_is_repeatable)", "related_test_relation: syntactic_call (test_bump_pre_is_repeatable)", "test_oracle: exact_value strong (test_bump_pre_is_repeatable)"],
+      "missing": ["A strong Python oracle reaches `bump_pre`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "test_bump_pre_is_repeatable",
+          "file": "tests/test_ver.py",
+          "line": 4,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert first == second"
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_ver.py",
+        "suggested_test_name": "test_bump_pre_is_repeatable",
+        "suggested_test_node_id": "tests/test_ver.py::test_bump_pre_is_repeatable",
+        "verify_command": "python -m pytest tests/test_ver.py::test_bump_pre_is_repeatable",
+        "verify_command_confidence": "high"
+       },
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "",
+      "suggested_next_action": "",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "method",
+      "changed_sink": "token",
+      "observed_sink": "assert first == second",
+      "oracle_alignment": "orthogonal",
+      "alignment_reason": "strong_oracle_observes_different_sink",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["src/ver.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/ver.py","digest":"sha256:57c707a7e000d1e2366e2d32fe098c1ba28ff6e1ce801ba92e3215a460aebd1c"}]}
+}

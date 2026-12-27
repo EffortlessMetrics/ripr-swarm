@@ -12,3 +12,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_skip_mark_alias_static_unknown (2)
+
+Reason:
+RIPR-SPEC-0240: Python test-activation controls report test_activation_unresolved instead of decorator_indirection (#19342)
+
+Command:
+`cargo xtask goldens bless python_skip_mark_alias_static_unknown --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

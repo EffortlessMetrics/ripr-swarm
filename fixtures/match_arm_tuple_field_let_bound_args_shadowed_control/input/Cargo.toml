@@ -1,0 +1,4 @@
+[package]
+name = "match_arm_tuple_field_let_bound_args_shadowed_control"
+version = "0.1.0"
+edition = "2024"

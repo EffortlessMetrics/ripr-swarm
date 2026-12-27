@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 mod cache_store_note;
+mod language_line;
 pub(crate) mod options_builder;
 mod output_builder;
 
@@ -147,25 +148,33 @@ pub(crate) fn check_workspace_worktree_with_origins(
 /// The disclosure-probe policy per consumer, as a named table so a future
 /// consumer cannot silently inherit the wrong half of the contract (#7716).
 ///
-/// `Skip` is honest only for a consumer that renders NEITHER the
-/// untracked-routed-files naming (RIPR-SPEC-0116) NOR the analyzed-revisions
-/// naming (#5997) from the returned check output. Today that is exactly one
-/// consumer:
+/// The cheaper policy is honest only for a consumer that renders NEITHER the
+/// analyzed-revisions naming (#5997) NOR, for a scope that has changed
+/// lines, the untracked-routed-files naming (RIPR-SPEC-0116) from the
+/// returned check output. Today that is exactly one consumer:
 ///
 /// - LSP diagnostics refresh (`check_workspace_worktree_with_sources_open_
-///   rust_paths_and_progress`, the only caller of this table) — its
-///   `publishDiagnostics` reads findings only; the untracked boundary is
-///   disclosed by its static limits note, and revisions are never rendered.
-///   On a loaded host its probe worker loses the #7292 overlap race and the
-///   join extends every refresh by the probes' full wall time.
+///   rust_paths_and_progress`, the only caller of this table) — revisions
+///   are never rendered, and a scope with changed lines publishes findings
+///   only. On a loaded host its probe worker loses the #7292 overlap race
+///   and the join extends every refresh by the probes' full wall time.
+///   Its empty-scope marker does render the untracked naming (#20388), so
+///   it passes `UntrackedOnEmptyScope`: that one listing runs inline, only
+///   when nothing was analyzed, and never starts the worker.
 ///
 /// Every other consumer (CLI check output, JSON envelope, GitHub
 /// annotations, MCP workspace status) renders at least one of the fields and
 /// must keep [`crate::analysis::DisclosureProbes::Run`]. Adding a consumer
 /// here requires the same two-part proof: it renders neither field, and it
 /// sits on a latency-critical path.
+///
+/// #20388: the LSP empty-scope marker, hover and status sentence do render
+/// the untracked naming, so the refresh selects `UntrackedOnEmptyScope`: no
+/// probe worker and no revisions, and the untracked list only when the scope
+/// came back empty, where no analysis ran and the read costs nothing a user
+/// can notice.
 fn lsp_diagnostics_refresh_disclosure_probes() -> crate::analysis::DisclosureProbes {
-    crate::analysis::DisclosureProbes::Skip
+    crate::analysis::DisclosureProbes::UntrackedOnEmptyScope
 }
 
 /// Sink-bearing variant of the worktree+sources+open-paths check entry
@@ -298,11 +307,11 @@ fn check_with_progress_and_origins_with_open_rust_paths(
     scope: AnalysisProgressScope,
     sink: Option<&dyn AnalysisProgressSink>,
     open_rust_index_paths: &std::collections::BTreeSet<PathBuf>,
-    // #7716: the LSP diagnostics refresh renders neither the
-    // untracked-routed-files naming (RIPR-SPEC-0116) nor the
-    // analyzed-revisions naming (#5997), so it passes `Skip` and pays no
-    // probe worker; every other consumer renders the check output's
-    // disclosure fields and keeps `Run`.
+    // #7716/#20388: the LSP diagnostics refresh never renders the
+    // analyzed-revisions naming (#5997) and renders the untracked-routed-files
+    // naming (RIPR-SPEC-0116) only for an empty scope, so it passes
+    // `UntrackedOnEmptyScope` and pays no probe worker; every other consumer
+    // renders the check output's disclosure fields and keeps `Run`.
     disclosure_probes: crate::analysis::DisclosureProbes,
 ) -> Result<
     (
@@ -381,7 +390,7 @@ fn check_with_progress_and_origins_run(
     // unless explicitly configured.
     let perl_config = config.perl();
     let mut perl_producer_failure: Option<String> = None;
-    if let Some(producer) = perl_config.producer()
+    if let Some(producer) = config.active_perl_producer()
         && is_managed_perl_producer(producer)
         && input.perl_facts_path.is_none()
     {
@@ -438,15 +447,12 @@ fn check_with_progress_and_origins_run(
     }
 
     if crate::stderr_diagnostics() {
-        eprintln!(
-            "ripr: analyzing {} language(s): {}",
-            languages.len(),
-            languages
-                .iter()
-                .map(|l| l.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
+        let reasons = language_line::language_reasons(
+            &languages,
+            config.languages().enabled(),
+            config.languages_enabled_explicit,
         );
+        eprintln!("ripr: {}", language_line::analyzing_line(&reasons));
         // The report header calls the effort profile "mode" (`mode: draft`),
         // so this line uses the same word for the same value and names the
         // diff scope separately, with the token the progress lines print.
@@ -1210,6 +1216,9 @@ fn invoke_perl_lsp_producer(
         ))
     })?;
     let mut command = Command::new(&executable);
+    // The exporter runs inside the checkout, so what it starts by name (a
+    // `#!/usr/bin/env perl` line included) must not resolve there (#17514).
+    crate::process_owner::program_path::drop_relative_path_entries(&mut command);
     command
         .args(&argv)
         .current_dir(&input.root)
@@ -1219,13 +1228,19 @@ fn invoke_perl_lsp_producer(
     // The shared owned-subprocess authority (#3803) owns containment: on
     // Windows the exporter is assigned to a Job Object before its user code
     // runs, so the timeout/cancellation kill below terminates the whole tree.
-    let mut child = crate::process_owner::OwnedProcess::spawn(command).map_err(|e| {
-        staging.settled_failure(format!(
-            "failed to spawn Perl facts exporter at `{}`: {e}. Configure [perl].executable or \
+    // On Unix the exporter stays in ripr's process group so a terminal
+    // Ctrl-C reaches it directly; the kill below then reaches only the
+    // primary, so it also sweeps the exporter's descendants (a wrapper's
+    // children would otherwise outlive the timeout, #19412, #19417).
+    let mut child = crate::process_owner::OwnedProcess::spawn(command)
+        .map(crate::process_owner::OwnedProcess::sweep_descendants_on_terminate)
+        .map_err(|e| {
+            staging.settled_failure(format!(
+                "failed to spawn Perl facts exporter at `{}`: {e}. Configure [perl].executable or \
              put `perl-ripr-facts` on PATH.",
-            executable.display()
-        ))
-    })?;
+                executable.display()
+            ))
+        })?;
 
     // Real timeout enforcement: wait up to `timeout_ms`; on timeout, the
     // shared deadline-aware wait (#2303, `git::poll_child`) kills and reaps

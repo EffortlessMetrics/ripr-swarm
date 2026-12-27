@@ -1,0 +1,10 @@
+# A call through a module re-exporting the owner's type supplies boundary input (#19763).
+[[extend]]
+id = "RIPR-SPEC-0172"
+tests = [
+  "crates/ripr/tests/full_path_same_name_type.rs::calls_that_reach_the_owner_keep_the_direct_relation",
+  "crates/ripr/tests/full_path_same_name_type.rs::a_module_reexporting_the_rivals_type_supplies_no_boundary_input",
+]
+code = [
+  "crates/ripr/src/analysis/classify/call_identity.rs",
+]

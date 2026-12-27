@@ -1,0 +1,37 @@
+{
+  "subject_id": "authored-py-pytest-dead-ctor-rows",
+  "origin": "authored",
+  "version_label": "authored@99af1c48",
+  "license": "MIT OR Apache-2.0",
+  "shared_corpus": null,
+  "retained_files": [
+    {
+      "path": "deadctor/__init__.py",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "deadctor/limit.py",
+      "sha256": "b8af7592843acd8fe78aab5b2524ddf69fa4e85c3f662f31755219e5e8a0c7e8"
+    },
+    {
+      "path": "deadctor/retry.py",
+      "sha256": "cf9bb0e1e026576cca582928abf23d58dd47755c4e784634fad57a7def8adaa7"
+    },
+    {
+      "path": "deadctor/window.py",
+      "sha256": "67c14cb7855c5eda57a5a6f0e290389f83c4dc2a0bec8d948c820f364348e398"
+    },
+    {
+      "path": "pyproject.toml",
+      "sha256": "33bfa0023a2740cfff6a2d572bc18545133865798dbaea4b5e17d5dc62baa36d"
+    },
+    {
+      "path": "tests/__init__.py",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "tests/test_config.py",
+      "sha256": "1477ee8dae9faf2c7bf291fed3faccfa1bc221d3894d8b0d1beae863dbbafd4b"
+    }
+  ]
+}

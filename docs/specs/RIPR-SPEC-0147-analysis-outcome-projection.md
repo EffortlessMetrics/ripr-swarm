@@ -50,6 +50,18 @@ the consumer may finish with those limits disclosed. It upgrades no finding
 and establishes no test adequacy; `no_static_path`, `weakly_exposed` and
 `reachable_unrevealed` findings, weak related tests and suppressed unexposed
 findings keep the refusal.
+A test that pinned the function before the change says nothing about the
+changed line, so when the run carries its changed-line index the vouching test
+of a candidate-current finding must be one the analyzed diff adds: the line
+the test starts on is an added line (#20302). Until an added test reaches the
+function, a limit with no named static cause is listed as an
+`unconfirmed_gaps=` row under a non-terminal `open=` line asking for one exact
+test of the changed line, and the record stays `verify=refused`; the loop then
+has one bounded round of work instead of ending with no test written. Rows
+packed past the bounded related-test list no longer refuse a finding that an
+added exact test vouches for. A line another finding reads `exposed` on keeps
+the diff-blind rule, as does a run without the index. No class, stage or count
+changes, and an older test edited in place does not count as added.
 Explain navigation retains its printed format for artifact replay with an
 explicit suppression policy, since that combination refuses Agent format.
 
@@ -235,6 +247,41 @@ exact voucher. Every other finding's rows keep the ordinary rule. A twin
 without an `exposed` replacement at that line, a moved or renamed one, and
 any other class keep the refusal.
 
+### Amendment (#18038): a run that checked no behavior says why
+
+When every changed Rust file in scope is test, bench or example code, or a
+loose file outside any `src` layout, the Rust adapter attaches one advisory
+`evidence_only_change` limitation to the complete `no_behavioral_candidates`
+outcome. It names the file count, the count per source role and a bounded file
+list, and its recovery says to rerun against a base before the production
+change. Any other changed Rust file in scope (a production file, even
+comment-only; an orphan module; an absent file; a non-UTF-8 name; a skipped
+generated file) or a bounded partition suppresses it, so an ordinary source-plus-test diff is unchanged. Like
+`verification_only_change` it does not make the analysis incomplete.
+
+Every format shows it: the JSON outcome lists it, human output replaces the
+`No findings` line with `Nothing to check: every changed Rust file in scope
+is test, bench or example code ...`, and the `github` and `missed-txt` streams print their advisory
+limitation lines. On a complete run with no findings, `check --format agent`
+prints one `note=<kind>|reason=...|recovery=...` line per advisory disclosure
+other than `requested_scope_excluded`, and its terminal `done=` says no changed
+production behavior was checked and points at the `note=` lines.
+
+### Amendment (#18053, #18055): every language, and inline test code
+
+A production Rust file whose changed lines all sit in inline test code
+(`#[test]` functions or inline `#[cfg(test)]` modules, plus the attribute,
+opening and closing lines of a module the diff added whole) is evidence for
+this disclosure; a removed line counts only when the new lines on both sides of
+it sit in one test module or one test function.
+The Python and TypeScript/JavaScript adapters attach `evidence_only_change`
+when every changed file they counted is a test file by their own rules. The
+pipeline keeps these records only when every language with changed files
+vouched for its files, no non-advisory limitation is present and no source
+file was deleted; otherwise it drops them, so a mixed-language diff with any
+unvouched change reads as before. Human output names "every changed source
+file in scope is test code" in place of the Rust-only wording.
+
 ## PR boundary
 
 PR A of #2829 owns parser-to-pipeline, human, JSON, and status projection plus
@@ -311,6 +358,10 @@ projection does not analyze those regions.
   `#[path]`, a non-UTF-8 file name, a binary or Git LFS pointer source)
   carries recovery `edit_source` ("edit the file or diff as described"),
   whose detail names the edit (#17623);
+- TypeScript test files that register tests in shapes the extractor does not
+  index (template-literal titles, loop-built tests) carry recovery
+  `inspect_unindexed_tests` ("check the tests ripr could not index"), not
+  `inspect_failure`, because nothing failed (#18347);
 - gate and PR-evidence-summary consumers fail closed or disclose the same
   incomplete typed outcome rather than deriving a clean result from zero
   candidates;

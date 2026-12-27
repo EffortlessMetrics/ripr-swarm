@@ -1,0 +1,2 @@
+crates/ripr/tests/repo_seams_json_schema.rs|Command::new|1|repo-seams-json-schema|#17458: runs the built ripr binary's `check --format repo-seams-json` over temp packages (in and outside Git) to validate the real stdout against the published schema; no network or credential operation.
+crates/ripr/tests/repo_seams_json_schema.rs|use std::process::Command|1|repo-seams-json-schema|#17458: imports Command only for the bounded binary invocation described above.

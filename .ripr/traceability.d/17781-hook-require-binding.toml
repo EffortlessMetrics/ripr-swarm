@@ -1,0 +1,22 @@
+# A test-file binding written only by one literal require() in a hook relates member calls to that module (#17781).
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/hook_require_tests.rs::a_hook_assigned_require_links_the_module_member_call",
+  "crates/ripr/src/analysis/language/typescript/tests/hook_require_tests.rs::a_binding_written_any_other_way_stays_unlinked",
+]
+fixtures = [
+  "fixtures/javascript_hook_require_binding_linked",
+  "fixtures/javascript_hook_require_binding_restubbed",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/hook_require.rs",
+  "crates/ripr/src/analysis/language/typescript/owners.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/javascript_hook_require_binding_linked",
+  "fixtures/javascript_hook_require_binding_restubbed",
+]

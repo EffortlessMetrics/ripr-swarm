@@ -1,0 +1,6 @@
+--- a/scale.py
++++ b/scale.py
+@@ -1,2 +1,2 @@
+ def band(text):
+-    return int(text) * 1000000 + 1
++    return int(text) * 1000000 + 9

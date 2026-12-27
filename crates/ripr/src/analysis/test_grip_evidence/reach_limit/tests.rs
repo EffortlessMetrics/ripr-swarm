@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::test_grip_evidence"))]
 use super::*;
 
 #[test]
@@ -315,4 +316,75 @@ fn reached_ids_track_membership_by_id() {
     assert!(reached.insert(&unlisted_twin));
     assert!(reached.contains(&other));
     assert!(!reached.insert(&other));
+}
+
+#[test]
+fn every_producer_summary_carries_a_token_summary_limit_kind_reads() {
+    // #19586: `unresolved_reach_limit_for_owner` skips the producer when the
+    // stage summary has no limit-kind token. That is exact only while every
+    // producer summary carries its own kind's token.
+    let test_mention = TypeMention::Test {
+        name: "renders".to_string(),
+        file: PathBuf::from("tests/amount.rs"),
+        line: 2,
+    };
+    let root = DispatchRoot {
+        id: "src/lib.rs::Amount::fmt".to_string(),
+        method: "fmt".to_string(),
+        self_type: "Amount".to_string(),
+        file: PathBuf::from("src/lib.rs"),
+        line: 3,
+    };
+    let mut summaries: Vec<(String, StaticLimitKind)> = vec![
+        (
+            trait_dispatch_summary("fmt", "Amount", &test_mention, None),
+            StaticLimitKind::RustTraitDispatchUnresolved,
+        ),
+        (
+            dispatch_reached_summary("inner", &root, &test_mention, None),
+            StaticLimitKind::RustTraitDispatchUnresolved,
+        ),
+    ];
+    for test_file in ["tests/it.rs", "src/lib.rs"] {
+        let witness = TransitiveWitness {
+            test_name: "calls_in".to_string(),
+            test_file: PathBuf::from(test_file),
+            test_line: 3,
+            entry_symbol: "entry".to_string(),
+            other_test_count: 0,
+            via_derive: None,
+        };
+        summaries.push((
+            transitive_summary("owner", &witness),
+            transitive_reach_limit_kind(&witness.test_file),
+        ));
+    }
+    // "test body" is the host a macro in the test itself is recorded under.
+    for macro_host in ["test body", "outer"] {
+        let witness = MacroReachWitness {
+            test_name: "calls_in".to_string(),
+            test_file: PathBuf::from("src/lib.rs"),
+            test_line: 3,
+            entry_symbol: "entry".to_string(),
+            macro_name: "check".to_string(),
+            macro_file: PathBuf::from("src/lib.rs"),
+            macro_line: 9,
+            macro_host: macro_host.to_string(),
+            other_test_count: 0,
+        };
+        summaries.push((
+            macro_summary("owner", &witness),
+            macro_reach_limit_kind(&witness.macro_host),
+        ));
+    }
+    let kinds: BTreeSet<&str> = summaries.iter().map(|(_, kind)| kind.as_str()).collect();
+    assert_eq!(kinds.len(), 5, "fixture control: all five kinds appear");
+    for (summary, kind) in &summaries {
+        assert!(summary.contains(kind.as_str()), "{summary}");
+        assert_eq!(summary_limit_kind(summary), Some(*kind), "{summary}");
+    }
+    assert_eq!(
+        summary_limit_kind("Related tests reach the owner by name only"),
+        None
+    );
 }

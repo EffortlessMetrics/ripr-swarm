@@ -717,3 +717,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — ts_pkg_discovery_monorepo (40)
+
+Reason:
+RIPR-SPEC-0088: nested TypeScript package verify carries cwd (#18019); command unchanged
+
+Command:
+`cargo xtask goldens bless ts_pkg_discovery_monorepo --reason "..."`
+
+Updated:
+- `expected/check.json`

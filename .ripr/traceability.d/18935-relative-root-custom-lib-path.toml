@@ -1,0 +1,6 @@
+# Registers the relative-root control for the [lib] path module identity (#18935) under RIPR-SPEC-0172.
+[[extend]]
+id = "RIPR-SPEC-0172"
+tests = [
+  "crates/ripr/tests/relative_root_custom_lib_path.rs::the_class_does_not_depend_on_how_the_root_is_spelled",
+]

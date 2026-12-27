@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::value_resolution"))]
 use super::*;
 use crate::analysis::seams::{ExpectedSink, RepoSeam, SeamKind};
 

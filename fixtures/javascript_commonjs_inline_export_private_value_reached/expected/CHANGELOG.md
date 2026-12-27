@@ -12,3 +12,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — javascript_commonjs_inline_export_private_value_reached (2)
+
+Reason:
+RIPR-SPEC-0122: the no-repair-start line of a static_unknown TypeScript/JavaScript finding asks for the hand check its Next step names, not a new assertion (#19440)
+
+Command:
+`cargo xtask goldens bless javascript_commonjs_inline_export_private_value_reached --reason "..."`
+
+Updated:
+- `expected/human.txt`

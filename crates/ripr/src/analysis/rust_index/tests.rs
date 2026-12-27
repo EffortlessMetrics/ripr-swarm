@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::rust_index"))]
 use super::*;
 
 #[test]
@@ -1186,6 +1187,8 @@ fn module_composition_disclosure_names_stop_reasons_and_unknown_targets() -> Res
                 path_target: ModulePathTarget::Unknown,
                 requires_test: false,
                 cfg_guard: None,
+                block_level: false,
+                block_inline: Vec::new(),
             }],
             ..FileFacts::default()
         },

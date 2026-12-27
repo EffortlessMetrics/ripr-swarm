@@ -1,0 +1,34 @@
+# #15274: a whole-body unit variant tail replaced by a sibling unit variant
+# of a file-local enum is a replaced constant tail with a returned-value sink.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/classify/constant_tail_change/tests.rs::a_unit_variant_replaced_by_a_sibling_variant_is_admitted",
+  "crates/ripr/src/analysis/classify/constant_tail_change/tests.rs::a_variant_tail_without_a_proven_local_unit_enum_is_refused",
+  "crates/ripr/src/analysis/classify/constant_tail_change/tests.rs::a_whole_body_variant_tail_and_its_local_siblings_are_read",
+]
+fixtures = [
+  "fixtures/rust_unit_variant_tail_change",
+  "fixtures/rust_unit_variant_tail_change_matches_control",
+  "fixtures/rust_unit_variant_tail_change_custom_eq_control",
+  "fixtures/rust_unit_variant_tail_change_third_variant_control",
+  "fixtures/rust_unit_variant_tail_change_let_bound_third_variant_control",
+]
+code = [
+  "crates/ripr/src/analysis/classify/constant_tail_change.rs",
+  "crates/ripr/src/analysis/test_stub/match_inputs.rs",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction.rs",
+  "crates/ripr/src/analysis/classify/reveal.rs",
+]
+outputs = [
+  "fixtures/rust_unit_variant_tail_change/expected/check.json",
+  "fixtures/rust_unit_variant_tail_change/expected/human.txt",
+  "fixtures/rust_unit_variant_tail_change_matches_control/expected/check.json",
+  "fixtures/rust_unit_variant_tail_change_matches_control/expected/human.txt",
+  "fixtures/rust_unit_variant_tail_change_custom_eq_control/expected/check.json",
+  "fixtures/rust_unit_variant_tail_change_custom_eq_control/expected/human.txt",
+  "fixtures/rust_unit_variant_tail_change_third_variant_control/expected/check.json",
+  "fixtures/rust_unit_variant_tail_change_third_variant_control/expected/human.txt",
+  "fixtures/rust_unit_variant_tail_change_let_bound_third_variant_control/expected/check.json",
+  "fixtures/rust_unit_variant_tail_change_let_bound_third_variant_control/expected/human.txt",
+]

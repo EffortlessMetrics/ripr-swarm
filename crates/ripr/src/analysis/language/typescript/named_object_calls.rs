@@ -26,7 +26,7 @@ impl Site {
     pub(super) fn description(&self, owner: &str) -> String {
         format!(
             "The test registration at {}:{} references `{}.{}` at line {}. The export initializes this property with `{owner}`. The runtime member and assertion are unresolved.",
-            self.file.display(),
+            super::paths::normalized_path(&self.file),
             self.registration,
             self.object,
             self.key,
@@ -74,12 +74,16 @@ pub(super) fn sites_for(
 
 /// Restrict parsing to edited modules and test sources that mention one of
 /// their actual exported objects. The cached owner/test facts stay unchanged.
+/// `is_test` is the adapter's resolved test predicate (#19515): a file named
+/// like a test that a Jest config excludes (#17556) is a production module
+/// here too, and a file a runner config includes is a test.
 pub(super) fn collect(
     sources: &HashMap<PathBuf, String>,
     changes: &[String],
     graph: &ReExportIndex,
     aliases: Option<&TsAliasMap>,
     root: &Path,
+    is_test: &dyn Fn(&Path) -> bool,
 ) -> Sites {
     let mut bindings = BTreeMap::new();
     for path in changes {
@@ -87,7 +91,7 @@ pub(super) fn collect(
         let Some(source) = sources.get(file) else {
             continue;
         };
-        if is_test_file(file) || !source.contains("export") || !source.contains("const") {
+        if is_test(file) || !source.contains("export") || !source.contains("const") {
             continue;
         }
         for (object, key, owner) in exported_members(file, source) {
@@ -103,7 +107,7 @@ pub(super) fn collect(
     }
     let jest = jest_targets(sources);
     for (file, source) in sources {
-        if !is_test_file(file) || !bindings.keys().any(|name| source.contains(name.as_str())) {
+        if !is_test(file) || !bindings.keys().any(|name| source.contains(name.as_str())) {
             continue;
         }
         for read in test_reads(file, source) {

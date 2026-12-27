@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::sync_memo"))]
 use super::SyncMemo;
 use std::collections::BTreeMap;
 

@@ -1,0 +1,7 @@
+# A returned comparison with no semicolon ends at the line break (#19511).
+[[extend]]
+id = "RIPR-SPEC-0243"
+code = ["crates/ripr/src/analysis/language/typescript/comparison_edit_guard.rs"]
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/direct_comparison_tests.rs::a_semicolon_free_return_is_read_unless_the_next_line_continues_it",
+]

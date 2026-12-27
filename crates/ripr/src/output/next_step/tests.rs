@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 use crate::app::{CheckOutput, Mode};
 use crate::config::RiprConfig;
@@ -52,6 +53,55 @@ fn limited_journey_names_the_edge_and_does_not_prescribe_tests_to_close_it() {
         reconcile_next_step(&finding),
         "add a direct test for parse_unit"
     );
+}
+
+fn helper_path_finding(kind: crate::domain::StaticLimitKind, route: Option<&str>) -> Finding {
+    let mut finding = complete_ts_finding();
+    finding.language = Some(LanguageId::Rust);
+    finding.language_status = None;
+    finding.static_limit_kind = Some(kind);
+    finding.evidence = vec![
+        "limitation_first_unresolved_edge: entry `try_quote` -> owner `double_quoted_ok` through a transitive Rust helper path".to_string(),
+    ];
+    finding.evidence.extend(route.map(str::to_string));
+    finding.recommended_next_step = Some("add a direct test".to_string());
+    finding
+}
+
+const DIRECT_ROUTE: &str = "limitation_direct_test_route: `double_quoted_ok` is declared in src/bytes.rs, where the test `quotes` already lives";
+
+#[test]
+fn a_test_in_the_owners_file_gets_the_direct_test_route() {
+    // #18998: `double_quoted_ok` is private, yet a test beside the one that
+    // reaches `try_quote` can call it, and ripr reads that call.
+    let finding = helper_path_finding(
+        crate::domain::StaticLimitKind::RustTransitiveReachUnresolved,
+        Some(DIRECT_ROUTE),
+    );
+    assert_eq!(
+        reconcile_next_step(&finding),
+        "ripr cannot trace entry `try_quote` -> owner `double_quoted_ok` through a transitive Rust helper path, so it cannot tell whether the existing tests notice this change. `double_quoted_ok` is declared in src/bytes.rs, where the test `quotes` already lives: a test there that calls it directly and asserts its result is one ripr can read. Inspect the existing assertions first; this limitation does not establish a missing test."
+    );
+}
+
+#[test]
+fn without_a_recorded_direct_route_the_limit_wording_stays() {
+    use crate::domain::StaticLimitKind::{
+        RustIntegrationPublicApiPathUnresolved, RustTransitiveReachUnresolved,
+    };
+    for (kind, route) in [
+        (RustTransitiveReachUnresolved, None),
+        // The integration public-API limit keeps its wording.
+        (RustIntegrationPublicApiPathUnresolved, Some(DIRECT_ROUTE)),
+    ] {
+        let step = reconcile_next_step(&helper_path_finding(kind, route));
+        assert!(
+            step.starts_with(
+                "Tests through the public API cannot close this static-analysis limitation"
+            ),
+            "{route:?}: {step}"
+        );
+    }
 }
 
 #[test]
@@ -511,4 +561,35 @@ fn reconcile_next_step_withholds_tail_without_repair_witness() {
             "{witness:?}: {step}"
         );
     }
+}
+
+/// #20570: a related test whose expected value ripr could not read may already
+/// cover the change, so the step sends the reader there before asking for an
+/// assertion. Without that limitation line the producer's step is unchanged.
+#[test]
+fn unread_expected_value_step_checks_the_existing_test_first() {
+    let mut finding = complete_ts_finding();
+    let plain = {
+        let mut plain = finding.clone();
+        plain
+            .evidence
+            .retain(|line| !line.starts_with("typescript_verify_command:"));
+        plain
+    };
+    assert_eq!(plain.class, ExposureClass::WeaklyExposed, "fixture subject");
+    assert_eq!(
+        Some(reconcile_next_step(&plain)),
+        plain.recommended_next_step
+    );
+
+    finding.evidence = plain.evidence.clone();
+    finding.evidence.push(
+        "typescript_limitation_sample: typescript_dynamic_assertion_unresolved at tests/discount.test.ts:7"
+            .to_string(),
+    );
+    let step = reconcile_next_step(&finding);
+    assert!(
+        step.starts_with("TypeScript preview advisory: check by hand whether the test at `tests/discount.test.ts:7` already covers this change; only if it does not, add or strengthen a focused assertion for the missing check `amount == threshold`; no actionable repair packet"),
+        "{step}"
+    );
 }

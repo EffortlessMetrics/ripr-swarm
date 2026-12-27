@@ -1,0 +1,10 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,5 +1,5 @@
+ pub trait Shape {
+-    fn area(&self) -> u32 { self.base() * 2 }
++    fn area(&self) -> u32 { self.base() * 2 + 1 }
+     fn base(&self) -> u32;
+ }
+ pub struct Square(pub u32);

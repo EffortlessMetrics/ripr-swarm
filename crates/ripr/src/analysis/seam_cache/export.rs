@@ -68,7 +68,7 @@ fn read_entry(path: &Path) -> Result<Option<Vec<u8>>, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("inspect {}: {error}", path.display())),
     }
-    fs::read(path)
+    crate::bounded_input::read_cache_file(path)
         .map(Some)
         .map_err(|error| format!("read {}: {error}", path.display()))
 }
@@ -359,19 +359,12 @@ pub(crate) fn export_current(root: &Path, output: &Path) -> Result<CacheExportRe
     })?;
     let result = (|| {
         let raw_base = cache_base_dir(root);
-        let caches = [
-            RepoSeamFactCache::at(root),
-            RepoSeamFactCache::at_compact_classified(root),
-        ]
-        .into_iter()
-        .map(|cache| {
-            Ok(RepoSeamFactCache::rooted_at(
-                relocated(&cache.dir, &raw_base, &source)?,
-                relocated(&cache.sharded_dir, &raw_base, &source)?,
-                source.clone(),
-            ))
-        })
-        .collect::<Result<Vec<_>, String>>()?;
+        let cache = RepoSeamFactCache::at(root);
+        let caches = [RepoSeamFactCache::rooted_at(
+            relocated(&cache.dir, &raw_base, &source)?,
+            relocated(&cache.sharded_dir, &raw_base, &source)?,
+            source.clone(),
+        )];
         let facts = RepoFileFactCache::at(root);
         let facts = RepoFileFactCache {
             dir: relocated(&facts.dir, &raw_base, &source)?,

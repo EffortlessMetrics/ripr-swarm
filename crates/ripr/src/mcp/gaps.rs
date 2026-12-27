@@ -563,6 +563,10 @@ pub(crate) struct GapItem {
     /// finding's probe family (`describe_for_family`), so the MCP reason cannot
     /// drift from them (#11821).
     static_limit_reason: Option<String>,
+    /// The producer limit's next step when the finding's missing lines record
+    /// a Python cause the human section also reads (`python_static_limit_guidance`,
+    /// #19934); otherwise the kind's own language step applies.
+    static_limit_specific_recovery: Option<&'static str>,
     /// Whether the finding's probe family is `predicate`, captured for the
     /// terminal-static-limit marker (#11622).
     predicate_family: bool,
@@ -699,9 +703,16 @@ impl GapItem {
             predicate_family: finding.probe.family == crate::domain::ProbeFamily::Predicate,
             static_limit: finding.static_limit_kind,
             proof_harness_only: finding.is_proof_harness_only(),
-            static_limit_reason: finding
+            static_limit_reason: finding.static_limit_kind.map(|kind| {
+                crate::domain::python_static_limit_guidance(&finding.missing).map_or_else(
+                    || kind.describe_for_family(&finding.probe.family).into_owned(),
+                    |(cause, _)| cause.to_string(),
+                )
+            }),
+            static_limit_specific_recovery: finding
                 .static_limit_kind
-                .map(|kind| kind.describe_for_family(&finding.probe.family).into_owned()),
+                .and_then(|_| crate::domain::python_static_limit_guidance(&finding.missing))
+                .map(|(_, next)| next),
         })
     }
 
@@ -727,11 +738,14 @@ impl GapItem {
 
     /// The recovery step for `kind` in this item's language (#17693).
     fn static_limit_recovery(&self, kind: crate::domain::StaticLimitKind) -> &'static str {
-        kind.next_step_for_language(
-            self.language
-                .as_deref()
-                .and_then(crate::domain::LanguageId::from_wire),
-        )
+        self.static_limit_specific_recovery
+            .unwrap_or_else(|| kind.next_step_for_language(self.language_id()))
+    }
+
+    fn language_id(&self) -> Option<crate::domain::LanguageId> {
+        self.language
+            .as_deref()
+            .and_then(crate::domain::LanguageId::from_wire)
     }
 
     /// The producer's typed static limit when this is an `infection_unknown`
@@ -1000,6 +1014,35 @@ fn bounded_evidence(
     (kept, omitted)
 }
 
+/// The evidence lines with a nested package's verify command spelled as it
+/// runs from the server root (#20433). The TypeScript and Python producers
+/// write the command relative to the package and name the directory on another
+/// line; `ripr check` prints the two joined, and an agent that runs the bare
+/// line from the server root finds no such test file. A root-level command and
+/// every other line are kept as produced.
+fn runnable_evidence(finding: &Finding, evidence: Vec<String>) -> Vec<String> {
+    const TYPESCRIPT: &str = "typescript_verify_command: ";
+    const PYTHON: &str = "suggested_verify_command: ";
+    let typescript_cwd =
+        crate::output::typescript_preview_card::typescript_nested_verify_cwd(finding);
+    let python_cwd = crate::output::python_repair_card::python_nested_verify_cwd(finding);
+    evidence
+        .into_iter()
+        .map(|line| {
+            for (prefix, cwd) in [(TYPESCRIPT, &typescript_cwd), (PYTHON, &python_cwd)] {
+                if let (Some(command), Some(dir)) = (line.strip_prefix(prefix), cwd) {
+                    let rooted = crate::output::python_repair_card::rooted_verify_display(
+                        Some(dir),
+                        command,
+                    );
+                    return format!("{prefix}{rooted}");
+                }
+            }
+            line
+        })
+        .collect()
+}
+
 /// Producer-owned evidence fields, projected once per finding. Fields the
 /// producer does not populate stay typed `null`/`absent` states in the
 /// serialized finding values rather than being back-filled here.
@@ -1013,6 +1056,7 @@ fn gap_evidence_core(
     let retained_tests = finding.related_tests.len().min(MAX_RELATED_TESTS);
     let (evidence, evidence_omitted) =
         bounded_evidence(&finding.evidence, &finding.related_tests, retained_tests);
+    let evidence = runnable_evidence(finding, evidence);
     let related_tests = finding
         .related_tests
         .iter()
@@ -1043,6 +1087,29 @@ fn gap_evidence_core(
         "probe_family": finding.probe.family.as_str(),
         "expected_sinks": finding.probe.expected_sinks,
     });
+    // #19768: a finding with no canonical gap (every TypeScript and Python
+    // preview finding) has no `causal_attribution`, so name the function the
+    // changed line belongs to here: the probe owner the agent format's
+    // `owner=` line names (`path::` prefix dropped). Only those findings get
+    // the key, so a gap with a canonical owner keeps its evidence bytes (and
+    // its `evidence_sha256` and snapshot id), as does a probe with no owner.
+    if let (None, Some(owner), Some(object)) = (
+        finding.canonical_gap.as_ref(),
+        finding
+            .probe
+            .owner
+            .as_ref()
+            .map(|owner| {
+                owner
+                    .0
+                    .split_once("::")
+                    .map_or(owner.0.as_str(), |(_, name)| name)
+            })
+            .filter(|name| !name.is_empty()),
+        changed_behavior.as_object_mut(),
+    ) {
+        object.insert("owner".to_string(), Value::from(owner));
+    }
     // #14420: a head-only match arm (`Size::Medium =>`) also names the result
     // the flow model read on its line (`450`), the value a test must pin.
     // Present only when read, so other gaps keep their bytes.
@@ -1120,6 +1187,23 @@ fn gap_evidence_core(
     // producer named exactly one removed line, as in check JSON.
     if let (Some(base_line), Some(object)) = (finding.base_line, core.as_object_mut()) {
         object.insert("base_line".to_string(), Value::from(base_line));
+    }
+    // #20438: a preview-language finding carries the grade `ripr check --format
+    // json` reports for it, under the same names, so an agent never reads
+    // advisory evidence as Rust-grade. Rust findings have no preview status and
+    // keep their evidence bytes.
+    if let (Some(status), Some(object)) = (finding.language_status, core.as_object_mut()) {
+        object.insert("language_status".to_string(), Value::from(status.as_str()));
+        // Two decimals, as the check JSON writes it.
+        object.insert(
+            "confidence".to_string(),
+            json!((f64::from(finding.confidence) * 100.0).round() / 100.0),
+        );
+        if let Some(line) =
+            crate::domain::why_capped_line(&finding.confidence_basis, finding.language)
+        {
+            object.insert("confidence_why_capped".to_string(), Value::from(line));
+        }
     }
     Ok(core)
 }

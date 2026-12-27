@@ -1,0 +1,13 @@
+# A bare CamelCase constant pattern is not read as an enum variant by arm selection (#18857).
+[[extend]]
+id = "RIPR-SPEC-0229"
+tests = [
+  "crates/ripr/src/analysis/classify/arm_selection/constant_name/tests.rs::a_bare_camel_case_constant_arm_is_not_read_as_another_variant",
+  "crates/ripr/src/analysis/classify/arm_selection/constant_name/tests.rs::a_declared_variant_import_keeps_the_earlier_arm_ruled_out",
+  "crates/ripr/src/analysis/classify/arm_selection/constant_name/tests.rs::none_is_demoted_only_by_an_explicit_constant",
+]
+fixtures = [
+  "fixtures/match_arm_camel_case_constant_not_credited",
+  "fixtures/match_arm_declared_variant_earlier_arm_credited",
+]
+code = ["crates/ripr/src/analysis/classify/arm_selection/constant_name.rs"]

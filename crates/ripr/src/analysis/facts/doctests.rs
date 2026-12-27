@@ -525,6 +525,22 @@ fn gate_is_false_on_native_host(predicate: &str) -> bool {
     }
 }
 
+/// Whether the plain `#[cfg(..)]` attribute `attribute` is false on every
+/// native host (#17829): its predicate is one [`gate_is_false_on_native_host`]
+/// accepts, such as `target_family = "wasm"` or
+/// `all(target_family = "wasm", not(target_os = "wasi"))`. The item it gates
+/// is not compiled by a plain `cargo test` that builds for the host. The
+/// caller establishes that build ([`NATIVE_HOST_TEST_BUILD`]). An inner
+/// `#![cfg(..)]`, a `cfg_attr` and unparsable text answer false.
+pub(crate) fn cfg_gate_is_off_on_native_host(attribute: &str) -> bool {
+    let attribute = attribute.trim();
+    !attribute.starts_with("#!")
+        && attribute_path_and_optional_args(attribute)
+            .filter(|(path, _)| *path == "cfg")
+            .and_then(|(_, args)| args)
+            .is_some_and(gate_is_false_on_native_host)
+}
+
 /// [`gate_is_provably_true`] for a build whose own flag is `ambient`
 /// (`doctest` for a doc example, `test` for a test target). A test target's
 /// `not(..)` of a predicate false on every native host is true when the

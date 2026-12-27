@@ -1,0 +1,7 @@
+# A dotted TypeScript module name keeps its last dot component (#19511).
+[[extend]]
+id = "RIPR-SPEC-0243"
+code = ["crates/ripr/src/analysis/language/typescript/direct_comparison.rs"]
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/direct_comparison_tests.rs::a_dotted_module_name_is_the_owner_file_unless_a_same_stem_sibling_exists",
+]

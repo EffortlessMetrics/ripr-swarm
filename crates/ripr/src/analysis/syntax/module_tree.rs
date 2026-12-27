@@ -107,6 +107,18 @@ pub(crate) enum RustModuleTreeEdge {
     /// Top-level `#[path = "..."] mod name;`, relative to the declaring
     /// file's directory.
     Path(PathBuf),
+    /// Item-level `#[path = "..."] mod name;` inside one or more inline
+    /// modules. rustc resolves the literal below the directory those
+    /// modules own: the declaring file's module directory, then each inline
+    /// module name (#19984). Unlike `BlockPath`, the loaded file's tests
+    /// are ordinary module tests libtest runs.
+    InlinePath { inline: Vec<String>, path: PathBuf },
+    /// `#[path = "..."] mod name;` outside the item tree (function body,
+    /// `const` block, …). The file compiles but libtest never runs tests in
+    /// the loaded module. `inline` names the inline modules that enclose the
+    /// block, outermost first: rustc resolves the path below the directory
+    /// those modules own, not beside the declaring file (#19984).
+    BlockPath { inline: Vec<String>, path: PathBuf },
     /// `include!("...")`, relative to the including file's directory.
     Include(PathBuf),
     /// Out-of-line `mod name;` whose `#[path]` target is unresolved (a
@@ -178,6 +190,41 @@ pub(crate) fn rust_module_tree_scan(text: &str) -> RustModuleTreeScan {
     scan
 }
 
+/// The module-tree edges of `text`, for a caller that reads only the edges
+/// and not whether the scan is complete.
+///
+/// Every edge comes from a `mod` item or an `include!` call written in the
+/// file, so a text that spells neither the word `mod` nor `include` has no
+/// edge and is answered without a parse (about half the files of a large
+/// workspace, #13738). Any other text is scanned as
+/// [`rust_module_tree_scan`] scans it.
+pub(crate) fn rust_module_tree_edges(text: &str) -> Vec<RustModuleTreeEdge> {
+    if !may_spell_module_tree_edge(text) {
+        return Vec::new();
+    }
+    rust_module_tree_scan(text).edges
+}
+
+/// Whether `text` spells `include` anywhere, or `mod` with no ASCII
+/// identifier byte on either side. The `mod` keyword and an `include!`
+/// callee are tokens the lexer cannot produce from any other spelling, so
+/// this over-approximates the files [`scan_module_tree`] finds an edge in:
+/// a comment, a string or a longer path segment that spells the word only
+/// costs the parse it had before. A non-ASCII neighbour counts as a
+/// boundary, which again only costs a parse.
+fn may_spell_module_tree_edge(text: &str) -> bool {
+    if text.contains("include") {
+        return true;
+    }
+    let bytes = text.as_bytes();
+    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    text.match_indices("mod").any(|(at, _)| {
+        let before = at.checked_sub(1).and_then(|index| bytes.get(index));
+        let after = bytes.get(at + 3);
+        !before.is_some_and(|byte| is_ident(*byte)) && !after.is_some_and(|byte| is_ident(*byte))
+    })
+}
+
 fn scan_memo_lookup(text: &str) -> Option<RustModuleTreeScan> {
     let guard = SCAN_MEMO.lock().unwrap_or_else(PoisonError::into_inner);
     guard.as_ref()?.scans.get(text).cloned()
@@ -245,8 +292,18 @@ fn scan_module_tree(text: &str) -> RustModuleTreeScan {
             continue;
         };
         let Some(inline) = enclosing_inline_modules(&module) else {
-            scan.complete = false;
-            scan.items_complete = false;
+            match (path_target, block_inline_modules(&module)) {
+                (ModulePathTarget::Literal(path), Some(inline)) if !path.contains('\\') => {
+                    scan.edges.push(RustModuleTreeEdge::BlockPath {
+                        inline,
+                        path: PathBuf::from(path),
+                    });
+                }
+                _ => {
+                    scan.complete = false;
+                    scan.items_complete = false;
+                }
+            }
             continue;
         };
         match path_target {
@@ -267,9 +324,21 @@ fn scan_module_tree(text: &str) -> RustModuleTreeScan {
                 scan.edges
                     .push(RustModuleTreeEdge::Path(PathBuf::from(path)));
             }
-            ModulePathTarget::Literal(_) => {
-                scan.complete = false;
-                scan.items_complete = false;
+            ModulePathTarget::Literal(path) => {
+                // An item-level `#[path]` inside inline modules names a
+                // file below the directory those modules own (#19984). A
+                // backslash separates components only on Windows, so which
+                // file it names depends on the build host: the scan can no
+                // longer prove a file unreached then, as above.
+                if path.contains('\\') {
+                    scan.complete = false;
+                    scan.items_complete = false;
+                } else {
+                    scan.edges.push(RustModuleTreeEdge::InlinePath {
+                        inline,
+                        path: PathBuf::from(path),
+                    });
+                }
             }
             ModulePathTarget::Unknown => {
                 scan.complete = false;
@@ -561,6 +630,37 @@ pub(crate) fn enclosing_inline_modules(module: &ast::Module) -> Option<Vec<Strin
         }
     }
     None
+}
+
+/// The inline modules enclosing a `mod` declaration that sits in a block (a
+/// function body, a `const` initializer), outermost first; empty when no
+/// inline module encloses the block. rustc resolves the declaration's
+/// `#[path]` below the directory those modules own (`mod m { fn f() {
+/// #[path = "x.rs"] mod x; } }` in a crate root loads `m/x.rs`).
+///
+/// `None` when an enclosing inline module is unnamed or carries an outer
+/// `#[path]` of its own, in any spelling: that attribute moves the directory,
+/// so this reading cannot place the target. The inner form
+/// (`mod m { #![path = "dir"] .. }`) is not read: the block is then placed
+/// below `m/`, where rustc loads nothing.
+pub(crate) fn block_inline_modules(module: &ast::Module) -> Option<Vec<String>> {
+    let mut names = Vec::new();
+    for ancestor in module.syntax().ancestors().skip(1) {
+        if ancestor.kind() != SyntaxKind::MODULE {
+            continue;
+        }
+        let inline = ast::Module::cast(ancestor)?;
+        let attributes = inline
+            .attrs()
+            .map(|attr| attr.syntax().text().to_string())
+            .collect::<Vec<_>>();
+        if path_target_from_attributes(&attributes) != ModulePathTarget::Default {
+            return None;
+        }
+        names.push(inline.name()?.text().trim_start_matches("r#").to_string());
+    }
+    names.reverse();
+    Some(names)
 }
 
 #[cfg(test)]

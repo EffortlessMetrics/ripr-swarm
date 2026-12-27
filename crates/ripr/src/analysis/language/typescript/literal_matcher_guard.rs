@@ -135,7 +135,13 @@ pub(crate) fn inline_snapshot_is_literal(
     matcher: &str,
     matcher_call: &oxc_ast::ast::CallExpression<'_>,
 ) -> bool {
-    if matcher != "toMatchInlineSnapshot" || matcher_call.arguments.len() != 1 {
+    matcher == "toMatchInlineSnapshot" && has_literal_snapshot_text(matcher_call)
+}
+
+/// Shared by value snapshots and throw assertions. Only the former compare
+/// an observed value to the supplied text.
+pub(super) fn has_literal_snapshot_text(matcher_call: &oxc_ast::ast::CallExpression<'_>) -> bool {
+    if matcher_call.arguments.len() != 1 {
         return false;
     }
     let Some(expression) = matcher_call.arguments[0].as_expression() else {

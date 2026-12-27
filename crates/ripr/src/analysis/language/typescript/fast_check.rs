@@ -399,6 +399,7 @@ fn throw_oracle(line: usize, rendered: &str) -> TypeScriptAssertion {
         oracle_confidence: OracleConfidence::Low,
         rendered_call: Some(rendered.to_string()),
         loose_number_expected: false,
+        loose_literal_pin: false,
         compares_reference_identity: false,
         expected_object_const: None,
     }
@@ -447,6 +448,7 @@ fn oracle_from_expression(
                 oracle_confidence: OracleConfidence::Low,
                 rendered_call: Some(rendered.to_string()),
                 loose_number_expected: false,
+                loose_literal_pin: false,
                 compares_reference_identity: matches!(
                     binary.operator,
                     oxc_ast::ast::BinaryOperator::StrictEquality

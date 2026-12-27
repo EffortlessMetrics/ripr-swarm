@@ -46,7 +46,7 @@ Current implementation status: `ripr pr-comments plan` writes the read-only
 `comment-publish-plan.{json,md}` artifacts from explicit `review-comments`
 input and optional existing-comment metadata. Generated CI keeps
 `RIPR_COMMENT_MODE=off` by default, emits the publish plan in opt-in modes, and
-publishes create/update operations only when `RIPR_COMMENT_MODE=inline` and the
+publishes create/update/resolve operations only when `RIPR_COMMENT_MODE=inline` and the
 safe same-repository pull-request permission boundary is satisfied. Campaign 26
 is closed by
 `docs/handoffs/2026-05-10-campaign-26-closeout.md`.

@@ -4,9 +4,20 @@ id = "RIPR-SPEC-0243"
 tests = [
           "crates/ripr/tests/typescript_prototype_replacement.rs::a_prototype_write_outside_the_test_body_withholds_the_relation",
           "crates/ripr/tests/typescript_prototype_replacement.rs::controls_without_a_prototype_write_keep_exposed",
+          "crates/ripr/tests/typescript_prototype_replacement.rs::a_prototype_reached_indirectly_in_the_source_owns_no_method",
+          "crates/ripr/tests/typescript_prototype_replacement.rs::the_prototype_spelling_shares_the_replacement_gates_and_keeps_its_controls",
+          "crates/ripr/src/analysis/language/typescript/prototype_methods_tests.rs::prototype_reached_indirectly_keeps_its_methods_a_disclosed_gap",
+          "crates/ripr/src/analysis/language/typescript/prototype_methods_tests.rs::plain_prototype_reads_of_other_objects_keep_the_methods_owned",
+          "fixtures/javascript_prototype_method_replaced_in_test_file_withheld",
+          "fixtures/javascript_prototype_method_export_object_write_partial",
+]
+fixtures = [
+  "fixtures/javascript_prototype_method_replaced_in_test_file_withheld",
+  "fixtures/javascript_prototype_method_export_object_write_partial",
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/method_replacement_guard.rs",
   "crates/ripr/src/analysis/language/typescript/tests_extract.rs",
   "crates/ripr/src/analysis/language/typescript/prototype_write_guard.rs",
+  "crates/ripr/src/analysis/language/typescript/prototype_methods.rs",
 ]

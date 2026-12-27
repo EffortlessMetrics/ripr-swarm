@@ -14,6 +14,18 @@
 //! Measured 2026-11-18 on Linux x86_64: 8 rows and 996 reads in 44 of 44
 //! one-worker runs; 1002 to 1011 reads in 50 four-worker runs.
 //!
+//! Measured 2026-12-20 on Linux x86_64, one worker: 1146 reads on main
+//! `88ed3090`, 1151 with the module-level shadow check (#14466). That check
+//! reads a related test's home file once per (file, owner) for the run, which
+//! is one read for each of this diff's five owners; before it kept a memo it
+//! read the file once per test and assertion (1304). The earlier ceiling of
+//! 1150 had four reads left, so it moves to 1320, about 15% over the measure.
+//!
+//! Measured 2026-12-23 on Linux x86_64, one worker: 1278 reads on main
+//! `d39975dc`, 1341 with bare `assert!`s on a changed condition taking the
+//! run-context gate (#19988), and 1143 once that gate reads the test file
+//! once per assertion instead of three times. The ceiling stays.
+//!
 //! The ceiling has about 15% headroom on purpose. Analyzer changes add a few
 //! reads for good reasons, and a pin that every such change must bump stops
 //! meaning anything. A deliberate cost raises the ceiling in the same change
@@ -33,8 +45,8 @@ const ROW_PREFIX: &str = "ripr_probe_read_trace ";
 /// Classifier calls the five-gap diff produces: one row each.
 const PROBES: usize = 8;
 
-/// Total indexed reads across all rows. Measured: 996.
-const READS_CEILING: u64 = 1_150;
+/// Total indexed reads across all rows. Measured: 1151.
+const READS_CEILING: u64 = 1_320;
 
 /// Below this the trace has stopped counting or the subject has shrunk. A
 /// real saving this large lowers both bounds in the same change.

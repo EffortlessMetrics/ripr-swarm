@@ -2,8 +2,9 @@
 //! deserialization. Rename keys in the parsed table so value spans still point
 //! into the original file, including for quoted, dotted and inline forms.
 
-use super::{ConfigDiagnostic, RawConfig, raw_config_error};
-use serde::Deserialize;
+use super::all_errors::deserialize_all;
+use super::bare_word::parse_error;
+use super::{ConfigDiagnostic, RawConfig};
 use toml::de::{DeTable, DeValue};
 
 type MinorRelease = (u64, u64);
@@ -39,7 +40,8 @@ impl Registry {
         text: &str,
     ) -> Result<(RawConfig, Vec<String>), Box<ConfigDiagnostic>> {
         if self.entries.is_empty() {
-            return Ok((toml::from_str(text).map_err(raw_config_error)?, Vec::new()));
+            let root = DeTable::parse(text).map_err(|error| parse_error(text, error))?;
+            return Ok((deserialize_all(root, text)?, Vec::new()));
         }
         let mut parts = self.release.split('.');
         let release = parts
@@ -47,7 +49,7 @@ impl Registry {
             .and_then(|major| major.parse::<u64>().ok())
             .zip(parts.next().and_then(|minor| minor.parse::<u64>().ok()))
             .ok_or_else(|| ConfigDiagnostic::structural("invalid ripr package version".into()))?;
-        let mut root = DeTable::parse(text).map_err(raw_config_error)?;
+        let mut root = DeTable::parse(text).map_err(|error| parse_error(text, error))?;
         let mut warnings = Vec::new();
         for entry in self.entries {
             let table = entry
@@ -96,10 +98,7 @@ impl Registry {
                 ));
             }
         }
-        let raw = RawConfig::deserialize(toml::Deserializer::from(root)).map_err(|mut err| {
-            err.set_input(Some(text));
-            raw_config_error(err)
-        })?;
+        let raw = deserialize_all(root, text)?;
         Ok((raw, warnings))
     }
 }

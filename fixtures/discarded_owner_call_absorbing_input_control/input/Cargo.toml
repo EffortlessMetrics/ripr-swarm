@@ -1,0 +1,4 @@
+[package]
+name = "discarded_owner_call_absorbing_input_control"
+version = "0.1.0"
+edition = "2024"

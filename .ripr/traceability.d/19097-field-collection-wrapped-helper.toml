@@ -1,0 +1,7 @@
+[[extend]]
+id = "RIPR-SPEC-0228"
+fixtures = ["fixtures/rust_field_collection_wrapped_helper"]
+tests = [
+  "crates/ripr/src/analysis/classify/reveal/tests.rs::compared_side_wrapping_an_owner_helper_is_owner_dependent",
+  "crates/ripr/src/analysis/classify/reveal/tests.rs::turbofish_generic_commas_do_not_split_arguments",
+]

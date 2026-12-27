@@ -41,12 +41,17 @@ const FLAG_ENVS: &[(&str, &str, &str)] = &[
     ("*", "--quiet", "RIPR_QUIET"),
     ("check", "--timeout", "RIPR_CHECK_TIMEOUT"),
     ("check", "--git-timeout", "RIPR_GIT_TIMEOUT"),
+    ("check", "--color", "RIPR_COLOR"),
 ];
 
 /// Closed value sets, `(command path, flag)`. Typed owners only.
 fn closed_values(path: &str, flag: &str) -> Vec<String> {
     match (path, flag) {
         ("check", "--format") => crate::OutputFormat::accepted_cli_names()
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+        ("check", "--color") => ["auto", "always", "never"]
             .into_iter()
             .map(str::to_string)
             .collect(),

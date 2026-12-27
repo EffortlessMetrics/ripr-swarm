@@ -1,0 +1,161 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_class_export_constant_boundary/input",
+  "config_path": "<cwd>/fixtures/python_class_export_constant_boundary/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:810453b2bf534059b6eeef315c6083e9a5a01b860c32a242caefb92090006d7e","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:svc_a_pkg_core.py:python_preview:ccf4834d",
+      "canonical_gap_id": "gap:python:svc/a/pkg/core.py:Pricing.discount:predicate_boundary:predicate:amount>=limit",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:svc/a/pkg/core.py:Pricing.discount:predicate_boundary:predicate:amount>=limit",
+        "language": "python",
+        "file": "svc/a/pkg/core.py",
+        "owner": "Pricing.discount",
+        "behavior_kind": "predicate_boundary",
+        "probe_kind": "predicate",
+        "normalized_discriminator": "amount>=limit"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "boundary_input_not_matched", "summary": "no observed call supplies the changed boundary input"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:svc_a_pkg_core.py:python_preview:ccf4834d",
+        "family": "predicate",
+        "delta": "control",
+        "file": "svc/a/pkg/core.py",
+        "line": 6,
+        "expression": "        if amount >= LIMIT:",
+        "owner": "python:svc/a/pkg/core.py::Pricing.discount"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"3 related Python test(s) found for owner `discount`"},
+        "infect": {"state":"weak","confidence":"low","summary":"Related tests reach the changed predicate, but static evidence does not place a strong related test input at the changed boundary."},
+        "propagate": {"state":"weak","confidence":"low","summary":"Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink."},
+        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"weak","confidence":"low"},
+        {"stage":"propagate","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"low"},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 3 related Python test(s) found for owner `discount`", "infection weak: Related tests reach the changed predicate, but static evidence does not place a strong related test input at the changed boundary.", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: if amount >= LIMIT: (line 6)", "related test svc/a/tests/test_pricing.py:9 test_above uses strong exact value oracle: assert Pricing().discount(20_000) == 18_000", "related test svc/a/tests/test_pricing.py:13 test_at uses strong exact value oracle: assert Pricing().discount(pkg.LIMIT) == 18_000", "related test svc/a/tests/test_pricing.py:5 test_below uses strong exact value oracle: assert Pricing().discount(5_000) == 5_000", "source function argument value amount = 5000 at line 6", "source function argument value amount = 20000 at line 10"],
+      "flow_sinks": [
+        {"kind":"unknown","text":"if amount >= LIMIT:","line":6}
+      ],
+      "evidence": ["owner: Pricing.discount", "owner_kind: method", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: svc/a/tests/test_pricing.py", "suggested_test_name: test_above", "suggested_test_node_id: svc/a/tests/test_pricing.py::test_above", "suggested_verify_command: python -m pytest tests/test_pricing.py::test_above", "suggested_verify_command_confidence: high", "suggested_verify_cwd: svc/a", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_above)", "test_verify_command: python -m pytest tests/test_pricing.py::test_above (test_above)", "related_test_relation: syntactic_call (test_above)", "test_oracle: exact_value strong (test_above)", "test_framework: pytest (test_at)", "test_verify_command: python -m pytest tests/test_pricing.py::test_at (test_at)", "related_test_relation: syntactic_call (test_at)", "test_oracle: exact_value strong (test_at)", "test_oracle_shape: field_assertion (test_at)", "test_framework: pytest (test_below)", "test_verify_command: python -m pytest tests/test_pricing.py::test_below (test_below)", "related_test_relation: syntactic_call (test_below)", "test_oracle: exact_value strong (test_below)"],
+      "missing": ["A strong Python oracle reaches `discount`, but static evidence does not place a related test input at the changed predicate boundary. Some strong related calls have unresolved inputs, so static evidence cannot determine whether they reach the changed boundary of `amount >= LIMIT`."],
+      "assertion_texts": {
+        "6": "assert Pricing().discount(5_000) == 5_000",
+        "10": "assert Pricing().discount(20_000) == 18_000"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 6,
+            "value": "amount = 5000",
+            "context": "function_argument"
+          },
+          {
+            "line": 10,
+            "value": "amount = 20000",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 6,
+          "value": "amount = 5000",
+          "context": "function_argument"
+        },
+        {
+          "line": 10,
+          "value": "amount = 20000",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 3,
+      "related_tests": [
+        {
+          "name": "test_above",
+          "file": "svc/a/tests/test_pricing.py",
+          "line": 9,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert Pricing().discount(20_000) == 18_000"
+        },
+        {
+          "name": "test_at",
+          "file": "svc/a/tests/test_pricing.py",
+          "line": 13,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert Pricing().discount(pkg.LIMIT) == 18_000"
+        },
+        {
+          "name": "test_below",
+          "file": "svc/a/tests/test_pricing.py",
+          "line": 5,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert Pricing().discount(5_000) == 5_000"
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "svc/a/tests/test_pricing.py",
+        "suggested_test_name": "test_above",
+        "suggested_test_node_id": "svc/a/tests/test_pricing.py::test_above",
+        "verify_command": "python -m pytest tests/test_pricing.py::test_above",
+        "verify_cwd": "svc/a",
+        "verify_command_confidence": "high"
+       },
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "",
+      "suggested_next_action": "",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "method",
+      "changed_sink": "amount, LIMIT",
+      "observed_sink": "assert Pricing().discount(20_000) == 18_000",
+      "oracle_alignment": "direct",
+      "alignment_reason": "strong_oracle_observes_owner_method_on_bound_receiver",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["svc/a/pkg/core.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"svc/a/pkg/core.py","digest":"sha256:a35bdaaf48faa08d53b89dfa9dfe1516a125533c2c85a6cf03e00fc82d3a3983"}]}
+}

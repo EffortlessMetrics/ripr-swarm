@@ -1,5 +1,7 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 use serde_json::json;
+use std::path::PathBuf;
 
 fn parsed(text: &str) -> Doc {
     let doc = Doc::parse(text.as_bytes());
@@ -29,6 +31,46 @@ fn an_unreadable_file_is_broken_and_a_readable_one_parses() -> Result<(), Box<dy
         assert_eq!(unreadable.length("a"), "0");
         assert_eq!(unreadable.optional(&["a"]), "");
     }
+    Ok(())
+}
+
+/// A checkout can plant a FIFO where jq reads an artifact (#19218).
+#[cfg(unix)]
+#[test]
+fn non_regular_artifact_reads_as_broken_without_blocking() -> Result<(), Box<dyn std::error::Error>>
+{
+    let dir = std::env::temp_dir().join(format!("ripr-jq-fifo-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    struct RemoveDirOnDrop(PathBuf);
+    impl Drop for RemoveDirOnDrop {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = RemoveDirOnDrop(dir.clone());
+    let fifo = dir.join("artifact.json");
+    let made = std::process::Command::new("mkfifo").arg(&fifo).status()?;
+    assert!(made.success(), "mkfifo failed");
+    let link = dir.join("zero.json");
+    std::os::unix::fs::symlink("/dev/zero", &link)?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let paths = [fifo, link];
+    std::thread::spawn(move || {
+        let reads = paths.iter().map(|path| Doc::read(path)).collect::<Vec<_>>();
+        let _ = tx.send(reads);
+    });
+    let reads = rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .map_err(|err| format!("jq read blocked: {err}"))?;
+    for read in reads {
+        assert!(read.values.is_empty(), "{read:?}");
+        assert!(read.broken);
+    }
+    let control = dir.join("control.json");
+    std::fs::write(&control, "{\"ok\":true}")?;
+    let read = Doc::read(&control);
+    assert_eq!(read.values, vec![json!({"ok": true})]);
+    assert!(!read.broken);
     Ok(())
 }
 
@@ -63,7 +105,10 @@ fn raw_and_interpolated_print_the_way_jq_does() {
     assert_eq!(interpolated(&json!("s")), "s");
     assert_eq!(interpolated(&json!([1, "a"])), "[1,\"a\"]");
     assert_eq!(interpolated(&json!(null)), "null");
-    assert_eq!(inline("a`b\r\nc"), "a\\`b  c");
+    assert_eq!(&*inline("a`b\r\nc"), "a`b  c");
+    assert_eq!(inline("a`b\r\nc").to_string(), "``a`b  c``");
+    assert_eq!(inline("plain").to_string(), "`plain`");
+    assert_eq!(inline("a`b").bare(), "a\\`b");
     assert_eq!(captured("x\n\n"), "x");
     assert_eq!(captured("\nx"), "\nx");
 }

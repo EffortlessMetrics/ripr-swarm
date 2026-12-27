@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 use super::*;
 use crate::analysis::seams::{ExpectedSink, RepoSeam, RequiredDiscriminator, SeamKind};
 use crate::analysis::test_grip_evidence::{
@@ -8,6 +9,7 @@ use crate::domain::{
     Confidence, DiscriminatorShape, MissingDiscriminatorFact, OracleKind, OracleStrength,
     StageEvidence, StageState,
 };
+use std::collections::BTreeMap;
 
 fn stage(state: StageState) -> StageEvidence {
     StageEvidence::new(state, Confidence::Medium, "test stage")
@@ -72,6 +74,7 @@ pub(super) fn classified(
             }],
             new_test_target: None,
             statically_contradicted_related_tests: 0,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
     }
 }
@@ -2320,6 +2323,7 @@ fn brief_names_a_head_only_arm_seam_result() -> Result<(), String> {
         omitted_static_limited: 0,
         omitted_strongly_gripped: 0,
         withheld_changed_gaps: Vec::new(),
+        fully_judged_changed_functions: Vec::new(),
     };
     attach_agent_brief_arm_results(&root, &mut selection);
     let results = selection

@@ -1,0 +1,12 @@
+[[extend]]
+id = "RIPR-SPEC-0143"
+tests = [
+  "crates/ripr/src/lsp/backend/python_doctest_watch.rs::configured_doctest_watchers_cover_real_inputs_in_both_client_forms",
+  "crates/ripr/tests/lsp_lifecycle/incremental_differential.rs::collected_python_doctest_changes_refresh_the_owner_diagnostic",
+  "crates/ripr/tests/lsp_lifecycle/incremental_differential.rs::python_doctest_configuration_and_conftest_changes_refresh_the_owner",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/doctest_tests/glob/watch_inputs.rs",
+  "crates/ripr/src/lsp/backend/python_doctest_watch.rs",
+  "crates/ripr/src/lsp/backend.rs",
+]

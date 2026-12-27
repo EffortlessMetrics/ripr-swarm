@@ -1,0 +1,6 @@
+# Registers the static_unknown transitive-reach limit (#19011).
+[[extend]]
+id = "RIPR-SPEC-0114"
+fixtures = [
+  "fixtures/rust_const_branch_reader_transitive_limit",
+]

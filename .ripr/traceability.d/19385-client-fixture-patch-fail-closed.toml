@@ -1,0 +1,6 @@
+# Registers the fail-closed client fixture readings under RIPR-SPEC-0028 (#19385).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/route_identity_tests.rs::a_client_fixture_another_decorator_or_fixture_can_change_is_unidentified",
+]

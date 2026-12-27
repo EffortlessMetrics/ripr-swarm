@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 use super::recorded_workflow_path_matches;
 
 #[test]
@@ -44,6 +45,25 @@ fn producer_root_spellings_and_escape_decoys_are_distinct() -> Result<(), String
         || recorded_workflow_path_matches(&root, other_text, Some(other_path), relative)?
     {
         return Err("root or escape decoy compared incorrectly".to_string());
+    }
+    Ok(())
+}
+
+/// #19173: a recorded relative root keeps its leading `..` chain, so `../..`
+/// binds `../../target/..` but not a path with fewer `..`.
+#[test]
+fn a_leading_parent_chain_in_the_recorded_root_is_kept() -> Result<(), String> {
+    let root = std::env::current_dir()
+        .and_then(|path| path.canonicalize())
+        .map_err(|error| error.to_string())?;
+    let relative = "target/ripr/workflow/after.check-findings.json";
+    let deep = format!("../../{relative}");
+    let shallow = format!("../{relative}");
+    if !recorded_workflow_path_matches(&root, "../..", Some(&deep), relative)? {
+        return Err("../.. did not bind ../../target/...".to_string());
+    }
+    if recorded_workflow_path_matches(&root, "../..", Some(&shallow), relative)? {
+        return Err("../.. bound ../target/...".to_string());
     }
     Ok(())
 }

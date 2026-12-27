@@ -1,0 +1,21 @@
+{
+  "id": "python_normalizing_wrapper_type_only_rejects",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_normalizing_wrapper_type_only_rejects",
+  "vector": "bare_result_keeps_credit_for_a_container_type_edit",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

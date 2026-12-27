@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! #17650: a local bound once to the owner method's result on a receiver
 //! bound to the owner class is the method's output.
 use super::super::owners_tests::{extract_owners, extract_tests};

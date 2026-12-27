@@ -751,3 +751,121 @@ fn rule7_alias_local_destructured_in_the_body_is_not_the_owner() -> Result<(), S
     }
     Ok(())
 }
+
+// A quote or apostrophe in JSX text cannot hide a call inside braces
+// (#7365). Text that only spells the call stays unrelated.
+#[test]
+fn jsx_owner_relation_follows_expression_containers() -> Result<(), String> {
+    for (path, export, import, name, relation) in [
+        (
+            "tests/render.test.tsx",
+            "export ",
+            "{ price as p }",
+            "p",
+            TypeScriptRelationKind::ImportAliasOwnerCall,
+        ),
+        (
+            "tests/render.test.jsx",
+            "export ",
+            "{ price }",
+            "price",
+            TypeScriptRelationKind::DirectOwnerCall,
+        ),
+        (
+            "tests/render.test.tsx",
+            "export default ",
+            "cost",
+            "cost",
+            TypeScriptRelationKind::ImportedOwnerCall,
+        ),
+    ] {
+        let owners = owners_of(&price_lib(export, ""));
+        let owner = price_owner(&owners)?;
+        for (before, expected) in [
+            (r#""Hello "#, r#""Hello 130"#),
+            ("{name}'s total ", "A's total 130"),
+        ] {
+            let observed = format!("render(<b>{before}{{{name}(150)}}</b>)");
+            let source = format!(
+                "import {import} from '../src/lib';\nfunction render(body) {{ return body; }}\nconst name = 'A';\ntest('title', () => {{\n  expect({observed}).toBe({expected:?});\n}});"
+            );
+            let tests = extract_tests(Path::new(path), &source);
+            assert_eq!(only_observed(&tests)?, observed);
+            assert_eq!(relations(owner, &tests), vec![relation], "{source}");
+            assert_eq!(
+                classify(&owners, &tests)?.class,
+                ExposureClass::Exposed,
+                "{source}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn jsx_text_and_indirect_expressions_do_not_restore_a_hidden_call() -> Result<(), String> {
+    let owners = owners_of(&price_lib("export ", ""));
+    let owner = price_owner(&owners)?;
+    for expression in [
+        r#"render(<b>"Hello p(150)</b>)"#,
+        "render(<b>{name}'s total p(150)</b>)",
+        "render(<b>p(150)</b>)",
+        "render(<b title='p(150)'/>)",
+        "render(<b>{'p(150)'}</b>)",
+        "render(<b>{/* p(150) */ name}</b>)",
+        "render(<b>{obj.p(150)}</b>)",
+        r#"render(<b>"Hello {false && p(150)}</b>)"#,
+        r#"render(<b>"Hello {p(150) * 0}</b>)"#,
+        r#"render(<b>"Hello {[() => p(150)].length}</b>)"#,
+        r#"render(<b>"Hello <i title={p(150)}>A</i></b>)"#,
+        r#"render(<b>"Hello <Ignore>{p(150)}</Ignore></b>)"#,
+        r#"render(<b>"Hello {false && <i>{p(150)}</i>}</b>)"#,
+        r#"ignore(<b>"Hello {p(150)}</b>)"#,
+    ] {
+        let source = format!(
+            "import {{ price as p }} from '../src/lib';\nfunction render(body) {{ return body; }}\nconst name = 'A';\ntest('title', () => {{\n  expect({expression}).toBe('p(150)');\n}});"
+        );
+        let tests = extract_tests(Path::new("tests/render.test.tsx"), &source);
+        assert_eq!(only_observed(&tests)?, expression);
+        assert!(
+            !relations(owner, &tests).iter().any(|r| r.uses_oracle()),
+            "{expression}"
+        );
+        assert_ne!(
+            classify(&owners, &tests)?.class,
+            ExposureClass::Exposed,
+            "{expression}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn jsx_render_spelling_cannot_prove_the_result_is_observed() -> Result<(), String> {
+    let owners = owners_of(&price_lib("export ", ""));
+    for (wrapper, shadow) in [
+        ("function render(_) { return 'fixed' }", ""),
+        ("import { ignore as render } from './helpers'", ""),
+        (
+            "function render(body) { return body }",
+            "const render = () => 'fixed';",
+        ),
+    ] {
+        let source = format!(
+            r#"import {{ price as p }} from '../src/lib';
+{wrapper}
+test('title', () => {{
+  {shadow}
+  expect(render(<b>"Hello {{p(150)}}</b>)).toBe('fixed');
+}});"#
+        );
+        let tests = extract_tests(Path::new("tests/render.test.tsx"), &source);
+        assert_eq!(only_observed(&tests)?, r#"render(<b>"Hello {p(150)}</b>)"#);
+        assert_ne!(
+            classify(&owners, &tests)?.class,
+            ExposureClass::Exposed,
+            "{source}"
+        );
+    }
+    Ok(())
+}

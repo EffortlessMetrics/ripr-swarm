@@ -4,27 +4,39 @@
 //! and atomic persistence. The CLI adapter delegates here; output keeps the
 //! receipt DTO and JSON attachment only.
 
+use crate::app::causal_projection::CausalDeltaSubject;
 use crate::output::review_comments_receipt::{
     CANONICAL_ANALYSIS_NOT_RESUMABLE_NON_CLAIM, REVIEW_COMMENTS_RECEIPT_SCHEMA_VERSION,
     REVIEW_GUIDANCE_BUDGET_PARTIAL_LIMITATION_CATEGORY, REVIEW_GUIDANCE_BUDGET_PARTIAL_NON_CLAIM,
     REVIEW_GUIDANCE_INDEX_RECOMPUTE_LIMITATION_CATEGORY, REVIEW_GUIDANCE_INDEX_RECOMPUTE_NON_CLAIM,
     REVIEW_GUIDANCE_INDEX_RECOMPUTE_REPAIR_ROUTE, REVIEW_GUIDANCE_OVERSIZED_LIMITATION_CATEGORY,
-    ReviewCommentsReceiptLimitation, ReviewCommentsRunReceipt,
+    ReviewCommentsPhaseTiming, ReviewCommentsReceiptLimitation, ReviewCommentsRunReceipt,
+    ReviewCommentsStepTiming, WORKTREE_DIFFERS_FROM_HEAD_LIMITATION_CATEGORY,
+    WORKTREE_DIFFERS_FROM_HEAD_NON_CLAIM, WORKTREE_HEAD_UNVERIFIED_LIMITATION_CATEGORY,
+    WORKTREE_HEAD_UNVERIFIED_NON_CLAIM,
 };
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Write as _;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Mutable review-comments run receipt with lifecycle orchestration.
 pub(crate) struct ReviewCommentsReceiptRun {
     receipt: ReviewCommentsRunReceipt,
+    phase_started: Instant,
+    step_started: Option<Instant>,
+    current_step: Option<String>,
+    current_steps: Vec<ReviewCommentsStepTiming>,
+    phase_open: bool,
     /// Shell-ready absolute `--root` for the timeout recovery command. The
     /// receipt's `root_identity` is a normalized identity, not a replayable
     /// argument, so the analyzed directory is kept separately.
     recovery_root: String,
+    /// The commits `--base` and `--head` named when this run started, or
+    /// `None` when either did not resolve (#18667).
+    pinned_subject: Option<CausalDeltaSubject>,
 }
 
 impl Deref for ReviewCommentsReceiptRun {
@@ -70,14 +82,38 @@ impl ReviewCommentsReceiptRun {
             }
             None => Some(RECEIPT_REVISION_DEADLINE),
         };
-        let base_sha = resolve_revision(root, base, remaining(resolve_started.elapsed()));
-        let head_sha = resolve_revision(root, head, remaining(resolve_started.elapsed()));
-        let reusable_cache_identity = reusable_cache_identity(&root_identity, &base_sha, &head_sha);
+        // #18667: these two probes are the run's only reading of `--base`
+        // and `--head`. The diff, the selection and the canonical-delta
+        // binding use the commits they return, so a ref that moves during
+        // the run cannot give one stage a different commit from another.
+        let base_commit = resolve_revision(root, base, remaining(resolve_started.elapsed()));
+        let head_commit = resolve_revision(root, head, remaining(resolve_started.elapsed()));
+        let pinned_subject = match (&base_commit, &head_commit) {
+            (Some(base), Some(head)) => {
+                Some(CausalDeltaSubject::new(head.clone(), Some(base.clone())))
+            }
+            _ => None,
+        };
+        let base_sha = base_commit.unwrap_or_else(|| base.to_string());
+        let head_sha = head_commit.unwrap_or_else(|| head.to_string());
+        let reusable_cache_identity = Some(reusable_cache_identity(
+            &root_identity,
+            &base_sha,
+            &head_sha,
+        ));
         let recovery_root = crate::agent::loop_commands::shell_arg(
             &crate::agent::loop_commands::bound_root(&root.display().to_string()),
         );
         Self {
+            // The phase clock starts with the revision probes, which spend
+            // the same budget the timeout receipt reports (#13992 review).
+            phase_started: resolve_started,
+            step_started: None,
+            current_step: None,
+            current_steps: Vec::new(),
+            phase_open: true,
             recovery_root,
+            pinned_subject,
             receipt: ReviewCommentsRunReceipt {
                 schema_version: REVIEW_COMMENTS_RECEIPT_SCHEMA_VERSION,
                 status: "in_progress",
@@ -89,6 +125,8 @@ impl ReviewCommentsReceiptRun {
                 active_phase: Some("input_validation".to_string()),
                 active_step: None,
                 canonical_analysis_evaluated_seams: None,
+                phase_timings: Vec::new(),
+                phase_timings_measured_through_unix_ms: None,
                 completed_artifacts: Vec::new(),
                 missing_artifacts: expected_artifacts.to_vec(),
                 reusable_cache_identity,
@@ -102,7 +140,57 @@ impl ReviewCommentsReceiptRun {
         }
     }
 
+    /// The base and head every later stage of this run reads (#18667): the
+    /// commits resolved at admission when both resolved, otherwise the
+    /// revisions as the caller gave them, so an unresolved revision is still
+    /// refused by the diff loader under its own name.
+    pub(crate) fn pinned_range(&self, base: &str, head: &str) -> (String, String) {
+        match self.pinned_subject {
+            Some(_) => (self.receipt.base_sha.clone(), self.receipt.head_sha.clone()),
+            None => (base.to_string(), head.to_string()),
+        }
+    }
+
+    /// The commits a workspace canonical delta must record to describe this
+    /// run. `None` when either revision did not resolve, so no delta is
+    /// applied to a run whose commits are unknown.
+    pub(crate) fn causal_subject(&self) -> Option<&CausalDeltaSubject> {
+        self.pinned_subject.as_ref()
+    }
+
+    fn close_step(&mut self, completed: bool) {
+        // Timing tracks the step internally so terminal receipts keep naming
+        // the active pass in `active_step` (its pre-existing contract).
+        let Some(step) = self.current_step.take() else {
+            self.step_started = None;
+            return;
+        };
+        let elapsed_ms = self.step_started.take().map(elapsed_ms).unwrap_or(0);
+        self.current_steps.push(ReviewCommentsStepTiming {
+            step,
+            elapsed_ms,
+            completed,
+        });
+    }
+
+    fn close_phase(&mut self, phase: &str, completed: bool) {
+        if !self.phase_open {
+            return;
+        }
+        self.close_step(completed);
+        self.receipt.phase_timings.push(ReviewCommentsPhaseTiming {
+            phase: phase.to_string(),
+            elapsed_ms: elapsed_ms(self.phase_started),
+            completed,
+            steps: std::mem::take(&mut self.current_steps),
+        });
+        self.phase_started = Instant::now();
+        self.phase_open = completed;
+    }
+
     pub(crate) fn phase(&mut self, completed: &str, active: &str) {
+        self.close_phase(completed, true);
+        self.phase_open = true;
         self.receipt.last_completed_phase = Some(completed.to_string());
         self.receipt.active_phase = Some(active.to_string());
         self.receipt.active_step = None;
@@ -117,10 +205,19 @@ impl ReviewCommentsReceiptRun {
 
     /// Names the pass now running inside the active phase.
     pub(crate) fn step(&mut self, active_step: &str) {
+        self.close_step(true);
         self.receipt.active_step = Some(active_step.to_string());
+        self.current_step = Some(active_step.to_string());
+        self.step_started = Some(Instant::now());
     }
 
     pub(crate) fn complete(&mut self, artifacts: &[String]) {
+        let active_phase = self
+            .receipt
+            .active_phase
+            .clone()
+            .unwrap_or_else(|| "artifact_io".to_string());
+        self.close_phase(&active_phase, true);
         self.receipt.status = "complete";
         self.receipt.last_completed_phase = Some("artifact_io".to_string());
         self.receipt.active_phase = None;
@@ -159,6 +256,7 @@ impl ReviewCommentsReceiptRun {
     }
 
     pub fn limited_timeout(&mut self, active_phase: &str) {
+        self.close_phase(active_phase, false);
         let repair_route = self.timeout_repair_route(active_phase);
         self.receipt.status = "limited_timeout";
         self.receipt.active_phase = Some(active_phase.to_string());
@@ -196,7 +294,70 @@ impl ReviewCommentsReceiptRun {
             .push(REVIEW_GUIDANCE_BUDGET_PARTIAL_NON_CLAIM.to_string());
     }
 
+    /// The repair both worktree limitations name: make the files on disk the
+    /// head commit, then rerun. Shared with the guidance warning.
+    pub(crate) fn worktree_head_repair_route(&self) -> String {
+        format!(
+            "check out {head} with no uncommitted changes to tracked files (commit or stash \
+             them first), then rerun review-comments; or run `ripr check --root {root}` for \
+             findings on the working tree as it is",
+            head = self.receipt.head_sha,
+            root = self.recovery_root,
+        )
+    }
+
+    /// The tracked files this run reads are not the `head_sha` commit
+    /// (#19023). The run continues, because guidance for a tree with
+    /// uncommitted work is still useful, but it no longer offers an identity
+    /// to reuse and says what it is not bound to. Idempotent.
+    pub(crate) fn worktree_differs_from_head(&mut self) {
+        self.unbind_from_head(
+            WORKTREE_DIFFERS_FROM_HEAD_LIMITATION_CATEGORY,
+            self.worktree_head_repair_route(),
+            WORKTREE_DIFFERS_FROM_HEAD_NON_CLAIM,
+        );
+    }
+
+    /// The comparison with `head_sha` did not answer (#19023). Recorded like
+    /// a difference: an unanswered probe is never read as a match.
+    pub(crate) fn worktree_head_unverified(&mut self, reason: &str) {
+        self.unbind_from_head(
+            WORKTREE_HEAD_UNVERIFIED_LIMITATION_CATEGORY,
+            format!(
+                "the working tree could not be compared with head_sha ({reason}); {}",
+                self.worktree_head_repair_route()
+            ),
+            WORKTREE_HEAD_UNVERIFIED_NON_CLAIM,
+        );
+    }
+
+    fn unbind_from_head(&mut self, category: &str, repair_route: String, non_claim: &str) {
+        self.receipt.reusable_cache_identity = None;
+        if !self
+            .receipt
+            .limitations
+            .iter()
+            .any(|limitation| limitation.category == category)
+        {
+            self.receipt
+                .limitations
+                .push(ReviewCommentsReceiptLimitation {
+                    category: category.to_string(),
+                    repair_route,
+                });
+        }
+        if !self
+            .receipt
+            .non_claims
+            .iter()
+            .any(|claim| claim == non_claim)
+        {
+            self.receipt.non_claims.push(non_claim.to_string());
+        }
+    }
+
     pub fn failed(&mut self, active_phase: &str, category: &str, error: &str) {
+        self.close_phase(active_phase, false);
         self.receipt.status = "failed";
         self.receipt.active_phase = Some(active_phase.to_string());
         let repair_route = if error.trim().is_empty() {
@@ -241,6 +402,7 @@ impl ReviewCommentsReceiptRun {
     }
 
     pub fn oversized(&mut self, active_phase: &str, error: &str) {
+        self.close_phase(active_phase, false);
         self.receipt.status = "failed";
         self.receipt.active_phase = Some(active_phase.to_string());
         let repair_route = if error.trim().is_empty() {
@@ -267,6 +429,40 @@ impl ReviewCommentsReceiptRun {
         self.receipt.non_claims.push("no all-clear".to_string());
     }
 
+    /// The receipt as written now. An `in_progress` checkpoint also carries
+    /// the open phase and step as `completed: false` rows measured through
+    /// this instant (#1604 review): a producer terminated before its cooperative
+    /// timeout handler runs never reaches `close_phase`, so without them the
+    /// last sidecar could not say where the remaining budget went.
+    fn checkpoint(&self) -> ReviewCommentsRunReceipt {
+        let mut snapshot = self.receipt.clone();
+        if snapshot.status != "in_progress" || !self.phase_open {
+            return snapshot;
+        }
+        let Some(phase) = snapshot.active_phase.clone() else {
+            return snapshot;
+        };
+        let mut steps = self.current_steps.clone();
+        if let (Some(step), Some(started)) = (&self.current_step, self.step_started) {
+            steps.push(ReviewCommentsStepTiming {
+                step: step.clone(),
+                elapsed_ms: elapsed_ms(started),
+                completed: false,
+            });
+        }
+        snapshot.phase_timings.push(ReviewCommentsPhaseTiming {
+            phase,
+            elapsed_ms: elapsed_ms(self.phase_started),
+            completed: false,
+            steps,
+        });
+        snapshot.phase_timings_measured_through_unix_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX));
+        snapshot
+    }
+
     pub(crate) fn write_atomic(&mut self, path: &Path) -> Result<(), String> {
         let parent = path
             .parent()
@@ -278,7 +474,7 @@ impl ReviewCommentsReceiptRun {
             .map_err(|err| format!("review-comments receipt output refused: {err}; check that the path exists and is writable, then rerun"))?;
 
         let temp_path = atomic_temp_path(path);
-        let mut committed = self.receipt.clone();
+        let mut committed = self.checkpoint();
         committed.atomic_write_status = "committed";
         let json = serde_json::to_vec_pretty(&committed)
             .map_err(|err| format!("serialize review-comments receipt failed: {err}; this is a ripr bug, report it with the command you ran"))?;
@@ -324,6 +520,10 @@ impl ReviewCommentsReceiptRun {
     }
 }
 
+fn elapsed_ms(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
 fn canonical_root_identity(root: &Path) -> String {
     let normalized = root
         .canonicalize()
@@ -357,7 +557,9 @@ const RECEIPT_REVISION_DEADLINE: Duration = Duration::from_mins(1);
 /// `rev-parse` failure always has. The caller's remaining `--timeout-ms`
 /// budget further caps each probe (#4363 review); `None` means the budget is
 /// exhausted or the caller declared none, and the probe is skipped entirely.
-fn resolve_revision(root: &Path, revision: &str, deadline: Option<Duration>) -> String {
+/// The commit `revision` names now, or `None` when it does not resolve or the
+/// probe had no budget left.
+fn resolve_revision(root: &Path, revision: &str, deadline: Option<Duration>) -> Option<String> {
     let object = format!("{revision}^{{commit}}");
     // `current_dir(root)` in the shared helper is equivalent to the previous
     // `git -C root` form for every root git could resolve; a missing root now
@@ -377,7 +579,6 @@ fn resolve_revision(root: &Path, revision: &str, deadline: Option<Duration>) -> 
         .and_then(|output| String::from_utf8(output.stdout).ok())
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| revision.to_string())
 }
 
 fn atomic_temp_path(path: &Path) -> PathBuf {

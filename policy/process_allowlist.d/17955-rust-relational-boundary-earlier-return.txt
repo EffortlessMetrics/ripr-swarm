@@ -1,0 +1,2 @@
+crates/ripr/tests/rust_relational_boundary_earlier_return.rs|Command::new|1|cli-tests|#17955: runs the built ripr binary (ripr check --format json) over isolated temp git crates to read the finding class; fixture git setup goes through the shared fixture_git helper. No shell, network, or user-repository mutation.
+crates/ripr/tests/rust_relational_boundary_earlier_return.rs|use std::process::Command|1|cli-tests|#17955: imports Command for the ripr binary runs above.

@@ -12,4 +12,9 @@ tests = [
   "crates/ripr/tests/extracted_helper_header_17366.rs::a_changed_signature_of_a_function_that_exists_at_base_keeps_its_probe",
   "crates/ripr/tests/extracted_helper_header_17366.rs::a_renamed_function_keeps_its_signature_probe",
   "crates/ripr/tests/extracted_helper_header_17366.rs::a_new_generic_function_with_an_observing_test_reaches_verify_complete",
+  "crates/ripr/src/analysis/probes/function_header/tests.rs::a_removed_header_line_for_an_unchanged_function_is_a_move_not_a_rename",
+  "crates/ripr/tests/extracted_helper_header_17366.rs::extracting_a_helper_above_the_original_fn_reaches_verify_complete",
+  "crates/ripr/tests/extracted_helper_header_17366.rs::a_callee_argument_that_only_substring_matches_the_removed_literal_keeps_its_probe",
+  "crates/ripr/tests/extracted_helper_header_17366.rs::a_genuinely_deleted_literal_not_passed_to_the_helper_keeps_its_probe",
+  "crates/ripr/tests/extracted_helper_header_17366.rs::ambiguous_duplicate_function_names_keep_header_probes",
 ]

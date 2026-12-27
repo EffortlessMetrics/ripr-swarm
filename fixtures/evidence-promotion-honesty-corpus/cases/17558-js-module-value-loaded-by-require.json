@@ -1,0 +1,24 @@
+{
+  "id": "javascript_module_value_loaded_by_require",
+  "language": "javascript",
+  "tier": "pure",
+  "source_fixture": "fixtures/javascript_module_value_loaded_by_require",
+  "vector": "a_module_scope_value_whose_module_a_test_requires_is_not_a_confident_no_path",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "static_unknown"
+    }
+  ]
+}

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "repair_card_digest"))]
 use super::*;
 use crate::domain::{
     FixInstructionState, REPAIR_CARD_CLAIM_BOUNDARY, REPAIR_CARD_SCHEMA_VERSION,
@@ -54,7 +55,7 @@ fn done_when() -> RepairCardDoneWhen {
 
 fn next_action() -> RepairCardCommandRef {
     RepairCardCommandRef {
-        command_id: "cmd:verify".to_string(),
+        command_id: crate::testing::fixture_command_id("cmd:verify"),
         role: "verify".to_string(),
         display: "cargo test --package demo".to_string(),
     }
@@ -412,7 +413,7 @@ fn canonical_run(display: &str) -> Result<crate::domain::CanonicalNextActionV1, 
         canonical_currentness(),
         crate::domain::NextActionClass::RunCommand,
         Some(crate::domain::NextActionCommandRef {
-            command_id: "cmd:verify".to_string(),
+            command_id: crate::testing::fixture_command_id("cmd:verify"),
             role: crate::domain::CommandRole::Verify,
             display: display.to_string(),
         }),

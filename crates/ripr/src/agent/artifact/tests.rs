@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "agent"))]
 #[test]
 fn generated_at_override_is_exact_or_refused_and_only_unset_reads_the_clock() {
     use std::env::VarError;

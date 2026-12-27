@@ -1,9 +1,11 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::seam_cache"))]
 use super::*;
 use crate::analysis::syntax::MacroBindingKind;
 
 fn scan() -> PersistedMacroSiteScan {
     PersistedMacroSiteScan {
         source_len: 12,
+        package_questions: vec![("helpers".to_owned(), true)],
         module_questions: vec![(3, "helpers".to_owned(), true)],
         drop_in_questions: vec![("pretty_assertions".to_owned(), false)],
         union: vec![(
@@ -38,7 +40,7 @@ fn scratch(label: &str) -> Result<PathBuf, String> {
 fn stored_scan_round_trips_under_its_key() -> Result<(), String> {
     let dir = scratch("round-trip")?;
     let cache = RepoMacroSiteScanCache::at_dir(dir.clone());
-    let key = macro_site_scan_key("fn main() {}", &[], &[], &[]);
+    let key = macro_site_scan_key("fn main() {}", &[], &[]);
     let missing = cache.load(&key);
     cache.store_new(&key, &scan())?;
     let loaded = cache.load(&key);
@@ -52,7 +54,7 @@ fn stored_scan_round_trips_under_its_key() -> Result<(), String> {
 fn an_existing_entry_is_never_rewritten() -> Result<(), String> {
     let dir = scratch("write-once")?;
     let cache = RepoMacroSiteScanCache::at_dir(dir.clone());
-    let key = macro_site_scan_key("fn main() {}", &[], &[], &[]);
+    let key = macro_site_scan_key("fn main() {}", &[], &[]);
     cache.store_new(&key, &scan())?;
     let first = std::fs::read(cache.entry_path(&key)).map_err(|error| error.to_string())?;
     let mut other = scan();
@@ -70,7 +72,7 @@ fn an_existing_entry_is_never_rewritten() -> Result<(), String> {
 fn an_edited_entry_fails_its_digest_and_misses() -> Result<(), String> {
     let dir = scratch("tamper")?;
     let cache = RepoMacroSiteScanCache::at_dir(dir.clone());
-    let key = macro_site_scan_key("fn main() {}", &[], &[], &[]);
+    let key = macro_site_scan_key("fn main() {}", &[], &[]);
     cache.store_new(&key, &scan())?;
     let path = cache.entry_path(&key);
     let text = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
@@ -88,7 +90,7 @@ fn an_edited_entry_fails_its_digest_and_misses() -> Result<(), String> {
 fn an_entry_from_another_build_misses() -> Result<(), String> {
     let dir = scratch("other-build")?;
     let cache = RepoMacroSiteScanCache::at_dir(dir.clone());
-    let key = macro_site_scan_key("fn main() {}", &[], &[], &[]);
+    let key = macro_site_scan_key("fn main() {}", &[], &[]);
     let envelope = MacroSiteScanEnvelope {
         payload_digest: None,
         macro_site_scan_cache_schema_version: MACRO_SITE_SCAN_CACHE_SCHEMA_VERSION.to_owned(),
@@ -105,12 +107,11 @@ fn an_entry_from_another_build_misses() -> Result<(), String> {
 
 #[test]
 fn the_key_separates_text_and_every_name_input() {
-    let base = macro_site_scan_key("ab", &["c"], &[], &[]);
-    assert_ne!(base, macro_site_scan_key("abc", &[], &[], &[]));
-    assert_ne!(base, macro_site_scan_key("ab", &[], &["c"], &[]));
-    assert_ne!(base, macro_site_scan_key("ab", &[], &[], &["c"]));
-    assert_ne!(base, macro_site_scan_key("ab", &["c", "d"], &[], &[]));
-    assert_eq!(base, macro_site_scan_key("ab", &["c"], &[], &[]));
+    let base = macro_site_scan_key("ab", &["c"], &[]);
+    assert_ne!(base, macro_site_scan_key("abc", &[], &[]));
+    assert_ne!(base, macro_site_scan_key("ab", &[], &["c"]));
+    assert_ne!(base, macro_site_scan_key("ab", &["c", "d"], &[]));
+    assert_eq!(base, macro_site_scan_key("ab", &["c"], &[]));
 }
 
 #[test]
@@ -119,7 +120,7 @@ fn a_new_build_stores_and_hits_beside_an_older_builds_entry() -> Result<(), Stri
     let cache = RepoMacroSiteScanCache::at_dir(dir.clone());
     let source = "fn main() {}";
     // What an earlier build left under its own name.
-    let old_key = macro_site_scan_key_for("another-build", source, &[], &[], &[]);
+    let old_key = macro_site_scan_key_for("another-build", source, &[], &[]);
     let envelope = MacroSiteScanEnvelope {
         payload_digest: None,
         macro_site_scan_cache_schema_version: MACRO_SITE_SCAN_CACHE_SCHEMA_VERSION.to_owned(),
@@ -128,7 +129,7 @@ fn a_new_build_stores_and_hits_beside_an_older_builds_entry() -> Result<(), Stri
     };
     let bytes = encode_integrity_body_compact(&envelope, envelope.expected_digest()?)?;
     std::fs::write(cache.entry_path(&old_key), &bytes).map_err(|error| error.to_string())?;
-    let key = macro_site_scan_key(source, &[], &[], &[]);
+    let key = macro_site_scan_key(source, &[], &[]);
     let before = cache.load(&key);
     cache.store_new(&key, &scan())?;
     let after = cache.load(&key);
@@ -139,4 +140,33 @@ fn a_new_build_stores_and_hits_beside_an_older_builds_entry() -> Result<(), Stri
     assert_eq!(after, Some(scan()), "the new build's store is served");
     assert_eq!(old_bytes, bytes, "the older entry is left as it was");
     Ok(())
+}
+
+/// #17514: a link at the layer folder must not carry entries outside the cache.
+#[cfg(unix)]
+#[test]
+fn a_layer_linked_outside_the_base_stores_nothing() -> Result<(), String> {
+    let top = std::env::temp_dir().join(format!("ripr-macro-layer-link-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&top);
+    let base = top.join("cache");
+    let outside = top.join("outside");
+    for dir in [&base, &outside] {
+        std::fs::create_dir_all(dir).map_err(|err| err.to_string())?;
+    }
+    std::os::unix::fs::symlink(&outside, base.join(CacheLayer::MacroSiteScans.name()))
+        .map_err(|err| err.to_string())?;
+    let linked = RepoMacroSiteScanCache::at_base(&base).store_new("key", &scan());
+    let escaped = std::fs::read_dir(&outside)
+        .map_err(|err| err.to_string())?
+        .count();
+    let real = RepoMacroSiteScanCache::at_base(&top.join("real")).store_new("key", &scan());
+    std::fs::remove_dir_all(&top).map_err(|err| err.to_string())?;
+    assert!(
+        linked
+            .as_ref()
+            .is_err_and(|err| err.contains("resolves outside")),
+        "{linked:?}"
+    );
+    assert_eq!(escaped, 0);
+    real
 }

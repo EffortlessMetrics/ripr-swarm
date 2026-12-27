@@ -14,6 +14,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const SIZE_JS: &str = "export function pad(size) {\n  return size > 21;\n}\n";
 const NODE_TEST_JS: &str = "import { test } from 'node:test';\nimport assert from 'node:assert';\nimport { pad } from '../src/size.js';\ntest('pads', () => {\n  assert.equal(pad(30), true);\n  assert.equal(pad(5), false);\n});\n";
 const UVU_TEST_JS: &str = "import { test } from 'uvu';\nimport * as assert from 'uvu/assert';\nimport { pad } from '../src/size.js';\ntest('pads', () => {\n  assert.equal(pad(30), true);\n  assert.equal(pad(5), false);\n});\ntest.run();\n";
+const MULTILINE_NODE_TEST_JS: &str = "import {\n  test,\n} from 'node:test';\nimport assert from 'node:assert';\nimport { pad } from '../src/size.js';\ntest('pads', () => {\n  assert.equal(pad(30), true);\n  assert.equal(pad(5), false);\n});\n";
+const MIXED_NODE_TEST_JS: &str = "import { test } from 'node:test';\nimport assert from 'node:assert';\nimport { pad } from '../src/size.js';\ntest('pads', () => {\n  assert.equal(pad(30), true);\n  assert.equal(pad(5), false);\n});\ndescribe.skip('pads suite', () => {});\n";
+const SEMICOLONLESS_NODE_TEST_JS: &str = "import assert from 'node:assert/strict'\nimport { test } from 'node:test'\nimport { pad } from '../src/size.js'\n\nawait test('pads', () => {\n  assert.strictEqual(pad(30), true)\n  assert.strictEqual(pad(5), false)\n})\n";
 const DIFF: &str = "diff --git a/src/size.js b/src/size.js
 --- a/src/size.js
 +++ b/src/size.js
@@ -51,10 +54,17 @@ impl Subject {
         Ok(Self(root))
     }
 
+    fn check_command(&self, format: &str) -> std::process::Command {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"));
+        command
+            .args(["check", "--quiet", "--format", format, "--root"])
+            .arg(&self.0);
+        command
+    }
+
     fn check_json(&self) -> Result<String, String> {
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
-            .args(["check", "--quiet", "--format", "json", "--root"])
-            .arg(&self.0)
+        let output = self
+            .check_command("json")
             .arg("--diff")
             .arg(self.0.join("change.diff"))
             .output()
@@ -66,6 +76,23 @@ impl Subject {
             ));
         }
         String::from_utf8(output.stdout).map_err(|e| e.to_string())
+    }
+
+    fn readiness(&self) -> Result<serde_json::Value, String> {
+        let output = self
+            .check_command("repo-exposure-json")
+            .output()
+            .map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+        }
+        let report: serde_json::Value =
+            serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
+        report["limitations"]
+            .as_array()
+            .and_then(|rows| rows.iter().find_map(|row| row.get("typescript_readiness")))
+            .cloned()
+            .ok_or_else(|| format!("missing readiness in {report}"))
     }
 }
 
@@ -85,6 +112,58 @@ fn node_test_suite_under_a_dispatching_script_verifies_with_node_test() -> Resul
     if json.contains("pnpm test --") {
         return Err(format!(
             "must not forward the file through scripts.test: {json}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn multiline_node_test_import_under_a_dispatching_script_verifies_with_node_test()
+-> Result<(), String> {
+    let subject = Subject::create("pnpm run /^test:/", MULTILINE_NODE_TEST_JS)?;
+    let json = subject.check_json()?;
+    if !json.contains("node --test test/size.test.js") {
+        return Err(format!(
+            "expected a node --test verify command for a multi-line import in: {json}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn semicolonless_awaited_registration_verifies_with_node_test() -> Result<(), String> {
+    // Adjacent semicolonless imports are separate statements: `test` comes
+    // from the import that names `node:test`, not from `node:assert` above it.
+    let subject = Subject::create("pnpm run /^test:/", SEMICOLONLESS_NODE_TEST_JS)?;
+    let json = subject.check_json()?;
+    if !json.contains("node --test test/size.test.js") {
+        return Err(format!(
+            "expected a node --test verify command for semicolonless imports in: {json}"
+        ));
+    }
+    let mixed = format!("{SEMICOLONLESS_NODE_TEST_JS}\ndescribe.skip('suite', () => {{}})\n");
+    let json = Subject::create("pnpm run /^test:/", &mixed)?.check_json()?;
+    if !json.contains("src/size.js") {
+        return Err(format!("expected the size.js finding to remain: {json}"));
+    }
+    if json.contains("node --test") || json.contains("pnpm test --") {
+        return Err(format!(
+            "expected no direct command beside a semicolonless harness global: {json}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn mixed_harness_global_file_gets_no_node_test_command() -> Result<(), String> {
+    let subject = Subject::create("pnpm run /^test:/", MIXED_NODE_TEST_JS)?;
+    let json = subject.check_json()?;
+    if !json.contains("src/size.js") {
+        return Err(format!("expected the size.js finding to remain: {json}"));
+    }
+    if json.contains("node --test") || json.contains("pnpm test --") {
+        return Err(format!(
+            "expected no direct verify command for a mixed harness-global file: {json}"
         ));
     }
     Ok(())
@@ -122,5 +201,83 @@ fn single_runner_script_keeps_the_package_manager_fallback() -> Result<(), Strin
     if !json.contains("pnpm test -- test/size.test.js") {
         return Err(format!("expected the pnpm fallback in: {json}"));
     }
+    Ok(())
+}
+
+#[test]
+fn readiness_counts_registered_node_suites_under_a_dispatcher() -> Result<(), String> {
+    let subject = Subject::create("pnpm run /^test:/", NODE_TEST_JS)?;
+    let one = subject.readiness()?;
+    assert_eq!(one["runner_status"], "resolved");
+    assert_eq!(one["verify_command_count"], 1);
+    assert!(
+        subject
+            .check_json()?
+            .contains("node --test test/size.test.js")
+    );
+    let foreign = format!(
+        "/*\nimport {{ test }} from 'node:test';\n*/\nimport {{ mock }} from 'node:test';\n{UVU_TEST_JS}"
+    );
+    let foreign_only = Subject::create("pnpm run /^test:/", &foreign)?;
+    assert!(!foreign_only.check_json()?.contains("node --test"));
+    assert_eq!(foreign_only.readiness()?["verify_command_count"], 0);
+    std::fs::write(subject.0.join("test/other.test.js"), &foreign)
+        .map_err(|error| error.to_string())?;
+    let mixed = subject.readiness()?;
+    assert_eq!(mixed["runner_status"], "partial");
+    assert_eq!(mixed["test_file_count"], 2);
+    assert_eq!(mixed["verify_command_count"], 1);
+    Ok(())
+}
+
+#[test]
+fn a_non_ascii_space_before_the_registration_is_read_as_indentation() -> Result<(), String> {
+    // U+00A0 is JavaScript whitespace. The registration reader once sliced
+    // inside it, which stopped the whole readiness report for the repository.
+    let body = NODE_TEST_JS.replace("\ntest('pads'", "\n\u{a0}test('pads'");
+    assert_ne!(body, NODE_TEST_JS, "premise: the fixture was indented");
+    let subject = Subject::create("pnpm run /^test:/", &body)?;
+    let readiness = subject.readiness()?;
+    assert_eq!(readiness["runner_status"], "resolved");
+    assert_eq!(readiness["verify_command_count"], 1);
+    assert!(
+        subject
+            .check_json()?
+            .contains("node --test test/size.test.js")
+    );
+    Ok(())
+}
+
+#[test]
+fn only_a_direct_runner_with_a_quoted_pattern_accepts_the_file() -> Result<(), String> {
+    for (script, count) in [
+        ("node scripts/runner.cjs -t 'a|b'", 1),
+        ("node scripts/runner.cjs -t 'a|b'|cat", 0),
+        ("NODE_ENV=test sh -c 'node --test'", 0),
+        ("env NODE_ENV=test sh -c 'node --test'", 0),
+        ("NODE_ENV=test bash -o pipefail -c 'uvu tests'", 0),
+        ("xo&&sh -c 'node --test'", 0),
+        ("env NODE_ENV=test node scripts/runner.cjs -t 'a|b'", 1),
+    ] {
+        let subject = Subject::create(script, UVU_TEST_JS)?;
+        assert_eq!(
+            subject
+                .check_json()?
+                .contains("pnpm test -- test/size.test.js"),
+            count == 1
+        );
+        assert_eq!(
+            subject.readiness()?["verify_command_count"],
+            count,
+            "{script}"
+        );
+    }
+    let registered = Subject::create("env CI=1 sh -c 'node --test'", NODE_TEST_JS)?;
+    assert!(
+        registered
+            .check_json()?
+            .contains("node --test test/size.test.js")
+    );
+    assert_eq!(registered.readiness()?["verify_command_count"], 1);
     Ok(())
 }

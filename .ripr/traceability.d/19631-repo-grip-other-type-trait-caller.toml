@@ -1,0 +1,7 @@
+# Registers the #19631 other-type trait caller tests under RIPR-SPEC-0094.
+[[extend]]
+id = "RIPR-SPEC-0094"
+tests = [
+  "crates/ripr/tests/return_value_proximity_constant_token.rs::a_trait_method_calling_only_another_types_function_does_not_keep_the_repo_grip",
+  "crates/ripr/tests/return_value_proximity_constant_token.rs::a_trait_method_that_may_reach_the_owner_keeps_the_repo_grip",
+]

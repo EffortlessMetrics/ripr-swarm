@@ -1,0 +1,29 @@
+{
+  "id": "typescript_effect_unrelated_state_assertion",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_effect_unrelated_state_assertion",
+  "vector": "exact_assertion_on_state_the_changed_effect_cannot_write",
+  "probe_family": "side_effect",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    },
+    {
+      "type": "expected_oracle",
+      "kind": "exact_value",
+      "strength": "strong"
+    }
+  ]
+}
