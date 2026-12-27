@@ -224,6 +224,7 @@ assertions as the `init-generator-self-pin` check on the release commit.
 version=0.11.0
 smoke=target/ripr/install-smoke-path/init-pin
 rm -rf "$smoke" && mkdir -p "$smoke" && git init -q "$smoke"
+printf '[package]\nname = "init-self-pin"\nversion = "0.0.0"\nedition = "2024"\n' > "$smoke/Cargo.toml"
 target/ripr/install-smoke-path/bin/ripr init --ci github --dry-run \
   --root "$smoke" > "$smoke/stdout.txt" 2> "$smoke/stderr.txt" &&
   test ! -s "$smoke/stderr.txt" &&
@@ -236,9 +237,11 @@ target/ripr/install-smoke-path/bin/ripr init --ci github --dry-run \
 The step passes only when the dry run exits 0, prints no unreleased-generator
 warning on stderr, and pins `$version` in the rendered workflow. On a binary
 whose constant was not bumped it fails at the stderr check, because the warning
-is non-empty. To disprove the check, build a scratch binary from the release
-commit with `LATEST_RELEASED_VERSION` reverted to the previous release and
-confirm the step fails; do not commit that revert. This step applies to the
+is non-empty. The `Cargo.toml` matters: `init` also warns about a root with
+nothing to analyze, which would fail the same check on a correct binary. To
+disprove the check, build a scratch binary from the release commit with
+`LATEST_RELEASED_VERSION` reverted to the previous release and confirm the step
+fails; do not commit that revert. This step applies to the
 release commit only: a development build is expected to fail it.
 
 Also confirm the generated CI and editor first-run front doors before release:

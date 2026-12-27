@@ -174,6 +174,7 @@ A `verify_command` is emitted only when repo evidence supports it
 ```bash
 bun test <file>
 <launch> vitest run <file>
+<launch> vp test run <file>
 <launch> jest --coverage=false <file>
 <launch> ava <file>
 <launch> mocha <file>
@@ -192,8 +193,12 @@ command separator prevents the package-script file fallback (#17146).
 
 Jest runs with `--coverage=false` (#17346): a single-file run cannot meet a
 global `coverageThreshold`, so with `collectCoverage: true` it exits 1 after
-every test passes. That is the one runner option a producer emits, and the
-command validators accept it only directly after `jest`.
+every test passes. Jest also reads a positional argument as a regular
+expression, so a path holding any of `()[]{}+*?^$|`, such as
+`pages/[id]/x.test.ts`, is named with
+`<launch> jest --coverage=false --runTestsByPath <file>` (#20657). Those are the
+only runner options a producer emits, and the command validators accept them
+only directly after `jest`, in that order.
 
 A framework binary installed as a devDependency lives in
 `node_modules/.bin`, which is not on `PATH`, so `<launch>` is the resolved
@@ -241,12 +246,15 @@ method is replaced or its name is shadowed. Multiple registrations also need
 callbacks with bounded uses of their contexts. A subtest can use its parent
 to replace the runner before a later call. Another Tap import can expose
 the same runner. Jest-style registration chains are outside this profile.
-An inline callback may supply two-argument `equal` / `strictEqual` evidence
-only when its context is used solely for those calls and completion: a
-synchronous callback needs one final `t.end()`, while an async callback can
-return its lifetime without `end`. Rebinding, matcher replacement, context
-escape, opaque code, early completion, skipped assertion options and other
-methods (including `same`) withhold oracle credit. Existing registration
+An inline callback may use two-argument `equal` / `strictEqual`, two-argument
+`same`, and `throws` with one inline synchronous arrow or non-generator
+function. Tap's `same` compares recursively with coercion and supplies weak
+relational evidence. Bare `throws` checks only that an error occurred and
+supplies weak broad-error evidence. Its context is used solely for those calls
+and completion: a synchronous callback needs one final `t.end()`, while an
+async callback can return its lifetime without `end`. Rebinding, matcher
+replacement, context escape, opaque code, early completion, skipped assertion
+options and other methods withhold oracle credit. Existing registration
 skip/todo and detached-callback fences still apply. This profile does not
 establish general tap coverage, runtime adequacy, or a support-tier change.
 Tap callbacks without a modeled oracle keep unresolved assertion admission;

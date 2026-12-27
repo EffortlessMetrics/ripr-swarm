@@ -962,7 +962,7 @@ document.
 
 | Field | Meaning |
 | --- | --- |
-| `detected_languages[]` | Languages the root marker scan found: `language`, `status` (`stable` or `preview`), `adapter_available` (whether the adapter was compiled into this binary), `enabled` (whether the effective config enables it; `null` when the configuration could not be loaded, so enablement is unknown rather than disabled; JavaScript reads through its `typescript` entry), `availability_state` (the shared language-availability state, such as `detected_compiled_disabled` or `detected_not_compiled`, or `auto_detected_enabled` when no `ripr.toml` was loaded and marker detection enabled Python or TypeScript; `null` when the configuration could not be loaded; availability never means the adapter ran) and `remediation` (ordered steps for that state, empty when none). Both are additive within schema 0.4 and optional in the schema, so earlier 0.4 documents stay valid; the producer always emits them (#2961). Omitted when no marker was found. |
+| `detected_languages[]` | Languages doctor found from source files or project markers: `language`, `status` (`stable` or `preview`), `adapter_available` (whether the adapter was compiled into this binary), `enabled` (whether the effective config enables it; `null` when the configuration could not be loaded, so enablement is unknown rather than disabled; JavaScript reads through its `typescript` entry), `availability_state` (the shared language-availability state, such as `detected_compiled_disabled` or `detected_not_compiled`, or `auto_detected_enabled` when no `ripr.toml` was loaded and marker detection enabled Python or TypeScript; `null` when the configuration could not be loaded; availability never means the adapter ran) and `remediation` (ordered steps for that state, empty when none). Both are additive within schema 0.4 and optional in the schema, so earlier 0.4 documents stay valid; the producer always emits them (#2961). Omitted when no marker was found. |
 | `unanalyzed_source_languages[]` | Source in languages no adapter reads: `language` and `file_count`. A non-coverage disclosure, never a finding. Omitted when no such source exists. |
 | `preview_language_gaps[]` | Detected preview languages `ripr check` skips until they are enabled: `config_entry` (what `[languages] enabled` accepts) and `detected_language` (the source it analyzes). The two differ for a JavaScript-only workspace, which the `typescript` entry analyzes. Omitted when there is no such gap. |
 | `config_defaults` | The effective configuration: `source_path` (`null` when the built-in defaults apply), `analysis_mode`, `lsp_seam_diagnostics`, `suppressions_path`, `bun_ub_profile_configured`, `bun_ub_test_roots[]`, `bun_ub_bridge_hints` (the bridge-hints path, `null` when the profile is absent). The whole field is `null` when the configuration could not be loaded, so it never claims a default the run did not verify. |
@@ -972,8 +972,13 @@ document.
 
 `languages` keeps its own meaning and is **not** the same set as
 `detected_languages`: `languages` is what `ripr.toml` enables, while
-`detected_languages` is what the root contains. A repository with a
-`pyproject.toml` and no Python in `[languages] enabled` therefore reports
+`detected_languages` includes Python package markers beneath Rust and web
+projects. Doctor uses the same bounded package walk as the Python monorepo
+diagnostic. The nested scan uses the remaining language-detection entry budget.
+If it runs out, the language-detection advisory marks the inventory as partial.
+Root configuration still determines whether Python is enabled.
+A repository with a `pyproject.toml` and no Python in `[languages] enabled`
+therefore reports
 `detected_languages` containing `python` with `enabled: false` — the exact state
 the human screen's enablement tip exists to warn about. Conflating the two would
 tell a consumer that `ripr check` analyzes source it skips.
@@ -1523,6 +1528,7 @@ CLASS|FILE:LINE|CHANGED EXPRESSION|missing=VALUE|test=tK|id=FINDING_ID
 stages=reach:S,infect:S,propagate:S,observe:S,discriminate:S
 tK=FILE:LINE TEST_NAME ORACLE_KIND `ORACLE TEXT` miss=MISS
 place=TEST|run=COMMAND|confidence=C
+not_credited=ASSERTION AND REASON
 advice=MISSING CHECK GUIDANCE
 limit=STATIC_LIMIT_KIND
 owner=OWNER_NAME
@@ -1553,7 +1559,14 @@ next=ripr context ... --at SELECTOR
   concrete discriminator is named, `advice=` (the producer's missing-check guidance, the text human
   output labels `Missing check`) print on an `open=` record with a Python
   repair route. `advice=` is guidance prose, which is why it stays off
-  `missing=`.
+  `missing=`. A Rust `open=` record that names no concrete discriminator
+  prints `advice=` too: the test default `check` output says to write by
+  hand. A TypeScript/JavaScript `open=` record prints its `Missing check`
+  text there beside `missing=`, whose value can restate the changed code,
+  unless ripr could not follow the related tests.
+  `not_credited=` prints on an `open=` record when ripr
+  read an assertion and refused it, with the reason; human output labels it
+  `Not credited`.
   A finding that is not a current edit target (`base_deleted`, `moved_or_renamed`,
   `unresolved_subject`) never prints `open=` or `done=`: its `stop=` names the
   currentness. An owner opt-out prints `stop=owner_mutants_skip|owner=NAME|scope=SCOPE`
@@ -3098,6 +3111,10 @@ The evidence-first fields are additive in schema `0.2`:
   derived base→candidate unified diff). A consumer compares the emitted
   `candidate_tree` with its supplied OID without parsing prose;
   ordinary runs leave the field `null`.
+- `subject.analyzer_version` (top-level, additive, no `schema_version` bump,
+  #21852) names the ripr build that wrote the artifact, in the form a gate
+  decision's `subject.analyzer_version` uses. Present only for
+  `--candidate-tree` runs. `ripr baseline create --from-check` copies it.
 - `assertion_texts` (added in schema `0.2`) is a finding-level JSON object
   mapping line-number strings to assertion source text.  Per-value objects in
   `observed_values` no longer carry a redundant `text` field; downstream
@@ -3526,10 +3543,10 @@ The evidence-first fields are additive in schema `0.2`:
     workspace. Array/object recognition includes Yarn object forms without
     member/glob/schema validation or package-manager execution. Falls back to
     `package_root`; absent when `package_root` is unresolved.
-  - `typescript_framework_hint: <jest|vitest|bun|mocha|node_test|ava>` — test
+  - `typescript_framework_hint: <jest|vitest|bun|mocha|node_test|ava|vite-plus>` — test
     framework detected from `package.json` deps/devDeps. Absent when no
     evidence-backed framework is found.
-  - `typescript_test_runner: <jest|vitest|bun|mocha|node_test|ava>` — dedicated
+  - `typescript_test_runner: <jest|vitest|bun|mocha|node_test|ava|vite-plus>` — dedicated
     evidence field for the detected test runner name. Always co-emitted with
     `typescript_framework_hint` when a framework is detected. Absent when no
     framework is found (fail-closed). Detected from `devDependencies`,
@@ -3575,13 +3592,14 @@ The evidence-first fields are additive in schema `0.2`:
     and `typescript_repair_packet.verify_cwd` name that package directory
     (#18019; not emitted on Windows).
     Command forms (RIPR-SPEC-0085 PR 3):
-    `<launch> jest --coverage=false <file>`, `<launch> vitest run <file>`, `bun test <file>`,
+    `<launch> jest --coverage=false <file>`, `<launch> vitest run <file>`, `<launch> vp test run <file>`, `bun test <file>`,
     `<launch> ava <file>`, `<launch> mocha <file>`, `node --test <file>`, `npm test -- <file>`,
     `pnpm test -- <file>`, `yarn test <file>`. `<launch>` is the package
     runner's local-binary launcher (`npx --no-install` for npm or an
     unresolved runner, `pnpm exec`, `yarn`, `bun run`), because devDependency
     binaries live in `node_modules/.bin`, which is not on `PATH`. No launcher
-    downloads a missing package.
+    downloads a missing package. Jest gets `--runTestsByPath` before a `<file>`
+    holding any of `()[]{}+*?^$|`, which it would otherwise read as a pattern.
   - `typescript_limitation: <name>` — ADDITIVE evidence line (RIPR-SPEC-0085
     §PR4, named limitation taxonomy). Emitted only when a REAL detected
     TypeScript construct triggers the named limitation. No existing field is
@@ -12108,6 +12126,12 @@ Field contract:
   the optional `strongly_gripped_omitted_seams` (present only when nonzero;
   #18050) counts its `strongly_gripped` part, which ripr evaluated and which
   baseline diff therefore does not count as dropped,
+  the optional `unresolved_omitted_seams_by_owner` (present when 1 to 1,000
+  functions hold the rest of `omitted_by_policy`; #21190) counts that rest per
+  function (`file::function`), and baseline diff keeps absent entries in those
+  functions and in functions of the same name; `unresolved_omitted_new_owners`
+  beside it lists the ones the diff added, renamed or moved, and while it is
+  not empty baseline diff keeps every absent entry,
   a warning says the same, and the brief-cap
   warning reads "at least N" because it counts evaluated seams only. When the
   review budget runs out while related-test and same-file seams are still being
@@ -14660,6 +14684,12 @@ ripr policy history \
   --out-jsonl .ripr/policy-history.jsonl
 ```
 
+`--commit` takes a revision. A full 40- or 64-character commit id is stored as
+typed, even when the checkout does not hold it (a shallow CI clone). A branch,
+tag, short id or `HEAD` is stored as the full commit id it names in the Git
+repository at the root. A value that names no commit, or a full id of a tree or blob,
+is refused (exit 2).
+
 The report writes:
 
 ```text
@@ -14690,7 +14720,7 @@ JSON shape:
   "root": ".",
   "generated_at": "unix_ms:1778277000000",
   "current": {
-    "commit": "HEAD",
+    "commit": "8b5b7ac15c84e4b9c2c4a3f0f4e2a9d1c6b7e8f9",
     "pr_number": "123",
     "generated_at": "unix_ms:1778277000000",
     "recommended_mode": "acknowledgeable",
@@ -14755,7 +14785,7 @@ JSON shape:
     }
   },
   "example_append_record": {
-    "commit": "HEAD",
+    "commit": "8b5b7ac15c84e4b9c2c4a3f0f4e2a9d1c6b7e8f9",
     "pr_number": "123",
     "generated_at": "unix_ms:1778277000000",
     "current_policy_ceiling": "ready_for_acknowledgeable",
@@ -19861,7 +19891,10 @@ Field contract:
 - `packets[].nearest_strong_test_to_imitate` — first ranked related
   test with `oracle_strength: "strong"`, or `null` when no strong
   related test is visible. This is an imitation target, not a
-  requirement to clone that test.
+  requirement to clone that test. When `relation_reason` does not say that
+  the test calls the changed function, `reason` says so and asks to check that
+  it does before copying more than the form of its assertion. `reason` in
+  `packets[].patterns_to_imitate[]` carries the same note.
 - `packets[].evidence` — per-stage `StageState` strings.
 - `packets[].observed_values` — literal scalars seen in owner-call
   arguments across related tests.
@@ -21262,7 +21295,7 @@ repair-routing records. Python preview GapRecords accept bounded
 `python -m pytest ...` (and the earlier bare `pytest ...` form) and
 `python -m unittest ...` verification commands, and TypeScript preview
 GapRecords accept the local-only launcher forms (`npx --no-install`,
-`pnpm exec`, `yarn`, `bun run` followed by `jest`, `vitest run`, `ava` or `mocha`, plus
+`pnpm exec`, `yarn`, `bun run` followed by `jest`, `vitest run`, `vp test run`, `ava` or `mocha`, plus
 `bun test`, `node --test`, `npm|pnpm test --` and `yarn test`). After the
 runner, a verify command may name only package-relative test paths and node
 ids: an option token (`--config`, `-p`), an absolute or home path (`/`, `C:`,

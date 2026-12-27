@@ -232,7 +232,10 @@ Test discovery:
 - a Vitest `test.for(rows)(title, fn)` / `it.for(rows)(title, fn)`
   registration whose root is a named `test` / `it` import from `vitest` and
   whose table is an inline literal table is indexed with one concrete case
-  per row (#10760). The native boundary fixture at
+  per row (#10760). A direct renamed Vitest import such as `test as spec`
+  also owns `spec.for(rows)` when its binding is intact and unshadowed.
+  The same inactive-option, empty-table and row-reading rules apply.
+  The native boundary fixture at
   `crates/ripr/tests/fixtures/vitest_for_boundary` records the original and
   changed Vitest outcomes. Its CLI/JSON/MCP regression checks the same
   saved edit through each surface. Vitest passes each row whole as the
@@ -241,11 +244,16 @@ Test discovery:
   plain identifier over a table of literal scalars, a plain identifier read
   only as `row[<digit index>]` over array rows, or no parameter. The second
   parameter is the `TestContext`: exactly `{ expect }` supplies the runner
-  `expect` unless the body re-declares it or writes to it. A named context is accepted
-  only when the body never mentions it (so `ctx.skip()` withdraws the test).
+  `expect` unless the body re-declares it or writes to it. A named context
+  can go unused, or it can supply one synchronous assertion of the form
+  `ctx.expect(owner(input)).toBe(expected)` through an intact Vitest import.
+  The direct `toEqual` and `toStrictEqual` forms also use the existing row and
+  equality readers. A skip, a reassignment, an escaped receiver or a nested
+  callback withholds the test. Spreading the context into a copy also
+  withholds the test because the copy can still call the runner's `skip()`.
   Any other `.for` registration (a global `test`, a variable, object or
   spread table, defaulted, rest or extra destructured parameters, an
-  `.each`-style `(a, b)` parameter list, a used named context) is not
+  `.each`-style `(a, b)` parameter list, another use of a named context) is not
   indexed, and an active, non-empty, non-skipped one is disclosed as the
   `test.for registration` shape of `typescript_test_extraction_partial`
   instead of being silently lost; an empty table, a skip option and an
@@ -979,6 +987,21 @@ values defined in RIPR-SPEC-0026:
   observed)
 - `unsupported_syntax` (e.g., TypeScript syntax the parser flags as
   unsupported for this preview)
+
+For a single-line replacement inside an inline React hook argument, the
+import check excludes just the wrapper callee on that line (#21733).
+The adapter must identify a unique React binding and locate the edit in the
+callback body (`useCallback`, `useMemo`, lazy `useState`, reducer or initializer
+of `useReducer`) or initial value (`useState`, `useRef`, `useReducer`).
+Nested functions, dependency arrays and ambiguous bindings retain the ordinary
+analysis. Other imported calls on the line still count. The next step names
+the returned function, render or dispatch to exercise. An otherwise ambiguous
+edit to a call argument in a concise `useCallback` body displays as a side
+effect. An otherwise exposed edit in a supported block-bodied hook callback
+stays weak without a repair target. A render alone does not establish
+invocation of a returned function or reducer, and an assertion on unrelated
+state does not show that it observes a memo calculation or initializer.
+This gives no assertion credit for a React state update.
 
 ### Strong check that is not tied to the changed line
 

@@ -1,0 +1,9 @@
+diff --git a/lib/v.js b/lib/v.js
+--- a/lib/v.js
++++ b/lib/v.js
+@@ -1,4 +1,4 @@
+ function status (err) {
+-  return err.statusCode || 400
++  return err.statusCode || 422
+ }
+ module.exports = { status }

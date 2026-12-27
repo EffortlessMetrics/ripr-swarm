@@ -1,5 +1,6 @@
 //! Aggregate review digest presentation for PR summaries and CI headlines.
 mod classification;
+mod unread_files;
 
 pub(crate) use classification::{
     PREVIEW_NOT_PROJECTED, PREVIEW_UNLISTED_NOTE, bounded_report, changed_limitations,
@@ -7,6 +8,8 @@ pub(crate) use classification::{
     limitation_message, outside_changed_lines, preview_files_unlisted, row_behavior, row_location,
     unlisted_count,
 };
+
+pub(crate) use unread_files::note as unread_files_note;
 
 use classification::{anchored_gap_card, limitation_placement, offers_no_test, rows};
 use serde_json::Value;
@@ -41,11 +44,39 @@ pub(crate) struct ReviewDigest<'a> {
     cap_omitted: Option<(u64, bool)>,
     pub(crate) complete: bool,
     pub(crate) completeness: Completeness,
+    /// Which changed files an otherwise finished analysis did not read.
+    unread_files: Option<String>,
     /// The report came from `review-comments --gap-ledger`.
     gap_ledger: bool,
     /// The pull request changed preview-language files this report does not
     /// list, so empty lists are not a clean result for them (#17884).
     pub(crate) preview_unlisted: bool,
+}
+
+/// One group of changed-line cards with no test to suggest.
+pub(crate) struct NoSuggestion<'a> {
+    /// How many, as the start of a sentence.
+    pub(crate) count: String,
+    pub(crate) first: &'a Value,
+    needs_first_test: bool,
+}
+
+impl NoSuggestion<'_> {
+    /// What to do about the first one, as a sentence without its capital.
+    /// `code` quotes the function name for the output it goes to.
+    pub(crate) fn next_step(&self, code: impl Fn(&str) -> String) -> String {
+        if !self.needs_first_test {
+            return "review the change and its tests by hand; the reason is in the full report."
+                .to_string();
+        }
+        let owner = self.first["owner"]
+            .as_str()
+            .and_then(|owner| owner.rsplit("::").next())
+            .map(str::trim)
+            .filter(|owner| !owner.is_empty());
+        let target = owner.map_or_else(|| "that line".to_string(), code);
+        format!("add a test that runs {target}, or check by hand that one already does.")
+    }
 }
 
 impl<'a> ReviewDigest<'a> {
@@ -98,6 +129,7 @@ impl<'a> ReviewDigest<'a> {
             bounded: bounded_report(report),
             complete: completeness == Completeness::Complete,
             completeness,
+            unread_files: unread_files::note(report),
             gap_ledger: gap_cards,
             preview_unlisted: preview_files_unlisted(report),
         }
@@ -150,7 +182,10 @@ impl<'a> ReviewDigest<'a> {
         }
         match self.completeness {
             Completeness::Complete => {}
-            Completeness::Incomplete => notes.push("The analysis did not complete for this revision, so this is not a clean result.".into()),
+            Completeness::Incomplete => notes.push(self.unread_files.clone().unwrap_or_else(|| {
+                "The analysis did not complete for this revision, so this is not a clean result."
+                    .into()
+            })),
             Completeness::NotRecorded => {
                 let mut note = "This report does not record whether the analysis completed for this revision, so this is not a clean result.".to_string();
                 // A gap-ledger report takes its outcome from the ledger, not
@@ -165,16 +200,36 @@ impl<'a> ReviewDigest<'a> {
         notes
     }
 
-    /// The sentence for changed-line cards with no test to suggest, or none
-    /// when there is no such card. It never calls them weak spots (#20318).
-    pub(crate) fn no_suggestion_line(&self) -> Option<String> {
-        match self.no_suggestion.len() {
-            0 => None,
-            1 => Some("RIPR has no test to suggest for 1 changed-behavior spot".into()),
-            n => Some(format!(
-                "RIPR has no test to suggest for {n} changed-behavior spots"
-            )),
+    /// The changed-line cards with no test to suggest, in the groups the
+    /// reader acts on differently: first the lines no test was found to
+    /// reach, where a first test is the next step, then the rest. Empty
+    /// groups are left out. No group calls them weak spots (#20318).
+    pub(crate) fn no_suggestion_groups(&self) -> Vec<NoSuggestion<'a>> {
+        let (unreached, other): (Vec<&Value>, Vec<&Value>) = self
+            .no_suggestion
+            .iter()
+            .copied()
+            .partition(|row| row["grip_class"] == "ungripped");
+        let spots = |count: usize| match count {
+            1 => "1 changed-behavior spot".to_string(),
+            n => format!("{n} changed-behavior spots"),
+        };
+        let mut groups = Vec::new();
+        if let Some(first) = unreached.first() {
+            groups.push(NoSuggestion {
+                count: format!("RIPR found no test that reaches {}", spots(unreached.len())),
+                first,
+                needs_first_test: true,
+            });
         }
+        if let Some(first) = other.first() {
+            groups.push(NoSuggestion {
+                count: format!("RIPR has no test to suggest for {}", spots(other.len())),
+                first,
+                needs_first_test: false,
+            });
+        }
+        groups
     }
 
     /// One plain line for repository context. Callers print it after the

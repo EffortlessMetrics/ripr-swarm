@@ -1,0 +1,12 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -6,7 +6,7 @@
+ pub fn parse_num(s: &str) -> Result<u32, ParseError> {
+     for (i, c) in s.chars().enumerate() {
+         if !c.is_ascii_digit() {
+-            return Err(ParseError::BadDigit { pos: i + 1 });
++            return Err(ParseError::BadDigit { pos: i });
+         }
+     }
+     Ok(s.parse().unwrap_or(0))

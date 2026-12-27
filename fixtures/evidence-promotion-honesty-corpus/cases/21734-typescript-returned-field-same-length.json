@@ -1,0 +1,24 @@
+{
+  "id": "typescript_returned_field_same_length_cannot_promote",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_returned_field_same_length",
+  "vector": "length_read_of_a_changed_returned_field_that_keeps_the_length",
+  "probe_family": "field_construction",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

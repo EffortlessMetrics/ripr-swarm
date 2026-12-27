@@ -87,6 +87,62 @@ fn local_bindings_of_the_name_settle_every_mention() {
         (
             "match arm binder",
             "match Some(other) { Some(dt) => dt(1), None => 0 };",
+            true,
+        ),
+        (
+            "match guard reads the arm binder",
+            "match Some(other) { Some(dt) if dt(1) > 0 => 1, _ => 0 };",
+            true,
+        ),
+        (
+            "match scrutinee before the arm binder",
+            "match dt(1) { dt => dt };",
+            false,
+        ),
+        (
+            "call in a sibling arm",
+            "match Some(other) { Some(dt) => dt(1), None => dt(2) };",
+            false,
+        ),
+        ("for binder", "for dt in [other] { dt(1); }", true),
+        (
+            "for iterator before the binder",
+            "for dt in [dt(1)] { drop(dt); }",
+            false,
+        ),
+        (
+            "call after the for loop",
+            "for dt in [other] { dt(1); }\n    dt(2);",
+            false,
+        ),
+        (
+            "if let binder",
+            "if let Some(dt) = Some(other) { dt(1); }",
+            true,
+        ),
+        (
+            "if let chain",
+            "if let Some(dt) = Some(other) && dt(1) > 0 {}",
+            true,
+        ),
+        (
+            "if let scrutinee",
+            "if let Some(dt) = Some(dt(1)) { drop(dt); }",
+            false,
+        ),
+        (
+            "call in the if let else branch",
+            "if let Some(dt) = Some(other) { dt(1); } else { dt(2); }",
+            false,
+        ),
+        (
+            "while let binder",
+            "while let Some(dt) = next() { dt(1); }",
+            true,
+        ),
+        (
+            "call after the while let loop",
+            "while let Some(dt) = next() { dt(1); }\n    dt(2);",
             false,
         ),
         (

@@ -1,0 +1,9 @@
+diff --git a/fetching.py b/fetching.py
+--- a/fetching.py
++++ b/fetching.py
+@@ -1,4 +1,4 @@
+ async def fetch(n):
+     if n > 5:
+-        return 9
++        return 5
+     return n

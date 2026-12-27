@@ -171,6 +171,29 @@ owner; the separate mixed weak-direct rule below can still name an independent
 unresolved macro path. The subprocess-binary and property-macro limits stay
 `no_static_path`-only.
 
+#### Which proximity-test macros leave reach undecided (#20861)
+
+Reach for an owner that only proximity tests relate to is `no` only when no
+proximity test invokes a macro that might expand to a call of the owner. The
+assertion, formatting and panic macros already listed are read as calling
+nothing. So are the compiler built-ins that expand to a literal (`cfg!`,
+`line!`, `column!`, `file!`, `module_path!`, `option_env!`,
+`include_bytes!`), but only as a bare name the workspace does not rebind. A
+user `macro_rules! cfg` may build the owner's call with `paste!`, and a
+path-qualified call (`my::cfg!`) may name a user macro; either keeps reach
+`weak`. The name and path come from rust-analyzer's lexer, not from the bytes
+before the `!`: `écfg!` and `a·cfg!` are other identifiers, `r#cfg!` is a raw
+name that matches no listed built-in, and a comment or an invisible mark after
+`::` still leaves the call path-qualified. Each keeps reach `weak` (#20997
+review). The other readers of test-body macros keep the shorter list, so they
+still treat the seven built-ins as unread.
+
+Known limit: the older names (`dbg!`, `env!`, `matches!` and the rest) are
+still read without the rebinding check. The shared rebinding scan counts
+`use alloc::{format, ..}` as a binding. Applying it to the older names moved
+six `no_std` bytesize verdict-corpus rows from `no_static_path` to
+`weakly_exposed`, with no user macro involved.
+
 #### `infection_unknown` with an owner-named test (#11481)
 
 The same trigger also admits an `infection_unknown` finding with `weak` reach
@@ -400,7 +423,10 @@ comma-separated metavariables (an `expr` outside a group needs a `,`, `;` or
 `=>` after it, as rustc requires, or the row separator); the transcriber is exactly one
 separator-free `$( body )*` over those variables. The invocation must split
 into rows with nothing left over, and every fragment must fit as for a plain
-arm. Each row becomes one expansion of the body, so a table of ten rows
+arm. The repetition may be followed by one optional trailing separator,
+`$(,)?` or `$(;)?` (#20304): the invocation may then end in that one token.
+A token more than that, a different token, or another ending such as `$(,)*`
+index nothing. Each row becomes one expansion of the body, so a table of ten rows
 indexes ten tests, up to 512 rows and 128 KiB of expansion text per
 invocation; a larger table indexes nothing. A token tree keeps `=>` as two
 puncts, so it matches only an `=` immediately followed by `>` and not the tail
@@ -410,7 +436,7 @@ the invocation (`::` is one token to rustc, so `:` and `: :` do not match it,
 and a matcher `::` is refused whole). An arrow-row table is indexed only when each substituted row (written in the transcriber or supplied by a bound `tt`) parses as exactly one top-level `#[test] fn`: no other attribute, generics, `where` clause, return type or parameters, and no sibling item such as a macro invocation beside it, and a body whose statements are all unqualified `assert!`, `assert_eq!`, `assert_ne!` or their `debug_` forms, with no macro call nested in an argument. A row that declares a `mod`, `use`, `let`, `static`, `const`, item keyword, `for`, `match`, a closure `|` or a second `fn` is refused too, because the registered test keeps
 no lexical scope and could call a different function of the same name (#9967). That scan skips the content of string, raw string, byte string and C string literals, which is data: `"ABCD!"` invokes no macro and `"let it"` binds nothing, so a row that passes such a string is still indexed, while a macro call, scope word or `|` beside the string is still refused (#18979). Full macro name resolution is not modeled. The existing context-ambiguity, generated-test refusal and macro-binding checks detect recognized rebinding of an admitted assertion name and withhold oracle credit; they do not establish complete macro resolution or remove the remaining legacy generated-test scope limits tracked in #9967. Any other
 row layout (`=>` as the repetition separator, nested repetition, a trailing
-separator, a leftover token, a group of the wrong arity) indexes nothing. A
+separator the matcher does not take, a leftover token, a group of the wrong arity) indexes nothing. A
 matcher that ends in a literal `,`, or an invocation that ends in one the
 matcher does not take, indexes nothing for
 that arm, because rustc would match a different arm. A row group is the same:
