@@ -224,6 +224,9 @@ fn resolve_llvm_cov_target(target_dir: &Path, profile: &str) -> Result<String, S
 /// workspace root from the xtask manifest location, and the profile from the
 /// test build itself.
 pub(crate) fn resolve_built_ripr_binary_from_env() -> Result<String, String> {
+    if let Some(binary) = packed_ripr_binary()? {
+        return Ok(binary);
+    }
     let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .map(Path::to_path_buf)

@@ -2590,6 +2590,9 @@ mod python_eval_sweep_refresh {
     }
 
     fn built_ripr_binary() -> Result<String, String> {
+        if let Some(binary) = crate::test_binary::packed_ripr_binary()? {
+            return Ok(binary);
+        }
         if analyzer_selection_configured() {
             return crate::tests::ripr_worktree_binary();
         }
@@ -2662,6 +2665,43 @@ mod python_eval_sweep_refresh {
             .to_string_lossy()
             .to_string();
         assert_eq!(resolved, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn packed_refresh_and_replay_check_the_cli_digest() -> Result<(), String> {
+        const CHILD: &str = "RIPR_PACKED_PIN_CHECK";
+        const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+        if std::env::var_os(CHILD).is_some() {
+            let expected = Err(format!("missing or changed packed CLI: {FILE}"));
+            assert_eq!(built_ripr_binary(), expected);
+            assert_eq!(crate::tests::ripr_worktree_binary(), expected);
+            println!("both consumers refused the file");
+            return Ok(());
+        }
+        // A regular file passes the ordinary override check. Give it a wrong
+        // digest in a child so the other tests keep their actual selection.
+        let test = "reports::eval_sweep_refresh::python_eval_sweep_refresh::packed_refresh_and_replay_check_the_cli_digest";
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let output = crate::run::capture_output_with_timeout(
+            exe.to_str().ok_or("non-UTF-8 test image")?,
+            &["--exact", test, "--nocapture"].map(String::from),
+            &[
+                (CHILD, "1"),
+                ("RIPR_PACKED_TEST_PARTITION", "1"),
+                ("RIPR_TEST_BINARY", FILE),
+                ("RIPR_PACKED_CLI_SHA256", DIGEST_ONE),
+            ],
+            Duration::from_secs(30),
+            "packed analyzer identity",
+        )?;
+        assert!(
+            !output.timed_out && output.status.is_some_and(|s| s.success()),
+            "packed CLI child failed\n{}\n{}",
+            output.stdout,
+            output.stderr
+        );
+        assert!(output.stdout.contains("both consumers refused the file"));
         Ok(())
     }
 
