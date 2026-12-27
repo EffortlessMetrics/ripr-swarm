@@ -152,12 +152,73 @@ fn a_method_of_an_object_made_around_the_tests_counts() -> Result<(), String> {
             "it(\"a\", () => { expect(persist(1)).toBe(2); });",
             &unknown,
         ),
+        (
+            "made-destructured",
+            "const setup = () => { const s = new Service(); return { s }; };\n",
+            "it(\"a\", () => { const { s } = setup(); expect(s.persist(1)).toBe(2); });",
+            &unknown,
+        ),
+        (
+            "made-asked-for",
+            "let s: Service;\nbeforeEach(async () => { const m = await Test.create({ providers: [Service] }).compile(); s = m.get(Service); });\n",
+            called,
+            &unknown,
+        ),
+        (
+            "made-inline",
+            "",
+            "it(\"a\", () => { expect(inject(Service).persist(1)).toBe(2); });",
+            &unknown,
+        ),
+        (
+            "made-context",
+            "beforeEach(function () { this.s = new Service(); });\n",
+            "it(\"a\", function () { expect(this.s.persist(1)).toBe(2); });",
+            &unknown,
+        ),
+        (
+            "made-rows",
+            "",
+            "it.each([[\"a\", api]])(\"%s\", (_, it) => { expect(it.persist(1)).toBe(2); });",
+            &unknown,
+        ),
         ("made-other", hook, plain, &gap),
+        // The method of another object.
+        (
+            "made-mock",
+            "let s: Service;\nconst repo = { persist: vi.fn() };\nbeforeEach(() => { repo.persist.mockReturnValue(1); s = new Service(repo); });\n",
+            "it(\"a\", () => { expect(s.plain(1)).toBe(1); expect(repo.persist).toHaveBeenCalledWith(1); });",
+            &gap,
+        ),
+        (
+            "made-stand-in",
+            "let s: any;\nbeforeEach(() => { s = m.get(Service); });\n",
+            "it(\"a\", () => { go(); expect(s.persist).toHaveBeenCalled(); expect(vi.mocked(s.persist)).toHaveBeenCalledTimes(1); });",
+            &gap,
+        ),
+        (
+            "made-replaced",
+            hook,
+            "it(\"a\", () => { s.persist = vi.fn(() => 2); expect(s.persist(1)).toBe(2); });",
+            &gap,
+        ),
+        (
+            "made-other-suite",
+            "describe(\"s\", () => { let s: Service; beforeEach(() => { s = new Service(); }); it(\"a\", () => { expect(s.plain(1)).toBe(1); }); });\n",
+            "describe(\"o\", () => { let s: Other; beforeEach(() => { s = new Other(); }); it(\"a\", () => { expect(s.persist(1)).toBe(1); }); });",
+            &gap,
+        ),
+        (
+            "made-result",
+            hook,
+            "it(\"a\", async () => { const seen = await s.plain(1); expect(seen.persist(1)).toBe(1); });",
+            &gap,
+        ),
         ("made-skipped", hook, &skipped, &gap),
         ("made-looked", hook, &looked, &gap),
     ] {
         let test = format!(
-            "import {{ beforeEach, expect, it }} from \"vitest\";\nimport {{ Service, api }} from \"../src/persist\";\n{around}{tests}\n"
+            "import {{ beforeEach, describe, expect, it, vi }} from \"vitest\";\nimport {{ Service, api }} from \"../src/persist\";\n{around}{tests}\n"
         );
         let files = [
             ("src/width.ts", CHANGED),

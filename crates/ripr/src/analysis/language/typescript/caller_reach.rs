@@ -53,6 +53,8 @@ pub(crate) struct CallerReach {
 #[derive(Clone, Debug, Default)]
 struct ModuleNames {
     declarations: Vec<Declared>,
+    /// What is made from each name.
+    links: OnceCell<BTreeMap<String, Vec<(String, bool)>>>,
     /// What the other top-level statements use: `describe(..)` in a test file.
     loose: Uses,
     imports: Vec<Imported>,
@@ -129,11 +131,33 @@ struct Uses {
     in_throw: bool,
     /// Reading a function that is handed to a call.
     handed: bool,
+    /// Members by name, and the object each is taken from.
+    takes: BTreeMap<String, BTreeSet<Take>>,
+    /// Names, and those that the value of each is made from.
+    made: Vec<(String, BTreeMap<String, bool>)>,
+    /// What the pattern being read takes apart.
+    source: Option<(String, Vec<String>)>,
+    /// Those of `bound` that get their value from a caller or a loop.
+    unknown: BTreeSet<String>,
+    /// The names handed to the method call being read.
+    given: Vec<String>,
     /// Names the tests spy on; `*` for one that is computed.
     spied: BTreeSet<String>,
     /// The tests in it. What they use is not in the sets above.
     tests: Vec<TestUses>,
 }
+
+/// `root.member`, `root.a.b(via).member` or `root.member(given)`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Take {
+    root: String,
+    via: Vec<String>,
+    given: Vec<String>,
+    run: bool,
+}
+
+/// The root of a parameter or loop variable, whose value is not known here.
+const UNKNOWN: &str = "?";
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Use {
@@ -868,7 +892,8 @@ fn declarations_using(
                 name: declared.name.clone(),
                 function: match &member {
                     Some(member) => declared.is_function(member, used.function),
-                    None => declared.function,
+                    // One taken out of an object is what it is there.
+                    None => declared.function || declared.is_function("", used.function),
                 },
                 member,
                 owner: false,
@@ -945,34 +970,62 @@ impl ModuleNames {
         named.next().is_some_and(|it| it.throws) && named.next().is_none()
     }
 
-    /// Whether the tests here use one of `locals`, and `member` of it, where a
-    /// change could be noticed: in code around the tests, or in a test that
-    /// takes the member from what that code makes (`s = new Service()`) and
-    /// asserts. What only leads to a `throw` takes a test that looks for an
-    /// error. A helper may do either: any other than `locals`, or one of them
-    /// that this file declares and that says so.
+    /// The names whose value is made from one of `locals`: `s` after
+    /// `s = new Service()`. What a method of such a value returns is not.
+    fn made_from(&self, locals: &[String], around: bool) -> BTreeSet<&str> {
+        let links = self.links.get_or_init(|| {
+            let mut links: BTreeMap<String, Vec<(String, bool)>> = BTreeMap::new();
+            for (name, from) in self.all_uses().flat_map(|uses| &uses.made) {
+                for (from, itself) in from {
+                    let made = links.entry(from.clone()).or_default();
+                    made.push((name.clone(), *itself));
+                }
+            }
+            links
+        });
+        let mut open: Vec<&str> = locals.iter().map(String::as_str).collect();
+        open.extend(around.then_some(UNKNOWN));
+        let direct = open.len();
+        let mut found = BTreeSet::new();
+        let mut at = 0;
+        while let Some(name) = open.get(at) {
+            for (made, itself) in links.get(*name).into_iter().flatten() {
+                if (*itself || at < direct) && found.insert(made.as_str()) {
+                    open.push(made);
+                }
+            }
+            at += 1;
+        }
+        found
+    }
+
+    /// Whether the tests here use one of `locals`, and `member` of it or of
+    /// what is made from it, where a change could be noticed: in code around
+    /// the tests, or in a test that asserts. What only leads to a `throw`
+    /// takes a test that looks for an error. A helper may do either: any
+    /// other than `locals`, or one of them that this file declares and that
+    /// says so.
     fn tests_use(&self, locals: &[String], member: Option<&str>, place: &Place) -> bool {
         let names = |uses: &Uses| uses.has(locals, None, place.function);
-        // `const s = new Service()` or `const make = () => new Service()`.
-        // A table of such objects (`{ js, node }`) does not say which one runs.
-        let made: Vec<&Declared> = match member {
-            Some(_) => self
-                .declarations
-                .iter()
-                .filter(|it| names(&it.uses))
-                .collect(),
-            None => Vec::new(),
+        let around = names(&self.loose);
+        let made = match member {
+            Some(_) => self.made_from(locals, around),
+            None => BTreeSet::new(),
         };
-        let uses_made = |uses: &Uses, it: &Declared| uses.names.contains_key(&it.name);
-        let around = member.is_some()
-            && (names(&self.loose)
-                || made
-                    .iter()
-                    .any(|it| it.function && uses_made(&self.loose, it)));
         let has = |uses: &Uses| {
-            uses.has(locals, member, place.function)
-                || uses.has_member(member, place.function)
-                    && (around || made.iter().any(|it| uses_made(uses, it)))
+            let Some(member) = member else {
+                return names(uses);
+            };
+            uses.takes.get(member).into_iter().flatten().any(|take| {
+                let is_local = |name: &String| locals.contains(name);
+                (take.run || !place.function)
+                    && (is_local(&take.root)
+                        // `module.get(Service)` takes no `get` of the service.
+                        || !take.given.iter().any(is_local)
+                            && (made.contains(take.root.as_str())
+                                || take.via.iter().any(is_local)
+                                || take.root == UNKNOWN && (around || names(uses))))
+            })
         };
         has(&self.loose)
             || self.loose.tests.iter().any(|test| {
@@ -1101,6 +1154,9 @@ impl ModuleNames {
                         self.require(&declarator.id, source);
                         continue;
                     }
+                    let names = declarator.id.get_binding_identifiers();
+                    let names = names.iter().map(|name| name.name.to_string());
+                    self.loose.makes(names, init);
                     for name in declarator.id.get_binding_identifiers() {
                         self.declarations
                             .push(declared_value(name.name.to_string(), init));
@@ -1116,6 +1172,7 @@ impl ModuleNames {
                                     .rfind(|it| *it.name == *local.name)
                             {
                                 declared.uses.property(&key, true);
+                                declared.functions.insert(String::new(), false);
                             }
                         }
                     }
@@ -1123,6 +1180,9 @@ impl ModuleNames {
             }
             Declaration::FunctionDeclaration(function) => {
                 if let Some(id) = &function.id {
+                    let mut from = Made::default();
+                    from.visit_function(function, ScopeFlags::empty());
+                    self.loose.made.push((id.name.to_string(), from.0));
                     self.declarations.push(Declared {
                         name: id.name.to_string(),
                         uses: uses_of(|uses| {
@@ -1410,6 +1470,10 @@ impl Uses {
             *self.properties.entry(name).or_default() |= run;
         }
         self.this.extend(other.this);
+        for (name, more) in other.takes {
+            self.takes.entry(name).or_default().extend(more);
+        }
+        self.made.extend(other.made);
         self.tests.extend(other.tests);
         self.spied.extend(other.spied);
     }
@@ -1445,15 +1509,78 @@ impl Uses {
         );
     }
 
-    /// Reads a function or block with names of its own.
-    fn inside(&mut self, read: impl FnOnce(&mut Self)) {
+    /// `member` of `object`.
+    fn take(&mut self, member: &str, (root, via): (String, Vec<String>), run: bool) {
+        self.property(member, run);
+        let given = std::mem::take(&mut self.given);
+        self.takes
+            .entry(member.to_string())
+            .or_default()
+            .insert(Take {
+                root,
+                via,
+                given,
+                run,
+            });
+    }
+
+    /// Notes that `names` get their value from `value`.
+    fn makes(&mut self, names: impl IntoIterator<Item = String>, value: &Expression<'_>) {
+        let mut from = Made::default();
+        from.visit_expression(value);
+        self.made
+            .extend(names.into_iter().map(|name| (name, from.0.clone())));
+    }
+
+    /// Gives the names bound in the scope at `at` a name of their own, so that
+    /// `s` of one suite is not `s` of another.
+    fn close(&mut self, bound: &BTreeSet<String>, unknown: &BTreeSet<String>, at: u32) {
+        let own = |name: &mut String| {
+            if unknown.contains(name) {
+                *name = UNKNOWN.to_string();
+            } else if bound.contains(name) {
+                *name = format!("{name}#{at}");
+            }
+        };
+        for takes in self.takes.values_mut() {
+            *takes = std::mem::take(takes)
+                .into_iter()
+                .map(|mut take| {
+                    let names = take.via.iter_mut().chain(&mut take.given);
+                    names.chain([&mut take.root]).for_each(own);
+                    take
+                })
+                .collect();
+        }
+        for (name, from) in &mut self.made {
+            own(name);
+            if from.keys().any(|name| bound.contains(name)) {
+                let renamed = std::mem::take(from).into_iter().map(|(mut name, itself)| {
+                    own(&mut name);
+                    (name, itself)
+                });
+                *from = renamed.collect();
+            }
+        }
+    }
+
+    /// Reads a function or block at `at` with names of its own.
+    fn inside(&mut self, at: u32, read: impl FnOnce(&mut Self)) {
         let mut inner = Self {
             in_throw: self.in_throw,
             handed: self.handed,
             ..Self::default()
         };
         read(&mut inner);
-        for name in std::mem::take(&mut inner.bound) {
+        let bound = std::mem::take(&mut inner.bound);
+        if !bound.is_empty() {
+            let unknown = std::mem::take(&mut inner.unknown);
+            inner.close(&bound, &unknown, at);
+            for test in &mut inner.tests {
+                test.uses.close(&bound, &unknown, at);
+            }
+        }
+        for name in bound {
             inner.names.remove(&name);
             for test in &mut inner.tests {
                 // One that the test calls may be a helper.
@@ -1499,7 +1626,7 @@ impl Uses {
     fn look(&mut self, (name, member): (&str, Option<&str>), whole: bool) {
         self.name(name, whole && member.is_none(), false);
         if let Some(member) = member {
-            self.property(member, false);
+            self.take(member, (name.to_string(), Vec::new()), false);
         }
     }
 
@@ -1513,7 +1640,10 @@ impl Uses {
     ) -> bool {
         let (whole, arguments) = match names {
             [matcher, between @ .., "expect"]
-                if LOOKS.contains(matcher) && between.iter().all(|name| LINKS.contains(name)) =>
+                if (LOOKS.contains(matcher)
+                    || matcher.starts_with("toHaveBeen")
+                    || matcher.starts_with("toBeCalled"))
+                    && between.iter().all(|name| LINKS.contains(name)) =>
             {
                 // `toEqual([2])` reads a value, `toBeDefined()` hardly.
                 let reads = matches!(
@@ -1530,7 +1660,8 @@ impl Uses {
                 "ok" | "isOk" | "exists" | "isDefined" | "isFunction",
                 "assert",
             ]
-            | ["assert"] => (false, Some(call.arguments.as_slice())),
+            | ["assert"]
+            | ["mocked", ..] => (false, Some(call.arguments.as_slice())),
             _ => return false,
         };
         let Some([first, rest @ ..]) = arguments else {
@@ -1556,15 +1687,96 @@ impl Uses {
             let used = self.names.get(local);
             used.is_some_and(|used| used.run || !function)
         };
-        locals.iter().any(named) && self.has_member(member, function)
+        locals.iter().any(named)
+            && member.is_none_or(|member| {
+                let read = self.properties.get(member);
+                read.is_some_and(|run| *run || !function)
+            })
+    }
+}
+
+/// The names a value is made from, and whether other than as the object of a
+/// method call. An object handed to a call says little: `{ providers: [S] }`.
+#[derive(Default)]
+struct Made(BTreeMap<String, bool>);
+
+impl Made {
+    fn arguments(&mut self, arguments: &[Argument<'_>]) {
+        for argument in arguments {
+            if !matches!(
+                argument,
+                Argument::ObjectExpression(_) | Argument::ArrayExpression(_)
+            ) {
+                self.visit_argument(argument);
+            }
+        }
+    }
+}
+
+impl<'a> Visit<'a> for Made {
+    fn visit_identifier_reference(&mut self, name: &IdentifierReference<'a>) {
+        self.0.insert(name.name.to_string(), true);
     }
 
-    fn has_member(&self, member: Option<&str>, function: bool) -> bool {
-        member.is_none_or(|member| {
-            let read = self.properties.get(member);
-            read.is_some_and(|run| *run || !function)
-        })
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        match callee_chain(&call.callee) {
+            Some((names, _)) if names.first().is_some_and(|name| STUBS.contains(name)) => return,
+            Some((names, _)) if names.len() > 1 => {
+                let root = names.last().map(ToString::to_string);
+                self.0.entry(root.unwrap_or_default()).or_default();
+            }
+            _ => self.visit_expression(&call.callee),
+        }
+        self.arguments(&call.arguments);
     }
+
+    fn visit_new_expression(&mut self, new: &NewExpression<'a>) {
+        self.visit_expression(&new.callee);
+        self.arguments(&new.arguments);
+    }
+
+    fn visit_ts_type(&mut self, _: &TSType<'a>) {}
+}
+
+/// Calls that make a stand-in for the class they are handed.
+const STUBS: [&str; 4] = ["createMockInstance", "createStubInstance", "mock", "mocked"];
+
+fn names_in(arguments: &[Argument<'_>]) -> Vec<String> {
+    let name = |argument: &Argument<'_>| match argument {
+        Argument::Identifier(name) => Some(name.name.to_string()),
+        _ => None,
+    };
+    arguments.iter().filter_map(name).collect()
+}
+
+/// The name at the root of `root.a(via).b`: `this`, nothing for a literal.
+fn root_of(object: &Expression<'_>) -> (String, Vec<String>) {
+    let mut via = Vec::new();
+    let mut at = object.get_inner_expression();
+    let root = loop {
+        at = match at {
+            Expression::Identifier(name) => break name.name.as_str(),
+            Expression::ThisExpression(_) => break "this",
+            Expression::AwaitExpression(wait) => wait.argument.get_inner_expression(),
+            Expression::CallExpression(call) => {
+                via.extend(names_in(&call.arguments));
+                call.callee.get_inner_expression()
+            }
+            Expression::NewExpression(new) => {
+                via.extend(names_in(&new.arguments));
+                new.callee.get_inner_expression()
+            }
+            Expression::ArrayExpression(_)
+            | Expression::RegExpLiteral(_)
+            | Expression::StringLiteral(_)
+            | Expression::TemplateLiteral(_) => break "",
+            other => match other.as_member_expression() {
+                Some(member) => member.object().get_inner_expression(),
+                None => break UNKNOWN,
+            },
+        };
+    };
+    (root.to_string(), via)
 }
 
 /// `f`, `!!f`, `typeof f` or `api.f`.
@@ -1784,6 +1996,27 @@ impl<'a> Visit<'a> for Uses {
     /// `seen = persist(1)`: a later test may read it.
     fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
         walk::walk_assignment_expression(self, assignment);
+        let set = uses_of(|uses| uses.visit_assignment_target(&assignment.left));
+        let mut names: Vec<String> = set.names.into_keys().collect();
+        if !set.this.is_empty() {
+            names.push("this".to_string());
+        }
+        self.makes(names, &assignment.right);
+        // `service.save = vi.fn()`
+        let stands_in = match assignment.right.get_inner_expression() {
+            Expression::CallExpression(call) => {
+                callee_chain(&call.callee).is_some_and(|(names, _)| {
+                    matches!(names.last(), Some(&"jest" | &"mock" | &"sinon" | &"vi"))
+                })
+            }
+            value => is_function(value),
+        };
+        if stands_in
+            && let Some(target) = assignment.left.as_member_expression()
+            && let Some(name) = target.static_property_name()
+        {
+            self.spied.insert(name.to_string());
+        }
         if let AssignmentTarget::AssignmentTargetIdentifier(name) = &assignment.left {
             self.note(name.name.as_str(), CALLED);
         }
@@ -1822,7 +2055,9 @@ impl<'a> Visit<'a> for Uses {
             self.property("catch", true);
         }
         if let (
-            ["spyOn" | "replaceProperty" | "stub", ..] | ["method", "mock", ..],
+            ["spyOn" | "replaceProperty" | "stub", ..]
+            | ["method", "mock", ..]
+            | ["replace", "sinon"],
             [_, name, ..],
         ) = (names.as_slice(), call.arguments.as_slice())
         {
@@ -1837,6 +2072,9 @@ impl<'a> Visit<'a> for Uses {
         {
             self.name(name.name.as_str(), false, true);
             return;
+        }
+        if names.len() > 1 {
+            self.given = names_in(&call.arguments);
         }
         walk::walk_call_expression(self, call);
     }
@@ -1863,16 +2101,54 @@ impl<'a> Visit<'a> for Uses {
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
         if let Some(name) = function.id.as_ref().filter(|_| function.is_declaration()) {
             self.bound.insert(name.name.to_string());
+            let mut from = Made::default();
+            walk::walk_function(&mut from, function, flags);
+            self.made.push((name.name.to_string(), from.0));
         }
-        self.inside(|uses| walk::walk_function(uses, function, flags));
+        self.inside(function.span.start, |uses| {
+            walk::walk_function(uses, function, flags);
+        });
     }
 
     fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
-        self.inside(|uses| walk::walk_arrow_function_expression(uses, arrow));
+        self.inside(arrow.span.start, |uses| {
+            walk::walk_arrow_function_expression(uses, arrow);
+        });
     }
 
     fn visit_block_statement(&mut self, block: &BlockStatement<'a>) {
-        self.inside(|uses| walk::walk_block_statement(uses, block));
+        self.inside(block.span.start, |uses| {
+            walk::walk_block_statement(uses, block);
+        });
+    }
+
+    fn visit_for_of_statement(&mut self, each: &ForOfStatement<'a>) {
+        self.inside(each.span.start, |uses| {
+            uses.visit_for_statement_left(&each.left);
+            uses.unknown = uses.bound.clone();
+            uses.visit_expression(&each.right);
+            uses.visit_statement(&each.body);
+        });
+    }
+
+    fn visit_formal_parameters(&mut self, parameters: &FormalParameters<'a>) {
+        walk::walk_formal_parameters(self, parameters);
+        for parameter in &parameters.items {
+            let names = parameter.pattern.get_binding_identifiers();
+            let names = names.iter().map(|name| name.name.to_string());
+            self.unknown.extend(names);
+        }
+    }
+
+    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+        if let Some(value) = &declarator.init {
+            self.visit_expression(value);
+            let names = declarator.id.get_binding_identifiers();
+            self.makes(names.iter().map(|name| name.name.to_string()), value);
+            self.source = Some(root_of(value));
+        }
+        self.visit_binding_pattern(&declarator.id);
+        self.source = None;
     }
 
     fn visit_binding_identifier(&mut self, name: &BindingIdentifier<'a>) {
@@ -1894,8 +2170,15 @@ impl<'a> Visit<'a> for Uses {
             self.look(target, false);
             return;
         }
+        // `repo.save.mockReturnValue(1)`, `repo.save.mock.calls`.
+        if property.is_some_and(|name| name.starts_with("mock"))
+            && let Some((name, Some(method))) = looked(member.object())
+        {
+            self.look((name, Some(method)), false);
+            return;
+        }
         if let Some(name) = property {
-            self.property(name, true);
+            self.take(name, root_of(member.object()), true);
             if matches!(member.object(), Expression::ThisExpression(_)) {
                 self.this.insert(name.to_string());
             }
@@ -1914,14 +2197,21 @@ impl<'a> Visit<'a> for Uses {
     }
 
     fn visit_jsx_member_expression(&mut self, member: &JSXMemberExpression<'a>) {
-        self.property(member.property.name.as_str(), true);
+        let root = member.get_identifier().map(|name| name.name.to_string());
+        let root = (root.unwrap_or_default(), Vec::new());
+        self.take(member.property.name.as_str(), root, true);
         walk::walk_jsx_member_expression(self, member);
     }
 
     /// `const { a } = utils` reads `a`.
     fn visit_binding_property(&mut self, property: &BindingProperty<'a>) {
         if let Some(name) = property.key.static_name() {
-            self.property(&name, true);
+            let root = self.source.clone();
+            self.take(
+                &name,
+                root.unwrap_or((UNKNOWN.to_string(), Vec::new())),
+                true,
+            );
         }
         walk::walk_binding_property(self, property);
     }
