@@ -5002,6 +5002,7 @@ fn analyze_related_assertions(
             .map(|(qualifier, variant)| (qualifier.as_str(), variant.as_str())),
         removed_variant_exit_payload: removed_variant_exit_payload.as_deref(),
         removed_variant_selected: false,
+        owner_is_free_function: return_admission.owner_is_free_function,
     };
     let confirm_required = needs_token_confirmation(&probe.family);
     let predicate_family = matches!(probe.family, ProbeFamily::Predicate);
@@ -7157,6 +7158,10 @@ struct RevealMatchContext<'a> {
     /// #12110: the current assertion is an exact pin of the removed variant
     /// on an owner call whose input selects the changed arm.
     removed_variant_selected: bool,
+    /// #17998 / #21945: whether the probe owner is a module-level free
+    /// function. Method owners refuse token confirmation from their own name
+    /// on the asserted `.owner(` call.
+    owner_is_free_function: bool,
 }
 
 /// The field a `field_construction` expression assigns: the identifier
@@ -7339,6 +7344,7 @@ mod cap_contract;
 
 mod bound_wrapped_operand;
 mod helper_literal_argument;
+mod owner_call_name;
 mod twin_resolve;
 mod use_tree;
 
@@ -8388,6 +8394,7 @@ fn assertion_matches_probe_detail_with_literals(
         removed_variant_exit: _,
         removed_variant_exit_payload: _,
         removed_variant_selected,
+        ..
     } = *context;
     // #4748: use the same operand boundary as extraction, including token and
     // exact-variant matching. A genuine error oracle cannot borrow its changed
@@ -8403,9 +8410,15 @@ fn assertion_matches_probe_detail_with_literals(
     });
     let assertion = scoped_assertion.as_ref().unwrap_or(assertion);
     let assertion_floats = std::cell::OnceCell::new();
+    let names_probe_token = |text: &str, token: &str, floats: &std::cell::OnceCell<_>| {
+        names_token(text, token, floats, changed_floats)
+            && (owner_callee != Some(token)
+                || context.owner_is_free_function
+                || owner_call_name::method_owner_name_confirms_probe(text, token))
+    };
     let token_match = probe_tokens
         .iter()
-        .any(|token| names_token(&assertion.text, token, &assertion_floats, changed_floats));
+        .any(|token| names_probe_token(&assertion.text, token, &assertion_floats));
     // #5830: the subset of `token_match` that can confirm observation. An
     // owner-scoped token counts only when the assertion is bound to the
     // owner's result: it calls the owner, or names a test `let` bound from
@@ -8419,12 +8432,7 @@ fn assertion_matches_probe_detail_with_literals(
     let confirmation_floats = std::cell::OnceCell::new();
     let confirming_token_match = probe_tokens.iter().any(|token| {
         !(proximity_token_withheld && super::argument_fold::is_const_like(token))
-            && names_token(
-                confirmation_text,
-                token,
-                &confirmation_floats,
-                changed_floats,
-            )
+            && names_probe_token(confirmation_text, token, &confirmation_floats)
             && (owner_bound || !owner_scoped_tokens.contains(token))
             && (!operand_literal_tokens.contains(token)
                 || owner_callee.is_some_and(|owner| {
@@ -8759,6 +8767,7 @@ fn assertion_matches_probe_detail(
             removed_variant_exit: None,
             removed_variant_exit_payload: None,
             removed_variant_selected: false,
+            owner_is_free_function: false,
         },
         assertion,
         assertion_count,
