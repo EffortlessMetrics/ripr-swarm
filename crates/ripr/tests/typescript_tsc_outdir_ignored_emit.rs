@@ -155,6 +155,27 @@ fn an_ignored_emitted_out_dir_file_relates_the_test_to_its_source() -> Result<()
     Ok(())
 }
 
+/// A directory import of ignored output reads the same with and without a
+/// commit, also when the build wrote a `package.json` there (tshy does).
+#[test]
+fn an_ignored_emitted_directory_with_a_manifest_relates_the_test() -> Result<(), String> {
+    for worktree in [true, false] {
+        let repo = Repo::create(true)?;
+        repo.write("tsconfig.json", &TSCONFIG.replace("./src\"", ".\""))?;
+        repo.write("test/numbers.js", &TEST.replace("/index.js", "/src"))?;
+        repo.write("lib/src/index.js", EMITTED)?;
+        repo.write("lib/src/package.json", "{ \"type\": \"module\" }\n")?;
+        repo.git(&["commit", "-q", "--no-gpg-sign", "-am", "directory import"])?;
+        let (classification, tests) = repo.check_change(worktree)?;
+        assert_eq!(
+            tests,
+            ["numbers returns 0 as +0"],
+            "worktree={worktree} {classification}"
+        );
+    }
+    Ok(())
+}
+
 /// A committed `lib/index.js` may be hand-written JavaScript, not `tsc`
 /// output: it keeps the lexical module, and the source edit relates no test.
 #[test]

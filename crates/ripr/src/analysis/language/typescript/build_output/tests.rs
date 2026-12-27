@@ -187,6 +187,10 @@ fn a_layout_holds_while_the_build_runs_tsc() -> Result<(), String> {
         (plain, r#""build":"tsc && vite build web""#),
         (plain, r#""test":"tsc && node --test","dev":"vite""#),
         (INFERRED, r#""test":"tsc && node --test","dev":"vite""#),
+        (
+            INFERRED,
+            r#""test":"tsc && node --test","serve":"webpack serve""#,
+        ),
         (no_emit, r#""build":"tsc --noEmit false""#),
     ] {
         let package = format!(r#"{{"scripts":{{{scripts}}}}}"#);

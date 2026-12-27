@@ -535,8 +535,15 @@ fn build_step(words: &[&str], scripts: &Scripts) -> BuildStep {
     if scripts.contains_key(tool) && runs_scripts(words) {
         return BuildStep::Nothing;
     }
-    // Without `build`, Vite is a development server and writes no output.
-    if tool == "vite" && !words.contains(&"build") {
+    // A development server writes no output.
+    let serves = match tool {
+        "vite" => !words.contains(&"build"),
+        "webpack" | "rspack" => words[at + 1..]
+            .iter()
+            .any(|word| matches!(*word, "serve" | "server" | "dev" | "s")),
+        _ => false,
+    };
+    if serves {
         return BuildStep::Nothing;
     }
     if !matches!(tool, "tsc" | "tsgo") {

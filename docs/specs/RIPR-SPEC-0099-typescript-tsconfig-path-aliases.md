@@ -448,7 +448,8 @@ import that no source file answers names the directory's `index`.
   runs by name, does not run `tsc` on this config. Without a `build` script
   every script is read, and one that builds with another tool or project file
   refuses the mapping unless another build script (`compile`, `prepack` and
-  the like) runs `tsc` on this config.
+  the like) runs `tsc` on this config. A development server (`vite`,
+  `webpack serve`) writes no output and does not count.
 - tshy (`package.json` has a `tshy` object). `dist/esm/<p>` and
   `dist/commonjs/<p>`, each optionally below a configured dialect directory,
   come from `src/<p>`. An import whose source has an override for that build
