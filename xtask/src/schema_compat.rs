@@ -23,7 +23,6 @@ const ANNOTATIONS: &[&str] = &[
     "examples",
     "default",
     "deprecated",
-    "$schema",
     "readOnly",
     "writeOnly",
 ];
@@ -143,31 +142,97 @@ fn type_set(value: &Value) -> BTreeSet<String> {
     }
 }
 
-/// Copy of `value` with annotation keywords removed at every depth, so
-/// verbatim comparisons ignore wording-only edits.
+/// Keywords whose values are one schema. Draft-07 array-form `items` is
+/// handled by the array recursion in `strip_annotations`.
+const SCHEMA_VALUE_KEYWORDS: &[&str] = &[
+    "items",
+    "additionalItems",
+    "contains",
+    "additionalProperties",
+    "unevaluatedItems",
+    "unevaluatedProperties",
+    "propertyNames",
+    "if",
+    "then",
+    "else",
+    "not",
+    "contentSchema",
+];
+
+/// Keywords whose values are arrays of schemas.
+const SCHEMA_LIST_KEYWORDS: &[&str] = &["allOf", "anyOf", "oneOf", "prefixItems"];
+
+/// Keywords whose values are maps from property, pattern or definition names
+/// to schemas. The map keys are data names, never annotation keywords.
+const SCHEMA_MAP_KEYWORDS: &[&str] = &[
+    "$defs",
+    "definitions",
+    "properties",
+    "patternProperties",
+    "dependentSchemas",
+];
+
+fn strip_schema_map_annotations(value: &Value) -> Value {
+    let Some(names) = value.as_object() else {
+        return value.clone();
+    };
+    Value::Object(
+        names
+            .iter()
+            .map(|(name, schema)| (name.clone(), strip_annotations(schema)))
+            .collect(),
+    )
+}
+
+/// Strip annotations in one keyword value while carrying the parent keyword's
+/// context. `dependencies` is a property-name map whose array values are
+/// property-name data and whose object or boolean values are schemas;
+/// `dependentRequired` is property-name data throughout.
+fn strip_keyword_annotations(key: &str, value: &Value) -> Value {
+    match key {
+        // `const` and `enum` hold instance data, not nested schemas: an
+        // object value's `description` key is data.
+        "const" | "enum" => value.clone(),
+        "dependencies" => {
+            let Some(names) = value.as_object() else {
+                return value.clone();
+            };
+            Value::Object(
+                names
+                    .iter()
+                    .map(|(name, dependency)| {
+                        let dependency = if dependency.is_array() {
+                            dependency.clone()
+                        } else {
+                            strip_annotations(dependency)
+                        };
+                        (name.clone(), dependency)
+                    })
+                    .collect(),
+            )
+        }
+        "dependentRequired" => value.clone(),
+        key if SCHEMA_MAP_KEYWORDS.contains(&key) => strip_schema_map_annotations(value),
+        key if SCHEMA_VALUE_KEYWORDS.contains(&key) || SCHEMA_LIST_KEYWORDS.contains(&key) => {
+            strip_annotations(value)
+        }
+        // Unknown keyword values are opaque data: because their schema
+        // positions cannot be known, object keys inside them cannot be
+        // proved to be annotations. Compare them exactly instead.
+        _ => value.clone(),
+    }
+}
+
+/// Copy of `value` with annotation keywords removed at every recognized
+/// schema depth, so verbatim comparisons ignore wording-only edits. Keys of
+/// property, pattern and definition-name maps are data names, not keywords:
+/// a property called `description` keeps its constraints.
 fn strip_annotations(value: &Value) -> Value {
-    // Keys of `properties`-style maps are data names, not keywords: a
-    // property called `description` keeps its constraints.
-    const NAME_MAPS: &[&str] = &["properties", "patternProperties", "$defs", "definitions"];
     match value {
         Value::Object(map) => Value::Object(
             map.iter()
                 .filter(|(key, _)| !ANNOTATIONS.contains(&key.as_str()))
-                .map(|(key, value)| {
-                    let value = match value {
-                        // `const` and `enum` hold instance data, not nested
-                        // schemas: an object value's `description` key is data.
-                        payload if matches!(key.as_str(), "const" | "enum") => payload.clone(),
-                        Value::Object(names) if NAME_MAPS.contains(&key.as_str()) => Value::Object(
-                            names
-                                .iter()
-                                .map(|(name, schema)| (name.clone(), strip_annotations(schema)))
-                                .collect(),
-                        ),
-                        other => strip_annotations(other),
-                    };
-                    (key.clone(), value)
-                })
+                .map(|(key, value)| (key.clone(), strip_keyword_annotations(key, value)))
                 .collect(),
         ),
         Value::Array(items) => Value::Array(items.iter().map(strip_annotations).collect()),
@@ -202,26 +267,10 @@ fn contains_reference(schema: &Value) -> bool {
     object.iter().any(|(key, value)| match key.as_str() {
         // Draft-07 `dependencies` values are either arrays of property names
         // (instance data) or schemas. `contains_reference` ignores the arrays.
-        "$defs" | "definitions" | "properties" | "patternProperties" | "dependentSchemas"
-        | "dependencies" => value
+        key if SCHEMA_MAP_KEYWORDS.contains(&key) || key == "dependencies" => value
             .as_object()
             .is_some_and(|children| children.values().any(contains_reference)),
-        "items"
-        | "additionalItems"
-        | "contains"
-        | "additionalProperties"
-        | "unevaluatedItems"
-        | "unevaluatedProperties"
-        | "propertyNames"
-        | "if"
-        | "then"
-        | "else"
-        | "not"
-        | "contentSchema"
-        | "allOf"
-        | "anyOf"
-        | "oneOf"
-        | "prefixItems" => {
+        key if SCHEMA_VALUE_KEYWORDS.contains(&key) || SCHEMA_LIST_KEYWORDS.contains(&key) => {
             contains_reference(value)
                 || value
                     .as_array()
@@ -990,7 +1039,11 @@ fn compare_in_context(
         if HANDLED.contains(&key.as_str()) || ANNOTATIONS.contains(&key.as_str()) {
             continue;
         }
-        if new.get(key).map(strip_annotations) != Some(strip_annotations(old_value)) {
+        if new
+            .get(key)
+            .map(|new_value| strip_keyword_annotations(key, new_value))
+            != Some(strip_keyword_annotations(key, old_value))
+        {
             out.push(format!("{path}: `{key}` changed or removed"));
         }
     }
@@ -1280,6 +1333,136 @@ mod tests {
         Ok(())
     }
 
+    /// Property, pattern and definition names are data even when the name is
+    /// itself an annotation keyword. This inventories every draft-07/2020-12
+    /// keyword whose object keys are such names so annotation stripping cannot
+    /// erase a schema position or dependency before comparison.
+    #[test]
+    fn annotation_strip_preserves_data_name_keys() -> Result<(), String> {
+        for keyword in [
+            "$defs",
+            "definitions",
+            "properties",
+            "patternProperties",
+            "dependentSchemas",
+        ] {
+            let schema = json!({keyword: {"description": {"type": "string"}}});
+            let stripped = strip_annotations(&schema);
+            if stripped
+                .get(keyword)
+                .and_then(Value::as_object)
+                .and_then(|names| names.get("description"))
+                != Some(&json!({"type":"string"}))
+            {
+                return Err(format!(
+                    "annotation stripping changed a data-name key under {keyword}: {stripped}"
+                ));
+            }
+        }
+
+        for keyword in ["dependencies", "dependentRequired"] {
+            let schema = json!({keyword: {"description": ["x"]}});
+            let stripped = strip_annotations(&schema);
+            if stripped
+                .get(keyword)
+                .and_then(Value::as_object)
+                .and_then(|names| names.get("description"))
+                != Some(&json!(["x"]))
+            {
+                return Err(format!(
+                    "annotation stripping changed property-name data under {keyword}: {stripped}"
+                ));
+            }
+        }
+
+        let schema = json!({"dependencies": {"description": {"type": "object"}}});
+        let stripped = strip_annotations(&schema);
+        if stripped.pointer("/dependencies/description/type") != Some(&json!("object")) {
+            return Err(format!(
+                "annotation stripping changed a draft-07 dependency schema name: {stripped}"
+            ));
+        }
+
+        // The nested schema's own annotation still is wording, while its
+        // property-name key in the dependency map is data.
+        let schema = json!({"dependentSchemas": {"description": {
+            "description": "wording", "type": "object"
+        }}});
+        let stripped = strip_annotations(&schema);
+        if stripped.pointer("/dependentSchemas/description") != Some(&json!({"type":"object"})) {
+            return Err(format!(
+                "annotation stripping did not distinguish dependency names from annotations: {stripped}"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Changes hidden behind annotation-shaped dependency names are real
+    /// compatibility edits, not wording-only edits.
+    #[test]
+    fn dependency_property_name_edits_are_not_annotation_only() -> Result<(), String> {
+        for (old, new) in [
+            (
+                json!({"dependencies": {"description": {}}}),
+                json!({"dependencies": {"description": {"required": ["x"]}}}),
+            ),
+            (
+                json!({"dependentSchemas": {"description": {}}}),
+                json!({"dependentSchemas": {"description": {"required": ["x"]}}}),
+            ),
+            (
+                json!({"dependentRequired": {"description": ["x"]}}),
+                json!({"dependentRequired": {"description": ["x", "y"]}}),
+            ),
+        ] {
+            if !matches!(assess(&old, &new), Compat::Violations(_)) {
+                return Err(format!(
+                    "dependency property-name narrowing was treated as compatible: {old} -> {new}"
+                ));
+            }
+        }
+
+        // Internal validator control for the 2020-12 form: the instance is
+        // valid before the added dependent requirement and invalid after it.
+        let old = json!({"dependentRequired": {"description": ["x"]}});
+        let new = json!({"dependentRequired": {"description": ["x", "y"]}});
+        let instance = json!({"description": "present", "x": 1});
+        if !validation_errors(&old, &instance).is_empty() {
+            return Err("dependentRequired control instance was not valid before the edit".into());
+        }
+        if validation_errors(&new, &instance).is_empty() {
+            return Err("dependentRequired control instance remained valid after the edit".into());
+        }
+        Ok(())
+    }
+
+    /// `$schema` selects the dialect that gives the other keywords meaning;
+    /// like `$id`, it is an identifier rather than wording-only annotation.
+    #[test]
+    fn schema_dialect_identifier_changes_are_not_annotation_only() {
+        let old = json!({"$schema":"http://json-schema.org/draft-07/schema#"});
+        let new = json!({"$schema":"https://json-schema.org/draft/2020-12/schema"});
+        assert!(
+            matches!(assess(&old, &new), Compat::Violations(_)),
+            "{:?}",
+            assess(&old, &new)
+        );
+    }
+
+    /// Unknown keywords are already fail-closed. Their object keys may be
+    /// extension-defined data names, so annotation stripping must not erase
+    /// them before the verbatim comparison.
+    #[test]
+    fn unknown_keyword_object_keys_are_opaque_data() {
+        let old = json!({"x-extension": {"description": {}}});
+        let new = json!({"x-extension": {"description": {"required": ["x"]}}});
+        assert!(
+            matches!(assess(&old, &new), Compat::Violations(_)),
+            "{:?}",
+            assess(&old, &new)
+        );
+    }
+
     /// A retained arm does not prove a new `anyOf` sibling safe when that
     /// sibling contains a reference: resolution can fail before the retained
     /// arm is reached, so the checker fails closed instead.
@@ -1305,6 +1488,8 @@ mod tests {
             json!({"properties":{"x":{"$ref":"#/$defs/missing"}}}),
             json!({"contentSchema":{"$ref":"#/$defs/missing"}}),
             json!({"dependencies":{"x":{"$ref":"#/$defs/missing"}}}),
+            json!({"dependencies":{"description":{"$ref":"#/$defs/missing"}}}),
+            json!({"dependentSchemas":{"description":{"$ref":"#/$defs/missing"}}}),
         ] {
             let nested = json!({"anyOf":[{"type":"string"},added_arm]});
             if !matches!(assess(&old, &nested), Compat::Violations(_)) {
@@ -1322,6 +1507,9 @@ mod tests {
             json!({"properties":{"$ref":{"type":"string"}}}),
             json!({"dependencies":{"x":["$ref"]}}),
             json!({"dependencies":{"x":false}}),
+            json!({"dependencies":{"description":["$ref"]}}),
+            json!({"dependencies":{"description":false}}),
+            json!({"dependentRequired":{"description":["$ref"]}}),
         ] {
             let candidate = json!({"anyOf":[object.clone(),arm]});
             if !matches!(

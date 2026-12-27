@@ -234,11 +234,13 @@ changed `pattern`, or `uniqueItems`; closing or constraining
 `additionalProperties`, or adding a constrained property to an object that
 accepted extra properties; a changed `const`; fewer `anyOf`/`oneOf`
 alternatives (compared by position, so reordering counts), an added `oneOf`
-alternative (it may overlap an existing one), or more `allOf` conjuncts; a changed, added or removed `$id` (it establishes the base URI for relative references); and any other keyword whose non-annotation content changed.
+alternative (it may overlap an existing one), or more `allOf` conjuncts; a changed, added or removed `$id` (it establishes the base URI for relative references); a changed, added or removed `$schema` dialect identifier; and any other keyword whose non-annotation content changed.
 Widening edits pass (an `anyOf` that keeps the old schema as one alternative is one outside an enclosing `oneOf`; inside `oneOf`, or in a same-document or repository-relative schema reached by reference from one, the gate fails closed on substantive arm edits because the widened arm may overlap a sibling), as does a new property on an object with
 `additionalProperties: false`, `const` widening to an `enum` that contains it,
 a dropped `pattern`, and annotation-only edits (`description`, `title`,
-`examples`, ...) at any depth. A new root `anyOf` also passes when one properties-only alternative
+`examples`, ...) in recognized schema positions at any depth. Unknown keyword
+values are opaque rather than assumed to contain schema annotations. A new
+root `anyOf` also passes when one properties-only alternative
 repeats earlier same-field scalar guards (`type`, `minLength`) and every
 other alternative either repeats those guards or uses the bounded predicate
 accepted by the gate. That predicate supports literal `const` values, string
@@ -250,7 +252,12 @@ fall outside this proof. The ordinary retained-`anyOf` widening proof also
 fails closed when an added sibling contains a schema-position reference, since
 reference resolution can fail before the retained arm is reached; the scan
 includes draft-07 `dependencies` object and boolean schemas while treating
-array dependency lists as instance data. The compatibility tests
+array dependency lists as instance data. Property, pattern and definition
+names in schema and dependency maps (`properties`, `patternProperties`,
+`$defs`, `definitions`, `dependentSchemas`, `dependencies` and
+`dependentRequired`) are data even when spelled like annotation keywords, so
+annotation-only comparison preserves those keys while still stripping wording
+inside their schema values. The compatibility tests
 `added_any_of_preserves_a_repeated_scalar_guard_only` and
 `published_check_root_widening_does_not_admit_overlapping_cache_receipts`
 cover this implication and an enclosing exclusive alternative.
