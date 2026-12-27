@@ -643,6 +643,34 @@ form print the command alone, because `check` does not hold the exact stub
 those commands produce. The line is not shortened, so it stays equal to the
 stub command's own line.
 
+A named input gives the old and the new condition different answers (#21814).
+`check` rebuilds the old function from the diff and reads the condition the
+finding's comparison replaced only when that condition is all that changed in
+the function, token for token:
+
+- the old expression in the same place;
+- `true`/`false` for an operand added to an `&&`/`||` chain;
+- `false` for an added `if`, `else if` or guarded match arm whose branch is
+  new, and `true` when the added condition guards code that ran before. Two
+  guards added together leave it unknown, because the other one still answers;
+- for a changed constant, the consumer's comparison with the old literal,
+  when the consuming function did not change.
+
+Every other constant the function reads must be unchanged as well, through the
+constants and `const fn`s it is made of, its imports and the diff's other files.
+Otherwise the old condition is unknown: a rewrite such as swapped branches or
+a clamp turned into a guard can give the same result at the value the
+conditions alone would suggest.
+
+When the new boundary does not separate the two, the stub takes a value that
+does, and the printed command names the old condition with
+`--was CONDITION`, on the `--at` and `--seam-id` forms, in every listed
+choice and in the JSON `stub_command`. When the boundary does separate them,
+the command stays as it was. A wholly new function keeps its boundary value; a renamed or
+moved one is not new.
+When the diff does not settle the old condition, the line is omitted, because
+the boundary value may pass on both versions.
+
 The check pipeline runs that same `--at` resolver for the selected finding
 before rendering (#5471), with the configuration `ripr agent stub` loads for
 the same root. For a file under the root and a `--kind`, which the printed

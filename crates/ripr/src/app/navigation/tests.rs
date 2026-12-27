@@ -810,7 +810,7 @@ fn finding_navigation_binds_a_relative_root_for_every_drill_in() {
         navigation.explain_command("probe:id"),
         navigation.context_command("probe:id"),
         navigation.list_command(),
-        navigation.stub_command("src/lib.rs", 5, "predicate"),
+        navigation.stub_command("src/lib.rs", 5, "predicate", None),
     ] {
         assert!(
             command.contains(&root_arg),
