@@ -1080,6 +1080,35 @@ fn documentation_tests_stand_on_their_own() -> Outcome<()> {
     Ok(())
 }
 
+/// An example that expects a panic somewhere else in the project does not make
+/// a line that nothing runs look doubtful.
+#[test]
+#[ignore = "needs the llvm-tools component"]
+fn an_expected_panic_elsewhere_hides_no_unrun_line() -> Outcome<()> {
+    let case = Case {
+        name: "elsewhere",
+        manifest: "",
+        same: &[
+            (
+                "src/lib.rs",
+                "/// ```should_panic\n/// shop::stop();\n/// ```\npub fn stop() { panic!() }\npub mod lone;\n",
+            ),
+            ("tests/t.rs", "#[test]\nfn t() {}\n"),
+        ],
+        file: "src/lone.rs",
+        old: "pub fn lone(x: u32) -> u32 {\n    x + 1\n}\n",
+        new: "pub fn lone(x: u32) -> u32 {\n    x + 2\n}\n",
+        mutants: &[],
+    };
+    let (receipt, said) = case.shop()?.measure("first", &["--coverage"])?;
+    assert_eq!(
+        receipt["lines_not_run"][0]["state"], "not_run",
+        "{receipt:#}"
+    );
+    assert!(said.contains("no test runs: src/lone.rs:2-2"), "{said}");
+    Ok(())
+}
+
 #[test]
 fn deleted_files_are_named() -> Outcome<()> {
     let shop = Shop::new("deleted")?;

@@ -488,6 +488,20 @@ pub fn with_alarms(head: &str, lines: &[usize]) -> (String, Vec<usize>) {
     (out, starts.into_iter().map(|(line, _)| line).collect())
 }
 
+/// Examples that expect a panic, turned into ordinary ones.
+pub fn without_should_panic(text: &str) -> String {
+    let fence = |line: &str| line.contains("```") || line.contains("~~~");
+    text.split_inclusive('\n')
+        .map(|line| {
+            if fence(line) {
+                line.replace("should_panic", "rust")
+            } else {
+                line.to_string()
+            }
+        })
+        .collect()
+}
+
 pub const ALARM: &str = "rust-truth ran line ";
 
 /// Blanks comments, strings and character literals, keeping line breaks.

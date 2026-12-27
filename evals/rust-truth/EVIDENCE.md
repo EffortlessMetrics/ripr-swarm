@@ -16,11 +16,11 @@ to them.
 | clap 6575 | 5 | 0 | 0 | 0 | 0 | 4 | 0 | 1 | 3 | 147 |
 | fd 2243 | 5 | 0 | 0 | 0 | 0 | 0 | 5 | 0 | 0 | 143 |
 | http 892 | 42 | 0 | 0 | 0 | 4 | 2 | 31 | 5 | 8 | 184 |
-| indexmap 456 | 22 | 1 | 4 | 0 | 0 | 0 | 17 | 0 | 0 | 49 |
+| indexmap 456 | 22 | 8 | 4 | 4 | 0 | 0 | 6 | 0 | 7 | 49 |
 | jiff 803 | 7 | 0 | 0 | 0 | 0 | 7 | 0 | 0 | 6 | 94 |
 | reqwest 3171 | 14 | 0 | 0 | 0 | 0 | 0 | 6 | 8 | 7 | 168 |
 | toml 1274 | 6 | 0 | 0 | 0 | 0 | 0 | 2 | 4 | 3 | 45 |
-| **Total** | **124** | **2** | **7** | **0** | **5** | **15** | **71** | **24** | **35** | |
+| **Total** | **124** | **9** | **7** | **4** | **5** | **15** | **60** | **24** | **42** | |
 
 Repeats overlap the other columns. syn 2090 is left out: its full test suite did
 not build with the current compiler, and part of a suite proves nothing.

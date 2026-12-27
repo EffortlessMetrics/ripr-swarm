@@ -819,11 +819,14 @@ impl<'a> Session<'a> {
     /// see those tests, so each statement gets an alarm and they run once
     /// more. A block of lines without any alarm stays open, and so does every
     /// line of a file in which an alarm went off or did not compile. An example
-    /// that expects a panic passes when it meets an alarm, so then all stay open.
+    /// that expects a panic passes when it meets an alarm. Such examples run once
+    /// more as ordinary ones: they fail and say why, in the alarm's words or not.
     fn run_by_doctests(&self, asked: &Lines, doc: &BTreeSet<String>) -> Result<Lines, String> {
-        if self.mentions("(```|~~~).*should_panic", &["*.rs", "*.md"])? {
-            return Ok(asked.clone());
-        }
+        let mut find = Command::new("git");
+        find.arg("-C").arg(&self.root).args(["grep", "-lE", "-e"]);
+        find.args(["(```|~~~).*should_panic", "--", "*.rs", "*.md"]);
+        let found = proc::run(&mut find, &self.scratch, Duration::from_secs(60))?;
+        let panicking: Vec<&str> = found.stdout.lines().collect();
         let files: BTreeSet<&String> = asked.iter().map(|(file, _)| file).collect();
         let mut open = Lines::new();
         for file in files {
@@ -837,11 +840,25 @@ impl<'a> Session<'a> {
             let (source, alarmed) = variant::with_alarms(&original, &lines);
             std::fs::write(&path, source).map_err(io(&path))?;
             let results = self.doc_results();
+            let mut heard = false;
+            if !panicking.is_empty() {
+                for name in &panicking {
+                    let path = self.root.join(name);
+                    let text = std::fs::read_to_string(&path).map_err(io(&path))?;
+                    std::fs::write(&path, variant::without_should_panic(&text))
+                        .map_err(io(&path))?;
+                }
+                let run = self.doctests()?;
+                heard = run.timed_out()
+                    || run.stdout.contains(variant::ALARM)
+                    || run.stderr.contains(variant::ALARM);
+            }
             self.reset()?;
             let results = results?;
-            let quiet = doc
-                .iter()
-                .all(|name| results.get(name) == Some(&TestResult::Passed));
+            let quiet = !heard
+                && doc
+                    .iter()
+                    .all(|name| results.get(name) == Some(&TestResult::Passed));
             let unasked = if quiet {
                 crate::coverage::unmarked_blocks(&lines, &alarmed)
             } else {
