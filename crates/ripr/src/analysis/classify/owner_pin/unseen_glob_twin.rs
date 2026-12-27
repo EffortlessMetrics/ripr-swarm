@@ -272,8 +272,8 @@ impl Reading<'_> {
 
     /// Whether `file` spells something that may take the macro name
     /// `called` from the builtin or from the crate's own definition: an
-    /// import or alias of its last segment, a module named like its
-    /// first, or `#[macro_use] extern crate`. A file that cannot be read
+    /// import or alias of its last segment, a module, import or crate alias
+    /// named like its first, or `#[macro_use] extern crate`. A file that cannot be read
     /// may take any name.
     fn file_may_rebind_macro(&self, file: &Path, called: &str) -> bool {
         let known = self.syntax.macro_rebinds.borrow().get(file).cloned();
@@ -293,7 +293,9 @@ impl Reading<'_> {
             .filter(|_| called.contains("::"));
         rebinds.any
             || rebinds.imported.contains(last)
-            || first.is_some_and(|first| rebinds.modules.contains(first))
+            || first.is_some_and(|first| {
+                rebinds.modules.contains(first) || rebinds.imported.contains(first)
+            })
     }
 
     fn macro_table(&self) -> &MacroTable {
@@ -337,6 +339,11 @@ fn macro_rebinds(index: &RustIndex, file: &Path) -> MacroRebinds {
                 .extend(module.name().map(|name| strip_raw(name.text()).to_string()));
         } else if let Some(item) = ast::ExternCrate::cast(node) {
             rebinds.any |= item.syntax().text().to_string().contains("macro_use");
+            rebinds.imported.extend(
+                item.rename()
+                    .and_then(|rename| rename.name())
+                    .map(|name| strip_raw(name.text()).to_string()),
+            );
         }
     }
     rebinds

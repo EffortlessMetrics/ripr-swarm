@@ -979,8 +979,8 @@ wrong credits.
      metavariables, a macro with several arms or several definitions, a
      definition under `cfg`, in a file with an inner `cfg` or outside a
      module's own items, a macro name that the calling file imports,
-     aliases or may take from `#[macro_use] extern crate`, a module
-     named like the call's first segment, a macro of another crate, an
+     aliases or may take from `#[macro_use] extern crate`, a module,
+     import or crate alias named like the call's first segment, a macro of another crate, an
      imported item (`use`) in the pasted text, and every call,
      definition or declaration under `cfg` or `cfg_attr` read as before
      (`an_item_written_beside_a_glob_takes_the_name`).

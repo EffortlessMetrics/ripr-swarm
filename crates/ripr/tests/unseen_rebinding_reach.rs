@@ -881,6 +881,20 @@ fn an_item_written_beside_a_glob_takes_the_name() -> Result<(), String> {
     // The library's macro takes the name `include` inside a pasted file.
     let library =
         format!("#[macro_export]\nmacro_rules! noop {{ ($path:literal) => {{}}; }}\n{LIB}");
+    let shim_library = format!("{library}pub mod shim {{ pub use crate::noop as include; }}\n");
+    let shim_root = with_test("use fx::shim as std;\nuse fx::*;\nstd::include!(\"tw.in\");\n");
+    confirm(
+        "include through an import named like the standard library",
+        true,
+        reading(
+            &[
+                ("src/lib.rs", &shim_library),
+                ("tests/t.rs", &shim_root),
+                ("tests/tw.in", TWIN),
+            ],
+            "src/lib.rs",
+        )?,
+    )?;
     let shimmed = with_test("use fx::*;\nstd::include!(\"shim.in\");\n");
     for (case, wanted, shim) in [
         (
