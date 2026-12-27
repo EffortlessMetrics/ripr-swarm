@@ -893,9 +893,8 @@ fn is_operator_attention_class(class: &str) -> bool {
 
 fn weak_seam_rank(class: &str) -> usize {
     match class {
-        // The order `ripr pilot` uses (RIPR-SPEC-0237, #21212).
-        "ungripped" => 0,
-        "weakly_gripped" => 1,
+        "weakly_gripped" => 0,
+        "ungripped" => 1,
         "reachable_unrevealed" => 2,
         "activation_unknown" => 3,
         "propagation_unknown" => 4,

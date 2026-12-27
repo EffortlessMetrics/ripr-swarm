@@ -344,28 +344,42 @@ pub(crate) fn lead_finding<'a>(
         .map(|(_, finding)| finding)
 }
 
-/// #21212: whether `lead` is an unexplained missing path placed ahead of a gap
-/// that would otherwise have been selected. The run then still holds that gap,
-/// so it stays `top_gap`: a consumer of the canonical next action is not told
-/// that the whole run is limited because of the order of two rows.
-fn leads_ahead_of_a_gap(
+/// #21212: the gap that would lead if `lead` were not an unexplained missing
+/// path. The run still holds that gap, so it stays `top_gap` (a consumer of the
+/// canonical next action is not told that the whole run is limited because of
+/// the order of two rows), and its repair start is still offered.
+fn displaced_gap<'a>(
     lead: &Finding,
-    considered: &[&Finding],
+    considered: &[&'a Finding],
     root: &std::path::Path,
     config: &RiprConfig,
-) -> bool {
+) -> Option<&'a Finding> {
     if !is_unexplained_no_path(lead) {
-        return false;
+        return None;
     }
+    let others: Vec<&'a Finding> = considered
+        .iter()
+        .copied()
+        .filter(|finding| !is_unexplained_no_path(finding))
+        .collect();
     let role_context = triage_role_context(config);
-    let lead_role = file_role_rank(lead, root, &role_context);
-    considered.iter().any(|finding| {
-        finding.is_candidate_actionable()
-            && finding.class != ExposureClass::Exposed
+    lead_finding(&others, root, config).filter(|finding| {
+        finding.class != ExposureClass::Exposed
             && !is_preview_limited(finding)
             && !is_static_limited(finding)
-            && file_role_rank(finding, root, &role_context) == lead_role
+            && file_role_rank(finding, root, &role_context)
+                == file_role_rank(lead, root, &role_context)
     })
+}
+
+/// [`displaced_gap`] for a whole run, so the check pipeline can look up its
+/// repair start when the selected finding has none.
+pub(crate) fn displaced_gap_in<'a>(
+    output: &'a CheckOutput,
+    config: &RiprConfig,
+) -> Option<&'a Finding> {
+    let triage = select_human_triage(output, config);
+    displaced_gap(triage.selected?, &triage.omitted, &output.root, config)
 }
 
 /// #21212: the selected finding is an unexplained missing path in a function
@@ -377,17 +391,23 @@ fn selected_no_path_gap(triage: &HumanTriage<'_>) -> bool {
     })
 }
 
-/// Whether part of this run's analysis failed or timed out, for example on a
-/// test file with a syntax error. A missing path then has an explanation even
-/// though the finding itself names none.
-fn part_of_the_analysis_failed(output: &CheckOutput) -> bool {
+/// Whether the run says it could not read some Rust tests: a changed Rust file
+/// it failed on, or an unchanged test file it could only index lexically. A
+/// missing path then has an explanation even though the finding names none. A
+/// failure in a file of another language explains nothing here.
+fn some_rust_tests_were_not_read(output: &CheckOutput) -> bool {
+    use crate::analysis_outcome::AnalysisLimitationKind::{ProducerFailure, ProducerTimeout};
     output.analysis_outcome.as_ref().is_some_and(|outcome| {
         outcome.limitations.iter().any(|limitation| {
-            matches!(
-                limitation.kind,
-                crate::analysis_outcome::AnalysisLimitationKind::ProducerFailure
-                    | crate::analysis_outcome::AnalysisLimitationKind::ProducerTimeout
-            )
+            let failed = matches!(limitation.kind, ProducerFailure | ProducerTimeout)
+                && limitation
+                    .path
+                    .as_deref()
+                    .is_none_or(|path| path.ends_with(".rs"));
+            failed
+                || limitation.bounded_detail.as_deref().is_some_and(|detail| {
+                    detail.starts_with(crate::analysis::language::RUST_LEXICAL_TEST_INDEX_PARTIAL)
+                })
         })
     })
 }
@@ -424,7 +444,7 @@ pub(crate) fn select_human_triage<'a>(
             } else if finding.class == ExposureClass::Exposed {
                 HumanTriageState::NoActionableGap
             } else if is_static_limited(finding)
-                && !leads_ahead_of_a_gap(finding, &considered, &output.root, config)
+                && displaced_gap(finding, &considered, &output.root, config).is_none()
             {
                 HumanTriageState::StaticLimited
             } else {
@@ -656,9 +676,9 @@ pub(crate) fn render_human_triage(
             UNCONFIRMED_REACH_TOP_GAP_LABEL
         } else if selected_no_path_gap(triage) {
             // #21212: such a line leads because it is the likeliest real gap,
-            // so the words must not call it undecided, unless part of the
-            // analysis failed and the missing path may be lost there.
-            if part_of_the_analysis_failed(output) {
+            // so the words must not call it undecided, unless the run could
+            // not read some Rust tests and the missing path may be there.
+            if some_rust_tests_were_not_read(output) {
                 HumanTriageState::StaticLimited.plain_label()
             } else {
                 NO_PATH_GAP_LABEL
@@ -1147,6 +1167,24 @@ pub(crate) fn render_human_triage(
                     {
                         let advisory = refusal.advisory(&navigation.repair_command(&finding.id));
                         out.push_str(&format!("  {advisory}\n"));
+                    }
+                    // #21212: this line leads ahead of a gap ripr can repair.
+                    // Keep that start on the screen; `ripr repair` without an
+                    // id takes the same one.
+                    if let Some(route) = navigation.repair_route_for_another(&finding.id) {
+                        let command = navigation.repair_command(&route.seam_id);
+                        // The start refuses over uncommitted files and names
+                        // the commit itself.
+                        let when = if route.uncommitted_target.is_some()
+                            || !route.uncommitted_files.is_empty()
+                        {
+                            " once your edits are committed"
+                        } else {
+                            ""
+                        };
+                        out.push_str(&format!(
+                            "  no repair start for this line; ripr can start one for another gap in this change{when}:\n  {command}\n"
+                        ));
                     }
                 }
             }

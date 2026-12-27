@@ -428,8 +428,9 @@ unchanged. When the selected finding is a Rust `no_static_path` line without a
 named limit, the line reads `a possible test gap (no test path found)` instead
 of "ripr cannot tell" (#21212). Three cases keep other words: a function nothing
 in the workspace calls (`a test gap to inspect or repair`), a workspace without
-Rust tests, and a run in which part of the analysis failed or timed out, which
-keeps "ripr cannot tell". The class is unchanged. The state id stays `static_limited` when
+Rust tests, and a run that could not read some Rust tests (a changed Rust file it
+failed on, or an unchanged test file it indexed lexically), which keeps "ripr
+cannot tell". The class is unchanged. The state id stays `static_limited` when
 such a line is the only candidate, and `top_gap` when it leads ahead of a gap
 that would otherwise be selected. The first-run Evidence legend, explicit `--legend` and the
 `--format human-full` `Terms:` line describe both reached buckets as linked
@@ -612,18 +613,17 @@ A Rust `no_static_path` finding that is candidate-current and carries no
 `static_limit_kind` is an unexplained missing path: ripr sees no test reach the
 line and names no reason it might have missed one. It leads the other findings
 of its file role (#21212, `output::gap_order::is_unexplained_no_path`) in
-`Start here`, the editor's shared lead, the hidden rows, the findings kept under
-the JSON byte budget and the canonical next action. `ripr pilot`, the agent
-brief and the pull request comments apply the seam form: they withhold seams
-they read as limited, then rank `ungripped` first (RIPR-SPEC-0237).
+`Start here`, the editor's shared lead, the findings kept under the JSON byte
+budget, the rows kept when the hidden list is cut, and the canonical next action.
 
-The surfaces can still lead with different lines in one change. `ripr pilot`
-ranks a gap with a repair route first and the pull request comments an
-actionable card first; the rule orders the gaps inside those groups.
-`--format agent` still lists such a line under `limits=`, not as a gap, so its
-`next=` can name another line. When the line leads ahead of a gap with a
-guided start, `Start here` does not print that start; `ripr repair` and
-`ripr pilot` still offer it.
+The rule does not take a repair start away. When the selected line has no start
+and the gap it leads ahead of has one, `Start here` prints that start under "ripr
+can start one for another gap in this change", the JSON keeps it on that finding's
+route, and `ripr repair` without an id takes it. `ripr pilot`, the agent brief and
+the pull request comments keep their own order (RIPR-SPEC-0237): they rank the
+gaps a repair can start from, so they can name a different line, and `ripr pilot`
+says so. `--format agent` still lists such a line under `limits=`, not as a gap,
+so its `next=` can name another line too.
 
 The rule is measured. Changed lines of published releases were edited one at a
 time and each package's own tests were run; a line is a real gap when the tests
@@ -1017,10 +1017,10 @@ literal the owner does not return are refused by name.
 
 | State | Meaning |
 | --- | --- |
-| `top_gap` | A non-preview, non-exposed finding was selected as the first safe repair or inspection candidate. The human action line points at the instruction the digest prints (#14173): `Safe next action: follow the Next step below; this is static advisory evidence only` when the digest carries a `Next step` line, and `Safe next action: look at the reason and related test below before changing a test; this is static advisory evidence only` when it carries none. |
+| `top_gap` | A non-preview, non-exposed finding was selected as the first safe repair or inspection candidate. The human action line points at the instruction the digest prints (#14173): `Safe next action: follow the Next step below; this is static advisory evidence only` when the digest carries a `Next step` line, and `Safe next action: look at the reason and related test below before changing a test; this is static advisory evidence only` when it carries none. When the selected finding is a missing path that leads ahead of a gap (#21212), the line reads `look at the reason below and the existing tests before adding a test`. |
 | `no_actionable_gap` | Only `exposed` visible findings were selected; the output is not runtime proof or test adequacy. The human lines split this state in two (#14080). When the shared check verification verdict is complete (the decision behind the agent format's `verify=complete`), no finding is suppressed or withheld, and every finding is `exposed`, they read `State: no test gap found` and `Safe next action: none needed; tests appear to notice every changed behavior ripr checked. This is a static reading of the code, not a test run`. Otherwise the state reads `no gap selected for repair` (a run whose only findings are removed lines reads `every finding left is on removed code, so ripr suggests no new test`; see Removed-code-only runs, whose action line asks the user to check the removal instead); when some finding left is not a removed line, the action line says none is needed for this change, counts the other findings that did not read as noticed, and ends with the same static-reading sentence. |
 | `preview_limited` | The selected finding is from a preview-language adapter; evidence is advisory until the preview contract explicitly promotes it. |
-| `static_limited` | The selected finding is no-path, unknown, or carries a producer-owned typed static limitation. A typed limitation remains authoritative even when the retained classification is `reachable_unrevealed` or `weakly_exposed`; inspect the named limitation before treating it as repair-ready. When a selected `no_static_path` finding has no typed limitation, review the unresolved static path and existing tests instead. The finding classification does not change. |
+| `static_limited` | The selected finding is no-path (unless it leads ahead of a gap, #21212, "Which gap leads"), unknown, or carries a producer-owned typed static limitation. A typed limitation remains authoritative even when the retained classification is `reachable_unrevealed` or `weakly_exposed`; inspect the named limitation before treating it as repair-ready. When a selected `no_static_path` finding has no typed limitation, review the unresolved static path and existing tests instead. The finding classification does not change. |
 | `missing_scope` | The run produced no findings because no analysis scope was provided. This empty output is not an all-clear. |
 
 The `preview_limited` safe next action distinguishes repair-packet
@@ -1947,7 +1947,7 @@ owner and nothing else; it adds no verdict.
 - `crates/ripr/src/output/human/triage/tests.rs::check_adapter_alternates_follow_the_shared_priority_not_report_order`
 - `crates/ripr/src/output/human/triage/tests.rs::start_here_does_not_rank_an_unprintable_route_as_a_repair_route`
 - `crates/ripr/src/output/human/triage/tests.rs::start_here_leads_with_an_unexplained_no_path_line` (#21212)
-- `crates/ripr/src/output/human/triage/tests.rs::an_unexplained_no_path_lead_keeps_the_run_state_and_yields_to_a_failed_analysis` (#21212)
+- `crates/ripr/src/output/human/triage/tests.rs::an_unexplained_no_path_lead_keeps_the_run_state_and_yields_to_unread_tests` (#21212)
 - `crates/ripr/src/output/json/findings_priority/tests.rs::preview_and_base_side_no_path_findings_do_not_lead` (#21212)
 - `crates/ripr/src/output/human/triage/tests.rs::start_here_orders_static_limited_findings_by_evidence_not_class`
 - `crates/ripr/src/output/human/tests.rs::hidden_identity_completeness_requires_unbounded_json`

@@ -871,6 +871,15 @@ impl FindingNavigation {
             .filter(|route| route.finding_id == finding_id)
     }
 
+    /// The repair route when it belongs to a finding other than `finding_id`:
+    /// the selected line has no start of its own and leads ahead of a gap that
+    /// has one (#21212).
+    pub(crate) fn repair_route_for_another(&self, finding_id: &str) -> Option<&RepairRoute> {
+        self.repair_route
+            .as_ref()
+            .filter(|route| route.finding_id != finding_id)
+    }
+
     /// The gap-bound repair route for `finding_id`, when one was computed.
     pub(crate) fn gap_repair_route_for(&self, finding_id: &str) -> Option<&GapRepairRoute> {
         self.gap_repair_route

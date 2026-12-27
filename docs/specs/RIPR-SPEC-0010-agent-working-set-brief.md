@@ -135,8 +135,8 @@ Tie-breakers (among retained repair targets; static-limitation seams are
 omitted before ranking and neither rank nor count toward the cap):
 
 1. configured severity (`warning`, then `info`, then `note`);
-2. grip class priority (`ungripped`, `weakly_gripped`, then
-   `reachable_unrevealed`: RIPR-SPEC-0122 "Which gap leads", #21212);
+2. grip class priority (`weakly_gripped`, `ungripped`, then
+   `reachable_unrevealed`);
 3. related-test confidence;
 4. file path;
 5. line;

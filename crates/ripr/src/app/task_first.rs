@@ -3947,7 +3947,19 @@ pub(crate) fn check_repair_route(
     seam_index: &mut Option<crate::analysis::FileSeamIndex>,
 ) -> crate::app::CheckRepairRoute {
     use super::navigation::{CheckRepairRoute, RepairRouteRefusal};
-    let route = repair_route_lookup(root, check_config, output, seam_index);
+    let selected = crate::output::human::selected_triage_finding(output, check_config);
+    let mut route = repair_route_lookup(root, check_config, output, selected, seam_index);
+    // #21212: a line no test reaches can lead ahead of a gap that has a repair
+    // start. The order of the two does not take that start away.
+    if !matches!(
+        route,
+        CheckRepairRoute::Route(_) | CheckRepairRoute::GapRoute(_)
+    ) && let Some(gap) = crate::output::human::displaced_gap_in(output, check_config)
+        && let started @ CheckRepairRoute::Route(_) =
+            repair_route_lookup(root, check_config, output, Some(gap), seam_index)
+    {
+        route = started;
+    }
     // `ripr check` runs this lookup under what is left of its time budget. A
     // lookup that deadline stopped is named as such, whatever it had read by
     // then: neither a start nor a refusal built on partial evidence is shown.
@@ -3965,10 +3977,11 @@ fn repair_route_lookup(
     root: &Path,
     check_config: &crate::config::RiprConfig,
     output: &super::CheckOutput,
+    finding: Option<&crate::domain::Finding>,
     seam_index: &mut Option<crate::analysis::FileSeamIndex>,
 ) -> crate::app::CheckRepairRoute {
     use super::navigation::{CheckRepairRoute, RepairRouteRefusal};
-    let Some(finding) = crate::output::human::selected_triage_finding(output, check_config) else {
+    let Some(finding) = finding else {
         return CheckRepairRoute::Silent;
     };
     // #8166 residual (F3): a static-limited finding never gets a runnable

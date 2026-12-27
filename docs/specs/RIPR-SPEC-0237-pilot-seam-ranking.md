@@ -111,13 +111,8 @@ ranked.
 
 ### Class order
 
-`ungripped` leads because a gap with no test path and no named limit is the
-likeliest real gap (#21212, `output::gap_order`; RIPR-SPEC-0122 "Which gap
-leads" holds the counts). Ungripped seams with a named limit are withheld
-before the ranking, so they do not reach this order.
-
-1. Rank 0: `ungripped`.
-2. Rank 1: `weakly_gripped`.
+1. Rank 0: `weakly_gripped`.
+2. Rank 1: `ungripped`.
 3. Rank 2: `reachable_unrevealed`.
 4. Rank 3: `activation_unknown`, `propagation_unknown`,
    `observation_unknown` and `discrimination_unknown`, tied. No unknown
@@ -129,8 +124,8 @@ Within a (current change, repair route) bucket, class order always leads:
 no evidence key, location or owner round moves a seam above a seam of a
 lower rank in the same bucket. The two buckets that precede it are the
 change-first bucket (#5480) and the repair-route bucket (#11292, below), so
-a routable `weakly_gripped` seam deliberately outranks an unroutable
-`ungripped` one.
+a routable `ungripped` seam deliberately outranks an unroutable
+`weakly_gripped` one.
 
 ### Rank key
 
@@ -173,8 +168,8 @@ After the rank-key sort, each seam gets an owner round:
 So within each class, round 0 of every owner comes before round 1 of any
 owner, and seams that share a class and round keep rank-key order.
 
-Rounds count across classes. A function already listed for an
-`ungripped` seam enters the `weakly_gripped` or unknown classes at round 1
+Rounds count across classes. A function already listed for a
+`weakly_gripped` seam enters the `ungripped` or unknown classes at round 1
 or later, so other functions' first seams in those classes come first. An
 owner whose seams all sit in one class sees the same order as per-class
 rounds.
@@ -428,8 +423,8 @@ assertion; none means all three are absent. Kind is `predicate_boundary`
 unless stated. Output lists `file:line` in final order. "today" is main
 `bcb0be576`.
 
-1. Class beats evidence. `W src/a.rs f 10 [m,r]`, `U src/z.rs g 99`;
-   N = 5: `src/z.rs:99`, `src/a.rs:10`.
+1. Class beats evidence. `U src/a.rs f 10 [m,r]`, `W src/z.rs g 99`;
+   N = 5: `src/z.rs:99`, `src/a.rs:10` (unchanged).
 2. Evidence order. `W src/d.rs f 10`, `W src/c.rs f 10`,
    `W src/a.rs f 10 [r]`, `W src/b.rs f 10 [m]`; N = 5: `b`, `a`, `c`,
    `d` (unchanged; the four seams have four owners because the files
@@ -438,7 +433,7 @@ unless stated. Output lists `file:line` in final order. "today" is main
    `X src/c.rs h 1`, `O src/d.rs k 1`; N = 5: `src/d.rs:1` (unchanged).
 4. Full class order. `O src/a.rs f 1`, `PU src/b.rs g 1`,
    `AU src/c.rs h 1`, `R src/d.rs k 1`, `U src/e.rs p 1`,
-   `W src/f.rs q 1`; N = 6: `e`, `f`, `d`, `b`, `c`, `a` (`PU`
+   `W src/f.rs q 1`; N = 6: `f`, `e`, `d`, `b`, `c`, `a` (unchanged; `PU`
    before `AU` by path, not by class name).
 5. Unknown tie by evidence. `AU src/c.rs f 1 [m]`, `PU src/b.rs g 1`;
    N = 2: `src/c.rs:1`, `src/b.rs:1` (unchanged).
@@ -466,10 +461,11 @@ unless stated. Output lists `file:line` in final order. "today" is main
     `src/a.rs:40`, `src/b.rs:5`, `src/a.rs:11`, `src/a.rs:12` (today
     `10`, `11`, `12`, `40`, `src/b.rs:5`).
 12. Same name, other file. `W src/a.rs fmt 1`, `W src/a.rs fmt 2`,
-    `U src/b.rs parse 1`, `W src/c.rs fmt 1`; N = 4: `src/b.rs:1`,
-    `src/a.rs:1`, `src/c.rs:1`, `src/a.rs:2`.
-13. Rounds cross classes. `U src/a.rs f 1`, `W src/a.rs f 2`,
-    `W src/b.rs g 1`, `W src/b.rs g 2`; N = 4: `src/a.rs:1`, `src/b.rs:1`,
+    `U src/b.rs parse 1`, `W src/c.rs fmt 1`; N = 4: `src/a.rs:1`,
+    `src/c.rs:1`, `src/a.rs:2`, `src/b.rs:1` (today `a:1`, `a:2`, `c:1`,
+    `b:1`).
+13. Rounds cross classes. `W src/a.rs f 1`, `U src/a.rs f 2`,
+    `U src/b.rs g 1`, `U src/b.rs g 2`; N = 4: `src/a.rs:1`, `src/b.rs:1`,
     `src/a.rs:2`, `src/b.rs:2` (today `a:1`, `a:2`, `b:1`, `b:2`, which is
     also what per-class rounds would give); N = 2: `src/a.rs:1`,
     `src/b.rs:1`.
@@ -485,11 +481,11 @@ unless stated. Output lists `file:line` in final order. "today" is main
     `10`).
 17. Top pick is the first of the order. Any input above with N = 1 gives the first seam
     of the (change, route, rank-key) order: example 14 gives `src/a.rs:1`,
-    example 12 gives `src/b.rs:1` (none of these inputs has a
+    example 12 gives `src/a.rs:1` (unchanged; none of these inputs has a
     repair route). The terminal shows that seam whatever
     `--max-seams` is.
-18. Fewer ranked than N. `U src/a.rs f 1`, `SG src/a.rs f 2`,
-    `W src/b.rs g 1`; N = 10: `src/a.rs:1`, `src/b.rs:1` (unchanged).
+18. Fewer ranked than N. `W src/a.rs f 1`, `SG src/a.rs f 2`,
+    `U src/b.rs g 1`; N = 10: `src/a.rs:1`, `src/b.rs:1` (unchanged).
 19. Also line, plural, first pick only. `W src/a.rs a::clone 10`, `11`,
     `12`, `13`, `W src/b.rs b::parse 5`; N = 3: listed `src/a.rs:10`,
     `src/b.rs:5`, `src/a.rs:11`. Markdown has exactly one

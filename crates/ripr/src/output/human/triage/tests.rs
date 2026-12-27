@@ -2136,10 +2136,10 @@ fn start_here_leads_with_an_unexplained_no_path_line() {
 }
 
 /// #21212: the order of two rows does not turn a run that holds a gap into a
-/// limited one, and a failed part of the analysis keeps the undecided words.
+/// limited one, and Rust tests ripr could not read keep the undecided words.
 #[test]
-fn an_unexplained_no_path_lead_keeps_the_run_state_and_yields_to_a_failed_analysis()
--> Result<(), String> {
+fn an_unexplained_no_path_lead_keeps_the_run_state_and_yields_to_unread_tests() -> Result<(), String>
+{
     use crate::analysis_outcome::AnalysisOutcomeKind::{
         CompleteWithFindings, PartialWithLimitations,
     };

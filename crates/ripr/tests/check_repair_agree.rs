@@ -229,6 +229,66 @@ fn exposed_change_says_nothing_to_repair_in_both_commands() -> Result<(), String
     Ok(())
 }
 
+/// #21212: a called function no test reaches leads the screen, and the
+/// repairable weak gap it leads ahead of keeps its repair start: on the screen,
+/// in the JSON and for `ripr repair` without an id.
+#[test]
+fn a_no_path_lead_keeps_the_repair_start_of_the_gap_behind_it() -> Result<(), String> {
+    let source = |op: &str| {
+        format!(
+            "pub fn discount(a: u32) -> u32 {{\n    if a {op} 100 {{ 10 }} else {{ 0 }}\n}}\n\npub fn fee(w: u32) -> u32 {{\n    if w {op} 50 {{ 7 }} else {{ 3 }}\n}}\n\npub fn total(w: u32) -> u32 {{\n    fee(w)\n}}\n"
+        )
+    };
+    let test = "use ar::discount;\n\n#[test]\nfn big() {\n    assert!(discount(200) > 1);\n}\n";
+    let possible = "State: a possible test gap (no test path found)";
+    let repo = Repo::create(&source(">"), &source(">="), test)?;
+    let check = repo.ripr(&["check", "--base", "HEAD~1"])?;
+    assert!(check.contains("File: ./src/lib.rs:6"), "{check}");
+    assert!(check.contains(possible), "{check}");
+    let command = check
+        .split_once("ripr can start one for another gap in this change:\n  ")
+        .and_then(|(_, rest)| rest.lines().next())
+        .ok_or_else(|| format!("no start for the other gap: {check}"))?;
+    let seam = command
+        .strip_prefix("ripr repair ")
+        .and_then(|rest| rest.split_whitespace().next())
+        .ok_or_else(|| format!("not a repair command: {command}"))?;
+
+    let json = repo.ripr(&["check", "--base", "HEAD~1", "--format", "json"])?;
+    let start = json
+        .find('{')
+        .ok_or_else(|| format!("no JSON document: {json}"))?;
+    let document: serde_json::Value = serde_json::Deserializer::from_str(&json[start..])
+        .into_iter()
+        .next()
+        .ok_or("empty JSON output")?
+        .map_err(|e| format!("{e}: {json}"))?;
+    assert_eq!(document["canonical_next_action"]["stop"]["case"], "top_gap");
+    assert!(
+        document["finding_routes"].to_string().contains(seam),
+        "{json}"
+    );
+
+    let (code, repair) = repo.ripr_status(&["repair", "--base", "HEAD~1"])?;
+    assert_eq!(code, Some(0), "{repair}");
+    assert!(repair.contains(seam), "{repair}");
+
+    // A test file ripr could not parse may hold the missing path, so the words
+    // stay undecided.
+    let broken = "use ar::total;\n\n#[test]\nfn fees() {\n    assert_eq!(total(50), 7);\n";
+    let repo = Repo::create_with_base_files(
+        &source(">"),
+        &source(">="),
+        test,
+        true,
+        &[("tests/broken.rs", broken)],
+    )?;
+    let check = repo.ripr(&["check", "--base", "HEAD~1"])?;
+    assert!(check.contains("analysis incomplete"), "{check}");
+    assert!(!check.contains(possible), "{check}");
+    Ok(())
+}
+
 #[test]
 fn check_never_reports_no_seam_where_repair_lists_seams_in_the_file() -> Result<(), String> {
     let repo = Repo::create(
@@ -1177,12 +1237,12 @@ fn pilot_change_line(pilot: &str) -> Result<&str, String> {
 /// text, and the tests observe neither. The capped-rate test enters the
 /// `if` with a loose assertion, so the seam view still credits `discount`
 /// (#18636 reads an `if` no related call enters as activation unknown). `ripr check` reads the changed
-/// return as weak and leads with it; pilot's whole-spot reading credits the
-/// test's exact pin on `discount` and leads with the unreached `label`. Pilot
-/// must say that check reads another changed spot as a gap, so the two first
-/// commands no longer give silently different answers.
+/// return as weak; pilot's whole-spot reading credits the test's exact pin on
+/// `discount`. Both lead with the unreached `label` (#21212), and pilot must
+/// still say that check reads another changed spot as a gap, so the difference
+/// is not silent.
 #[test]
-fn pilot_names_checks_reading_when_check_leads_with_another_changed_gap() -> Result<(), String> {
+fn pilot_names_checks_reading_of_another_changed_gap() -> Result<(), String> {
     let new = PRICING_OLD
         .replace("        0.5\n", "        0.6\n")
         .replace("\"total: ", "\"Total: ");
@@ -1195,12 +1255,12 @@ fn pilot_names_checks_reading_when_check_leads_with_another_changed_gap() -> Res
         .split_once("Hidden:")
         .ok_or_else(|| format!("check hid no finding:\n{check}"))?;
     assert!(
-        start.contains("File: ./src/lib.rs:3") && start.contains("Static exposure: weak"),
-        "precondition, check leads with the weak changed return:\n{check}"
+        start.contains("File: ./src/lib.rs:10") && start.contains("Static exposure: no path"),
+        "precondition, check leads with the unreached label (#21212):\n{check}"
     );
     assert!(
-        hidden.contains("./src/lib.rs:10 (no path)"),
-        "precondition, check hides the unreached label:\n{check}"
+        hidden.contains("./src/lib.rs:3 (weak"),
+        "precondition, check still lists the weak changed return:\n{check}"
     );
     let pilot = repo.ripr(&["pilot", "--root", "."])?;
     assert!(
@@ -1254,9 +1314,8 @@ const PRICING_ONE_TEST: &str = "use ar::discount;\n\n#[test]\nfn small_rate_is_k
 
 /// #16230: the same commit with only the small-rate test. No test enters the
 /// `if`, so pilot withholds the capped return as unclear and never ranks it,
-/// while `ripr check` still reads the changed return as weak and leads with
-/// it. Pilot leads with the unreached `label`, so it must say that check
-/// reads the spot it holds back as a gap.
+/// while `ripr check` still reads the changed return as weak. Pilot must say
+/// that check reads the spot it holds back as a gap.
 #[test]
 fn pilot_names_checks_reading_of_a_changed_spot_it_withholds() -> Result<(), String> {
     let new = PRICING_OLD
@@ -1268,8 +1327,8 @@ fn pilot_names_checks_reading_of_a_changed_spot_it_withholds() -> Result<(), Str
         .split_once("Start here:")
         .ok_or_else(|| format!("check named no starting point:\n{check}"))?;
     assert!(
-        start.contains("File: ./src/lib.rs:3") && start.contains("Static exposure: weak"),
-        "precondition, check leads with the weak changed return:\n{check}"
+        start.contains("File: ./src/lib.rs:10") && check.contains("./src/lib.rs:3 (weak"),
+        "precondition, check leads with the unreached label and lists the weak return (#21212):\n{check}"
     );
     let pilot = repo.ripr(&["pilot", "--root", "."])?;
     assert!(

@@ -232,25 +232,25 @@ fn classified_with(
 
 #[test]
 fn pilot_ranking_prefers_actionable_class_order_before_tie_breakers() {
-    let weak = classified_with(
-        SeamGripClass::WeaklyGripped,
+    let ungripped = classified_with(
+        SeamGripClass::Ungripped,
         "src/a.rs",
         10,
         vec![missing()],
         vec![related_test()],
     );
-    let ungripped = classified_with(
-        SeamGripClass::Ungripped,
+    let weak = classified_with(
+        SeamGripClass::WeaklyGripped,
         "src/z.rs",
         99,
         Vec::new(),
         Vec::new(),
     );
 
-    let entries = [weak, ungripped];
+    let entries = [ungripped, weak];
     let ranked = top_actionable_seams(&entries, 5, None, None);
-    assert_eq!(ranked[0].class, SeamGripClass::Ungripped);
-    assert_eq!(ranked[1].class, SeamGripClass::WeaklyGripped);
+    assert_eq!(ranked[0].class, SeamGripClass::WeaklyGripped);
+    assert_eq!(ranked[1].class, SeamGripClass::Ungripped);
 }
 
 #[test]
@@ -367,10 +367,10 @@ fn pilot_ranking_spreads_owners_without_crossing_class_order() {
             .map(|entry| (display_path(entry.seam.file()), entry.seam.display_line()))
             .collect::<Vec<_>>(),
         [
-            ("src/b.rs".to_string(), 1),
             ("src/a.rs".to_string(), 1),
             ("src/c.rs".to_string(), 1),
             ("src/a.rs".to_string(), 2),
+            ("src/b.rs".to_string(), 1),
         ]
     );
 }
@@ -891,8 +891,8 @@ fn pilot_ranking_admits_gap_classes_only() {
     assert_eq!(
         ranked,
         [
-            SeamGripClass::Ungripped,
             SeamGripClass::WeaklyGripped,
+            SeamGripClass::Ungripped,
             SeamGripClass::ReachableUnrevealed,
         ]
     );
@@ -1366,11 +1366,11 @@ fn pilot_human_output_labels_seams_exploratory_not_ranked_by_mutant_yield() {
         assert!(!terminal.contains(jargon), "{jargon}: {terminal}");
     }
 
-    // Ordering is unchanged by the label: the static-evidence order puts
-    // the ungripped seam first, in every surface (#21212).
+    // Ordering is unchanged (label-only): the existing static-evidence
+    // order still puts the weakly gripped seam first, in every surface.
     let ranked = top_actionable_seams(&entries, 5, None, None);
-    assert_eq!(ranked[0].class, SeamGripClass::Ungripped);
-    assert_eq!(ranked[1].class, SeamGripClass::WeaklyGripped);
+    assert_eq!(ranked[0].class, SeamGripClass::WeaklyGripped);
+    assert_eq!(ranked[1].class, SeamGripClass::Ungripped);
 
     // Control: JSON carries no exploratory label and keeps the same seam
     // order as the human list, so structured consumers are byte-stable
@@ -1382,7 +1382,7 @@ fn pilot_human_output_labels_seams_exploratory_not_ranked_by_mutant_yield() {
     assert!(!json.contains("mutant yield"), "{json}");
     let weak_at = json.find("src/pricing.rs").unwrap_or(usize::MAX);
     let ungripped_at = json.find("src/other.rs").unwrap_or(usize::MAX);
-    assert!(ungripped_at < weak_at, "{json}");
+    assert!(weak_at < ungripped_at, "{json}");
     let md_weak_at = md.find("src/pricing.rs").unwrap_or(usize::MAX);
     let md_ungripped_at = md.rfind("src/other.rs").unwrap_or(usize::MAX);
     assert!(
@@ -6001,17 +6001,17 @@ fn pilot_renderers_disclose_absent_changed_files_independently_of_top_recommenda
 
 #[test]
 fn pilot_ranking_puts_seams_in_the_current_change_first() {
-    // The untouched seam is the better class (ungripped beats weak), so the
+    // The untouched seam is the better class (weak beats ungripped), so the
     // repo-wide order puts it first.
     let untouched = classified_with(
-        SeamGripClass::Ungripped,
+        SeamGripClass::WeaklyGripped,
         "src/a.rs",
         10,
         vec![missing()],
         vec![related_test()],
     );
     let touched = classified_with(
-        SeamGripClass::WeaklyGripped,
+        SeamGripClass::Ungripped,
         "src/b.rs",
         20,
         Vec::new(),
@@ -7286,7 +7286,7 @@ fn pilot_ranking_prefers_a_seam_whose_class_is_not_configured_off() -> Result<()
 
     let off_class = route_ready_entry_at(&["tests/pricing.rs"], "src/a.rs", 5);
     let mut on_class = route_ready_entry_at(&["tests/pricing.rs"], "src/b.rs", 6);
-    on_class.class = SeamGripClass::ReachableUnrevealed;
+    on_class.class = SeamGripClass::Ungripped;
     let off = weakly_gripped_off_config()?;
     if off_class.class != SeamGripClass::WeaklyGripped
         || !has_repair_route(&off_class, None)
@@ -7320,7 +7320,7 @@ fn pilot_surfaces_rank_with_the_context_configuration() -> Result<(), String> {
 
     let off_class = route_ready_entry_at(&["tests/pricing.rs"], "src/a.rs", 5);
     let mut on_class = route_ready_entry_at(&["tests/pricing.rs"], "src/b.rs", 6);
-    on_class.class = SeamGripClass::ReachableUnrevealed;
+    on_class.class = SeamGripClass::Ungripped;
     let off = weakly_gripped_off_config()?;
     if !has_repair_route(&off_class, None)
         || !has_repair_route(&on_class, Some(&off))
