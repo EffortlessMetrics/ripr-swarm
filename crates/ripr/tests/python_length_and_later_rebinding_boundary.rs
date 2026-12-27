@@ -54,6 +54,17 @@ const UNREAD: &str = "@pytest.mark.parametrize(\"args, expected\", [([[1]], \"sm
 /// by `after` (or adds `after` when `before` is empty) in `owner`, whose text
 /// already holds `after`.
 fn finding(owner: &str, before: &str, after: &str, tests: &str) -> Result<Value, String> {
+    let package = [("tests/__init__.py", "")];
+    finding_beside(owner, before, after, tests, &package)
+}
+
+fn finding_beside(
+    owner: &str,
+    before: &str,
+    after: &str,
+    tests: &str,
+    files: &[(&str, &str)],
+) -> Result<Value, String> {
     let line = owner
         .lines()
         .position(|text| text == after)
@@ -69,7 +80,9 @@ fn finding(owner: &str, before: &str, after: &str, tests: &str) -> Result<Value,
     );
     let scratch = Scratch::create()?;
     scratch.write("size.py", owner)?;
-    scratch.write("tests/__init__.py", "")?;
+    for (path, text) in files {
+        scratch.write(path, text)?;
+    }
     scratch.write(
         "tests/test_size.py",
         &format!("import pytest\nfrom size import pick\n\n\n{tests}"),
@@ -690,6 +703,21 @@ fn a_table_is_not_every_call_when_another_test_runs_the_function_by_another_way(
             "exposed",
         ),
         (
+            "another name for the function",
+            "def test_big():\n    run = pick\n    assert run(9) == \"large\"\n",
+            "exposed",
+        ),
+        (
+            "the function handed to another one",
+            "def test_big():\n    assert list(map(pick, [9])) == [\"large\"]\n",
+            "exposed",
+        ),
+        (
+            "the function named in a string",
+            "def test_small():\n    \"\"\"What pick says.\"\"\"\n    assert pick(1) == \"small\"  # not pick\n",
+            "weakly_exposed",
+        ),
+        (
             "a caller nobody checks",
             "def test_show():\n    show(9)\n",
             "weakly_exposed",
@@ -709,6 +737,58 @@ fn a_table_is_not_every_call_when_another_test_runs_the_function_by_another_way(
             "        return \"big\"",
             "        return \"large\"",
             &tests,
+        )?;
+        assert_eq!(class(&found), expected, "{name}");
+    }
+    Ok(())
+}
+
+/// #22073 review: pytest puts a test folder without `__init__.py` on the
+/// path, so a helper there is imported by its bare name.
+#[test]
+fn a_table_is_not_every_call_beside_a_helper_imported_by_its_bare_name() -> Result<(), String> {
+    let source =
+        "def pick(size):\n    if size > 5:\n        return \"large\"\n    return \"small\"\n";
+    let helper = "from size import pick\n\n\ndef found():\n    return pick(9)\n";
+    let check = "def test_found():\n    assert found() == \"large\"\n";
+    let by_module = "def test_found():\n    assert helpers.found() == \"large\"\n";
+    for (name, import, other, files, expected) in [
+        (
+            "from",
+            "from helpers import found",
+            check,
+            vec![("tests/helpers.py", helper)],
+            "exposed",
+        ),
+        (
+            "import",
+            "import helpers",
+            by_module,
+            vec![("tests/helpers.py", helper)],
+            "exposed",
+        ),
+        (
+            "unused",
+            "from helpers import found",
+            "",
+            vec![("tests/helpers.py", helper)],
+            "weakly_exposed",
+        ),
+        (
+            "not in the tree",
+            "import helpers",
+            by_module,
+            Vec::new(),
+            "weakly_exposed",
+        ),
+    ] {
+        let tests = format!("{import}\n\n\n{}\n\n{other}", table("([1], \"small\")", ""));
+        let found = finding_beside(
+            source,
+            "        return \"big\"",
+            "        return \"large\"",
+            &tests,
+            &files,
         )?;
         assert_eq!(class(&found), expected, "{name}");
     }

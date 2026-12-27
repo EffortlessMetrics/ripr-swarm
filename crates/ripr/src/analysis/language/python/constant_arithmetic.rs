@@ -423,7 +423,9 @@ pub(super) fn owner_paths_enumerated(
     // `import src.lib` gives `src.lib.months`. Those imports are accepted,
     // and the body scan holds every bare alias to the owner's own rule.
     let imports_closed = |test: &PythonTest, callees: &[String]| {
-        test.bare_sibling_modules.is_empty()
+        test.bare_sibling_modules
+            .iter()
+            .all(|module| owner.file.starts_with(module))
             && !test.constant_rebinding.implicit_reach
             && test.imports.iter().all(|import| {
                 let from_import = !import.source_module.is_empty();

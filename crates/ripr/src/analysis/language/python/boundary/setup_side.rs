@@ -87,7 +87,11 @@ pub(super) fn uses_a_support_module(owner: &PythonOwner, test: &PythonTest) -> b
         (test
             .bare_sibling_modules
             .iter()
-            .filter(|sibling| **sibling != owner.file)
+            .filter(|sibling| {
+                sibling
+                    .parent()
+                    .is_some_and(|folder| !owner.file.starts_with(folder))
+            })
             .any(|sibling| {
                 sibling.file_stem().and_then(|stem| stem.to_str()) == module.split('.').next()
             })
@@ -95,6 +99,38 @@ pub(super) fn uses_a_support_module(owner: &PythonOwner, test: &PythonTest) -> b
                 .split('.')
                 .any(|part| beside.iter().any(|folder| folder == part)))
             && super::super::module_constants::mentions_identifier(&test.body_text, &import.alias)
+    })
+}
+
+/// Whether the test's body names the owner without calling it there, as in
+/// `run = pick`, `map(pick, sizes)` or `retry(pick)`: a call may follow with
+/// an input that no reader places.
+pub(super) fn passes_the_owner_on(owner: &PythonOwner, test: &PythonTest) -> bool {
+    // An unrelated test may use the same word for something else.
+    let module = match owner.file.file_stem().and_then(|stem| stem.to_str()) {
+        Some("__init__") => owner.file.parent().and_then(|folder| folder.file_name()),
+        _ => owner.file.file_stem(),
+    };
+    let Some(module) = module.and_then(|module| module.to_str()) else {
+        return false;
+    };
+    let imports_it = test.imports.iter().any(|import| {
+        import.imported == owner.name
+            || import.source_module.split('.').any(|part| part == module)
+            || import.imported.split('.').any(|part| part == module)
+    });
+    if !imports_it {
+        return false;
+    }
+    let code = super::super::route_client::blank_strings_and_comments(&test.body_text);
+    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    owner_spellings(owner, test).iter().any(|spelling| {
+        code.match_indices(spelling.as_str()).any(|(at, _)| {
+            let after = &code[at + spelling.len()..];
+            !code[..at].ends_with(is_word)
+                && !after.starts_with(is_word)
+                && !after.trim_start().starts_with('(')
+        })
     })
 }
 

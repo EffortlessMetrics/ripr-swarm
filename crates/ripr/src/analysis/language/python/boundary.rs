@@ -389,9 +389,11 @@ pub(super) fn table_rows_are_not_every_call(
                 .map(|helper| helper.candidate.test)
                 .filter(|test| !forwarded.iter().any(|read| std::ptr::eq(read.test, *test)))
                 .any(strong)
-            || all_tests
-                .iter()
-                .any(|test| strong(test) && setup_side::uses_a_support_module(owner, test)))
+            || all_tests.iter().any(|test| {
+                strong(test)
+                    && (setup_side::uses_a_support_module(owner, test)
+                        || setup_side::passes_the_owner_on(owner, test))
+            }))
 }
 
 /// Whether a strong related test calls the owner with a parametrize row as
