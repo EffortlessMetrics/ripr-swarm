@@ -658,13 +658,13 @@ pub(in crate::analysis) struct OwnerPinSyntax {
     /// probe, test and assertion, and each input below scans the workspace,
     /// so every answer is kept for the run under the key it depends on.
     path_memo: SyncMemo<PathCallMemo>,
+    /// #20447: what each bare call of a test builds (see `factory_receiver`).
+    factory_memo: SyncMemo<factory_receiver::FactoryMemo>,
     /// Pure workspace-source checks for projected collection equality,
     /// keyed by the retained source identities of the indexed files.
     projected_collection_workspace: SyncMemo<ProjectedCollectionWorkspaceMemo>,
     /// #7097: bare-call binding verdicts per [`BareCallKey`].
     bare_call_memo: SyncMemo<BTreeMap<BareCallKey, bool>>,
-    /// #20447: what each bare call of a test builds (see `factory_receiver`).
-    factory_memo: SyncMemo<factory_receiver::FactoryMemo>,
     /// #7097: out-of-line module children per (parent file, `mod` name):
     /// the composed child file, or `None` when declarations conflict.
     /// Built once per run; the index is immutable.
@@ -22335,6 +22335,13 @@ fn binding_type(
         );
     }
     let (initializer, unwrapped) = strip_unwrap(initializer);
+    // #20447: `= version("1.0.0")`, a bare call of a function that declares
+    // the type it returns.
+    if !unwrapped
+        && let Some(typed) = factory_receiver::factory_receiver_type(initializer, test, index)
+    {
+        return Some(typed);
+    }
     if !unwrapped
         && !initializer.is_empty()
         && initializer
@@ -22357,13 +22364,6 @@ fn binding_type(
             imports_foreign,
             owner,
         );
-    }
-    // #20447: `= version("1.0.0")`, a bare call of a function that declares
-    // the type it returns.
-    if !unwrapped
-        && let Some(typed) = factory_receiver::factory_receiver_type(initializer, test, index)
-    {
-        return Some(typed);
     }
     let type_end = initializer
         .find(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))?;
