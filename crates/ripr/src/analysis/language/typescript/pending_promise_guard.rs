@@ -22,13 +22,13 @@ use super::parse::parse_on_worker;
 use super::related_tests::{default_import_owner_locals, method_call_receivers};
 use super::*;
 use oxc_ast::ast::{
-    ArrowFunctionExpression, AssignmentExpression, AwaitExpression, CallExpression, ChainElement,
-    ClassElement, Function, IdentifierName, IdentifierReference, IfStatement, ImportExpression,
-    MethodDefinitionKind, ObjectProperty, StringLiteral, ThrowStatement, VariableDeclarator,
+    AssignmentExpression, CallExpression, ChainElement, ClassElement, IdentifierReference,
+    IfStatement, MethodDefinitionKind, ObjectProperty, ObjectPropertyKind, ThrowStatement,
+    VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::GetSpan;
-use oxc_syntax::{operator::BinaryOperator, scope::ScopeFlags};
+use oxc_syntax::operator::BinaryOperator;
 use std::collections::{HashMap, HashSet};
 
 /// What a call of a function declared `async` returns.
@@ -351,19 +351,16 @@ pub(super) fn observed_value_state(
         .trim()
         .split(['.', '['])
         .next()?;
-    let mut owner_names = calls.names;
-    owner_names.push(owner.name.clone());
-    local_is_settled(test, root, owner_names).then_some("settled")
+    local_is_settled(test, root).then_some("settled")
 }
 
-/// Whether the test-body local `root` holds a value and not a promise of the
-/// owner: it is written in the body, and nothing written to it, directly or
-/// through another local, mentions the owner outside an `await`.
+/// Whether the test-body local `root` holds a value and no promise: the body
+/// writes it, and everything written to it is read as a settled value.
 ///
 /// `const { total }: Bill = (await load(5));` and `let r; r = await load(5);`
-/// are settled. A local whose value comes from a helper or an `async` callback
-/// that is not awaited, and one that is never written here, are not decided.
-fn local_is_settled(test: &TypeScriptTest, root: &str, owner_names: Vec<String>) -> bool {
+/// are settled. What a helper, a constructor or a callback returns is not
+/// read, and neither is a name that the body never writes.
+fn local_is_settled(test: &TypeScriptTest, root: &str) -> bool {
     let root = root.to_string();
     parse_on_worker(&test.file, &test.body_text, move |file, body, arena| {
         let tree = Parser::new(arena, body, source_type_for(file)).parse();
@@ -381,19 +378,10 @@ fn local_is_settled(test: &TypeScriptTest, root: &str, owner_names: Vec<String>)
             let mut written = false;
             for (_, value) in writes.values.iter().filter(|(name, _)| *name == local) {
                 written = true;
-                if value.undecided
-                    || value
-                        .calls
-                        .iter()
-                        .any(|callee| !writes.binds(callee) && !SYNCHRONOUS_CALLS.contains(callee))
-                    || value
-                        .mentions
-                        .iter()
-                        .any(|name| owner_names.iter().any(|owner| owner == name))
-                {
+                let Some(locals) = value else {
                     return false;
-                }
-                pending.extend(value.mentions.iter().filter(|name| writes.binds(name)));
+                };
+                pending.extend(locals);
             }
             if !written {
                 return false;
@@ -404,8 +392,9 @@ fn local_is_settled(test: &TypeScriptTest, root: &str, owner_names: Vec<String>)
     .unwrap_or(false)
 }
 
-/// Global functions that return a plain value for any argument.
-const SYNCHRONOUS_CALLS: [&str; 7] = [
+/// Global functions, and global objects whose methods, return a plain value
+/// for plain arguments.
+const PLAIN_GLOBALS: [&str; 11] = [
     "String",
     "Number",
     "Boolean",
@@ -413,92 +402,142 @@ const SYNCHRONOUS_CALLS: [&str; 7] = [
     "parseInt",
     "parseFloat",
     "structuredClone",
+    "JSON",
+    "Math",
+    "Object",
+    "Array",
 ];
 
-/// What one written value mentions outside an `await`.
-#[derive(Clone, Default)]
-struct UnawaitedMentions<'a> {
-    /// Identifiers and member names.
-    mentions: Vec<&'a str>,
-    /// Functions called by their bare name.
-    calls: Vec<&'a str>,
-    /// An `async` callback, a dynamic `import(..)` or a computed member.
-    undecided: bool,
+/// The locals `value` reads when it is a plain value whenever they are;
+/// `None` when it may hold a promise.
+fn settled_reads<'a>(value: &Expression<'a>) -> Option<Vec<&'a str>> {
+    let mut locals = Vec::new();
+    settles(value, &mut locals).then_some(locals)
 }
 
-impl<'a> Visit<'a> for UnawaitedMentions<'a> {
-    fn visit_await_expression(&mut self, _: &AwaitExpression<'a>) {}
-
-    fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
-        self.mentions.push(id.name.as_str());
-    }
-
-    fn visit_identifier_name(&mut self, name: &IdentifierName<'a>) {
-        self.mentions.push(name.name.as_str());
-    }
-
-    fn visit_string_literal(&mut self, name: &StringLiteral<'a>) {
-        // `lib["load"](50)`. The same text as plain data only withholds.
-        self.mentions.push(name.value.as_str());
-    }
-
-    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        if let Expression::Identifier(id) = call.callee.get_inner_expression() {
-            self.calls.push(id.name.as_str());
+fn settles<'a>(value: &Expression<'a>, locals: &mut Vec<&'a str>) -> bool {
+    match value.get_inner_expression() {
+        Expression::AwaitExpression(_)
+        | Expression::StringLiteral(_)
+        | Expression::NumericLiteral(_)
+        | Expression::BigIntLiteral(_)
+        | Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_)
+        | Expression::RegExpLiteral(_) => true,
+        Expression::Identifier(id) => {
+            if id.name != "undefined" {
+                locals.push(id.name.as_str());
+            }
+            true
         }
-        walk::walk_call_expression(self, call);
-    }
-
-    fn visit_import_expression(&mut self, _: &ImportExpression<'a>) {
-        self.undecided = true;
-    }
-
-    fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
-        self.undecided |= function.r#async;
-        walk::walk_function(self, function, flags);
-    }
-
-    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
-        self.undecided |= arrow.r#async;
-        walk::walk_arrow_function_expression(self, arrow);
+        Expression::TemplateLiteral(template) => template
+            .expressions
+            .iter()
+            .all(|part| settles(part, locals)),
+        Expression::UnaryExpression(unary) => settles(&unary.argument, locals),
+        Expression::BinaryExpression(binary) => {
+            settles(&binary.left, locals) && settles(&binary.right, locals)
+        }
+        Expression::LogicalExpression(logical) => {
+            settles(&logical.left, locals) && settles(&logical.right, locals)
+        }
+        Expression::ConditionalExpression(choice) => {
+            settles(&choice.consequent, locals) && settles(&choice.alternate, locals)
+        }
+        Expression::StaticMemberExpression(access) => settles(&access.object, locals),
+        Expression::ComputedMemberExpression(access) => settles(&access.object, locals),
+        Expression::ChainExpression(chain) => match &chain.expression {
+            ChainElement::CallExpression(call) => call_settles(call, locals),
+            ChainElement::StaticMemberExpression(access) => settles(&access.object, locals),
+            ChainElement::ComputedMemberExpression(access) => settles(&access.object, locals),
+            _ => false,
+        },
+        Expression::CallExpression(call) => call_settles(call, locals),
+        Expression::ArrayExpression(array) => array.elements.iter().all(|element| {
+            element
+                .as_expression()
+                .is_some_and(|element| settles(element, locals))
+        }),
+        Expression::ObjectExpression(object) => {
+            object.properties.iter().all(|property| match property {
+                ObjectPropertyKind::ObjectProperty(property) => settles(&property.value, locals),
+                ObjectPropertyKind::SpreadProperty(spread) => settles(&spread.argument, locals),
+            })
+        }
+        _ => false,
     }
 }
 
-/// Every name the test body writes, with what is written to it.
+/// A call of a plain global, or of a method of a settled value, with settled
+/// arguments: `String(r)`, `JSON.stringify(r)`, `r.trim()`.
+fn call_settles<'a>(call: &CallExpression<'a>, locals: &mut Vec<&'a str>) -> bool {
+    let plain = |callee: &Expression<'a>| {
+        matches!(callee.get_inner_expression(), Expression::Identifier(id)
+            if PLAIN_GLOBALS.contains(&id.name.as_str()))
+    };
+    let callee = match call.callee.get_inner_expression() {
+        Expression::StaticMemberExpression(access) => {
+            plain(&access.object) || settles(&access.object, locals)
+        }
+        callee => plain(callee),
+    };
+    callee
+        && call.arguments.iter().all(|argument| {
+            argument
+                .as_expression()
+                .is_some_and(|argument| settles(argument, locals))
+        })
+}
+
+/// Every name the test body writes, with the locals the written value reads,
+/// or `None` for a value that may hold a promise.
 #[derive(Default)]
 struct LocalWrites<'a> {
-    values: Vec<(&'a str, UnawaitedMentions<'a>)>,
+    values: Vec<(&'a str, Option<Vec<&'a str>>)>,
 }
 
-impl<'a> LocalWrites<'a> {
-    fn binds(&self, name: &str) -> bool {
-        self.values.iter().any(|(bound, _)| *bound == name)
-    }
-
-    fn record(&mut self, names: Vec<&'a str>, value: &UnawaitedMentions<'a>) {
-        self.values
-            .extend(names.into_iter().map(|name| (name, value.clone())));
-    }
-}
+/// Array and collection methods that store their arguments in the receiver.
+const STORING_METHODS: [&str; 6] = ["push", "unshift", "splice", "fill", "set", "add"];
 
 impl<'a> Visit<'a> for LocalWrites<'a> {
     fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
         if let Some(init) = &declarator.init {
-            let mut value = UnawaitedMentions::default();
-            value.visit_expression(init);
-            let names = declarator.id.get_binding_identifiers();
-            self.record(names.iter().map(|id| id.name.as_str()).collect(), &value);
+            let value = settled_reads(init);
+            for id in declarator.id.get_binding_identifiers() {
+                self.values.push((id.name.as_str(), value.clone()));
+            }
         }
         walk::walk_variable_declarator(self, declarator);
     }
 
     fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
-        let mut value = UnawaitedMentions::default();
-        value.visit_expression(&assignment.right);
-        let mut target = UnawaitedMentions::default();
-        target.visit_assignment_target(&assignment.left);
-        self.record(target.mentions, &value);
+        struct Targets<'a>(Vec<&'a str>);
+        impl<'a> Visit<'a> for Targets<'a> {
+            fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+                self.0.push(id.name.as_str());
+            }
+        }
+        let value = settled_reads(&assignment.right);
+        let mut targets = Targets(Vec::new());
+        targets.visit_assignment_target(&assignment.left);
+        for name in targets.0 {
+            self.values.push((name, value.clone()));
+        }
         walk::walk_assignment_expression(self, assignment);
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        // `rows.push(load(5))` puts a promise in `rows`.
+        if let Expression::StaticMemberExpression(access) = call.callee.get_inner_expression()
+            && STORING_METHODS.contains(&access.property.name.as_str())
+            && let Expression::Identifier(receiver) = access.object.get_inner_expression()
+        {
+            for argument in &call.arguments {
+                let value = argument.as_expression().and_then(settled_reads);
+                self.values.push((receiver.name.as_str(), value));
+            }
+        }
+        walk::walk_call_expression(self, call);
     }
 }
 
@@ -507,9 +546,11 @@ impl<'a> Visit<'a> for LocalWrites<'a> {
 /// owner's own text is read: a rejection that a called helper raises is not.
 ///
 /// `if (n >= 50) { throw .. }` rejects for `n == 50`. An owner that throws or
-/// rejects anywhere reads `true`, except the one form that is decided: its
-/// only throw is guarded by the changed `if`, and the guard is a single strict
-/// comparison, which is false at the boundary.
+/// rejects on the changed line or after it reads `true`, except the one form
+/// that is decided: that only throw is guarded by the changed `if`, and the
+/// guard is a single strict comparison, which is false at the boundary. A
+/// check before the changed line (`if (n < 0) { throw .. }`) does not depend
+/// on it.
 pub(super) fn boundary_call_may_reject(
     owner: &TypeScriptOwner,
     line: usize,
@@ -522,7 +563,7 @@ pub(super) fn boundary_call_may_reject(
     if !text.contains("throw") && !text.contains("reject") {
         return false;
     }
-    if owner_async_result(owner, sources).is_none() {
+    if owner_async_result(owner, sources) != Some(AsyncResult::Promise) {
         return false;
     }
     let Some(changed) = line.checked_sub(owner.source_start_line()) else {
@@ -535,12 +576,12 @@ pub(super) fn boundary_call_may_reject(
     })
 }
 
-/// How an owner's own text can reject.
+/// How an owner's own text can reject from its changed line on.
 struct Rejections {
     /// The changed line of the parsed text.
     line: std::ops::Range<u32>,
     throws: usize,
-    /// Calls of `reject(..)` and `Promise.reject(..)`.
+    /// Calls of `reject(..)` and of a member named `reject`.
     rejects: usize,
     /// `if` statements whose condition stands on the changed line.
     guards: usize,
@@ -550,7 +591,7 @@ struct Rejections {
 
 impl<'a> Visit<'a> for Rejections {
     fn visit_throw_statement(&mut self, statement: &ThrowStatement<'a>) {
-        self.throws += 1;
+        self.throws += usize::from(statement.span.start >= self.line.start);
         walk::walk_throw_statement(self, statement);
     }
 
@@ -560,7 +601,7 @@ impl<'a> Visit<'a> for Rejections {
             Expression::StaticMemberExpression(access) => Some(access.property.name.as_str()),
             _ => None,
         };
-        self.rejects += usize::from(name == Some("reject"));
+        self.rejects += usize::from(name == Some("reject") && call.span.start >= self.line.start);
         walk::walk_call_expression(self, call);
     }
 

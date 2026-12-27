@@ -1373,20 +1373,22 @@ its reading. The suggested shape for such an owner awaits the call in the
 related test's own style (`expect(await load(50)).toBe(expected)`,
 `assert.strictEqual(await load(50), expected)`), and a throw shape waits for
 the rejection. A local that holds the promise is awaited too
-(`expect(await p).toBe(expected)`). A local is left as written when every value
-the test body writes to it, directly or through another local, mentions the
-owner only under an `await`. An async iterator, a local that is not decided (it
-comes from an un-awaited helper or `async` callback, or is never written in the
-test body), and any form with no known awaited spelling get no complete packet.
+(`expect(await p).toBe(expected)`). A local is left as written when everything the
+test body writes to it is read as a plain value: an awaited expression, a
+literal, or a combination, member, method result or plain global function
+(`String(r)`, `JSON.stringify(r)`) of such values. An async iterator, any other
+local (one that comes from an un-awaited helper, constructor or callback, or is
+never written in the test body), and any form with no known awaited spelling get
+no complete packet.
 
-Neither does a changed predicate in an owner whose own text has a `throw`
-statement or a `reject(..)` call, because the boundary call may reject and then
-no value comparison can pass. The packet and the next step say so, and ask for
-the rejection check instead. The exception is an owner whose only throw stands
+Neither does a changed predicate in an owner that has a `throw` statement or a
+`reject(..)` call on the changed line or after it, because the boundary call may
+reject and then no value comparison can pass. The packet and the next step say so, and ask for
+the rejection check instead. The exception is an owner whose only such throw stands
 directly in the branch of the changed `if`, with no `else` and one strict
 comparison (`n > 50`) as its condition, which is false at the boundary. A
-rejection raised by a function the owner calls is not read; the stop condition
-of an awaited shape covers it. `rejects.toThrow` still earns no credit (#13601).
+rejection raised earlier in the owner, or by a function it calls, is not read;
+the stop condition of an awaited shape covers it. `rejects.toThrow` still earns no credit (#13601).
 Not covered: a snapshot of the promise. Owners: `pending_promise_guard.rs`
 for the credit and `respell_awaited` in
 `output/typescript_packet_projection/assertion_style.rs` for the shape.

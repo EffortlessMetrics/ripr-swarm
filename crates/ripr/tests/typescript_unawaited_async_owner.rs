@@ -371,6 +371,23 @@ fn only_a_local_that_awaited_the_owner_is_compared_as_written() -> Result<(), St
             true,
         ),
         (
+            "const r = await load(49); const p = r.trim(); expect(p).toBe('ok');",
+            true,
+        ),
+        // What a helper returns is not read, and a list can hold the promise.
+        (
+            "const f = { run: (n: number) => load(n) }; const p = f.run(49); await expect(p).resolves.toBe('ok');",
+            false,
+        ),
+        (
+            "class F { run(n: number) { return load(n); } } const p = new F().run(49); await expect(p).resolves.toBe('ok');",
+            false,
+        ),
+        (
+            "const p: any[] = []; p.push(load(49)); await expect(p[0]).resolves.toBe('ok');",
+            false,
+        ),
+        (
             "const q = load(49); const p = q; await expect(p).resolves.toBe('ok');",
             false,
         ),
@@ -404,7 +421,7 @@ fn a_boundary_that_may_reject_gets_no_complete_packet() -> Result<(), String> {
     let on_line_three = format!("{below}{ASYNC}");
     let with = |statement: &str| format!("{ASYNC}\n  {statement}");
     let named = with("const rejected = 'throwaway';");
-    let rejecting = with("const low = () => Promise.reject(new Error('low'));");
+    let reject = "return Promise.reject(new RangeError('big'));";
     let up = ("n > 50", "n >= 50");
     let down = ("n >= 50", "n > 50");
     for (open, (old, new), action, ready) in [
@@ -426,7 +443,7 @@ fn a_boundary_that_may_reject_gets_no_complete_packet() -> Result<(), String> {
             "return 'big'; } else { throw new Error('small');",
             false,
         ),
-        (rejecting.as_str(), up, ACTION, false),
+        (ASYNC, up, reject, false),
         // A name or a string that spells the words does not reject.
         (named.as_str(), up, ACTION, true),
     ] {
@@ -457,6 +474,14 @@ fn a_boundary_that_may_reject_gets_no_complete_packet() -> Result<(), String> {
             assert_eq!(shape, None, "{open} {old} -> {new} {action}");
         }
     }
+    // A check before the changed line does not depend on it.
+    let validated = with("if (n < 0) { throw new RangeError('low'); }");
+    let test = vitest("const p = await load(49); expect(p).toBe('ok');");
+    let (_, complete, shape) = reading(&vitest_case(&validated, &test))?;
+    assert_eq!(
+        (complete, shape.as_deref()),
+        (true, Some("expect(p).toBe(expected)"))
+    );
     Ok(())
 }
 
@@ -468,5 +493,11 @@ fn an_async_iterator_gets_no_complete_packet() -> Result<(), String> {
         &test,
     ))?;
     assert_eq!((class.as_str(), ready), ("weakly_exposed", false));
+    // `.rejects` needs a promise, so no text asks for it here.
+    let throwing = Case {
+        action: "throw new RangeError('big');",
+        ..vitest_case("export async function* load(n: number) {", &test)
+    };
+    assert!(!check(&throwing, "json")?.contains(".rejects"));
     Ok(())
 }
