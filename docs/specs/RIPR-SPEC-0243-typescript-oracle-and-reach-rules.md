@@ -1398,6 +1398,49 @@ changed values, which rule 24 reads when both returns are literals. The shared r
 `typescript/boolean_projection_guard.rs`, called by `typescript/oracle.rs`
 and `typescript/assert_strict_equality.rs`.
 
+**Rule 9c. A literal compared with an `async` owner's promise is not an exact
+check (#21887).** `expect(load(50)).toBe("ok")` compares the promise, not the
+value inside it, and fails on every version. An `exact_value` assertion with a
+literal expected value is re-read as `relational_check` / weak when both hold:
+
+1. the owner is declared `async`: a function, arrow, class method or a method
+   of an exported object literal (`module.exports = {..}`). A method of a named
+   object (`const api = {..}`) keeps its reading. A `Promise<..>` annotation alone does not count, and
+   a decorated method is not read;
+2. the asserted subject is one direct call of that owner through a proven
+   binding, or a local bound once to that call, with no `await`, `.then(..)`,
+   `.resolves` or `.rejects` before the comparison.
+
+The rule covers `toBe`, `toEqual`, `toStrictEqual`, `node:assert`, AVA and
+chai equality. A non-literal expected value may itself be a promise and keeps
+its reading. The suggested shape for such an owner awaits the call in the
+related test's own style (`expect(await load(50)).toBe(expected)`,
+`assert.strictEqual(await load(50), expected)`). A test that compares a structure, or
+part of one (`toEqual`, `toMatchObject`, `deepEqual`), gets a structural check
+(`expect(await load(50)).toEqual(expected)`), because no object is identical to
+a literal. A throw shape waits for
+the rejection. A local that holds the promise is awaited too
+(`expect(await p).toBe(expected)`). A local is left as written when everything the
+test body writes to it is read as a plain value: an awaited expression, a
+literal, or a combination or member of such values, a known string, number,
+array or date method of one (`r.trim()`), or a plain global function of one
+(`String(r)`, `JSON.stringify(r)`). An async iterator, any other
+local (one that comes from an un-awaited helper, client method, constructor or
+callback, or is never written in the test body), and any form with no known
+awaited spelling get no complete packet.
+
+Neither does a changed predicate in an owner that has a `throw` statement or a
+`reject(..)` call on the changed line or after it, because the boundary call may
+reject and then no value comparison can pass. The packet and the next step say
+so, and ask for the rejection check instead. The exception is an owner whose only such throw stands
+directly in the branch of the changed `if`, with no `else` and one strict
+comparison (`n > 50`) as its condition, which is false at the boundary. A
+rejection raised earlier in the owner, or by a function it calls, is not read;
+the stop condition of an awaited shape covers it. `rejects.toThrow` still earns no credit (#13601).
+Not covered: a snapshot of the promise. Owners: `pending_promise_guard.rs`
+for the credit and `respell_awaited` in
+`output/typescript_packet_projection/assertion_style.rs` for the shape.
+
 ### Other assertion tables
 
 - Execution-context receiver (AVA, tape, node:test `t`): the table in
@@ -6917,6 +6960,16 @@ keys); do not take the next number.
   `typescript_vitest_reverse_prefix_predicate_control` and
   `typescript_vitest_loose_equality_predicate_control` keep `exposed` where a
   tested input changes the result without holding the added text.
+
+- #21887 (rule 9c, un-awaited `async` owner):
+  `crates/ripr/src/analysis/language/typescript/tests/pending_promise_tests.rs`
+  pins the withdrawn spellings beside awaited and synchronous twins;
+  `crates/ripr/tests/typescript_unawaited_async_owner.rs` runs `ripr check`
+  for each assertion library, a method, a CommonJS object method, an async
+  iterator and the suggested shape on each output format. Fixtures
+  `typescript_vitest_unawaited_async_owner` and
+  `typescript_vitest_awaited_async_owner_control` are RIPR-SPEC-0108
+  honesty-corpus cases.
 
 - #17759 (collapsed conditional):
   `crates/ripr/src/analysis/language/typescript/tests/collapsed_ternary_tests.rs`

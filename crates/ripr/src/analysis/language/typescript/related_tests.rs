@@ -8722,6 +8722,51 @@ pub(crate) fn legacy_candidate_observes_owner_call(
         )
 }
 
+/// Whether a bare `owner(...)` in `candidate`'s test is the owner: the test
+/// has a relation that calls it, and no import, destructuring, body local or
+/// enclosing declaration binds the name to anything else. A name imported
+/// through a barrel counts when its re-export chain ends at the owner.
+pub(super) fn bare_owner_name_is_owner(
+    candidate: &TypeScriptRelatedCandidate<'_>,
+    owner: &TypeScriptOwner,
+    reexport_index: &ReExportIndex,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    let test = candidate.test;
+    if !candidate.relation.uses_oracle()
+        || matches!(
+            candidate.relation,
+            TypeScriptRelationKind::ModuleEntryCall | TypeScriptRelationKind::DecoratedMethodCall
+        )
+        || local_identifier_declared_in_test_body(&test.body_text, &owner.name)
+        || enclosing_scope_shadows(test, &owner.name)
+        || owner_name_destructured_from_unrelated_source(test, owner, alias_map, workspace_root)
+    {
+        return false;
+    }
+    if !owner_name_shadowed_by_unrelated_import(test, owner, alias_map, workspace_root) {
+        return true;
+    }
+    let mut bindings = test
+        .imports_in_file
+        .iter()
+        .filter(|import| import.local == owner.name);
+    bindings.next().is_some_and(|import| {
+        !import.namespace
+            && import.imported.as_deref().is_some_and(|imported| {
+                reexport_index.resolve_to_owner(
+                    test,
+                    &import.source,
+                    imported,
+                    owner,
+                    alias_map,
+                    workspace_root,
+                )
+            })
+    }) && bindings.next().is_none()
+}
+
 /// Build a candidate whose owner-path disposition comes from the same gates
 /// that assigned `relation` (#5523). Every candidate is built here.
 fn related_candidate<'a>(

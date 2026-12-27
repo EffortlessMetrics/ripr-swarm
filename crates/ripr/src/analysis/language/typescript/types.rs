@@ -1341,6 +1341,11 @@ pub(crate) struct TypeScriptAssertion {
     /// classifier keeps the reading only for a change that keeps the value's
     /// type (`ts_loose_literal_demotions`, #17991).
     pub(crate) loose_literal_pin: bool,
+    /// The chain holds `.resolves` or `.rejects`, or the subject is the
+    /// parameter of a `.then(..)` callback, so the matcher compares what the
+    /// promise settles to, not the promise itself (RIPR-SPEC-0243 rule 9c).
+    #[serde(default)]
+    pub(crate) settles_subject: bool,
     /// Whether this matcher compares objects by reference identity
     /// (`===` / `Object.is`), so RIPR-SPEC-0246 rule 1 can pin a
     /// copy-for-identity change. Built-in `toBe`, `strictEqual`, and AVA
