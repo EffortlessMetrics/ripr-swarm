@@ -1276,16 +1276,22 @@ fn unittest_bool_call(
         .then_some(bool_call)
 }
 
-/// `self.assertTrue/assertFalse/assertIs(..)` whose own class visibly keeps
-/// unittest's methods. Asked only for those names: the first ask parses the
-/// file.
+/// `self.assertTrue/assertFalse/assertIs/assertIn/assertNotIn(..)` whose own
+/// class visibly keeps unittest's methods. Asked only for those names: the
+/// first ask parses the file.
 fn stock_unittest_truthiness_receiver(call: &ast::ExprCall, source: &SourceText<'_>) -> bool {
     let Some(name) = expr_full_name(call.func.as_ref()) else {
         return false;
     };
-    ["assertTrue", "assertFalse", "assertIs"]
-        .into_iter()
-        .any(|method| is_unittest_receiver(&name, method))
+    [
+        "assertTrue",
+        "assertFalse",
+        "assertIs",
+        "assertIn",
+        "assertNotIn",
+    ]
+    .into_iter()
+    .any(|method| is_unittest_receiver(&name, method))
         && source
             .standard_unittest_receivers(stock_receivers::stock_unittest_receivers)
             .at(usize::from(call.range.start()))
@@ -1955,7 +1961,10 @@ fn oracle_for_call(
             OracleStrength::Strong,
             oracle_shape_for_call_arguments(call, PythonOracleShape::FieldAssertion),
         )),
-        "assertIn" | "assertRegex" => Some((
+        // #17435: `assertNotIn` is the same weak membership check as a bare
+        // `assert x not in y`, which is already graded; leaving it out made
+        // its test read as having no assertion at all.
+        "assertIn" | "assertNotIn" | "assertRegex" => Some((
             OracleKind::RelationalCheck,
             OracleStrength::Weak,
             oracle_shape_for_call_arguments(call, PythonOracleShape::FieldAssertion),

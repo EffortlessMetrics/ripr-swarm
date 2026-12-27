@@ -9,7 +9,8 @@
 //! guard-entry rule (RIPR-SPEC-0263) and the Python guarded-arm gate.
 //!
 //! The rule only withdraws credit, and only on proof. A condition it cannot
-//! read (member access, calls, a rebound or defaulted parameter, a computed
+//! read (member access, calls other than the string tests of
+//! `CallInputs::string_test`, a rebound or defaulted parameter, a computed
 //! or non-literal argument) is `None`, which never excludes a call, so the
 //! existing verdict stands. This module reads structure and evaluates
 //! literals; which calls a test makes is the classifier's glue.
@@ -1891,6 +1892,54 @@ impl CallInputs<'_> {
             })
     }
 
+    /// String indexing selects a UTF-16 code unit. An absent index can
+    /// fall through to the prototype, and an isolated surrogate cannot be
+    /// represented by a Rust string. Neither establishes a missed guard.
+    fn string_index(&self, text: &str) -> Option<Lit> {
+        let (name, index) = text.strip_suffix(']')?.split_once('[')?;
+        let name = name.trim();
+        let index = index.trim();
+        if !is_plain_identifier(name)
+            || !self.params.iter().any(|param| param == name)
+            || !index.bytes().all(|byte| byte.is_ascii_digit())
+            || (index.len() > 1 && index.starts_with('0'))
+        {
+            return None;
+        }
+        // A default can reassign an earlier parameter before the body
+        // runs. Sloppy arguments aliasing, eval and escaped identifiers
+        // can also bypass the ordinary direct-write check in lookup.
+        if !self.options.is_empty()
+            || self.defaults.iter().any(|default| *default)
+            || self.owner_source.contains('\\')
+            || ["arguments", "eval", "with"].iter().any(|word| {
+                !super::mock_payload_guard::identifier_offsets(self.owner_source, word).is_empty()
+            })
+        {
+            return None;
+        }
+        // A comma in a TypeScript type argument can split a single
+        // expression into several apparent arguments. Require a simple
+        // literal at every position before trusting the selected slot.
+        if !self
+            .arguments
+            .iter()
+            .all(|arg| parse_literal(arg).is_some())
+        {
+            return None;
+        }
+        let position = index.parse::<usize>().ok()?;
+        let Lit::Str(value) = self.lookup(name)? else {
+            return None;
+        };
+        // A template literal normalizes source line endings.
+        if value.contains('\r') {
+            return None;
+        }
+        let unit = value.encode_utf16().nth(position)?;
+        Some(Lit::Str(char::from_u32(u32::from(unit))?.to_string()))
+    }
+
     /// #17978: `param.length` for a text literal argument, or for an array
     /// literal argument at an entry guard (before the body can grow or
     /// shrink the array). Text of other than ASCII characters, an array with
@@ -1923,6 +1972,40 @@ impl CallInputs<'_> {
             !element.is_empty() && !element.starts_with("...")
         });
         plain.then_some(Lit::Num(elements.len() as f64))
+    }
+
+    /// #20152: `name.startsWith("x")`, `.endsWith` or `.includes` where
+    /// `name` holds a string literal for this call and the one argument is a
+    /// string literal. These read the string and write nothing. A position
+    /// argument, a non-literal needle, `?.` and a receiver that is not a
+    /// bound string (a member, a call result, an array) are not read.
+    fn string_test(&self, text: &str, entry: Option<&EntryScope>) -> Option<Lit> {
+        let (receiver, call) = text.split_once('.')?;
+        let receiver = receiver.trim();
+        let (method, argument) = call.split_once('(')?;
+        let test: fn(&str, &str) -> bool = match method.trim() {
+            "startsWith" => |value, needle| value.starts_with(needle),
+            "endsWith" => |value, needle| value.ends_with(needle),
+            "includes" => |value, needle| value.contains(needle),
+            _ => return None,
+        };
+        let Some(Lit::Str(needle)) = parse_literal(argument.strip_suffix(')')?) else {
+            return None;
+        };
+        if !is_plain_identifier(receiver) {
+            return None;
+        }
+        let value = match entry {
+            Some(scope) => match self.entry_value(scope, receiver)? {
+                Shape::Prim(literal) => literal,
+                Shape::Array | Shape::Object | Shape::Function => return None,
+            },
+            None => self.lookup(receiver)?,
+        };
+        match value {
+            Lit::Str(value) => Some(Lit::Bool(test(&value, &needle))),
+            _ => None,
+        }
     }
 
     /// The shape of a guard operand: at entry a parameter, derived local or
@@ -1975,8 +2058,14 @@ impl CallInputs<'_> {
             let kind = self.operand_shape(name, entry)?.typeof_name();
             return Some(Lit::Str(kind.to_string()));
         }
-        if let Some(length) = self.length_of(text, entry) {
-            return Some(length);
+        if let Some(value) = self
+            .length_of(text, entry)
+            .or_else(|| self.string_index(text))
+        {
+            return Some(value);
+        }
+        if let Some(found) = self.string_test(text, entry) {
+            return Some(found);
         }
         if let Some(scope) = entry {
             return match self.entry_value(scope, text)? {

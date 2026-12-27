@@ -1,0 +1,13 @@
+# A runner alias onto a stub replaces the module like a setup-file mock (#20821).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_runner_alias_stubs.rs::a_vitest_alias_onto_a_stub_withholds_and_one_onto_the_source_does_not",
+  "crates/ripr/tests/typescript_runner_alias_stubs.rs::a_jest_name_mapper_onto_a_stub_withholds_and_one_onto_the_source_does_not",
+  "crates/ripr/tests/typescript_runner_alias_stubs.rs::an_alias_that_proves_no_stub_keeps_the_credit",
+  "crates/ripr/tests/typescript_runner_alias_stubs.rs::the_first_matching_mapper_entry_decides_for_a_paths_alias",
+  "crates/ripr/tests/typescript_runner_alias_stubs.rs::the_finding_names_the_alias_that_replaces_the_module",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/runner_alias_stubs.rs",
+]

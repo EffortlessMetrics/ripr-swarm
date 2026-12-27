@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: an edit that changes only a type annotation on one line of a multi-line `def` header (`value: float | str,` or the closing `) -> str:`) no longer produces a finding, matching a one-line header. Before, such a line could read `exposed` from a test that asserts the function's result, which says nothing about the annotation. A changed default value, a renamed or added parameter and a line inside a default expression keep their finding (#20545).

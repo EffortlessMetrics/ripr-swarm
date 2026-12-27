@@ -28,6 +28,8 @@ cargo xtask release-authority verify-record --repository <owner/name> --issue <n
 cargo xtask release-authority prepare-tag --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --executor-id <id> [--push exact-tag] [--fixture <dir>] [--out <dir>]
 cargo xtask release-authority verify-event --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --event-name <name> --event-payload <event.json> --actor-id <id> --workflow-sha <sha> [--request <request.json>] [--pre-event-receipt <receipt.json>] [--fixture <dir>] [--out <dir>]
 cargo xtask release-authority verify-workflow --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> [--out <dir>]
+cargo xtask release-authority verify-probe --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> [--out <dir>]
+cargo xtask release-authority render-probe-consumed --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> [--out <dir>]
 cargo xtask release-authority verify-ship-inputs --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]
 cargo xtask release-authority verify-retained-inputs --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]
 ```
@@ -637,8 +639,9 @@ requests no channel credential and publishes nothing. The environment job's
 [execution-start command](RELEASE_PUBLICATION_ROUTES.md#execution-start)
 records and reads back a canonical start, and each channel writer
 [records its completed result](RELEASE_PUBLICATION_ROUTES.md#completion-record).
-Marketplace continuations and reserved-probe execution remain later #1646
-slices. GitHub comments are mutable and deletable, and comment
+A reserved probe is verified by its
+[own commands](RELEASE_PUBLICATION_ROUTES.md#reserved-probe). Marketplace
+continuations remain a later #1646 slice. GitHub comments are mutable and deletable, and comment
 POST is not a mutex; read-only admission does not establish exactly-once
 publication. The public workflow integration and real reserved probe are
 also still required.

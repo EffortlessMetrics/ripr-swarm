@@ -1,0 +1,23 @@
+{
+  "id": "python_round_expression_interpolation_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_round_expression_interpolation_control",
+  "vector": "interpolated_round_digit_count_one_related_input_separates_must_credit",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

@@ -225,11 +225,16 @@ fn acquire_publication_lock(
     if std::fs::create_dir_all(&cache.sharded_dir).is_err() {
         return Ok(PublicationLock::Unsupported);
     }
+    // #17514: opening the lock would create the file a link points at.
+    let path = cache.sharded_dir.join(name);
+    if let Some(reason) = super::cache_store_dir_escape_reason(&cache.base, &path) {
+        return Err(reason);
+    }
     let Ok(file) = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(cache.sharded_dir.join(name))
+        .open(path)
     else {
         return Ok(PublicationLock::Unsupported);
     };

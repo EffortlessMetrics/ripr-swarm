@@ -122,9 +122,23 @@ Python (the PyPI name is `ripr-rs`; `pip install ripr` installs an unrelated
 project):
 
 ```bash
-uv tool install ripr-rs     # or: pipx install ripr-rs
-ripr --version
+uv tool install ripr-rs
+"$(uv tool dir --bin)/ripr" --version
 ```
+
+Or with pipx:
+
+```bash
+pipx install ripr-rs
+"$(pipx environment --value PIPX_BIN_DIR)/ripr" --version
+```
+
+Both put the executable into a directory of their own, which may not be on your
+PATH, so a bare `ripr` can be missing or can be another program. Either keep
+the full path above for every command below (including the follow-up commands
+`ripr check` prints, which start with a bare `ripr`), or run
+`uv tool update-shell` (for pipx, `pipx ensurepath`) once and open a new shell;
+it does not change the current one.
 
 JavaScript or TypeScript, as a project dev dependency:
 
@@ -373,6 +387,9 @@ On a clean checkout of the base branch, the diff against that base is empty.
 A plain human-format `ripr check` there analyzes the last commit instead
 (`--base HEAD~1`) when HEAD has a parent and that commit changes files, and
 prints `ripr: analyzed the last commit (--base HEAD~1)` on stderr.
+If that commit held nothing to check (docs, a version bump), the last line on
+stderr names the newest earlier commit that changed source and the
+`ripr check --base HEAD~N` command that checks it.
 Explicit `--base`, `--diff`, `--worktree` or `--scope` runs, output formats
 other than `human`, and `--output-dir` or `--write-artifact` runs keep the
 empty result. To analyze a saved patch,
@@ -524,6 +541,8 @@ source file at the root or under `src/`, `tests/` or `test/`; a symlink does not
 
 ```text
 Note: this diff contains 1 Python file. The Python adapter is preview and not enabled, so these files were not analyzed — this is not an all-clear. Enable it in ripr.toml [languages] to analyze them.
+
+ripr turns Python on by itself when the root has `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `noxfile.py`, or Python source at the root or under `src/`, `tests/` or `test/`. It found none of these.
 
 To enable, add to ripr.toml:
 
@@ -681,14 +700,21 @@ miss. Nothing detected keeps
 authoritative: a preview language it does not name is no longer auto-enabled.
 Add a language you start using later. Marker-based detection applies
 whenever no `enabled` list is set, so a `ripr.toml` that only tunes other
-settings keeps the detected languages. On a PR, read the summary comment it posts on the
-conversation (one comment, updated on every push; same-repository PRs only), then the job summary
-and the linked artifacts for the evidence and suggested test.
-The summary comment and the changed-line annotations list Rust findings. For
-changed Python, TypeScript or JavaScript files, read the job summary: it
-counts their findings and names the first one, and the full list is
-`ripr/pr/check.json` in the `ripr-reports` artifact (with code scanning on,
-each also appears as a code-scanning comment on its line).
+settings keeps the detected languages.
+
+On a PR, start with the job summary. The diff check's findings are in
+`ripr/pr/check.json` in the `ripr-reports` artifact.
+For eligible findings, the workflow adds changed-line annotations and, by
+default, updates one summary comment on the conversation. Fork and
+Dependabot PRs skip the comment.
+
+A PR that changes only Python, TypeScript or JavaScript can get both
+[annotations and a summary comment](CI.md#pr-test-guidance-annotations).
+If the PR also changes Rust production code, the annotations and comment
+show Rust findings. Use the job summary and artifact for the other
+languages. With code scanning enabled, SARIF can also add comments on
+changed lines.
+
 The generated workflow is non-blocking by default; a policy gate is a separate,
 explicit adoption decision. It also uploads SARIF to the Security tab; that needs
 code scanning (free on public repositories, GitHub Code Security on private

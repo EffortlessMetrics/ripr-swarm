@@ -15,13 +15,14 @@ the test calls the owner as `clamp(*args)`. No row puts `value` equal to
 
 ## Then
 
-The single finding is `weakly_exposed` and names no missing discriminator:
-the `*` unpack hides every input from the static reader, so no call is
-established to reach the changed boundary.
+The single finding is `weakly_exposed` and names the missing input
+`value == floor`. Each row spells out the argument list its case passes, so the
+rows give `value` the inputs 1, 0.0001 and 5 and `floor` the inputs 0.01 and 1
+(the first row takes its default). None of them reaches the changed boundary
+(#20516).
 
 ## Must Not
 
-Promote the predicate to `exposed` through the strong exact-value oracle, or
-name `value == floor` as a repair target for inputs the reader did not see.
+Promote the predicate to `exposed` through the strong exact-value oracle.
 RIPR-SPEC-0108 enforces the class and `must_not_promote` independently of the
 generated goldens.
