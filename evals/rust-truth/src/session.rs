@@ -103,6 +103,10 @@ struct Reach {
 
 /// Whether the package that holds `file` was selected. The innermost package
 /// directory owns a file; without a selection every file is in.
+/// How often a test that failed must fail again before it counts. On a busy
+/// machine a test that depends on time can fail twice in a row by chance.
+const AGAIN: usize = 4;
+
 fn in_selection(file: &str, owners: &[(PathBuf, String)], selected: &[String]) -> bool {
     let owner = owners
         .iter()
@@ -448,10 +452,17 @@ impl<'a> Session<'a> {
             seen.tests_run += expected.iter().filter(|n| results.contains_key(*n)).count();
             for name in &failed {
                 let only = is_listed.then_some(name.as_str());
-                let again = runner.run(product, only, limit, None)?;
-                seen.test_ms += again.elapsed.as_millis();
-                let again = product::results_of(&again, is_listed);
-                if again.get(*name) == Some(&TestResult::Failed) {
+                let mut again = 0;
+                while again < AGAIN {
+                    let run = runner.run(product, only, limit, None)?;
+                    seen.test_ms += run.elapsed.as_millis();
+                    let results = product::results_of(&run, is_listed);
+                    if results.get(*name) != Some(&TestResult::Failed) {
+                        break;
+                    }
+                    again += 1;
+                }
+                if again == AGAIN {
                     seen.noticed = Some(Noticed::Test(product.label.clone(), name.to_string()));
                     break;
                 }
@@ -467,7 +478,11 @@ impl<'a> Session<'a> {
                 );
             }
             if !failed.is_empty() {
-                return stop(seen, "flaky", format!("{} failed once only", failed[0]));
+                return stop(
+                    seen,
+                    "flaky",
+                    format!("{} does not fail every time", failed[0]),
+                );
             }
             if run.timed_out() {
                 return stop(seen, "timeout", product.label.clone());
@@ -478,9 +493,16 @@ impl<'a> Session<'a> {
                 // An abort takes the whole process with it. Name the test
                 // that does so alone.
                 for name in silent.iter().take(200) {
-                    let alone = runner.run(product, Some(name), limit, None)?;
-                    seen.test_ms += alone.elapsed.as_millis();
-                    if !alone.success() && !alone.cut_short() {
+                    let mut again = 0;
+                    while again < AGAIN {
+                        let alone = runner.run(product, Some(name), limit, None)?;
+                        seen.test_ms += alone.elapsed.as_millis();
+                        if alone.success() || alone.cut_short() {
+                            break;
+                        }
+                        again += 1;
+                    }
+                    if again == AGAIN {
                         seen.noticed = Some(Noticed::Test(product.label.clone(), name.to_string()));
                         return stop(seen, "caught", "the test process aborted".to_string());
                     }
@@ -1016,7 +1038,16 @@ impl<'a> Session<'a> {
                         row["reached_by"] = json!(tests.into_iter().take(5).collect::<Vec<_>>());
                     }
                     let state = |line: &(String, usize), state: &str| json!({"file": line.0, "line": line.1, "state": state});
-                    let open = reach.left_open.iter().map(|l| state(l, "open"));
+                    let open = reach.left_open.iter().map(|l| {
+                        state(
+                            l,
+                            if noticed.contains(l) {
+                                "noticed"
+                            } else {
+                                "open"
+                            },
+                        )
+                    });
                     let not_run = reach.not_run.iter().map(|l| state(l, "not_run"));
                     lines = not_run.chain(open).collect();
                     unused = reach.not_run;
@@ -1189,13 +1220,17 @@ impl<'a> Session<'a> {
             };
             let first: Vec<&String> = doc_roster.iter().filter(|n| failed(&results, n)).collect();
             if !first.is_empty() {
-                let again = self.doc_results()?;
-                if let Some(name) = first.iter().find(|name| failed(&again, name)) {
+                let again = [self.doc_results()?, self.doc_results()?];
+                let every_time = |name: &&&String| again.iter().all(|run| failed(run, name));
+                if let Some(name) = first.iter().find(every_time) {
                     verdict = "caught";
                     detail = "a documentation test failed".to_string();
                     noticed = Some(Noticed::Doc(name.to_string()));
                 } else {
-                    (verdict, detail) = ("flaky", format!("doc {} failed once only", first[0]));
+                    (verdict, detail) = (
+                        "flaky",
+                        format!("doc {} does not fail every time", first[0]),
+                    );
                 }
             } else if let Some(name) = doc_roster.iter().find(|n| !results.contains_key(*n)) {
                 (verdict, detail) = ("inconclusive", format!("no result for doc test {name}"));

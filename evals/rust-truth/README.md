@@ -39,7 +39,7 @@ receipts and run nothing:
 
 | Verdict | Meaning | Counts as |
 | --- | --- | --- |
-| `caught` | A named test passes twice on the head version, fails twice with the wrong version in place (or aborts its process), and then passes on the head version again. | tested |
+| `caught` | A named test passes twice on the head version, fails five times in a row with the wrong version in place, a documentation test three times (or aborts its process), and then passes on the head version again. | tested |
 | `missed` | Every stable test and doc test gave a result, and none failed. | gap |
 | `in_no_test_program` | The compiler reads the place, every program is byte-identical, and coverage says no test runs it. Needs `--coverage`. | gap |
 | `not_run` (a line) | Coverage has the line, no test runs it, and nothing says that coverage is blind there. | gap |

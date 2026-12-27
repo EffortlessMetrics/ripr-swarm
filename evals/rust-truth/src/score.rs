@@ -486,6 +486,7 @@ pub fn verify_repair(before: &Value, after: &Value) -> Result<Value, String> {
     let mut closed = Vec::new();
     let mut open = Vec::new();
     let mut undone = Vec::new();
+    let mut incomparable = Vec::new();
     let mut lost = Vec::new();
     for (id, after) in &now {
         let Some(before) = was.get(id) else {
@@ -506,6 +507,9 @@ pub fn verify_repair(before: &Value, after: &Value) -> Result<Value, String> {
             .is_some_and(|t| !t.is_empty());
         if was_gap && to == "caught" && failed {
             closed.push(row);
+        } else if was_gap && matches!(to, "unviable" | "tests_do_not_build") {
+            // It cannot be built beside the new test, so nothing compares it.
+            incomparable.push(row);
         } else if was_gap && text(after, "kind").starts_with("revert") {
             // Right for a refactor, so it is not held against the repair.
             undone.push(row);
@@ -526,7 +530,8 @@ pub fn verify_repair(before: &Value, after: &Value) -> Result<Value, String> {
                 !old.is_some_and(|old| old.contains(name))
             })
             .collect::<Vec<_>>(),
-        "closed": closed, "still_open": open, "still_undone_unnoticed": undone, "lost": lost,
+        "closed": closed, "still_open": open, "still_undone_unnoticed": undone,
+        "cannot_be_compared": incomparable, "lost": lost,
         // Running a line is not noticing a mistake on it, so this alone
         // accepts nothing.
         "newly_run": newly_run,

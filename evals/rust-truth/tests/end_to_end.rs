@@ -456,12 +456,12 @@ fn unit_tests_of_a_macro_crate_run() -> Outcome<()> {
 fn a_test_that_flickers_notices_nothing() -> Outcome<()> {
     let count = std::env::temp_dir().join(format!("rust-truth-count-{}", std::process::id()));
     let _ = std::fs::remove_file(&count);
-    // Runs 1 and 2 are the head version. Run 3 is the wrong version, run 4
-    // asks again.
+    // Runs 1 and 2 are the head version. Runs 3 and 4 are the wrong version,
+    // and both fail; run 5 does not.
     let test = format!(
         "#[test]\nfn t() {{\n    let runs = std::fs::read_to_string({count:?}).unwrap_or_default();\n    \
          std::fs::write({count:?}, format!(\"{{runs}}x\")).unwrap();\n    \
-         assert_ne!(runs.len(), 2);\n    assert!(shop::f() > 0);\n}}\n"
+         assert!(!(2..4).contains(&runs.len()));\n    assert!(shop::f() > 0);\n}}\n"
     );
     let case = Case {
         name: "flicker",
@@ -488,7 +488,7 @@ fn a_documentation_test_that_flickers_notices_nothing() -> Outcome<()> {
     let doc = format!(
         "/// ```\n/// let runs = std::fs::read_to_string({count:?}).unwrap_or_default();\n\
          /// std::fs::write({count:?}, format!(\"{{runs}}x\")).unwrap();\n\
-         /// assert_ne!(runs.len(), 2);\n/// ```\npub fn f() -> u32 {{\n"
+         /// assert!(!(2..4).contains(&runs.len()));\n/// ```\npub fn f() -> u32 {{\n"
     );
     let case = Case {
         name: "doc",
@@ -986,7 +986,7 @@ fn coverage_names_unrun_lines_and_leaves_doctested_ones_open() -> Outcome<()> {
         .collect();
     assert_eq!(
         states,
-        vec![(5, "not_run"), (11, "open"), (4, "open")],
+        vec![(5, "not_run"), (11, "noticed"), (4, "open")],
         "{receipt:#}"
     );
     let near = row(&receipt, 2)?;
