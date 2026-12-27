@@ -387,7 +387,9 @@ fn statement_only_reads_bool(statement: &[Tok]) -> bool {
             }
             // `globals()["bool"]`, `setattr(module, "bool", ..)`,
             // `patch("builtins.bool")`, and code held in a string.
-            Tok::String { value, .. } if !documents && !annotates => {
+            Tok::String { value, kind, .. }
+                if !documents && (!annotates || kind.is_any_fstring()) =>
+            {
                 let named = value == "bool" || value.ends_with(".bool");
                 let code = value.contains('=')
                     && value
