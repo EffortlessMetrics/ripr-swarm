@@ -71,6 +71,9 @@ written when one is a file named by `--labels-json`, `--baseline`,
 `--exception-policy`, `--acknowledgements` or `--suppression-policy`, also
 through a symlink, or an existing file ripr did not write.
 
+When the guidance says it left changed preview-language files out, the decision
+carries that warning and is not `pass` (RIPR-SPEC-0014).
+
 All arguments are validated before analysis starts, including that the
 guidance JSON, its `.md` companion and the two gate reports are four distinct
 files (a guidance path ending in `.md` is refused). `--pr-guidance`,

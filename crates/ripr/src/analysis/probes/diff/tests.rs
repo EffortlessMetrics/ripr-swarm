@@ -1920,6 +1920,30 @@ fn negated_condition_is_not_a_custom_macro_invocation() {
     );
 }
 
+/// #11613: whether a familiar macro is rebound is read from the whole file
+/// once per macro name, not once per invocation. zed's test files hold
+/// thousands of `vec!` calls.
+#[test]
+fn a_familiar_macro_is_read_for_rebinding_once_per_name() {
+    let source = |calls: usize| {
+        let body = "    let _ = (vec![1], format!(\"a\"));\n".repeat(calls);
+        format!("fn f() {{\n{body}}}\n")
+    };
+    let scans = |source: &str| {
+        let before = REBIND_SCANS.with(std::cell::Cell::get);
+        assert!(custom_macro_lines(source).is_empty());
+        REBIND_SCANS.with(std::cell::Cell::get) - before
+    };
+    assert_eq!(scans(&source(1)), 2);
+    assert_eq!(scans(&source(50)), 2);
+    // A rebound name still marks each of its invocations.
+    let rebound = "use mine::vec;\nfn f() {\n    vec![1];\n    vec![2];\n}\n";
+    assert_eq!(
+        custom_macro_lines(rebound).into_iter().collect::<Vec<_>>(),
+        vec![3, 4]
+    );
+}
+
 /// #16960 review: Rust reports `column!()` from the start of its full path,
 /// so respacing a `std::` qualifier on the line above moves the value and
 /// keeps its probe.

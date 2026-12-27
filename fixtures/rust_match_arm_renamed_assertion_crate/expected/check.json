@@ -1,0 +1,208 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/rust_match_arm_renamed_assertion_crate/input",
+  "summary": {"changed_rust_files":1,"probes":2,"findings":2,"exposed":0,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":2,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:2119b5cd2281dd2f037beaa8bef88db32eff39f713574a3faab8b2f894894cac","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":2,"finding_count":2},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_lib.rs:match_arm:a8106957",
+      "classification": "static_unknown",
+      "severity": "note",
+      "confidence": 0.64,
+      "probe": {
+        "id": "probe:src_lib.rs:match_arm:a8106957",
+        "family": "match_arm",
+        "delta": "control",
+        "file": "./src/lib.rs",
+        "line": 3,
+        "expression": "1 =>"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach m: one"},
+        "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
+        "propagate": {"state":"yes","confidence":"medium","summary":"Changed behavior appears to influence match arm result: 10"},
+        "observe": {"state":"no","confidence":"medium","summary":"No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)"},
+        "discriminate": {"state":"no","confidence":"medium","summary":"No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"medium"},
+        {"stage":"observe","state":"no","confidence":"medium"},
+        {"stage":"discriminate","state":"no","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach m: one", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Changed behavior appears to influence match arm result: 10", "observation no: No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "discriminator no: No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)", "local flow reaches match arm result: 10 (line 3)", "related test tests/arm.rs:4 one uses no oracle", "source assertion argument value 10 at line 5", "source function argument value x = 1 at line 5"],
+      "flow_sinks": [
+        {"kind":"match_arm","text":"10","line":3}
+      ],
+      "evidence": ["Changed behavior appears to influence match arm result: 10", "No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)", "No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach m: one", "assertion not credited: `assert_eq!` in one at tests/arm.rs:5: tests/arm.rs:1 imports `assert_eq` from `pretty_assertions`, and no Cargo.toml ripr read declares `pretty_assertions` as the plain registry package; declare it by version only (no `package`, `path`, `git`, `registry` or `[patch]`)", "gap_withheld: reachable_unrevealed is not claimed; whether the refused related assertions run as the standard `assert!` (rust_assertion_context_unresolved)", "limitation_last_established_edge: related tests `one` (tests/arm.rs:4)", "limitation_first_unresolved_edge: whether the refused related assertions run as the standard `assert!`", "limitation_analyzer_route: analysis/classify/gap-admission", "limitation_non_claim: no missing test, no weak oracle, and no test adequacy is established"],
+      "missing": ["A related Rust test has an `assert!`, but ripr could not read whether it runs as the standard macro on the path that reaches this change (for example the file did not parse, the test carries a feature `cfg`, or a glob import may rebind the macro). ripr does not claim a gap; this is a named limitation, not a coverage claim."],
+      "assertion_texts": {
+        "5": "assert_eq!(probe::m(1), 10);"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 5,
+            "value": "10",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 5,
+            "value": "x = 1",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 5,
+          "value": "10",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 5,
+          "value": "x = 1",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "one",
+          "file": "tests/arm.rs",
+          "line": 4,
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "assertion_admission_unproven",
+          "why": "assertion admission unproven: ripr could not establish that this assertion counts here"
+        }
+      ],
+      "stop_reasons": ["gap_evidence_unresolved"],
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
+      "recommended_next_step": "ripr could not read whether the assertions in `one` (tests/arm.rs:4) run as the standard `assert!`, so it does not report a gap. Check that one of them compares the changed value; add a test only if none does.",
+      "suggested_next_action": "ripr could not read whether the assertions in `one` (tests/arm.rs:4) run as the standard `assert!`, so it does not report a gap. Check that one of them compares the changed value; add a test only if none does.",
+      "language": "rust",
+      "static_limit_kind": "rust_assertion_context_unresolved",
+      "static_limitation": {
+        "analyzer_route": "analysis/classify/gap-admission",
+        "first_unresolved_edge": "whether the refused related assertions run as the standard `assert!`",
+        "kind": "rust_assertion_context_unresolved",
+        "last_established_edge": "related tests `one` (tests/arm.rs:4)",
+        "non_claim": "no missing test, no weak oracle, and no test adequacy is established"
+      },
+      "source_currentness": "candidate_current"
+    },
+    {
+      "id": "probe:src_lib.rs:match_arm:5da7630c",
+      "classification": "static_unknown",
+      "severity": "note",
+      "confidence": 0.64,
+      "probe": {
+        "id": "probe:src_lib.rs:match_arm:5da7630c",
+        "family": "match_arm",
+        "delta": "control",
+        "file": "./src/lib.rs",
+        "line": 3,
+        "expression": "1 => 11,"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach m: one"},
+        "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
+        "propagate": {"state":"yes","confidence":"medium","summary":"Changed behavior appears to influence match arm result: 11"},
+        "observe": {"state":"no","confidence":"medium","summary":"No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)"},
+        "discriminate": {"state":"no","confidence":"medium","summary":"No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"medium"},
+        {"stage":"observe","state":"no","confidence":"medium"},
+        {"stage":"discriminate","state":"no","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach m: one", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Changed behavior appears to influence match arm result: 11", "observation no: No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "discriminator no: No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)", "local flow reaches match arm result: 11 (line 3)", "related test tests/arm.rs:4 one uses no oracle", "source assertion argument value 10 at line 5", "source function argument value x = 1 at line 5"],
+      "flow_sinks": [
+        {"kind":"match_arm","text":"11","line":3}
+      ],
+      "evidence": ["Changed behavior appears to influence match arm result: 11", "No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)", "No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach m: one", "assertion not credited: `assert_eq!` in one at tests/arm.rs:5: tests/arm.rs:1 imports `assert_eq` from `pretty_assertions`, and no Cargo.toml ripr read declares `pretty_assertions` as the plain registry package; declare it by version only (no `package`, `path`, `git`, `registry` or `[patch]`)", "gap_withheld: reachable_unrevealed is not claimed; whether the refused related assertions run as the standard `assert!` (rust_assertion_context_unresolved)", "limitation_last_established_edge: related tests `one` (tests/arm.rs:4)", "limitation_first_unresolved_edge: whether the refused related assertions run as the standard `assert!`", "limitation_analyzer_route: analysis/classify/gap-admission", "limitation_non_claim: no missing test, no weak oracle, and no test adequacy is established"],
+      "missing": ["A related Rust test has an `assert!`, but ripr could not read whether it runs as the standard macro on the path that reaches this change (for example the file did not parse, the test carries a feature `cfg`, or a glob import may rebind the macro). ripr does not claim a gap; this is a named limitation, not a coverage claim."],
+      "assertion_texts": {
+        "5": "assert_eq!(probe::m(1), 10);"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 5,
+            "value": "10",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 5,
+            "value": "x = 1",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 5,
+          "value": "10",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 5,
+          "value": "x = 1",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "one",
+          "file": "tests/arm.rs",
+          "line": 4,
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "assertion_admission_unproven",
+          "why": "assertion admission unproven: ripr could not establish that this assertion counts here"
+        }
+      ],
+      "stop_reasons": ["gap_evidence_unresolved"],
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
+      "recommended_next_step": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
+      "suggested_next_action": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
+      "language": "rust",
+      "static_limit_kind": "rust_assertion_context_unresolved",
+      "static_limitation": {
+        "analyzer_route": "analysis/classify/gap-admission",
+        "first_unresolved_edge": "whether the refused related assertions run as the standard `assert!`",
+        "kind": "rust_assertion_context_unresolved",
+        "last_established_edge": "related tests `one` (tests/arm.rs:4)",
+        "non_claim": "no missing test, no weak oracle, and no test adequacy is established"
+      },
+      "base_line": 3,
+      "source_currentness": "base_deleted"
+    }
+  ]
+}
