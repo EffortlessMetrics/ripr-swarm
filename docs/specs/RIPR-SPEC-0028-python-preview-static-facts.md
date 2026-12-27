@@ -3836,6 +3836,16 @@ Tests: `route_apps/tests.rs::a_client_over_the_routes_own_factory_is_identified`
 `route_apps/tests.rs::a_router_from_an_unknown_constructor_or_factory_is_not_read_as_unprefixed` and
 `route_apps/tests.rs::the_alias_pass_records_each_kind_for_its_receiver`.
 
+## Returned Comparison Amendment (#22036)
+
+The numeric literal rule (#16973) also reads a changed comparison operator:
+`return 0 <= n < 10` to `return 0 <= n <= 10`, in brackets, after `not` or as
+the one argument of the builtin `bool`. Each strong related call must bind every
+parameter the expression names to a literal. When both versions give the same
+result for all of them the finding reads `weakly_exposed`; a call on the changed
+edge (`f(10)`) keeps `exposed`. A returned `n < 10` stays a boundary finding when
+a comment follows it.
+
 ## String Method Chain Amendment (#17798)
 
 A strong exact-value assertion on an owner does not establish that a changed
