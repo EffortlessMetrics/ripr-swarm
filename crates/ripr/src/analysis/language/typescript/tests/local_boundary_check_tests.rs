@@ -108,6 +108,15 @@ fn the_readable_check_is_named_beside_an_unreadable_one() -> Result<(), String> 
             ),
             Some("1 at test/f.test.ts:13"),
         ),
+        (
+            "rival-beside-namespace",
+            format!(
+                "import {{ expect, test }} from \"vitest\";\nimport * as m from \"../src/f\";\nimport {{ f }} from \"./other\";\n{}{LITERAL}{}",
+                SPREAD.replace("f(...", "m.f(..."),
+                LITERAL.replace("expect(f(", "expect(m.f(")
+            ),
+            Some("1 at test/f.test.ts:13"),
+        ),
         // A re-export of the owner is no other module.
         (
             "barrel",
