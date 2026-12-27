@@ -14,7 +14,8 @@
 //! the condition is an input of the call, so the boundary reader cannot place
 //! it. This interprets the owner's body on the call's literal arguments, once
 //! with the old condition and once with the new, and credits the call when the
-//! two results differ.
+//! two results differ and the test's assertion can see it (`seen.rs`):
+//! `assert len(evens([1, 2])) == 1` holds for both.
 //!
 //! It only ever adds credit, so any doubt is no answer: the language read is a
 //! closed set of statements, operators and builtins over integers, booleans,
@@ -28,15 +29,17 @@ use super::super::truthiness_swap::strip_trailing_comment;
 use super::super::{OwnerKind, PythonOwner};
 use super::CallRow;
 use super::guarded_rebinding::owner_function;
-use rustpython_parser::ast::{self, CmpOp, Constant, Expr, Mod, Operator, Stmt};
+use rustpython_parser::ast::{self, CmpOp, Constant, Expr, Mod, Operator, Ranged, Stmt};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+
+mod seen;
 
 /// Statements and expressions one run may read.
 const STEP_LIMIT: usize = 5_000;
 
 #[derive(Clone, Debug)]
-enum Value {
+pub(super) enum Value {
     None,
     Bool(bool),
     Int(i128),
@@ -53,6 +56,16 @@ enum Flow {
     Continue,
     Return(Value),
     Raise,
+}
+
+/// What the two versions of the condition change in one call.
+pub(super) enum Difference {
+    /// Only one version raises.
+    Raises,
+    Results {
+        old: Value,
+        new: Value,
+    },
 }
 
 /// The owner and its two versions of the changed condition.
@@ -108,26 +121,26 @@ impl ListRun {
         })
     }
 
-    /// Whether the call of `row` certainly ends differently on the two
-    /// versions.
-    pub(super) fn tells_apart(&self, row: &CallRow) -> bool {
+    /// How the call of `row` certainly ends differently on the two versions.
+    pub(super) fn difference(&self, row: &CallRow) -> Option<Difference> {
         let run = |old: bool| {
             let mut machine = Machine {
                 owner: self,
                 old,
                 names: self.arguments(row)?,
+                result: None,
                 steps: 0,
             };
             machine.block(&self.body)
         };
         match (run(true), run(false)) {
             (Some(Flow::Raise), Some(Flow::Return(_) | Flow::Next))
-            | (Some(Flow::Return(_) | Flow::Next), Some(Flow::Raise)) => true,
-            (Some(old), Some(new)) => match (returned(old), returned(new)) {
-                (Some(old), Some(new)) => equal(&old, &new) == Some(false),
-                _ => false,
-            },
-            _ => false,
+            | (Some(Flow::Return(_) | Flow::Next), Some(Flow::Raise)) => Some(Difference::Raises),
+            (Some(old), Some(new)) => {
+                let (old, new) = (returned(old)?, returned(new)?);
+                (!equal(&old, &new)?).then_some(Difference::Results { old, new })
+            }
+            _ => None,
         }
     }
 
@@ -202,6 +215,8 @@ struct Machine<'a> {
     /// Whether this run takes the old condition.
     old: bool,
     names: BTreeMap<String, Value>,
+    /// The owner call inside a test's expression, and what it returns.
+    result: Option<(ast::text_size::TextRange, Value)>,
     steps: usize,
 }
 
@@ -223,7 +238,6 @@ impl Machine<'_> {
     }
 
     fn statement(&mut self, stmt: &Stmt) -> Option<Flow> {
-        use rustpython_parser::ast::Ranged;
         match stmt {
             Stmt::Pass(_) => {}
             Stmt::Break(_) => return Some(Flow::Break),
@@ -355,6 +369,11 @@ impl Machine<'_> {
 
     fn value(&mut self, expr: &Expr) -> Option<Value> {
         self.step()?;
+        if let Some((call, value)) = &self.result
+            && expr.range() == *call
+        {
+            return Some(value.clone());
+        }
         match expr {
             Expr::Constant(_) => literal(expr),
             Expr::Name(name) => self.names.get(name.id.as_str()).cloned(),
@@ -445,6 +464,22 @@ impl Machine<'_> {
         }
         let [argument] = <[Value; 1]>::try_from(arguments).ok()?;
         match function {
+            // Copies, which only a test's expression makes here.
+            "list" if self.result.is_some() => items(argument).map(Value::List),
+            "tuple" if self.result.is_some() => items(argument).map(Value::Tuple),
+            // A set's items, once each and in order.
+            "sorted" | "set" if self.result.is_some() => {
+                let mut held = items(argument)?;
+                if held.iter().any(|item| order(item, &held[0]).is_none()) {
+                    return None;
+                }
+                held.sort_by(|left, right| order(left, right).unwrap_or(Ordering::Equal));
+                if function == "set" {
+                    held.dedup_by(|left, right| equal(left, right) == Some(true));
+                    return Some(Value::Tuple(held));
+                }
+                Some(Value::List(held))
+            }
             "abs" => integer(&argument)?.checked_abs().map(Value::Int),
             "len" => {
                 let length = match argument {

@@ -72,3 +72,41 @@ fn a_list_that_gives_one_result_is_not() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// #22120 review: the results differ, but the assertion reads only what both
+/// have in common.
+#[test]
+fn an_assertion_that_holds_for_both_results_is_no_credit() -> Result<(), String> {
+    for check in [
+        "assert len(pick([1, 2])) == 1",
+        "assert sum(pick([3, 1, 4])) == 4",
+        "assert max(pick([5, 5])) == 5 or True",
+        "assert len(pick([1, 2])) == size",
+        "assert 7 not in pick([1, 2])",
+        "got = pick([1, 2])\n    assert len(got) == 1",
+        "got = len(pick([1, 2]))\n    assert got == 1",
+    ] {
+        assert_ne!(
+            classify(EVENS, "== 0", "== 1", check)?,
+            ExposureClass::Exposed,
+            "{check}"
+        );
+    }
+    for check in [
+        "assert len(pick([1, 2, 3])) == 2",
+        "assert len(pick([1, 2, 3])) == size",
+        "assert sum(pick([3, 1, 5])) == 9",
+        "assert sorted(pick([3, 1])) == [1, 3]",
+        "assert set(pick([3, 1])) == {1, 3}",
+        "assert pick([1, 2]) == expected",
+        "assert pick([1, 2])[0] == 1",
+        "got = pick([1, 2])\n    assert got == [1]",
+    ] {
+        assert_eq!(
+            classify(EVENS, "== 0", "== 1", check)?,
+            ExposureClass::Exposed,
+            "{check}"
+        );
+    }
+    Ok(())
+}

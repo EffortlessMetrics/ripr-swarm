@@ -37,17 +37,9 @@ pub(super) fn result_is_discarded(
         .next()
         .unwrap_or(row.text.as_str())
         .trim();
-    related_candidates
-        .iter()
-        .map(|candidate| candidate.test)
-        .find(|test| {
-            test.file == row.file
-                && (test.line..test.line + test.body_text.lines().count()).contains(&row.line)
-        })
-        .is_some_and(|test| {
-            !nested_in_a_block(test, row.line)
-                && statement_discards_result(test, row.line, statement)
-        })
+    super::test_of_row(row, related_candidates).is_some_and(|test| {
+        !nested_in_a_block(test, row.line) && statement_discards_result(test, row.line, statement)
+    })
 }
 
 /// Whether the line sits deeper than the test body's own statements: inside

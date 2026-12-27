@@ -400,7 +400,21 @@ fn list_run_evidence(
     for row in rows.iter().filter(|row| {
         !row.lengths.is_empty()
             && !discarded_call::result_is_discarded(row, related_candidates)
-            && run.tells_apart(row)
+            && run.difference(row).is_some_and(|difference| {
+                let statement = row
+                    .expansion
+                    .and_then(|case| row.text.get(..case.statement_len))
+                    .unwrap_or(&row.text);
+                test_of_row(row, related_candidates).is_some_and(|test| {
+                    let method = owner.owner_kind == Some(OwnerKind::Method);
+                    run.is_seen(
+                        &difference,
+                        statement,
+                        test,
+                        &owner_call_names(owner, test, method),
+                    )
+                })
+            })
     }) {
         let alone = rows
             .iter()
@@ -436,6 +450,20 @@ fn list_run_evidence(
             owner.name
         ),
     })
+}
+
+/// The related test whose body holds the call of `row`.
+fn test_of_row<'a>(
+    row: &CallRow,
+    related_candidates: &[PythonRelatedCandidate<'a>],
+) -> Option<&'a PythonTest> {
+    related_candidates
+        .iter()
+        .map(|candidate| candidate.test)
+        .find(|test| {
+            test.file == row.file
+                && (test.line..test.line + test.body_text.lines().count()).contains(&row.line)
+        })
 }
 
 fn boundary_evidence_from_test_calls(
