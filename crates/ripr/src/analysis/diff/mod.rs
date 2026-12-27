@@ -8,6 +8,7 @@ mod load;
 mod model;
 mod parse;
 mod path;
+mod separator;
 mod side_prefix;
 mod source;
 pub(crate) use base_owner::{
@@ -15,6 +16,7 @@ pub(crate) use base_owner::{
     owner_has_same_path_twin, owner_may_be_swapped, verified_base_owner,
 };
 pub(crate) use copy_section::expand_copy_destinations;
+pub(crate) use separator::separator_only_lines;
 pub(crate) use source::{reconstruct_old_lines_with_origins, reconstruct_old_source};
 pub mod records;
 

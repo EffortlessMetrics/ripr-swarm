@@ -1337,6 +1337,58 @@ fn worktree_origin_cache_serves_a_default_base_load_until_the_selection_changes(
     Ok(())
 }
 
+/// Without `--base`, the cached origin serves only while `HEAD`, the base
+/// commit and the selected name all match, whether `ripr.toml` names the base
+/// or ripr selects one.
+#[test]
+fn worktree_origin_cache_without_base_argument_misses_after_each_move() -> std::io::Result<()> {
+    let _cache_test_guard = worktree_origin_cache_test_lock();
+    for configured in [false, true] {
+        let dir = unique_fixture_root("worktree-origin-cache-moves")?;
+        ignore_remove_dir_all(&dir);
+        init_git_repo(&dir, "main")?;
+        run_git_checked(&dir, &["branch", "spare"])?;
+        run_git_checked(&dir, &["checkout", "-b", "topic"])?;
+        if configured {
+            fs::write(dir.join("ripr.toml"), "[analysis]\nbase_ref = \"main\"\n")?;
+        }
+        let load = || -> std::io::Result<(LoadedDiff, bool)> {
+            let before = worktree_origin_cache_hits(&dir, None);
+            let loaded = load_worktree_diff_with_effective_base_core(&dir, None, None)
+                .map_err(|error| std::io::Error::other(error.to_string()))?;
+            Ok((loaded, worktree_origin_cache_hits(&dir, None) != before))
+        };
+        let commit = |text: &str| -> std::io::Result<()> {
+            fs::write(dir.join("README"), text)?;
+            run_git_checked(&dir, &["add", "README"])?;
+            run_git_checked(&dir, &["commit", "-m", text]).map(|_| ())
+        };
+        commit("first")?;
+        assert_eq!(load()?.0.effective_base.as_deref(), Some("main"));
+        assert!(load()?.1, "configured={configured}: nothing moved");
+
+        commit("second")?;
+        assert!(!load()?.1, "configured={configured}: HEAD moved");
+        assert!(load()?.1, "configured={configured}: nothing moved again");
+
+        run_git_checked(&dir, &["branch", "-f", "main", "HEAD~1"])?;
+        let (moved, hit) = load()?;
+        assert!(!hit, "configured={configured}: the base moved");
+        let origin = run_git_checked(&dir, &["merge-base", "main", "HEAD"])?;
+        assert_eq!(moved.merge_base_origin.as_deref(), Some(origin.as_str()));
+
+        if configured {
+            run_git_checked(&dir, &["branch", "-f", "spare", "main"])?;
+            fs::write(dir.join("ripr.toml"), "[analysis]\nbase_ref = \"spare\"\n")?;
+            let (renamed, hit) = load()?;
+            assert!(!hit, "another configured base at the same commit");
+            assert_eq!(renamed.effective_base.as_deref(), Some("spare"));
+        }
+        ignore_remove_dir_all(&dir);
+    }
+    Ok(())
+}
+
 #[test]
 fn worktree_origin_cache_default_base_honors_the_origin_head_symref() -> std::io::Result<()> {
     let _cache_test_guard = worktree_origin_cache_test_lock();
