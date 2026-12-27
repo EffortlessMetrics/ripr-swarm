@@ -8161,25 +8161,70 @@ impl CreditSites<'_> {
         })
     }
 
+    /// Memoized assertion presence for one statement subtree. `IfStatement`
+    /// nodes compose from their children so a deep `if` / `else if` chain is
+    /// visited once per link (#20756) while matching the collector probe.
     fn holds_assertion_cached(&mut self, stmt: &Statement<'_>, source: &SourceText<'_>) -> bool {
         let key = stmt.span().start;
         if let Some(&held) = self.holds_probe_cache.get(&key) {
             return held;
         }
-        let held = match self.bindings {
-            Some(bindings) => super::oracle::statements_collect_assertion_probe_with(
-                std::slice::from_ref(stmt),
-                source,
-                bindings,
-            ),
-            None => super::oracle::statements_collect_assertion_probe(
-                std::slice::from_ref(stmt),
-                source,
-            ),
+        let held = match stmt {
+            Statement::IfStatement(if_stmt) => match constant_condition_value(&if_stmt.test) {
+                Some(false) => if_stmt
+                    .alternate
+                    .as_ref()
+                    .map(|alternate| self.holds_assertion_cached(alternate, source))
+                    .unwrap_or(false),
+                Some(true) => self.holds_assertion_cached(&if_stmt.consequent, source),
+                None => {
+                    self.holds_assertion_cached(&if_stmt.consequent, source)
+                        || if_stmt
+                            .alternate
+                            .as_ref()
+                            .map(|alternate| self.holds_assertion_cached(alternate, source))
+                            .unwrap_or(false)
+                }
+            },
+            Statement::BlockStatement(block) => match block.body.as_slice() {
+                [] => false,
+                [single] => self.holds_assertion_cached(single, source),
+                many => match self.bindings {
+                    Some(bindings) => {
+                        super::oracle::statements_collect_assertion_probe_with(
+                            many, source, bindings,
+                        )
+                    }
+                    None => super::oracle::statements_collect_assertion_probe(many, source),
+                },
+            },
+            _ => match self.bindings {
+                Some(bindings) => super::oracle::statements_collect_assertion_probe_with(
+                    std::slice::from_ref(stmt),
+                    source,
+                    bindings,
+                ),
+                None => super::oracle::statements_collect_assertion_probe(
+                    std::slice::from_ref(stmt),
+                    source,
+                ),
+            },
         };
         self.holds_probe_cache.insert(key, held);
         held
     }
+}
+
+/// Chain links whose bodies cannot guard following statements; skip the
+/// quadratic tail probes on them while still walking their conditions (#20756).
+fn if_chain_link_skips_environment_guards(
+    test: &Expression<'_>,
+    consequent: &Statement<'_>,
+    alternate: &Option<Statement<'_>>,
+) -> bool {
+    constant_condition_value(test).is_none()
+        && (braceless_if_chain_consequent(consequent, alternate)
+            || alternate.as_ref().is_some_and(else_if_chain_link))
 }
 
 /// Recursive statement walk mirroring the collection walker: blocks,
@@ -8209,32 +8254,6 @@ fn find_conditional_assertion_credit(
             .map_or(statements.len(), |index| index + 1)
     };
     let statements = &statements[..live_len];
-    if let [stmt] = statements
-        && let Statement::IfStatement(if_stmt) = stmt
-        && constant_condition_value(&if_stmt.test).is_none()
-    {
-        if braceless_if_chain_consequent(&if_stmt.consequent, &if_stmt.alternate) {
-            find_conditional_assertion_credit(
-                std::slice::from_ref(&if_stmt.consequent),
-                source,
-                raw,
-                sample,
-            );
-            return;
-        }
-        if let Some(alternate) = &if_stmt.alternate
-            && else_if_chain_link(alternate)
-        {
-            find_conditional_assertion_credit(
-                std::slice::from_ref(&if_stmt.consequent),
-                source,
-                raw,
-                sample,
-            );
-            find_conditional_assertion_credit(std::slice::from_ref(alternate), source, raw, sample);
-            return;
-        }
-    }
     for (index, stmt) in statements.iter().enumerate() {
         let span = stmt.span();
         if sample
@@ -8252,7 +8271,17 @@ fn find_conditional_assertion_credit(
         // for every statement walked each following statement once per
         // earlier one, quadratic in a file of many tests (#19963).
         let tail = &statements[index + 1..];
-        if let Some(exit) = super::environment_gate::environment_exit(stmt, raw)
+        let skip_env_guards = matches!(
+            stmt,
+            Statement::IfStatement(if_stmt)
+                if if_chain_link_skips_environment_guards(
+                    &if_stmt.test,
+                    &if_stmt.consequent,
+                    &if_stmt.alternate,
+                )
+        );
+        if !skip_env_guards
+            && let Some(exit) = super::environment_gate::environment_exit(stmt, raw)
             && branch_statements_hold_assertion(tail, source, sample)
         {
             // Conditions inside `stmt` are still walked; the tail is empty,
@@ -8276,7 +8305,8 @@ fn find_conditional_assertion_credit(
             }
             break;
         }
-        if let Some(test) = super::environment_gate::early_return_guard(stmt)
+        if !skip_env_guards
+            && let Some(test) = super::environment_gate::early_return_guard(stmt)
             && constant_condition_value(test).is_none()
             && branch_statements_hold_assertion(tail, source, sample)
         {
@@ -8314,6 +8344,9 @@ fn find_conditional_assertion_credit(
                         sample,
                     ),
                     None => {
+                        // Do not credit this link when the assertion lives only
+                        // deeper in a braceless or `else if` chain; recursion
+                        // reaches the inner unevaluated condition (#20756).
                         let consequent_holds = if braceless_if_chain_consequent(
                             &if_stmt.consequent,
                             &if_stmt.alternate,
@@ -8327,15 +8360,11 @@ fn find_conditional_assertion_credit(
                             )
                         };
                         let alternate_holds = if_stmt.alternate.as_ref().is_some_and(|alternate| {
-                            if else_if_chain_link(alternate) {
-                                false
-                            } else {
-                                branch_statements_hold_assertion(
-                                    std::slice::from_ref(alternate),
-                                    source,
-                                    sample,
-                                )
-                            }
+                            branch_statements_hold_assertion(
+                                std::slice::from_ref(alternate),
+                                source,
+                                sample,
+                            )
                         });
                         if consequent_holds || alternate_holds {
                             let condition = snippet_for_span(

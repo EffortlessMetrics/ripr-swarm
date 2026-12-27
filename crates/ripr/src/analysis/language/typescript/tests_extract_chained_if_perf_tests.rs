@@ -2,7 +2,7 @@
 //! `#20756`: test files holding a deep chain of braceless `if`s or `else if`s
 //! must not make conditional-credit discovery quadratic in depth.
 
-use super::tests_extract::extract_tests;
+use super::tests_extract::{detect_conditional_assertion_credit, extract_tests};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -68,4 +68,61 @@ fn chained_braceless_ifs_stay_near_linear_in_depth() -> Result<(), String> {
 #[test]
 fn chained_else_ifs_stay_near_linear_in_depth() -> Result<(), String> {
     assert_near_linear("elseif")
+}
+
+fn credit_gap_for_issue_20756_tail(tail: &str) -> Option<super::TypeScriptConditionalCreditGap> {
+    let source = format!("{}{}", HEADER, tail);
+    let tests = extract_tests(Path::new("tests/m.test.ts"), &source);
+    if tests.is_empty() {
+        return None;
+    }
+    detect_conditional_assertion_credit(Path::new("tests/m.test.ts"), &source, &tests)
+}
+
+/// Assertion in the first `else if` arm must still disclose that arm's
+/// condition, not be skipped by chain fast paths (#20756).
+#[test]
+fn chained_else_if_records_assertion_in_first_arm() -> Result<(), String> {
+    let gap = credit_gap_for_issue_20756_tail(
+        "if (a) {\n  expect(f(1)).toBe(true);\n} else if (b) {\n} else if (c) {\n}\n",
+    )
+    .ok_or_else(|| "expected a conditional-credit gap".to_string())?;
+    assert_eq!(
+        gap.condition.trim(),
+        "a",
+        "gap must name the condition guarding the credited assertion: {gap:?}"
+    );
+    Ok(())
+}
+
+/// Braceless nested `if`s must still disclose the inner unevaluated condition
+/// (#20756).
+#[test]
+fn chained_braceless_if_records_inner_assertion_condition() -> Result<(), String> {
+    let gap = credit_gap_for_issue_20756_tail(
+        "if (a)\n  if (b)\n    expect(f(1)).toBe(true);\n",
+    )
+    .ok_or_else(|| "expected a conditional-credit gap".to_string())?;
+    assert_eq!(
+        gap.condition.trim(),
+        "b",
+        "gap must name the inner condition: {gap:?}"
+    );
+    Ok(())
+}
+
+/// Assertions in the final `else` of a chain must still produce disclosure
+/// (#20756).
+#[test]
+fn chained_else_if_records_assertion_in_final_else() -> Result<(), String> {
+    let gap = credit_gap_for_issue_20756_tail(
+        "if (a) {\n} else if (b) {\n} else {\n  expect(f(1)).toBe(true);\n}\n",
+    )
+    .ok_or_else(|| "expected a conditional-credit gap".to_string())?;
+    assert_eq!(
+        gap.condition.trim(),
+        "b",
+        "gap must name the last unevaluated chain condition before the assertion: {gap:?}"
+    );
+    Ok(())
 }
