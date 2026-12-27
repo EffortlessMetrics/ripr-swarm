@@ -1,0 +1,11 @@
+[[extend]]
+id = "RIPR-SPEC-0087"
+code = [
+  "crates/ripr/src/analysis/language/typescript/boundary_input.rs",
+  "crates/ripr/src/output/typescript_packet_projection.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/typescript/boundary_input_tests.rs::a_keyword_boundary_names_the_argument_it_reads",
+  "crates/ripr/src/output/typescript_packet_projection/tests.rs::an_argument_that_misses_a_keyword_boundary_gets_no_complete_packet",
+  "fixtures/typescript_vitest_keyword_boundary_call",
+]
