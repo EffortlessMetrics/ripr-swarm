@@ -68,6 +68,7 @@ type frame struct {
 	may     [][]val
 	partial bool
 	mark    int
+	up      *frame // of the caller
 	results []*cell
 	rt      []types.Type
 	defers  []func()
@@ -124,6 +125,12 @@ type interp struct {
 	first     []string
 	trail     []string // recent decided branches, for diagnosis
 	failAt    []string
+	failCase  string        // the row or subtest of the first sure failure
+	exits     bool          // the program may have ended before its tests ran
+	starting  *fn           // TestMain, while it runs
+	mayStop   bool          // so this test may not run at all
+	changed   map[*fn]bool  // functions with a changed site
+	results   map[*fn][]val // what each call of them gave
 	losing    map[any]bool
 	calls     []string // methods the current unseen call may use, when bounded
 	bounded   bool
@@ -153,8 +160,14 @@ type interp struct {
 	callEnv   *env
 }
 
+const maxResults = 200
+
 func newInterp(g *graph, sites map[ast.Node]*site, limit int, deadline time.Time) *interp {
-	return &interp{g: g, sites: sites, epoch: 1, globals: map[string]*cell{}, limit: limit, deadline: deadline,
+	changed := map[*fn]bool{}
+	for _, s := range sites {
+		changed[s.owner] = true
+	}
+	return &interp{g: g, changed: changed, results: map[*fn][]val{}, sites: sites, epoch: 1, globals: map[string]*cell{}, limit: limit, deadline: deadline,
 		lost: map[string]bool{}, lostDyn: map[string]bool{}, lostSig: map[string]bool{},
 		why: map[string]bool{}, dropped: map[string]bool{}, losing: map[any]bool{}, escaped: map[*cell]bool{}, twice: map[*cell]*cell{}, older: map[*cell]*cell{}, newer: map[*cell]*cell{}, panicV: val{k: kNil}, obs: map[*site][]obs{}, stdout: &cell{strV("")}}
 }
@@ -515,7 +528,7 @@ func (in *interp) info() *types.Info { return in.fr.u.info }
 func (in *interp) stmt(s ast.Stmt, e *env) ctl {
 	in.tick()
 	if st := in.sites[s]; st != nil && st.kind == siteNewStmt {
-		if in.override == st {
+		if in.back(st) {
 			in.hits++
 			in.shadow(func() { in.stmt1(s, e) })
 			in.tctl++ // everything later in this frame may differ
@@ -565,7 +578,7 @@ func (in *interp) shadow(f func()) {
 func (in *interp) cond(x ast.Expr, e *env, then func()) (val, bool) {
 	st := in.sites[x]
 	v := in.eval(x, e)
-	if st != nil && in.override == st {
+	if st != nil && in.back(st) {
 		now := in.spec(func() val { return in.raw(x, e) })
 		nb, ok1 := now.asBool()
 		ob, ok2 := v.asBool()
@@ -587,6 +600,12 @@ func (in *interp) cond(x ast.Expr, e *env, then func()) (val, bool) {
 		}
 	}
 	return v, false
+}
+
+// back says whether the previous version of st is in place in this walk.
+func (in *interp) back(st *site) bool {
+	o := in.override
+	return o != nil && (o == st || o.node == nil && slices.Contains(o.group, st))
 }
 
 // unsure notes the first few places where the walk could not tell what happens.
@@ -703,7 +722,7 @@ func (in *interp) stmt1(s ast.Stmt, e *env) ctl {
 			switch {
 			case st == nil || st.olds == nil:
 				fr.ret = results(s.Results)
-			case in.override == st:
+			case in.back(st):
 				in.hits++
 				fr.ret = results(st.olds)
 				for i := range fr.ret {
@@ -712,7 +731,7 @@ func (in *interp) stmt1(s ast.Stmt, e *env) ctl {
 			default:
 				old := in.spec(func() val { return val{k: kTuple, ref: results(st.olds)} })
 				undone := in.undone
-				fr.ret = results(s.Results)
+				in.current(st, e, func() val { fr.ret = results(s.Results); return val{} })
 				was = undone
 				in.see(st, val{k: kTuple, ref: fr.ret}, old, e)
 				was = nil
@@ -1197,7 +1216,7 @@ func (in *interp) clauses(list []ast.Stmt, i int, hit func(*ast.CaseClause) val,
 		for ; j < len(list); j++ {
 			c := list[j].(*ast.CaseClause)
 			if st := in.sites[c]; st != nil && fell {
-				if in.override == st {
+				if in.back(st) {
 					in.hits++
 					continue // the clause above fell into the one after this
 				}
@@ -1226,7 +1245,7 @@ func (in *interp) clauses(list []ast.Stmt, i int, hit func(*ast.CaseClause) val,
 		}
 		v := hit(c)
 		if st := in.sites[c]; st != nil {
-			if in.override == st {
+			if in.back(st) {
 				in.hits++
 				if b, ok := v.asBool(); !ok || b {
 					in.shadow(func() { body(i) })
@@ -1262,7 +1281,7 @@ func (in *interp) clauses(list []ast.Stmt, i int, hit func(*ast.CaseClause) val,
 		c := s.(*ast.CaseClause)
 		if c.List == nil {
 			if st := in.sites[c]; st != nil {
-				if in.override == st {
+				if in.back(st) {
 					in.hits++
 					in.shadow(func() { body(j) })
 					in.tctl++

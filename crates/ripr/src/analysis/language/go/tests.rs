@@ -710,3 +710,128 @@ fn a_module_that_fails_does_not_take_the_others_along() -> Result<(), String> {
     assert!(error.contains("the module in bad"), "{error}");
     Ok(())
 }
+
+/// A test counts only when it surely runs, is built, and its failure is passed on.
+#[test]
+fn a_test_that_may_not_report_its_failure_notices_nothing() -> Result<(), String> {
+    if go_is_missing()? {
+        return Ok(());
+    }
+    let test = |imports: &str, body: &str| {
+        format!(
+            "package m\n\nimport (\n\t\"testing\"\n{imports})\n\n{body}\nfunc TestFree(t *testing.T) {{\n\tif !Free(100) {{\n\t\tt.Fatal(\"100\")\n\t}}\n}}\n"
+        )
+    };
+    let main = |code: &str| {
+        test(
+            "\t\"os\"\n",
+            &format!(
+                "func TestMain(m *testing.M) {{ os.Exit(run(m)) }}\n\nfunc run(m *testing.M) int {{\n\tif os.Getenv(\"DB\") == \"\" {{\n\t\treturn {code}\n\t}}\n\treturn m.Run()\n}}\n"
+            ),
+        )
+    };
+    let other = ("z/z.go", "package z\n\nimport _ \"example.com/m\"\n");
+    let internal = ("a/internal/b/b.go", "package b\n");
+    for (what, text, class) in [
+        ("exits early with 1", main("1"), ExposureClass::Exposed),
+        (
+            "exits early with 0",
+            main("0"),
+            ExposureClass::StaticUnknown,
+        ),
+        (
+            "ignores the exit code",
+            test(
+                "\t\"os\"\n",
+                "func TestMain(m *testing.M) {\n\tm.Run()\n\tos.Exit(0)\n}\n",
+            ),
+            ExposureClass::StaticUnknown,
+        ),
+        (
+            "embeds nothing",
+            test("\t_ \"embed\"\n", "//go:embed no.txt\nvar golden string\n"),
+            ExposureClass::StaticUnknown,
+        ),
+        (
+            "imports an internal package of another",
+            test("\t_ \"example.com/m/a/internal/b\"\n", ""),
+            ExposureClass::StaticUnknown,
+        ),
+        (
+            "imports a package that needs this one",
+            test("\t_ \"example.com/m/z\"\n", ""),
+            ExposureClass::StaticUnknown,
+        ),
+    ] {
+        let result = run_with(
+            LIMIT_OLD,
+            LIMIT_NEW,
+            &[("m_test.go", &text), other, internal],
+        )?;
+        assert_eq!(only(result.findings)?.class, class, "{what}");
+    }
+    Ok(())
+}
+
+/// Each of two changes put back alone can say the opposite of both together.
+#[test]
+fn changes_that_act_together_are_undecided() -> Result<(), String> {
+    if go_is_missing()? {
+        return Ok(());
+    }
+    let code = |a: &str, b: &str, kind: &str| {
+        format!(
+            "package m\n\nfunc F() ({kind}, {kind}) {{\n\ta := {a}\n\tb := {b}\n\treturn a, b\n}}\n"
+        )
+    };
+    let test = |fails: &str| {
+        format!(
+            "package m\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) {{\n\tif a, b := F(); {fails} {{\n\t\tt.Fatal(a, b)\n\t}}\n}}\n"
+        )
+    };
+    let (numbers, flags) = (("50", "50"), ("false", "false"));
+    for (old, new, kind, fails, undecided) in [
+        (numbers, ("60", "40"), "int", "a+b != 100", true),
+        (numbers, ("60", "40"), "int", "a != 60 || b != 40", false),
+        (flags, ("true", "true"), "bool", "!a && !b", true),
+    ] {
+        let findings = check(
+            &code(old.0, old.1, kind),
+            &code(new.0, new.1, kind),
+            &test(fails),
+        )?;
+        let class = if undecided {
+            ExposureClass::StaticUnknown
+        } else {
+            ExposureClass::Exposed
+        };
+        assert!(
+            findings.iter().all(|finding| finding.class == class),
+            "{fails}: {findings:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A constant can change its value although its own line does not change.
+#[test]
+fn a_constant_that_another_line_moves_is_named() -> Result<(), String> {
+    if go_is_missing()? {
+        return Ok(());
+    }
+    let list = |names: &str| {
+        format!("package m\n\nconst (\n\tA = iota\n{names})\n\nfunc F() int {{ return B }}\n")
+    };
+    for (old, new, lines) in [
+        ("\tB\n", "\tNew\n\tB\n", vec![6]),
+        ("\tOld\n\tB\n", "\tB\n", vec![5]),
+        ("\tB\n", "\tB\n\tNew\n", vec![]),
+    ] {
+        assert_eq!(
+            open_lines(&run_with(&list(old), &list(new), &[])?),
+            lines,
+            "{new}"
+        );
+    }
+    Ok(())
+}

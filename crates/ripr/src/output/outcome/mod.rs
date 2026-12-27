@@ -18,6 +18,7 @@ mod path;
 mod release_change;
 mod render_json;
 mod review;
+mod unlisted;
 
 pub(crate) use markdown::render_targeted_test_outcome_md;
 pub(crate) use path::display_path;
@@ -28,6 +29,7 @@ pub(crate) use render_json::{
     render_agent_verify_json_with_bound_gap, render_targeted_test_outcome_json,
 };
 use review::review_attention_class;
+use unlisted::UnlistedGap;
 
 pub(crate) const TARGETED_TEST_OUTCOME_SCHEMA_VERSION: &str = "0.1";
 // #2922 PR B: version 0.2 adds the artifact content-commitment binding
@@ -186,6 +188,11 @@ pub(crate) struct TargetedTestOutcomeReport {
     owner_opt_out_seam_ids: Vec<String>,
     /// The withheld owners either snapshot names, sorted.
     owner_opt_out_owners: Vec<String>,
+    /// Gaps that a snapshot counts or leaves undecided without listing them.
+    /// They are in none of the buckets above.
+    unlisted_gaps: Vec<UnlistedGap>,
+    /// The after snapshot says that its run did not cover the whole diff.
+    after_run_partial: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -473,6 +480,10 @@ struct StaticSnapshot {
     /// `seam_id` -> `owner` for repo-exposure seams that record an owner.
     seam_owners: BTreeMap<String, String>,
     owner_opt_outs: SnapshotOwnerOptOuts,
+    /// The state of each gap in `unlisted_gaps` of a check finding, by id.
+    unlisted: BTreeMap<String, String>,
+    /// `analysis_outcome.analysis_complete` is false.
+    partial: bool,
 }
 
 /// The ids and owners one snapshot withheld by an owner opt-out.
@@ -588,6 +599,7 @@ fn parse_static_snapshot(value: &Value) -> Result<StaticSnapshot, String> {
             seams: parse_repo_exposure_seams(seams)?,
             seam_owners: repo_exposure_seam_owners(seams),
             owner_opt_outs,
+            ..StaticSnapshot::default()
         });
     }
     if let Some(findings) = value.get("findings").and_then(Value::as_array) {
@@ -595,6 +607,9 @@ fn parse_static_snapshot(value: &Value) -> Result<StaticSnapshot, String> {
         // nothing disappears from it.
         return Ok(StaticSnapshot {
             seams: parse_check_output_findings(findings)?,
+            unlisted: unlisted::read(findings),
+            partial: value.pointer("/analysis_outcome/analysis_complete")
+                == Some(&Value::Bool(false)),
             ..StaticSnapshot::default()
         });
     }
@@ -822,6 +837,8 @@ fn build_targeted_test_outcome_report_from_snapshots(
     // opted-out owner's seams are neither removed nor new nor counted. Match
     // by id and by owner: a seam id hashes its byte offset, so inserting the
     // attribute line gives the owner's seams new ids on the withheld side.
+    let after_run_partial = after.partial;
+    let (before_unlisted, after_unlisted) = (before.unlisted.clone(), after.unlisted.clone());
     let withheld_owners: BTreeSet<String> = before
         .owner_opt_outs
         .owners
@@ -891,13 +908,14 @@ fn build_targeted_test_outcome_report_from_snapshots(
                     moved.push(movement);
                 }
             }
+            None if after_unlisted.contains_key(seam_id) => {}
             None => removed.push(targeted_test_outcome_seam(before_seam)),
         }
     }
 
     let mut new = Vec::new();
     for (seam_id, after_seam) in &after_by_id {
-        if !before_by_id.contains_key(seam_id) {
+        if !before_by_id.contains_key(seam_id) && !before_unlisted.contains_key(seam_id) {
             new.push(targeted_test_outcome_seam(after_seam));
         }
     }
@@ -916,6 +934,11 @@ fn build_targeted_test_outcome_report_from_snapshots(
         removed,
         owner_opt_out_seam_ids: withheld.into_iter().collect(),
         owner_opt_out_owners: withheld_owners.into_iter().collect(),
+        unlisted_gaps: unlisted::compare(
+            (&before_by_id, &before_unlisted),
+            (&after_by_id, &after_unlisted),
+        ),
+        after_run_partial,
     })
 }
 

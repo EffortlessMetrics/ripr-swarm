@@ -9,6 +9,9 @@ pub(super) struct Packet {
     pub(super) schema: String,
     pub(super) limits: Vec<Limit>,
     pub(super) changes: Vec<Change>,
+    /// Files the module compiles in with `//go:embed`, relative to it.
+    #[serde(default)]
+    pub(super) embedded: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -76,6 +79,9 @@ pub(super) struct Change {
     pub(super) value_type: String,
     #[serde(default)]
     pub(super) wording: bool,
+    /// Test names already in use in the package, when the program lists them.
+    #[serde(default)]
+    pub(super) taken_test_names: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

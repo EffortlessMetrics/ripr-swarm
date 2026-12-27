@@ -760,7 +760,11 @@ func (in *interp) native(f *types.Func, recv *val, args []val, t types.Type) (va
 		default:
 			v, _ = in.format("", arg(0), 2)
 		}
-		in.set(in.stdout, concat(in.stdout.v, v))
+		if c := in.globals["os::var Stdout"]; c != nil && !in.writeTo(c.v, v) {
+			return in.opaque([]val{c.v, v}, false, t, true), true // the test took its place
+		} else if c == nil {
+			in.set(in.stdout, concat(in.stdout.v, v))
+		}
 		return in.opaque(nil, false, t, false), true
 	case "fmt.Fprint", "fmt.Fprintln", "fmt.Fprintf":
 		v := val{}
@@ -808,6 +812,9 @@ func (in *interp) native(f *types.Func, recv *val, args []val, t types.Type) (va
 		}
 		return unknown(types.Typ[types.String]).withT(taint), true
 	case "os.Exit", "log.Fatal", "log.Fatalf", "log.Fatalln", "runtime.Goexit":
+		if code, ok := arg(0).asInt(); f.Name() == "Exit" && (!ok || code == 0) {
+			in.exits = true
+		}
 		in.decided = append(in.decided, decided{}) // no check of the test
 		in.fail(true, checkUnknown)                // the test binary reports each of these as a failure
 	case "sort.Strings", "sort.Ints", "slices.Sort":
@@ -1115,7 +1122,8 @@ func (in *interp) fail(stop bool, kind checkKind) {
 	in.sawFail = true
 	if in.maybe == 0 {
 		if !in.failed {
-			in.failAt = append(append([]string{}, in.trail...), strings.Join(in.kase, "/"))
+			in.failCase = strings.Join(in.kase, "/")
+			in.failAt = append(append([]string{}, in.trail...), in.failCase)
 		}
 		in.failed = true
 		if kind == checkUnknown {

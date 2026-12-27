@@ -8,6 +8,7 @@
 //! downloads anything.
 
 mod completeness;
+mod embedded;
 mod findings;
 mod packet;
 #[cfg(test)]
@@ -33,16 +34,17 @@ pub(crate) use toolchain::GO_FACTS_FAILURE_REASON_PREFIX;
 
 pub(crate) struct GoAdapter;
 
-impl LanguageAdapter for GoAdapter {
-    fn accepts_path(&self, path: &Path) -> bool {
-        route(path) == Some(LanguageId::Go)
-    }
-
-    fn analyze_diff(
+impl GoAdapter {
+    /// Analyzes a diff with all its files: `deleted` holds what it deletes,
+    /// `renamed` the old and new path of what it renames, and `binary` the
+    /// files it changes without showing their text.
+    pub(crate) fn analyze(
         &self,
         options: &AnalysisOptions,
-        _oracle_policy: &OraclePolicy,
         changed_files: &[ChangedFile],
+        deleted: &[PathBuf],
+        renamed: &[(PathBuf, PathBuf)],
+        binary: &[PathBuf],
     ) -> Result<LanguageDiffResult, String> {
         let accepted: Vec<&ChangedFile> = changed_files
             .iter()
@@ -90,6 +92,10 @@ impl LanguageAdapter for GoAdapter {
         {
             return Err(error.clone());
         }
+        let embedded: BTreeSet<PathBuf> = packets
+            .iter()
+            .flat_map(|(dir, packet)| packet.embedded.iter().map(|file| dir.join(file)))
+            .collect();
         let paths: BTreeSet<PathBuf> = present.iter().map(|file| file.path.clone()).collect();
         let mut result = assemble(packets, without_module, &failed, &paths)?;
         result
@@ -98,7 +104,30 @@ impl LanguageAdapter for GoAdapter {
                 &options.root,
                 &absent.into_iter().collect::<Vec<_>>(),
             )?);
+        result.limitations.extend(completeness::unread_inputs(
+            &options.root,
+            changed_files,
+            deleted,
+            renamed,
+            binary,
+            &embedded,
+        )?);
         Ok(result)
+    }
+}
+
+impl LanguageAdapter for GoAdapter {
+    fn accepts_path(&self, path: &Path) -> bool {
+        route(path) == Some(LanguageId::Go)
+    }
+
+    fn analyze_diff(
+        &self,
+        options: &AnalysisOptions,
+        _oracle_policy: &OraclePolicy,
+        changed_files: &[ChangedFile],
+    ) -> Result<LanguageDiffResult, String> {
+        self.analyze(options, changed_files, &[], &[], &[])
     }
 
     fn analyze_repo(
@@ -137,7 +166,14 @@ fn assemble(
             };
             // A package beside the change can fail to parse or type-check.
             // That is not an undecided change, but a test in it does not count.
-            if changed.contains(&place.file) {
+            // An error on a line of a changed file is not a changed place
+            // either: the changes of that file are listed on their own.
+            let error_at_line = place.line > 0
+                && matches!(
+                    place.kind.as_str(),
+                    "go_package_does_not_type_check" | "go_import_cycle" | "go_dependency_missing"
+                );
+            if changed.contains(&place.file) && !error_at_line {
                 undecided.push(place);
             } else {
                 nearby.push(place);
@@ -197,17 +233,6 @@ pub(crate) fn project_packet(
         &[],
         &changed,
     )
-}
-
-/// Changes to the Go build that ripr does not compare: deleted Go files, and
-/// changed `go.mod`, `go.work` and assembly files.
-pub(crate) fn unread_go_inputs(
-    root: &Path,
-    changed: &[ChangedFile],
-    deleted: &[PathBuf],
-) -> Result<Vec<AnalysisLimitation>, String> {
-    let changed: Vec<PathBuf> = changed.iter().map(|file| file.path.clone()).collect();
-    completeness::unread_inputs(root, &changed, deleted)
 }
 
 /// Changed files the diff names and the worktree does not hold under that

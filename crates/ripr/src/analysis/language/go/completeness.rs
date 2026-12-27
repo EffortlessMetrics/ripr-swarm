@@ -7,8 +7,9 @@
 //! followed and stayed undecided is an ordinary `static_unknown`, as in the
 //! other adapters, and leaves the run complete.
 
-use super::findings::{Undecided, reason_text};
+use super::findings::{Undecided, reason_text, slashed};
 use super::packet::{Change, Verdict};
+use crate::analysis::diff::ChangedFile;
 use crate::analysis::pipeline::bounded_path_listing;
 use crate::analysis_outcome::{
     AnalysisLimitation, AnalysisLimitationKind, AnalysisRecovery, AnalysisRecoveryKind,
@@ -22,7 +23,14 @@ pub(super) fn unfinished(module: &Path, change: &Change) -> Option<Undecided> {
     let unfinished = change.verdict == Verdict::Unknown
         && matches!(
             change.reason.as_str(),
-            "change_not_evaluated" | "budget" | "too_large_to_follow" | "tests_left_out_of_build"
+            "change_not_evaluated"
+                | "budget"
+                | "too_large_to_follow"
+                | "tests_left_out_of_build"
+                | "tests_in_another_module"
+                | "fuzz_corpus_not_read"
+                | "unsupported_feature"
+                | "go_dependency_missing"
         );
     unfinished.then(|| Undecided {
         file: module.join(&change.file),
@@ -83,14 +91,14 @@ fn limitation(
     Ok(match (files.first(), files.len()) {
         (Some(file), 1) => limitation
             .clone()
-            .with_path(super::findings::slashed(file))
+            .with_path(slashed(file))
             .unwrap_or(limitation),
         _ => limitation,
     })
 }
 
-/// Unchanged files next to the change that keep a package from being read or
-/// built, one limitation for each reason.
+/// Files that keep a package from being read or built, one limitation for each
+/// reason.
 pub(super) fn unread_nearby(places: &[Undecided]) -> Result<Vec<AnalysisLimitation>, String> {
     let mut groups: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
     for place in places {
@@ -104,10 +112,13 @@ pub(super) fn unread_nearby(places: &[Undecided]) -> Result<Vec<AnalysisLimitati
         .map(|(kind, names)| {
             let text = match kind {
                 "go_package_does_not_type_check" => {
-                    "Go files near the change do not type-check in this build, so `go test` cannot run the tests that need them"
+                    "Go files do not type-check in this build, so `go test` cannot run the tests that need them"
+                }
+                "go_import_cycle" => {
+                    "Go packages import each other in a cycle, so `go test` cannot build the tests that need them"
                 }
                 "go_dependency_missing" => {
-                    "Go files near the change import a module that is not in the module cache, so their tests may be missing"
+                    "Go files import a module that is not in the module cache, so their tests may be missing"
                 }
                 _ => {
                     "Go files near the change are in a package that does not parse, so tests in it may be missing"
@@ -119,26 +130,44 @@ pub(super) fn unread_nearby(places: &[Undecided]) -> Result<Vec<AnalysisLimitati
 }
 
 /// Files that ripr has nothing to compare for, whose change can still alter
-/// what the Go code does: what was deleted, and what is not Go source.
+/// what the Go code does: what was deleted or moved, and what is not Go source.
 pub(super) fn unread_inputs(
     root: &Path,
-    changed: &[PathBuf],
+    changed: &[ChangedFile],
     deleted: &[PathBuf],
+    renamed: &[(PathBuf, PathBuf)],
+    binary: &[PathBuf],
+    embedded: &BTreeSet<PathBuf>,
 ) -> Result<Vec<AnalysisLimitation>, String> {
-    let names = |files: &[PathBuf], go_source: bool| -> Vec<String> {
-        files
-            .iter()
-            .filter(|file| {
-                is_input(root, file)
-                    || go_source
-                        && super::route(file) == Some(super::LanguageId::Go)
-                        && !super::is_go_test_path(file)
-            })
-            .map(|file| super::findings::slashed(file))
-            .collect()
-    };
-    let removed = names(deleted, true);
-    let inputs = names(changed, false);
+    let removed: Vec<String> = deleted
+        .iter()
+        .filter(|file| is_production_go(file))
+        .map(|file| slashed(file))
+        .collect();
+    let moved: Vec<String> = renamed
+        .iter()
+        .filter(|(old, new)| {
+            let (before, after) = (is_production_go(old), is_production_go(new));
+            let same_build = old.parent() == new.parent() && build_suffix(old) == build_suffix(new);
+            (before || after) && !(before && after && same_build)
+        })
+        .map(|(old, new)| format!("{} -> {}", slashed(old), slashed(new)))
+        .collect();
+    let mut patterns = super::embedded::Patterns::new(root);
+    let (mut inputs, mut compiled_in) = (BTreeSet::new(), BTreeSet::new());
+    for file in changed
+        .iter()
+        .map(|file| &file.path)
+        .chain(deleted)
+        .chain(binary)
+        .chain(renamed.iter().map(|(old, _)| old))
+    {
+        if is_input(root, file) {
+            inputs.insert(slashed(file));
+        } else if embedded.contains(file) || patterns.name(file) {
+            compiled_in.insert(slashed(file));
+        }
+    }
     [
         (
             "go_file_deleted",
@@ -146,15 +175,54 @@ pub(super) fn unread_inputs(
             removed,
         ),
         (
+            "go_file_moved",
+            "Go files were moved into or out of a package or its build, and ripr does not compare what that changes",
+            moved,
+        ),
+        (
             "go_input_changed",
             "go.mod, go.work and assembly files changed, and ripr does not compare them",
-            inputs,
+            inputs.into_iter().collect(),
+        ),
+        (
+            "go_input_changed",
+            "Files that Go code embeds changed, and ripr does not compare them",
+            compiled_in.into_iter().collect(),
         ),
     ]
     .into_iter()
     .filter(|(_, _, names)| !names.is_empty())
     .map(|(kind, text, names)| listing(kind, text, &names))
     .collect()
+}
+
+/// Go source that `go build` can read: no test file, and no name or directory
+/// that Go ignores.
+fn is_production_go(path: &Path) -> bool {
+    super::route(path) == Some(super::LanguageId::Go)
+        && !super::is_go_test_path(path)
+        && path.iter().all(|part| {
+            let part = part.to_string_lossy();
+            part != "testdata" && !part.starts_with(['_', '.'])
+        })
+}
+
+/// The operating system and architecture at the end of a file name, which decide
+/// the builds that the file is part of.
+fn build_suffix(path: &Path) -> Vec<String> {
+    const TARGETS: &str = " aix android darwin dragonfly freebsd hurd illumos ios js linux nacl \
+        netbsd openbsd plan9 solaris wasip1 windows zos 386 amd64 arm arm64 loong64 mips mips64 \
+        mips64le mipsle ppc64 ppc64le riscv64 s390x wasm ";
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    stem.split('_')
+        .skip(1)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .take(2)
+        .take_while(|part| TARGETS.contains(&format!(" {part} ")))
+        .map(str::to_string)
+        .collect()
 }
 
 /// `go.mod`, `go.work`, and assembly in a Go module.
@@ -171,11 +239,8 @@ pub(super) fn failed_module(
     files: &[PathBuf],
     error: &str,
 ) -> Result<AnalysisLimitation, String> {
-    let names: Vec<String> = files
-        .iter()
-        .map(|file| super::findings::slashed(file))
-        .collect();
-    let name = match super::findings::slashed(module) {
+    let names: Vec<String> = files.iter().map(|file| slashed(file)).collect();
+    let name = match slashed(module) {
         name if name.is_empty() => ".".to_string(),
         name => crate::terminal_text::prose_path_text(&name),
     };
@@ -234,6 +299,16 @@ fn cause(kind: &str) -> (AnalysisLimitationKind, AnalysisRecoveryKind, &'static 
             VerifySeparately,
             "Check by hand that no behavior depends on the deleted code.",
         ),
+        "go_file_moved" => (
+            LanguageScopeUnsupported,
+            VerifySeparately,
+            "Check by hand what the package gains or loses with the moved code.",
+        ),
+        "tests_in_another_module" => (
+            LanguageScopeUnsupported,
+            VerifySeparately,
+            "Run the tests of the other modules in this repository that use this code.",
+        ),
         "go_module_not_found" => (
             LanguageScopeUnsupported,
             EditSource,
@@ -241,7 +316,8 @@ fn cause(kind: &str) -> (AnalysisLimitationKind, AnalysisRecoveryKind, &'static 
         ),
         "go_package_unresolved"
         | "go_package_does_not_parse"
-        | "go_package_does_not_type_check" => (
+        | "go_package_does_not_type_check"
+        | "go_import_cycle" => (
             LanguageScopeUnsupported,
             InspectFailure,
             "Run `go vet` on the package, fix what it reports, then re-run the analysis.",

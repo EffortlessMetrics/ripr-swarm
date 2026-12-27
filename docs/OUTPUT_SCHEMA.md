@@ -3371,6 +3371,10 @@ The evidence-first fields are additive in schema `0.2`:
   construction (they seed from the current tree). Beyond the
   `is_candidate_actionable` filters, gate and actionability policy follow in
   the #3212 projection slice.
+- `unlisted_gaps` is an additive optional array on the Go finding that counts
+  what the report does not list. Each entry has a `canonical_gap_id` and a
+  `state`: `gap` for a gap that is counted but not listed, `undecided` for a
+  changed place that stayed undecided. `ripr outcome` reads it.
 - `repair_placement` is an additive optional object for preview-language
   findings that can statically name a bounded test location and command before
   full repair-card projection. It currently appears for direct weak Python
@@ -10884,6 +10888,15 @@ files with different format numbers (ripr 0.10 wrote `0.3` and no version), the
 markdown Inputs list, `reviewer_may_believe` and stderr say that the movement
 may come from the ripr change and not from a test change. The comparison still
 runs.
+
+A check-output snapshot can count gaps or undecided places that it does not
+list as findings (`unlisted_gaps`). When either snapshot does, the report adds
+an `unlisted_gaps` array of `seam_id`, `before` and `after`. The two states are
+a grip class, `gap_not_listed`, `undecided` or `absent`. These gaps are in no
+movement bucket, so a gap that only entered or left the list is not reported as
+new or removed. `after_run_partial: true` is added when the after snapshot has
+`analysis_outcome.analysis_complete` false: a gap missing from it may be
+undecided instead of closed. Both appear in the review receipt too.
 
 For check-output snapshots, `seam_id` is the canonical gap ID. A Python or
 TypeScript preview gap that moves from `weakly_exposed` to `exposed` is rendered as

@@ -3,6 +3,7 @@ use std::path::{Component, Path};
 
 use crate::analysis_outcome::AnalysisOutcome;
 use crate::app::CheckOutput;
+use crate::output::preview_actionability::public_evidence;
 
 /// `schema_version` of the `ripr_diff` report, published as
 /// `schemas/ripr/diff.schema.json`. The refusal envelope `ripr diff --json`
@@ -261,7 +262,7 @@ pub(crate) fn build_diff_report(
             file: portable_report_path(&output.root, &finding.probe.location.file),
             line: finding.probe.location.line,
             classification: finding.class.as_str().to_string(),
-            evidence: finding.evidence.clone(),
+            evidence: public_evidence(finding),
             missing_discriminators: finding.missing.clone(),
             recommended_next_step: finding.recommended_next_step.clone(),
         })

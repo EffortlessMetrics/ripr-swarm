@@ -1770,6 +1770,7 @@ fn run_pipeline_for_diff_text_with_language_config(
     let renamed_file_count = parsed_diff.renamed_file_count;
     let pure_rename_file_count = parsed_diff.pure_rename_file_count;
     let pure_rename_paths = parsed_diff.pure_rename_paths;
+    let renamed_paths = parsed_diff.renamed_paths;
     // #4959: raw line-1 BOM evidence, for the eol-only churn discrimination.
     let raw_line1_bom_paths = parsed_diff.raw_line1_bom_paths;
     // Truncated-stream evidence (#4375): file sections that parsed a textual
@@ -2087,7 +2088,13 @@ fn run_pipeline_for_diff_text_with_language_config(
                     .filter(|path| diff_scope.admits(path))
                     .cloned()
                     .collect();
-                analyze_go_diff(options, oracle_policy, preview_changed_files, &deleted)
+                analyze_go_diff(
+                    options,
+                    preview_changed_files,
+                    &deleted,
+                    &renamed_paths,
+                    &binary_paths,
+                )
             }),
             LanguageId::Rust => {
                 continue;
@@ -2162,9 +2169,12 @@ fn run_pipeline_for_diff_text_with_language_config(
                 // A changed file that cannot be read already reports its own
                 // path-bearing `language_scope_unsupported`; do not stack a
                 // pathless duplicate in front of it.
-                let already_disclosed = result.limitations.iter().any(|limitation| {
-                    limitation.kind == AnalysisLimitationKind::LanguageScopeUnsupported
-                });
+                // The Go adapter names every file it leaves out, with its own
+                // reason.
+                let already_disclosed = matches!(language, LanguageId::Go)
+                    || result.limitations.iter().any(|limitation| {
+                        limitation.kind == AnalysisLimitationKind::LanguageScopeUnsupported
+                    });
                 if unread_sources && keeps_limitations && !already_disclosed {
                     limitations.push(unread_sources_limitation(*language, result.skipped_files)?);
                 }
@@ -4095,26 +4105,27 @@ fn analyze_perl_repo(
 #[cfg(feature = "lang-go")]
 fn analyze_go_diff(
     options: &AnalysisOptions,
-    oracle_policy: &OraclePolicy,
     changed_files: &[diff::ChangedFile],
     deleted_paths: &[PathBuf],
+    renamed_paths: &[(PathBuf, PathBuf)],
+    binary_paths: &[PathBuf],
 ) -> Result<LanguageDiffResult, String> {
-    let mut result =
-        super::language::GoAdapter.analyze_diff(options, oracle_policy, changed_files)?;
-    result.limitations.extend(super::language::unread_go_inputs(
-        &options.root,
+    super::language::GoAdapter.analyze(
+        options,
         changed_files,
         deleted_paths,
-    )?);
-    Ok(result)
+        renamed_paths,
+        binary_paths,
+    )
 }
 
 #[cfg(not(feature = "lang-go"))]
 fn analyze_go_diff(
     _options: &AnalysisOptions,
-    _oracle_policy: &OraclePolicy,
     _changed_files: &[diff::ChangedFile],
     _deleted_paths: &[PathBuf],
+    _renamed_paths: &[(PathBuf, PathBuf)],
+    _binary_paths: &[PathBuf],
 ) -> Result<LanguageDiffResult, String> {
     unavailable_language(LanguageId::Go)
 }

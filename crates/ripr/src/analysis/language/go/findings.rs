@@ -2,8 +2,9 @@
 //! a developer can act on them, with everything left out counted in the open.
 
 use super::packet::{Change, SiteKind, TestObservation, Verdict};
+use crate::analysis::language::{COUNTED_GAP_PREFIX, UNDECIDED_GAP_PREFIX};
 use crate::domain::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Gaps reported for one diff. More would bury the first; the rest are counted.
@@ -185,7 +186,14 @@ fn describe(change: &Change) -> Gap {
         .find(|test| test.differs)
         .or_else(|| change.tests.first())
         .or(change.nearest.as_ref())
-        .cloned();
+        .cloned()
+        .map(|mut test| {
+            // A row that sees no difference is not where a check is missing.
+            if change.verdict == Verdict::NotObserved && !test.differs {
+                test.case.clear();
+            }
+            test
+        });
     let test = chosen
         .as_ref()
         .map_or("a test", |test| test.test.as_str())
@@ -265,6 +273,11 @@ fn describe(change: &Change) -> Gap {
                     "assert the exact value or effect this line decides",
                 )
             };
+            let sees = if change.kind == SiteKind::Value {
+                format!("gets a different value from `{}`", change.new)
+            } else {
+                format!("runs `{}` and gets a different value", change.new)
+            };
             let case = chosen
                 .as_ref()
                 .filter(|test| !test.case.is_empty())
@@ -281,8 +294,7 @@ fn describe(change: &Change) -> Gap {
                 cap: None,
                 confidence: 0.8,
                 reason: format!(
-                    "{test}{case} runs `{}` and gets a different value than before the change, but {}",
-                    change.new,
+                    "{test}{case} {sees} than before the change, but {}",
                     if asserts {
                         "none of its checks can tell"
                     } else {
@@ -411,10 +423,11 @@ fn gap_finding(site: &&Site) -> Finding {
         let file = site.module.join(&test.file);
         // A function no test reaches needs a test of its own; the nearest
         // test only shows where it belongs.
-        let name = if unreached {
-            test_name_for(&change.owner)
-        } else {
-            test.test.clone()
+        // Only the list of names in use shows that a new name is free.
+        let (name, confidence) = match (&change.taken_test_names, unreached) {
+            (_, false) => (test.test.clone(), "high"),
+            (Some(taken), true) => (free_test_name(&change.owner, taken), "high"),
+            (None, true) => (test_name_for(&change.owner), "medium"),
         };
         let package = match test.package_dir.as_str() {
             "" | "." => ".".to_string(),
@@ -424,7 +437,7 @@ fn gap_finding(site: &&Site) -> Finding {
             format!("suggested_test_file: {}", slashed(&file)),
             format!("suggested_test_name: {name}"),
             format!("suggested_verify_command: go test -count=1 -run '^{name}$' {package}"),
-            "suggested_verify_command_confidence: high".to_string(),
+            format!("suggested_verify_command_confidence: {confidence}"),
         ]);
         if !site.module.as_os_str().is_empty() {
             finding
@@ -481,7 +494,7 @@ fn remainder_finding(
             listed(&places)
         ));
     }
-    let mut reasons: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    let mut reasons: BTreeMap<&str, BTreeSet<(&Path, usize)>> = BTreeMap::new();
     for site in unknown {
         let reason = if is_wording(site.change) {
             "only the text of a message changed, and no test pins it"
@@ -491,22 +504,37 @@ fn remainder_finding(
                 _ => reason_text(&site.change.reason),
             }
         };
-        reasons.entry(reason).or_default().push(place(site));
+        reasons
+            .entry(reason)
+            .or_default()
+            .insert((&site.file, site.change.line));
     }
     for limit in limits {
         reasons
             .entry(reason_text(&limit.kind))
             .or_default()
-            .push(place_text(&limit.file, limit.line));
+            .insert((&limit.file, limit.line));
     }
-    evidence.extend(
-        reasons
+    evidence.extend(reasons.iter().map(|(reason, places)| {
+        let places: Vec<String> = places
             .iter()
-            .map(|(reason, places)| format!("not decided, {reason}: {}", listed(places))),
-    );
+            .map(|(file, line)| place_text(file, *line))
+            .collect();
+        format!("not decided, {reason}: {}", listed(&places))
+    }));
     if evidence.is_empty() {
         return None;
     }
+    evidence.extend(
+        withheld
+            .iter()
+            .map(|site| format!("{COUNTED_GAP_PREFIX}{}", site.gap.id)),
+    );
+    evidence.extend(
+        unknown
+            .iter()
+            .map(|site| format!("{UNDECIDED_GAP_PREFIX}{}", site.gap.id)),
+    );
     let anchor = unknown
         .first()
         .copied()
@@ -518,8 +546,14 @@ fn remainder_finding(
             (limit.file.clone(), limit.line.max(1), 1)
         }
     };
-    let whole_files = limits.iter().filter(|limit| limit.line == 0).count();
-    let places = unknown.len() + limits.len() - whole_files;
+    // One line can be undecided for two reasons; it is one place.
+    let open: BTreeSet<(&PathBuf, usize)> = unknown
+        .iter()
+        .map(|site| (&site.file, site.change.line))
+        .chain(limits.iter().map(|limit| (&limit.file, limit.line)))
+        .collect();
+    let whole_files = open.iter().filter(|(_, line)| *line == 0).count();
+    let places = open.len() - whole_files;
     let mut parts = Vec::new();
     if places > 0 {
         parts.push(counted(places, "changed place", "changed places"));
@@ -609,11 +643,22 @@ pub(super) fn reason_text(kind: &str) -> &'static str {
         "budget" => "the time or step limit was reached",
         "too_large_to_follow" => "a test that reaches it is too large to follow",
         "go_package_does_not_type_check" => {
-            "a package it needs does not type-check in this build, so its tests cannot run"
+            "a package of the module does not type-check in this build, so tests may be unable to run"
+        }
+        "go_import_cycle" => {
+            "packages of the module import each other in a cycle, so tests may be unable to run"
+        }
+        "changes_act_together" => {
+            "several changes act together, so one alone does not show what tests notice"
         }
         "go_dependency_missing" => "a module that a package needs is not in the module cache",
         "go_module_failed" => "the Go analysis of its module failed",
         "test_not_followed_exactly" => "a test that reaches it could not be followed exactly",
+        "tests_in_another_module" => {
+            "tests in another module of this repository may call this code, and they were not read"
+        }
+        "test_may_not_run" => "TestMain or a skip may stop the tests before they run",
+        "test_fails_now" => "a test that reaches it fails with the new code",
         "tests_left_out_of_build" => {
             "tests that reach it are left out of this build by build tags or file names"
         }
@@ -710,6 +755,21 @@ fn test_name_for(owner: &str) -> String {
         }
     }
     name
+}
+
+/// A test name for `owner` that the package does not use yet.
+fn free_test_name(owner: &str, taken: &[String]) -> String {
+    let plain = test_name_for(owner);
+    let is_free = |name: &String| !taken.contains(name);
+    if is_free(&plain) {
+        return plain;
+    }
+    let changed = format!("{plain}Change");
+    // One of these is free: there are more of them than names in use.
+    std::iter::once(changed.clone())
+        .chain((2..=taken.len() + 1).map(|number| format!("{changed}{number}")))
+        .find(is_free)
+        .unwrap_or(changed)
 }
 
 fn base_finding(site: &Site, class: ExposureClass, confidence: f32) -> Finding {

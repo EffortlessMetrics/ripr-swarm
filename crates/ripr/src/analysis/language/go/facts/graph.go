@@ -42,8 +42,8 @@ type graph struct {
 	parts    map[string]map[string]bool // what the declaration of a type mentions
 	mainOf   map[string]string          // TestMain by package path without `_test`
 	linkC    map[string][]string
-	linkname bool            // two functions may be one by a //go:linkname comment
-	unseen   map[string]bool // what files left out of the build may run
+	linkname bool              // two functions may be one by a //go:linkname comment
+	unseen   map[string]string // what files left out of the build may run, and why they are
 	setC     map[string][]string
 	useC     map[token.Position][]token.Position
 	runC     map[string][]*ast.ValueSpec
@@ -502,14 +502,14 @@ func (g *graph) reach(start string) map[string]bool {
 	return r
 }
 
-// reachedFromLeftOut reports whether a file that this build leaves out may run
-// owner. The file is not type-checked, so every loaded declaration it could
+// reachedFromLeftOut says why a file that may run owner is not in this build, or
+// is empty when there is no such file. The file is not type-checked, so every loaded declaration it could
 // mean by one of its identifiers counts.
-func (g *graph) reachedFromLeftOut(owner string) bool {
+func (g *graph) reachedFromLeftOut(owner string) string {
 	if g.unseen != nil {
 		return g.unseen[owner]
 	}
-	g.unseen = map[string]bool{}
+	g.unseen = map[string]string{}
 	for _, f := range g.p.leftOut {
 		sees := map[string]bool{}
 		var visit func(string)
@@ -547,7 +547,9 @@ func (g *graph) reachedFromLeftOut(owner string) bool {
 			}
 		}
 		for id := range g.reachAll(starts) {
-			g.unseen[id] = true
+			if g.unseen[id] == "" {
+				g.unseen[id] = f.reason
+			}
 		}
 	}
 	return g.unseen[owner]
@@ -649,6 +651,18 @@ func (g *graph) tests() []*fn {
 		}
 	}
 	return out
+}
+
+// testNames lists the test functions declared in a directory.
+func (g *graph) testNames(dir string) (names []string) {
+	for _, id := range sortedKeys(g.fns) {
+		n := g.fns[id]
+		if n.test && n.decl.Recv == nil && testName(n.decl.Name.Name, "Test") && filepath.Dir(g.p.fset.Position(n.decl.Pos()).Filename) == dir {
+			names = append(names, n.decl.Name.Name)
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
 }
 
 func testName(name, prefix string) bool {

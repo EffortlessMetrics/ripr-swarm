@@ -43,6 +43,17 @@ pub(crate) fn render_targeted_test_outcome_json(
     {
         object.insert("owner_opt_outs".to_string(), disclosure);
     }
+    if let Some(object) = value.as_object_mut() {
+        if !report.unlisted_gaps.is_empty() {
+            object.insert(
+                "unlisted_gaps".to_string(),
+                super::unlisted::json(&report.unlisted_gaps),
+            );
+        }
+        if report.after_run_partial {
+            object.insert("after_run_partial".to_string(), Value::Bool(true));
+        }
+    }
     super::super::json::render_pretty_with_newline(&value, "targeted-test outcome")
 }
 

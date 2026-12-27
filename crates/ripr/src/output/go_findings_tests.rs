@@ -150,3 +150,112 @@ fn only_a_nested_module_enters_its_directory_and_only_once() -> Result<(), Strin
     );
     Ok(())
 }
+
+/// `ripr outcome` over two check reports of the same diff.
+fn outcome(before: &CheckOutput, after: &CheckOutput) -> Result<(Value, String), String> {
+    let report = crate::output::outcome::targeted_test_outcome_report_from_json(
+        &render(before, OutputFormat::Json)?,
+        &render(after, OutputFormat::Json)?,
+        "before.json".to_string(),
+        "after.json".to_string(),
+    )?;
+    let text = crate::output::outcome::render_targeted_test_outcome_json(&report)?;
+    let json = serde_json::from_str(&text).map_err(|error| error.to_string())?;
+    let markdown = crate::output::outcome::render_targeted_test_outcome_md(&report);
+    Ok((json, markdown))
+}
+
+#[test]
+fn a_gap_that_only_enters_the_list_is_not_new() -> Result<(), String> {
+    let gap = |line| change(line, "not_observed", "", "");
+    let closed = |line| change(line, "observed", "", "exact_value");
+    let before = output("", &json!([]), &[gap(1), gap(2), gap(3), gap(4)])?;
+    let human = render(&before, OutputFormat::HumanFull)?;
+    assert!(!human.contains("unlisted_gap"), "{human}");
+    let diff = crate::output::diff_report::build_diff_report(
+        &before,
+        "main",
+        "HEAD",
+        Vec::new(),
+        String::new(),
+    );
+    let diff = crate::output::diff_report::render_diff_report_json(&diff)?;
+    assert!(!diff.contains("unlisted_gap"), "{diff}");
+
+    let one = output("", &json!([]), &[closed(1), gap(2), gap(3), gap(4)])?;
+    let (report, markdown) = outcome(&before, &one)?;
+    let movement = &report["summary"]["gap_movement"];
+    assert_eq!(movement["closed"], 1);
+    assert_eq!(movement["new"], 0);
+    assert_eq!(movement["removed"], 0);
+    let unlisted = report["unlisted_gaps"].as_array().ok_or("no array")?;
+    assert_eq!(unlisted.len(), 2, "{unlisted:?}");
+    assert_eq!(unlisted[0]["before"], "gap_not_listed");
+    assert_eq!(unlisted[0]["after"], "reachable_unrevealed");
+    assert!(markdown.contains("Still open or undecided"), "{markdown}");
+
+    let all = output(
+        "",
+        &json!([]),
+        &[closed(1), closed(2), closed(3), closed(4)],
+    )?;
+    let (report, markdown) = outcome(&before, &all)?;
+    let movement = &report["summary"]["gap_movement"];
+    assert_eq!(movement["closed"], 2);
+    assert_eq!(movement["new"], 0);
+    assert!(
+        markdown.contains("gap_not_listed -> strongly_gripped"),
+        "{markdown}"
+    );
+    assert!(!markdown.contains("Still open or undecided"), "{markdown}");
+    assert!(report.get("after_run_partial").is_none());
+    Ok(())
+}
+
+#[test]
+fn a_gap_that_became_undecided_is_not_removed() -> Result<(), String> {
+    let noticed = || change(8, "observed", "", "exact_value");
+    let before = output(
+        "",
+        &json!([]),
+        &[change(4, "not_observed", "", ""), noticed()],
+    )?;
+    let broken = json!([
+        {"file": "m_test.go", "line": 7, "kind": "go_package_does_not_type_check"}
+    ]);
+    let undecided = change(4, "unknown", "go_package_does_not_type_check", "");
+    let after = output("", &broken, &[undecided, noticed()])?;
+    let (report, markdown) = outcome(&before, &after)?;
+    let movement = &report["summary"]["gap_movement"];
+    assert_eq!(movement["removed"], 0);
+    assert_eq!(movement["closed"], 0);
+    assert_eq!(report["unlisted_gaps"][0]["after"], "undecided");
+    assert_eq!(report["after_run_partial"], true);
+    assert!(markdown.contains("The after run was partial"), "{markdown}");
+    assert!(
+        !markdown.contains("No weak or unknown after-snapshot seams"),
+        "{markdown}"
+    );
+    Ok(())
+}
+
+#[test]
+fn only_a_strong_check_is_called_strong() -> Result<(), String> {
+    for (check, strong) in [("exact_value", true), ("error_exists", false)] {
+        let noticed = output("", &json!([]), &[change(4, "observed", "", check)])?;
+        for format in [OutputFormat::Github, OutputFormat::Sarif] {
+            let text = render(&noticed, format)?;
+            assert_eq!(
+                text.contains("strong test oracle"),
+                strong,
+                "{check}: {text}"
+            );
+            assert_eq!(
+                text.contains("appears to be noticed by a test"),
+                !strong,
+                "{check}: {text}"
+            );
+        }
+    }
+    Ok(())
+}

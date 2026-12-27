@@ -68,12 +68,17 @@ Rules for the slice:
 
 - At most two gaps lead, at most one per function. The remaining gaps and the
   undecided places are counted in one `static_unknown` finding, so the
-  denominator is never lost.
+  denominator is never lost. That finding also carries the canonical gap ids of
+  both in `unlisted_gaps`, so `ripr outcome` does not report one of them as new,
+  removed or closed when it enters or leaves the list.
 - A gap names the input that is missing, or the result that is not checked. It
-  names an existing test when one is related.
+  names an existing test when one is related. A suggested name for a new test is
+  one that the package does not use yet; when the names in use are not known, the
+  verify command has `medium` confidence.
 - A change to message wording only never leads.
 - A comparison whose two sides give the same result at the limit, as in a
-  clamp, is not a gap.
+  clamp or in `if n < 0 { return -n }`, is not a gap. When that cannot be worked
+  out the place is undecided.
 - Fuzz targets and property tests are not table rows and are not credited as
   exact input cases.
 - The before and after findings for one place share one `canonical_gap`, so a
@@ -83,31 +88,55 @@ Rules for the slice:
   (generated, cgo, left out by the build context, outside a module, missing from
   the worktree), a changed line in a read file has no evaluated change
   (`go_change_not_evaluated`), or a place stayed undecided because a test that
-  reaches it is left out of the build or a time or step limit stopped a test.
-  When several reasons keep one place undecided, these come first. Places are
-  grouped by reason; each group is one limitation with their number and the
-  first few of them by file and line. A place
-  that was followed to the end and stayed undecided is an ordinary
+  reaches it is left out of the build (`tests_left_out_of_build`), is in another
+  module of the repository (`tests_in_another_module`), needs a module that is
+  not in the module cache (`go_dependency_missing`), has saved fuzz inputs that
+  are not read (`fuzz_corpus_not_read`), uses a Go feature that is not followed
+  (`unsupported_feature`), or was stopped by a time or step limit. When several
+  reasons keep one place undecided, these come first. Places are grouped by
+  reason; each group is one limitation with their number and the first few of
+  them by file and line. A place that was followed to the end and stayed undecided is an ordinary
   `static_unknown`: it keeps the run complete, and it still rules out any
   statement that every changed behavior is noticed.
 - A change that no single expression shows is `go_change_not_evaluated` too:
   `switch` cases in another order when both could match, another import path or
   package name, struct fields in another order, package variables whose
-  initialisers run code in another order, and entries of a literal other than
-  the one a test notices. New types and constants, `interface{}` written as
-  `any`, regrouped declarations and a renamed parameter change nothing and are
-  not reported.
-- `exposed` names the test that notices the change. Without one the place is
-  undecided.
+  initialisers run code in another order, and entries of a literal that no
+  answer covers. Entries that only changed places are one change of the whole
+  literal, and a removed entry never offsets an added one. A constant that takes
+  its value from its place in the list (`iota`) is named when another line moves
+  it. A constant of another type is a change even when its value is the
+  same. New types and constants, `interface{}` written as `any`, regrouped
+  declarations and a renamed parameter change nothing and are not reported.
+- When changes are put back one at a time and all together with different
+  answers, they are undecided (`changes_act_together`). A check of a sum notices
+  each of two numbers that balance, but not both.
+- `exposed` names the test that notices the change, with its table row or
+  subtest when that is known. Without a test the place is undecided.
+- A test that fails with the new code cannot vouch for it (`test_fails_now`),
+  and neither can one that `TestMain` or a skip may stop before it runs, or whose
+  failure `TestMain` does not pass on (`test_may_not_run`). Both leave the place undecided.
+- Output that a test captures by assigning `os.Stdout` is not followed; the place
+  is undecided.
 - A test whose package does not type-check cannot run, so it notices nothing
-  (`go_package_does_not_type_check`). A module that is missing from the module
-  cache is a separate reason (`go_dependency_missing`).
-- Deleted non-test Go files, and changed or deleted `go.mod`, `go.work` and
-  assembly files in a module, are not compared. Each group is a limitation. Code
-  that moved out of a deleted file is compared as new code.
+  (`go_package_does_not_type_check`). The same holds for a package that `go list`
+  reports as broken, for example over an embed pattern without files or an
+  internal import, also when only its tests have the error. Packages that import
+  each other have a reason of their own (`go_import_cycle`). An error in a changed file is named at its own line and is not
+  counted as a changed place. Errors that only `go vet` finds are not checked. A
+  module that is missing from the module cache is a separate reason (`go_dependency_missing`).
+- Not compared, each group a limitation: deleted non-test Go files; Go files
+  renamed into another directory, to or from a `_test.go` name, to or from a
+  name that Go ignores, or to another `_GOOS` or `_GOARCH` ending; changed, deleted or renamed `go.mod`, `go.work` and
+  assembly files in a module; and files that a `//go:embed` pattern in non-test
+  code names, whether text, binary or Go source. Code that moved out of a deleted
+  file is compared as new code.
 - When the analysis of one module fails, the results of the others are kept and
   the failure is a limitation with the module and its changed files. When every
   module fails, the Go part of the run fails.
+- Each module is read on its own, also inside a `go.work` workspace. Tests of
+  another module are never run through; when they may call the changed code, no
+  gap is claimed.
 - A related test is a direct call only when its own body calls the changed
   function. The check that fails sets the oracle kind of the
   [Oracle model](#oracle-model); an unnamed check is `unknown`.

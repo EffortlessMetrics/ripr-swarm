@@ -97,7 +97,7 @@ pub(crate) fn render_with_config_anchored(
             Some(SameLine::Keeps { count, other_gaps }) => (*count, other_gaps.as_slice()),
             None => (0, &[][..]),
         };
-        let title = finding_annotation_title(&finding.class);
+        let title = finding_annotation_title(finding);
         let reconciled = reconcile_next_step(finding);
         let mut message = if reconciled.is_empty() {
             "Static RIPR exposure finding".to_string()
@@ -533,11 +533,11 @@ fn advisory_packet_suffix(repair_packet_ready: bool) -> &'static str {
 /// shows, with the class token after it for scripts (#17913). A first-time
 /// reader of the Files tab sees "Static analysis could not judge this
 /// change", not `static_unknown`.
-pub(crate) fn finding_annotation_title(class: &ExposureClass) -> String {
+pub(crate) fn finding_annotation_title(finding: &Finding) -> String {
     format!(
         "{} (ripr {})",
-        crate::output::sarif::finding_class_title(class),
-        class.as_str()
+        crate::output::sarif::finding_title(finding),
+        finding.class.as_str()
     )
 }
 

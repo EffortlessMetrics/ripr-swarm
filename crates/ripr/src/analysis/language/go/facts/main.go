@@ -64,6 +64,8 @@ type packet struct {
 	Changes    []change     `json:"changes"`
 	TestsTotal int          `json:"tests_total"`
 	TimingMS   timing       `json:"timing_ms"`
+	// Embedded lists the files that packages of the module embed.
+	Embedded []string `json:"embedded"`
 }
 
 type timing struct {
@@ -110,9 +112,10 @@ type change struct {
 	// Wording is true when only the text of a message changed.
 	Wording   bool   `json:"wording,omitempty"`
 	OldSource string `json:"old_source,omitempty"` // only with RIPR_GO_FACTS_DEBUG
+	// TakenNames are the tests that the package of a gap already has.
+	TakenNames []string `json:"taken_test_names,omitempty"`
 
-	rewritten bool  // unknown because the whole function changed too much
-	rest      []int // lines of other changed elements that an observed literal does not vouch for
+	rewritten bool // unknown because the whole function changed too much
 }
 
 type testObs struct {
@@ -183,7 +186,7 @@ func run(req request) (*packet, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := &packet{Schema: schema, GoVersion: p.goVer, GOOS: p.goos, GOARCH: p.goarch, Limits: []limitation{}, Changes: []change{}}
+	out := &packet{Schema: schema, GoVersion: p.goVer, GOOS: p.goos, GOARCH: p.goarch, Limits: []limitation{}, Changes: []change{}, Embedded: p.embedded}
 	for _, f := range sortedKeys(p.limits) {
 		out.Limits = append(out.Limits, limitation{File: f, Kind: p.limits[f]})
 	}
@@ -246,13 +249,6 @@ func run(req request) (*packet, error) {
 		}
 	}
 	for _, a := range files {
-		for _, c := range out.Changes {
-			for _, l := range c.rest {
-				if c.File == a.path && c.Verdict == "observed" {
-					a.open[l] = true
-				}
-			}
-		}
 		for _, l := range a.uncovered(out.Changes) {
 			out.Limits = append(out.Limits, limitation{File: a.path, Kind: "go_change_not_evaluated", Line: l})
 		}
@@ -261,8 +257,7 @@ func run(req request) (*packet, error) {
 	return out, nil
 }
 
-// usable drops the sites on which only a constant's name changed, and marks
-// those whose old version no longer type-checks as not evaluated.
+// usable drops the sites whose old and new version are one, and marks those whose old version no longer type-checks as not evaluated.
 func (w *walker) usable(sites []*site) []*site {
 	fs := w.g.p.fset
 	var kept []*site
@@ -278,7 +273,7 @@ func (w *walker) usable(sites []*site) []*site {
 			if err := types.CheckExpr(fs, s.owner.u.pkg, s.node.Pos(), s.old, info); err != nil || s.otherNames(s.old) || s.otherType() {
 				s.kind = siteOpaque
 				s.old = nil
-			} else if x, ok := s.node.(ast.Expr); ok && folded(fs, info, x) == folded(token.NewFileSet(), info, s.old) {
+			} else if x, ok := s.node.(ast.Expr); ok && s.harmless(fs, x) {
 				s.same = true
 				continue
 			}
@@ -572,11 +567,14 @@ func (in *interp) startUp(t *fn) {
 	}
 	if n := g.fns[g.mainOf[strings.TrimSuffix(t.u.path, "_test")]]; n != nil {
 		sig := n.obj.Type().(*types.Signature)
+		in.exits, in.starting = false, n
 		c := in.guard(func() ctl {
 			in.invoke(n, n.u, n.decl.Type, nil, n.decl.Body, nil, nil, []val{{k: kUnknown, t: sig.Params().At(0).Type(), nn: true}}, sig)
 			return cNext
 		})
-		if !in.ran && c != cNext {
+		in.starting = nil
+		in.mayStop = in.exits || in.ran && c == cNext // it returned on a path without running them
+		if !in.ran && c != cNext && !in.mayStop {
 			in.unsupported("a TestMain that was not followed to its tests")
 			in.mayFail = true
 		}
@@ -756,7 +754,77 @@ func (w *walker) verdicts(sites []*site, tests []*fn) []change {
 	for _, s := range sites {
 		out = append(out, w.verdict(s, tests, runs, taken))
 	}
+	w.agree(sites, out, tests, runs)
 	return out
+}
+
+// agree withdraws answers about single changes that do not hold when several are
+// put back: a check of a sum notices each of two numbers that balance, and a
+// check that one of two flags is set notices neither alone.
+func (w *walker) agree(sites []*site, out []change, tests []*fn, runs map[*fn]*interp) {
+	var all, gaps []*site
+	var seen, unseen, doubt []*change
+	for i, s := range sites {
+		if s.newFn || s.old == nil && s.olds == nil && s.kind != siteNewCond && (s.kind != siteNewStmt || !removable(s.node)) {
+			continue // it cannot be put back
+		}
+		all = append(all, s)
+		if gap(out[i].Verdict) && out[i].Verdict != "boundary_not_used" {
+			gaps, unseen = append(gaps, s), append(unseen, &out[i])
+		} else if out[i].Verdict != "unknown" && !s.rewrote && !s.beside { // verdict compared those with the whole old function
+			seen = append(seen, &out[i])
+		}
+	}
+	if len(seen) > 0 && len(all) > 1 {
+		fails, _ := w.putBackAll(all, tests, runs)
+		for _, c := range seen {
+			if !slices.ContainsFunc(c.Tests, func(t testObs) bool { return t.Sees && fails[t.Package+" "+t.Test] }) {
+				doubt = append(doubt, c)
+			}
+		}
+	}
+	if len(gaps) > 1 {
+		if fails, may := w.putBackAll(gaps, tests, runs); len(fails) > 0 || may {
+			doubt = append(doubt, unseen...)
+		}
+	}
+	for _, c := range doubt {
+		c.Verdict, c.Reason, c.Missing, c.TakenNames = "unknown", "changes_act_together", nil, nil
+		c.tidy()
+	}
+}
+
+// putBackAll walks the tests with the old versions of several sites in place.
+// It gives the tests that surely fail then, and says whether one may.
+func (w *walker) putBackAll(sites []*site, tests []*fn, runs map[*fn]*interp) (fails map[string]bool, may bool) {
+	fails = map[string]bool{}
+	for _, t := range tests {
+		in := runs[t]
+		if in == nil || in.failed || in.aborted || in.wild || in.mayStop || !slices.ContainsFunc(sites, func(s *site) bool { return w.g.reach(t.id)[s.owner.id] }) {
+			continue
+		}
+		old := w.walk(t, &site{kind: siteValue, owner: sites[0].owner, group: sites})
+		if old.hits == 0 && !old.aborted {
+			continue // it reached none of them
+		}
+		if old.failed && !old.aborted && !old.wild {
+			fails[w.rel(filepath.Dir(w.g.p.fset.Position(t.decl.Pos()).Filename))+" "+t.decl.Name.Name] = true
+		}
+		may = may || old.mayFail || old.leak || old.effects != in.effects || old.aborted || old.wild
+	}
+	return fails, may
+}
+
+// tidy keeps the notes about checks to the answers they belong to.
+func (c *change) tidy() {
+	for i := range c.Tests {
+		if c.Verdict != "observed" {
+			c.Tests[i].Check = ""
+		}
+		if c.Verdict == "unknown" {
+			c.Tests[i].Sees = false
+		}
+	}
 }
 
 func (w *walker) verdict(s *site, tests []*fn, runs map[*fn]*interp, taken map[string]map[string]bool) change {
@@ -766,7 +834,7 @@ func (w *walker) verdict(s *site, tests []*fn, runs map[*fn]*interp, taken map[s
 	c := change{
 		File: w.rel(pos.Filename), Line: s.line, EndLine: s.end, Column: pos.Column, Offset: pos.Offset, EndOffset: fs.Position(s.node.End()).Offset, Package: o.u.path,
 		PkgDir: w.rel(filepath.Dir(pos.Filename)), Owner: strings.SplitN(o.id, "::", 2)[1], OwnerKind: "function",
-		OwnerLine: fs.Position(o.decl.Pos()).Line, Exported: o.decl.Name.IsExported(), NewOwner: s.newFn, Kind: s.kind, Tests: []testObs{}, rest: s.rest,
+		OwnerLine: fs.Position(o.decl.Pos()).Line, Exported: o.decl.Name.IsExported(), NewOwner: s.newFn, Kind: s.kind, Tests: []testObs{},
 	}
 	if o.decl.Recv != nil {
 		c.OwnerKind = "method"
@@ -789,10 +857,10 @@ func (w *walker) verdict(s *site, tests []*fn, runs map[*fn]*interp, taken map[s
 		}
 		c.EndLine = c.Line
 	default:
-		c.New = clip(oneLine(text(fs, n)))
+		c.New = clip(s.named(oneLine(text(fs, n))))
 	}
 	if s.old != nil {
-		c.Old = clip(oneLine(text(token.NewFileSet(), s.old)))
+		c.Old = clip(s.named(oneLine(text(token.NewFileSet(), s.old))))
 		if verbose {
 			c.OldSource = text(token.NewFileSet(), s.old)
 		}
@@ -819,6 +887,7 @@ func (w *walker) verdict(s *site, tests []*fn, runs map[*fn]*interp, taken map[s
 	}
 	var unsure []string
 	reached, differs, observed := false, false, false
+	matters := false // whether the owner surely or perhaps gave another result somewhere
 	var noticed []*fn
 	olds := map[*fn]*interp{}
 	putBack := func(t *fn) *interp {
@@ -845,6 +914,13 @@ func (w *walker) verdict(s *site, tests []*fn, runs map[*fn]*interp, taken map[s
 			unsure = append(unsure, "budget")
 			continue
 		}
+		if t.u.lacks {
+			unsure = append(unsure, faultModule)
+		}
+		if in.mayStop {
+			unsure = append(unsure, "test_may_not_run")
+			continue
+		}
 		if in.aborted {
 			switch {
 			case in.beyond:
@@ -857,15 +933,12 @@ func (w *walker) verdict(s *site, tests []*fn, runs map[*fn]*interp, taken map[s
 			continue
 		}
 		if in.failed {
-			// A test that fails now and passes with the old behavior notices
-			// the change. One that fails either way was not followed right.
+			// A test that fails now and passes with the old behavior sees the
+			// change, but says nothing about what guards the new code. One that
+			// fails either way was not followed right.
 			if len(in.obs[s]) > 0 {
 				if old := putBack(t); !old.failed && !old.mayFail && !old.leak && old.effects == in.effects && !old.aborted && !old.wild {
-					reached, differs, observed = true, true, true
-					noticed = append(noticed, t)
-					row := base
-					row.Reaches, row.Differs, row.Sees, row.Case, row.Check = true, true, true, in.obs[s][0].kase, checkName(in.check)
-					c.Tests = append(c.Tests, row)
+					unsure = append(unsure, "test_fails_now")
 					continue
 				}
 			}
@@ -894,7 +967,7 @@ func (w *walker) verdict(s *site, tests []*fn, runs map[*fn]*interp, taken map[s
 			continue
 		}
 		reached = true
-		anyDiff, known := false, true
+		anyDiff, known, shown := false, true, false
 		seen := map[string]bool{}
 		for _, ob := range in.obs[s] {
 			row := base
@@ -907,8 +980,8 @@ func (w *walker) verdict(s *site, tests []*fn, runs map[*fn]*interp, taken map[s
 			anyDiff = anyDiff || eq == no
 			row.Values = showOperands(ob.operands)
 			key := row.Case + row.Values
-			if !seen[key] && len(c.Tests) < 40 {
-				seen[key] = true
+			if !seen[key] && (len(c.Tests) < 40 || row.Differs && !shown) {
+				seen[key], shown = true, shown || row.Differs
 				c.Tests = append(c.Tests, row)
 			}
 		}
@@ -923,7 +996,7 @@ func (w *walker) verdict(s *site, tests []*fn, runs map[*fn]*interp, taken map[s
 				case old.failed:
 					differs, observed = true, true
 					noticed = append(noticed, t)
-					c.vouch(base, in.obs[s], old.check)
+					c.vouch(base, in.obs[s], old)
 				case old.mayFail || old.leak || old.effects != in.effects || old.aborted || old.wild:
 					unsure = append(unsure, "effect_not_followed")
 				}
@@ -932,11 +1005,12 @@ func (w *walker) verdict(s *site, tests []*fn, runs map[*fn]*interp, taken map[s
 		}
 		differs = true
 		old := putBack(t)
+		matters = matters || !sameResults(in.results[o], old.results[o])
 		switch {
 		case old.failed:
 			observed = true
 			noticed = append(noticed, t)
-			c.vouch(base, in.obs[s], old.check)
+			c.vouch(base, in.obs[s], old)
 		case old.mayFail || old.leak || old.effects != in.effects || old.aborted || old.wild:
 			unsure = append(unsure, "effect_not_followed")
 		case w.seenElsewhere(old, t, tests):
@@ -971,15 +1045,15 @@ func (w *walker) verdict(s *site, tests []*fn, runs map[*fn]*interp, taken map[s
 	}
 	// Tests that this build leaves out may use inputs and checks not seen here.
 	unseen := w.g.reachedFromLeftOut(o.id)
-	if unseen {
-		unsure = append(unsure, leftOutReason)
+	if unseen != "" {
+		unsure = append(unsure, unseen)
 	}
 	switch {
 	case c.Reaching == 0 && len(w.g.p.faults) > 0:
 		// Code that does not type-check may hide a call.
 		c.Verdict, c.Reason = "unknown", w.g.p.faults[sortedKeys(w.g.p.faults)[0]].Kind
-	case c.Reaching == 0 && unseen:
-		c.Verdict, c.Reason = "unknown", leftOutReason
+	case c.Reaching == 0 && unseen != "":
+		c.Verdict, c.Reason = "unknown", unseen
 	case c.Reaching == 0:
 		c.Verdict = "no_test_reaches"
 	case observed:
@@ -1019,6 +1093,11 @@ func (w *walker) verdict(s *site, tests []*fn, runs map[*fn]*interp, taken map[s
 			c.Verdict, c.Reason, c.Missing = "unknown", "may_be_equivalent", nil
 		}
 	}
+	if c.Verdict == "not_observed" && neighbours(s, fs) && (sameAtLimit(s, fs) || !matters && resultOnly(o)) {
+		// The versions part only where both sides of a comparison are equal, and
+		// there they do the same.
+		c.Verdict, c.Reason = "unknown", "may_be_equivalent"
+	}
 	if (s.rewrote || s.beside && observed) && reached && c.Verdict != "unknown" && !(observed && w.bodySeen(s, tests, runs)) {
 		// Without this line the function is not what it was before, so what
 		// a test makes of that counts only if it notices the old one too.
@@ -1041,13 +1120,9 @@ func (w *walker) verdict(s *site, tests []*fn, runs map[*fn]*interp, taken map[s
 	if cc, ok := s.node.(*ast.CaseClause); ok && s.kind == siteNewCond && gap(c.Verdict) && sameAsDefault(cc, o.decl.Body, fs) {
 		c.Verdict, c.Reason, c.Missing = "unknown", "may_be_equivalent", nil
 	}
-	for i := range c.Tests {
-		if c.Verdict != "observed" {
-			c.Tests[i].Check = ""
-		}
-		if c.Verdict == "unknown" {
-			c.Tests[i].Sees = false
-		}
+	c.tidy()
+	if gap(c.Verdict) {
+		c.TakenNames = w.g.testNames(filepath.Dir(pos.Filename))
 	}
 	for i := 0; o.obj != nil && i < o.obj.Type().(*types.Signature).Results().Len(); i++ {
 		c.Returns = append(c.Returns, types.TypeString(o.obj.Type().(*types.Signature).Results().At(i).Type(), types.RelativeTo(o.u.pkg)))
@@ -1055,34 +1130,111 @@ func (w *walker) verdict(s *site, tests []*fn, runs map[*fn]*interp, taken map[s
 	return c
 }
 
-const leftOutReason = "tests_left_out_of_build"
+const (
+	leftOutReason   = "tests_left_out_of_build"
+	elsewhereReason = "tests_in_another_module"
+)
 
 // doubtRank puts the reasons that stand for work not done first, since they
 // make the run partial and one reason is all a change carries.
 func doubtRank(reason string) int {
-	i := slices.Index([]string{faultType, "change_not_evaluated", "budget", "too_large_to_follow", leftOutReason}, reason)
+	i := slices.Index([]string{faultType, faultModule, "change_not_evaluated", "budget", "too_large_to_follow", leftOutReason, elsewhereReason, "fuzz_corpus_not_read", "unsupported_feature"}, reason)
 	if i < 0 {
-		return 9
+		return 99
 	}
 	return i
 }
 
-// vouch marks the rows of a test that notices the change. The list of rows is
-// capped, so the one that notices may have to be added.
-func (c *change) vouch(base testObs, seen []obs, by checkKind) {
+// named writes a changed element of a literal with its key, field or index.
+func (s *site) named(x string) string {
+	if s.label == "" {
+		return x
+	}
+	return s.label + ": " + x
+}
+
+// vouch marks the row of a test that notices the change: the one in which the
+// walk with the old behaviour first failed. When the changed code ran outside
+// that row, the test is named without one.
+func (c *change) vouch(base testObs, seen []obs, old *interp) {
 	differs := slices.ContainsFunc(seen, func(o obs) bool { return o.same == no })
-	marked := false
+	at := slices.IndexFunc(seen, func(o obs) bool {
+		return strings.HasPrefix(old.failCase+"/", o.kase+"/") && (o.same == no) == differs
+	})
+	base.Reaches, base.Differs, base.Sees, base.Check = true, differs, true, checkName(old.check)
+	if at < 0 {
+		c.Tests = append(c.Tests, base)
+		return
+	}
+	base.Case, base.Values = seen[at].kase, showOperands(seen[at].operands)
 	for i := range c.Tests {
-		if t := &c.Tests[i]; t.Test == base.Test && t.Package == base.Package && t.Differs == differs && (differs || !marked) {
-			t.Sees, t.Check, marked = true, checkName(by), true
+		if t := &c.Tests[i]; t.Test == base.Test && t.Package == base.Package && t.Case == base.Case && t.Values == base.Values && t.Differs == differs {
+			t.Sees, t.Check = true, base.Check
+			return
 		}
 	}
-	if !marked {
-		o := seen[max(0, slices.IndexFunc(seen, func(o obs) bool { return o.same == no }))]
-		base.Reaches, base.Differs, base.Sees, base.Check = true, differs, true, checkName(by)
-		base.Case, base.Values = o.kase, showOperands(o.operands)
-		c.Tests = append(c.Tests, base)
+	c.Tests = append(c.Tests, base)
+}
+
+// sameResults says whether two walks surely got the same results from a
+// function, call by call.
+func sameResults(a, b []val) bool {
+	return len(a) == len(b) && len(a) < maxResults && slices.EqualFunc(a, b, func(x, y val) bool { return equal(x, y, true, 8) == yes })
+}
+
+// resultOnly says whether a function visibly does nothing but give a result.
+func resultOnly(n *fn) bool {
+	if n.obj == nil || n.obj.Type().(*types.Signature).Results().Len() == 0 {
+		return false
 	}
+	only := true
+	local := func(x ast.Expr) {
+		id, ok := x.(*ast.Ident)
+		only = only && ok && (id.Name == "_" || n.decl.Pos() <= orNone(n.u.info.ObjectOf(id)) && orNone(n.u.info.ObjectOf(id)) < n.decl.End())
+	}
+	ast.Inspect(n.decl.Body, func(x ast.Node) bool {
+		switch x := x.(type) {
+		case *ast.AssignStmt:
+			for _, l := range x.Lhs {
+				local(l)
+			}
+		case *ast.IncDecStmt:
+			local(x.X)
+		case *ast.ExprStmt, *ast.GoStmt, *ast.DeferStmt, *ast.SendStmt:
+			only = false
+		}
+		return only
+	})
+	return only
+}
+
+func orNone(o types.Object) token.Pos {
+	if o == nil {
+		return token.NoPos
+	}
+	return o.Pos()
+}
+
+// neighbours says whether the only change in a condition is that one comparison
+// began or ceased to include its limit, as from `<` to `<=`.
+func neighbours(s *site, fs *token.FileSet) bool {
+	x, ok := s.node.(ast.Expr)
+	if !ok || s.old == nil {
+		return false
+	}
+	is, was := strings.Fields(flat(fs, x)), strings.Fields(flat(token.NewFileSet(), s.old))
+	if len(is) != len(was) {
+		return false
+	}
+	apart := 0
+	for i := range is {
+		if is[i] != was[i] {
+			if apart++; strings.TrimSuffix(is[i], "=") != strings.TrimSuffix(was[i], "=") || !contains([]string{"<", "<=", ">", ">="}, is[i]) {
+				return false
+			}
+		}
+	}
+	return apart == 1
 }
 
 // callsDirectly says whether the test's own body, closures included, calls id.
@@ -1208,11 +1360,28 @@ func sameAsDefault(cc *ast.CaseClause, body ast.Node, fs *token.FileSet) bool {
 // sameAtLimit reports whether an if statement on `a OP b` gives the same result
 // for a == b whichever way it goes.
 func sameAtLimit(s *site, fs *token.FileSet) bool {
+	info := s.owner.u.info
 	cond, ok := s.node.(*ast.BinaryExpr)
 	if !ok || cond.Op != token.LSS && cond.Op != token.LEQ && cond.Op != token.GTR && cond.Op != token.GEQ {
 		return false
 	}
 	a, b := oneLine(text(fs, cond.X)), oneLine(text(fs, cond.Y))
+	name, limit := a, info.Types[cond.Y].Value
+	if limit == nil {
+		name, limit = b, info.Types[cond.X].Value
+	}
+	// at gives the value of a plain expression at the limit.
+	at := func(x ast.Expr) constant.Value {
+		if limit == nil {
+			return nil
+		}
+		v, _ := valueAt(x, name, limit, fs, info)
+		return v
+	}
+	zero := func(x ast.Expr) bool {
+		t, v := oneLine(text(fs, x)), at(x)
+		return t == a && b == "0" || t == b && a == "0" || v != nil && isNumber(v) && constant.Sign(v) == 0
+	}
 	norm := func(x ast.Expr) string {
 		t := oneLine(text(fs, x))
 		if sl, ok := x.(*ast.SliceExpr); ok && sl.High != nil && sl.Max == nil && (sl.Low == nil || text(fs, sl.Low) == "0") {
@@ -1231,7 +1400,8 @@ func sameAtLimit(s *site, fs *token.FileSet) bool {
 			return false
 		}
 		for i := range xs {
-			if norm(xs[i]) != norm(ys[i]) {
+			x, y := at(xs[i]), at(ys[i])
+			if norm(xs[i]) != norm(ys[i]) && (x == nil || y == nil || (x.Kind() != y.Kind() && !(isNumber(x) && isNumber(y))) || !constant.Compare(x, token.EQL, y)) {
 				return false
 			}
 		}
@@ -1263,11 +1433,11 @@ func sameAtLimit(s *site, fs *token.FileSet) bool {
 					result = same(y.Results, n.Results)
 				}
 			case *ast.AssignStmt:
-				if zero := func(x string) bool { return x == a && b == "0" || x == b && a == "0" }; f.Else == nil && len(y.Lhs) == 1 {
+				if f.Else == nil && len(y.Lhs) == 1 {
 					// Adding, subtracting or negating nothing.
 					u, neg := y.Rhs[0].(*ast.UnaryExpr)
-					if (y.Tok == token.ADD_ASSIGN || y.Tok == token.SUB_ASSIGN) && zero(oneLine(text(fs, y.Rhs[0]))) ||
-						y.Tok == token.ASSIGN && neg && u.Op == token.SUB && zero(oneLine(text(fs, u.X))) && zero(oneLine(text(fs, y.Lhs[0]))) {
+					if (y.Tok == token.ADD_ASSIGN || y.Tok == token.SUB_ASSIGN) && zero(y.Rhs[0]) ||
+						y.Tok == token.ASSIGN && neg && u.Op == token.SUB && zero(u.X) && zero(y.Lhs[0]) {
 						result = true
 						return true
 					}
@@ -1279,6 +1449,11 @@ func sameAtLimit(s *site, fs *token.FileSet) bool {
 					result = n.Tok == token.ASSIGN && oneLine(text(fs, y.Lhs[0])) == oneLine(text(fs, n.Lhs[0])) && same(y.Rhs, n.Rhs)
 				} else if f.Else == nil {
 					result = same(y.Lhs, y.Rhs) // assigning what is already there
+					if i > 0 && len(y.Lhs) == 1 {
+						to := oneLine(text(fs, y.Lhs[0]))
+						p, ok := list[i-1].(*ast.AssignStmt)
+						result = result || ok && len(p.Lhs) == 1 && (p.Tok == token.ASSIGN || p.Tok == token.DEFINE) && oneLine(text(fs, p.Lhs[0])) == to && !idents(cond)[to] && same(y.Rhs, p.Rhs)
+					}
 				}
 			}
 		}
@@ -1423,11 +1598,19 @@ func (w *walker) suggest(s *site, seen []testObs) *missing {
 	return nil
 }
 
+func isNumber(v constant.Value) bool { return v.Kind() == constant.Int || v.Kind() == constant.Float }
+
 // truth evaluates a condition with one operand fixed.
 func truth(x ast.Expr, name string, v constant.Value, fs *token.FileSet, info *types.Info) (r bool, ok bool) {
+	b, ok := valueAt(x, name, v, fs, info)
+	return ok && b.Kind() == constant.Bool && constant.BoolVal(b), ok && b.Kind() == constant.Bool
+}
+
+// valueAt evaluates an expression of constants and one operand that is fixed.
+func valueAt(x ast.Expr, name string, v constant.Value, fs *token.FileSet, info *types.Info) (r constant.Value, ok bool) {
 	defer func() {
 		if recover() != nil {
-			ok = false
+			r, ok = nil, false
 		}
 	}()
 	var ev func(ast.Expr) constant.Value
@@ -1453,7 +1636,7 @@ func truth(x ast.Expr, name string, v constant.Value, fs *token.FileSet, info *t
 		}
 		panic("unsupported")
 	}
-	return constant.BoolVal(ev(x)), true
+	return ev(x), true
 }
 
 // disagree looks for facts about the parts of a condition that make the old and

@@ -695,6 +695,20 @@
         "evidence_path": { "type": "array", "items": { "type": "string" } },
         "flow_sinks": { "type": "array", "items": { "type": "object" } },
         "evidence": { "type": "array", "items": { "type": "string" } },
+        "unlisted_gaps": {
+          "description": "Additive: gaps this finding counts without listing them (`gap`) and changed places it leaves undecided (`undecided`), by canonical gap id, so that `ripr outcome` does not read them as new or removed.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["canonical_gap_id", "state"],
+            "additionalProperties": false,
+            "properties": {
+              "canonical_gap_id": { "type": "string", "minLength": 1 },
+              "state": { "enum": ["gap", "undecided"] }
+            }
+          }
+        },
         "missing": { "type": "array", "items": { "type": "string" } },
         "assertion_texts": { "type": "object" },
         "activation": { "$ref": "#/$defs/activation" },

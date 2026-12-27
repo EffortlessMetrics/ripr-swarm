@@ -47,8 +47,9 @@ type site struct {
 	beside  bool          // added, while the change altered other code of the function
 
 	imports map[string]string // what package names meant in the old file
-	inLit   bool              // an element of a literal, which gives it its type
-	rest    []int             // lines of other changed elements of the same literal
+	label   string            // the key, field or index of an element of a literal
+	group   []*site           // without a node: the sites that are put back together
+	as      types.Type        // what the old value, a constant without a type of its own, becomes here
 }
 
 // otherNames says whether a name in an old expression now stands for something
@@ -94,7 +95,7 @@ func params(d *ast.FuncDecl) (names []string) {
 }
 
 // otherType says whether the old value cannot stand where the new one does, or
-// could give the variable it initialises another type.
+// would give the variable it initialises another type.
 func (s *site) otherType() bool {
 	x, ok := s.node.(ast.Expr)
 	info := s.owner.u.info
@@ -102,11 +103,127 @@ func (s *site) otherType() bool {
 	if !ok || was == nil || is == nil {
 		return false
 	}
-	isFloat := func(t types.Type) bool {
-		b, ok := types.Default(t).Underlying().(*types.Basic)
-		return ok && b.Info()&types.IsFloat != 0
+	want := s.wanted(x)
+	if want == nil {
+		return !types.AssignableTo(was, is) && !types.AssignableTo(is, was) || !isTyped(was) && !types.Identical(types.Default(was), types.Default(is))
 	}
-	return !types.AssignableTo(was, is) && !types.AssignableTo(is, was) || !s.inLit && !isTyped(was) && isFloat(was) != isFloat(is)
+	if !isTyped(was) {
+		s.as = types.Default(was)
+		if !types.IsInterface(want) {
+			s.as = want
+		}
+	}
+	return !types.AssignableTo(was, want)
+}
+
+// wanted is the type that the place of a value asks for, or nil when the value
+// brings its own.
+func (s *site) wanted(x ast.Expr) types.Type {
+	info := s.owner.u.info
+	var root ast.Node = s.owner.decl
+	if s.owner.spec != nil {
+		root = s.owner.spec
+	}
+	var path, around []ast.Node
+	ast.Inspect(root, func(n ast.Node) bool {
+		if n == nil {
+			path = path[:len(path)-1]
+			return true
+		}
+		if around != nil {
+			return false
+		}
+		if n == ast.Node(x) {
+			around = slices.Clone(path)
+			return false
+		}
+		path = append(path, n)
+		return true
+	})
+	up := func(i int) ast.Node {
+		if i < len(around) {
+			return around[len(around)-1-i]
+		}
+		return nil
+	}
+	in := func(xs []ast.Expr) int { return slices.Index(xs, x) }
+	switch p := up(0).(type) {
+	case *ast.KeyValueExpr:
+		if lit, ok := up(1).(*ast.CompositeLit); ok && p.Value == x {
+			return elementType(info.TypeOf(lit), p.Key, 0)
+		}
+	case *ast.CompositeLit:
+		return elementType(info.TypeOf(p), nil, in(p.Elts))
+	case *ast.CallExpr:
+		sig, ok := orNil(info.TypeOf(p.Fun)).Underlying().(*types.Signature)
+		if i := in(p.Args); ok && !info.Types[p.Fun].IsBuiltin() && i >= 0 {
+			if n := sig.Params().Len(); i < n-1 || i < n && !sig.Variadic() || p.Ellipsis.IsValid() {
+				return sig.Params().At(i).Type()
+			} else if sl, ok := sig.Params().At(n - 1).Type().Underlying().(*types.Slice); ok {
+				return sl.Elem()
+			}
+		}
+	case *ast.ReturnStmt:
+		var sig types.Type
+		if s.owner.obj != nil {
+			sig = s.owner.obj.Type()
+		}
+		for _, n := range around {
+			if f, ok := n.(*ast.FuncLit); ok {
+				sig = orNil(info.TypeOf(f))
+			}
+		}
+		if f, ok := orNil(sig).Underlying().(*types.Signature); ok && f.Results().Len() == len(p.Results) {
+			return f.Results().At(in(p.Results)).Type()
+		}
+	case *ast.AssignStmt:
+		if i := in(p.Rhs); p.Tok != token.DEFINE && len(p.Lhs) == len(p.Rhs) && i >= 0 {
+			if id, ok := p.Lhs[i].(*ast.Ident); !ok || id.Name != "_" {
+				return info.TypeOf(p.Lhs[i])
+			}
+		}
+	case *ast.ValueSpec:
+		if p.Type != nil {
+			return info.TypeOf(p.Type)
+		}
+	}
+	return nil
+}
+
+// elementType is the type of an element of a literal, by its key or its place.
+func elementType(t types.Type, key ast.Expr, i int) types.Type {
+	if p, ok := orNil(t).Underlying().(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	switch u := orNil(t).Underlying().(type) {
+	case *types.Struct:
+		for j := 0; j < u.NumFields(); j++ {
+			if id, ok := key.(*ast.Ident); ok && id.Name == u.Field(j).Name() || key == nil && i == j {
+				return u.Field(j).Type()
+			}
+		}
+	case *types.Map:
+		return u.Elem()
+	case *types.Slice:
+		return u.Elem()
+	case *types.Array:
+		return u.Elem()
+	}
+	return nil
+}
+
+// harmless says whether the old value of a site is the new one written another
+// way: the same expression, with every constant of the same value and type.
+func (s *site) harmless(fs *token.FileSet, x ast.Expr) bool {
+	info := s.owner.u.info
+	was, is := info.Types[s.old], info.Types[x]
+	if s.as != nil && was.Value != nil && is.Value != nil {
+		return was.Value.ExactString() == is.Value.ExactString() && types.Identical(s.as, types.Default(is.Type))
+	}
+	if was.Value != nil && is.Value != nil {
+		return was.Value.ExactString() == is.Value.ExactString() && types.Identical(types.Default(was.Type), types.Default(is.Type))
+	}
+	return folded(fs, info, x) == folded(token.NewFileSet(), info, s.old)
 }
 
 func text(fset *token.FileSet, n ast.Node) string {
@@ -126,10 +243,6 @@ const anyType = "interface { } "
 // tokens writes source as its tokens, without comments, layout and the commas
 // and semicolons that only layout asks for.
 func tokens(src string) string {
-	return strings.ReplaceAll(rawTokens(src), anyType, "any ")
-}
-
-func rawTokens(src string) string {
 	var b strings.Builder
 	var sc scanner.Scanner
 	fs := token.NewFileSet()
@@ -139,7 +252,7 @@ func rawTokens(src string) string {
 		_, tok, lit := sc.Scan()
 		switch tok {
 		case token.EOF:
-			return b.String()
+			return strings.ReplaceAll(b.String(), anyType, "any ")
 		case token.COMMA, token.SEMICOLON:
 			held = tok.String() + " "
 			continue
@@ -148,11 +261,16 @@ func rawTokens(src string) string {
 		}
 		b.WriteString(held)
 		held = ""
-		if !tok.IsLiteral() {
-			lit = tok.String()
-		}
-		b.WriteString(lit + " ")
+		b.WriteString(spelled(tok, lit) + " ")
 	}
+}
+
+// spelled writes a token so that text inside a literal is not taken for tokens.
+func spelled(tok token.Token, lit string) string {
+	if !tok.IsLiteral() {
+		return tok.String()
+	}
+	return strings.ReplaceAll(lit, " ", "\x00")
 }
 
 func flat(fs *token.FileSet, n ast.Node) string { return tokens(text(fs, n)) }
@@ -268,10 +386,7 @@ func lineTokens(src []byte) map[int]string {
 		case token.LPAREN, token.RPAREN, token.LBRACE, token.RBRACE, token.LBRACK, token.RBRACK, token.ELSE, token.CONST, token.VAR, token.TYPE:
 			out[l] += tok.String() + " "
 		default:
-			if !tok.IsLiteral() {
-				lit = tok.String()
-			}
-			for i, part := range strings.Split(lit, "\n") {
+			for i, part := range strings.Split(spelled(tok, lit), "\n") {
 				out[l+i] += part + " "
 				says[l+i] = says[l+i] || part != ""
 			}
@@ -457,6 +572,10 @@ func changedSites(g *graph, a *account, files []*account) []*site {
 			continue
 		}
 		if !touched(a.fs, n.node, a.added) && (o.node == nil || !touched(from.old, o.node, from.removed)) {
+			if n.tok == token.CONST && o.node != nil && strings.Contains(o.text+n.text, "#") {
+				// Another constant of the list moved it, and its value with it.
+				a.open[a.fs.Position(n.node.Pos()).Line] = true
+			}
 			continue
 		}
 		if n.tok != token.FUNC {
@@ -614,7 +733,7 @@ func (a *account) initialisers(g *graph, o, n part) bool {
 		var own *fn
 		for id, v := range g.vars {
 			if strings.HasSuffix(id, "::var "+nv.Names[i].Name) && v.file == a.file {
-				own = &fn{id: id, u: v.u, file: v.file, decl: &ast.FuncDecl{Name: nv.Names[i],
+				own = &fn{id: id, u: v.u, file: v.file, spec: v.spec, decl: &ast.FuncDecl{Name: nv.Names[i],
 					Type: &ast.FuncType{Func: nv.Pos(), Params: &ast.FieldList{}}, Body: &ast.BlockStmt{}}}
 			}
 		}
@@ -627,48 +746,62 @@ func (a *account) initialisers(g *graph, o, n part) bool {
 		if own == nil || lit {
 			return false
 		}
-		for _, l := range a.elements(a, own.u, ov.Values[i], x) {
-			sites = append(sites, &site{kind: siteValue, owner: own, node: l.new, old: l.old, inLit: l.new != x, rest: l.rest, imports: a.oldNames,
+		var group []*site
+		for _, l := range a.elements(a, &site{owner: own, imports: a.oldNames}, ov.Values[i], x) {
+			group = append(group, &site{kind: siteValue, owner: own, node: l.new, old: l.old, label: l.label, imports: a.oldNames,
 				line: a.fs.Position(l.new.Pos()).Line, end: a.fs.Position(l.new.End()).Line})
 		}
+		sites = append(sites, group...)
+		a.settle(ov.Values[i], x)
 	}
 	a.values = append(a.values, sites...)
 	return true
 }
 
-// element is a changed part of a literal and its previous version.
+// element is a changed part of a value and its previous version.
 type element struct {
 	old, new ast.Expr
-	rest     []int // lines of the other changes, when they could not be told apart
+	label    string // its key, field or index in the literal around it
 }
 
 const maxElements = 40
 
+// splitter finds the changed elements of a value.
+type splitter struct {
+	a, to  *account // of the old and the new version
+	u      *unit
+	folded bool // the old value type-checks, so constants can be compared by value
+	out    []element
+	lines  []int // of changes that cannot be put back by themselves
+}
+
 // elements splits a changed value into the elements of its composite literals
 // that changed, so that a test which looks at one does not speak for another.
-// A value with one change stays whole. to is the account of the new version.
-func (a *account) elements(to *account, u *unit, o, n ast.Expr) []element {
-	var out []element
-	if !a.split(to, u, o, n, &out) {
-		return []element{{o, n, a.unlike(to, o, n)}}
-	}
-	if len(out) > maxElements {
-		var rest []int
-		for _, e := range out[1:] {
-			rest = append(append(rest, to.fs.Position(e.new.Pos()).Line), e.rest...)
+// An element that was added, removed or moved has no other version. The whole
+// literal stands for it when nothing else in it changed; otherwise its line is
+// reported as not evaluated. to is the account of the new version, and s a site
+// at n.
+func (a *account) elements(to *account, s *site, o, n ast.Expr) []element {
+	u := s.owner.u
+	sp := &splitter{a: a, to: to, u: u}
+	sp.folded = types.CheckExpr(to.fs, u.pkg, n.Pos(), o, u.info) == nil && !s.otherNames(o)
+	sp.split(o, n, "")
+	if len(sp.out) > maxElements {
+		for _, e := range sp.out {
+			sp.limit(e.new.Pos())
 		}
-		return []element{{o, n, rest}}
+		sp.out = nil
 	}
-	if len(out) == 1 {
-		if out[0].rest == nil {
-			return []element{{o, n, nil}}
-		}
-		return out
+	for _, l := range sp.lines {
+		to.open[l] = true
 	}
-	if len(out) == 0 && runsCode(u.info, n) {
-		return []element{{o, n, nil}} // the same elements in another order
-	}
-	return out
+	return sp.out
+}
+
+func (s *splitter) limit(at token.Pos) { s.lines = append(s.lines, s.to.fs.Position(at).Line) }
+
+func (s *splitter) same(o, n ast.Expr) bool {
+	return flat(s.a.old, o) == flat(s.to.fs, n) || s.folded && folded(s.a.old, s.u.info, o) == folded(s.to.fs, s.u.info, n)
 }
 
 func inLiteral(x ast.Expr) (*ast.CompositeLit, bool) {
@@ -680,57 +813,164 @@ func inLiteral(x ast.Expr) (*ast.CompositeLit, bool) {
 	return c, ok
 }
 
-// split adds the changed elements of n to out. It gives up when one of them
-// cannot be written on its own.
-func (a *account) split(to *account, u *unit, o, n ast.Expr, out *[]element) bool {
-	if flat(a.old, o) == flat(to.fs, n) {
-		return true
+func (s *splitter) split(o, n ast.Expr, label string) {
+	if s.same(o, n) {
+		return
 	}
 	if oc, ok := ast.Unparen(o).(*ast.CallExpr); ok {
 		nc, ok := ast.Unparen(n).(*ast.CallExpr)
-		if ok && len(oc.Args) == len(nc.Args) && flat(a.old, oc.Fun) == flat(to.fs, nc.Fun) && oc.Ellipsis.IsValid() == nc.Ellipsis.IsValid() {
-			deep := true
+		if ok && len(oc.Args) == len(nc.Args) && flat(s.a.old, oc.Fun) == flat(s.to.fs, nc.Fun) && oc.Ellipsis.IsValid() == nc.Ellipsis.IsValid() {
+			lits := true // whether only literals changed
 			for i := range nc.Args {
-				_, lit := inLiteral(nc.Args[i])
-				deep = deep && (lit || flat(a.old, oc.Args[i]) == flat(to.fs, nc.Args[i]))
+				_, was := inLiteral(oc.Args[i])
+				_, is := inLiteral(nc.Args[i])
+				lits = lits && (was && is || s.same(oc.Args[i], nc.Args[i]))
 			}
-			for i := 0; deep && i < len(nc.Args); i++ {
-				if !a.split(to, u, oc.Args[i], nc.Args[i], out) {
-					return false
-				}
+			for i := 0; lits && i < len(nc.Args); i++ {
+				s.split(oc.Args[i], nc.Args[i], label)
 			}
-			if deep {
-				return true
+			if lits {
+				return
 			}
 		}
 	}
 	ol, ok1 := inLiteral(o)
 	nl, ok2 := inLiteral(n)
-	if !ok1 || !ok2 {
-		*out = append(*out, element{o, n, nil})
-		return true
+	if ok1 && ok2 {
+		s.literal(o, n, ol, nl, label)
+	} else {
+		s.out = append(s.out, element{o, n, label})
 	}
-	pairs := pairElements(a.old, to.fs, ol, nl)
-	if flat(a.old, ol.Type) != flat(to.fs, nl.Type) || pairs == nil {
-		if nl.Type == nil {
-			if o = typed(u, ol, nl); o == nil {
-				return false
+}
+
+// literal compares two versions of a composite literal.
+func (s *splitter) literal(o, n ast.Expr, ol, nl *ast.CompositeLit, label string) {
+	line := s.limit
+	whole := func() {
+		if ol.Type == nil {
+			if nl.Type == nil {
+				o = typed(s.u, ol, nl)
+			} else {
+				o = nil
 			}
 		}
-		*out = append(*out, element{o, n, a.unlike(to, ol, nl)})
-		return true
-	}
-	quiet := !runsCode(u.info, n)
-	for _, p := range pairs {
-		if quiet && flat(a.old, p[0]) == flat(to.fs, p[1]) {
-			a.settle(p[0], nil)
-			to.settle(nil, p[1])
+		if o == nil {
+			line(nl.Pos())
+			return
 		}
-		if !a.split(to, u, value(p[0]), value(p[1]), out) {
-			return false
+		s.out = append(s.out, element{o, n, label})
+	}
+	if ol.Type != nil && nl.Type != nil && flat(s.a.old, ol.Type) != flat(s.to.fs, nl.Type) {
+		if slices.EqualFunc(ol.Elts, nl.Elts, func(x, y ast.Expr) bool { return flat(s.a.old, x) == flat(s.to.fs, y) }) {
+			whole()
+		} else {
+			line(nl.Pos())
+		}
+		return
+	}
+	was, ok1 := s.keys(s.a.old, ol, nl)
+	is, ok2 := s.keys(s.to.fs, nl, nl)
+	if !ok1 || !ok2 || len(ol.Elts) > 0 && len(nl.Elts) > 0 && (was == nil) != (is == nil) {
+		line(nl.Pos())
+		return
+	}
+	at := make([]int, len(nl.Elts)) // where each element was, or -1
+	used := map[int]bool{}
+	for i, x := range nl.Elts {
+		at[i] = -1
+		for j, y := range ol.Elts {
+			if at[i] < 0 && !used[j] && (is != nil && was[j] == is[i] || is == nil && s.same(y, x)) {
+				at[i], used[j] = j, true
+			}
 		}
 	}
-	return true
+	gone := len(ol.Elts) - len(used)
+	if is == nil && len(ol.Elts) == len(nl.Elts) && !slices.ContainsFunc(at, func(j int) bool { return j >= 0 && at[j] != j }) {
+		for i := range at { // the rest stayed where it was
+			at[i] = i
+		}
+		gone = 0
+	}
+	type pair struct{ old, new ast.Expr }
+	var changed []pair
+	var added, moved []ast.Expr
+	order := is == nil || runsCode(s.u.info, n) || s.dynamic(nl)
+	for i, x := range nl.Elts {
+		j := at[i]
+		if j < 0 {
+			added = append(added, x)
+			continue
+		}
+		if !s.same(ol.Elts[j], x) {
+			changed = append(changed, pair{ol.Elts[j], x})
+		}
+		for k, l := range at {
+			if order && l >= 0 && (k < i) != (l < j) && k != i {
+				moved = append(moved, x)
+				break
+			}
+		}
+	}
+	if len(changed) == 0 && (len(added)+gone == 1 && len(moved) == 0 || len(added)+gone == 0 && len(moved) > 0) {
+		whole()
+		return
+	}
+	for _, x := range append(added, moved...) {
+		line(x.Pos())
+	}
+	if gone > 0 {
+		line(nl.Rbrace) // it has no line of its own
+	}
+	for _, c := range changed {
+		name := "[" + strconv.Itoa(slices.Index(nl.Elts, c.new)) + "]"
+		if kv, ok := c.new.(*ast.KeyValueExpr); ok {
+			name = oneLine(text(s.to.fs, kv.Key))
+		} else if is != nil {
+			name = is[slices.Index(nl.Elts, c.new)]
+		}
+		s.split(value(c.old), value(c.new), name)
+	}
+}
+
+// keys names the elements of a literal by key or field, or is nil when they go
+// by their place. It fails when some have a name and others do not, or two have
+// the same.
+func (s *splitter) keys(fs *token.FileSet, lit, like *ast.CompositeLit) (names []string, ok bool) {
+	t := s.u.info.TypeOf(like)
+	if p, ok := orNil(t).Underlying().(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	st, _ := orNil(t).Underlying().(*types.Struct)
+	seen := map[string]bool{}
+	for i, x := range lit.Elts {
+		name := ""
+		if kv, ok := x.(*ast.KeyValueExpr); ok {
+			if name = flat(fs, kv.Key); st == nil && s.folded {
+				name = folded(fs, s.u.info, kv.Key)
+			}
+			name = strings.TrimSpace(name)
+		} else if st != nil && i < st.NumFields() {
+			name = st.Field(i).Name()
+		}
+		if name != "" && seen[name] || i > 0 && (name == "") != seen[""] {
+			return nil, false
+		}
+		seen[name] = true
+		names = append(names, name)
+	}
+	if seen[""] {
+		return nil, true
+	}
+	return names, true
+}
+
+// dynamic says whether two keys of a map literal may turn out to be one, so
+// that the later element wins.
+func (s *splitter) dynamic(lit *ast.CompositeLit) bool {
+	return isMap(s.u.info.TypeOf(lit)) && slices.ContainsFunc(lit.Elts, func(x ast.Expr) bool {
+		kv, ok := x.(*ast.KeyValueExpr)
+		return ok && s.u.info.Types[kv.Key].Value == nil
+	})
 }
 
 func value(x ast.Expr) ast.Expr {
@@ -738,36 +978,6 @@ func value(x ast.Expr) ast.Expr {
 		return kv.Value
 	}
 	return x
-}
-
-// pairElements pairs the elements of two literals by key or by place, or is
-// nil when they do not have the same ones.
-func pairElements(old, new *token.FileSet, o, n *ast.CompositeLit) [][2]ast.Expr {
-	if len(o.Elts) != len(n.Elts) || len(n.Elts) == 0 {
-		return nil
-	}
-	keys := map[string]ast.Expr{}
-	for _, x := range o.Elts {
-		if kv, ok := x.(*ast.KeyValueExpr); ok {
-			keys[flat(old, kv.Key)] = x
-		}
-	}
-	if len(keys) != 0 && len(keys) != len(o.Elts) {
-		return nil
-	}
-	pairs := [][2]ast.Expr{}
-	for i, x := range n.Elts {
-		y := o.Elts[i]
-		if kv, ok := x.(*ast.KeyValueExpr); ok || len(keys) > 0 {
-			if !ok || keys[flat(new, kv.Key)] == nil {
-				return nil
-			}
-			y = keys[flat(new, kv.Key)]
-			delete(keys, flat(new, kv.Key))
-		}
-		pairs = append(pairs, [2]ast.Expr{y, x})
-	}
-	return pairs
 }
 
 // typed writes the old version of an element whose literal leaves out its type.
@@ -794,36 +1004,6 @@ func typed(u *unit, o, n *ast.CompositeLit) ast.Expr {
 		return &ast.UnaryExpr{OpPos: o.Lbrace, Op: token.AND, X: lit}
 	}
 	return lit
-}
-
-// unlike lists the lines of all changed elements of a literal but the first,
-// or nothing when at most one changed.
-func (a *account) unlike(to *account, o, n ast.Expr) (lines []int) {
-	ol, ok1 := inLiteral(o)
-	nl, ok2 := inLiteral(n)
-	if !ok1 || !ok2 {
-		return nil
-	}
-	left, lost := map[string]int{}, 0
-	for _, x := range ol.Elts {
-		left[flat(a.old, x)]++
-		lost++
-	}
-	for _, x := range nl.Elts {
-		if t := flat(to.fs, x); left[t] > 0 {
-			left[t]--
-			lost--
-		} else {
-			lines = append(lines, to.fs.Position(x.Pos()).Line)
-		}
-	}
-	for len(lines) < lost { // elements that are gone have no line of their own
-		lines = append(lines, to.fs.Position(nl.End()).Line)
-	}
-	if len(lines) < 2 {
-		return nil
-	}
-	return lines[1:]
 }
 
 // onlyAdds says whether a new constant, type or variable changes nothing by
@@ -1381,11 +1561,11 @@ var literalType = map[token.Token]types.Type{
 	token.CHAR: types.Typ[types.UntypedRune], token.IMAG: types.Typ[types.UntypedComplex],
 }
 
-// folded writes an expression with its constants replaced by their values, so
-// that a renamed constant does not look like a change.
+// folded writes an expression with its constants replaced by their values and
+// types, so that a renamed constant does not look like a change.
 func folded(fs *token.FileSet, info *types.Info, x ast.Expr) string {
 	if tv, ok := info.Types[x]; ok && tv.Value != nil {
-		return tv.Value.ExactString()
+		return tv.Value.ExactString() + " " + types.TypeString(tv.Type, nil)
 	}
 	switch x := x.(type) {
 	case *ast.ParenExpr:
@@ -1892,14 +2072,17 @@ func (d *differ) expr(o, n ast.Expr) {
 			}
 		}
 	}
-	for _, l := range d.from.elements(d.acc, d.owner.u, o, n) {
-		before := len(d.out)
+	var lits []element
+	for _, l := range d.from.elements(d.acc, &site{owner: d.owner, was: d.was, imports: d.from.oldNames}, o, n) {
 		if _, isFunc := l.new.(*ast.FuncLit); isFunc && l.new != n {
-			d.expr(l.old, l.new)
+			lits = append(lits, l)
 			continue
 		}
 		d.add(siteValue, l.new, l.old, false)
-		d.out[before].inLit, d.out[before].rest = l.new != n, l.rest
+		d.out[len(d.out)-1].label = l.label
+	}
+	for _, l := range lits {
+		d.expr(l.old, l.new)
 	}
 }
 

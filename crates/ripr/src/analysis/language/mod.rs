@@ -21,6 +21,11 @@
 //! per RIPR-SPEC-0027 and RIPR-SPEC-0028.
 
 pub(crate) mod adapter;
+/// Evidence lines for other programs: the id of a gap that a finding counts
+/// without listing it, and of a changed place that stayed undecided. The check
+/// JSON shows them as `unlisted_gaps`, and no renderer prints the lines.
+pub(crate) const COUNTED_GAP_PREFIX: &str = "unlisted_gap_counted: ";
+pub(crate) const UNDECIDED_GAP_PREFIX: &str = "unlisted_gap_undecided: ";
 #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
 mod first_test;
 #[cfg(feature = "lang-go")]
@@ -60,7 +65,7 @@ pub(crate) use adapter::{RepoCapFired, RepoFileAccounting, RepoLimitingStage};
 #[cfg(all(test, feature = "lang-go"))]
 pub(crate) use go::project_packet as project_go_packet;
 #[cfg(feature = "lang-go")]
-pub(crate) use go::{GO_FACTS_FAILURE_REASON_PREFIX, GoAdapter, unread_go_inputs};
+pub(crate) use go::{GO_FACTS_FAILURE_REASON_PREFIX, GoAdapter};
 pub(crate) use id::LanguageId;
 #[cfg(all(test, feature = "lang-perl"))]
 pub(crate) use perl::{

@@ -17,6 +17,7 @@ pub(super) fn review_what_changed(report: &TargetedTestOutcomeReport) -> Vec<Str
     ];
     // #14139: named only when a snapshot withheld seams.
     items.extend(super::outcome_owner_opt_outs_line(report));
+    items.extend(super::unlisted::lines(report));
     items
 }
 
@@ -227,6 +228,8 @@ pub(super) fn review_remaining_weak_or_unknown(report: &TargetedTestOutcomeRepor
             ));
         }
     }
+    // Exempt from the cap too: they say that the listed rows are not all.
+    contradictions.extend(super::unlisted::open_after(report));
     if contradictions.is_empty() {
         review_limit_or_default(
             items,

@@ -102,6 +102,12 @@ fn work_that_was_not_done_makes_the_run_partial() -> Result<(), String> {
         ("too_large_to_follow", true),
         ("change_not_evaluated", true),
         ("tests_left_out_of_build", true),
+        ("tests_in_another_module", true),
+        ("fuzz_corpus_not_read", true),
+        ("unsupported_feature", true),
+        ("go_dependency_missing", true),
+        ("test_may_not_run", false),
+        ("test_fails_now", false),
         ("input_value_unknown", false),
         ("called_from_code_not_read", false),
         ("may_be_equivalent", false),
@@ -355,4 +361,130 @@ fn a_drive_path_loses_its_verbatim_prefix_and_a_share_keeps_it() {
         PathBuf::from(r"\\?\UNC\host\share")
     );
     assert_eq!(plain("/work/m"), PathBuf::from("/work/m"));
+}
+
+fn evidence_value<'a>(finding: &'a Finding, prefix: &str) -> Vec<&'a str> {
+    finding
+        .evidence
+        .iter()
+        .filter_map(|line| line.strip_prefix(prefix))
+        .collect()
+}
+
+/// The gap ids let a reader of two reports tell a gap that moved into the
+/// list from a new one.
+#[test]
+fn gaps_and_places_that_are_not_listed_keep_their_ids() -> Result<(), String> {
+    use crate::analysis::language::{COUNTED_GAP_PREFIX, UNDECIDED_GAP_PREFIX};
+    let gap = |line| change(line, "no_test_reaches", "", &[]);
+    let open = change(9, "unknown", "input_value_unknown", &[]);
+    let result = project("", &json!([]), &[gap(1), gap(2), gap(3), open])?;
+    let rest = remainder(&result.findings).ok_or("no remainder")?;
+    let counted = evidence_value(rest, COUNTED_GAP_PREFIX);
+    let undecided = evidence_value(rest, UNDECIDED_GAP_PREFIX);
+    assert!(
+        matches!(counted.as_slice(), [id] if id.contains("::Free3:")),
+        "{counted:?}"
+    );
+    assert!(
+        matches!(undecided.as_slice(), [id] if id.contains("::Free9:")),
+        "{undecided:?}"
+    );
+    // The same gap has the same id when it is listed.
+    let listed = project("", &json!([]), &[gap(3)])?;
+    let id = listed
+        .findings
+        .first()
+        .and_then(|finding| finding.canonical_gap.as_ref())
+        .map(|gap| gap.id.as_str());
+    assert_eq!(id, counted.first().copied());
+    Ok(())
+}
+
+/// An error in a changed file is named, and is not one more changed place.
+#[test]
+fn one_line_is_one_place_however_often_it_is_named() -> Result<(), String> {
+    let limits = json!([
+        {"file": "m.go", "line": 1, "kind": "go_package_does_not_type_check"},
+        {"file": "m.go", "line": 9, "kind": "go_package_does_not_type_check"},
+        {"file": "m.go", "line": 9, "kind": "go_change_not_evaluated"},
+    ]);
+    let open = |line| change(line, "unknown", "go_package_does_not_type_check", &[]);
+    let result = project("", &limits, &[open(4), open(9)])?;
+    let rest = remainder(&result.findings).ok_or("no remainder")?;
+    assert_eq!(
+        rest.missing,
+        ["ripr could not decide 2 changed places in this diff"]
+    );
+    let details: Vec<&str> = result
+        .limitations
+        .iter()
+        .filter_map(|limitation| limitation.bounded_detail.as_deref())
+        .collect();
+    assert!(
+        details.iter().any(
+            |detail| detail.contains("do not type-check") && detail.ends_with("m.go:1, m.go:9")
+        ),
+        "{details:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_new_test_gets_a_name_the_package_does_not_use() -> Result<(), String> {
+    for (taken, name, confidence) in [
+        (json!(null), "TestFree4", "medium"),
+        (json!(["TestOther"]), "TestFree4", "high"),
+        (json!(["TestFree4"]), "TestFree4Change", "high"),
+        (
+            json!(["TestFree4", "TestFree4Change", "TestFree4Change2"]),
+            "TestFree4Change3",
+            "high",
+        ),
+    ] {
+        let mut gap = change(4, "no_test_reaches", "", &[]);
+        gap["nearest"] = test_row("", false);
+        gap["taken_test_names"] = taken;
+        let result = project("", &json!([]), &[gap])?;
+        let finding = result.findings.first().ok_or("no finding")?;
+        assert_eq!(evidence_value(finding, "suggested_test_name: "), [name]);
+        assert_eq!(
+            evidence_value(finding, "suggested_verify_command_confidence: "),
+            [confidence]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_value_without_a_check_is_worded_as_a_value() -> Result<(), String> {
+    let mut gap = change(4, "not_observed", "", &[test_row("", true)]);
+    gap["kind"] = json!("value");
+    gap["new"] = json!("Read: true");
+    let result = project("", &json!([]), &[gap])?;
+    let finding = result.findings.first().ok_or("no finding")?;
+    assert_eq!(
+        finding.missing,
+        [
+            "TestFree gets a different value from `Read: true` than before the change, but it has no check that can fail"
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_row_that_sees_no_difference_is_not_blamed() -> Result<(), String> {
+    for (differs, name) in [(true, "TestFree (row 1)"), (false, "TestFree")] {
+        let mut row = test_row("", true);
+        row["case"] = json!("row 1");
+        row["differs"] = json!(differs);
+        let result = project("", &json!([]), &[change(4, "not_observed", "", &[row])])?;
+        let test = result
+            .findings
+            .first()
+            .and_then(|finding| finding.related_tests.first())
+            .ok_or("no related test")?;
+        assert_eq!(test.name, name);
+    }
+    Ok(())
 }

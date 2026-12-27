@@ -1721,9 +1721,18 @@ modules and prints at most two gaps, each naming a test and the missing input or
 check. Everything it could not decide is counted in one more finding. It runs no
 code from your repository and downloads nothing, so run `go mod download` first
 if dependencies are missing. cgo, `GOFLAGS` and custom build tags are not used.
-Changed Go files that could not be read, changed lines that were not compared,
-deleted Go files, and changes to `go.mod`, `go.work` or assembly make the run
-partial. Each reason gives the number of places and names the first few.
+Each module is read on its own: when no test here notices a change but tests of
+another module in the repository may call the code, ripr says so and does not
+claim a gap. A test that may be skipped, or that fails with the new code, does
+not count as noticing the change.
+ripr does not run `go vet`, whose errors also stop `go test`.
+
+These make the run partial: changed Go files that could not be read, changed
+lines that were not compared, a change that stays undecided because tests were
+not read or use something ripr does not support, Go files that were deleted or
+moved out of their package or its build, and changes to `go.mod`, `go.work`,
+assembly or files named by `//go:embed`. Each reason gives the number of places
+and names the first few.
 Repo mode has no Go findings. The findings are advisory and carry no repair
 packet.
 

@@ -9,6 +9,7 @@ import (
 	"go/token"
 	"go/types"
 	"hash/fnv"
+	"slices"
 	"strings"
 )
 
@@ -32,23 +33,23 @@ func (in *interp) eval(x ast.Expr, e *env) val {
 			ops = in.operands(x, e)
 		}
 		switch {
-		case in.override == st && st.kind == siteNewCond:
+		case in.back(st) && st.kind == siteNewCond:
 			in.hits++
 			return boolV(false)
-		case in.override == st:
+		case in.back(st):
 			in.hits++
-			return in.raw(st.old, e).withT(true)
+			return in.previous(st, e).withT(true)
 		case st.kind == siteNewCond:
-			v := in.raw(x, e)
+			v := in.current(st, e, func() val { return in.raw(x, e) })
 			in.before = ops
 			in.see(st, v, boolV(false), e)
 			in.before = nil
 			return v
 		case st.old != nil:
 			differ := in.argsDiffer(x, st.old, e)
-			old := in.spec(func() val { return in.raw(st.old, e) })
+			old := in.spec(func() val { return in.previous(st, e) })
 			undone := in.undone
-			v := in.raw(x, e)
+			v := in.current(st, e, func() val { return in.raw(x, e) })
 			in.asked, in.before, was = differ, ops, undone
 			in.see(st, v, old, e)
 			in.asked, in.before, was = false, nil, nil
@@ -58,6 +59,26 @@ func (in *interp) eval(x ast.Expr, e *env) val {
 		}
 	}
 	return in.raw(x, e)
+}
+
+// current evaluates the new version of a site, and notes that it was reached
+// also when it does not return.
+func (in *interp) current(st *site, e *env, f func() val) (v val) {
+	if c := in.guard(func() ctl { v = f(); return cNext }); c != cNext {
+		in.see(st, unknown(nil), unknown(nil), e)
+		panic(unwind{c})
+	}
+	return v
+}
+
+// previous evaluates the old version of a site. A constant gets the type that
+// its place gives it.
+func (in *interp) previous(st *site, e *env) val {
+	v := in.raw(st.old, e)
+	if v.k == kConst && st.as != nil {
+		return fit(v.c, st.as)
+	}
+	return v
 }
 
 func calledFunc(info *types.Info, c *ast.CallExpr) *types.Func {
@@ -1327,7 +1348,7 @@ func (in *interp) applyTo(c callee, args []val, x *ast.CallExpr, e *env) val {
 	id := funcID(fn)
 	in.callName, in.callExpr, in.callEnv = fn.FullName(), x, e
 	if in.callName == "(*testing.M).Run" {
-		in.ran = true
+		in.ran, in.exits = true, in.exits || in.mayPass(x)
 		panic(unwind{cStop})
 	}
 	if v, ok := in.native(fn, c.recv, args, t); ok {
@@ -1361,6 +1382,58 @@ func (in *interp) applyTo(c callee, args []val, x *ast.CallExpr, e *env) val {
 		args = append(args, *c.recv)
 	}
 	return in.opaque(args, taint, t, !pure(fn))
+}
+
+// mayPass says whether the test program may succeed although a test fails, or
+// end without running them: a function around this call of m.Run may already
+// have returned, or what follows the call gives the exit code 0.
+func (in *interp) mayPass(run *ast.CallExpr) bool {
+	for fr := in.fr; fr != nil; fr = fr.up {
+		for _, r := range fr.may {
+			if len(r) != 1 {
+				return true
+			}
+			if code, ok := r[0].asInt(); !ok || code == 0 {
+				return true
+			}
+		}
+		from, deferred := token.NoPos, token.NoPos
+		ignored, computed, zero := false, false, false
+		if fr == in.fr {
+			from = run.End()
+		}
+		ast.Inspect(fr.own.decl, func(n ast.Node) bool {
+			var codes []ast.Expr
+			switch n := n.(type) {
+			case *ast.DeferStmt:
+				deferred = n.End()
+			case *ast.ExprStmt:
+				ignored = ignored || n.X == ast.Expr(run)
+			case *ast.AssignStmt:
+				if id, ok := n.Lhs[0].(*ast.Ident); ok && id.Name == "_" && n.Rhs[0] == ast.Expr(run) {
+					ignored = true
+				}
+			case *ast.CallExpr:
+				if f := calledFunc(fr.u.info, n); f != nil && f.FullName() == "os.Exit" {
+					codes = n.Args
+				}
+			case *ast.ReturnStmt:
+				codes = n.Results
+			}
+			for _, x := range codes {
+				if n.Pos() > from || n.Pos() < deferred {
+					v := fr.u.info.Types[x].Value
+					computed = computed || v == nil
+					zero = zero || v != nil && v.Kind() == constant.Int && constant.Sign(v) == 0
+				}
+			}
+			return true
+		})
+		if zero || ignored && computed {
+			return true
+		}
+	}
+	return false
 }
 
 // callFunc runs a function value that a modelled library call invokes.
@@ -1509,7 +1582,7 @@ func (in *interp) opaque(args []val, taint bool, t types.Type, effects bool) val
 		}
 	}
 	if effects {
-		in.effect(in.callName)
+		in.effect(in.callName + constants(args))
 		if taint || in.tctl > 0 {
 			in.leak = true
 		}
@@ -1538,10 +1611,27 @@ func (in *interp) opaque(args []val, taint bool, t types.Type, effects bool) val
 	return unknown(t).withT(taint)
 }
 
+// constants spells the constants among the arguments of a call.
+func constants(args []val) string {
+	var out strings.Builder
+	for _, a := range args {
+		if a.k == kConst {
+			out.WriteString(" " + a.c.ExactString())
+		} else if s, ok := a.ref.(*sliceV); ok {
+			for _, c := range s.a[s.off : s.off+s.len] {
+				if x := c.v; x.k == kConst {
+					out.WriteString(" " + x.c.ExactString())
+				}
+			}
+		}
+	}
+	return out.String()
+}
+
 // effect notes something done outside the values the walk keeps. A walk with
 // the old behaviour that does other things may be told apart by what they do.
 func (in *interp) effect(what string) {
-	if in.quiet > 0 || strings.HasPrefix(what, "log.") {
+	if in.quiet > 0 {
 		return
 	}
 	h := fnv.New64a()
@@ -1856,7 +1946,7 @@ func (in *interp) invoke(own *fn, u *unit, ft *ast.FuncType, recvL *ast.FieldLis
 			i++
 		}
 	}
-	fr := &frame{own: own, u: u}
+	fr := &frame{own: own, u: u, up: in.fr}
 	named := false
 	if ft.Results != nil {
 		for _, f := range ft.Results.List {
@@ -1952,6 +2042,9 @@ func (in *interp) invoke(own *fn, u *unit, ft *ast.FuncType, recvL *ast.FieldLis
 		for i := range ret {
 			ret[i].taint = true
 		}
+	}
+	if in.changed[own] && in.quiet == 0 && body == own.decl.Body && len(in.results[own]) < maxResults {
+		in.results[own] = append(in.results[own], val{k: kTuple, ref: slices.Clone(ret)})
 	}
 	return ret
 }

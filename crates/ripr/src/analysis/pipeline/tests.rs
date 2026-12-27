@@ -814,6 +814,160 @@ fn go_inputs_that_are_not_compared_are_named() -> Result<(), String> {
     Ok(())
 }
 
+/// A renamed Go file can take code out of a package or bring it in, and an
+/// embedded file is part of the program. Neither has a changed line of Go.
+#[cfg(feature = "lang-go")]
+#[test]
+fn go_moves_and_embedded_files_are_named() -> Result<(), String> {
+    let root = temp_root("outcome-go-moves")?;
+    std::fs::create_dir_all(root.join("web")).map_err(|error| error.to_string())?;
+    for (path, text) in [
+        ("go.mod", "module example.com/m\n"),
+        (
+            "m.go",
+            "package m\n\nvar (\n\t//go:embed web hello.txt\n\tfiles embed.FS\n)\n",
+        ),
+        (
+            "m_test.go",
+            "package m\n\n//go:embed golden.txt\nvar golden string\n",
+        ),
+    ] {
+        std::fs::write(root.join(path), text).map_err(|error| error.to_string())?;
+    }
+    let details = |diff: String| -> Result<Vec<String>, String> {
+        let result = run_pipeline_for_diff_text(
+            &sample_rust_diff_options(root.clone()),
+            &OraclePolicy::default(),
+            &[LanguageId::Go],
+            &crate::config::RustLanguageConfig::default(),
+            &diff,
+        )?;
+        let outcome = result.analysis_outcome.ok_or("outcome must be projected")?;
+        Ok(outcome
+            .limitations
+            .iter()
+            .filter_map(|limitation| limitation.bounded_detail.clone())
+            .filter(|detail| detail.contains("Go"))
+            .collect())
+    };
+    let rename = |old: &str, new: &str| {
+        format!(
+            "diff --git a/{old} b/{new}\nsimilarity index 100%\nrename from {old}\nrename to {new}\n"
+        )
+    };
+    let moved = |names: &str| {
+        format!(
+            "Go files were moved into or out of a package or its build, and ripr does not compare what that changes: {names}"
+        )
+    };
+    for (old, new, named) in [
+        ("csv.go", "csv.go.bak", true),
+        ("csv.go", "csv_test.go", true),
+        ("csv.go", "_csv.go", true),
+        ("csv.go.bak", "csv.go", true),
+        ("a/util/x.go", "b/util/x.go", true),
+        ("csv_windows.go", "csv.go", true),
+        ("csv_linux_amd64.go", "csv_linux_arm64.go", true),
+        ("csv.go", "comma.go", false),
+        ("csv_read.go", "csv_write_all.go", false),
+        ("csv_linux.go", "comma_linux.go", false),
+        ("csv_test.go", "comma_test.go", false),
+        ("testdata/a.go", "testdata/b/a.go", false),
+    ] {
+        // An adapter needs the new file on disk to read it.
+        if let Some(parent) = root.join(new).parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        std::fs::write(root.join(new), "package m\n").map_err(|error| error.to_string())?;
+        let expected = if named {
+            vec![moved(&format!("{old} -> {new}"))]
+        } else {
+            Vec::new()
+        };
+        let got: Vec<String> = details(rename(old, new))?
+            .into_iter()
+            .filter(|detail| detail.contains("moved"))
+            .collect();
+        assert_eq!(got, expected, "{old} -> {new}");
+        std::fs::remove_file(root.join(new)).map_err(|error| error.to_string())?;
+    }
+
+    let edit = |path: &str| {
+        format!(
+            "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,1 +1,1 @@\n-a\n+b\n"
+        )
+    };
+    let delete = "diff --git a/web/old.css b/web/old.css\ndeleted file mode 100644\n--- a/web/old.css\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-a\n";
+    assert_eq!(
+        details(format!(
+            "{}{}{}{delete}",
+            edit("golden.txt"),
+            edit("hello.txt"),
+            edit("README.md")
+        ))?,
+        [
+            "Files that Go code embeds changed, and ripr does not compare them: hello.txt, web/old.css"
+        ]
+    );
+    let binary = "diff --git a/web/logo.png b/web/logo.png\nindex 1111111..2222222 100644\nBinary files a/web/logo.png and b/web/logo.png differ\n";
+    std::fs::write(root.join("web/x.go"), "package x\n").map_err(|error| error.to_string())?;
+    assert!(
+        details(format!("{binary}{}", edit("web/x.go")))?.contains(
+            &"Files that Go code embeds changed, and ripr does not compare them: web/logo.png, web/x.go"
+                .to_string()
+        )
+    );
+    Ok(())
+}
+
+/// A module that fails is not a file ripr could not read. Without a Go
+/// toolchain the whole Go run fails, and only the first check applies.
+#[cfg(feature = "lang-go")]
+#[test]
+fn a_failed_go_module_is_not_called_an_unreadable_file() -> Result<(), String> {
+    let root = temp_root("outcome-go-failed-module")?;
+    let mut diff = String::new();
+    for (dir, module) in [
+        ("good", "module example.com/good\n"),
+        ("bad", "no module\n"),
+    ] {
+        std::fs::create_dir_all(root.join(dir)).map_err(|error| error.to_string())?;
+        std::fs::write(root.join(dir).join("go.mod"), module).map_err(|error| error.to_string())?;
+        std::fs::write(
+            root.join(dir).join("m.go"),
+            "package m\n\nfunc F(n int) bool { return n >= 5 }\n",
+        )
+        .map_err(|error| error.to_string())?;
+        diff.push_str(&format!(
+            "diff --git a/{dir}/m.go b/{dir}/m.go\n--- a/{dir}/m.go\n+++ b/{dir}/m.go\n@@ -3,1 +3,1 @@\n-func F(n int) bool {{ return n > 5 }}\n+func F(n int) bool {{ return n >= 5 }}\n"
+        ));
+    }
+    let result = run_pipeline_for_diff_text(
+        &sample_rust_diff_options(root),
+        &OraclePolicy::default(),
+        &[LanguageId::Go],
+        &crate::config::RustLanguageConfig::default(),
+        &diff,
+    )?;
+    let outcome = result.analysis_outcome.ok_or("outcome must be projected")?;
+    let details: Vec<&str> = outcome
+        .limitations
+        .iter()
+        .filter_map(|limitation| limitation.bounded_detail.as_deref())
+        .collect();
+    assert!(
+        !details.iter().any(|detail| detail.contains("permissions")),
+        "{details:?}"
+    );
+    if std::env::var_os("RIPR_REQUIRE_GO").is_some_and(|value| value == "1") {
+        assert!(
+            matches!(details.as_slice(), [detail] if detail.starts_with("Go module `bad`")),
+            "{details:?}"
+        );
+    }
+    Ok(())
+}
+
 fn unanalyzed_language_limitation(outcome: &AnalysisOutcome) -> Option<&AnalysisLimitation> {
     outcome.limitations.iter().find(|limitation| {
         limitation.kind == AnalysisLimitationKind::LanguageScopeUnsupported

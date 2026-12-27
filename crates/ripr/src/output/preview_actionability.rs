@@ -263,6 +263,8 @@ pub(crate) fn projected_preview_actionability_evidence(finding: &Finding) -> Vec
         Some(line.as_str()) != witness
                 // Producer-internal binding proof for packet projection.
                 && !line.starts_with("typescript_repair_file_binding: ")
+                // Rendered as `unlisted_gaps`.
+                && unlisted_gap(line).is_none()
     });
     let Some(actionability) =
         preview_actionability_for(finding).filter(|row| row.repair_packet_ready)
@@ -300,6 +302,27 @@ pub(crate) fn projected_preview_actionability_missing(finding: &Finding) -> Vec<
         .missing
         .iter()
         .filter(|line| !is_preview_actionability_missing_summary(line))
+        .cloned()
+        .collect()
+}
+
+/// The state and canonical id of a gap that a finding counts without listing.
+pub(crate) fn unlisted_gap(line: &str) -> Option<(&'static str, &str)> {
+    use crate::analysis::language::{COUNTED_GAP_PREFIX, UNDECIDED_GAP_PREFIX};
+    [
+        ("gap", COUNTED_GAP_PREFIX),
+        ("undecided", UNDECIDED_GAP_PREFIX),
+    ]
+    .into_iter()
+    .find_map(|(state, prefix)| Some((state, line.strip_prefix(prefix)?)))
+}
+
+/// The evidence of a finding without the lines that carry unlisted gaps.
+pub(crate) fn public_evidence(finding: &Finding) -> Vec<String> {
+    finding
+        .evidence
+        .iter()
+        .filter(|line| unlisted_gap(line).is_none())
         .cloned()
         .collect()
 }

@@ -13,6 +13,7 @@ use crate::output::perl_gap_record_projection::perl_preview_projection_json;
 use crate::output::preview_actionability::{
     preview_actionability_for, preview_actionability_json_value,
     projected_preview_actionability_evidence, projected_preview_actionability_missing,
+    unlisted_gap,
 };
 use crate::output::python_repair_card::{PythonRepairCard, python_repair_card};
 use crate::output::typescript_packet_projection::{
@@ -1105,6 +1106,16 @@ fn finding_json_with_config_and_counts(
     out.push_str(",\n");
     let evidence = projected_preview_actionability_evidence(finding);
     array_field(out, indent + 1, "evidence", &evidence, true);
+    let unlisted: Vec<Value> = finding
+        .evidence
+        .iter()
+        .filter_map(|line| unlisted_gap(line))
+        .map(|(state, id)| json!({"canonical_gap_id": id, "state": state}))
+        .collect();
+    if !unlisted.is_empty() {
+        json_value_field(out, indent + 1, "unlisted_gaps", &Value::Array(unlisted));
+        out.push_str(",\n");
+    }
     let missing = projected_preview_actionability_missing(finding);
     array_field(out, indent + 1, "missing", &missing, true);
     // One bounded projection feeds `assertion_texts` and both observed-value
