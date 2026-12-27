@@ -29,6 +29,7 @@ mod admission;
 #[cfg(test)]
 mod assertion_helper_tests;
 mod assertion_selection;
+mod asv_benchmarks;
 mod blueprint_prefix;
 mod bounded_read;
 mod dead_code;
@@ -39,6 +40,7 @@ mod fact_store;
 pub(crate) use fact_store::PythonFileFactStore;
 mod teardown;
 mod workspace_reach;
+mod wrapped_statement;
 use crate::analysis::workspace::{
     changed_source_files_absent_from_worktree, limitations_for_absent_changed_files,
 };
@@ -314,6 +316,7 @@ mod call_chain;
 mod call_failure;
 mod caller_rows;
 mod caplog_text;
+mod chosen_return_lists;
 mod class_attr_pin;
 mod class_attr_reader;
 mod class_field_default;
@@ -334,6 +337,7 @@ mod guard_activation;
 mod guard_atoms;
 mod guard_credit;
 mod handler_entry;
+mod header_annotations;
 mod helper_inline;
 mod import_adds_binding;
 mod import_identity;
@@ -358,7 +362,9 @@ mod membership_constant;
 mod message_pin;
 mod module_entry;
 mod module_value;
+mod overload_stub;
 mod range_activation;
+mod returned_function;
 mod test_local_literal;
 mod type_checking_block;
 mod type_guard;
@@ -711,17 +717,21 @@ struct PythonOwner {
     /// Empty for class and module owners. Used only to bind literal test-call
     /// arguments to predicate boundary operands (`boundary.rs`).
     parameters: Vec<PythonParameter>,
-    /// Dotted package paths whose `__init__.py` re-exports this owner under
-    /// its own name (`reexports.rs`). Empty until the workspace pass fills it.
+    /// Dotted paths of the packages (through `__init__.py`) and of the modules
+    /// (through an explicit import) that re-export this owner under its own name (`reexports.rs`). Empty until the workspace pass fills it.
     reexport_modules: Vec<String>,
-    /// For a method owner whose class is defined at module top level: dotted
-    /// package paths whose `__init__.py` re-exports that class under its own
-    /// name (`reexports.rs`). With the owner's own module paths these are the
+    /// For a method owner whose class is defined at module top level: the same
+    /// for that class (`reexports.rs`). With the owner's own module paths these are the
     /// only modules a `from M import Class` may name and still mean the
     /// owner's class. Empty for other owners and until the workspace pass
     /// fills it.
     #[serde(default)]
     class_reexport_modules: Vec<String>,
+    /// Those of `reexport_modules` and `class_reexport_modules` that are plain
+    /// modules (`app/http.py`), which `from app import http` binds. Empty until
+    /// the workspace pass fills it.
+    #[serde(default)]
+    importing_modules: Vec<String>,
     /// Whether a `from <owner module> import *` binds this owner: the name is
     /// public and the module's `__all__` is absent or lists it. `false` until
     /// the workspace pass fills it, and when the module source is unavailable
@@ -888,6 +898,12 @@ struct PythonOwner {
     /// fills it, which keeps every consumer on today's reading.
     #[serde(default)]
     generated_machine_reach: Vec<generated_machine::PythonGeneratedMachineReach>,
+    /// Decorators of the owner that a workspace module defines and that hand
+    /// the function back, so a call runs its body as written
+    /// (`returned_function.rs`, #21266). Empty until the workspace pass fills
+    /// it, which keeps the decorator limit.
+    #[serde(default)]
+    returned_by_decorators: Vec<String>,
 }
 
 /// One declared parameter of a Python function owner.
@@ -1051,6 +1067,12 @@ struct PythonTest {
     /// and so never run (#19498). Named by the repair card and next step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     taken_exit: Option<oracles::taken_exit::TakenExit>,
+    /// The pytest configuration may turn a warning into a failure
+    /// (`filterwarnings = error`, `-W`), so an edit that only adds a
+    /// `SyntaxWarning` fails every test (#20843). Filled by the workspace
+    /// pass (`collection_config.rs`); `false` until then.
+    #[serde(skip)]
+    warning_may_fail: bool,
 }
 
 impl PythonTest {
@@ -1951,6 +1973,7 @@ impl PythonAdapter {
         > = BTreeMap::new();
         let mut limitations = Vec::new();
         let mut parse_failure_paths = BTreeSet::new();
+        let mut unparsed_tests = Vec::new();
         // The diff-scoped limitation set describes the changed scope (the
         // read-failure disclosure model below); parse-failure promotions
         // bind to the same admitted changed paths.
@@ -2000,9 +2023,10 @@ impl PythonAdapter {
                 // unchanged file's parse failure stays out of the diff-scoped
                 // limitation set (its context loss matches the Rust twin's
                 // unchanged-file behavior).
-                if changed_paths
+                let changed_file = changed_paths
                     .iter()
-                    .any(|changed| changed == &normalized_path(relative))
+                    .any(|changed| changed == &normalized_path(relative));
+                if changed_file
                     && let Some(limitation) = source_fact_parse_error_limitation(
                         relative,
                         workspace_read.sources.get(relative).map(String::as_str),
@@ -2011,6 +2035,22 @@ impl PythonAdapter {
                 {
                     parse_failure_paths.insert(normalized_path(relative));
                     limitations.push(limitation);
+                }
+                // #21360: an unchanged test file that does not parse keeps no
+                // tests; it is disclosed below if it calls a finding's owner.
+                if !changed_file
+                    && source_utils::is_test_file(relative)
+                    && let Some(parse_error) = source_facts::source_facts_syntax_parse_error(&facts)
+                {
+                    unparsed_tests.push(super::unparsed_test_files::UnparsedTestFile {
+                        path: normalized_path(relative),
+                        reason: parse_error
+                            .evidence
+                            .strip_prefix("source_fact_parse_error: ")
+                            .unwrap_or(parse_error.evidence.as_str())
+                            .to_string(),
+                        source_key: relative.clone(),
+                    });
                 }
                 if facts.route_apps != route_apps::RouteAppFacts::default() {
                     route_apps_by_file
@@ -2536,6 +2576,12 @@ impl PythonAdapter {
                 );
             }
             conditional_defs::retain_workspace_certain(&mut all_owners, &changed.path, &foreign);
+            returned_function::mark_returned_functions(
+                &mut all_owners,
+                &changed.path,
+                &workspace_read.sources,
+                &|file, name| foreign_of(file).may_rebind(name, file),
+            );
             for owner in all_owners
                 .iter_mut()
                 .filter(|owner| owner.is_module_owner() && owner.file == changed.path)
@@ -2626,6 +2672,7 @@ impl PythonAdapter {
             .map(|test| (test.file.clone(), test.line))
             .collect();
         let mut findings: Vec<Finding> = Vec::new();
+        let mut candidate_line_count = 0;
         let mut value_origins = crate::value_origins::ValueOrigins::default();
         let mut related_memo = related_tests::RelatedCandidateMemo::default();
         let mut changed_count: usize = 0;
@@ -2633,6 +2680,7 @@ impl PythonAdapter {
         // file changed (production, absent, or excluded/generated before this
         // loop). Only an all-test change is named as evidence only.
         let mut evidence_only_files: Vec<String> = Vec::new();
+        let mut benchmark_files: usize = 0;
         let mut any_non_evidence_file = python_changed_files.len()
             < changed_files
                 .iter()
@@ -2649,7 +2697,10 @@ impl PythonAdapter {
                 .sources
                 .get(&changed.path)
                 .and_then(|source| PythonIdentityContext::new(source));
-            if is_test_file(&changed.path) {
+            let benchmark = !is_test_file(&changed.path)
+                && asv_benchmarks::is_declared_benchmark(&options.root, &changed.path);
+            if benchmark || is_test_file(&changed.path) {
+                benchmark_files += usize::from(benchmark);
                 evidence_only_files.push(changed.path.to_string_lossy().replace('\\', "/"));
                 continue;
             }
@@ -2698,7 +2749,7 @@ impl PythonAdapter {
                 .unwrap_or_default();
             // An `__all__` edit that only lists more names is as quiet as a
             // docstring on both sides (#20256).
-            let (new_export_ranges, old_export_ranges) = export_list::quiet_export_lines(
+            let (mut new_export_ranges, mut old_export_ranges) = export_list::quiet_export_lines(
                 &changed.path,
                 workspace_read
                     .sources
@@ -2706,6 +2757,37 @@ impl PythonAdapter {
                     .map(String::as_str),
                 old_source.as_deref(),
             );
+            // So is a `def` header whose edit changes only annotations or
+            // layout (#21212).
+            let (new_header_ranges, old_header_ranges) =
+                header_annotations::annotation_only_header_lines(
+                    &changed.path,
+                    workspace_read
+                        .sources
+                        .get(&changed.path)
+                        .map(String::as_str),
+                    old_source.as_deref(),
+                );
+            new_export_ranges.extend(new_header_ranges);
+            old_export_ranges.extend(old_header_ranges);
+            // And so is a line that only gains or loses the comma after an
+            // element (#21212).
+            let separators = workspace_read
+                .sources
+                .get(&changed.path)
+                .map(|source| {
+                    crate::analysis::diff::separator_only_lines(
+                        changed,
+                        source,
+                        crate::domain::LanguageId::Python,
+                    )
+                })
+                .unwrap_or_default();
+            for (added, removed) in separators {
+                new_export_ranges.push(added..=added);
+                old_export_ranges.push(removed..=removed);
+            }
+            let (new_export_ranges, old_export_ranges) = (new_export_ranges, old_export_ranges);
             let new_docstring_ranges = [new_docstring_ranges, &new_export_ranges].concat();
             let new_docstring_ranges = new_docstring_ranges.as_slice();
             old_docstring_ranges.extend(old_export_ranges.iter().cloned());
@@ -2732,6 +2814,12 @@ impl PythonAdapter {
             counterparts.retain(|added, removed| {
                 line_is_in_ranges(*added, &new_export_ranges)
                     == line_is_in_ranges(removed.line, &old_export_ranges)
+            });
+            // So was code whose place a docstring takes (#21458): the docstring is
+            // no edit of it, and naming it as the changed behavior is wrong.
+            counterparts.retain(|added, removed| {
+                !line_is_in_ranges(*added, new_docstring_ranges)
+                    || line_is_in_ranges(removed.line, &old_docstring_ranges)
             });
             let counterparts = counterparts;
             let whole_match_arms = match_alternatives::whole_arm_edits(
@@ -2792,7 +2880,7 @@ impl PythonAdapter {
                 .as_deref()
                 .and_then(no_behavior::multi_line_string_line_ranges);
             // #14156: the body of `if TYPE_CHECKING:` never runs, on either
-            // side of the diff.
+            // side of the diff, and no call runs an `@overload` stub (#21265).
             let typing_shadowed =
                 type_checking_block::workspace_may_shadow_typing(workspace_read.sources.keys());
             let type_checking_ranges = workspace_read
@@ -2800,14 +2888,26 @@ impl PythonAdapter {
                 .get(&changed.path)
                 .filter(|_| !typing_shadowed)
                 .map(|source| {
-                    type_checking_block::type_checking_only_line_ranges(&changed.path, source)
+                    let mut ranges =
+                        type_checking_block::type_checking_only_line_ranges(&changed.path, source);
+                    ranges.extend(overload_stub::overload_stub_line_ranges(
+                        &changed.path,
+                        source,
+                    ));
+                    ranges
                 })
                 .unwrap_or_default();
             let old_type_checking_ranges = old_source
                 .as_deref()
                 .filter(|_| !typing_shadowed)
                 .map(|source| {
-                    type_checking_block::type_checking_only_line_ranges(&changed.path, source)
+                    let mut ranges =
+                        type_checking_block::type_checking_only_line_ranges(&changed.path, source);
+                    ranges.extend(overload_stub::overload_stub_line_ranges(
+                        &changed.path,
+                        source,
+                    ));
+                    ranges
                 })
                 .unwrap_or_default();
             let entry = entry_tests.get(&changed.path).and_then(|tests| {
@@ -2859,6 +2959,7 @@ impl PythonAdapter {
                     || (!counterparts.contains_key(&added.line)
                         && opens_added_definition(&changed.added_lines, added))
             });
+            let mut additions = Vec::new();
             // Header span per owner, computed once per changed file.
             let mut header_spans: BTreeMap<usize, Option<(usize, usize)>> = BTreeMap::new();
             for (added_index, added) in changed.added_lines.iter().enumerate() {
@@ -3021,15 +3122,12 @@ impl PythonAdapter {
                                     },
                                 )
                             }),
-                    compound_loop_edit: owner_for_changed_line(
-                        &changed.path,
-                        added.line,
-                        &all_owners,
-                    )
-                    .is_some_and(|owner| compound_loop_owners.contains(&owner.symbol_id())),
+                    loop_edit: owner_for_changed_line(&changed.path, added.line, &all_owners)
+                        .and_then(|owner| compound_loop_owners.get(&owner.symbol_id()).copied())
+                        .unwrap_or_default(),
                     removed_decorator: false,
                 };
-                if let Some(mut finding) = classify_change_with_value_origins(
+                if let Some(finding) = classify_change_with_value_origins(
                     &changed.path,
                     added.line,
                     &added.text,
@@ -3044,21 +3142,61 @@ impl PythonAdapter {
                     &mut value_origins,
                     Some(&mut related_memo),
                 ) {
-                    let original = finding.probe.clone();
-                    if let Some(normalized) = identity_context
-                        .as_ref()
-                        .and_then(|context| context.normalize_line(added.line, &added.text))
-                    {
-                        reidentify_python_finding(&mut finding, &normalized);
-                        value_origins.rebind_probe(&original, &finding.probe);
-                    }
-                    stamp_related_tests_changed_in_diff(
-                        &mut finding,
-                        &changed_test_files,
-                        &doctest_prompts,
-                    );
-                    publish_production_finding(&mut findings, finding);
+                    additions.push((finding, no_behavior));
                 }
+            }
+            // Physical candidate lines remain counted even when several of
+            // them describe one probe. Base deletions don't enter this count.
+            candidate_line_count += additions.len();
+            let Some(context) = identity_context.as_ref() else {
+                continue;
+            };
+            let statements = wrapped_statement::additions(
+                context,
+                &brackets,
+                &changed.added_lines,
+                &counterparts,
+            );
+            let mut rows = additions.into_iter();
+            while let Some((mut finding, no_behavior)) = rows.next() {
+                let line = finding.probe.location.line;
+                let original = finding.probe.clone();
+                if let Some(statement) = statements.get(&line)
+                    && let Some(owner) = owner_for_changed_line(&changed.path, line, &all_owners)
+                    && let Some(joined) = wrapped_statement::group(
+                        statement,
+                        owner,
+                        &finding,
+                        &mut rows,
+                        &value_origins,
+                        |text, origins| {
+                            classify_change_with_value_origins(
+                                &changed.path,
+                                line,
+                                text,
+                                None,
+                                &all_owners,
+                                &all_tests,
+                                no_behavior,
+                                Some(context.source),
+                                origins,
+                                Some(&mut related_memo),
+                            )
+                        },
+                    )
+                {
+                    finding = joined;
+                }
+                if let Some(normalized) = context.normalize(line, &finding.probe.expression) {
+                    reidentify_python_finding(&mut finding, &normalized);
+                    value_origins.rebind_probe(&original, &finding.probe);
+                }
+                stamp_related_tests_changed_in_diff(
+                    &mut finding,
+                    &changed_test_files,
+                    &doctest_prompts,
+                );
+                publish_production_finding(&mut findings, finding);
             }
             classify::number_colliding_candidates(
                 &mut findings[file_start..],
@@ -3101,12 +3239,37 @@ impl PythonAdapter {
         // Resolve related pytest routes while the original test identities
         // are still available, including on findings without a repair.
         verify_interpreter::apply_at(&options.root, &mut findings, &all_tests);
+        // A project without tests has none to inspect: ask for a first one.
+        if all_tests.is_empty()
+            && refused_files == 0
+            && workspace_read.limits.is_empty()
+            && workspace_read.io_failures.is_empty()
+            && parse_failure_paths.is_empty()
+            && !workspace_files.iter().any(|file| is_test_file(file))
+            && !super::first_test::sources_may_hold_tests(
+                workspace_read.sources.values().map(String::as_str),
+            )
+        {
+            super::first_test::ask_for_first_test(
+                &mut findings,
+                &super::first_test::FirstTestWording {
+                    missing_prefix: classify::NO_PYTHON_TEST_REFERENCE_PREFIX,
+                    inspect: "check the existing tests for a call ripr does not trace, and if none runs it, ",
+                    no_tests: crate::domain::NO_PYTHON_TESTS,
+                },
+            );
+        }
         // Freeing the run's facts takes ~0.3 s on one thread for a large
         // workspace (#10914: pandas, ~23k tests). Nothing in the result
         // borrows them, so they are freed off the result path (`teardown`).
         drop(related_memo);
         drop(foreign_index);
         drop(import_roots);
+        limitations.extend(super::unparsed_test_files::limitation_for_unparsed_tests(
+            &unparsed_tests,
+            &findings,
+            |path| workspace_read.sources.get(path).map(String::as_str),
+        )?);
         let facts = (
             all_tests,
             all_owners,
@@ -3122,12 +3285,22 @@ impl PythonAdapter {
         );
         teardown::free_in_background(facts);
         if !any_non_evidence_file {
-            let kinds = [format!("test: {}", evidence_only_files.len())];
+            let tests = evidence_only_files.len() - benchmark_files;
+            let kinds: Vec<String> = [("test", tests), ("benchmark", benchmark_files)]
+                .iter()
+                .filter(|(_, count)| *count > 0)
+                .map(|(kind, count)| format!("{kind}: {count}"))
+                .collect();
+            let (every_file_is, files_are) = if benchmark_files == 0 {
+                ("is a test file", "are test files")
+            } else {
+                ("is a test or benchmark file", "are test or benchmark files")
+            };
             limitations.extend(crate::analysis::evidence_only::evidence_only_limitation(
                 &crate::analysis::evidence_only::EvidenceOnlyWording {
                     language: "Python",
-                    every_file_is: "is a test file",
-                    files_are: "are test files",
+                    every_file_is,
+                    files_are,
                 },
                 &evidence_only_files,
                 &kinds,
@@ -3138,7 +3311,7 @@ impl PythonAdapter {
             findings,
             harness_projections: Vec::new(),
             changed_files: changed_count,
-            candidate_line_count: 0,
+            candidate_line_count,
             changed_files_by_language: Vec::new(),
             partial_scope: None,
             skipped_files,
@@ -3446,9 +3619,13 @@ mod import_adds_binding_tests;
 #[cfg(test)]
 mod loop_walk_tests;
 #[cfg(test)]
+mod overload_stub_tests;
+#[cfg(test)]
 mod range_activation_tests;
 #[cfg(test)]
 mod replaced_checks_tests;
+#[cfg(test)]
+mod returned_function_tests;
 #[cfg(test)]
 mod table_readers_tests;
 #[cfg(test)]

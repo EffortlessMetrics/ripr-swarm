@@ -237,6 +237,8 @@ mod related_test_miss;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/repair_orderfile.rs"]
 mod repair_orderfile;
+#[path = "cli_smoke/repo_growth_work.rs"]
+mod repo_growth_work;
 #[cfg(all(unix, feature = "lang-rust"))]
 #[path = "cli_smoke/requested_scope_complete.rs"]
 mod requested_scope_complete;
@@ -998,7 +1000,18 @@ fn unique_temp_workspace(label: &str) -> PathBuf {
         .unwrap_or(0);
     let pid = std::process::id();
     let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!("ripr-{label}-{stamp}-{pid}-{counter}"))
+    checkout_temp_dir().join(format!("ripr-{label}-{stamp}-{pid}-{counter}"))
+}
+
+/// The checkout's `target/`, where these fixtures have always been created.
+/// They read the enclosing checkout: doctor needs a Git work tree above the
+/// root, and the repair commands look for one. Cargo now honours a caller's
+/// own temp directory (#13964), which can sit outside every Git work tree,
+/// so the fixtures name this directory instead of inheriting the placement.
+fn checkout_temp_dir() -> PathBuf {
+    let dir = workspace_root().join("target");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
 }
 
 /// A copy of a committed fixture under its own configuration boundary.
@@ -6953,8 +6966,13 @@ fn hang_finished_marker(shim_dir: &std::path::Path) -> PathBuf {
 
 #[cfg(unix)]
 fn hanging_git_script(shim_dir: &std::path::Path) -> String {
+    // The sleep holds none of the shim's pipes. Stopping the shim then ends
+    // the call at once; a sleep that inherited the pipes would outlive the
+    // shim and keep each of the run's Git calls open for the output drain
+    // as well (#21157). The marker is still written only if the shim lives
+    // through the whole sleep.
     format!(
-        "#!/bin/sh\nsleep 60\ntouch '{}'\n",
+        "#!/bin/sh\nsleep 60 </dev/null >/dev/null 2>&1\ntouch '{}'\n",
         hang_finished_marker(shim_dir).display()
     )
 }
@@ -15844,6 +15862,38 @@ fn doctor_source_build_preflight_warns_on_linker_temp_redirect() -> Result<(), S
         check_status(&resolved_report, "linker_temp_redirect"),
         "absent",
         "a present workspace target must resolve the advisory"
+    );
+
+    // Doctor runs from this test's directory, not from the workspace. The
+    // local build resolves an inherited relative TMP from the workspace, so
+    // it selects the workspace target once that is missing again (#13964).
+    std::fs::remove_dir(workspace.join("target")).map_err(|e| format!("remove target: {e}"))?;
+    std::fs::write(
+        workspace.join(".cargo/config.toml"),
+        "[env]\nTMP = { value = \"target\", relative = true, force = false }\n",
+    )
+    .map_err(|e| format!("write .cargo/config.toml: {e}"))?;
+    let relative = run_ripr_with_env(
+        &[
+            "doctor",
+            "--root",
+            &root,
+            "--profile",
+            "source-build",
+            "--json",
+        ],
+        &[("TEMP", &root), ("TMP", "target"), ("TMPDIR", &root)],
+    );
+    assert!(
+        relative.status.success(),
+        "relative TMP doctor must succeed: {relative:?}"
+    );
+    let relative_report: serde_json::Value = serde_json::from_slice(&relative.stdout)
+        .map_err(|e| format!("relative TMP doctor JSON did not parse: {e}"))?;
+    assert_eq!(
+        check_status(&relative_report, "linker_temp_redirect"),
+        "advisory",
+        "an inherited relative TMP selects the missing workspace target"
     );
 
     Ok(())

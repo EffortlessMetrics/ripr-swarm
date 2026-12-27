@@ -61,6 +61,19 @@ moves existing code between branches, so it keeps its probe and the change
 never reads as "no behavioral candidates" (#4216 row 5). The one exception is
 a braces-only added line outside every indexed function span (#10090, below).
 
+A changed Rust, TypeScript or Python line that only gains or loses the comma
+after a list element has no behavior of its own and creates no probe (#21212).
+The removed and added texts must be equal except for that one comma, and the
+reader must find the bracket that holds the element within 200 lines. On the
+side without the comma the next code must be a closing bracket: before another
+element a comma splits a value, as between two adjacent Python strings. A line
+keeps its probe when the comma could make a tuple (a parenthesis that is no
+call or parameter list, or a Python subscript), when the bracket belongs to a
+macro call, a line of a project's own macro or a TypeScript block (where a
+comma joins two statements), when `>` follows, and when a line in between
+cannot be read on its own: a string or block comment over several lines, a
+template or raw string, or a `/` in TypeScript.
+
 A line that Git reports as both removed and added inside one replacement block
 seeds no probe on either side when its text is byte-identical (leading
 whitespace included, since it is content inside a multiline string), occurs
@@ -1204,7 +1217,13 @@ below. Then:
   index does not reach. Any other shape, a single call it cannot read, or a
   call that does hold every guard on the boundary leaves the reading as it
   was, so the rule never adds credit and never touches a call it has not
-  read. Like every reading, it sees only indexed files: a test target in a
+  read. The whole-repo seam reading that `ripr repair` and the repo
+  views use applies the same rule to the comparison's own seam (#20231): a
+  seam has no old operator, so either direction of the boundary is read,
+  and a boundary row that another operand decides no longer counts as a
+  test that notices the boundary there either. It acts only when a related
+  test call passes the boundary value; a suite with no such call keeps its
+  missing boundary value. Like every reading, it sees only indexed files: a test target in a
   file the workspace walk leaves out (a generated file, a configured
   exclusion, an ignored directory such as `tests/fixtures/`, a symlink, a
   path outside the packages) is not seen, nor is a macro defined in another

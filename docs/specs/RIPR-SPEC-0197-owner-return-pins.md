@@ -767,6 +767,23 @@ wrong credits.
    unrelated `let (want, _) = (12, 0);` keeps the pin. Residual, shared with
    the bare call on main: an item `const` or `static` initialized from a
    `const fn` owner (`const W: u32 = crate::weight(4);`) is not followed.
+   A local that only stands for a function is read as that function (#21498):
+   with `let f = Meter::cost;`, each `f(..)` of the test reads as
+   `Meter::cost(..)` and the binding as absent, for every rule of this spec.
+   The `let` must be a plain, untyped, unattributed statement of the test's
+   outermost block that binds a path without generic arguments and with a
+   lowercase last segment. Nothing else in the test may bind that name or the
+   path's first segment, no `use` may mention that segment, and the test may
+   hold no other item and no glob import. Every later mention must be a call
+   in code or in the arguments of a standard expression macro
+   (`assert_eq!`, `matches!`, `vec!`, `format!` and the like). If any of this
+   fails, the test keeps its own text. So does a test with a production function
+   after it in the file, because that function's seam id and stub go by its
+   byte place: any function outside the test code when the test is in a test
+   module, and a function with a visibility when it is not (a private one below
+   a test in a test file is a helper). Lines keep their numbers. ripr stores
+   the source as it reads it, so a comparison with the file on disk reads the
+   disk text the same way first.
    A sync free function returning a primitive scalar may also be pinned through
    `let f: fn(..) -> Scalar = owner_path; assert_eq!(f(args), literal)`
    (#9478), with either operand order. The shared local-alias reader requires
@@ -943,8 +960,9 @@ wrong credits.
      where nothing else can supply the name. The workspace must declare it
      exactly once, as a non-generic unit struct (`struct Unit;`), and in the
      test's own file. Every other spelling of the name in the workspace must
-     be an `impl` header, a method call (`Unit.f(..)`) or a `let`
-     initializer (`= Unit;`). No workspace `macro_rules!` matcher may take an
+     be an `impl` header, a method call (`Unit.f(..)`), a `let`
+     initializer (`= Unit;`) or a path that the parser reads as a type or
+     an expression (`u: &Unit`, `run(Unit)`, #21430). No workspace `macro_rules!` matcher may take an
      `ident` or `tt` fragment, no file that defines a macro may spell the
      name (one `struct Unit;` in a macro body declares a type per
      invocation), every workspace glob import must be a `crate`,
@@ -1801,7 +1819,14 @@ snapshot; a strong related oracle never substitutes for a missing premise.
    A bounded read-only `cargo metadata --offline --locked --format-version 1`
    dependency receipt must resolve the owning package's nonoptional regular
    extern binding `anyhow` to that exact package ID; spelling or a manifest
-   version requirement alone is insufficient. Before this query, capture both
+   version requirement alone is insufficient. When Cargo itself refuses that
+   query with an exit code, repeat it once with `--filter-platform` and the
+   host triple `cargo -vV` reports: offline metadata for every platform needs
+   locked packages that a build on this host never downloads. The filter drops
+   only edges and packages no host build uses. A conditional declaration of the
+   dependency stays listed and stays refused, and the lockfile, checksum and
+   resolved-edge checks are the same. When no host answer exists, the first
+   refusal stands. Before the first query, capture both
    legacy `config` and `config.toml` at every `.cargo` directory from the query
    working directory through its filesystem ancestors, plus both files in the
    effective `CARGO_HOME` (or Cargo's default home). Use Cargo's canonical
@@ -2008,7 +2033,12 @@ declarations cannot be read, no witness completes and propagation reads
 `x.map(double)`) asks the same question only when the owner's file holds
 another function of the same attribute-free path (#15198): for a gated or
 mounted owner with no such twin, the rules that read its tests and gates
-decide. Ungated owners, an owner beside an unrelated
+decide. Every other probe in the owner asks it under the same condition
+(#20366): a deleted call or a side-effect change in the twin a test build
+leaves out is in no test binary, so its `call_deletion` and `side_effect`
+findings read `propagation_unknown` (`cfg_gated_owner`) instead of taking
+the credit of a test that runs the other twin. A file that does not spell
+`fn <name>` twice holds no twin and is not parsed for one. Ungated owners, an owner beside an unrelated
 `cfg(test)` module and a same-named function on another path keep the
 credit. A `#[path]` module declaration gates the owners it may reach:
 the file its relative literal names, resolved against the declaring file's
@@ -2024,6 +2054,13 @@ an inline module, a non-literal value, an empty literal or one ending in
 as does an unparseable declaring file. Limit:
 the declarations inside a target file are not followed, so every file under
 its directory is gated.
+
+(#20462) An owner pin accepts a `cfg` gate on the owner that a plain
+`cargo test` turns on: `cfg(feature = "x")` with `x` in the package's default
+features, directly or through another feature, and `any`/`all` over such
+gates. A feature outside that set, a missing feature table, a target the gate
+leaves open, a `cfg_attr` and any gate that names `test` keep the pin
+withheld, so the function a default build leaves out earns nothing.
 
 ### Format owner tails (#6578)
 
@@ -5853,7 +5890,19 @@ absolute path is not read, and more than 256 distinct member directories
 leaves the root ineligible. `workspace.exclude` is not applied here. This check only decides whether
 the metadata process runs. Offline locked Cargo metadata must resolve one canonical package
 and the importing package's unique package edge with matching normal/dev contexts. Optional, renamed,
-conditional, path/git/alternate-registry and ambiguous edges refuse. This uses
+conditional, path/git/alternate-registry and ambiguous edges refuse.
+
+Offline Cargo refuses that resolved graph whenever any locked package was never
+downloaded: in a fresh clone, in a CI job that only runs ripr, and after a build,
+which skips packages for other platforms. When it exits with a code, the edge is
+established from `cargo metadata --no-deps` (the same offline, locked and bounded
+process) and the workspace lockfile instead, and only for `serde_json`. The
+lockfile must hold exactly one `serde_json`, at an audited version, source and
+checksum. Every workspace member must have exactly one sourceless lock entry
+with its name and version, that entry must name each dependency the member
+declares, and each crates.io requirement must admit a locked version; otherwise
+Cargo would have to change the lock, and the receipt is refused. The importing
+package's declaration keeps every refusal above. This uses
 rule 7a's existing bounded metadata process and strict configuration snapshot;
 ambient registry and ancestor/nested source replacements refuse. Windows environment names are canonicalized before registry/home checks. Manifest/config/
 lock identity is checked once per importing file per analysis and rechecked by
@@ -6049,6 +6098,60 @@ another row supplies an unread input. The whole array must reach the loop. A
 call in a row is admitted only when its same-scope helper takes no arguments
 and has a literal tail with no statements. An earlier macro that may rebind
 an immutable input leaves that input unread.
+
+#### Through std methods and `format!` (#20337)
+
+The integer fold reads no slice, text or `Option`, so a changed literal in a
+std method argument kept `yes` whatever the input: `take(2)` raised to
+`take(3)` under `assert_eq!(f(&[1]), vec![1])`, `replace('x', "")` changed to
+`replace('y', "")` under `f("a")`, `{n:>3}` widened to `{n:>4}` under
+`f(12345)`. When no reading above answers, the owner's body is run on the
+values the test spells, once per version. The stage reads `weak`, with the
+equal-value summary, when all of the following hold:
+
+1. The owner is a free or associated function without a receiver, not `async`
+   and without type parameters. Its parameters are integers up to 64 bits,
+   `bool`, `char`, `str`, `String`, and slices, arrays, `Vec` or `Option` of
+   those, by value or by shared reference. An array type keeps its length,
+   which must be a literal. The return type decides what a bare `collect()`
+   builds. A target other than `Vec` or `String` is compared by its items.
+2. Its body is plain immutable `let` statements and a tail made of literals,
+   comparisons, `Some`/`Ok`/`Err`, `String::from`, `vec!`, `format!`,
+   one-parameter closures and a listed set of integer, `char`, text, slice,
+   iterator and `Option` methods
+   (`test_grip_evidence/value_contradiction/evaluated_std_call/methods.rs`),
+   each only on a receiver std gives it to: `skip` on an iterator is read,
+   `skip` on a slice is some trait's own and is not.
+   At least one version calls a method or a macro: a change to a plain
+   comparison or constant is left to the readings above.
+   `format!` reads literal fill, alignment, sign, zero flag, width and
+   precision, and the `x`, `X`, `o` and `b` types; not `{:?}`, `#` or a `$`
+   width.
+3. Every mention of the owner in the code of every related test that names it
+   is a call whose arguments are literals, `vec!` or array expressions,
+   listed conversions, or names one immutable `let` binds to such a value.
+   An attribute on any part of an argument or of the owner's body stops the
+   reading, since `#[cfg]` can take that part out.
+4. Both versions return the same value at each of those calls.
+5. A sample input, built from the parameter types and from the lengths,
+   characters and texts both versions spell, makes them return different
+   values. An equivalent rewrite (`{:4}` to `{:>4}` for an integer) has none
+   and keeps its reading. For a `collect` whose target is not read, the values
+   must differ in a set or a map of the items too.
+6. Neither the owner's file nor a file of those tests redefines a name the
+   reading takes from std, uses `#[macro_use]`, or declares a trait with a
+   method the owner's or the test's body calls.
+
+A value that may panic or overflow, at any step of a `sum` or `product` too, a
+float, a pointer-sized integer outside
+the range a 32-bit target holds, and any other method or expression leave the
+finding as it was. A trait from another file that gives a type a method std
+already gives it is not looked for. Conditions 2 and 5 of the reading above
+apply unchanged. Like the rest of this section, this only downgrades.
+
+Proof: `crates/ripr/tests/std_call_change_20337.rs`, the unit rows in
+`value_contradiction/evaluated_std_call/tests.rs`, and the
+`invisible_change_iterator_take` and `invisible_change_format_width` fixtures.
 
 #### Through one forwarding wrapper (#15034)
 
