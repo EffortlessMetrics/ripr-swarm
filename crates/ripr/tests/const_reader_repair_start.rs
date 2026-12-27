@@ -1262,6 +1262,13 @@ fn a_name_pointed_elsewhere_in_another_file_does_not_clear_the_constant() -> Res
     );
     let mount = |file: &str| format!("#[path = \"{file}\"]\npub mod r;\npub mod api;\n");
     let through = "pub use crate::r::scale;\n";
+    // The unit tests of `api` in a file of their own.
+    let apart = "pub mod api;\npub mod rates;\npub mod tw;\n".to_string();
+    let private = |path: &str| {
+        format!(
+            "use {path}::scale;\npub fn one() -> u32 {{\n    scale(1)\n}}\n#[cfg(test)]\n#[path = \"api_tests.rs\"]\nmod tests;\n"
+        )
+    };
     let inside = |module: &str| format!("pub(crate) use crate::{module}::scale;\n");
     let outside = case("fx::api::scale");
     for (lib, api, test, cleared) in [
@@ -1272,6 +1279,18 @@ fn a_name_pointed_elsewhere_in_another_file_does_not_clear_the_constant() -> Res
             true,
         ),
         ([&unit, &unit], [&inside("tw"), &inside("rates")], "", false),
+        (
+            [&apart, &apart],
+            [&private("super::rates"), &private("crate::rates")],
+            "",
+            true,
+        ),
+        (
+            [&apart, &apart],
+            [&private("crate::tw"), &private("crate::rates")],
+            "",
+            false,
+        ),
         (
             [&mount("rates.rs"), &mount("rates.rs")],
             [&through.to_string(), &through.to_string()],
@@ -1289,11 +1308,15 @@ fn a_name_pointed_elsewhere_in_another_file_does_not_clear_the_constant() -> Res
             ("src/rates.rs", rates(3)),
             ("src/tw.rs", twin.to_string()),
             ("src/api.rs", api[0].clone()),
+            ("src/api_tests.rs", case("super::scale")),
+            // No file of the build, and changed below.
+            ("fixtures/one.rs", "fn a() {}\n".to_string()),
         ];
         let files = files.each_ref().map(|(name, text)| (*name, text.as_str()));
         let repo = Repo::create_with_files(lib[0], lib[1], test, &files)?;
         repo.write("src/rates.rs", &rates(5))?;
         repo.write("src/api.rs", api[1])?;
+        repo.write("fixtures/one.rs", "fn b( {}\n")?;
         repo.git(&["commit", "-qam", "rate"])?;
         let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
         assert_eq!(

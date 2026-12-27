@@ -100,7 +100,7 @@ impl ChangedRoutes {
         if changed.is_empty() {
             return true;
         }
-        let mut names = module_names(&reader.file);
+        let mut names: BTreeSet<String> = module_path(&reader.file).into_iter().collect();
         if let Some(facts) = index.files().get(&test.file)
             && let Some(parse) = parse_clean_source_file_memoized(&facts.source)
         {
@@ -123,14 +123,21 @@ impl ChangedRoutes {
         } else {
             return false;
         }
-        let integration = under_tests_dir(&test.file);
+        // `#[path = "../tests/unit/m.rs"] mod tests;` makes unit tests of it.
+        let integration = under_tests_dir(&test.file)
+            && !["crate", "super"].iter().any(|name| names.contains(*name));
         !changed.iter().any(|route| {
             let named = route.name == plain(&reader.name)
                 || (names.contains(&route.name) && route.reach == Reach::Anywhere);
             let seen = match route.reach {
                 Reach::Anywhere => true,
                 Reach::Crate => !integration,
-                Reach::Module => !integration && holds_module_of(&route.file, &test.file),
+                // A test file may be mounted below any module, but the tests
+                // beside the reader see it first.
+                Reach::Module => {
+                    !integration
+                        && (test.file != reader.file || holds_module_of(&route.file, &test.file))
+                }
             };
             route.name == GLOB && seen || named && seen || route.between
         })
@@ -144,12 +151,52 @@ fn plain(name: impl AsRef<str>) -> String {
     name.as_ref().trim_start_matches("r#").to_string()
 }
 
-/// The modules a file path spells below its source root.
-fn module_names(file: &Path) -> BTreeSet<String> {
+/// The modules a file path spells below its source root, the crate's own root
+/// file as none.
+fn module_path(file: &Path) -> Vec<String> {
     let path = normalize_path(file);
     let path = path.trim_end_matches(".rs");
     let below = path.rsplit_once("src/").map_or(path, |(_, below)| below);
-    below.split('/').map(plain).collect()
+    let mut modules: Vec<String> = below.split('/').map(plain).collect();
+    if matches!(
+        modules.last().map(String::as_str),
+        Some("lib" | "main" | "mod")
+    ) {
+        modules.pop();
+    }
+    modules
+}
+
+/// The path from the crate root that `path` spells in the module `within`, so
+/// `self::m::f`, `m::f` and `crate::m::f` of the root are one path.
+fn from_root(path: &str, within: &[String]) -> String {
+    let mut modules = within.to_vec();
+    let mut segments = path.split("::").peekable();
+    while let Some(segment) = segments.next_if(|step| matches!(*step, "crate" | "self" | "super")) {
+        match segment {
+            "crate" => modules.clear(),
+            "super" => {
+                modules.pop();
+            }
+            _ => {}
+        }
+    }
+    modules.extend(segments.map(plain));
+    modules.join("::")
+}
+
+/// Whether `file` is an integration test, or holds unit tests and nothing else
+/// by its name.
+fn is_test_only(file: &Path, has_tests: bool) -> bool {
+    let stem = file.file_stem().and_then(|stem| stem.to_str());
+    under_tests_dir(file)
+        || has_tests
+            && (is_test_file(file)
+                || stem.is_some_and(|stem| {
+                    matches!(stem, "test" | "tests")
+                        || stem.ends_with("_test")
+                        || stem.ends_with("_tests")
+                }))
 }
 
 /// Whether `test` lies in the module `file` holds, or in one below it.
@@ -167,16 +214,20 @@ fn holds_module_of(file: &Path, test: &Path) -> bool {
 fn read(files: &[ChangedFile], index: &RustIndex) -> Option<Vec<ChangedRoute>> {
     let mut changed = Vec::new();
     for file in files {
-        if is_test_file(&file.path) || !file.path.extension().is_some_and(|end| end == "rs") {
+        // A fixture or a template is no file of the build, and neither is one
+        // that does not parse.
+        let Some(facts) = index.files().get(&file.path) else {
+            continue;
+        };
+        if is_test_only(&file.path, !facts.tests.is_empty()) {
             continue;
         }
-        let source = &index.files().get(&file.path)?.source;
-        let is_root = matches!(
-            file.path.file_name().and_then(|name| name.to_str()),
-            Some("lib.rs" | "main.rs")
-        );
-        let old = routes(&reconstruct_old_source(source, file)?, is_root)?;
-        let new = routes(source, is_root)?;
+        let within = module_path(&file.path);
+        let before = reconstruct_old_source(&facts.source, file)?;
+        let (Some(old), Some(new)) = (routes(&before, &within), routes(&facts.source, &within))
+        else {
+            continue;
+        };
         let names = |side: &BTreeSet<(Route, Reach)>, other: &BTreeSet<(Route, Reach)>| {
             side.iter()
                 .filter(|(route, _)| !other.iter().any(|(kept, _)| kept == route))
@@ -200,7 +251,8 @@ fn read(files: &[ChangedFile], index: &RustIndex) -> Option<Vec<ChangedRoute>> {
             .iter()
             .filter(|(route, _)| route.name != GLOB)
             .chain(come.iter().filter(|(route, _)| match route.name.as_str() {
-                GLOB => gone_glob(&route.scope),
+                // No test is followed through a macro call.
+                GLOB => route.item == "use" && gone_glob(&route.scope),
                 _ => old_glob(&route.scope) || gone_glob(&route.scope),
             }));
         for (route, reach) in moved {
@@ -228,9 +280,9 @@ fn read(files: &[ChangedFile], index: &RustIndex) -> Option<Vec<ChangedRoute>> {
     Some(changed)
 }
 
-/// The names each module of `source` gives outside test-only items. In the
-/// root file of a crate, `crate::m::f` is `m::f`.
-fn routes(source: &str, is_root: bool) -> Option<BTreeSet<(Route, Reach)>> {
+/// The names each module of `source`, the file of module `within`, gives
+/// outside test-only items.
+fn routes(source: &str, within: &[String]) -> Option<BTreeSet<(Route, Reach)>> {
     let parse = parse_clean_source_file_memoized(source)?;
     let root = parse.tree();
     let mut found = BTreeSet::new();
@@ -279,7 +331,11 @@ fn routes(source: &str, is_root: bool) -> Option<BTreeSet<(Route, Reach)>> {
             }
         };
         match &item {
-            ast::Item::Module(module) => declare(module.name(), "mod"),
+            // A body that moves to a file may give other names there.
+            ast::Item::Module(module) => {
+                let item = module.item_list().map_or("mod", |_| "mod {}");
+                declare(module.name(), item);
+            }
             ast::Item::Fn(function) => declare(function.name(), "fn"),
             ast::Item::Const(constant) => declare(constant.name(), "const"),
             ast::Item::Static(value) => declare(value.name(), "static"),
@@ -290,10 +346,9 @@ fn routes(source: &str, is_root: bool) -> Option<BTreeSet<(Route, Reach)>> {
                     None => Reach::Module,
                 };
                 for leaf in leaves(&import.use_tree()?, "")? {
-                    let path = match leaf.path.strip_prefix("crate::") {
-                        Some(path) if is_root && scope.is_empty() => path.to_string(),
-                        _ => leaf.path,
-                    };
+                    let around: Vec<String> =
+                        within.iter().chain(scope.iter().rev()).cloned().collect();
+                    let path = from_root(&leaf.path, &around);
                     let reach = if leaf.renamed { Reach::Anywhere } else { shown };
                     give(leaf.name, "use", path, reach);
                 }
@@ -376,11 +431,7 @@ fn leaves(tree: &ast::UseTree, prefix: &str) -> Option<Vec<Leaf>> {
             renamed: false,
         }]);
     }
-    // `self::m::f` and `m::f` name one item.
-    let path = path
-        .trim_end_matches("::self")
-        .trim_start_matches("self::")
-        .to_string();
+    let path = path.trim_end_matches("::self").to_string();
     let last = plain(path.rsplit("::").next()?);
     let name = match tree.rename() {
         Some(rename) => match rename.name() {
@@ -401,7 +452,7 @@ mod tests {
     use super::*;
 
     fn names(source: &str) -> Vec<String> {
-        routes(source, true)
+        routes(source, &[])
             .into_iter()
             .flatten()
             .map(|(route, _)| route.name)
@@ -419,9 +470,18 @@ mod tests {
     }
 
     #[test]
+    fn one_path_has_one_spelling() {
+        let within = ["a".to_string(), "b".to_string()];
+        for path in ["crate::a::c::f", "super::c::f", "self::super::c::f"] {
+            assert_eq!(from_root(path, &within), "a::c::f");
+        }
+        assert_eq!(from_root("c::f", &within), from_root("self::c::f", &within));
+    }
+
+    #[test]
     fn a_body_or_visibility_edit_changes_no_route() {
         let given = |source: &str| -> Vec<Route> {
-            routes(source, true)
+            routes(source, &[])
                 .into_iter()
                 .flatten()
                 .map(|(route, _)| route)

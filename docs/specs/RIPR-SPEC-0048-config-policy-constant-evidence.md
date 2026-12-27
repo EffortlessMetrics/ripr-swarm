@@ -246,7 +246,7 @@ evaluates the test's assertion on each result.
   - the names the test reaches the reader by led to it before the diff too.
     Otherwise another function may have answered the test before
     (`pub use self::tw::scale;` to `pub use self::rates::scale;`). No changed
-    file outside `tests/` drops a `use`, `mod`, item or macro call that gave the
+    file of the build outside the tests drops a `use`, `mod`, item or macro call that gave the
     reader's name, or a module the test goes through, or puts one beside a glob
     import that may have given it. A `mod` that changes its `path`, or a name
     that a `use` of the same file goes through, counts too. A name that is only
