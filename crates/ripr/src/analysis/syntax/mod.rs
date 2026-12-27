@@ -76,6 +76,7 @@ pub(crate) use owner_pin::{
     qualified_drop_in_root,
 };
 pub(crate) use owner_pin::{LiteralRangeInputs, literal_range_inputs_at};
+pub(crate) use owner_pin::{names_workspace_package, trusted_macro_binding_site_sets_asking};
 #[cfg(test)]
 pub(crate) use owner_pin::{returns_leave_reads, returns_leave_the_function_uncached};
 pub(crate) use pattern_pin::{PatternPins, pattern_pins};
@@ -115,7 +116,7 @@ pub(crate) use name_scope::{
 pub(crate) use nesting::nesting_parse_calls;
 pub(crate) use nesting::{
     WordHasher, block_comment_only_lines, non_code_token_end, parse_clean_expression,
-    parse_clean_source_file, parse_clean_source_file_memoized, rust_nesting_refusal,
+    parse_clean_source_file, parse_clean_source_file_memoized, rust_nesting_refusal, share_parses,
     string_literal_continuation_lines,
 };
 pub(crate) use parent_module_cfg_gate::owner_gated_by_parent_mod_declarations;
