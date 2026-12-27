@@ -332,8 +332,10 @@ fn commit_step_git(changed: usize) -> TestResult<Vec<String>> {
         .map(|(_, command)| command.to_string())
         .collect();
     // Without the read this test is about, equal counts would mean nothing.
+    let every_file = format!("src/m{}.rs", changed - 1);
     assert!(
-        git.iter().any(|command| command.starts_with("hash-object")),
+        git.iter()
+            .any(|command| command.starts_with("hash-object") && command.contains(&every_file)),
         "no commit step was checked: {git:?}"
     );
     Ok(git)

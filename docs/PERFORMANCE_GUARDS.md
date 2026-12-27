@@ -171,7 +171,8 @@ one `parse-work-budget` line per language.
 One changed line should start as many Git processes in a large repository as in
 a small one, and open each file as often. This guard compares cold
 `check --base HEAD~1` runs of the same generated project at two sizes instead
-of pinning a count, so an added fixed cost passes and a cost per file fails:
+of pinning a count, so an added fixed cost passes and a cost per file fails.
+The uncommitted case below uses `check --base HEAD --worktree`:
 
 - 24 source files against 4, one changed: the number of Git processes must be
   equal, and the most opened file may be opened at most four times more often

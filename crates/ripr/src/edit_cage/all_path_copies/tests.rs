@@ -142,6 +142,28 @@ fn a_path_inside_another_listed_path_reads_as_it_does_alone() -> Result<(), Stri
     Ok(())
 }
 
+/// A directory replaced by a file: read together without the ancestor check,
+/// `ls-tree` would leave the directory out and the file would look new.
+#[test]
+fn a_file_over_a_committed_directory_is_not_read_as_a_new_file() -> Result<(), String> {
+    let fixture = git_fixture("all-path-copies-over-directory")?;
+    let root = &fixture.root;
+    write_fixture_file(&fixture, "src/shape/child", "child\n")?;
+    git_ok(root, &["add", "-A"])?;
+    git_ok(root, &["commit", "-qm", "directory"])?;
+    std::fs::remove_dir_all(root.join("src/shape")).map_err(|err| err.to_string())?;
+    write_fixture_file(&fixture, "src/shape", "file\n")?;
+    git_ok(root, &["add", "-A"])?;
+    let head = head(root)?;
+
+    let paths = ["src/pricing.rs", "src/shape", "src/shape/child"].map(str::to_string);
+    let read = super::read(root, &head, &paths);
+    assert!(read[0].is_some());
+    assert_eq!(read[1], None);
+    assert_eq!(read[2], path_copies(root, &head, &paths[2], true));
+    Ok(())
+}
+
 /// `status.showStash` prints a header before the first path's record.
 #[test]
 fn a_shown_stash_does_not_hide_a_path_record() -> Result<(), String> {
