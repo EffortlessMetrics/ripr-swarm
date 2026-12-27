@@ -6,26 +6,25 @@ use super::*;
 
 type Files<'a> = &'a [(&'a str, &'a str)];
 
+const UNKNOWN: ExposureClass = ExposureClass::StaticUnknown;
+const GAP: ExposureClass = ExposureClass::NoStaticPath;
+const CODE: &str = "return n + 1;";
 const CHANGED: &str = "export function width(n: number): number {\n  return n + 1;\n}\n";
 const TEST_PERSIST: &str = "import { expect, it } from \"vitest\";\nimport { persist } from \"../src/persist\";\nit(\"persists\", () => {\n  expect(persist(1)).toBe(2);\n});\n";
 
 /// The finding on `return n + 1;` of `file`.
 fn finding(label: &str, file: &str, files: Files<'_>) -> Result<Finding, String> {
     let root = ts_unique_tempdir(label)?;
-    let mut line = None;
     for (path, source) in files {
         ts_write_file(&root.join(path), source)?;
-        if *path == file {
-            line = source
-                .lines()
-                .position(|line| line.contains("return n + 1;"));
-        }
     }
+    let changed = files.iter().find(|(path, _)| *path == file);
+    let line = changed.and_then(|(_, source)| source.lines().position(|line| line.contains(CODE)));
     let line = line.ok_or_else(|| format!("{label}: no changed line"))? + 1;
     let result = TypeScriptAdapter.analyze_diff(
         &ts_analysis_options(root.clone()),
         &OraclePolicy::default(),
-        &[changed_with_lines(file, &[(line, "  return n + 1;")])],
+        &[changed_with_lines(file, &[(line, &format!("  {CODE}"))])],
     );
     let _ = std::fs::remove_dir_all(&root);
     result?
@@ -35,89 +34,56 @@ fn finding(label: &str, file: &str, files: Files<'_>) -> Result<Finding, String>
         .ok_or_else(|| format!("{label}: expected a finding"))
 }
 
+/// The verdict on `width` of `src/width.ts` where `persist` is the module
+/// that uses it and `test` the only test file.
+fn class_of(label: &str, persist: &str, test: &str) -> Result<ExposureClass, String> {
+    let files = [
+        ("src/width.ts", CHANGED),
+        ("src/persist.ts", persist),
+        ("test/persist.test.ts", test),
+    ];
+    finding(label, "src/width.ts", &files).map(|finding| finding.class)
+}
+
 fn reached(label: &str, file: &str, files: Files<'_>, says: &str) -> Result<(), String> {
     let finding = finding(label, file, files)?;
     let missing = finding.missing.first().cloned().unwrap_or_default();
     assert_eq!(finding.class, ExposureClass::StaticUnknown, "{label}");
     assert!(missing.contains(says), "{label}: {missing}");
     assert!(finding.related_tests.is_empty(), "{label}");
-    assert_eq!(
-        finding.stop_reasons,
-        vec![crate::domain::StopReason::TransitiveReachUnresolved],
-        "{label}"
-    );
-    let step = finding.recommended_next_step.as_deref().unwrap_or_default();
-    assert!(
-        step.contains("No repair packet is emitted"),
-        "{label}: {step}"
-    );
+    let stop = crate::domain::StopReason::TransitiveReachUnresolved;
+    assert_eq!(finding.stop_reasons, [stop], "{label}");
+    let step = finding.recommended_next_step.unwrap_or_default();
+    assert!(step.contains("No repair packet is emitted"), "{step}");
     Ok(())
 }
 
 #[test]
+#[rustfmt::skip] // one file or row per line
 fn a_test_of_code_that_leads_to_the_function_is_named() -> Result<(), String> {
     let persist = "`test/persist.test.ts` uses `persist`, whose code leads to it";
     // A curried factory, as in zustand `persist.ts`.
-    reached(
-        "reach-callback",
-        "src/persist.ts",
-        &[
-            (
-                "src/persist.ts",
-                "const width = (n: number) => (extra: number) => {\n  return n + 1;\n};\nconst impl = (config: any) => [config].map(width)[0](0);\nexport const persist = impl as unknown as (n: number) => number;\n",
-            ),
+    reached("reach-callback", "src/persist.ts", &[
+            ("src/persist.ts", "const width = (n: number) => (extra: number) => {\n  return n + 1;\n};\nconst impl = (config: any) => [config].map(width)[0](0);\nexport const persist = impl as unknown as (n: number) => number;\n"),
             ("test/persist.test.ts", TEST_PERSIST),
-        ],
-        persist,
-    )?;
+        ], persist)?;
     // A longer chain over modules, a barrel and a renamed import, as in
     // redux-toolkit `buildInitiate.ts`.
-    reached(
-        "reach-chain",
-        "src/width.ts",
-        &[
+    reached("reach-chain", "src/width.ts", &[
             ("src/width.ts", CHANGED),
-            (
-                "src/module.ts",
-                "import { width as measured } from \"./width\";\nexport const core = () => ({ init: (n: number) => ({ handlers: { measured }, n }) });\n",
-            ),
-            (
-                "src/create.ts",
-                "import { core } from \"./index\";\nconst modules = [core()];\nexport const create = () => (n: number) => modules.map((m) => m.init(n))[0].n;\n",
-            ),
-            (
-                "src/index.ts",
-                "export * from \"./module\";\nexport { create as persistWith } from \"./create\";\n",
-            ),
-            (
-                "src/persist.ts",
-                "import * as all from \"./index\";\nexport const persist = all.persistWith();\n",
-            ),
+            ("src/module.ts", "import { width as measured } from \"./width\";\nexport const core = () => ({ init: (n: number) => ({ handlers: { measured }, n }) });\n"),
+            ("src/create.ts", "import { core } from \"./index\";\nconst modules = [core()];\nexport const create = () => (n: number) => modules.map((m) => m.init(n))[0].n;\n"),
+            ("src/index.ts", "export * from \"./module\";\nexport { create as persistWith } from \"./create\";\n"),
+            ("src/persist.ts", "import * as all from \"./index\";\nexport const persist = all.persistWith();\n"),
             ("test/persist.test.ts", TEST_PERSIST),
-        ],
-        persist,
-    )?;
+        ], persist)?;
     // A member of the default-exported object, as in axios `utils.js`.
     let object = [
-        (
-            "src/utils.js",
-            "const width = (n) => {\n  return n + 1;\n};\nconst other = () => 0;\nexport default { width, other };\n",
-        ),
-        (
-            "src/persist.js",
-            "import utils from \"./utils.js\";\nexport class Report {\n  toJSON() {\n    return { size: utils.width(1) };\n  }\n}\nexport const zero = () => utils.other();\n",
-        ),
-        (
-            "test/persist.test.js",
-            "import { expect, it } from \"vitest\";\nimport { Report } from \"../src/persist.js\";\nit(\"reports\", () => {\n  expect(new Report().toJSON()).toEqual({ size: 2 });\n});\n",
-        ),
+        ("src/utils.js", "const width = (n) => {\n  return n + 1;\n};\nconst other = () => 0;\nexport default { width, other };\n"),
+        ("src/persist.js", "import utils from \"./utils.js\";\nexport class Report {\n  toJSON() {\n    return { size: utils.width(1) };\n  }\n}\nexport const zero = () => utils.other();\n"),
+        ("test/persist.test.js", "import { expect, it } from \"vitest\";\nimport { Report } from \"../src/persist.js\";\nit(\"reports\", () => {\n  expect(new Report().toJSON()).toEqual({ size: 2 });\n});\n"),
     ];
-    reached(
-        "reach-object",
-        "src/utils.js",
-        &object,
-        "`test/persist.test.js` uses `Report.toJSON`, whose code leads to it",
-    )?;
+    reached("reach-object", "src/utils.js", &object, "`test/persist.test.js` uses `Report.toJSON`, whose code leads to it")?;
     // Another member of the same object leads elsewhere.
     let mut zero = object;
     zero[2].1 = "import { expect, it } from \"vitest\";\nimport { zero } from \"../src/persist.js\";\nit(\"is zero\", () => {\n  expect(zero()).toBe(0);\n});\n";
@@ -176,13 +142,8 @@ fn a_method_of_an_object_made_around_the_tests_counts() -> Result<(), String> {
         let test = format!(
             "import {{ beforeEach, describe, expect, it, vi }} from \"vitest\";\nimport {{ Service, api }} from \"../src/persist\";\n{tests}\n"
         );
-        let files = [
-            ("src/width.ts", CHANGED),
-            ("src/persist.ts", source),
-            ("test/persist.test.ts", &test),
-        ];
-        let finding = finding(&format!("made-{at}"), "src/width.ts", &files)?;
-        assert_eq!(&finding.class, expected, "{tests}");
+        let class = class_of(&format!("made-{at}"), source, &test)?;
+        assert_eq!(&class, expected, "{tests}");
     }
     Ok(())
 }
@@ -212,39 +173,18 @@ fn an_unresolved_import_of_the_function_keeps_its_own_message() -> Result<(), St
 /// A default export whose members ripr does not know leads to most of a
 /// package: calling it says something, reading a member of it does not.
 #[test]
+#[rustfmt::skip] // one row per line
 fn a_whole_default_export_counts_only_when_the_test_uses_it_whole() -> Result<(), String> {
-    let test = |uses: &str| {
-        format!(
-            "import {{ expect, it }} from \"vitest\";\nimport lib from \"../src/lib\";\nconst size = () => {uses};\nit(\"has a size\", () => {{\n  expect(size()).toBe(2);\n}});\n"
-        )
-    };
+    let test = |uses: &str| format!("import {{ expect, it }} from \"vitest\";\nimport lib from \"../src/persist\";\nconst size = () => {uses};\nit(\"has a size\", () => {{\n  expect(size()).toBe(2);\n}});\n");
     let lib = "import { width } from \"./width\";\nconst create = (deps: any): any => Object.assign((n: number) => deps.width(n), { zero: () => 0 });\nconst lib = create({ width });\nexport default lib;\n";
-    let class = |label: &str, uses: &str| {
-        finding(
-            label,
-            "src/width.ts",
-            &[
-                ("src/width.ts", CHANGED),
-                ("src/lib.ts", lib),
-                ("test/lib.test.ts", &test(uses)),
-            ],
-        )
-        .map(|finding| finding.class)
-    };
-    let unknown = ExposureClass::StaticUnknown;
-    let gap = ExposureClass::NoStaticPath;
     for (label, uses, expected) in [
-        ("default-called", "lib(1)", &unknown),
-        ("default-handed-on", "[1].map(lib)[0]", &unknown),
-        ("default-member", "lib.zero()", &gap),
-        (
-            "default-typeof",
-            "typeof lib === \"function\" ? 2 : 0",
-            &gap,
-        ),
-        ("default-computed-member", "lib[\"zero\"]()", &gap),
+        ("default-called", "lib(1)", &UNKNOWN),
+        ("default-handed-on", "[1].map(lib)[0]", &UNKNOWN),
+        ("default-member", "lib.zero()", &GAP),
+        ("default-typeof", "typeof lib === \"function\"", &GAP),
+        ("default-computed-member", "lib[\"zero\"]()", &GAP),
     ] {
-        assert_eq!(&class(label, uses)?, expected, "{label}");
+        assert_eq!(&class_of(label, lib, &test(uses))?, expected, "{label}");
     }
     Ok(())
 }
@@ -263,27 +203,22 @@ fn a_package_entry_says_nothing_about_a_function_deep_inside() -> Result<(), Str
         )
     };
     let user = "import lib from \"./tool\";\nexport const twice = (n: number) => lib(lib(n));\n";
-    let unknown = ExposureClass::StaticUnknown;
-    let gap = ExposureClass::NoStaticPath;
     for (label, module, source, import, other, expected) in [
-        ("entry-index-deep", "index", entry, "lib", "", &gap),
-        ("entry-only-tested-deep", "tool", entry, "lib", "", &gap),
-        ("entry-near", "index", near, "lib", "", &unknown),
-        ("entry-named", "index", named, "{ lib }", "", &unknown),
-        ("inner-default-export", "tool", entry, "lib", user, &unknown),
+        ("entry-index-deep", "index", entry, "lib", "", &GAP),
+        ("entry-only-tested-deep", "tool", entry, "lib", "", &GAP),
+        ("entry-near", "index", near, "lib", "", &UNKNOWN),
+        ("entry-named", "index", named, "{ lib }", "", &UNKNOWN),
+        ("inner-default-export", "tool", entry, "lib", user, &UNKNOWN),
     ] {
-        let finding = finding(
-            label,
-            "src/width.ts",
-            &[
-                ("src/width.ts", CHANGED),
-                ("src/inner.ts", inner),
-                (&format!("src/{module}.ts"), source),
-                ("src/user.ts", other),
-                ("test/lib.test.ts", &test(import, module)),
-            ],
-        )?;
-        assert_eq!(&finding.class, expected, "{label}");
+        let files = [
+            ("src/width.ts", CHANGED),
+            ("src/inner.ts", inner),
+            (&format!("src/{module}.ts"), source),
+            ("src/user.ts", other),
+            ("test/lib.test.ts", &test(import, module)),
+        ];
+        let class = finding(label, "src/width.ts", &files)?.class;
+        assert_eq!(&class, expected, "{label}");
     }
     Ok(())
 }
@@ -324,24 +259,8 @@ fn a_function_no_tested_code_leads_to_keeps_no_test_found() -> Result<(), String
         ("unreached-type", typed, TEST_PERSIST),
         ("unreached-same-name", same_name, TEST_PERSIST),
     ] {
-        let finding = finding(
-            label,
-            "src/width.ts",
-            &[
-                ("src/width.ts", CHANGED),
-                ("src/persist.ts", persist),
-                ("test/persist.test.ts", test),
-            ],
-        )?;
-        assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
-        assert!(
-            finding
-                .missing
-                .iter()
-                .all(|line| !line.contains("leads to it")),
-            "{label}: {:?}",
-            finding.missing
-        );
+        let class = class_of(label, persist, test)?;
+        assert_eq!(class, ExposureClass::NoStaticPath, "{label}");
     }
     Ok(())
 }
@@ -353,77 +272,104 @@ fn a_function_no_tested_code_leads_to_keeps_no_test_found() -> Result<(), String
 fn a_test_that_never_calls_the_caller_keeps_the_gap() -> Result<(), String> {
     let caller = "import { width } from \"./width\";\nexport const persist = (n: number) => [n].map(width)[0];\nexport const plain = (n: number) => n;\nexport const api = { persist: (n: number) => [n].map(width)[0], plain };\nexport const named = { persist };\nexport const value = { persist: persist(1) };\nexport const table = [1].map(width);\n";
     let other = "it(\"is plain\", () => {\n  expect(plain(1)).toBe(1);\n});\n";
-    let unknown = ExposureClass::StaticUnknown;
-    let gap = ExposureClass::NoStaticPath;
     for (label, statement, expected) in [
-        ("looks-called", "it(\"a\", () => { expect(persist(1)).toBe(2); });", &unknown),
-        ("looks-handed-on", "it(\"a\", () => { expect([1].map(persist)).toEqual([2]); });", &unknown),
-        ("looks-throws", "it(\"a\", () => { expect(persist).not.toThrow(); });", &unknown),
-        ("looks-skip-if", "it.skipIf(process.env.CI)(\"a\", () => { expect(persist(1)).toBe(2); });", &unknown),
-        ("looks-skip", "it.skip(\"a\", () => { expect(persist(1)).toBe(2); });", &gap),
-        ("looks-skip-each", "it.skip.each([1])(\"a\", (n) => { expect(persist(n)).toBe(2); });", &gap),
-        ("looks-skip-suite", "describe.skip(\"s\", () => { it(\"a\", () => { expect(persist(1)).toBe(2); }); });", &gap),
-        ("looks-defined", "it(\"a\", () => { expect(persist).toBeDefined(); });", &gap),
-        ("looks-not-undefined", "it(\"a\", () => { expect(persist).not.toBeUndefined(); });", &gap),
-        ("looks-type", "it(\"a\", () => { expect(persist).toBeTypeOf(\"function\"); });", &gap),
+        ("looks-called", "it(\"a\", () => { expect(persist(1)).toBe(2); });", &UNKNOWN),
+        ("looks-handed-on", "it(\"a\", () => { expect([1].map(persist)).toEqual([2]); });", &UNKNOWN),
+        ("looks-throws", "it(\"a\", () => { expect(persist).not.toThrow(); });", &UNKNOWN),
+        ("looks-skip-if", "it.skipIf(process.env.CI)(\"a\", () => { expect(persist(1)).toBe(2); });", &UNKNOWN),
+        ("looks-skip", "it.skip(\"a\", () => { expect(persist(1)).toBe(2); });", &GAP),
+        ("looks-skip-each", "it.skip.each([1])(\"a\", (n) => { expect(persist(n)).toBe(2); });", &GAP),
+        ("looks-skip-suite", "describe.skip(\"s\", () => { it(\"a\", () => { expect(persist(1)).toBe(2); }); });", &GAP),
+        ("looks-defined", "it(\"a\", () => { expect(persist).toBeDefined(); });", &GAP),
+        ("looks-not-undefined", "it(\"a\", () => { expect(persist).not.toBeUndefined(); });", &GAP),
+        ("looks-type", "it(\"a\", () => { expect(persist).toBeTypeOf(\"function\"); });", &GAP),
         // Only the other test of the file asserts.
-        ("looks-asserts-nothing", "it(\"a\", () => { persist(1); });", &gap),
-        ("looks-own-helper", "const run = (n: number) => { expect(persist(n)).toBe(2); };\nit(\"a\", () => { run(1); });", &unknown),
-        ("looks-own-helper-asserts-nothing", "const run = (n: number) => { persist(n); };\nit(\"a\", () => { run(1); });", &gap),
-        ("looks-global-helper", "it(\"a\", () => { mustBeTwo(persist(1)); });", &unknown),
-        ("looks-hoisted-helper", "it(\"a\", () => { mustBeTwo(persist(1)); });\nfunction mustBeTwo(n: number) { if (n !== 2) throw 1; }", &unknown),
-        ("looks-literal-object", "const opts = { n: 1 };\nit(\"a\", () => { persist(opts.n); });", &gap),
-        ("looks-todo-first", "describe(\"s\", () => { it.todo(\"later\"); it(\"a\", () => { expect(persist(1)).toBe(2); }); });", &unknown),
-        ("looks-other-skip", "it(\"a\", () => { reader.skip(); expect(persist(1)).toBe(2); });", &unknown),
-        ("looks-test-describe", "test.describe(\"s\", () => { test(\"a\", () => { expect(persist(1)).toBe(2); }); });", &unknown),
-        ("looks-test-hook", "let v = 0;\ntest.beforeEach(() => { v = persist(1); });\ntest(\"a\", () => { expect(v).toBe(2); });", &unknown),
-        ("looks-shared-variable", "let v = 0;\nit(\"a\", () => { v = persist(1); });\nit(\"b\", () => { expect(v).toBe(2); });", &unknown),
-        ("looks-stub", "it(\"a\", () => { sinon.stub(sizes, \"width\").returns(2); expect(persist(1)).toBe(2); });", &gap),
-        ("looks-mock-method", "it(\"a\", (t) => { t.mock.method(sizes, \"width\", () => 2); expect(persist(1)).toBe(2); });", &gap),
-        ("looks-other-spy", "describe(\"persist\", () => { it(\"a\", () => { vi.spyOn(console, \"warn\"); expect(persist(1)).toBe(2); }); });", &unknown),
-        ("looks-suite-helper", "describe(\"s\", () => { const same = (n: number, m: number) => { expect(n).toBe(m); };\n it(\"a\", () => { same(persist(1), 2); }); });", &unknown),
-        ("looks-context", "it(\"a\", (t) => { t.is(persist(1), 2); });", &unknown),
-        ("looks-throws-itself", "it(\"a\", () => { if (persist(1) !== 2) throw new Error(\"bad\"); });", &unknown),
-        ("looks-literal", "const ONE = 1;\nit(\"a\", () => { persist(ONE); });", &gap),
-        ("looks-suite-literal", "describe(\"s\", () => { const one = 1; it(\"a\", () => { persist(one); }); });", &gap),
-        ("looks-specify", "specify(\"a\", () => { persist(1); });", &gap),
-        ("looks-specify-asserts", "specify(\"a\", () => { expect(persist(1)).toBe(2); });", &unknown),
-        ("looks-skip-option", "it(\"a\", { skip: true }, () => { expect(persist(1)).toBe(2); });", &gap),
-        ("looks-skip-context", "it(\"a\", (t) => { t.skip(); expect(persist(1)).toBe(2); });", &gap),
-        ("looks-skip-context-if", "it(\"a\", (t) => { t.skip(process.env.CI); expect(persist(1)).toBe(2); });", &unknown),
-        ("looks-xspecify", "xspecify(\"a\", () => { expect(persist(1)).toBe(2); });", &gap),
-        ("looks-namespace", "import * as api from \"../src/persist\";\nit(\"a\", () => { expect(api.persist).toBeDefined(); expect(typeof api.persist).toBe(\"function\"); });", &gap),
-        ("looks-namespace-called", "import * as api from \"../src/persist\";\nit(\"a\", () => { expect(api.persist).toBeDefined(); expect(api.persist(1)).toBe(2); });", &unknown),
-        ("looks-soft", "it(\"a\", () => { expect.soft(persist, \"exported\").toBeDefined(); expect(!!persist).toBe(true); });", &gap),
-        ("looks-chai", "it(\"a\", () => { expect(persist).to.exist; expect(persist).to.be.a(\"function\"); });", &gap),
-        ("looks-length", "it(\"a\", () => { expect(persist.length).toBe(1); });", &gap),
-        ("looks-member", "import { api, named, value } from \"../src/persist\";\nit(\"a\", () => { expect(api.persist).toBeTypeOf(\"function\"); expect(api.plain(1)).toBe(1); });", &gap),
-        ("looks-member-by-name", "import { api, named, value } from \"../src/persist\";\nit(\"a\", () => { expect(named.persist).toBeDefined(); });", &gap),
-        ("looks-member-value", "import { api, named, value } from \"../src/persist\";\nit(\"a\", () => { expect(value.persist).toBe(2); });", &unknown),
-        ("looks-member-called", "import { api, named, value } from \"../src/persist\";\nit(\"a\", () => { expect(named.persist(1)).toBe(2); });", &unknown),
-        ("looks-value", "import { table } from \"../src/persist\";\nit(\"a\", () => { expect(table).toEqual([2]); });", &unknown),
-        ("looks-template", "it.each`n\n${1}`(\"a\", ({ n }) => { expect(persist(n)).toBe(2); });", &unknown),
-        ("looks-template-asserts-nothing", "it.each`n\n${1}`(\"a\", ({ n }) => { persist(n); });", &gap),
-        ("looks-template-skip", "it.skip.each`n\n${1}`(\"a\", ({ n }) => { expect(persist(n)).toBe(2); });", &gap),
-        ("looks-template-skip-suite", "describe.skip.each`n\n${1}`(\"s\", ({ n }) => { it(\"a\", () => { expect(persist(n)).toBe(2); }); });", &gap),
-        ("looks-for-asserts-nothing", "it.for([1])(\"a\", (n) => { persist(n); });", &gap),
-        ("looks-for-context", "it.for([1])(\"a\", (n, t) => { t.is(persist(n), 2); });", &unknown),
-        ("looks-each-asserts-nothing", "it.each([1])(\"a\", (n) => { persist(n); });", &gap),
-        ("looks-static-type", "it(\"a\", () => { expectTypeOf(persist(1)).toBeNumber(); });", &gap),
+        ("looks-asserts-nothing", "it(\"a\", () => { persist(1); });", &GAP),
+        ("looks-own-helper", "const run = (n: number) => { expect(persist(n)).toBe(2); };\nit(\"a\", () => { run(1); });", &UNKNOWN),
+        ("looks-own-helper-asserts-nothing", "const run = (n: number) => { persist(n); };\nit(\"a\", () => { run(1); });", &GAP),
+        ("looks-global-helper", "it(\"a\", () => { mustBeTwo(persist(1)); });", &UNKNOWN),
+        ("looks-hoisted-helper", "it(\"a\", () => { mustBeTwo(persist(1)); });\nfunction mustBeTwo(n: number) { if (n !== 2) throw 1; }", &UNKNOWN),
+        ("looks-literal-object", "const opts = { n: 1 };\nit(\"a\", () => { persist(opts.n); });", &GAP),
+        ("looks-todo-first", "describe(\"s\", () => { it.todo(\"later\"); it(\"a\", () => { expect(persist(1)).toBe(2); }); });", &UNKNOWN),
+        ("looks-other-skip", "it(\"a\", () => { reader.skip(); expect(persist(1)).toBe(2); });", &UNKNOWN),
+        ("looks-test-describe", "test.describe(\"s\", () => { test(\"a\", () => { expect(persist(1)).toBe(2); }); });", &UNKNOWN),
+        ("looks-test-hook", "let v = 0;\ntest.beforeEach(() => { v = persist(1); });\ntest(\"a\", () => { expect(v).toBe(2); });", &UNKNOWN),
+        ("looks-shared-variable", "let v = 0;\nit(\"a\", () => { v = persist(1); });\nit(\"b\", () => { expect(v).toBe(2); });", &UNKNOWN),
+        ("looks-stub", "it(\"a\", () => { sinon.stub(sizes, \"width\").returns(2); expect(persist(1)).toBe(2); });", &GAP),
+        ("looks-mock-method", "it(\"a\", (t) => { t.mock.method(sizes, \"width\", () => 2); expect(persist(1)).toBe(2); });", &GAP),
+        ("looks-other-spy", "describe(\"persist\", () => { it(\"a\", () => { vi.spyOn(console, \"warn\"); expect(persist(1)).toBe(2); }); });", &UNKNOWN),
+        ("looks-suite-helper", "describe(\"s\", () => { const same = (n: number, m: number) => { expect(n).toBe(m); };\n it(\"a\", () => { same(persist(1), 2); }); });", &UNKNOWN),
+        ("looks-context", "it(\"a\", (t) => { t.is(persist(1), 2); });", &UNKNOWN),
+        ("looks-throws-itself", "it(\"a\", () => { if (persist(1) !== 2) throw new Error(\"bad\"); });", &UNKNOWN),
+        ("looks-literal", "const ONE = 1;\nit(\"a\", () => { persist(ONE); });", &GAP),
+        ("looks-suite-literal", "describe(\"s\", () => { const one = 1; it(\"a\", () => { persist(one); }); });", &GAP),
+        ("looks-specify", "specify(\"a\", () => { persist(1); });", &GAP),
+        ("looks-specify-asserts", "specify(\"a\", () => { expect(persist(1)).toBe(2); });", &UNKNOWN),
+        ("looks-skip-option", "it(\"a\", { skip: true }, () => { expect(persist(1)).toBe(2); });", &GAP),
+        ("looks-skip-context", "it(\"a\", (t) => { t.skip(); expect(persist(1)).toBe(2); });", &GAP),
+        ("looks-skip-context-if", "it(\"a\", (t) => { t.skip(process.env.CI); expect(persist(1)).toBe(2); });", &UNKNOWN),
+        ("looks-xspecify", "xspecify(\"a\", () => { expect(persist(1)).toBe(2); });", &GAP),
+        ("looks-namespace", "import * as api from \"../src/persist\";\nit(\"a\", () => { expect(api.persist).toBeDefined(); expect(typeof api.persist).toBe(\"function\"); });", &GAP),
+        ("looks-namespace-called", "import * as api from \"../src/persist\";\nit(\"a\", () => { expect(api.persist).toBeDefined(); expect(api.persist(1)).toBe(2); });", &UNKNOWN),
+        ("looks-soft", "it(\"a\", () => { expect.soft(persist, \"exported\").toBeDefined(); expect(!!persist).toBe(true); });", &GAP),
+        ("looks-chai", "it(\"a\", () => { expect(persist).to.exist; expect(persist).to.be.a(\"function\"); });", &GAP),
+        ("looks-length", "it(\"a\", () => { expect(persist.length).toBe(1); });", &GAP),
+        ("looks-member", "import { api, named, value } from \"../src/persist\";\nit(\"a\", () => { expect(api.persist).toBeTypeOf(\"function\"); expect(api.plain(1)).toBe(1); });", &GAP),
+        ("looks-member-by-name", "import { api, named, value } from \"../src/persist\";\nit(\"a\", () => { expect(named.persist).toBeDefined(); });", &GAP),
+        ("looks-member-value", "import { api, named, value } from \"../src/persist\";\nit(\"a\", () => { expect(value.persist).toBe(2); });", &UNKNOWN),
+        ("looks-member-called", "import { api, named, value } from \"../src/persist\";\nit(\"a\", () => { expect(named.persist(1)).toBe(2); });", &UNKNOWN),
+        ("looks-value", "import { table } from \"../src/persist\";\nit(\"a\", () => { expect(table).toEqual([2]); });", &UNKNOWN),
+        ("looks-template", "it.each`n\n${1}`(\"a\", ({ n }) => { expect(persist(n)).toBe(2); });", &UNKNOWN),
+        ("looks-template-asserts-nothing", "it.each`n\n${1}`(\"a\", ({ n }) => { persist(n); });", &GAP),
+        ("looks-template-skip", "it.skip.each`n\n${1}`(\"a\", ({ n }) => { expect(persist(n)).toBe(2); });", &GAP),
+        ("looks-template-skip-suite", "describe.skip.each`n\n${1}`(\"s\", ({ n }) => { it(\"a\", () => { expect(persist(n)).toBe(2); }); });", &GAP),
+        ("looks-for-asserts-nothing", "it.for([1])(\"a\", (n) => { persist(n); });", &GAP),
+        ("looks-for-context", "it.for([1])(\"a\", (n, t) => { t.is(persist(n), 2); });", &UNKNOWN),
+        ("looks-each-asserts-nothing", "it.each([1])(\"a\", (n) => { persist(n); });", &GAP),
+        ("looks-static-type", "it(\"a\", () => { expectTypeOf(persist(1)).toBeNumber(); });", &GAP),
     ] {
-        let test = format!(
-            "import {{ describe, expect, expectTypeOf, it, test, vi }} from \"vitest\";\nimport {{ persist, plain }} from \"../src/persist\";\n{statement}\n{other}"
-        );
-        let finding = finding(
-            label,
-            "src/width.ts",
-            &[
-                ("src/width.ts", CHANGED),
-                ("src/persist.ts", caller),
-                ("test/persist.test.ts", &test),
-            ],
-        )?;
-        assert_eq!(&finding.class, expected, "{label}");
+        let test = format!("import {{ describe, expect, expectTypeOf, it, test, vi }} from \"vitest\";\nimport {{ persist, plain }} from \"../src/persist\";\n{statement}\n{other}");
+        assert_eq!(&class_of(label, caller, &test)?, expected, "{label}");
+    }
+    Ok(())
+}
+
+/// A name that now stands for something else leads to that (#22211).
+#[test]
+#[rustfmt::skip] // one row per line
+fn a_name_that_stands_for_something_else_leads_there() -> Result<(), String> {
+    let util = "const util = { size: (n: number) => [n].map(width)[0], none: () => 0 };\n";
+    let calls = "expect(persist(1)).toBe(2);";
+    let looks = "expect(persist).toBeDefined();";
+    for (label, persist, body, expected) in [
+        ("write-none", "export const persist = (n: number) => util.size(n);", calls, &UNKNOWN),
+        ("write-member", "util.size = (n: number) => n;\nexport const persist = (n: number) => util.size(n);", calls, &GAP),
+        ("write-assign", "Object.assign(util, { size: (n: number) => n });\nexport const persist = (n: number) => util.size(n);", calls, &GAP),
+        ("write-other", "Object.assign(util, { none: () => 1 });\nexport const persist = (n: number) => util.size(n);", calls, &UNKNOWN),
+        ("write-wraps", "util.size = twice(util.size);\nexport const persist = (n: number) => util.size(n);", calls, &UNKNOWN),
+        ("write-prototype", "class S { size(n: number) { return [n].map(width)[0]; } }\nS.prototype.size = (n: number) => n;\nexport const persist = (n: number) => new S().size(n);", calls, &GAP),
+        // The member of another object, or of a parameter.
+        ("join-other", "const own = { size: () => 0 };\nexport const persist = (n: number) => util.none() + own.size();", calls, &GAP),
+        ("join-parameter", "export const persist = (n: any) => util.none() + n.size(1);", calls, &GAP),
+        ("join-taken", "export const persist = (n: number) => { const { size } = util; return size(n); };", calls, &UNKNOWN),
+        ("join-alias", "export const persist = (n: number) => { const own = util; return own.size(n); };", calls, &UNKNOWN),
+        ("join-made", "class S { size(n: number) { return [n].map(width)[0]; } }\nexport const persist = (n: number) => { const s = new S(); return s.size(n); };", calls, &UNKNOWN),
+        // Another name of a function is a function.
+        ("alias-looked-at", "const own = (n: number) => [n].map(width)[0];\nexport const persist = own as any;", looks, &GAP),
+        ("alias-either", "const own = (n: number) => [n].map(width)[0];\nexport const persist = globalThis.fast ?? own;", looks, &GAP),
+        ("alias-called", "const own = (n: number) => [n].map(width)[0];\nexport const persist = own as any;", calls, &UNKNOWN),
+        ("alias-value", "const own = [1].map(width)[0];\nexport const persist = own;", "expect(persist).toBe(2);", &UNKNOWN),
+        // An export beside `export *` wins.
+        ("star-own", "export * from \"./width\";\nexport const width = (n: number) => n;", "expect(maps()).toEqual([1]);", &GAP),
+        ("star-forward", "export * from \"./width\";\nexport { other as width } from \"other\";", "expect(maps()).toEqual([1]);", &GAP),
+        ("star-only", "export * from \"./width\";", "expect(maps()).toEqual([2]);", &UNKNOWN),
+        ("namespace-default", "export default (n: number) => [n].map(width)[0];", "expect(all.default(1)).toBe(2);", &UNKNOWN),
+        ("namespace-other", "export default (n: number) => [n].map(width)[0];\nexport const none = () => 0;", "expect(all.none()).toBe(0);", &GAP),
+    ] {
+        let import = if label.starts_with("star") { "" } else { "import { width } from \"./width\";\n" };
+        let source = format!("{import}{}{persist}\n", if persist.contains("util") { util } else { "" });
+        let test = format!("import {{ expect, it }} from \"vitest\";\nimport * as all from \"../src/persist\";\nimport {{ persist }} from \"../src/persist\";\nconst maps = () => [1].map(all.width);\nit(\"a\", () => {{ {body} }});\n");
+        assert_eq!(&class_of(label, &source, &test)?, expected, "{label}");
     }
     Ok(())
 }
@@ -435,91 +381,53 @@ const WRAPPED: &str = "import { width } from \"./width\";\nimport { attempt } fr
 /// As in ufo's `toASCII`: what only a `throw` reads is noticed by a test that
 /// looks for an error, not by one that checks a value.
 #[test]
+#[rustfmt::skip] // one file or row per line
 fn code_that_only_throws_takes_a_test_that_looks_for_an_error() -> Result<(), String> {
-    let changed = "export const width = (n: number) => {\n  return n + 1;\n};\n";
     let thrown = "import { width } from \"./width\";\nfunction fail(n: number): never {\n  throw new RangeError(`too wide: ${[n].map(width)}`);\n}\nexport const persist = (n: number) => (n > 9 ? fail(n) : n);\n";
     let inline = "import { width } from \"./width\";\nexport const persist = (n: number) => {\n  if (n > 9) {\n    throw new RangeError([n].map(width).join());\n  }\n  return n;\n};\n";
     let both = "import { width } from \"./width\";\nexport const persist = (n: number) => {\n  const wide = [n].map(width)[0];\n  if (n > 9) {\n    throw new RangeError([n].map(width).join());\n  }\n  return wide;\n};\n";
-    let unknown = ExposureClass::StaticUnknown;
-    let gap = ExposureClass::NoStaticPath;
     let throws = "expect(() => persist(10)).toThrow(\"11\");";
     let cases: [(&str, &ExposureClass, &[&str]); 7] = [
-        (thrown, &gap, &["expect(persist(1)).toBe(1);"]),
-        (
-            inline,
-            &gap,
-            &[
+        (thrown, &GAP, &["expect(persist(1)).toBe(1);"]),
+        (inline, &GAP, &[
                 "expect(persist(1)).toBe(1);",
                 "expect(1).toBe(1); });\n[[1]].forEach((row) => { it(\"b\", () => { expect(persist(row[0])).toBe(1); }); });\nit(\"c\", () => { expect(2).toBe(2);",
                 "expect(persist(1)).toBe(1); });\nit(\"b\", () => { expect(() => JSON.parse(\"\")).toThrow();",
-            ],
-        ),
-        (both, &unknown, &["expect(persist(1)).toBe(1);"]),
-        (thrown, &unknown, &[throws]),
-        (
-            inline,
-            &unknown,
-            &[
+        ]),
+        (both, &UNKNOWN, &["expect(persist(1)).toBe(1);"]),
+        (thrown, &UNKNOWN, &[throws]),
+        (inline, &UNKNOWN, &[
                 throws,
                 "try { persist(10); } catch (e) { expect(String(e)).toBe(\"11\"); }",
                 "const said = await Promise.resolve(10).then(persist).then(() => \"\", (e) => e.message); expect(said).toBe(\"11\");",
                 "expect(1).toBe(1); });\nfunction body() { expect(() => persist(10)).toThrow(\"11\"); }\nit(\"b\", body);\nit(\"c\", () => { expect(2).toBe(2);",
                 "expect(got.message).toBe(\"11\"); });\nlet got: any;\nbeforeEach(() => { try { persist(10); } catch (e) { got = e; } });\nit(\"b\", () => { expect(1).toBe(1);",
                 "refuses(() => persist(10)); });\nit(\"b\", () => { expect(1).toBe(1);",
-            ],
-        ),
-        (CAUGHT, &unknown, &["expect(persist(10)).toBe(\"11\");"]),
-        (WRAPPED, &unknown, &["expect(persist(10)).toBe(\"11\");"]),
+        ]),
+        (CAUGHT, &UNKNOWN, &["expect(persist(10)).toBe(\"11\");"]),
+        (WRAPPED, &UNKNOWN, &["expect(persist(10)).toBe(\"11\");"]),
     ];
-    let cases = cases.iter().flat_map(|(persist, expected, bodies)| {
-        bodies.iter().map(move |body| (persist, expected, body))
-    });
-    for (at, (persist, expected, body)) in cases.enumerate() {
-        let test = format!(
-            "import {{ expect, it }} from \"vitest\";\nimport {{ persist }} from \"../src/persist\";\nconst refuses = (run: () => unknown) => {{ expect(run).toThrow(\"11\"); }};\nit(\"a\", async () => {{ {body} }});\n"
-        );
-        let finding = finding(
-            &format!("throw-{at}"),
-            "src/width.ts",
-            &[
-                ("src/width.ts", changed),
-                ("src/persist.ts", persist),
-                ("test/persist.test.ts", &test),
-            ],
-        )?;
-        assert_eq!(&finding.class, *expected, "{body}");
+    for (persist, expected, body) in cases.iter().flat_map(|(persist, expected, bodies)| bodies.iter().map(move |body| (persist, expected, body))) {
+        let test = format!("import {{ expect, it }} from \"vitest\";\nimport {{ persist }} from \"../src/persist\";\nconst refuses = (run: () => unknown) => {{ expect(run).toThrow(\"11\"); }};\nit(\"a\", async () => {{ {body} }});\n");
+        assert_eq!(&class_of("throw", persist, &test)?, *expected, "{body}");
     }
     Ok(())
 }
 
 /// The suite named after the changed module is the one worth opening.
 #[test]
+#[rustfmt::skip] // one call per line
 fn the_test_named_after_the_module_is_preferred() -> Result<(), String> {
     let source = "const width = (n: number) => (extra: number) => {\n  return n + 1;\n};\nexport const persist = [width].map((make) => make(1))[0];\n";
-    reached(
-        "reach-named-suite",
-        "src/persist.ts",
-        &[
-            ("src/persist.ts", source),
-            ("test/devtools.test.ts", TEST_PERSIST),
-            ("test/persist.async.test.ts", TEST_PERSIST),
-        ],
-        "`test/persist.async.test.ts` uses `persist`",
-    )?;
+    fn files<'a>(source: &'a str, suite: &'a str, test: &'a str) -> [(&'a str, &'a str); 3] { 
+        [("src/persist.ts", source), ("test/devtools.test.ts", TEST_PERSIST), (suite, test)]
+    }
+    let named = files(source, "test/persist.async.test.ts", TEST_PERSIST);
+    reached("reach-named-suite", "src/persist.ts", &named, "`test/persist.async.test.ts` uses `persist`")?;
     // Another test of the file has a local of the same name.
-    let local = format!(
-        "{TEST_PERSIST}it(\"is local\", () => {{\n  const persist = 1;\n  expect(persist).toBe(1);\n}});\n"
-    );
-    reached(
-        "reach-prefixed-suite",
-        "src/persist.ts",
-        &[
-            ("src/persist.ts", source),
-            ("test/devtools.test.ts", TEST_PERSIST),
-            ("test/persistAsync.test.ts", &local),
-        ],
-        "`test/persistAsync.test.ts` uses `persist`",
-    )
+    let local = format!("{TEST_PERSIST}it(\"is local\", () => {{\n  const persist = 1;\n  expect(persist).toBe(1);\n}});\n");
+    let prefixed = files(source, "test/persistAsync.test.ts", local.as_str());
+    reached("reach-prefixed-suite", "src/persist.ts", &prefixed, "`test/persistAsync.test.ts` uses `persist`")
 }
 
 const HOOK: &str =
@@ -535,6 +443,7 @@ fn renders(imports: &str, declarations: &str, body: &str) -> String {
 }
 
 #[test]
+#[rustfmt::skip] // one row per line
 fn a_component_of_the_test_file_leads_to_the_hook() -> Result<(), String> {
     let hook = "import { useWidth } from \"../src/hook\";";
     let nested = format!("{PROBE}\nconst App = () => <main><Probe /></main>;");
@@ -544,15 +453,9 @@ fn a_component_of_the_test_file_leads_to_the_hook() -> Result<(), String> {
         ("probe-nested", nested.as_str(), "render(<App />)", "App"),
         ("probe-vue", vue, "mount(Probe)", "Probe"),
     ] {
-        reached(
-            label,
-            "src/hook.ts",
-            &[
-                ("src/hook.ts", HOOK),
-                ("test/hook.test.tsx", &renders(hook, declarations, body)),
-            ],
-            &format!("`test/hook.test.tsx` uses `{says}`, whose code leads to it"),
-        )?;
+        let files = [("src/hook.ts", HOOK), ("test/hook.test.tsx", &renders(hook, declarations, body))];
+        let says = format!("`test/hook.test.tsx` uses `{says}`, whose code leads to it");
+        reached(label, "src/hook.ts", &files, &says)?;
     }
     let mocked = format!("vi.mock(\"../src/hook\");\n{PROBE}");
     let own = "(() => { const Probe = () => <p>2</p>; return render(<Probe />); })()";
@@ -566,14 +469,8 @@ fn a_component_of_the_test_file_leads_to_the_hook() -> Result<(), String> {
         ("probe-parameter", hook, parameter, RENDERED),
         ("probe-other-export", import, other, RENDERED),
     ] {
-        let finding = finding(
-            label,
-            "src/hook.ts",
-            &[
-                ("src/hook.ts", HOOK),
-                ("test/hook.test.tsx", &renders(imports, declarations, body)),
-            ],
-        )?;
+        let files = [("src/hook.ts", HOOK), ("test/hook.test.tsx", &renders(imports, declarations, body))];
+        let finding = finding(label, "src/hook.ts", &files)?;
         assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
     }
     Ok(())

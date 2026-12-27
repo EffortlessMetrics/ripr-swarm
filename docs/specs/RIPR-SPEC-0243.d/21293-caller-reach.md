@@ -17,12 +17,16 @@ setup()`), or from a parameter or loop variable where the test or the code
 around the tests names the class. The same name on another object, as in
 `repo.save` or `new Map().get`, does not count, nor on what a method of the made
 value returns; what a method of the class or object itself returns does
-(`S.create().save()`). All that a `setup()` returns counts as made from the
-class. A declaration of the test file itself, such as `function Probe() {
-useLabel("a") }`, counts when the file's tests use it, also for the changed
-function's own name; the finding then names it. When only a default export as a
-whole leads to the function, as with `export default create(deps)`, the test
-file has to use that export itself, as in `lib(1)` or `mount(Lib)`:
+(`S.create().save()`). Code on the way is read the same, but there no parameter
+counts. A member that its module writes again at top level (`util.f = g`,
+`S.prototype.f = g`, `Object.assign(util, { f: g })`) leads where `g` does. An
+export beside `export *` hides the same name behind it. Another name of a
+function (`const f = g as T`) is one too. All that a `setup()` returns counts as
+made from the class. A declaration of the test file itself, such as `function
+Probe() { useLabel("a") }`, counts when the file's tests use it, also for the
+changed function's own name; the finding then names it. When only a default
+export as a whole leads to the function, as with `export default create(deps)`,
+the test file has to use that export itself, as in `lib(1)` or `mount(Lib)`:
 `lib.parse()` runs one member, and which member leads to the function is not
 known. Nearly every test of a package uses its entry, so a use of the entry's
 whole default export does not count for a function behind a further module:
@@ -62,16 +66,17 @@ whichever member the test calls, a class whose member under a computed name, as
 inherited method calls, or that a test body declares.
 
 Some code is not followed, and its function keeps `no_static_path`: a member
-picked by a computed name (`formatters[kind]`), an object used whole (`{ ...base
-}`), what a module assigns to `module.exports` or `exports`, a method that React
-calls on a component class, a method that only a constructor, a field, a static
-block or `super.save()` in another method calls, a dynamic `import()`, a
-statement of a source module that declares nothing (`app.get("/", ..)`), a
-`require` inside a hook, a namespace, an object that a source module makes from
-the class (`export const s = new S()`), one from a helper file of the tests, a
-function of the test file that wraps `s.save(n)`, and a second way to the
-function beside one that the test mocks. The walk ignores conditions and
-argument values, so it says only that the code leads there. The rule relates no
-test, credits no oracle and offers no repair. A method, a function no tested
-declaration leads to, and a walk past 4,000 declarations, 1,500 modules or
-200,000 declarations for all changed functions of a run keep `no_static_path`.
+picked by a computed name (`formatters[kind]`), one taken from a parameter
+(`[s].map((it) => it.save())`), an object used whole (`{ ...base }`), what a
+module assigns to `module.exports` or `exports`, a method that React calls on a
+component class, a method that only a constructor, a field, a static block or
+`super.save()` in another method calls, a dynamic `import()`, a statement of a
+source module that declares nothing (`app.get("/", ..)`), a `require` inside a
+hook, a namespace, an object that a source module makes from the class (`export
+const s = new S()`), one from a helper file of the tests, a function of the test
+file that wraps `s.save(n)`, and a second way to the function beside one that
+the test mocks. The walk ignores conditions and argument values, so it says only
+that the code leads there. The rule relates no test, credits no oracle and
+offers no repair. A method, a function no tested declaration leads to, and a
+walk past 4,000 declarations, 1,500 modules or 200,000 declarations for all
+changed functions of a run keep `no_static_path`.

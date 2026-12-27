@@ -681,7 +681,11 @@ impl<'a> CallerReachIndex<'a> {
                 Link::Forward(_) => Some(place.name.clone()),
                 // Among the named ones.
                 Link::Import(_) if place.name == DEFAULT && default_import => continue,
-                Link::Import(_) if place.name == DEFAULT => place.member.clone(),
+                // `lib.default()` of `import * as lib`.
+                Link::Import(_) if place.name == DEFAULT => place.member.clone().or_else(|| {
+                    let named = importer.module.names_member(DEFAULT);
+                    named.then(|| DEFAULT.to_string())
+                }),
                 // `core.util.width`: the file has to name `width` too.
                 Link::Import(_)
                     if place
@@ -725,7 +729,13 @@ impl<'a> CallerReachIndex<'a> {
         };
         let import = match *link {
             Link::Star => {
-                users.push(exported(&place.name, &member));
+                // `export { a } from "./other"` beside it wins.
+                let mut named = module.exports.iter().map(|(name, _)| name);
+                if !named.any(|name| *name == place.name)
+                    && !module.forwards.iter().any(|(name, ..)| *name == place.name)
+                {
+                    users.push(exported(&place.name, &member));
+                }
                 return;
             }
             Link::Forward(at) => {
@@ -832,7 +842,14 @@ fn declarations_using(
     member: Option<&str>,
     used: &Place,
 ) -> Vec<User> {
-    let uses = |uses: &Uses| uses.has(locals, member, used.function);
+    let made = match member {
+        Some(_) => module.made_from(locals, false),
+        None => BTreeSet::new(),
+    };
+    let uses = |uses: &Uses| {
+        uses.has(locals, used.function)
+            && member.is_none_or(|it| uses.takes(it, locals, &made, used.function, false))
+    };
     // A handler on the way may turn the error into a value.
     let thrown = |declared: &Declared, uses: &Uses| {
         let live = |local: &String| uses.names.get(local).is_some_and(|name| name.live);
@@ -992,26 +1009,17 @@ impl ModuleNames {
     /// other than `locals`, or one of them that this file declares and that
     /// says so.
     fn tests_use(&self, locals: &[String], member: Option<&str>, place: &Place) -> bool {
-        let names = |uses: &Uses| uses.has(locals, None, place.function);
+        let names = |uses: &Uses| uses.has(locals, place.function);
         let around = names(&self.loose);
         let made = match member {
             Some(_) => self.made_from(locals, around),
             None => BTreeSet::new(),
         };
         let has = |uses: &Uses| {
-            let Some(member) = member else {
-                return names(uses);
-            };
-            uses.takes.get(member).into_iter().flatten().any(|take| {
-                let is_local = |name: &String| locals.contains(name);
-                (take.run || !place.function)
-                    && (is_local(&take.root)
-                        // `module.get(Service)` takes no `get` of the service.
-                        || !take.given.iter().any(is_local)
-                            && (!take.result && made.contains(take.root.as_str())
-                                || take.via.iter().any(is_local)
-                                || take.root == UNKNOWN && (around || names(uses))))
-            })
+            member.map_or_else(
+                || names(uses),
+                |it| uses.takes(it, locals, &made, place.function, around || names(uses)),
+            )
         };
         has(&self.loose)
             || self.loose.tests.iter().any(|test| {
@@ -1124,7 +1132,56 @@ impl ModuleNames {
                     self.declare(declaration);
                     return;
                 }
+                if let Statement::ExpressionStatement(statement) = statement {
+                    self.write(&statement.expression);
+                }
                 self.loose.visit_statement(statement);
+            }
+        }
+    }
+
+    /// `util.width = f` and `Object.assign(util, { width: f })`: the member
+    /// is `f` from now on, unless `f` calls the one before it.
+    fn write(&mut self, written: &Expression<'_>) {
+        match written {
+            Expression::AssignmentExpression(it) if it.operator.is_assign() => {
+                if let Some(target) = it.left.as_member_expression()
+                    && let Some(member) = target.static_property_name()
+                    && let Some((name, of)) = looked(target.object())
+                    && (of.is_empty() || of == ["prototype"])
+                {
+                    self.replace(name, member, &it.right);
+                }
+            }
+            Expression::CallExpression(call) => {
+                if let Some((names, _)) = callee_chain(&call.callee)
+                    && names == ["assign", "Object"]
+                    && let [Argument::Identifier(name), Argument::ObjectExpression(from)] =
+                        call.arguments.as_slice()
+                {
+                    for property in &from.properties {
+                        if let ObjectPropertyKind::ObjectProperty(property) = property
+                            && let Some(member) = property.key.static_name()
+                        {
+                            self.replace(name.name.as_str(), &member, &property.value);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn replace(&mut self, name: &str, member: &str, value: &Expression<'_>) {
+        for declared in self.declarations.iter_mut().filter(|it| it.name == name) {
+            let uses = uses_of(|uses| uses.visit_expression(value));
+            if let Some((_, old)) = declared.members.iter_mut().find(|(key, _)| key == member)
+                && !uses.properties.contains_key(member)
+            {
+                *old = uses;
+                let kind = function_kind(value).map(|kind| (member.to_string(), kind));
+                declared.functions.remove(member);
+                declared.functions.extend(kind);
             }
         }
     }
@@ -1153,7 +1210,7 @@ impl ModuleNames {
                                     .iter_mut()
                                     .rfind(|it| *it.name == *local.name)
                             {
-                                declared.uses.property(&key, true);
+                                declared.uses.take(&key, root_of(init), true);
                                 declared.functions.insert(String::new(), false);
                             }
                         }
@@ -1198,10 +1255,8 @@ fn declared_value(name: String, value: &Expression<'_>) -> Declared {
                 && property.kind == PropertyKind::Init
                 && let Some(key) = property.key.static_name()
             {
-                let value = property.value.get_inner_expression();
-                if is_function(value) || matches!(value, Expression::Identifier(_)) {
-                    functions.insert(key.to_string(), is_function(value));
-                }
+                let kind = function_kind(&property.value);
+                functions.extend(kind.map(|kind| (key.to_string(), kind)));
             }
             let uses = uses_of(|uses| uses.visit_object_property_kind(property));
             let key = match property {
@@ -1229,12 +1284,31 @@ fn declared_value(name: String, value: &Expression<'_>) -> Declared {
         name,
         uses: uses_of(|uses| uses.visit_expression(value)),
         function: is_function(value),
+        functions: (function_kind(value).into_iter())
+            .map(|kind| (String::new(), kind))
+            .collect(),
         throws: match value {
             Expression::ArrowFunctionExpression(arrow) => only_throws(Some(&arrow.body)),
             Expression::FunctionExpression(function) => only_throws(function.body.as_deref()),
             _ => false,
         },
         ..Declared::default()
+    }
+}
+
+/// Whether `value` is a function itself, or only when what it names is one.
+fn function_kind(value: &Expression<'_>) -> Option<bool> {
+    match value.get_inner_expression() {
+        value if is_function(value) => Some(true),
+        Expression::ConditionalExpression(either) => {
+            function_kind(&either.consequent).or(function_kind(&either.alternate))
+        }
+        Expression::LogicalExpression(either) => {
+            function_kind(&either.left).or(function_kind(&either.right))
+        }
+        // `typeof f` is a word.
+        Expression::UnaryExpression(_) => None,
+        value => looked(value).map(|_| false),
     }
 }
 
@@ -1570,18 +1644,35 @@ impl Uses {
         true
     }
 
-    /// Whether one of `locals` is used, and `member` of something.
-    /// A `function` has to be called or handed on.
-    fn has(&self, locals: &[String], member: Option<&str>, function: bool) -> bool {
-        let named = |local: &String| {
+    /// Whether one of `locals` is used. A `function` has to be called or
+    /// handed on.
+    fn has(&self, locals: &[String], function: bool) -> bool {
+        locals.iter().any(|local| {
             let used = self.names.get(local);
             used.is_some_and(|used| used.run || !function)
-        };
-        locals.iter().any(named)
-            && member.is_none_or(|member| {
-                let read = self.properties.get(member);
-                read.is_some_and(|run| *run || !function)
-            })
+        })
+    }
+
+    /// Whether `member` is taken from one of `locals`, from what is `made` of
+    /// one, or, with `unknown`, from a parameter.
+    fn takes(
+        &self,
+        member: &str,
+        locals: &[String],
+        made: &BTreeSet<&str>,
+        function: bool,
+        unknown: bool,
+    ) -> bool {
+        self.takes.get(member).into_iter().flatten().any(|take| {
+            let is_local = |name: &String| locals.contains(name);
+            (take.run || !function)
+                && (is_local(&take.root)
+                    // `module.get(Service)` takes no `get` of the service.
+                    || !take.given.iter().any(is_local)
+                        && (!take.result && made.contains(take.root.as_str())
+                            || take.via.iter().any(is_local)
+                            || take.root == UNKNOWN && unknown))
+        })
     }
 }
 
