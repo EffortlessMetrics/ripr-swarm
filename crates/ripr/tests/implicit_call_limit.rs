@@ -877,10 +877,10 @@ fn a_returned_iterator_in_a_test_that_may_not_run_stays_a_gap() -> Result<(), St
     }
     // The same for the whole file, however the attribute is laid out.
     for (attribute, expected) in [
-        ("#![allow(dead_code)]", true),
+        ("#![deny(unsafe_code)]", true),
         ("#![cfg(feature = \"slow\")]", false),
         (
-            "#![allow(dead_code)] #![cfg(\n    feature = \"slow\"\n)] // not cfg(test)",
+            "#![deny(unsafe_code)] #![cfg(\n    feature = \"slow\"\n)] // not cfg(test)",
             false,
         ),
     ] {
