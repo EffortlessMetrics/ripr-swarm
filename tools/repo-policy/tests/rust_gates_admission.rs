@@ -88,8 +88,60 @@ fn admitted_subject_is_verified_before_any_proof_step() -> TestResult {
     Ok(())
 }
 
+/// The steps of one job of the reusable workflow.
+fn job<'a>(name: &str) -> TestResult<&'a str> {
+    let (_, tail) = WORKFLOW
+        .split_once(&format!("\n  {name}:\n"))
+        .ok_or("job exists")?;
+    let end = tail
+        .match_indices("\n  ")
+        .find(|(at, _)| !tail[at + 3..].starts_with([' ', '#', '\n']))
+        .map_or(tail.len(), |(at, _)| at);
+    Ok(&tail[..end])
+}
+
+fn admitted_step(job: &str) -> TestResult<&str> {
+    let (_, tail) = job
+        .split_once("      - name: Verify admitted integration before proof\n")
+        .ok_or("verification step exists")?;
+    let (step, _) = tail
+        .split_once("          esac\n")
+        .ok_or("step terminator")?;
+    Ok(step)
+}
+
 #[test]
-fn pr_evidence_and_summary_prefer_admitted_identities() {
+fn both_jobs_verify_the_same_admitted_subject_before_any_build() -> TestResult {
+    // #20606: PR evidence runs in its own job and reads its own `admitted`
+    // outputs, so the binding must be the same text in both jobs.
+    let (gates, evidence) = (job("rust-gates")?, job("pr-evidence")?);
+    assert_eq!(admitted_step(gates)?, admitted_step(evidence)?);
+    for body in [gates, evidence] {
+        let verify = body
+            .find("- name: Verify admitted integration before proof")
+            .ok_or("verification step exists")?;
+        let before = &body[..verify];
+        assert_eq!(
+            before
+                .matches("ref: ${{ inputs.subject-sha || github.sha }}")
+                .count(),
+            1
+        );
+        assert!(!before.contains("run:"), "nothing runs before the binding");
+    }
+    Ok(())
+}
+
+#[test]
+fn pr_evidence_and_summary_prefer_admitted_identities() -> TestResult {
+    let evidence = job("pr-evidence")?;
+    assert!(evidence.contains(
+        "BASE_SHA: ${{ steps.admitted.outputs.base || github.event.pull_request.base.sha"
+    ));
+    assert!(evidence.contains(
+        "HEAD_SHA: ${{ steps.admitted.outputs.head || github.event.pull_request.head.sha"
+    ));
+    assert!(!job("rust-gates")?.contains("steps.pr_evidence"));
     assert!(WORKFLOW.contains(
         "BASE_SHA: ${{ steps.admitted.outputs.base || github.event.pull_request.base.sha"
     ));
@@ -97,6 +149,7 @@ fn pr_evidence_and_summary_prefer_admitted_identities() {
         "HEAD_SHA: ${{ steps.admitted.outputs.head || github.event.pull_request.head.sha"
     ));
     assert!(WORKFLOW.contains("INTEGRATION_TREE: ${{ steps.admitted.outputs.tree }}"));
+    Ok(())
 }
 
 #[test]
