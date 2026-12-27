@@ -6,7 +6,7 @@
 //! `static_unknown` under `rust_implicit_call_unresolved`. Each control below
 //! changes one thing about the shape and keeps the gap.
 
-use ripr::domain::RelationReason;
+use ripr::domain::{ProbeFamily, RelationReason};
 use ripr::{CheckInput, ExposureClass, Finding, Mode, OutputFormat, check_workspace};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -647,5 +647,265 @@ mod tests {
             ));
         }
     }
+    Ok(())
+}
+
+/// #22116: a countdown that `Clock::ticks` returns. The changed line is
+/// `NEXT_BACK` in its `DoubleEndedIterator`; no test names `Ticks`.
+const RETURNED: &str = "\
+pub struct Ticks { from: u32, to: u32 }
+impl Iterator for Ticks {
+    type Item = u32;
+    fn next(&mut self) -> Option<u32> {
+        if self.from >= self.to { return None; }
+        self.from += 1;
+        Some(self.from)
+    }
+}
+impl DoubleEndedIterator for Ticks {
+    fn next_back(&mut self) -> Option<u32> {
+        if self.from >= self.to { return None; }
+        self.to -= 1;
+        Some(self.to + 1)
+    }
+}
+impl ExactSizeIterator for Ticks {
+    fn len(&self) -> usize { (self.to - self.from) as usize }
+}
+pub struct Clock { hours: u32 }
+impl Clock {
+    pub fn new(hours: u32) -> Self { Clock { hours } }
+    pub fn ticks(&self) -> Ticks { Ticks { from: 0, to: self.hours } }
+    pub fn try_ticks(&self) -> Result<Ticks, String> { Ok(self.ticks()) }
+    pub fn day() -> Ticks { Ticks { from: 0, to: 24 } }
+}
+pub fn last_item(items: Ticks) -> Option<u32> {
+    let all: Vec<u32> = items.collect();
+    all.into_iter().rev().next()
+}
+pub fn from_back(mut items: Ticks) -> Option<u32> { items.next_back() }
+pub fn once(to: u32) -> Ticks { Ticks { from: 0, to } }
+pub trait Pick: Iterator<Item = u32> + Sized {
+    fn upto(self, to: u32) -> Ticks { once(to) }
+    fn repeat(self, times: u32) -> Ticks { once(times) }
+    fn range(self, bounds: std::ops::RangeFrom<u32>) -> Ticks { once(bounds.start) }
+}
+impl<I: Iterator<Item = u32>> Pick for I {}
+pub fn fixed() -> Vec<u32> { vec![1, 2] }
+pub mod short { pub use crate::fixed as noon; }
+pub fn noon() -> Ticks { once(12) }
+pub struct Shelf<T>(pub T);
+impl Shelf<u8> { pub fn items(&self) -> std::ops::Range<u32> { 0..2 } }
+impl Shelf<u16> { pub fn items(&self) -> Ticks { once(2) } }
+pub fn late<T>(_run: T) {}
+pub struct Other;
+impl Other {
+    pub fn ticks(&self) -> std::ops::Range<u32> { 0..2 }
+}
+";
+
+fn returned_value_findings(body: &str) -> Result<Vec<Finding>, String> {
+    let lib = format!(
+        "{RETURNED}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn uses_it() {{\n        {body}\n    }}\n}}\n"
+    );
+    findings_on(
+        &lib,
+        &diff(14, "        Some(self.to)", "        Some(self.to + 1)"),
+        14,
+    )
+}
+
+#[test]
+fn a_returned_iterator_used_from_the_back_is_not_a_gap() -> Result<(), String> {
+    for body in [
+        "assert_eq!(Clock::new(2).ticks().rev().collect::<Vec<_>>(), [2, 1]);",
+        "let clock = Clock::new(3);\n        let back: Vec<u32> = clock.ticks().take(2).rev().collect();\n        assert_eq!(back, [2, 1]);",
+        "assert_eq!(from_back(once(2)), Some(2));",
+        "assert_eq!(Clock::new(2).try_ticks().unwrap().rev().next(), Some(2));",
+        "assert_eq!([7_u32].into_iter().upto(2).rev().next(), Some(2));",
+        "for to in [1, 2] {\n            assert_eq!(once(to).rev().next(), Some(to));\n        }",
+        "assert_eq!(Clock::day().rev().next(), Some(24));",
+        "assert_eq!(\n            once(4).take(3).rev().count(),\n            3\n        );",
+        "let mut seen = Vec::new();\n        for tick in once(2).rev() {\n            seen.push(tick);\n        }\n        assert_eq!(seen, [2, 1]);",
+    ] {
+        for finding in returned_value_findings(body)? {
+            assert_eq!(finding.class, ExposureClass::StaticUnknown, "{body}");
+            assert_eq!(
+                finding.static_limit_kind.map(|kind| kind.as_str()),
+                Some(LIMIT),
+                "{body}: {finding:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_returned_iterator_not_used_that_way_stays_a_gap() -> Result<(), String> {
+    for body in [
+        // Only `next` runs.
+        "assert_eq!(Clock::new(2).ticks().collect::<Vec<_>>(), [1, 2]);",
+        // The reversed iterator is another one.
+        "assert_eq!(Clock::new(2).ticks().count(), 2);\n        assert_eq!((0..2).rev().next(), Some(1));",
+        // `rev` is called on a collected item, not on the iterator.
+        "let all: Vec<u32> = Clock::new(2).ticks().collect();\n        assert_eq!(all.iter().rev().next(), Some(&2));",
+        // Another type's method of the same name.
+        "assert_eq!(Other.ticks().rev().next(), Some(1));",
+        // No exact assertion follows.
+        "assert_eq!(1 + 1, 2);\n        let _ = Clock::new(2).ticks().rev().next();",
+        // Reversed twice, and reversed but never drawn.
+        "assert_eq!(Clock::new(2).ticks().rev().rev().next(), Some(1));",
+        "let _back = Clock::new(2).ticks().rev();\n        assert_eq!(1 + 1, 2);",
+        "assert_eq!(Clock::new(2).ticks().take(0_usize).rev().next(), None);",
+        // Nothing is taken, or another iterator answers first.
+        "assert_eq!(Clock::new(2).ticks().take(0).rev().next(), None);",
+        "assert_eq!(Clock::new(2).ticks().chain([9]).rev().next(), Some(9));",
+        "assert_eq!([9].into_iter().chain(Clock::new(2).ticks()).next(), Some(9));",
+        // The code around the call may keep it from running.
+        "if std::env::var(\"SLOW\").is_err() { return; }\n        assert_eq!(once(2).rev().next(), Some(2));",
+        "let table: Vec<u32> = Vec::new();\n        for to in table {\n            assert_eq!(once(to).rev().next(), None);\n        }\n        assert_eq!(1 + 1, 2);",
+        "let Some(_one) = Some(1) else {\n            assert_eq!(once(2).rev().next(), None);\n            return;\n        };\n        assert_eq!(1 + 1, 2);",
+        "macro_rules! skipped { ($($all:tt)*) => {} }\n        skipped!(once(2).rev().next());\n        assert_eq!(1 + 1, 2);",
+        "let on = std::env::var(\"SLOW\").is_ok();\n        assert_eq!(on && once(2).rev().count() == 2, false);",
+        "let mut table = vec![1];\n        table.clear();\n        for to in table {\n            assert_eq!(once(to).rev().next(), None);\n        }\n        assert_eq!(1 + 1, 2);",
+        "if cfg!(windows) { assert_eq!(once(2).rev().next(), Some(2)); }\n        assert_eq!(1 + 1, 2);",
+        "assert_eq!(None::<u32>.map(|to| once(to).rev().count()), None);",
+        "late(|| once(2).rev().count());\n        assert_eq!(1 + 1, 2);",
+        "let _future = async { once(2).rev().next() };\n        assert_eq!(1 + 1, 2);",
+        "assert_eq!(vec![1_u32].repeat(2).into_iter().rev().next(), Some(1));",
+        // The helper reverses something else.
+        "fn unused() {}\n        assert_eq!(last_item(Clock::new(2).ticks()), Some(2));",
+        // `once` is the standard one.
+        "assert_eq!(std::iter::once(7).rev().next(), Some(7));",
+        // A closure nobody calls.
+        "assert_eq!(Some(3).unwrap_or_else(|| Clock::new(2).ticks().rev().count()), 3);",
+        "fn unused() -> usize { Clock::new(2).ticks().rev().count() }\n        assert_eq!(1 + 1, 2);",
+        "#[cfg(any())]\n        let _off = Clock::new(2).ticks().rev().count();\n        assert_eq!(1 + 1, 2);",
+        // The standard `range`, a renamed function, and the other `items`.
+        "let set = std::collections::BTreeSet::from([1, 2]);\n        assert_eq!(set.range(2..).rev().next(), Some(&2));",
+        "use super::short::noon;\n        assert_eq!(noon().into_iter().rev().next(), Some(2));",
+        "let shelf = Shelf(1_u8);\n        assert_eq!(shelf.items().rev().next(), Some(1));",
+        "let _late = || Clock::new(2).ticks().rev().next();\n        assert_eq!(1 + 1, 2);",
+    ] {
+        let findings = returned_value_findings(body)?;
+        assert!(findings.iter().any(is_gap), "{body}: {findings:?}");
+    }
+    Ok(())
+}
+
+/// A guard `Pool::lock` returns; the changed line is in its `drop`.
+fn guard_findings(body: &str) -> Result<Vec<Finding>, String> {
+    let lib = format!(
+        "use std::cell::Cell;\npub struct Held<'a> {{ count: &'a Cell<u32> }}\nimpl Drop for Held<'_> {{\n    fn drop(&mut self) {{\n        self.count.set(self.count.get() - 1);\n    }}\n}}\npub fn give_away(held: Held<'_>) {{ std::mem::forget(held) }}\nimpl Held<'_> {{ pub fn defuse(self) {{ std::mem::forget(self) }} pub fn after<F: Fn()>(self, run: F) {{ run(); std::mem::forget(self) }} }}\nimpl From<Held<'_>> for u32 {{ fn from(held: Held<'_>) -> u32 {{ give_away(held); 1 }} }}\npub struct Shelved<'a> {{ held: Held<'a> }}\nimpl Shelved<'_> {{ pub fn keep(self) {{ std::mem::forget(self.held) }} }}\npub struct Pool {{ pub count: Cell<u32> }}\nimpl Pool {{\n    pub fn new() -> Self {{ Pool {{ count: Cell::new(0) }} }}\n    pub fn lock(&self) -> Held<'_> {{ self.count.set(self.count.get() + 1); Held {{ count: &self.count }} }}\n}}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn holds() {{\n        let pool = Pool::new();\n        {body}\n    }}\n}}\n"
+    );
+    findings_on(
+        &lib,
+        &diff(
+            5,
+            "        self.count.set(self.count.get());",
+            "        self.count.set(self.count.get() - 1);",
+        ),
+        5,
+    )
+}
+
+#[test]
+fn a_returned_guard_is_dropped_unless_the_test_keeps_it() -> Result<(), String> {
+    for body in [
+        "{ let _held = pool.lock(); }\n        assert_eq!(pool.count.get(), 0);",
+        "let held = pool.lock();\n        drop(held);\n        assert_eq!(pool.count.get(), 0);",
+        "let _ = pool.lock();\n        assert_eq!(pool.count.get(), 0);",
+    ] {
+        for finding in guard_findings(body)? {
+            assert_eq!(
+                finding.class,
+                ExposureClass::StaticUnknown,
+                "{body}: {finding:?}"
+            );
+        }
+    }
+    for body in [
+        // Nothing is checked after the drop.
+        "let _held = pool.lock();\n        assert_eq!(pool.count.get(), 1);",
+        "pool.lock().defuse();\n        assert_eq!(pool.count.get(), 1);",
+        "pool.lock().after(|| {});\n        assert_eq!(pool.count.get(), 1);",
+        "let one: u32 = pool.lock().into();\n        assert_eq!(one, 1);",
+        "let held = pool.lock();\n        held.defuse();\n        let held = pool.lock();\n        held.defuse();\n        assert_eq!(pool.count.get(), 2);",
+        "Shelved { held: pool.lock() }.keep();\n        assert_eq!(pool.count.get(), 1);",
+        "let (held, one) = (pool.lock(), 1);\n        held.defuse();\n        assert_eq!(pool.count.get(), one);",
+        "match pool.lock() { held => held.defuse() }\n        assert_eq!(pool.count.get(), 1);",
+        "give_away(pool.lock());\n        assert_eq!(pool.count.get(), 1);",
+        "std::mem::forget(Some(pool.lock()));\n        assert_eq!(pool.count.get(), 1);",
+    ] {
+        let findings = guard_findings(body)?;
+        assert!(findings.iter().any(is_gap), "{body}: {findings:?}");
+    }
+    Ok(())
+}
+
+/// #22116: what the impl itself says keeps the gap: a second impl for other
+/// type arguments, an own `fold` that runs instead of `next`, a feature that
+/// may be off, a type declared twice, and a changed comparison.
+#[test]
+fn a_returned_iterator_whose_impl_may_not_run_stays_a_gap() -> Result<(), String> {
+    const SUM: &str = ".sum::<u32>(), 3";
+    const SKIP: &str = ".skip(1).find(|left| *left == 1), Some(1)";
+    let source = |attribute: &str, extra: &str, line: &str, uses: &str| {
+        format!(
+            "pub struct Steps {{ left: u32 }}\n{attribute}\nimpl Iterator for Steps {{\n    type Item = u32;\n    fn next(&mut self) -> Option<u32> {{\n        {line}\n    }}\n{extra}\npub fn steps() -> Steps {{ Steps {{ left: 2 }} }}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn sums() {{ assert_eq!(steps(){uses}); }}\n}}\n"
+        )
+    };
+    let value = "self.left = self.left.checked_sub(1)?; Some(self.left + 1)";
+    let old_value = "        self.left = self.left.checked_sub(1)?; Some(self.left)";
+    let compared = "if self.left > 0 { self.left -= 1; Some(self.left + 1) } else { None }";
+    let old_compared =
+        "        if self.left > 1 { self.left -= 1; Some(self.left + 1) } else { None }";
+    let withheld = |findings: &[Finding]| {
+        findings
+            .iter()
+            .any(|finding| finding.static_limit_kind.map(|kind| kind.as_str()) == Some(LIMIT))
+    };
+    let read = |attribute: &str, extra: &str, line: &str, old: &str, uses: &str| {
+        findings_on(
+            &source(attribute, extra, line, uses),
+            &diff(6, old, &format!("        {line}")),
+            6,
+        )
+    };
+    for uses in [SUM, SKIP] {
+        let plain = read("", "}", value, old_value, uses)?;
+        assert!(withheld(&plain), "premise: {uses} is withheld: {plain:?}");
+    }
+    for (attribute, extra, uses) in [
+        ("#[cfg(feature = \"extra\")]", "}", SUM),
+        ("#[cfg(feature = \"test-util\")]", "}", SUM),
+        (
+            "",
+            "    fn fold<B, F: FnMut(B, u32) -> B>(self, init: B, _f: F) -> B { init }\n}",
+            SUM,
+        ),
+        (
+            "",
+            "    fn nth(&mut self, _n: usize) -> Option<u32> { Some(1) }\n}",
+            SKIP,
+        ),
+        ("", "}\nmod other { pub struct Steps; }", SUM),
+        (
+            "",
+            "}\nmod other { impl Iterator for super::Steps { fn next(&mut self) -> Option<u32> { None } } }",
+            SUM,
+        ),
+    ] {
+        let findings = read(attribute, extra, value, old_value, uses)?;
+        assert!(!withheld(&findings), "{attribute}{extra}: {findings:?}");
+    }
+    let findings = read("", "}", compared, old_compared, SUM)?;
+    assert!(
+        findings
+            .iter()
+            .filter(|finding| finding.probe.family == ProbeFamily::Predicate)
+            .all(is_gap),
+        "{findings:?}"
+    );
     Ok(())
 }

@@ -171,7 +171,10 @@ pub(in crate::analysis) fn related_tests_reach_owner_indirectly(
 
 /// The positions in `index.tests()` of the tests [`may_be_judged`] admits whose
 /// raw body spells `name`, read once per index and name.
-fn asserting_tests_spelling(name: &str, index: &RustIndex) -> std::sync::Arc<Vec<usize>> {
+pub(super) fn asserting_tests_spelling(
+    name: &str,
+    index: &RustIndex,
+) -> std::sync::Arc<Vec<usize>> {
     index
         .call_identity_memos
         .asserting_tests_spelling

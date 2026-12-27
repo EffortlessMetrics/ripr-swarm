@@ -848,6 +848,60 @@ cannot tell twin impls apart from a dyn call, so the rule trades that one
 advisory for removing three false actionable claims. The finding names at most
 three judged tests.
 
+#### Values a function returns (#22116)
+
+A test rarely names an iterator or guard type. `start.iter_days().rev()` runs
+`Days::next_back`, and `{ let _held = pool.lock(); }` runs `Held::drop`, but
+`Days` and `Held` appear only in the declared return types. For an owner in an
+impl of `Iterator`, `DoubleEndedIterator`, `ExactSizeIterator` or `Drop`,
+`implicit_call::returned_value` therefore accepts a test that never names the
+type when all of these are read from syntax:
+
+- a call in the test runs a workspace function declared to return the impl's
+  type, or an `Option` or `Result` of it that the test unwraps. The function is
+  an inherent or trait method whose receiver is typed from a constructor, a
+  literal or an annotated local; an associated function (`Clock::day()`); a
+  free function; or a method of a trait that extends `Iterator`. Every
+  workspace function the call could mean must return the type;
+- the value, followed through the test's own `let`, the standard lazy adapters
+  and up to two helper calls (fewer when it passes through many `let`s), is used in a way that may run the owner: a draw
+  from the back for `next_back`, a `skip` for `nth`, `.size_hint()` (or
+  `.len()` when the type has no `len` of its own) for `size_hint`. For `drop`,
+  every use must be a plain `let`, a statement, a method call, a field read or
+  a `for`, and none may move the value into a function other than `drop`, into
+  a method that takes `self`, or through `into`;
+- nothing that syntax shows may keep the call or the use from running: a
+  branch, the right side of `&&` or `||`, a `match` arm, a `let .. else` block, the body of a loop whose items
+  are not written out in the test (or stand in a `mut` binding), a closure other than one passed to
+  `catch_unwind`, a macro that is not a standard one, an `async` block, a `cfg`, a function inside the test, or an earlier `return`,
+  `break` or `continue`;
+- an exact assertion holds the call or stands below its statement. For `drop`
+  it stands below the end of the value's scope.
+
+The rule withholds and never credits: whether the assertion depends on the
+changed line is what stays unknown. A changed condition stays a gap, because
+running a comparison does not show that a test would notice a moved boundary.
+The gap also stays when the test, its file, the method or its impl stands under
+a `cfg` other than `test`, `not(miri)` or `any(test, ..)`; when the type name is declared twice,
+imported from another crate or implemented for different type arguments
+(`Cursor<Fwd>` beside `Cursor<Bwd>`); when a method that an iterator extension
+trait adds shares its name with one of the standard collections; when the type
+overrides the method that runs instead (`fold` under `sum` or `collect`, `rfold` under
+`rev().count()`, `nth` under `skip`); and when nothing can be drawn (`take(0)`,
+the far end of a `chain`). A finding that already reads
+`rust_transitive_reach_unresolved`, because ripr could not follow a caller,
+takes this limit instead when a test gets the value this way.
+
+Known limits, where the rule may withhold a real gap: a condition inside the
+owner that the test's input never meets, a length that is zero only at run
+time or through a constant, a function a macro generates under the same name, a feature set on an
+enclosing module, and an `async` function whose future is never awaited.
+
+On 12 crates used while writing the rule, it moves 37 changed lines that tests
+run from a gap to `static_unknown`, and 2 that tests run without noticing an
+edit. On 25 other crates it moves 26 lines in four crates. For 24 of them a
+panic placed on the line gives an answer: tests run 23, and one is never run.
+
 ### Owners reached without a call ripr can place (#9442, #9443)
 
 A gap pairs an assertion with a call to the owner. Four source forms give
@@ -1638,6 +1692,10 @@ Tests in `crates/ripr/src/analysis/classify/implicit_call.rs` and
 
 - `method_calls_need_a_dot_receiver_and_a_whole_name`
 - `operator_syntax_is_read_per_trait`
+- `a_returned_iterator_used_from_the_back_is_not_a_gap`,
+  `a_returned_iterator_not_used_that_way_stays_a_gap`,
+  `a_returned_iterator_whose_impl_may_not_run_stays_a_gap` and
+  `a_returned_guard_is_dropped_unless_the_test_keeps_it` (#22116)
 - `a_scope_end_carrier_credits_the_destructor`,
   `a_destructor_without_a_scope_end_carrier_is_never_credited`,
   `a_vec_handle_carrier_credits_only_the_pushed_value` and
@@ -1831,7 +1889,8 @@ and `crates/ripr-contract/src/domain/probe/tests.rs::stop_reason_glosses_are_cle
   filter and limitation projection; `analysis/repair_route.rs` honors the
   same typed marker for repair admission.
 - `crates/ripr/src/analysis/classify/implicit_call.rs` owns the implicit-call
-  rule (#9441).
+  rule (#9441); `implicit_call/returned_value.rs` follows the values a function
+  returns (#22116).
 - `crates/ripr/src/analysis/classify/indirect_owner.rs` owns the
   indirect-owner decision.
 - `crates/ripr/src/analysis/syntax/generated_owner_macros.rs` owns the bounded
