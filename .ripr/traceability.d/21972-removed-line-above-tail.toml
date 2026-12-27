@@ -1,0 +1,7 @@
+# A removed comment or print above a changed tail keeps the old and new returned values compared (#21972).
+[[extend]]
+id = "RIPR-SPEC-0443"
+tests = [
+  "crates/ripr/tests/removed_line_above_tail_21972.rs::a_test_that_passes_on_both_versions_is_not_exposed",
+  "crates/ripr/tests/removed_line_above_tail_21972.rs::a_test_that_tells_the_versions_apart_stays_exposed",
+]
