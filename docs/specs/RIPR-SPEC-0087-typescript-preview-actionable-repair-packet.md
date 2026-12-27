@@ -289,8 +289,11 @@ a structural or partial check (`toEqual`, `toMatchObject`, `toHaveProperty`,
 the changed line begins `return [` or `return {`, it is the library's
 structural equality, because `toBe` fails for every array or object
 literal. A structural matcher given a plain primitive literal (`toEqual(3)`)
-keeps `toBe`. The loose `assert.deepEqual` becomes `deepStrictEqual`. Not covered: `toEqual` does not see a key whose value is `undefined`, and
-a returned local or call is read as a structure only through the test's check.
+keeps `toBe`. A string or number beside a partial check (`toContain`) gets the
+structural form too, which compares primitives by value. The loose
+`assert.deepEqual` becomes `deepStrictEqual`. Not covered: `toEqual` does not
+see a key whose value is `undefined`, and a returned local, call or `new`
+expression is read as a structure only through the test's check.
 
 ### 1.3 Result of the gate
 

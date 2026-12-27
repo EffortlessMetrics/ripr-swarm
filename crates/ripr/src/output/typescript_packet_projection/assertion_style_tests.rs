@@ -3,8 +3,8 @@
 
 use super::AssertionStyle::{Ava, Chai, Matcher, NodeAssert, NodeTestContext};
 use super::{
-    is_rejection_assertion, respell, respell_awaited, respell_beside, respell_rejection,
-    style_of_assertion,
+    RelatedCheck, is_rejection_assertion, respell, respell_awaited, respell_beside,
+    respell_rejection, style_of_assertion,
 };
 
 #[test]
