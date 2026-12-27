@@ -42,6 +42,7 @@ use super::table_reads::{
     unsafe_table_uses_lexed,
 };
 use super::{PythonAssertion, PythonOwner, PythonTest, expr_full_name};
+use crate::analysis::committed_source::read_dir_at;
 use crate::analysis::disk_spelling::{is_dir_exactly, is_file_exactly};
 use crate::domain::{FlowSinkFact, FlowSinkKind, OwnerKind};
 use rayon::prelude::*;
@@ -1047,7 +1048,7 @@ pub(super) fn extension_beside(root: &Path, file: &Path) -> bool {
         return true;
     };
     let directory = root.join(file).parent().map(Path::to_path_buf);
-    let Some(Ok(entries)) = directory.map(std::fs::read_dir) else {
+    let Some(Ok(entries)) = directory.as_deref().map(read_dir_at) else {
         return true;
     };
     let prefix = format!("{stem}.");
@@ -1083,7 +1084,7 @@ pub(super) fn unchecked_bytecode<'a>(root: &Path, files: impl Iterator<Item = &'
         stems.entry(directory).or_default().insert(stem);
     }
     stems.iter().any(|(directory, stems)| {
-        let entries = match std::fs::read_dir(root.join(directory).join("__pycache__")) {
+        let entries = match read_dir_at(&root.join(directory).join("__pycache__")) {
             Ok(entries) => entries,
             Err(error) => return error.kind() != std::io::ErrorKind::NotFound,
         };
@@ -1280,7 +1281,7 @@ pub(super) fn extension_names<'a>(
         files.flat_map(|file| file.ancestors().skip(1)).collect();
     let mut names = std::collections::BTreeSet::new();
     for directory in directories {
-        for entry in std::fs::read_dir(root.join(directory)).ok()? {
+        for entry in read_dir_at(&root.join(directory)).ok()? {
             let name = entry.ok()?.file_name();
             let name = name.to_str()?;
             if name.ends_with(".so") || name.ends_with(".pyd") || name.ends_with(".pyc") {
@@ -1442,7 +1443,7 @@ fn initializer_in(directory: &Path) -> bool {
 /// Whether `directory` holds compiled code named `name` or `__init__`, or
 /// cannot be read.
 fn compiled_entry(directory: &Path, name: &str) -> bool {
-    let Ok(entries) = std::fs::read_dir(directory) else {
+    let Ok(entries) = read_dir_at(directory) else {
         return true;
     };
     entries.into_iter().any(|entry| {

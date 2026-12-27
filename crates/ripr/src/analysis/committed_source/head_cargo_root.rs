@@ -16,8 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// More files than this leaves the committed layout unknown.
 const MAX_FILES: usize = 20_000;
 
-/// Each committed link costs one read of its target; more than this leaves
-/// the committed layout unknown.
+/// The same for committed links, each of which costs one read of its target.
 const MAX_LINKS: usize = 64;
 
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -61,7 +60,7 @@ impl HeadCargoRoot {
     pub(crate) fn relocate(&self, value: &mut serde_json::Value) {
         let escaped = |path: &Path| {
             let text = serde_json::to_string(path).ok()?;
-            Some(text.trim_matches('"').to_string())
+            Some(text.strip_prefix('"')?.strip_suffix('"')?.to_string())
         };
         if let (Some(from), Some(to)) = (escaped(&self.path), escaped(&self.analysed))
             && let Ok(moved) = serde_json::from_str(&value.to_string().replace(&from, &to))
@@ -197,7 +196,8 @@ fn build(overlay: &CommittedSourceOverlay) -> Option<HeadCargoRoot> {
         } else if cargo_reads(path) || path.ends_with(".rs") {
             // Neither Cargo nor this copy knows what such a link resolves to.
             return None;
-        } else if mode == LINK_MODE {
+        } else if mode == "120000" {
+            // A symbolic link.
             if links.len() == MAX_LINKS {
                 return None;
             }
@@ -208,20 +208,16 @@ fn build(overlay: &CommittedSourceOverlay) -> Option<HeadCargoRoot> {
             // silently lack.
             return None;
         }
-        if files.len() > MAX_FILES {
-            return None;
-        }
     }
-    if !files.contains("Cargo.toml") {
+    if files.len() > MAX_FILES || !files.contains("Cargo.toml") {
         return None;
     }
     let mut contents = files
         .into_iter()
         .map(|path| {
-            let bytes = if cargo_reads(&path) {
-                committed_bytes(overlay, root, &path)?
-            } else {
-                Vec::new()
+            let bytes = match cargo_reads(&path) {
+                true => committed_bytes(overlay, root, &path)?,
+                false => Vec::new(),
             };
             Some((path, bytes))
         })
@@ -346,9 +342,6 @@ fn create_private(directory: &Path) -> std::io::Result<()> {
 fn closed_to_others(_directory: &Path, _owned: &Path) -> bool {
     true
 }
-
-/// The tree mode of a symbolic link.
-const LINK_MODE: &str = "120000";
 
 /// Whether the link at `path` names something below the root without leaving
 /// it on the way.

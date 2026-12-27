@@ -1279,37 +1279,6 @@ fn head_presence_of_unchanged_paths_reads_the_committed_listing() -> Result<(), 
     Ok(())
 }
 
-/// #21936: configuration readers hold a path already joined onto the root.
-#[test]
-fn a_joined_configuration_path_reads_the_analysed_commit() -> Result<(), String> {
-    let repo = fixture_root("joined-config")?;
-    let root = &repo.0;
-    for path in ["Cargo.toml", "pytest.ini", "clean.toml"] {
-        write(root, path, "worktree")?;
-    }
-    let overlay = Arc::new(CommittedSourceOverlay::from_entries(
-        root,
-        [
-            ("Cargo.toml", Some(&b"committed"[..])),
-            ("deleted.toml", Some(&b"committed"[..])),
-            ("pytest.ini", None),
-        ],
-    ));
-    with_overlay(Some(overlay), || {
-        let read = |path: &str| {
-            crate::bounded_input::read_metadata_toml(root.join(path)).map_err(|e| e.kind())
-        };
-        assert_eq!(read("Cargo.toml").as_deref(), Ok("committed"));
-        assert_eq!(read("deleted.toml").as_deref(), Ok("committed"));
-        assert_eq!(read("clean.toml").as_deref(), Ok("worktree"));
-        assert_eq!(read("pytest.ini"), Err(std::io::ErrorKind::NotFound));
-        assert!(is_file_at(&root.join("deleted.toml")));
-        assert!(!is_file_at(&root.join("pytest.ini")));
-        assert!(!exists_at(&root.join("pytest.ini")));
-    });
-    Ok(())
-}
-
 fn committed_repo(name: &str, files: &[(&str, &str)]) -> Result<RepoGuard, String> {
     let guard = fixture_root(name)?;
     for (path, text) in files {
@@ -1320,11 +1289,18 @@ fn committed_repo(name: &str, files: &[(&str, &str)]) -> Result<RepoGuard, Strin
 }
 
 #[test]
-fn an_uncommitted_file_and_its_directory_are_absent_from_the_commit() -> Result<(), String> {
-    let repo = committed_repo("absent-at-head", &[("kept/a.py", ""), ("kept/n.so", "")])?;
+fn a_joined_path_reads_the_analysed_commit() -> Result<(), String> {
+    let files = [
+        ("kept/a.py", ""),
+        ("kept/n.so", ""),
+        ("Cargo.toml", "committed"),
+    ];
+    let repo = committed_repo("absent-at-head", &files)?;
     let root = &repo.0;
     std::fs::remove_file(root.join("kept/n.so")).map_err(|error| error.to_string())?;
-    write(root, "kept/App.vue", "")?;
+    write(root, "kept/draft.pyd", "")?;
+    write(root, "Cargo.toml", "worktree")?;
+    write(root, "pytest.ini", "worktree")?;
     write(root, "draft/b.py", "b = 1\n")?;
     write(root, "kept/b.py", "b = 1\n")?;
     let overlay = probe(root, DEADLINE)?.ok_or("the tree is dirty")?;
@@ -1335,6 +1311,9 @@ fn an_uncommitted_file_and_its_directory_are_absent_from_the_commit() -> Result<
         assert!(!directory_absent_at_head(&root.join("kept")));
         assert!(!exists_at(&root.join("draft")));
         assert!(exists_at(&root.join("kept")));
+        let read = |path| crate::bounded_input::read_metadata_toml(root.join(path)).ok();
+        assert_eq!(read("Cargo.toml").as_deref(), Some("committed"));
+        assert_eq!(read("pytest.ini"), None);
         assert_eq!(names_at(&root.join("kept"))?, ["a.py", "n.so"]);
         Ok::<_, String>(())
     })?;

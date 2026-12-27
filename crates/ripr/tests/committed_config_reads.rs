@@ -273,16 +273,18 @@ fn a_new_directory_under_a_member_glob_is_no_member_of_the_commit() -> Result<()
         ("crates/app/src/lib.rs", &sum(2)),
     )?;
     let clean = repo.clean("no_static_path")?;
-    for path in ["crates/new/notes.txt", "crates/scratch/Cargo.toml"] {
+    for (parent, file) in [
+        ("crates/new", "notes.txt"),
+        ("crates/scratch", "Cargo.toml"),
+    ] {
+        let path = &*format!("{parent}/{file}");
         repo.with_edit((path, Some("[[[\n")), || {
             assert_eq!(repo.findings("--committed")?, clean, "{path}");
             Ok(())
         })?;
         // Git says nothing of the empty directory this leaves.
         assert_eq!(repo.findings("--committed")?, clean, "{path} is gone");
-        let parent = repo.root.join(path);
-        let parent = parent.parent().ok_or("no parent")?;
-        std::fs::remove_dir(parent).map_err(|error| error.to_string())?;
+        std::fs::remove_dir(repo.root.join(parent)).map_err(|error| error.to_string())?;
     }
     #[cfg(unix)]
     repo.link("app/src", "crates/new.js")?;
@@ -508,11 +510,9 @@ fn an_uncommitted_alias_edit_does_not_redirect_a_committed_import() -> Result<()
     elsewhere.assert_committed_stays("no_static_path", &[("gen/fee.ts", None)])?;
     let here = repo("src")?;
     let nearer = config("../gen");
-    let edits = [
-        ("tsconfig.json", config("gen")),
-        ("test/tsconfig.json", nearer.clone()),
-    ];
-    here.assert_edits_stay_out("exposed", &edits.each_ref().map(|(p, t)| (*p, t.as_str())))?;
+    let there = config("gen");
+    let edits = [("tsconfig.json", &*there), ("test/tsconfig.json", &nearer)];
+    here.assert_edits_stay_out("exposed", &edits)?;
     let other = Some("export const fee = 0;\n");
     here.assert_committed_stays(
         "exposed",
@@ -600,7 +600,7 @@ fn uncommitted_sources_do_not_put_a_skipped_target_in_doubt() -> Result<(), Stri
 /// A member that is not indexed can compile an indexed file, so what it holds
 /// decides whether that file's tests are placed.
 #[test]
-fn a_lost_member_still_puts_the_commit_in_doubt() -> Result<(), String> {
+fn a_lost_member_still_answers_for_the_commit() -> Result<(), String> {
     let package = |name: &str, more: &str| {
         format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2021\"\n{more}")
     };
@@ -611,27 +611,33 @@ fn a_lost_member_still_puts_the_commit_in_doubt() -> Result<(), String> {
         format!("mod par;\nmod suite;\npub fn weight(x: u32) -> u32 {{\n    x * {by}\n}}\n")
     };
     let suite = "#[test]\nfn weighs() {\n    let _ = vec![0u8];\n    assert_eq!(crate::weight(4), 16);\n}\n";
-    let repo = TempRepo::create(
-        &[
-            ("Cargo.toml", root),
-            ("rayon/Cargo.toml", &package("rayon", "\n[workspace]\n")),
-            ("rayon/src/lib.rs", "pub mod prelude {}\n"),
-            ("app/Cargo.toml", &app),
-            ("app/src/lib.rs", &weight(3)),
-            ("app/src/par.rs", "use rayon::prelude::*;\n"),
-            ("app/src/suite.rs", suite),
-            ("tool/Cargo.toml", &package("tool", "")),
-            ("tool/src/main.rs", INCLUDE),
-        ],
-        ("app/src/lib.rs", &weight(4)),
-    )?;
-    let clean = repo.clean("static_unknown")?;
-    std::fs::remove_dir_all(repo.root.join("tool")).map_err(|error| error.to_string())?;
-    assert_eq!(repo.findings("--committed")?, clean, "a lost member");
-    #[cfg(unix)]
-    {
-        repo.link("app", "tool")?;
-        assert_eq!(repo.findings("--committed")?, clean, "a link");
+    let target = "\n[[bin]]\nname = \"tool\"\npath = \"src/main.rs\"\n";
+    for (class, more, main) in [
+        ("static_unknown", "", INCLUDE),
+        ("exposed", target, "fn main() {}\n"),
+    ] {
+        let repo = TempRepo::create(
+            &[
+                ("Cargo.toml", root),
+                ("rayon/Cargo.toml", &package("rayon", "\n[workspace]\n")),
+                ("rayon/src/lib.rs", "pub mod prelude {}\n"),
+                ("app/Cargo.toml", &app),
+                ("app/src/lib.rs", &weight(3)),
+                ("app/src/par.rs", "use rayon::prelude::*;\n"),
+                ("app/src/suite.rs", suite),
+                ("tool/Cargo.toml", &package("tool", more)),
+                ("tool/src/main.rs", main),
+            ],
+            ("app/src/lib.rs", &weight(4)),
+        )?;
+        let clean = repo.clean(class)?;
+        std::fs::remove_dir_all(repo.root.join("tool")).map_err(|error| error.to_string())?;
+        assert_eq!(repo.findings("--committed")?, clean, "a lost member");
+        #[cfg(unix)]
+        {
+            repo.link("app", "tool")?;
+            assert_eq!(repo.findings("--committed")?, clean, "a link");
+        }
     }
     Ok(())
 }

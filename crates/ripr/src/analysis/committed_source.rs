@@ -802,17 +802,27 @@ pub(crate) fn is_dir_at(path: &Path) -> bool {
     match file_presence_at(path) {
         Some(true) => false,
         _ if path.is_dir() => !directory_absent_at_head(path),
-        _ => restored_directory(path).is_some(),
+        _ => restored_path(path).is_some(),
     }
 }
 
-/// The real path of the directory committed files put at a joined `path`,
-/// whatever the disk has there; `None` when the disk answers for it.
-pub(crate) fn restored_directory(path: &Path) -> Option<PathBuf> {
+/// [`Path::canonicalize`] of a joined path at the analysed snapshot.
+pub(crate) fn canonicalize_at(path: &Path) -> std::io::Result<PathBuf> {
+    match restored_path(path) {
+        Some(real) => Ok(real),
+        None if absent_at_head(path) => Err(std::io::ErrorKind::NotFound.into()),
+        None => path.canonicalize(),
+    }
+}
+
+/// The real path of the file or directory the overlay restores at a joined
+/// `path`, whatever the disk has there; `None` when the disk answers for it.
+fn restored_path(path: &Path) -> Option<PathBuf> {
     lookup_joined(path, |found| {
         let (overlay, key) = found?;
         let mut entries = overlay.entries.iter();
-        let restored = entries.any(|(file, content)| content.is_some() && is_below(file, key));
+        let restored = entries
+            .any(|(file, content)| content.is_some() && (file == key || is_below(file, key)));
         let root = overlay.canonical_root.as_ref().unwrap_or(&overlay.root);
         restored.then(|| root.join(key))
     })
@@ -823,7 +833,7 @@ pub(crate) fn restored_directory(path: &Path) -> Option<PathBuf> {
 pub(crate) fn entry_kind_at(path: &Path) -> std::io::Result<EntryKind> {
     if file_presence_at(path) == Some(true) {
         Ok(EntryKind::File)
-    } else if restored_directory(path).is_some() {
+    } else if restored_path(path).is_some() {
         Ok(EntryKind::Directory)
     } else if absent_at_head(path) || directory_absent_at_head(path) {
         Err(std::io::ErrorKind::NotFound.into())
@@ -1635,6 +1645,9 @@ fn overlay_input(path: &[u8]) -> bool {
             name.ends_with(".json")
                 || crate::config::PYTEST_CONFIG_FILE_NAMES.contains(&name)
                 || name.starts_with("__init__.")
+                || [".so", ".pyd", ".pyc"]
+                    .iter()
+                    .any(|end| name.ends_with(end))
                 || super::language::presence_input(name)
         })
 }

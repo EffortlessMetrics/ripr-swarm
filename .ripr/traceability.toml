@@ -10726,7 +10726,7 @@ tests = [
   "crates/ripr/tests/committed_config_reads.rs::a_deleted_module_still_shadows_pytest_in_the_commit",
   "crates/ripr/tests/committed_config_reads.rs::a_new_directory_under_a_member_glob_is_no_member_of_the_commit",
   "crates/ripr/tests/committed_config_reads.rs::uncommitted_sources_do_not_put_a_skipped_target_in_doubt",
-  "crates/ripr/tests/committed_config_reads.rs::a_lost_member_still_puts_the_commit_in_doubt",
+  "crates/ripr/tests/committed_config_reads.rs::a_lost_member_still_answers_for_the_commit",
   "crates/ripr/tests/committed_config_reads.rs::an_uncommitted_runner_configuration_runs_no_excluded_test",
   "crates/ripr/src/analysis/committed_source/tests.rs::cargo_metadata_runs_beside_the_committed_manifests",
 ]
