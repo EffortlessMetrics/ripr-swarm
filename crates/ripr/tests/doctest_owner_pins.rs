@@ -766,3 +766,31 @@ fn a_method_call_on_an_imported_receiver_in_a_doc_example_reaches_it() -> Result
     }
     Ok(())
 }
+
+/// A manifest that spells its targets out still runs the library's doc
+/// examples (#22103). `cargo test --doc` ran the example under each manifest
+/// below that expects `exposed`, and ran none under the others.
+#[test]
+fn a_manifest_that_names_its_targets_keeps_the_doc_example() -> Result<(), String> {
+    let source = library("", &[PINNED], NEW, "");
+    let head = "[package]\nname = \"wire\"\nversion = \"0.0.0\"\nedition = \"2021\"\n";
+    let test = "[[test]]\nname = \"all\"\npath = \"tests/lib.rs\"\n";
+    for (targets, exposed) in [
+        (test.to_string(), true),
+        (
+            format!("autolib = false\n[lib]\npath = \"src/lib.rs\"\n{test}"),
+            true,
+        ),
+        (format!("[lib]\ndoctest = false\n{test}"), false),
+        (format!("autolib = false\n{test}"), false),
+    ] {
+        let manifest = format!("{head}{targets}\n[workspace]\n");
+        let finding = claims_finding_with_manifest(&source, OLD, NEW, &manifest)?;
+        assert_eq!(
+            finding.class == ExposureClass::Exposed,
+            exposed,
+            "{targets}: {finding:?}"
+        );
+    }
+    Ok(())
+}

@@ -75,10 +75,11 @@ A fenced block in a `///` comment (not `////`, not `//!`, not
 `#[doc = ".."]`) is registered as a test of the file that holds it when
 every condition holds; anything else registers nothing.
 
-- The file composes under its package's default `src/lib.rs` library root
+- The file composes under its package's `src/lib.rs` library root
   through resolved `mod` edges only (no `include!`, no unresolved or
-  test-only edge), and the manifest keeps that root (`autolib` on, no moved
-  `[lib] path`), leaves `[lib] doctest` on, and builds a Rust library a
+  test-only edge), and the manifest keeps that root (`autolib` on or a
+  `[lib]` table present, and no `[lib] path` that names another file; a `path`
+  on any other target changes nothing, #22103), leaves `[lib] doctest` on, and builds a Rust library a
   doctest can link (`lib`, `rlib`, or no `crate-type`, and not `proc-macro`).
   In a committed-history check, the analyzed commit supplies the manifest at
   the exact package directory. Its target settings and default features govern

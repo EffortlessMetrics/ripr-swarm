@@ -1446,8 +1446,8 @@ fn internal_path(
 impl MemberCrates {
     /// Whether `cargo test` runs the doc examples of the library whose crate
     /// root is `crate_root`, a root-relative `src/lib.rs` (#6648): the
-    /// manifest keeps that file as its default library root
-    /// ([`Self::is_default_target_root`]), leaves `[lib] doctest` on and
+    /// manifest keeps that file as its library root
+    /// ([`Self::default_library_package`]), leaves `[lib] doctest` on and
     /// builds a Rust library a doctest can link (`lib`, `rlib` or
     /// `proc-macro`, or no `crate-type`). Without manifest authority, or with
     /// any value it cannot read, the answer is no.
@@ -1479,28 +1479,34 @@ impl MemberCrates {
 }
 
 impl MemberCrates {
-    /// The package whose default library root is `crate_root`, a
-    /// root-relative `src/lib.rs`, or `None` without manifest authority, for
-    /// a moved or non-default root, or for any manifest value it cannot read.
+    /// The package whose library root is `crate_root`, a root-relative
+    /// `src/lib.rs`, or `None` without manifest authority, for a moved root,
+    /// or for any manifest value it cannot read. A `path` on a `[[test]]`,
+    /// `[[bench]]`, `[[example]]` or `[[bin]]` target adds a crate beside the
+    /// library and leaves the library's own doc examples alone, and a
+    /// `[lib]` table is a target even with `autolib = false`
+    /// (#22103).
     fn default_library_package(&self, crate_root: &Path) -> Option<Package> {
         let root = self.root.as_ref()?;
         // Target discovery and doctest settings must describe the same manifest
         // as the feature table, even for a fence without a feature gate.
         let snapshot = crate::analysis::committed_source::current_overlay().is_some();
-        if !crate_root.ends_with(Path::new("src").join("lib.rs"))
-            || !self.default_target_root_with_flags_snapshot(
-                crate_root,
-                &["autolib", "autobins"],
-                snapshot,
-            )
-        {
+        if !crate_root.ends_with(Path::new("src").join("lib.rs")) {
             return None;
         }
         let root = lexical(root);
         let crate_root = lexical(&root.join(crate_root));
         let directory = crate_root.parent().and_then(Path::parent)?;
         let (package, _) = nearest_package_snapshot(&root, directory, snapshot)?;
-        if package.directory != directory || !is_default_library_root(&package, &crate_root) {
+        let autolib_unreadable = package
+            .manifest
+            .get("package")
+            .and_then(|table| table.get("autolib"))
+            .is_some_and(|value| value.as_bool().is_none());
+        if package.directory != directory
+            || autolib_unreadable
+            || !is_library_root(&package, &crate_root)
+        {
             return None;
         }
         Some(package)
@@ -2739,14 +2745,15 @@ fn is_default_library_root(package: &Package, owner_root: &Path) -> bool {
 }
 
 /// Whether `owner_root` is the root file of `package`'s library: the file
-/// `[lib] path` names, else `src/lib.rs` while `autolib` is on. A `[lib] path`
+/// `[lib] path` names, else `src/lib.rs` while `autolib` is on or a `[lib]`
+/// table declares the target. A `[lib] path`
 /// that is not a plain relative string, or that leaves the package, names no
 /// root (RIPR-SPEC-0171 example 5: a custom `[lib] path` is a crate root as
 /// much as `src/lib.rs`, and a dependent imports it by the library name).
 fn is_library_root(package: &Package, owner_root: &Path) -> bool {
     let manifest = &package.manifest;
-    // `autolib = false` disables only the implicit `src/lib.rs` target; an
-    // explicit `[lib] path` is still a configured target (Cargo's
+    // `autolib = false` disables only the implicit `src/lib.rs` target; a
+    // `[lib]` table is still a configured target (Cargo's
     // `normalize_lib` keeps it in both discovery modes).
     let relative = match manifest.get("lib").and_then(|lib| lib.get("path")) {
         None => {
@@ -2755,7 +2762,8 @@ fn is_library_root(package: &Package, owner_root: &Path) -> bool {
                 .and_then(|package| package.get("autolib"))
                 .and_then(toml::Value::as_bool)
                 == Some(false);
-            if autolib_off {
+            // A `[lib]` table alone declares the target at its default path.
+            if autolib_off && manifest.get("lib").is_none() {
                 return false;
             }
             Path::new("src").join("lib.rs")
