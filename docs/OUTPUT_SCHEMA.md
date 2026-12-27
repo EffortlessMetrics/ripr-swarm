@@ -3937,10 +3937,15 @@ JSON fields:
   public repair authority; authority boundary remains `preview_advisory_only`.
   `assertion_shape` derivation (issue #4105): the shape reuses the observed
   oracle expression (`typescript_oracle_observed`) only when the observed call
-  input reaches the named missing discriminator, or when that reachability is
-  not statically decidable (multi-argument calls without signature evidence,
-  escaped string literals, value keywords such as `true` or `NaN`, or callees
-  that do not resolve to the owner). A plain-identifier boundary such as
+  input reaches the named missing discriminator, or when the discriminator is
+  not a comparison with a literal that an input can be checked against (value
+  keywords such as `true` or `NaN`) or the callee does not resolve to the
+  owner. In a call with several arguments and no signature evidence, one
+  argument that equals the boundary is enough. An input whose value the call
+  does not show (`free(n)`, `free(3 + 1)`, an escaped string literal, or
+  `free(3, 4)` for `n == 50`) fails closed with the boundary placeholder below,
+  because the test that makes this call exists already (#22231). A
+  plain-identifier boundary such as
   `amount >= threshold` between two owner parameters is not left undecidable:
   it is decided only through the `typescript_boundary_parameters` evidence
   below and fails closed with the boundary placeholder without it (#4759).

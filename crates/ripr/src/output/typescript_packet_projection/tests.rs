@@ -1067,7 +1067,7 @@ fn observed_input_hitting_boundary_keeps_observed_shape_and_validator_pass() -> 
 /// Multi-argument call: without signature evidence the argument binding
 /// would be a guess, so the observed shape stands (undecided, fail-open).
 #[test]
-fn undecidable_argument_binding_keeps_observed_shape_and_validator_pass() -> Result<(), String> {
+fn undecidable_argument_binding_is_not_offered_as_a_finished_repair() -> Result<(), String> {
     let finding = boundary_finding(
         "login('alice', true)",
         "'session-for-alice'",
@@ -1081,13 +1081,15 @@ fn undecidable_argument_binding_keeps_observed_shape_and_validator_pass() -> Res
         .ok_or_else(|| "repair route must be present".to_string())?;
     assert_eq!(
         route.assertion_shape.as_deref(),
-        Some("expect(login('alice', true)).toBe(expected)")
+        Some("expect(login(/* boundary input for user.length == 3 */)).toBe(expected)")
     );
-    if let Err(error) = validate_agent_gap_record_packet(&record) {
-        return Err(format!(
-            "undecided reachability must not block the packet; got: {error}"
-        ));
-    }
+    let error = validate_agent_gap_record_packet(&record)
+        .err()
+        .ok_or_else(|| "a call not shown to reach the boundary must not be ready".to_string())?;
+    assert!(
+        error.contains("`user.length == 3`") && error.contains("login('alice', true)"),
+        "{error}"
+    );
     Ok(())
 }
 
@@ -1429,7 +1431,7 @@ fn target_shape_length_comparison_operators_are_evaluated() {
 
 #[test]
 fn target_shape_escaped_literal_is_undecided() {
-    // Escape sequences make the static length unreliable — fail open.
+    // Escape sequences make the static length unreliable.
     let shape = typescript_target_assertion_shape(
         &ProbeFamily::Predicate,
         "login('a\\t')",
@@ -1437,7 +1439,7 @@ fn target_shape_escaped_literal_is_undecided() {
         Some("login"),
     );
     assert!(
-        matches!(shape, TargetAssertionShape::Observed { .. }),
+        matches!(shape, TargetAssertionShape::UnboundOperand { .. }),
         "escaped literals must stay undecided: {shape:?}"
     );
 }
@@ -1500,9 +1502,46 @@ fn string_literal_with_inner_matching_quote_is_undecided() {
         Some("login"),
     );
     assert!(
-        matches!(shape, TargetAssertionShape::Observed { .. }),
+        matches!(shape, TargetAssertionShape::UnboundOperand { .. }),
         "non-literal argument must stay undecided: {shape:?}"
     );
+}
+
+/// #22231: only a call that may hit the boundary is repeated, because the
+/// test that makes it exists already.
+#[test]
+fn a_call_is_repeated_only_when_an_argument_may_hit_the_boundary() {
+    let shape_of = |call: &str| {
+        typescript_target_assertion_shape(
+            &ProbeFamily::Predicate,
+            call,
+            Some("n == 50"),
+            Some("free"),
+        )
+    };
+    for call in [
+        "free(n)",
+        "free(3 + 1)",
+        "free(make(50))",
+        "free(3, 4)",
+        "free({ n: 3 })",
+        "free()",
+    ] {
+        let shape = shape_of(call);
+        assert!(
+            matches!(&shape, TargetAssertionShape::UnboundOperand { operand, .. } if operand == "n"),
+            "{call}: {shape:?}"
+        );
+        assert!(shape.packet_ineligibility_reason().is_some(), "{call}");
+    }
+    // Which parameter is compared is not known here, so either place counts.
+    for call in ["free(50)", "free(50, 4)", "free(4, 50)"] {
+        let shape = shape_of(call);
+        assert!(
+            matches!(shape, TargetAssertionShape::Observed { .. }),
+            "{call}: {shape:?}"
+        );
+    }
 }
 
 #[test]

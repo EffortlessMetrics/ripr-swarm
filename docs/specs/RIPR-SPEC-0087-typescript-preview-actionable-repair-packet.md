@@ -253,7 +253,9 @@ that ineligibility and remains the sole packet-readiness authority.
 
 - **G-G. Boundary target shape (#4105, #4215).** The projected assertion
   shape must hit the missing boundary discriminator. An observed call input
-  that provably misses it, or a named-constant boundary the discriminator text
+  that provably misses it or whose value the call does not show (`free(n)`,
+  `free(3 + 1)`, or `free(3, 4)` where no argument equals the boundary; #22231),
+  or a named-constant boundary the discriminator text
   alone cannot resolve, fails the packet closed with a boundary placeholder —
   unless the analysis side emitted `typescript_boundary_input` evidence for
   exactly that comparison (read-only positional parameter; integer literal or

@@ -40,10 +40,9 @@ const TS_AUTHORITY_BOUNDARY: &str = "preview_advisory_only";
 /// delegatable".
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum TargetAssertionShape {
-    /// The observed oracle shape stands: the observed call input either hits
-    /// the missing-discriminator boundary, or its reachability is not
-    /// statically decidable from the available evidence (fail-open is allowed
-    /// only where non-reach cannot be established).
+    /// The observed oracle shape stands: the observed call input hits the
+    /// missing-discriminator boundary, or the discriminator is not a comparison
+    /// that an input can be checked against.
     Observed { shape: String },
     /// The observed call input provably does NOT reach the named boundary.
     /// `shape` carries an explicit boundary placeholder instead of the
@@ -76,8 +75,10 @@ pub(crate) enum TargetAssertionShape {
     /// (`amount == threshold`) that the observed call is not shown to bind to
     /// a concrete value (#4759): either the analysis side did not pin both
     /// sides as read-only owner parameters, or the observed arguments at
-    /// those positions are not both integer literals. `shape` carries the
-    /// boundary placeholder and the packet fails closed.
+    /// those positions are not both integer literals. Also a compared
+    /// parameter whose value the observed call does not show (`free(n)`,
+    /// `free(3, 4)`; #22231). `shape` carries the boundary placeholder and the
+    /// packet fails closed.
     UnboundOperand {
         shape: String,
         observed_call: String,
@@ -751,7 +752,16 @@ pub(crate) fn typescript_target_assertion_shape_with_boundary_facts(
         };
     }
     match reach {
-        BoundaryReach::Hits | BoundaryReach::Undecided => observed_shape,
+        BoundaryReach::Hits => observed_shape,
+        BoundaryReach::Undecided if some_argument_hits(&call, &comparison) => observed_shape,
+        // A call that is not shown to hit the boundary repeats a check that
+        // may pass on both versions (#22231).
+        BoundaryReach::Undecided => TargetAssertionShape::UnboundOperand {
+            shape: placeholder_shape(),
+            observed_call: observed.to_string(),
+            discriminator: discriminator.to_string(),
+            operand: comparison.receiver.clone(),
+        },
         BoundaryReach::Misses => TargetAssertionShape::Unreachable {
             shape: placeholder_shape(),
             observed_call: observed.to_string(),
@@ -1401,7 +1411,7 @@ fn static_argument_reaches_boundary(
 ) -> BoundaryReach {
     if let StaticBoundary::Constant(name) = &comparison.boundary {
         if call.args.iter().any(|argument| argument.trim() == name) {
-            return BoundaryReach::Undecided;
+            return BoundaryReach::Hits;
         }
         return BoundaryReach::UnresolvedConstant(name.clone());
     }
@@ -1527,10 +1537,21 @@ fn static_literal_argument_reaches_boundary(
     call: &StaticCall,
     comparison: &StaticComparison,
 ) -> Option<bool> {
-    if call.args.len() != 1 {
-        return None;
+    match call.args.as_slice() {
+        [argument] => static_literal_reaches_boundary(argument.trim(), comparison),
+        _ => None,
     }
-    let argument = call.args[0].trim();
+}
+
+/// Whether one of several arguments would hit the boundary if it were the
+/// compared one. Which argument that is stays unknown without the signature.
+fn some_argument_hits(call: &StaticCall, comparison: &StaticComparison) -> bool {
+    call.args
+        .iter()
+        .any(|argument| static_literal_reaches_boundary(argument.trim(), comparison) == Some(true))
+}
+
+fn static_literal_reaches_boundary(argument: &str, comparison: &StaticComparison) -> Option<bool> {
     if comparison.receiver_is_length {
         let text = parse_plain_string_literal(argument)?;
         let StaticBoundary::Int(boundary) = comparison.boundary else {

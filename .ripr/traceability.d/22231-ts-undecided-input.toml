@@ -1,0 +1,7 @@
+[[extend]]
+id = "RIPR-SPEC-0087"
+code = ["crates/ripr/src/output/typescript_packet_projection.rs"]
+tests = [
+  "crates/ripr/src/output/typescript_packet_projection/tests.rs::a_call_is_repeated_only_when_an_argument_may_hit_the_boundary",
+  "crates/ripr/src/output/typescript_packet_projection/tests.rs::undecidable_argument_binding_is_not_offered_as_a_finished_repair",
+]
