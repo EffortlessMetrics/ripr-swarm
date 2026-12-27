@@ -379,7 +379,7 @@ fn a_helper_whose_type_name_may_be_taken_is_not_credited() -> Result<(), String>
         (
             &gated,
             "pub mod clock;",
-            "#[allow(unused_imports)]\nuse crate::clock::*;\nuse std::time::*;\n",
+            "use crate::clock::*;\nuse std::time::*;\n",
         ),
         // An explicit import beats the glob from inside a file or a macro.
         (
@@ -391,6 +391,12 @@ fn a_helper_whose_type_name_may_be_taken_is_not_credited() -> Result<(), String>
             plain,
             "macro_rules! imports {\n    () => {\n        use std::time::Duration;\n    };\n}\npub mod clock;",
             "use crate::clock::*;\nimports!();\n",
+        ),
+        // The same import, written without a space.
+        (
+            plain,
+            "pub mod clock;",
+            "use crate::clock::*;\nuse{std::time::Duration};\n",
         ),
     ] {
         assert_ne!(
@@ -414,6 +420,17 @@ fn a_helper_whose_type_name_may_be_taken_is_not_credited() -> Result<(), String>
         &in_module,
         twin,
         &[("src/h.rs", &module(import)), ("tests/answer.rs", TEST)],
+    )?;
+    assert_ne!(repo.class()?, ExposureClass::Exposed);
+    // A child module of the crate's own name takes the path.
+    let beside = module(
+        "mod factory_receiver {\n    pub use std::time::Duration;\n}\nuse factory_receiver::Duration;\n",
+    );
+    let repo = TempRepo::create_named(
+        "src/lib.rs",
+        &as_duration,
+        "pub mod h;\n",
+        &[("src/h.rs", &beside), ("tests/answer.rs", TEST)],
     )?;
     assert_ne!(repo.class()?, ExposureClass::Exposed);
     Ok(())

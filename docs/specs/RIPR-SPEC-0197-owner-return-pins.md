@@ -991,8 +991,9 @@ wrong credits.
      (`use super::*;` over `pub use version::Version;` is two). A module
      declared twice, or behind a `cfg` the function does not share, is not
      followed, and a glob gives way to an item of its module that takes the
-     name, to an `include!`, and to a macro call when a workspace macro
-     spells the name. A name no declaration or import is seen to bind types
+     name, to an `include!`, and to a macro call when the call or a workspace
+     macro spells the name. An import path that starts at a module and a
+     crate of one name is not followed. A name no declaration or import is seen to bind types
      nothing: `String` of the prelude and `Duration` of `use std::time::*`
      are not a workspace `String` or `Duration`. A `Result` or
      `Option` return, a reference, a qualified or generic return type, and a

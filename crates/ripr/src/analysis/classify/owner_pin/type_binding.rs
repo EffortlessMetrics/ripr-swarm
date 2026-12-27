@@ -6,8 +6,8 @@
 //! misses the prelude, a glob and a parent module's private import. This asks
 //! the opposite question: is the name seen to lead to the declaration?
 //!
-//! The declaration is the only `struct`, `enum`, `union` or `type` of its name
-//! in the workspace, a direct item of a module, with no `cfg` on it. The module
+//! The declaration is a `struct`, `enum` or `union`, the only type item of its
+//! name in the workspace, a direct item of a module, with no `cfg` on it. The module
 //! that spells the name reaches it by:
 //!
 //! - being that module;
@@ -26,15 +26,15 @@
 //! unseen.
 
 use super::{
-    FreeOwnerBinding, OwnerPinSyntax, ScopeContext, contains_as_whole_word, has_cfg_that_may_drop,
-    partition_name_uses, split_binding_use, split_glob_prefix, strip_raw,
+    FreeOwnerBinding, OwnerPinSyntax, ScopeContext, composed_root, contains_as_whole_word,
+    has_cfg_that_may_drop, partition_name_uses, split_binding_use, split_glob_prefix, strip_raw,
     workspace_type_name_count,
 };
 use crate::analysis::classify::reveal::{UsePath, flattened_use_paths};
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::rust_index::RustIndex;
 use ra_ap_syntax::{
-    AstNode, SyntaxNode,
+    AstNode, SyntaxKind, SyntaxNode,
     ast::{self, HasModuleItem, HasName, HasVisibility},
 };
 use std::path::{Path, PathBuf};
@@ -180,6 +180,9 @@ impl NameWalk<'_> {
     fn visibility_in(self, place: Place<'_>, hops: usize) -> Option<Visible> {
         let name = self.declaration.name.as_str();
         let items = self.module_items(place)?;
+        if items.iter().any(import_is_unread) {
+            return None;
+        }
         let scopes = self.syntax.file_scopes(self.index, place.file)?;
         let scope = scopes.scope_with_stack(place.modules)?;
         let (bindings, globs) = partition_name_uses(&scope.uses, name);
@@ -246,8 +249,8 @@ impl NameWalk<'_> {
             hops,
         )?;
         let enclosing = first == "super" && middle.iter().all(|segment| *segment == "super");
-        let same_crate = matches!(first, "crate" | "self" | "super")
-            || child_module(first, &middle, context, self.index, self.syntax).is_some();
+        let same_crate =
+            composed_root(&file, self.index) == composed_root(context.file, self.index);
         let seen =
             enclosing || there == Visible::Everywhere || (same_crate && there == Visible::Crate);
         if !seen {
@@ -257,23 +260,34 @@ impl NameWalk<'_> {
         Some(import.min(there))
     }
 
-    /// The module a `use` path's leading segments name: by the shared path walk
-    /// rooted in the declaration's crate, or from a child module of the
-    /// importing one (`use version::Version;` beside `mod version;`).
+    /// The module a `use` path's leading segments name, by the shared path walk
+    /// rooted in the declaration's crate. Inside the library its own crate name
+    /// is no path root, so a module of that name takes the path: it refuses.
     fn used_module(
         self,
         first: &str,
         middle: &[&str],
         context: ScopeContext<'_>,
     ) -> Option<(PathBuf, Vec<String>)> {
-        FreeOwnerBinding {
+        let walk = FreeOwnerBinding {
             doctest: false,
             name: &self.declaration.name,
             owner_file: &self.declaration.file,
             owner_start_line: 0,
+        };
+        if !matches!(first, "crate" | "self" | "super")
+            && walk.krate_root_names_owner_crate(first, context.file, context.source, self.index)
+        {
+            let root = composed_root(context.file, self.index);
+            let holds = |file: &Path, stack: &[String]| {
+                FreeOwnerBinding::local_module_child(file, stack, first, self.index, self.syntax)
+                    .is_some()
+            };
+            if holds(context.file, context.stack) || holds(&root, &[]) {
+                return None;
+            }
         }
-        .resolve_use_prefix(first, middle, context, self.index, self.syntax, 0)
-        .or_else(|| child_module(first, middle, context, self.index, self.syntax))
+        walk.resolve_use_prefix(first, middle, context, self.index, self.syntax, 0)
     }
 
     /// The direct items of the module `place`, or `None` when that path may
@@ -368,6 +382,18 @@ impl NameWalk<'_> {
     }
 }
 
+/// Whether an item is a `use` without a space after the keyword
+/// (`use::std::time::Duration;`), which the shared import reader skips.
+fn import_is_unread(item: &ast::Item) -> bool {
+    match item {
+        ast::Item::Use(item) => !item
+            .use_token()
+            .and_then(|token| token.next_token())
+            .is_some_and(|token| token.kind() == SyntaxKind::WHITESPACE),
+        _ => false,
+    }
+}
+
 /// The visibility of the first `use` item whose imports `wanted` accepts.
 fn import_visibility(items: &[ast::Item], wanted: impl Fn(&[UsePath]) -> bool) -> Option<Visible> {
     items.iter().find_map(|item| match item {
@@ -375,19 +401,4 @@ fn import_visibility(items: &[ast::Item], wanted: impl Fn(&[UsePath]) -> bool) -
             .then(|| Visible::of(item)),
         _ => None,
     })
-}
-
-/// The module a path names that starts at a child module of the importing one.
-fn child_module(
-    first: &str,
-    middle: &[&str],
-    context: ScopeContext<'_>,
-    index: &RustIndex,
-    syntax: &OwnerPinSyntax,
-) -> Option<(PathBuf, Vec<String>)> {
-    let mut place = (context.file.to_path_buf(), context.stack.to_vec());
-    for segment in std::iter::once(&first).chain(middle) {
-        place = FreeOwnerBinding::local_module_child(&place.0, &place.1, segment, index, syntax)?;
-    }
-    Some(place)
 }
