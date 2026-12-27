@@ -170,10 +170,13 @@ fn established_path_miss(
         TypeScriptAssertionSelection::NoAssertion => return None,
     };
     // A check that nothing is thrown runs only calls that skip the throw, so
-    // it passes on both versions of an edit inside the thrown error.
+    // it passes on both versions of an edit inside the thrown error, unless
+    // code between the two catches the error and reads it.
     if context.probe_shape.family == ProbeFamily::ErrorPath
         && context.error_facts.only_the_error_changed
         && asserts_nothing_is_thrown(assertion)
+        && candidate.owner_path() == TypeScriptOwnerPathDisposition::TrustedOwnerPath
+        && uncaught_throw::owner_error_reaches_check(context.owner, &candidate.test.file, assertion)
     {
         return Some(RelatedTestMiss::AssertionNotObserving);
     }

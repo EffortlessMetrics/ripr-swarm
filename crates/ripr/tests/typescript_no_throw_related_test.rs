@@ -158,3 +158,29 @@ fn a_no_throw_check_still_counts_when_it_can_notice() -> Result<(), Box<dyn Erro
     );
     Ok(())
 }
+
+/// A `catch` that compares the message lets the new error through, so the
+/// check does see the edit, whoever catches: the owner or its caller.
+#[test]
+fn a_no_throw_check_still_counts_when_the_error_is_caught() -> Result<(), Box<dyn Error>> {
+    const CAUGHT: (&str, &str) = (
+        "  try {\n    if (a < 0) {\n      throw new Error('worse');\n    }\n  } catch (e) {\n    if ((e as Error).message !== 'bad') throw e;\n  }\n  return a;\n",
+        "@@ -4 +4 @@\n-      throw new Error('bad');\n+      throw new Error('worse');\n",
+    );
+    let guarded = "function guarded(a: number) {\n  try { return f(a); } catch (e) { if ((e as Error).message !== 'bad') throw e; }\n}\n";
+    for (change, helper, call) in [(CAUGHT, "", "f"), (THROW, guarded, "guarded")] {
+        let finding = check(
+            change,
+            VITEST,
+            &format!(
+                "{helper}it('accepts', () => {{ expect(() => {{ {call}(-1); }}).not.toThrow(); f(1); }});"
+            ),
+        )?;
+        assert_eq!(
+            row(&finding, "accepts")?.miss,
+            Some(RelatedTestMiss::WeakAssertion),
+            "{call}"
+        );
+    }
+    Ok(())
+}
