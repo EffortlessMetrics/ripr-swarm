@@ -17,6 +17,7 @@
 //!   disclosure (#4103 shape 4: `vi.spyOn(module, name).mockReturnValue(...)`;
 //!   the fabricated value is observed, not the changed sink)
 
+use super::build_output::{BuildOutput, build_output_of};
 use super::*;
 
 mod omitted_assertion;
@@ -405,19 +406,21 @@ fn relative_import_gap(
             }) {
                 continue;
             }
-            if let Some((_, cause)) = base.as_deref().and_then(|path| {
-                super::build_output::unmapped_at(workspace_root, &normalized_path(path))
-            }) {
-                let (cause, action) = cause.parts();
-                format!(
-                    "test `{}` calls `{}` from build output (`{}`) that ripr could not tie to a source file, because {cause}; {action}",
-                    test.name, owner.name, import.source
-                )
-            } else {
-                format!(
+            let joined = base.as_deref().map(normalized_path).unwrap_or_default();
+            match build_output_of(workspace_root, &joined).1 {
+                // Followed to its source: the import is not the gap.
+                BuildOutput::Source(_) => continue,
+                BuildOutput::Unmapped(cause) => {
+                    let (cause, action) = cause.parts();
+                    format!(
+                        "test `{}` calls `{}` from build output (`{}`) that ripr could not tie to a source file, because {cause}; {action}",
+                        test.name, owner.name, import.source
+                    )
+                }
+                BuildOutput::Elsewhere => format!(
                     "test `{}` name-calls owner `{}` via relative specifier `{}`, which resolves to no workspace file (module renamed or moved without updating the import?); the test is therefore excluded from trusted relations, so `no_static_path` for this owner can be a false negative",
                     test.name, owner.name, import.source
-                )
+                ),
             }
         };
         return Some(RelativeImportGap {

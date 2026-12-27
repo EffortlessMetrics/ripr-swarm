@@ -1096,18 +1096,10 @@ fn build_loads_in(workspace: &Path, file: &Path, text: &str) -> BuildLoads {
     found
 }
 
-fn build_output_of(workspace: &Path, joined: &str) -> (String, BuildOutput) {
+/// The project directory of `joined`, and what it says about build output.
+pub(super) fn build_output_of(workspace: &Path, joined: &str) -> (String, BuildOutput) {
     let module = strip_typescript_module_extension(joined);
     super::related_tests::build_output_at(workspace, joined, &module)
-}
-
-/// The project directory and cause when `joined` is build output ripr could
-/// not tie to a source file.
-pub(super) fn unmapped_at(workspace: &Path, joined: &str) -> Option<(String, UnmappedCause)> {
-    match build_output_of(workspace, joined) {
-        (project, BuildOutput::Unmapped(cause)) => Some((project, cause)),
-        _ => None,
-    }
 }
 
 /// The project whose build output a pieced-together path names: a path the

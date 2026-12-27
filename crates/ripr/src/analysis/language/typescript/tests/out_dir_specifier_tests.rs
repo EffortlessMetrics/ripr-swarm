@@ -276,6 +276,11 @@ fn build_output_without_root_dir_and_under_tshy_relates_to_source() -> Result<()
     ] {
         let finding = build_import_finding(label, &[config, ("test/v.test.js", test)])?;
         assert_eq!(finding.class, ExposureClass::Exposed, "{label}");
+        // The import is followed, so without a call it is not called stale.
+        let uncalled = test.replace("f(0)", "400");
+        let finding = build_import_finding(label, &[config, ("test/v.test.js", &uncalled)])?;
+        let text = format!("{:?}", finding.evidence);
+        assert!(!text.contains("relative_import_unresolved"), "{text}");
     }
     Ok(())
 }
