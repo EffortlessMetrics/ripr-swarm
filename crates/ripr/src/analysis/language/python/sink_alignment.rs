@@ -2046,11 +2046,12 @@ pub(super) fn sink_alignment_and_rows(
                 // callable) makes (RIPR-SPEC-0238 rule 4).
                 let raised_in_body = |callee: &String| {
                     matches!(unit.kind, OracleKind::ExactErrorVariant)
-                        && exception_body_calls_reachable(
+                        && super::exception_body_live::exception_body_calls_reachable_with_helpers(
                             &unit.text,
                             &unit.reported,
                             unit.exception_body_end,
                             callee,
+                            Some(&test.constant_rebinding.helper_callees),
                         ) == Some(true)
                 };
                 callees.iter().any(|callee| {

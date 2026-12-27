@@ -11,6 +11,7 @@ use super::module_constants::visit_exprs_in_statements;
 use super::oracles::constant_truth;
 use super::related_tests::{exception_body, exception_body_defers};
 use rustpython_parser::ast::{self, Expr, Stmt, UnaryOp};
+use std::collections::HashMap;
 
 fn is_unittest_raises_receiver(full_name: &str) -> bool {
     full_name.ends_with(".assertRaises") || full_name.ends_with(".assertRaisesRegex")
@@ -189,12 +190,27 @@ pub(super) fn exception_body_calls_reachable(
     body_end: Option<usize>,
     callee: &str,
 ) -> Option<bool> {
+    exception_body_calls_reachable_with_helpers(gate_text, item_text, body_end, callee, None)
+}
+
+/// [`exception_body_calls_reachable`] plus same-module helper expansion (#22171).
+pub(super) fn exception_body_calls_reachable_with_helpers(
+    gate_text: &str,
+    item_text: &str,
+    body_end: Option<usize>,
+    callee: &str,
+    helper_callees: Option<&HashMap<String, Vec<String>>>,
+) -> Option<bool> {
     let body_text = exception_body(gate_text, item_text, body_end)?;
     if exception_body_defers(body_text) {
         return Some(false);
     }
     let body = exception_body_statements_from_gate(gate_text, item_text, body_end, false)?;
-    Some(calls_callee_in_statements(live_body_prefix(&body), callee))
+    let prefix = live_body_prefix(&body);
+    Some(
+        calls_callee_in_statements(prefix, callee)
+            || helper_callees.is_some_and(|map| calls_callee_through_helpers(prefix, callee, map)),
+    )
 }
 
 /// Whether `token` appears as a whole identifier in the live prefix.
@@ -214,6 +230,33 @@ pub(super) fn exception_body_observes_token_reachable(
     }
     let body = exception_body_statements_from_gate(gate_text, item_text, body_end, false)?;
     Some(observes_token_in_statements(live_body_prefix(&body), token))
+}
+
+fn calls_callee_through_helpers(
+    statements: &[Stmt],
+    callee: &str,
+    helper_callees: &HashMap<String, Vec<String>>,
+) -> bool {
+    let mut found = false;
+    walk_live_statements(statements, &mut |stmts| {
+        visit_exprs_in_statements(stmts, &mut |expr| {
+            let Expr::Call(call) = expr else {
+                return;
+            };
+            let helper = match call.func.as_ref() {
+                Expr::Name(name) => name.id.as_str(),
+                Expr::Attribute(attribute) => attribute.attr.as_str(),
+                _ => return,
+            };
+            if helper_callees
+                .get(helper)
+                .is_some_and(|callees| callees.iter().any(|c| c == callee))
+            {
+                found = true;
+            }
+        });
+    });
+    found
 }
 
 fn calls_callee_in_statements(statements: &[Stmt], callee: &str) -> bool {

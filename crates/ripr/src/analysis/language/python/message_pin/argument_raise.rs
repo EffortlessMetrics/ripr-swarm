@@ -240,8 +240,12 @@ pub(in crate::analysis::language::python) fn body_passes_a_call_result(
     assertion: &PythonAssertion,
 ) -> Option<bool> {
     let body = exception_body_statements(assertion)?;
+    let body =
+        crate::analysis::language::python::exception_body_live::live_body_prefix_for_assertions(
+            &body,
+        );
     let mut found = false;
-    visit_exprs_in_statements(&body, &mut |expr| {
+    visit_exprs_in_statements(body, &mut |expr| {
         let Expr::Call(call) = expr else {
             return;
         };
