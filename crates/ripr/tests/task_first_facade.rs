@@ -434,11 +434,7 @@ fn repair_without_actionable_item_creates_no_attempt() -> Result<(), String> {
         cont.contains(reason) && !cont.contains("lists the reasons"),
         "continue must keep the only reason:\n{cont}"
     );
-    assert_eq!(
-        cont.matches("could not tell which lines").count(),
-        1,
-        "{cont}"
-    );
+    assert_eq!(cont.matches(" not narrowed to ").count(), 1, "{cont}");
     Ok(())
 }
 
@@ -6749,7 +6745,7 @@ fn status_and_continue_do_not_offer_a_start_the_repair_gate_refuses() -> Result<
         "bare continue dropped the unscoped note:\n{bare_text}"
     );
     assert_eq!(
-        bare_text.matches("could not tell which lines").count(),
+        bare_text.matches(" not narrowed to ").count(),
         1,
         "{bare_text}"
     );
