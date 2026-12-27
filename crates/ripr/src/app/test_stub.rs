@@ -1948,7 +1948,7 @@ pub(crate) fn check_reading_of_gripped_stub_seam(
     if entry.class != SeamGripClass::StronglyGripped {
         return CheckReadingOfGrippedSeam::Stands;
     }
-    super::task_first::check_reading_of_gripped_seam_on_change(
+    super::task_first::check_reading_of_gripped_seam(
         root,
         None,
         config,

@@ -2782,8 +2782,7 @@ pub(crate) fn resolve_repair_subject_outcome(
             .find(|entry| entry.seam.id().as_str() == seam_id)
         && let Some(change) = loaded.unwrap_or_else(|| live_check_diff(root, None, None))
         && let Some((kind, reason)) =
-            check_reading_of_gripped_seam_on_change(root, None, &config, entry, &classified, change)
-                .refusal()
+            check_reading_of_gripped_seam(root, None, &config, entry, &classified, change).refusal()
     {
         return Ok(RepairSubjectOutcome::Ineligible {
             seam_id: seam_id.clone(),
@@ -2828,7 +2827,7 @@ impl CheckReadingOfGrippedSeam {
     }
 }
 
-/// The changed files [`check_reading_of_gripped_seam_on_change`] scopes to, for a
+/// The changed files [`check_reading_of_gripped_seam`] scopes to, for a
 /// caller that tests overlap before it classifies a seam (#16082), and
 /// whether any of them is `file` (root-relative). `None` when no diff is
 /// readable; the reading then stands.
@@ -2854,7 +2853,7 @@ pub(crate) fn live_check_diff_files_touching(
 /// the same seam, as in [`reopen_gripped_that_check_reads_open`].
 ///
 /// [`finding_names_seam_by_location`]: super::repair_card_handoff::finding_names_seam_by_location
-pub(crate) fn check_reading_of_gripped_seam_on_change(
+pub(crate) fn check_reading_of_gripped_seam(
     root: &Path,
     base: Option<&str>,
     config: &crate::config::RiprConfig,
@@ -2960,7 +2959,7 @@ pub(crate) fn changed_seam_no_path_start_refusal(
         .map(check_limited_reason)
 }
 
-/// The reading of [`check_reading_of_gripped_seam_on_change`] from check's findings,
+/// The reading of [`check_reading_of_gripped_seam`] from check's findings,
 /// for a seam already known to be on the change.
 fn check_reading_from_findings(
     findings: &[crate::domain::Finding],
