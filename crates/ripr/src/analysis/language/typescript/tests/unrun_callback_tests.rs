@@ -87,6 +87,12 @@ fn a_callback_the_tested_input_never_runs_is_not_exposed() -> Result<(), String>
             "{label}: {:?}",
             finding.missing
         );
+        // A target shape would repeat a tested call, which runs nothing.
+        assert!(
+            finding.activation.missing_discriminators.is_empty(),
+            "{label}: {:?}",
+            finding.activation.missing_discriminators
+        );
     }
     Ok(())
 }

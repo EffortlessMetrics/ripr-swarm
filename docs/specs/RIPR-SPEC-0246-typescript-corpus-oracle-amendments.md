@@ -747,6 +747,9 @@ says the related tests never run the callback, when either:
 - every related test call leaves the receiver too short: empty, or below two
   elements for `sort`, `toSorted` and `reduce` without an initial value.
 
+Such a finding names no missing value and no assertion shape: a shape copied
+from a tested call would not run the callback either.
+
 The receiver is followed from a literal, or from a parameter the owner binds
 and reads nowhere else, through `.split("..")`, `.filter(..)`, `.map(..)`,
 `.flatMap(..)`, `.sort`, `.toSorted`, `.reverse`, `.toReversed` and
