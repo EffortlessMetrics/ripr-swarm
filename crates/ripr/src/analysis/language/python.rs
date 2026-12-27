@@ -3067,7 +3067,7 @@ impl PythonAdapter {
                                 line: added.line,
                                 text: &added.text,
                                 old_text: old_line_text,
-                                changed,
+                                changed: changed_files,
                                 owner,
                                 tests: &all_tests,
                                 sources: &workspace_read.sources,

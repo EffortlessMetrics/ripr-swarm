@@ -15,23 +15,27 @@
 //!   a `match=` pattern finds as written, the class shows that message to a
 //!   caller, and the check fails on the code before the edit
 //!   ([`fails_before_the_edit`]).
-//! - *No test checks the raise yet.* Nothing that names the function, or
-//!   anything that leads to it by name, also names an exception check
-//!   ([`exception_check_may_exist`]), and no test file holds the message.
+//! - *No test ripr can read checks the raise yet.* Every use of the function,
+//!   and of whatever calls it, is a plain call that nothing catches, in code
+//!   that names no exception check ([`readers`]), and no test file holds the
+//!   message.
 //!
 //! Every shape that cannot be read keeps the earlier placement.
+
+mod readers;
 
 use super::exception_variant::{
     CONSTRUCTOR_CHECKED_EXCEPTIONS, builtin_chain, deferred_body, raised_type_name,
 };
-use super::module_constants::mentions_identifier;
+use super::module_constants::{mentions_identifier, visit_statements};
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, is_test_file, line_for_range_end, line_for_range_start};
 use super::{PythonFramework, PythonOwner, PythonTest, normalized_path};
 use crate::analysis::diff::ChangedFile;
 use crate::domain::{ExposureClass, Finding, PYTHON_NEW_TEST_BESIDE, ProbeFamily};
+use readers::{exception_check_may_exist, plain_class};
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 const ACTION: &str = "suggested_repair_action: ";
@@ -46,16 +50,12 @@ const REASON: &str = "suggested_test_location_reason: ";
 /// Shorter text could sit in many messages.
 const SHORTEST_MESSAGE: usize = 4;
 
-/// How many names that lead to the function are followed before the search for
-/// an existing check gives up.
-const MAX_LEADING_NAMES: usize = 200;
-
 /// What the changed line and the workspace say, as the diff run holds them.
 pub(super) struct ChangedRaise<'a> {
     pub(super) line: usize,
     pub(super) text: &'a str,
     pub(super) old_text: Option<&'a str>,
-    pub(super) changed: &'a ChangedFile,
+    pub(super) changed: &'a [ChangedFile],
     pub(super) owner: &'a PythonOwner,
     pub(super) tests: &'a [PythonTest],
     pub(super) sources: &'a HashMap<PathBuf, String>,
@@ -151,8 +151,16 @@ fn placement(finding: &Finding, raise: &ChangedRaise<'_>) -> Option<Placement> {
     let source = raise.sources.get(&raise.owner.file)?;
     if !raise_leaves_the_function(raise, source)
         || !shows_its_message(class, raise.sources)
+        || !names_the_same_class(class, raise.owner, source)
         || !fails_before_the_edit(raise, source, class, message)
-        || exception_check_may_exist(raise.owner, message, raise.sources)
+        || raise.sources.iter().any(|(file, source)| {
+            (is_test_file(file) || file.ends_with("conftest.py"))
+                && occurrences(source, message) > 0
+        })
+        || exception_check_may_exist(
+            (&raise.owner.file, &raise.owner.name, raise.owner.start_line),
+            raise.sources,
+        )
     {
         return None;
     }
@@ -174,15 +182,15 @@ fn named_check(missing: &str) -> Option<(&str, &str)> {
     let message = literal.strip_prefix(quote)?.strip_suffix(quote)?;
     let plain = !message.contains([
         '"', '\'', '\\', '^', '$', '*', '+', '?', '{', '}', '[', ']', '|', '(', ')',
-    ]) && !message.chars().any(char::is_control);
+    ]) && message.chars().all(|ch| ch.escape_debug().count() == 1);
     (plain && message.trim() == message && message.chars().count() >= SHORTEST_MESSAGE)
         .then_some((class, message))
 }
 
 /// Whether the changed line is a `raise` that ends a call of the function: a
-/// plain function or a method of a top-level class, no wrapper that could
-/// change what leaves it, and no `try` body, `with` or `finally` around the
-/// raise that could stop it.
+/// plain function or a method of a top-level class of its own, defined once,
+/// no wrapper that could change what leaves it, and no `try` body, `with` or
+/// `finally` around the raise that could stop it.
 fn raise_leaves_the_function(raise: &ChangedRaise<'_>, source: &str) -> bool {
     let owner = raise.owner;
     if owner.name.starts_with("__")
@@ -198,46 +206,142 @@ fn raise_leaves_the_function(raise: &ChangedRaise<'_>, source: &str) -> bool {
     };
     let text = SourceText::new(source);
     let function_in = |body: &[Stmt]| {
-        body.iter().find_map(|stmt| match stmt {
-            Stmt::FunctionDef(function)
-                if function.name.as_str() == owner.name
-                    && line_for_range_start(&text, function.range) == owner.start_line =>
-            {
-                Some(function.body.clone())
-            }
+        let mut named = body.iter().filter_map(|stmt| match stmt {
+            Stmt::FunctionDef(function) if function.name.as_str() == owner.name => Some(function),
+            _ => None,
+        });
+        let function = named.next()?;
+        (named.next().is_none() && line_for_range_start(&text, function.range) == owner.start_line)
+            .then(|| function.body.clone())
+    };
+    let body = if module
+        .body
+        .iter()
+        .any(|stmt| line_for_range_start(&text, stmt.range()) == owner.start_line)
+    {
+        if bound_again(&module.body, &owner.name) {
+            return false;
+        }
+        function_in(&module.body)
+    } else {
+        module.body.iter().find_map(|stmt| match stmt {
+            Stmt::ClassDef(class) if plain_class(class) => function_in(&class.body),
             _ => None,
         })
     };
-    let body = function_in(&module.body).or_else(|| {
-        module.body.iter().find_map(|stmt| match stmt {
-            Stmt::ClassDef(class) => function_in(&class.body),
-            _ => None,
-        })
-    });
     body.is_some_and(|body| {
-        !deferred_body(&body) && raise_is_open(&body, &text, raise.line) == Some(true)
+        !deferred_body(&body)
+            && !ends_in_a_call(&body, &text, raise)
+            && raise_is_open(&body, &text, raise.line, &mut Vec::new()) == Some(true)
     })
 }
 
-/// `Some(true)` when the statement of `body` holding `line` is a reachable
-/// `raise` that only branches, loops and `except` clauses enclose.
-fn raise_is_open(body: &[Stmt], source: &SourceText<'_>, line: usize) -> Option<bool> {
+/// Whether the module binds `name` in another way than one `def`: an import
+/// (a compiled twin), an assignment or a `del`.
+fn bound_again(module: &[Stmt], name: &str) -> bool {
+    let mut definitions = 0;
+    let mut again = false;
+    visit_statements(module, &mut |stmt| match stmt {
+        Stmt::FunctionDef(function) => definitions += usize::from(function.name.as_str() == name),
+        Stmt::ClassDef(class) => again |= class.name.as_str() == name,
+        Stmt::Import(import) => again |= imports_name(&import.names, name),
+        Stmt::ImportFrom(import) => again |= imports_name(&import.names, name),
+        Stmt::Delete(delete) => again |= delete.targets.iter().any(|target| is_name(target, name)),
+        Stmt::Assign(assign) => {
+            again |= assign.targets.iter().any(|target| is_name(target, name));
+        }
+        Stmt::AnnAssign(assign) => again |= is_name(&assign.target, name),
+        _ => {}
+    });
+    again || definitions != 1
+}
+
+fn imports_name(names: &[ast::Alias], name: &str) -> bool {
+    names.iter().any(|alias| {
+        alias.name.as_str() == "*" || alias.asname.as_ref().unwrap_or(&alias.name).as_str() == name
+    })
+}
+
+fn is_name(expr: &Expr, name: &str) -> bool {
+    matches!(expr, Expr::Name(found) if found.id.as_str() == name)
+}
+
+/// Whether a statement before the raise calls something that may never return
+/// (`sys.exit(2)`, `parser.error(..)`, a workspace function typed `NoReturn`).
+fn ends_in_a_call(body: &[Stmt], source: &SourceText<'_>, raise: &ChangedRaise<'_>) -> bool {
+    let mut ends = false;
+    visit_statements(body, &mut |stmt| {
+        let Stmt::Expr(statement) = stmt else {
+            return;
+        };
+        let Expr::Call(call) = statement.value.as_ref() else {
+            return;
+        };
+        let called = match call.func.as_ref() {
+            Expr::Name(name) => name.id.as_str(),
+            Expr::Attribute(attribute) => attribute.attr.as_str(),
+            _ => return,
+        };
+        if line_for_range_start(source, stmt.range()) < raise.line {
+            ends |= matches!(
+                called,
+                "exit" | "_exit" | "quit" | "abort" | "fail" | "error"
+            ) || raise.sources.values().any(|text| {
+                text.contains(&format!("def {called}("))
+                    && (text.contains("NoReturn") || text.contains("Never"))
+            });
+        }
+    });
+    ends
+}
+
+/// `Some(true)` when the statement of `body` holding `line` is a `raise` that
+/// only branches, loops and `except` clauses enclose, and nothing before it
+/// always leaves. `left` holds the tests whose branch already left.
+fn raise_is_open(
+    body: &[Stmt],
+    source: &SourceText<'_>,
+    line: usize,
+    left: &mut Vec<String>,
+) -> Option<bool> {
     let holds = |stmt: &Stmt| {
         (line_for_range_start(source, stmt.range())..=line_for_range_end(source, stmt.range()))
             .contains(&line)
     };
+    let shape = |test: &Expr| {
+        source_text(source, test)
+            .split_whitespace()
+            .collect::<String>()
+    };
     let index = body.iter().position(holds)?;
-    if body[..index].iter().any(|stmt| {
-        matches!(
-            stmt,
-            Stmt::Return(_) | Stmt::Raise(_) | Stmt::Continue(_) | Stmt::Break(_)
-        )
-    }) {
+    if body[..index].iter().any(always_leaves) {
         return Some(false);
+    }
+    for stmt in &body[..index] {
+        if let Stmt::If(node) = stmt
+            && leaves(&node.body)
+        {
+            left.push(shape(&node.test));
+        }
     }
     let blocks: Vec<&[Stmt]> = match &body[index] {
         Stmt::Raise(_) => return Some(true),
-        Stmt::If(node) => vec![&node.body, &node.orelse],
+        Stmt::If(node) => {
+            // `if False:`, or a test that already left when it held.
+            let test = shape(&node.test);
+            let in_body = node.body.iter().any(holds);
+            if in_body
+                && (left.contains(&test)
+                    || matches!(node.test.as_ref(), Expr::Constant(_))
+                    || test.ends_with("TYPE_CHECKING"))
+            {
+                return Some(false);
+            }
+            if !in_body {
+                left.push(test);
+            }
+            vec![&node.body, &node.orelse]
+        }
         Stmt::For(node) => vec![&node.body, &node.orelse],
         Stmt::While(node) => vec![&node.body, &node.orelse],
         Stmt::Match(node) => node.cases.iter().map(|case| case.body.as_slice()).collect(),
@@ -251,8 +355,30 @@ fn raise_is_open(body: &[Stmt], source: &SourceText<'_>, line: usize) -> Option<
     };
     blocks
         .into_iter()
-        .find_map(|block| raise_is_open(block, source, line))
+        .find_map(|block| raise_is_open(block, source, line, left))
         .or(Some(false))
+}
+
+fn source_text(source: &SourceText<'_>, expr: &Expr) -> String {
+    source.slice(expr.range())
+}
+
+fn leaves(body: &[Stmt]) -> bool {
+    body.iter().any(always_leaves)
+}
+
+/// Whether nothing after `stmt` in its block can run. A `try`, a `match` or an
+/// endless loop that may leave counts as one that does.
+fn always_leaves(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Return(_) | Stmt::Raise(_) | Stmt::Continue(_) | Stmt::Break(_) => true,
+        Stmt::If(node) => leaves(&node.body) && leaves(&node.orelse),
+        Stmt::With(node) => leaves(&node.body),
+        Stmt::Match(node) => node.cases.iter().all(|case| leaves(&case.body)),
+        Stmt::Try(node) => leaves(&node.body) || leaves(&node.orelse) || leaves(&node.finalbody),
+        Stmt::While(node) => matches!(node.test.as_ref(), Expr::Constant(_)),
+        _ => false,
+    }
 }
 
 /// Whether `str()` of a `class` instance is the text it was built with: an
@@ -265,7 +391,7 @@ fn shows_its_message(class: &str, sources: &HashMap<PathBuf, String>) -> bool {
             if !mentions_identifier(source, &name) {
                 continue;
             }
-            if binds_name(source, &name) {
+            if binds_name(source, &name) || source.contains(&format!("{name}.__")) {
                 return false;
             }
             if !source.contains(&format!("class {name}")) {
@@ -317,67 +443,111 @@ fn binds_name(source: &str, name: &str) -> bool {
     })
 }
 
+/// Whether `class` in the function is the class the workspace scan read: no
+/// parameter shadows it, and a builtin's name is not imported from elsewhere.
+fn names_the_same_class(class: &str, owner: &PythonOwner, source: &str) -> bool {
+    let Ok(Mod::Module(module)) = parse_module_result(&owner.file, source) else {
+        return false;
+    };
+    let builtin = builtin_chain(class).is_some();
+    let mut same = true;
+    visit_statements(&module.body, &mut |stmt| match stmt {
+        Stmt::FunctionDef(function) if function.name.as_str() == owner.name => {
+            let args = &function.args;
+            same &= !args
+                .posonlyargs
+                .iter()
+                .chain(&args.args)
+                .chain(&args.kwonlyargs)
+                .map(|arg| &arg.def)
+                .chain(args.vararg.as_deref())
+                .chain(args.kwarg.as_deref())
+                .any(|arg| arg.arg.as_str() == class);
+        }
+        Stmt::Import(import) => same &= !builtin || !imports_name(&import.names, class),
+        Stmt::ImportFrom(import) => {
+            same &= !builtin
+                || import
+                    .names
+                    .iter()
+                    .all(|alias| alias.asname.as_ref().unwrap_or(&alias.name).as_str() != class);
+        }
+        _ => {}
+    });
+    same
+}
+
 /// Whether a test that expects `class` with `message` fails on the code before
-/// the edit, for an input that now reaches the raise.
+/// the edit, for an input that now reaches the raise. The message may stand
+/// only in this raise: another place that shows it may be what the same input
+/// met before.
 fn fails_before_the_edit(
     raise: &ChangedRaise<'_>,
     source: &str,
     class: &str,
     message: &str,
 ) -> bool {
-    let owner_text = owner_text(raise.owner, source);
-    if occurrences(&owner_text, message) != 1 {
-        return false;
-    }
-    let removed: String = raise
+    let removed_text: String = raise
         .changed
-        .removed_lines
         .iter()
+        .flat_map(|file| &file.removed_lines)
         .map(|line| format!("{}\n", line.text))
         .collect();
+    let removed = occurrences(&removed_text, message);
+    let everywhere: usize = raise
+        .sources
+        .values()
+        .map(|source| occurrences(source, message))
+        .sum();
+    if occurrences(&owner_text(raise.owner, source), message) != 1 || everywhere != 1 {
+        return false;
+    }
     let Some(old_text) = raise.old_text else {
-        // An added raise. A message that existed anywhere before may be a
-        // check that moved here.
-        return occurrences(&removed, message) == 0
-            && raise
-                .sources
-                .values()
-                .map(|source| occurrences(source, message))
-                .sum::<usize>()
-                == 1;
+        // A message that existed anywhere before may be a check that moved.
+        return removed == 0;
     };
     let Some(old_class) = raised_type_name(old_text) else {
         return false;
     };
-    // The old class is a builtin that the new one does not cover.
-    let other_class = old_class != class
-        && builtin_chain(&old_class).is_some_and(|chain| !chain.contains(&class))
-        && !raise.sources.values().any(|source| {
-            mentions_identifier(source, &old_class)
-                && (binds_name(source, &old_class)
-                    || source.contains(&format!("class {old_class}")))
-        });
-    other_class || (occurrences(&removed, message) == 0 && raises_literal_text(old_text))
+    // The old exception is a builtin that shows only what the line holds.
+    if builtin_chain(&old_class).is_none()
+        || !shows_its_message(&old_class, raise.sources)
+        || !names_the_same_class(&old_class, raise.owner, source)
+        || removed != occurrences(old_text, message)
+    {
+        return false;
+    }
+    let covered = builtin_chain(&old_class).is_some_and(|chain| chain.contains(&class));
+    !covered
+        || removed == 0
+            && literal_arguments(old_text)
+                .is_some_and(|shown| shown.iter().all(|text| occurrences(text, message) == 0))
 }
 
-/// Whether the one-line raise builds its exception from literals alone, so
-/// the message it showed is on the line.
-fn raises_literal_text(line: &str) -> bool {
+/// The text a one-line raise gives its exception, when every argument is a
+/// literal. An escape in the source is read as the character it stands for.
+fn literal_arguments(line: &str) -> Option<Vec<String>> {
     let Ok(Mod::Module(module)) = parse_module_result(Path::new("<raise>"), line.trim()) else {
-        return false;
+        return None;
     };
     let [Stmt::Raise(raise)] = module.body.as_slice() else {
-        return false;
+        return None;
     };
-    match raise.exc.as_deref() {
-        Some(Expr::Name(_)) => true,
-        Some(Expr::Call(call)) => call.args.iter().all(|argument| {
-            matches!(
-                argument,
-                Expr::Constant(constant) if matches!(constant.value, Constant::Str(_) | Constant::Int(_))
-            )
-        }),
-        _ => false,
+    match raise.exc.as_deref()? {
+        Expr::Name(_) => Some(Vec::new()),
+        Expr::Call(call) => call
+            .args
+            .iter()
+            .map(|argument| match argument {
+                Expr::Constant(constant) => match &constant.value {
+                    Constant::Str(text) => Some(text.clone()),
+                    Constant::Int(number) => Some(number.to_string()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect(),
+        _ => None,
     }
 }
 
@@ -411,205 +581,4 @@ fn occurrences(text: &str, message: &str) -> usize {
                 .all(|(found, wanted)| *wanted == '.' || found == wanted)
         })
         .count()
-}
-
-/// Whether some test may already check that a call of `owner` raises.
-///
-/// Read by name only, so it errs towards a check: starting from the function,
-/// every definition that names a name on the list joins it. A check may exist
-/// when such a definition, in a test file, names an exception check or, in
-/// production code, handles exceptions. Text outside every definition is not
-/// tied to one name: in a test file (a parameter table, a decorator) the whole
-/// file counts, and in production code (a dispatch table) a check may exist.
-fn exception_check_may_exist(
-    owner: &PythonOwner,
-    message: &str,
-    sources: &HashMap<PathBuf, String>,
-) -> bool {
-    let test_files = || {
-        sources
-            .iter()
-            .filter(|(file, _)| is_test_file(file) || file.ends_with("conftest.py"))
-    };
-    if test_files().any(|(_, source)| occurrences(source, message) > 0)
-        || sources
-            .get(&owner.file)
-            .is_none_or(|source| owner_text(owner, source).contains("Traceback"))
-    {
-        return true;
-    }
-    let mut leading: BTreeSet<String> = BTreeSet::from([owner.name.clone()]);
-    let mut frontier = vec![owner.name.clone()];
-    let mut definitions: BTreeMap<&Path, Vec<Definition>> = BTreeMap::new();
-    while let Some(name) = frontier.pop() {
-        for (file, source) in sources {
-            if !mentions_identifier(source, &name) {
-                continue;
-            }
-            let test_file = is_test_file(file) || file.ends_with("conftest.py");
-            for definition in definitions
-                .entry(file.as_path())
-                .or_insert_with(|| split_definitions(source))
-                .iter()
-            {
-                if !definition.names(&name) {
-                    continue;
-                }
-                let checked = match (&definition.name, test_file) {
-                    (None, true) => names_exception_check(source),
-                    (Some(_), true) => names_exception_check(&definition.text),
-                    (Some(_), false) => handles_exceptions(&definition.text),
-                    // A dispatch table or a wrapped copy: a test can reach the
-                    // function without a name on the list.
-                    (None, false) => true,
-                };
-                if checked {
-                    return true;
-                }
-                if let Some(leads) = &definition.name
-                    && leading.insert(leads.clone())
-                {
-                    frontier.push(leads.clone());
-                }
-            }
-        }
-        if leading.len() > MAX_LEADING_NAMES {
-            return true;
-        }
-    }
-    false
-}
-
-fn names_exception_check(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    [
-        "raise",
-        "except",
-        "xfail",
-        "exit_code",
-        "returncode",
-        "error",
-        "stderr",
-        "fail",
-    ]
-    .iter()
-    .any(|word| lower.contains(word))
-}
-
-fn handles_exceptions(text: &str) -> bool {
-    text.lines().any(|line| {
-        let line = line.trim_start();
-        line.starts_with("except") || line.starts_with("finally")
-    }) || mentions_identifier(text, "suppress")
-}
-
-struct Definition {
-    /// `None` for the text outside every definition.
-    name: Option<String>,
-    /// The definition without its own `def` or `class` keyword and name.
-    text: String,
-}
-
-impl Definition {
-    fn names(&self, name: &str) -> bool {
-        mentions_identifier(&self.text, name)
-    }
-}
-
-/// The outermost functions of `source`, the methods of its top-level classes,
-/// each class's remaining text under the class name, and everything else.
-/// Imports and the strings of a list such as `__all__` are left out: they name
-/// a function without using it. An import under another name is a definition of
-/// that name.
-fn split_definitions(source: &str) -> Vec<Definition> {
-    let mut found = Vec::new();
-    let mut outside = String::new();
-    let mut class: Option<(String, String)> = None;
-    let mut function: Option<(usize, String, String)> = None;
-    let close = |entry: Option<(String, String)>, found: &mut Vec<Definition>| {
-        if let Some((name, text)) = entry {
-            found.push(Definition {
-                name: Some(name),
-                text,
-            });
-        }
-    };
-    let mut in_import = false;
-    for line in source.lines() {
-        let trimmed = line.trim_start();
-        let indent = line.len() - trimmed.len();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let starts_import = trimmed.starts_with("from ") || trimmed.starts_with("import ");
-        if in_import || (starts_import && function.is_none()) {
-            for part in trimmed.split([',', '(', ')']) {
-                if let Some((name, alias)) = part.split_once(" as ") {
-                    found.push(Definition {
-                        name: Some(alias.trim().to_string()),
-                        text: name.to_string(),
-                    });
-                }
-            }
-            in_import = match in_import {
-                true => !trimmed.contains(')'),
-                false => trimmed.contains('(') && !trimmed.contains(')'),
-            } || trimmed.ends_with('\\');
-            continue;
-        }
-        // A closing bracket at the margin ends a wrapped signature.
-        let continues = trimmed.starts_with([')', ']', '}']);
-        if let Some((at, _, _)) = &function
-            && indent <= *at
-            && !continues
-        {
-            let ended = function.take().map(|(_, name, text)| (name, text));
-            close(ended, &mut found);
-        }
-        if let Some((_, _, text)) = &mut function {
-            text.push_str(line);
-            text.push('\n');
-            continue;
-        }
-        if indent == 0 && !continues && class.is_some() {
-            close(class.take(), &mut found);
-        }
-        let head = trimmed.strip_prefix("async ").unwrap_or(trimmed);
-        let defined = |keyword: &str| {
-            let rest = head.strip_prefix(keyword)?;
-            let end = rest
-                .find(|ch: char| !(ch == '_' || ch.is_alphanumeric()))
-                .unwrap_or(rest.len());
-            Some((rest[..end].to_string(), format!("{}\n", &rest[end..])))
-        };
-        if let Some((name, rest)) = defined("def ") {
-            function = Some((indent, name, rest));
-        } else if let Some((name, rest)) = defined("class ").filter(|_| indent == 0) {
-            class = Some((name, rest));
-        } else if let Some((_, text)) = &mut class {
-            text.push_str(line);
-            text.push('\n');
-        } else if !lists_names(trimmed) {
-            outside.push_str(line);
-            outside.push('\n');
-        }
-    }
-    close(function.map(|(_, name, text)| (name, text)), &mut found);
-    close(class, &mut found);
-    found.push(Definition {
-        name: None,
-        text: outside,
-    });
-    found
-}
-
-/// `"name",` on its own line, or a one-line `__all__`.
-fn lists_names(line: &str) -> bool {
-    let item = line.trim_end().trim_end_matches(',');
-    let quoted = |quote: char| {
-        item.strip_prefix(quote)
-            .and_then(|rest| rest.strip_suffix(quote))
-            .is_some_and(|name| !name.contains(quote))
-    };
-    line.starts_with("__all__") || quoted('"') || quoted('\'')
 }
