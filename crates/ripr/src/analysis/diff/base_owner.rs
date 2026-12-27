@@ -107,7 +107,7 @@ pub(crate) fn verified_base_owner(
     let new_fn = enclosing.next_back()?;
     let chain = owner_chain(owner_file, &new_fn);
     let names = owner_names(&new_fn, name);
-    if modules.chain_changed(owner_file, &chain, &names) {
+    if modules.chain_changed(owner_file, &chain, &names, false) {
         return None;
     }
     let new_path = qualified_path(new_source, &new_fn)?;
@@ -215,6 +215,54 @@ pub(crate) fn owner_may_be_swapped(
     end_line: usize,
     may_be_enabled: impl FnOnce() -> Option<BTreeSet<String>>,
 ) -> bool {
+    let lines = (start_line, end_line);
+    swaps(
+        new_source,
+        owner_file,
+        modules,
+        name,
+        lines,
+        false,
+        may_be_enabled,
+    )
+}
+
+/// [`owner_may_be_swapped`] for an owner the diff adds (#22220). A plain
+/// `mod item;` the diff also adds declares a file that no declaration of
+/// that name reached before, so it swaps nothing for such an owner. Every
+/// other touched declaration still counts.
+pub(crate) fn added_owner_may_be_swapped(
+    new_source: &str,
+    owner_file: &Path,
+    modules: &ModuleDeclarations,
+    name: &str,
+    start_line: usize,
+    end_line: usize,
+    may_be_enabled: impl FnOnce() -> Option<BTreeSet<String>>,
+) -> bool {
+    let lines = (start_line, end_line);
+    swaps(
+        new_source,
+        owner_file,
+        modules,
+        name,
+        lines,
+        true,
+        may_be_enabled,
+    )
+}
+
+/// The decision of [`owner_may_be_swapped`], or with `owner_added` of
+/// [`added_owner_may_be_swapped`].
+fn swaps(
+    new_source: &str,
+    owner_file: &Path,
+    modules: &ModuleDeclarations,
+    name: &str,
+    (start_line, end_line): (usize, usize),
+    owner_added: bool,
+    may_be_enabled: impl FnOnce() -> Option<BTreeSet<String>>,
+) -> bool {
     let name = unraw(name);
     let Some(parse) = crate::analysis::syntax::parse_clean_source_file(new_source) else {
         return true;
@@ -232,7 +280,7 @@ pub(crate) fn owner_may_be_swapped(
     // (`ModuleDeclarations::declares`) is not applied here (#15037).
     let chain = owner_chain(owner_file, &function);
     let names = owner_names(&function, name);
-    if modules.chain_changed(owner_file, &chain, &names)
+    if modules.chain_changed(owner_file, &chain, &names, owner_added)
         || modules.chain_gated(owner_file, &chain, &names)
     {
         return true;
@@ -833,6 +881,14 @@ pub(crate) struct ModuleDeclarations {
     /// the declaration or its attributes, on the header of an inline module
     /// enclosing it, or on an inner attribute of its file.
     changed: BTreeSet<String>,
+    /// The part of [`Self::changed`] that is more than an added plain
+    /// `mod name;`, the name of every module, inline or out-of-line, whose
+    /// declaration the diff removes, and every word of a `use` it removes
+    /// (#22220).
+    changed_beyond_addition: BTreeSet<String>,
+    /// The diff removes a line of a macro call at item position (`m!(item);`,
+    /// `include!("old.rs");`), which may have supplied any module.
+    removes_item_macro: bool,
     /// Item names a gated `use` the diff touched imports or renames to.
     changed_names: BTreeSet<String>,
     /// Normalized paths of files a touched `include!` names.
@@ -1047,6 +1103,8 @@ impl ModuleDeclarations {
             retarget_names,
             retarget_opaque,
             changed,
+            changed_beyond_addition,
+            removes_item_macro,
             changed_names,
             changed_files,
             changed_macro_scopes,
@@ -1077,6 +1135,8 @@ impl ModuleDeclarations {
         self.retarget_names.extend(retarget_names);
         self.retarget_opaque |= retarget_opaque;
         self.changed.extend(changed);
+        self.changed_beyond_addition.extend(changed_beyond_addition);
+        self.removes_item_macro |= removes_item_macro;
         self.changed_names.extend(changed_names);
         self.changed_files.extend(changed_files);
         self.changed_macro_scopes.extend(changed_macro_scopes);
@@ -1162,7 +1222,7 @@ impl ModuleDeclarations {
                 continue;
             };
             let added: BTreeSet<usize> = changed.added_lines.iter().map(|line| line.line).collect();
-            reading.note_touched(&changed.path, new_source, &added);
+            reading.note_touched(&changed.path, new_source, &added, DiffSide::Added);
             if changed.removed_lines.is_empty() {
                 continue;
             }
@@ -1172,7 +1232,7 @@ impl ModuleDeclarations {
             };
             let removed: BTreeSet<usize> =
                 changed.removed_lines.iter().map(|line| line.line).collect();
-            reading.note_touched(&changed.path, &old_source, &removed);
+            reading.note_touched(&changed.path, &old_source, &removed, DiffSide::Removed);
         }
         // With a user macro named `concat` anywhere, a bare `concat!` in an
         // `include!` may expand to any path, so such an `include!` reaches
@@ -1225,9 +1285,42 @@ impl ModuleDeclarations {
         reading
     }
 
+    /// Record what the diff removes that may have supplied a module without
+    /// declaring it: `use legacy as item;`, `include!("old.rs");`.
+    fn note_removed_suppliers(
+        &mut self,
+        root: &SyntaxNode,
+        touches: impl Fn(usize, usize) -> bool,
+    ) {
+        for node in root.descendants() {
+            let range = node.text_range();
+            match node.kind() {
+                SyntaxKind::USE | SyntaxKind::MACRO_CALL
+                    if touches(usize::from(range.start()), usize::from(range.end())) => {}
+                _ => continue,
+            }
+            if node.kind() == SyntaxKind::USE {
+                self.changed_beyond_addition.extend(
+                    node.text()
+                        .to_string()
+                        .split(|character: char| !character.is_alphanumeric() && character != '_')
+                        .map(ToString::to_string),
+                );
+            } else if node.parent().is_some_and(|parent| {
+                matches!(
+                    parent.kind(),
+                    SyntaxKind::SOURCE_FILE | SyntaxKind::ITEM_LIST
+                )
+            }) {
+                self.removes_item_macro = true;
+            }
+        }
+    }
+
     /// Record every declaration of `source` (the text of `file`) that a line
-    /// in `lines` touches.
-    fn note_touched(&mut self, file: &Path, source: &str, lines: &BTreeSet<usize>) {
+    /// in `lines` touches. `source` is the new text for [`DiffSide::Added`]
+    /// and the old text for [`DiffSide::Removed`].
+    fn note_touched(&mut self, file: &Path, source: &str, lines: &BTreeSet<usize>, side: DiffSide) {
         if lines.is_empty() {
             return;
         }
@@ -1262,6 +1355,9 @@ impl ModuleDeclarations {
                     touches(usize::from(range.start()), usize::from(range.end()))
                 })
         });
+        if side == DiffSide::Removed {
+            self.note_removed_suppliers(&root, touches);
+        }
         for module in root.descendants().filter_map(ast::Module::cast) {
             let start = usize::from(module.syntax().text_range().start());
             let end = module
@@ -1276,6 +1372,18 @@ impl ModuleDeclarations {
                 self.changed_retarget = true;
                 self.retarget_opaque = true;
             }
+            if side == DiffSide::Removed
+                && let Some(name) = module.name()
+            {
+                self.changed_beyond_addition
+                    .insert(unraw(name.text()).to_string());
+            }
+            // Under a touched inline header every declaration counts, so a
+            // plain addition is the out-of-line declaration itself.
+            let plain_addition = side == DiffSide::Added
+                && !file_attrs_touched
+                && module.item_list().is_none()
+                && ast::HasAttrs::attrs(&module).next().is_none();
             // An out-of-line declaration itself, or every one an inline
             // module's header encloses.
             //
@@ -1290,7 +1398,11 @@ impl ModuleDeclarations {
                 }
                 match declaration.name() {
                     Some(name) => {
-                        self.changed.insert(unraw(name.text()).to_string());
+                        let name = unraw(name.text()).to_string();
+                        if !plain_addition {
+                            self.changed_beyond_addition.insert(name.clone());
+                        }
+                        self.changed.insert(name);
                     }
                     None => self.unreadable = true,
                 }
@@ -1330,6 +1442,8 @@ impl ModuleDeclarations {
                         attr_touched_owners.contains(&ancestor)
                     }))
         });
+        self.changed_beyond_addition
+            .extend(gates.modules.iter().cloned());
         self.changed.extend(gates.modules);
         self.changed_names.extend(gates.names);
         self.changed_files.extend(gates.files);
@@ -1425,18 +1539,27 @@ impl ModuleDeclarations {
     /// Whether the diff may have changed which module `chain` (the names on
     /// `owner_file`'s path) names, or how its declarations, its file, or a
     /// `use` naming one of the owner's `names` (see [`owner_names`]), are gated.
+    /// For an owner the diff adds (`owner_added`), an added plain
+    /// declaration is not such a change (#22220).
     fn chain_changed(
         &self,
         owner_file: &Path,
         chain: &BTreeSet<String>,
         names: &BTreeSet<String>,
+        owner_added: bool,
     ) -> bool {
+        let changed = if owner_added {
+            &self.changed_beyond_addition
+        } else {
+            &self.changed
+        };
         self.unreadable
             || (self.changed_retarget && self.retarget_reaches(owner_file, chain))
             || (self.changed_sysroot_shadow
                 && (touches_chain(&self.sysroot_gated, chain, names)
                     || touches_chain(&self.changed_sysroot, chain, names)))
-            || !self.changed.is_disjoint(chain)
+            || !changed.is_disjoint(chain)
+            || (self.removes_item_macro && !self.changed.is_disjoint(chain))
             || !self.changed_names.is_disjoint(names)
             || self.sysroot_shadowed && touches_chain(&self.changed_sysroot, chain, names)
             || (macro_scope_reaches(&self.changed_macro_scopes, owner_file)
@@ -2701,6 +2824,13 @@ fn out_of_line_modules(node: &SyntaxNode) -> Vec<ast::Module> {
         .filter_map(ast::Module::cast)
         .filter(|module| module.item_list().is_none())
         .collect()
+}
+
+/// The side of the diff a touched line is on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DiffSide {
+    Added,
+    Removed,
 }
 
 /// A `#[path]` attribute, directly or inside a `cfg_attr`.

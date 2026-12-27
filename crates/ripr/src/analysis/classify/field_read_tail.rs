@@ -92,15 +92,8 @@ pub(in crate::analysis) fn added_field_read_tail(
         tail.line == probe.location.line
             && normalize_semantic_text(&tail.text) == normalize_semantic_text(&probe.expression)
     })?;
-    let added = (owner.start_line..=owner.end_line).all(|at| {
-        changed
-            .added_lines
-            .iter()
-            .any(|line| line.new_side_line == at)
-    });
     let counts = counts?;
-    (added
-        && !counts.may_remove_function(&owner.name)
+    (adds_owner(owner, changed, counts)
         && !counts.may_remove_function("deref")
         && !index.functions().iter().any(|function| {
             (function.name == owner.name && belongs_to_a_trait(function))
@@ -112,6 +105,21 @@ pub(in crate::analysis) fn added_field_read_tail(
                 .any(|assertion| pins(test, assertion))
         }))
     .then_some(tail)
+}
+
+/// Whether the diff adds every line of `owner`, and removes no function of
+/// that name from any file.
+pub(in crate::analysis) fn adds_owner(
+    owner: &FunctionSummary,
+    changed: &ChangedFile,
+    counts: &ChangedLineCounts,
+) -> bool {
+    (owner.start_line..=owner.end_line).all(|at| {
+        changed
+            .added_lines
+            .iter()
+            .any(|line| line.new_side_line == at)
+    }) && !counts.may_remove_function(&owner.name)
 }
 
 /// Whether `function` is, or may be, a trait's method: a definition in an

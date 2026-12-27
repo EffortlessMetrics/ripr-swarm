@@ -4594,6 +4594,28 @@ too (`self.cap` to `self.size` at `Item { size: 5, cap: 5 }`), and telling the
 two apart needs a reading of the receiver. The rows are in
 `crates/ripr/tests/added_field_read_owner.rs`.
 
+#### New functions in new files (#22220)
+
+A function in a new file comes with a new `mod item;` line on its module chain.
+The gate decision (#15104) counts any touched declaration as one that may have
+swapped the owner, which left a new constant, bare name or field read
+`propagation_unknown` although its test pinned the result. For an owner whose
+every line the diff adds, and whose name no removed `fn` line had, the
+classifier asks `diff::added_owner_may_be_swapped`, which does not count an
+added out-of-line `mod name;` that carries no attribute.
+
+It still counts a declaration with any attribute (`cfg`, `path`, `allow`), one
+under an inline module header or a file attribute the diff touches, a name that
+a removed module declaration, inline or not, or a removed `use` spells, and any
+new declaration when the diff removes a macro call or `include!` at item
+position, which may have supplied the module. A changed function under a new
+declaration keeps the wider question.
+
+A glob import that stays and used to supply the name is not seen: with
+`pub use legacy::*;` and a `legacy::item`, an added `mod item;` shadows it, and
+a test may pass on both versions. A new `fn` that shadows a glob in an existing
+file is credited the same way. This is a recorded limit. The rows are in `crates/ripr/tests/added_module_owner.rs`.
+
 ## Required Evidence
 
 - Rule 7 (#6482): in the RIPR-SPEC-0219 verdict corpus, `grid-arith-helper`
