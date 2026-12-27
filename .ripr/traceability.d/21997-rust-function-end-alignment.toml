@@ -16,7 +16,7 @@ tests = [
   "crates/ripr/tests/rust_function_end_alignment.rs::an_edited_method_with_a_copy_beside_it_keeps_its_match",
 ]
 code = [
-  "crates/ripr/src/analysis/probes/container_lines.rs",
+  "crates/ripr/src/analysis/probes/opening_lines.rs",
   "crates/ripr/src/analysis/probes/function_tail.rs",
   "crates/ripr/src/analysis/probes/diff.rs",
   "crates/ripr/src/analysis/language/rust/mod.rs",

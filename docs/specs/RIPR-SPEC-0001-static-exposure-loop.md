@@ -1487,8 +1487,9 @@ all of the following hold:
 
 - below the last unchanged line above the function's end, the first old line
   that Git matched further down starts the rest of the same old function. The
-  same function means that the unchanged line above is inside it on both sides,
-  or that the two have one name;
+  same function means that the two have one name, or that the unchanged line
+  above is inside it on both sides and no function of the new file has the old
+  name (a helper pulled out above `scaled` is not `scaled`);
 - every old line from there to the old function's end is unchanged text, and the
   new function ends with exactly those lines;
 - both files parse, and the old file can be rebuilt from the diff.
@@ -1513,15 +1514,16 @@ gets no finding for its opening text (#22053, #22051). There are two:
   when every line of the block is added;
 - the opening line of a `match` that is a statement or the last value of a
   block, whose scrutinee only names a value (a path or a field read, behind `&`,
-  `*` or parentheses, with no type or const argument), when every line of the enclosing function is added and the
-  old file neither declares a function of that name nor spells the same arms. Git
-  can match an edited function's old text with a copy beside it, so an added
-  function is not new when either was there.
+  `*` or parentheses, with no type or const argument), when every line of the
+  enclosing function is added and the old file neither declares a function of
+  that name nor spells the same arms. Git can match an edited function's old text
+  with a copy beside it, so an added function is not new when either was there.
 
 In both, the opening must fill its line or lines. No two items or arms may share
 a line, each item must hold a probe of added code, and each arm must hold a
-`match_arm` probe on the lines of its pattern, since a probe in its body says
-nothing about choosing it. A blank line or a lone closer may read as unchanged.
+`match_arm` probe on the lines of its pattern, other than one for the opening of
+another `match`. A probe in an arm's body says nothing about choosing the arm. A
+blank line or a lone closer may read as unchanged.
 Both sides of the file must parse. The later lines of a header wrapped over
 several lines keep their own probes.
 

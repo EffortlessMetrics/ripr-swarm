@@ -49,7 +49,7 @@ struct Opener {
 }
 
 /// Drops the probes of opening lines whose contents all keep a probe.
-pub(super) fn drop_container_line_probes(
+pub(super) fn drop_opening_line_probes(
     changed: &ChangedFile,
     source: &str,
     probes: &mut Vec<SeededProbe>,

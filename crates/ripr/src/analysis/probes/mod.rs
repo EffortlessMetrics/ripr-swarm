@@ -1,7 +1,6 @@
 mod binding_predicate;
 mod binding_return;
 mod classify;
-mod container_lines;
 mod diff;
 mod expectations;
 mod family;
@@ -13,6 +12,7 @@ mod lexical;
 mod macro_definition;
 mod moved_item;
 mod old_condition;
+mod opening_lines;
 mod path_only_argument;
 mod propagation_boundary;
 mod repo;

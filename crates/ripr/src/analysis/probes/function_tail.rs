@@ -28,7 +28,8 @@
 //! The swap needs the whole rest of the old function to be the end that is
 //! moved. A statement deleted just before the end can hide behind the same
 //! statement in the appended test (`log();` in both), and then the added `}`
-//! is the only sign of the deletion. Such a function is left as Git showed it.
+//! is the only sign of the deletion. Such a function is left as Git showed it,
+//! and so is one whose old text belongs to a function that now stands elsewhere.
 
 use crate::analysis::diff::{ChangedFile, reconstruct_old_lines_with_origins};
 use crate::analysis::facts::FunctionFact;
@@ -124,9 +125,16 @@ fn realign(changed: &ChangedFile, index: &RustIndex) -> Option<ChangedFile> {
         else {
             continue;
         };
-        let same_function = (old_above >= old_function.start_line
-            && new_above >= function.start_line)
-            || old_function.name == function.name;
+        // Under another name it is the same function only if nothing else took
+        // the old one: a helper pulled out above `scaled` can share its body
+        // while `scaled` is written anew below (#17366).
+        let renamed = old_above >= old_function.start_line
+            && new_above >= function.start_line
+            && !facts
+                .functions
+                .iter()
+                .any(|other| other.name == old_function.name);
+        let same_function = old_function.name == function.name || renamed;
         let count = old_function.end_line - first.old + 1;
         let Some(new_start) = (function.end_line + 1).checked_sub(count) else {
             continue;
