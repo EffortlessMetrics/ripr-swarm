@@ -2103,7 +2103,8 @@ impl<'a> Visit<'a> for Uses {
         }
         if let Some(name) = property {
             self.take(name, root_of(member.object()), true);
-            if matches!(member.object(), Expression::ThisExpression(_)) {
+            // Only the class itself reads `other.#a`.
+            if private.is_some() || matches!(member.object(), Expression::ThisExpression(_)) {
                 self.this.insert(name.to_string());
             }
         }

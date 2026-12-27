@@ -129,7 +129,7 @@ fn a_test_of_code_that_leads_to_the_function_is_named() -> Result<(), String> {
 /// A test takes the method from an object that the code around it makes.
 #[test]
 fn a_method_of_an_object_made_around_the_tests_counts() -> Result<(), String> {
-    let source = "import { width } from \"./width\";\nexport class Service {\n  persist(n: number) { return [n].map(width)[0]; }\n  plain(n: number) { return n; }\n  #own(n: number) { return [n].map(width)[0]; }\n  big(n: number) { return this.#own(n); }\n  calledCount(n: number) { return [n].map(width)[0]; }\n  get ready() { return [1].map(width)[0] > 0; }\n  checked(n: number) { assert(this.ready); return n; }\n}\nexport const api = { persist: (n: number) => [n].map(width)[0] };\n";
+    let source = "import { width } from \"./width\";\nexport class Service {\n  persist(n: number) { return [n].map(width)[0]; }\n  plain(n: number) { return n; }\n  #own(n: number) { return [n].map(width)[0]; }\n  big(n: number) { return this.#own(n); }\n  other(s: Service) { return s.#own(1); }\n  calledCount(n: number) { return [n].map(width)[0]; }\n  get ready() { return [1].map(width)[0] > 0; }\n  checked(n: number) { assert(this.ready); return n; }\n}\nexport const api = { persist: (n: number) => [n].map(width)[0] };\n";
     let called = [
         "let s: Service;\nbeforeEach(() => { s = new Service(); });\nit(\"a\", () => { expect(s.persist(1)).toBe(2); });",
         "const s = new Service();\nit(\"a\", () => { expect(s.persist(1)).toBe(2); });",
@@ -141,6 +141,7 @@ fn a_method_of_an_object_made_around_the_tests_counts() -> Result<(), String> {
         "it(\"a\", () => { const at = { s: new Service() }; expect(at.s.calledCount(1)).toBe(2); });",
         "it(\"a\", () => { expect(new Service().checked(1)).toBe(1); });",
         "it(\"a\", () => { expect(new Service().big(1)).toBe(2); });",
+        "it(\"a\", () => { expect(new Service().other(new Service())).toBe(2); });",
         "it(\"a\", () => { expect(inject(Service).persist(1)).toBe(2); });",
         "beforeEach(function () { this.s = new Service(); });\nit(\"a\", function () { expect(this.s.persist(1)).toBe(2); });",
         "it.each([[\"a\", api]])(\"%s\", (_, it) => { expect(it.persist(1)).toBe(2); });",

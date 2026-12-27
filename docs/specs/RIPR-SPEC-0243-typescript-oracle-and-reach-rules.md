@@ -772,16 +772,17 @@ as `[Symbol.iterator]`, leads to it.
 Some code is not followed, and its function keeps `no_static_path`: a member
 picked by a computed name (`formatters[kind]`), an object used whole (`{ ...base
 }`), what a module assigns to `module.exports` or `exports`, a method that React
-calls on a component class, a dynamic `import()`, a statement of a source module
-that declares nothing (`app.get("/", ..)`), a `require` inside a hook, a
-namespace, an object that a source module makes from the class (`export const s
-= new S()`), one from a helper file of the tests, a function of the test file
-that wraps `s.save(n)`, and a second way to the function beside one that the
-test mocks. The walk ignores conditions and argument values, so it says only
-that the code leads there. The rule relates no test, credits no oracle and
-offers no repair. A method, a function no tested declaration leads to, and a
-walk past 4,000 declarations, 1,500 modules or 200,000 declarations for all
-changed functions of a run keep `no_static_path`.
+calls on a component class, one that only a constructor or a field calls, a
+dynamic `import()`, a statement of a source module that declares nothing
+(`app.get("/", ..)`), a `require` inside a hook, a namespace, an object that a
+source module makes from the class (`export const s = new S()`), one from a
+helper file of the tests, a function of the test file that wraps `s.save(n)`,
+and a second way to the function beside one that the test mocks. The walk
+ignores conditions and argument values, so it says only that the code leads
+there. The rule relates no test, credits no oracle and offers no repair. A
+method, a function no tested declaration leads to, and a walk past 4,000
+declarations, 1,500 modules or 200,000 declarations for all changed functions of
+a run keep `no_static_path`.
 
 **Rule 21c. A package whose tests run under an unmodelled runner is unknown, not unreached (#16962).**
 When the nearest `package.json` above the changed owner names a test runner
