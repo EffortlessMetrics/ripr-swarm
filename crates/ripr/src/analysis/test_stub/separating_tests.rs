@@ -607,3 +607,26 @@ fn a_part_of_a_longer_condition_says_what_the_old_condition_was_compared_with() 
     }
     Ok(())
 }
+
+#[test]
+fn only_the_same_condition_is_refused_as_the_same() -> Result<(), String> {
+    let source = |condition: &str| {
+        format!("pub fn owner(a: bool, n: i64, s: &str) -> bool {{\n    {condition}\n}}\n")
+    };
+    for (new, was) in [
+        ("a && s == \"x  y\"", "a && s == \"x  y\""),
+        ("a && n > 5", "(a&&n > 5)"),
+        ("n > 5 // limit\n && a", "n > 5 && a"),
+    ] {
+        let refused = stub(&source(new), new, was).err();
+        assert_eq!(refused.as_deref(), Some("same_condition"), "{new} / {was}");
+    }
+    for (new, was) in [
+        ("s == \"x  y\"", "s == \"x y\""),
+        ("a && s == \"x  y\"", "a && s == \"x y\""),
+    ] {
+        let stub = stub(&source(new), new, was)?;
+        assert!(stub.text.contains("x  y"), "{}", stub.text);
+    }
+    Ok(())
+}

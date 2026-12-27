@@ -218,8 +218,9 @@ pub(super) fn compare(
     if seam.kind() != SeamKind::PredicateBoundary {
         return None;
     }
-    let new = one_line(seam_condition(seam));
-    if squash(&new) == squash(was) {
+    let new = shown(seam_condition(seam));
+    // The source text, not `new`: a literal's own spaces count.
+    if squash(seam_condition(seam)) == squash(was) {
         return Some(Comparison::Same);
     }
     let old = match Old::read(was) {
@@ -289,7 +290,7 @@ pub(crate) fn was_scope(seam: &RepoSeam, source: &str, was: &str) -> Option<Stri
     if seam.kind() != SeamKind::PredicateBoundary {
         return None;
     }
-    let code = one_line(seam_condition(seam));
+    let code = shown(seam_condition(seam));
     let (is_part, is_compound) = super::expected_value::logical_extent(seam, source)
         .unwrap_or((false, code.contains("&&") || code.contains("||")));
     let was = was.trim();
@@ -308,7 +309,7 @@ pub(crate) fn was_scope(seam: &RepoSeam, source: &str, was: &str) -> Option<Stri
 /// The seam and the condition it replaced stated without a value, for inputs
 /// that something else in the condition reads as well.
 pub(super) fn stated(seam: &RepoSeam, was: &str) -> Separation {
-    let new = one_line(seam_condition(seam));
+    let new = shown(seam_condition(seam));
     match Old::read(was) {
         Old::Always(value) => Separation {
             inputs: Vec::new(),
@@ -328,9 +329,9 @@ fn unread(new: &str, was: &str) -> Separation {
         inputs: Vec::new(),
         condition: Condition::Text(format!(
             "`{new}` and the old `{}` give different results",
-            one_line(was)
+            shown(was)
         )),
-        old: format!("with the old `{}`", one_line(was)),
+        old: format!("with the old `{}`", shown(was)),
     }
 }
 
@@ -654,14 +655,14 @@ impl Question<'_> {
             condition,
             old: self.was.map_or_else(
                 || "without this condition".to_string(),
-                |was| format!("with the old `{}`", one_line(was)),
+                |was| format!("with the old `{}`", shown(was)),
             ),
         }
     }
 
     fn solve(&self, comparison: &ComparisonFact, sides: Sides) -> Option<Comparison> {
         let op = Op::read(&comparison.op)?;
-        let text = |text: &str| one_line(text.trim());
+        let text = |text: &str| shown(text.trim());
         // The compared quantity goes left: `10 <= value` reads `value >= 10`.
         let pair = if sides.0.number().is_some() || matches!(sides.0, Operand::Const { .. }) {
             Pair {
@@ -929,11 +930,7 @@ impl Question<'_> {
         match self.was {
             Some(was) => Condition::Holds {
                 code,
-                why: format!(
-                    "where `{}` and the old `{}` differ",
-                    self.new,
-                    one_line(was)
-                ),
+                why: format!("where `{}` and the old `{}` differ", self.new, shown(was)),
             },
             None => Condition::Is {
                 code: self.new.to_string(),
@@ -950,10 +947,25 @@ fn string_of(length: i128, pattern: &str) -> String {
     format!("\"{text}\"")
 }
 
-/// `text` with one space between tokens. A literal keeps its own spaces.
+/// `text` on one line. Text that is on one already keeps a literal's spaces.
+fn shown(text: &str) -> String {
+    let text = text.trim();
+    if text.contains('\n') {
+        one_line(text)
+    } else {
+        text.to_string()
+    }
+}
+
+/// `text` with one space between tokens. A literal keeps its own spaces, and
+/// parentheses around the whole do not count.
 fn squash(text: &str) -> String {
-    let Some(expr) = parse_condition(text) else {
+    let Some(mut expr) = parse_condition(text) else {
         return text.trim().to_string();
     };
+    while let ast::Expr::ParenExpr(paren) = &expr {
+        let Some(inner) = paren.expr() else { break };
+        expr = inner;
+    }
     super::spaced_tokens(expr.syntax())
 }
