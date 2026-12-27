@@ -1,0 +1,5 @@
+[[extend]]
+id = "RIPR-SPEC-0085"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests_extract_tests.rs::tap_same_and_bare_throws_keep_weak_runner_scoped_evidence",
+]

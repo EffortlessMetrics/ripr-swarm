@@ -252,6 +252,7 @@ mod omitted_default_flow;
 #[path = "tests/omitted_default_flow_tests.rs"]
 mod omitted_default_flow_tests;
 mod prototype_write_guard;
+mod rtl_screen_query;
 pub(crate) use nested_owner_call::{NestedOwnerIdentity, nested_owner_call};
 mod oracle;
 mod overwritten_methods;
@@ -323,6 +324,7 @@ mod row_miss_tests;
 mod runner_alias_stubs;
 mod runner_test_exclude;
 mod runner_test_include;
+mod runtime_skip;
 #[cfg(test)]
 mod self_comparing_assertion_tests;
 mod setup_file_mocks;
@@ -346,6 +348,7 @@ mod typeof_kind;
 #[cfg(test)]
 mod typeof_kind_tests;
 mod unused_default_guard;
+mod version_run;
 mod whole_owner_value;
 // Declared here, not in `tests.rs`, so #7813/#7815 do not collide with #8476.
 mod assertion_helper;
@@ -386,6 +389,7 @@ mod throw_boundary_tests;
 pub(crate) mod tsconfig;
 mod typed_loose_equality_guard;
 mod types;
+mod vitest_context;
 mod workspace_packages;
 
 // Re-export all submodule items unconditionally so that every sibling

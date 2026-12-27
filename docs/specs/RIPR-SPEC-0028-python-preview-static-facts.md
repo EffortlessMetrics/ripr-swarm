@@ -2039,7 +2039,8 @@ values defined in RIPR-SPEC-0026:
   module stem is not this limit for that owner (#9098), when the owner is an
   undecorated top-level function that runs only code of its own file: every
   call in it, and in the functions of that file it names, is of such a
-  function or of a value builtin, and it reads no attribute or imported name.
+  function, of a value builtin or of a method the builtin values have
+  (`text.strip()`, #20401), and it reads no other attribute and no imported name.
   The values it works on are literals too: the test calls the owner by name
   with literal arguments, defaults are literals, and a module variable it reads
   is bound once, at the top level, to an immutable literal. Any other value can
@@ -2265,13 +2266,16 @@ A `pytest.param` row permits `id=` and recognized `marks=`. The reader omits
 unconditional skips and condition-free expected failures without a `raises=`
 constraint. If no rows remain, the table is unread (#17845).
 
-Pytest can ignore expected failures with `--runxfail`. When a table omitted
-such a row, the reader withholds the table if project options could enable
-that flag or a `conftest.py` above the test mentions `runxfail` (#19032).
-Even a comment can trigger that conservative check. The reader cannot see
-the invocation's command line, `PYTEST_ADDOPTS` or an external plugin's
-settings. If those enable the flag, a row that can fail the run may be
-absent from the reported inputs.
+Pytest can ignore expected failures with `--runxfail`, and then runs an omitted
+row like any other. The rows that run are read either way: one that reaches the
+edit earns its credit, and without one the finding stays weak (#21977). When
+project options could enable the flag, or a `conftest.py` above the test may set
+it (`config.option.runxfail = True`, `args.append("--runxfail")`), a table that
+omitted such a row may have more inputs, so a boundary finding says so and names
+no missing input (#19032). A comment, a docstring or a read of the option does
+not count. The reader cannot see the invocation's command line,
+`PYTEST_ADDOPTS` or an external plugin's settings. If those enable the flag, a
+row that can fail the run may be absent from the reported inputs.
 
 A test whose first statement after
 a docstring unpacks one argname (`quantity, rate = case`, alone on its lines)
