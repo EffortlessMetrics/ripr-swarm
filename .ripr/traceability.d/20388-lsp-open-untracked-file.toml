@@ -3,6 +3,7 @@ id = "RIPR-SPEC-0116"
 tests = [
   "crates/ripr/tests/lsp_lifecycle/open_untracked_file.rs::open_untracked_file_beside_a_tracked_edit_is_marked_until_added",
   "crates/ripr/tests/lsp_lifecycle/open_untracked_file.rs::untracked_file_opened_after_the_analysis_is_marked",
+  "crates/ripr/tests/lsp_lifecycle/open_untracked_file.rs::untracked_marker_stays_for_a_push_client_after_an_unchanged_refresh",
 ]
 code = [
   "crates/ripr/src/analysis/committed_source.rs",
