@@ -1,0 +1,10 @@
+[[extend]]
+id = "RIPR-SPEC-0027"
+code = [
+  "crates/ripr/src/analysis/language/typescript/classifier.rs",
+  "crates/ripr/src/analysis/language/typescript/related_tests.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/module_entry_tests.rs::wrapped_generic_local_preserves_the_pinned_input",
+  "crates/ripr/src/analysis/language/typescript/tests/module_entry_tests.rs::multi_line_generic_call_bound_to_a_local_starts_no_repair",
+]

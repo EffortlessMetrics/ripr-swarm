@@ -1246,6 +1246,37 @@ fn check_inner(
     {
         return Err(suppression_policy_format_refusal(input.format));
     }
+    // #20519: two diff sources that cannot be used together are decided by
+    // argv alone, so they are refused here too. After the snapshot a JSON
+    // caller would read `analysis_failed` for a run that never started.
+    let diff_source_conflict = if worktree_explicitly_provided && input.diff_file.is_some() {
+        Some((
+            "--worktree",
+            "check --worktree cannot be combined with --diff",
+        ))
+    } else if !committed_explicitly_provided {
+        None
+    } else if worktree_explicitly_provided {
+        Some((
+            "--committed",
+            "check --committed and --worktree select different diff sources; pass one",
+        ))
+    } else if input.diff_file.is_some() {
+        Some((
+            "--committed",
+            "check --committed cannot be combined with --diff",
+        ))
+    } else if candidate_tree.is_some() {
+        Some((
+            "--committed",
+            "check --committed cannot be combined with --candidate-tree",
+        ))
+    } else {
+        None
+    };
+    if let Some((flag, message)) = diff_source_conflict {
+        return Err(crate::cli::usage_refusal::conflicting_flags(flag, message));
+    }
     // #6834: refusal-envelope context for every failure below. Argv usage
     // errors above return before this snapshot exists and stay prose-only.
     // `format` never changes after this point (`apply_to_check_input`
@@ -1341,53 +1372,6 @@ fn check_inner(
         )
     })? {
         check_timeout = timeout;
-    }
-    if worktree_explicitly_provided && input.diff_file.is_some() {
-        return Err(super::check_fanout::refuse(
-            super::check_fanout::refusal_destination(
-                fanout_custody.as_ref(),
-                output_dir.as_deref(),
-            ),
-            &envelope_input,
-            effective_format,
-            "check --worktree cannot be combined with --diff".to_string(),
-        ));
-    }
-    if committed_explicitly_provided {
-        if worktree_explicitly_provided {
-            return Err(super::check_fanout::refuse(
-                super::check_fanout::refusal_destination(
-                    fanout_custody.as_ref(),
-                    output_dir.as_deref(),
-                ),
-                &envelope_input,
-                effective_format,
-                "check --committed and --worktree select different diff sources; pass one"
-                    .to_string(),
-            ));
-        }
-        if input.diff_file.is_some() {
-            return Err(super::check_fanout::refuse(
-                super::check_fanout::refusal_destination(
-                    fanout_custody.as_ref(),
-                    output_dir.as_deref(),
-                ),
-                &envelope_input,
-                effective_format,
-                "check --committed cannot be combined with --diff".to_string(),
-            ));
-        }
-        if candidate_tree.is_some() {
-            return Err(super::check_fanout::refuse(
-                super::check_fanout::refusal_destination(
-                    fanout_custody.as_ref(),
-                    output_dir.as_deref(),
-                ),
-                &envelope_input,
-                effective_format,
-                "check --committed cannot be combined with --candidate-tree".to_string(),
-            ));
-        }
     }
     // #9277: --path/--exclude narrow a diff's changed files. A repo-scoped
     // format reads no diff, so accepting them there would claim a bound the
@@ -2691,6 +2675,7 @@ fn check_inner(
             exit.as_ref().err().map(String::as_str),
             || custody.verify(),
         )?;
+        note_unsupported_input_refusal(progress.as_deref(), &exit);
         exit?;
         if let Some(sink) = &progress {
             sink.commit_success();
@@ -2734,7 +2719,6 @@ fn check_inner(
     // first-run legend accounting below read the unstylized render.
     let rendered_for_write;
     let rendered = if matches!(format, OutputFormat::Human | OutputFormat::HumanFull) {
-        use std::io::IsTerminal as _;
         // Precedence: the --color flag wins over RIPR_COLOR; NO_COLOR
         // suppresses styling under every choice (ADR 0029).
         let choice = color_choice.unwrap_or_else(|| {
@@ -2742,10 +2726,7 @@ fn check_inner(
                 .map(|value| crate::output::style::ColorChoice::parse(&value))
                 .unwrap_or_default()
         });
-        let enabled = choice.enabled(
-            std::io::stdout().is_terminal(),
-            std::env::var_os("NO_COLOR").is_some(),
-        );
+        let enabled = choice.enabled_for_stdout();
         rendered_for_write = crate::output::style::style_human_report(&rendered, enabled);
         rendered_for_write.as_str()
     } else {
@@ -2774,6 +2755,20 @@ fn check_inner(
                 err,
             )
         })?;
+    // #20332: code scanning does not read the run properties that record a
+    // byte-bounded results array, so the person running the command is told
+    // too. stderr only; printed under `--quiet` as other completeness
+    // warnings are.
+    if matches!(
+        format,
+        OutputFormat::Sarif
+            | OutputFormat::SarifCompact
+            | OutputFormat::RepoSarif
+            | OutputFormat::RepoSarifCompact
+    ) && let Some(warning) = crate::output::sarif::sarif_results_cut_warning(rendered)
+    {
+        eprintln!("{warning}");
+    }
     // Record only a legend that was actually printed: a root whose name echoes
     // a legend line must not count, so match the renderer's whole block.
     // An explicit `--legend` is a lookup, not a first run: it must not write
@@ -2790,12 +2785,29 @@ fn check_inner(
     // refusal here would corrupt machine output. Genuine partial reports
     // remain advisory, so completeness or zero findings cannot own this exit.
     if !format.is_repo_scope() {
+        note_unsupported_input_refusal(progress.as_deref(), &outcome_exit);
         outcome_exit?;
     }
     if let Some(sink) = &progress {
         sink.commit_success();
     }
     Ok(())
+}
+
+/// An `unsupported_input` exit refuses input the user can fix (a malformed,
+/// combined or conflict-marked diff), so the held progress run must not end in
+/// a `failed` line beside that error (#17342). Call it only where the refusal
+/// is the error about to be returned, after the report was delivered: an
+/// earlier mark would also silence a later artifact or stdout failure.
+fn note_unsupported_input_refusal(
+    progress: Option<&crate::cli::progress::CliProgressSink>,
+    exit: &Result<(), String>,
+) {
+    if exit.is_err()
+        && let Some(sink) = progress
+    {
+        crate::app::AnalysisProgressSink::user_fixable_failure(sink);
+    }
 }
 
 /// Where `check` records that the Evidence legend was shown. `None` when the

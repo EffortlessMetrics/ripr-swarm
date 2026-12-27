@@ -15,10 +15,27 @@ const ARCHIVE_PROFILE_ENV: &[(&str, &str)] = &[
     ("CARGO_PROFILE_RELEASE_LTO", "true"),
     ("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "1"),
 ];
+/// Links the C runtime into `ripr.exe`. Without it the binary imports
+/// `VCRUNTIME140.dll`, which Windows does not ship: on a machine without the
+/// Visual C++ Redistributable the process ends before it prints anything
+/// (#20837). The encoded variable outranks `RUSTFLAGS` and every config
+/// table, so a runner's own flags cannot drop it. `--target` keeps it away
+/// from build scripts and proc macros.
+const WINDOWS_STATIC_RUNTIME_ENV: (&str, &str) =
+    ("CARGO_ENCODED_RUSTFLAGS", "-Ctarget-feature=+crt-static");
 pub(crate) const PRODUCER_RECEIPT_FILE: &str = "producer-build.json";
 
-fn recorded_archive_profile_env() -> Vec<(String, String)> {
-    ARCHIVE_PROFILE_ENV
+/// The environment the archive build of `target` runs under.
+fn archive_build_env(target: &str) -> Vec<(&'static str, &'static str)> {
+    let mut env = ARCHIVE_PROFILE_ENV.to_vec();
+    if target.ends_with("-windows-msvc") {
+        env.push(WINDOWS_STATIC_RUNTIME_ENV);
+    }
+    env
+}
+
+fn recorded_archive_profile_env(target: &str) -> Vec<(String, String)> {
+    archive_build_env(target)
         .iter()
         .map(|&(name, value)| (name.to_string(), value.to_string()))
         .collect()
@@ -106,10 +123,10 @@ pub(crate) fn build_release_executable(
         "--message-format=json-render-diagnostics".to_string(),
     ];
     // Archives ship the fully optimized profile; the workspace `release`
-    // profile trades that for build time. The overlay lives in
-    // `ARCHIVE_PROFILE_ENV` and is recorded on the receipt as
-    // `archive_profile_env` from that same constant.
-    let output = run_output_owned_with_envs("cargo", &cargo_arguments, ARCHIVE_PROFILE_ENV)?;
+    // profile trades that for build time. The overlay comes from
+    // `archive_build_env` and is recorded on the receipt as
+    // `archive_profile_env` from that same function.
+    let output = run_output_owned_with_envs("cargo", &cargo_arguments, &archive_build_env(target))?;
     let expected_executable = Path::new("target")
         .join(target)
         .join("release")
@@ -135,7 +152,7 @@ pub(crate) fn build_release_executable(
         source_tree,
         cargo_lock_sha256,
         cargo_arguments,
-        archive_profile_env: recorded_archive_profile_env(),
+        archive_profile_env: recorded_archive_profile_env(target),
         default_features: contract.product.default_features,
         features: artifact.features,
         rustc_verbose_version: checked_output("rustc", &["-vV"], "rustc identity")?,
@@ -449,8 +466,11 @@ pub(super) fn validate_receipt_shape(receipt: &ProducerBuildReceipt) -> Result<(
     }
     if receipt.archive_profile_env.is_empty() {
         violations.push("archive_profile_env is missing".to_string());
-    } else if receipt.archive_profile_env != recorded_archive_profile_env() {
-        violations.push("archive_profile_env does not match ARCHIVE_PROFILE_ENV".to_string());
+    } else if receipt.archive_profile_env != recorded_archive_profile_env(&receipt.target) {
+        violations.push(format!(
+            "archive_profile_env does not match the archive build environment of `{}`",
+            receipt.target
+        ));
     }
     if !receipt.default_features {
         violations.push("default_features must be true".to_string());
@@ -538,6 +558,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::policy::distribution::{CONTRACT_PATH, parse_distribution_contract};
 
     fn artifact_line(
         package_id: &str,
@@ -755,6 +776,50 @@ mod tests {
     }
 
     #[test]
+    fn only_the_windows_archive_links_the_c_runtime_statically() -> Result<(), String> {
+        let static_runtime = ("CARGO_ENCODED_RUSTFLAGS", "-Ctarget-feature=+crt-static");
+        let contract = parse_distribution_contract(
+            CONTRACT_PATH,
+            include_str!("../../../../policy/distribution.toml"),
+        )?;
+        for target in &contract.target {
+            let target = target.rust_target.as_str();
+            let env = archive_build_env(target);
+            if !ARCHIVE_PROFILE_ENV.iter().all(|entry| env.contains(entry)) {
+                return Err(format!("{target} lost the archive profile: {env:?}"));
+            }
+            if env.contains(&static_runtime) != (target == "x86_64-pc-windows-msvc") {
+                return Err(format!("{target} has the wrong C runtime linkage: {env:?}"));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn windows_receipt_without_the_static_c_runtime_is_refused() -> Result<(), String> {
+        let mut receipt = fixture_receipt();
+        receipt.target = "x86_64-pc-windows-msvc".to_string();
+        receipt.executable = "ripr.exe".to_string();
+        let Some(target) = receipt
+            .cargo_arguments
+            .iter_mut()
+            .find(|argument| argument.as_str() == "x86_64-unknown-linux-gnu")
+        else {
+            return Err("fixture receipt names no build target".to_string());
+        };
+        *target = "x86_64-pc-windows-msvc".to_string();
+        let error = require_error(
+            validate_receipt_shape(&receipt),
+            "Windows receipt with the Linux environment",
+        )?;
+        if !error.contains("archive build environment of `x86_64-pc-windows-msvc`") {
+            return Err(format!("unexpected Windows receipt error: {error}"));
+        }
+        receipt.archive_profile_env = recorded_archive_profile_env(&receipt.target);
+        validate_receipt_shape(&receipt)
+    }
+
+    #[test]
     fn receipt_rejects_missing_archive_profile_env() -> Result<(), String> {
         let mut value = serde_json::to_value(fixture_receipt())
             .map_err(|err| format!("serialize fixture receipt: {err}"))?;
@@ -785,7 +850,7 @@ mod tests {
             validate_receipt_shape(&receipt),
             "mismatched archive profile env",
         )?;
-        if !error.contains("archive_profile_env does not match ARCHIVE_PROFILE_ENV") {
+        if !error.contains("archive_profile_env does not match the archive build environment") {
             return Err(format!("unexpected mismatched-profile error: {error}"));
         }
         Ok(())
@@ -822,7 +887,7 @@ mod tests {
             ]
             .map(str::to_string)
             .to_vec(),
-            archive_profile_env: recorded_archive_profile_env(),
+            archive_profile_env: recorded_archive_profile_env("x86_64-unknown-linux-gnu"),
             default_features: true,
             features: vec![
                 "lang-python".to_string(),
