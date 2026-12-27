@@ -42,8 +42,11 @@ struct Flow<'a> {
     /// The function's own names: a method called on one of them changes it.
     own: &'a [String],
     changed: BTreeSet<Place>,
-    /// Attributes changed on a path that has left the function.
+    /// Changed on a path that has left the function. Only an attribute of it
+    /// can still show, or what a `finally` reads.
     left: BTreeSet<Place>,
+    /// Changed before some statement that may fail, so where a handler starts.
+    caught: BTreeSet<Place>,
     result: bool,
     ended: bool,
 }
@@ -65,13 +68,20 @@ const LOGGING: [&str; 9] = [
 pub(super) enum After<'a> {
     /// The rest of a block.
     Block(&'a [Stmt]),
+    /// The `finally` of the `try` whose `else` the arm stands in.
+    Finally(&'a [Stmt]),
     /// The rest of the `try` body the arm stands in, and that `try`.
     Try(Vec<After<'a>>, &'a ast::StmtTry),
 }
 
-/// `size = 0`, `size = -1`, `sizes = []`: nothing in it can fail.
+/// `size = 0`, `size: int = -1`, `sizes = []`: nothing in it can fail.
 fn binds_a_constant(stmt: &Stmt) -> bool {
-    matches!(stmt, Stmt::Assign(assign) if match assign.value.as_ref() {
+    let value = match stmt {
+        Stmt::Assign(assign) => Some(&assign.value),
+        Stmt::AnnAssign(assign) => assign.value.as_ref(),
+        _ => None,
+    };
+    value.is_some_and(|value| match value.as_ref() {
         Expr::Constant(_) => true,
         Expr::UnaryOp(unary) => matches!(unary.operand.as_ref(), Expr::Constant(_)),
         Expr::List(list) => list.elts.is_empty(),
@@ -87,6 +97,7 @@ pub(super) fn shown(source: &str, own: &[String], body: &[Stmt], after: &[After<
         own,
         changed: BTreeSet::new(),
         left: BTreeSet::new(),
+        caught: BTreeSet::new(),
         result: false,
         ended: false,
     };
@@ -340,12 +351,7 @@ impl Flow<'_> {
 
     fn leave(&mut self) {
         self.ended = true;
-        self.left.extend(
-            self.changed
-                .iter()
-                .filter(|place| matches!(place, Place::Attribute(_)))
-                .cloned(),
-        );
+        self.left.append(&mut self.changed);
     }
 
     /// The inserted body: everything it binds is changed, and leaving shows.
@@ -444,9 +450,8 @@ impl Flow<'_> {
         for path in paths {
             self.result |= path.result;
             self.left.extend(path.left);
-            if !path.ended {
-                self.changed.extend(path.changed);
-            }
+            self.caught.extend(path.caught);
+            self.changed.extend(path.changed);
         }
     }
 
@@ -469,6 +474,10 @@ impl Flow<'_> {
         for stmt in body {
             if self.result || self.ended {
                 return;
+            }
+            // A `try` fails where a statement inside it does.
+            if !binds_a_constant(stmt) && !matches!(stmt, Stmt::Try(_)) {
+                self.caught.extend(self.changed.iter().cloned());
             }
             self.walruses(stmt);
             match stmt {
@@ -526,9 +535,7 @@ impl Flow<'_> {
                     self.rest(&with.body);
                 }
                 Stmt::Try(tried) => {
-                    let mut body = self.clone();
-                    body.rest(&tried.body);
-                    self.tried(tried, &tried.body, body);
+                    self.tried(tried, |body| body.rest(&tried.body));
                 }
                 Stmt::Match(choice) => {
                     if self.reads_expr(&choice.subject) {
@@ -566,7 +573,10 @@ impl Flow<'_> {
                     });
                     let before = inner.changed.clone();
                     inner.rest(&function.body);
-                    if inner.result || !inner.changed.is_subset(&before) {
+                    inner.changed.extend(inner.left);
+                    // The names it binds are its own.
+                    let outer = |place: &Place| !matches!(place, Place::Name(_));
+                    if inner.result || inner.changed.difference(&before).any(outer) {
                         self.changed.insert(Place::Name(function.name.to_string()));
                     }
                 }
@@ -586,24 +596,19 @@ impl Flow<'_> {
         }
     }
 
-    /// The handlers, `else` and `finally` of `tried`. `self` stands before
-    /// `rest`, the statements of its body still to run, and `body` after them.
-    fn tried(&mut self, tried: &ast::StmtTry, rest: &[Stmt], mut body: Self) {
-        // What they bind first, from a constant, is bound when a handler runs.
-        // The others may not be.
-        let certain = rest
-            .iter()
-            .take_while(|stmt| binds_a_constant(stmt))
-            .count();
-        let mut caught = self.clone();
-        caught.rest(&rest[..certain]);
+    /// `tried`, whose body `run` goes through.
+    fn tried(&mut self, tried: &ast::StmtTry, run: impl FnOnce(&mut Self)) {
+        let left = std::mem::take(&mut self.left);
+        let mut body = self.clone();
+        body.caught.clear();
+        run(&mut body);
         let mut paths: Vec<Self> = tried
             .handlers
             .iter()
             .map(|handler| {
                 let ast::ExceptHandler::ExceptHandler(handler) = handler;
                 let mut path = body.clone();
-                path.changed.extend(caught.changed.iter().cloned());
+                path.changed.clone_from(&path.caught);
                 path.ended = false;
                 path.rest(&handler.body);
                 path
@@ -611,19 +616,22 @@ impl Flow<'_> {
             .collect();
         body.rest(&tried.orelse);
         paths.push(body);
-        let leaving: BTreeSet<Place> = paths
-            .iter()
-            .flat_map(|path| path.changed.iter().cloned())
-            .collect();
         self.join(paths);
-        // `finally` runs on the way out too.
-        let ended = self.ended;
-        if ended {
-            self.changed = leaving;
-            self.ended = false;
-        }
-        self.rest(&tried.finalbody);
-        self.ended |= ended;
+        self.finally(&tried.finalbody);
+        self.left.extend(left);
+    }
+
+    /// `finally` runs for the paths that go on and for those on the way out.
+    fn finally(&mut self, body: &[Stmt]) {
+        let mut leaving = self.clone();
+        leaving.changed = std::mem::take(&mut self.left);
+        leaving.left.clear();
+        leaving.ended = false;
+        leaving.rest(body);
+        leaving.leave();
+        self.rest(body);
+        self.result |= leaving.result;
+        self.left.extend(leaving.left);
     }
 
     /// What a call that falls out of the arm goes on with.
@@ -631,14 +639,9 @@ impl Flow<'_> {
         for part in after {
             match part {
                 After::Block(block) => self.rest(block),
+                After::Finally(block) => self.finally(block),
                 After::Try(inside, tried) if !self.result && !self.ended => {
-                    let mut body = self.clone();
-                    body.go_on(inside);
-                    let rest = match inside.first() {
-                        Some(After::Block(rest)) => rest,
-                        _ => &[][..],
-                    };
-                    self.tried(tried, rest, body);
+                    self.tried(tried, |body| body.go_on(inside));
                 }
                 After::Try(..) => {}
             }
@@ -656,6 +659,7 @@ impl Flow<'_> {
             let known = self.changed.len();
             self.result |= round.result;
             self.left.extend(round.left);
+            self.caught.extend(round.caught);
             self.changed.extend(round.changed);
             if self.result || self.changed.len() == known {
                 return;
