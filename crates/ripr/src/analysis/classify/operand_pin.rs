@@ -16,7 +16,7 @@ use primitive_binding::TypeSite;
 pub(in crate::analysis) use primitive_binding::reversed_integer_guard;
 pub(super) use primitive_binding::{
     callable_context_is_closed, closed_primitive_parameters, declared_return_is_primitive,
-    enum_constructor_context_is_closed,
+    enum_constructor_context_is_closed, signature_leaves_primitive_name,
 };
 
 use super::super::rust_index::{RustIndex, TestSummary};

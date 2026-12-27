@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0260"
+tests = [
+  "crates/ripr/src/analysis/language/python/dunder_entry_tests.rs::guarded_self_field_credit_checks_instance_namespace_mutations",
+]
+fixtures = [
+  "fixtures/python_guarded_field_replaced",
+  "fixtures/python_guarded_field_retained",
+]

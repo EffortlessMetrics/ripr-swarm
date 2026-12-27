@@ -93,7 +93,8 @@ not incur the diff-mode checks for a receipt that cannot be written.
 - Changing calibration import or duplicate-merge semantics; ambiguity remains
   fail-closed at this consumer.
 - Changing cargo-mutants execution, mutation semantics, corpus population,
-  dispositions, verdict families, score thresholds or receipt schema.
+  dispositions, verdict families, score thresholds or receipt schema, apart
+  from the `feature_disabled` outcome below.
 - Treating unsupported or unscoreable mutants as absent: they remain classified
   records when the calibration carries them.
 
@@ -110,7 +111,28 @@ not incur the diff-mode checks for a receipt that cannot be written.
    refusal names the missing expected mutant and the unexpected classified
    mutant.
 
+## Mutants the run did not compile (#20627)
+
+cargo-mutants reports a mutant under a disabled cargo feature as missed,
+because the change is never built. The harness reads the features from the
+`cargo` command cargo-mutants recorded and from the package manifest, and the
+`cfg` predicates on the mutated code, on its file and on the `mod` items that
+load the file. When one of them is false, the mutant's outcome becomes
+`feature_disabled`: it stays a classified record, a pairing that would have
+been scored becomes `unscoreable_outcome`, and diff mode and the pilot section
+read the same outcome. Each repository entry reports `feature_disabled_mutants`
+with a count and the predicates.
+
+The recorded outcome stands when the feature set cannot be read (no recorded
+command, `--workspace` or several packages, or a path or workspace
+dev-dependency that may turn a feature on), when `--all-features` was used, and
+for any `cfg` that features do not decide.
+
 ## Test Mapping
+
+- `xtask/src/reports/mutation_spot_check/feature_gate/tests.rs`: gated items,
+  gated files and nested modules, the feature flags of the recorded command,
+  and the cases that keep the recorded outcome.
 
 - `xtask/src/reports/mutation_spot_check.rs::tests::spot_check_repo_rejects_an_incomplete_mutants_json_population`:
   the production caller refuses example 2 and admits example 1.
@@ -121,6 +143,8 @@ not incur the diff-mode checks for a receipt that cannot be written.
 
 ## Implementation Mapping
 
+- `xtask/src/reports/mutation_spot_check/feature_gate.rs`: the
+  `feature_disabled` outcome.
 - `xtask/src/reports/mutation_spot_check.rs`:
   `classify_complete_records`, `require_mutant_population_complete`,
   `mutant_names`, and the `spot_check_repo` admission call before optional

@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a workspace that embeds a file with `include_str!` or `include_bytes!` keeps the element-field pin again, so `assert_eq!(rows[1].total, 33)` on the changed element reads `exposed` as it does without the file. These two macros expand to a literal and cannot bring in an item; `include!` in any spelling, including one imported under a literal macro's name, still turns the pin off (#20194).

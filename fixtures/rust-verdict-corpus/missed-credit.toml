@@ -281,18 +281,6 @@ case = "semver-tilde-pre-ge"
 reason = "Tests discriminate the change but ripr abstains at two stages (#12771, #12769; parent #12766): reach is only a name-token link to `matches_tilde`, and infection is unknown, because `cmp.pre` and `ver.pre` are fields of values built by the crate's full `Version`/`VersionReq` parser from strings. The bounded parse evaluator (RIPR-SPEC-0158) folds only a scalar `helper(\"DIGITS\")` argument, so it does not read this row. Delete this entry when the row credits."
 
 [[entry]]
-case = "serde-derive-rename-field-upper"
-reason = "Tests discriminate the change; the row reads limited (RIPR-SPEC-0352) because serde_core mounts generated code through an unresolved include!, so macro trust cannot be established. On main it read credited; the identity gate alone would read a false gap."
-
-[[entry]]
-case = "serde-derive-rename-variant-lower"
-reason = "Tests discriminate the change; the row reads limited (RIPR-SPEC-0352) because serde_core mounts generated code through an unresolved include!, so macro trust cannot be established. On main it read credited; the identity gate alone would read a false gap."
-
-[[entry]]
-case = "serde-format-u8-hundreds"
-reason = "Tests discriminate the change but ripr abstains because the infection stage is weak: the tests carry literals [0, 0, 3, 1] but no value at the changed boundary, so ripr cannot place a test input on it (#12775; parent #12766). Delete this entry when the row credits."
-
-[[entry]]
 case = "serde-format-u8-tens"
 reason = "Tests discriminate the change but ripr abstains because the infection stage is weak: the tests carry literals [0, 0, 3, 1] but no value at the changed boundary, so ripr cannot place a test input on it (#12775; parent #12766). Delete this entry when the row credits."
 

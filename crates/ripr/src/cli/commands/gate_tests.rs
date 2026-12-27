@@ -1106,6 +1106,21 @@ fn gate_check_producer_that_writes_then_fails_still_fails_closed() -> Result<(),
     };
     assert_eq!(error.exit_code(), crate::cli::EXIT_COULD_NOT_COMPLETE);
     assert!(!guidance.exists() && !guidance_md.exists());
+    // #20358: both reports name the failure, not the file it left missing.
+    for report in [out.clone(), out.with_extension("md")] {
+        let text = std::fs::read_to_string(&report)
+            .map_err(|err| format!("read {}: {err}", report.display()))?;
+        assert!(
+            text.contains("exceeded --timeout-ms during artifact_io"),
+            "{text}"
+        );
+        // This failure names no repair of its own, so the report must.
+        assert!(
+            text.contains("rerun `ripr gate check --base <rev>`"),
+            "{text}"
+        );
+        assert!(!text.contains("failed: not found"), "{text}");
+    }
 
     // Control: the same producer returning Ok lets the gate evaluate its
     // document, so the failure above comes from the producer error alone.

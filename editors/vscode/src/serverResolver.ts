@@ -33,6 +33,17 @@ import {
 const CONFIGURED_PATH_REMEDY =
   'Fix or clear ripr.server.path so it points at an existing ripr server executable.';
 
+const OLD_CONFIGURED_SERVER_REMEDY =
+  'Update that binary with cargo install ripr --locked, or clear ripr.server.path.';
+
+const OLD_PINNED_SERVER_REMEDY =
+  'Clear ripr.server.version to use the server that matches the extension.';
+
+function oldPathServerRemedy(autoDownload: boolean): string {
+  const update = 'Update it with cargo install ripr --locked';
+  return autoDownload ? `${update}.` : `${update}, or enable ripr.server.autoDownload.`;
+}
+
 /**
  * Why a non-empty `ripr.server.downloadBaseUrl` cannot serve a download, or
  * undefined when it can. The downloader appends the manifest file name to
@@ -187,6 +198,12 @@ export interface ResolveFailure {
    * present but its target failed resolution (#5891).
    */
   readonly remedy?: string;
+  /**
+   * The version a server reported before it was refused for lacking a
+   * capability this extension needs. `explainOldServer` uses it to say the
+   * server is too old instead of naming protocol fields.
+   */
+  readonly refusedVersion?: string;
 }
 
 export interface ServerResolverRuntime {
@@ -322,7 +339,12 @@ export async function resolveServer(
       }
       return expected ? withStaleVersionWarning(resolved, expected, output) : resolved;
     }
-    return { ...configuredResult, remedy: CONFIGURED_PATH_REMEDY };
+    return explainOldServer(
+      context,
+      { ...configuredResult, remedy: CONFIGURED_PATH_REMEDY },
+      `the server at ripr.server.path (${configuredPath}) is`,
+      OLD_CONFIGURED_SERVER_REMEDY
+    );
   }
 
   const platform = currentRiprPlatform();
@@ -340,6 +362,24 @@ export async function resolveServer(
   let downloadFailure: string | undefined;
   let downloadRemedy: string | undefined;
   let earlyPathResult: ResolvedServer | ResolveFailure | undefined;
+  const probePath = async (): Promise<ResolvedServer | ResolveFailure> => {
+    const result = await probePathServer(runtime, config.serverArgs);
+    if (isResolved(result)) {
+      return result;
+    }
+    const explained = explainOldServer(context, result, 'ripr on PATH is', oldPathServerRemedy(config.autoDownload));
+    // Only the detail of a PATH failure is shown, so put the reason there.
+    return explained === result ? result : { ...explained, detail: `${explained.message}\n${explained.detail}` };
+  };
+  const explainPinnedServer = (failure: ResolveFailure): ResolveFailure =>
+    config.serverVersion.trim().length > 0
+      ? explainOldServer(
+        context,
+        failure,
+        'ripr.server.version pins',
+        OLD_PINNED_SERVER_REMEDY
+      )
+      : failure;
 
   if (platform) {
     const bundled = bundledServerPath(context, platform);
@@ -370,7 +410,12 @@ export async function resolveServer(
       if (isResolved(cachedResult)) {
         return withManagedIdentity(cachedResult, cached);
       }
-      output.appendLine(`Skipping completed cached server: ${cachedResult.detail}`);
+      const explained = explainPinnedServer(cachedResult);
+      output.appendLine(`Skipping completed cached server: ${explained.remedy ? explained.message : explained.detail}`);
+      if (explained.remedy) {
+        downloadFailure = explained.message;
+        downloadRemedy = explained.remedy;
+      }
     }
 
     // An unpinned configuration prefers a compatible `ripr` already on PATH
@@ -378,7 +423,7 @@ export async function resolveServer(
     // (#5314). Pinning `ripr.server.version` asks for that exact managed
     // release, so the download keeps its place there.
     if (config.autoDownload && config.serverVersion.trim().length === 0) {
-      earlyPathResult = await probePathServer(runtime, config.serverArgs);
+      earlyPathResult = await probePath();
       if (isResolved(earlyPathResult)) {
         // A PATH binary older than the requested release must not silently
         // win over the download that would replace it (#13638). It stays the
@@ -415,7 +460,9 @@ export async function resolveServer(
         if (isResolved(downloadedResult)) {
           return withManagedIdentity(downloadedResult, downloaded);
         }
-        downloadFailure = downloadedResult.detail;
+        const explained = explainPinnedServer(downloadedResult);
+        downloadFailure = explained.remedy ? explained.message : explained.detail;
+        downloadRemedy = explained.remedy;
         output.appendLine(`Skipping downloaded server: ${downloadFailure}`);
       } catch (error) {
         downloadFailure = error instanceof Error ? error.message : String(error);
@@ -426,7 +473,7 @@ export async function resolveServer(
     downloadFailure = `No prebuilt ripr server target is known for ${process.platform}/${process.arch}.`;
   }
 
-  const pathResult = earlyPathResult ?? (await probePathServer(runtime, config.serverArgs));
+  const pathResult = earlyPathResult ?? (await probePath());
   if (isResolved(pathResult)) {
     if (downloadFailure) {
       output.appendLine(`Using PATH fallback after managed server resolution failed: ${downloadFailure}`);
@@ -440,7 +487,8 @@ export async function resolveServer(
   // A PATH probe of an installed-but-unusable binary is `other`, not a
   // missing executable. Copy Install Command is only honest for a binary
   // that was not found (#8588 CodeRabbit).
-  const kind = downloadRemedy
+  const remedy = downloadRemedy ?? (downloadFailure ? undefined : pathResult.remedy);
+  const kind = remedy
     ? 'other'
     : downloadFailure
       ? classifyDownloadFailureKind(downloadFailure)
@@ -450,12 +498,12 @@ export async function resolveServer(
     detail: [
       downloadFailure,
       pathResult.detail,
-      `${autoDownloadHint} ${resolutionFailureRecovery(kind, config.autoDownload, downloadRemedy)}`
+      `${autoDownloadHint} ${resolutionFailureRecovery(kind, config.autoDownload, remedy)}`
     ]
       .filter((line): line is string => Boolean(line))
       .join('\n'),
     kind,
-    ...(downloadRemedy ? { remedy: downloadRemedy } : {})
+    ...(remedy ? { remedy } : {})
   };
 }
 
@@ -694,7 +742,12 @@ function probeCandidate(
     }
     const compatibility = await probeStandardLspCompatibility(command, useShell, SERVER_START_TIMEOUT_MS, undefined, serverArgs);
     if (compatibility.status === 'incompatible') {
-      return compatibilityFailure(detail, compatibility);
+      return {
+        ...compatibilityFailure(detail, compatibility),
+        ...(compatibility.kind === 'missing_required_capability' && versionResult.binaryVersion
+          ? { refusedVersion: versionResult.binaryVersion }
+          : {})
+      };
     }
     return {
       command,
@@ -790,6 +843,25 @@ export function probeServerVersion(
       }
     });
   });
+}
+
+/**
+ * Reword a refusal whose real cause is a server from an older release, such as
+ * a path or version pinned before the extension updated itself. Any other
+ * failure is returned as it is.
+ */
+function explainOldServer(
+  context: vscode.ExtensionContext,
+  failure: ResolveFailure,
+  lead: string,
+  remedy: string
+): ResolveFailure {
+  const expected = knownExtensionVersion(context);
+  if (expected === undefined || !serverVersionOlderThan(failure.refusedVersion, expected)) {
+    return failure;
+  }
+  const message = `${lead} ${failure.refusedVersion}, too old for this extension (${expected}).`;
+  return { ...failure, message, remedy };
 }
 
 function compatibilityFailure(detail: string, failure: LspCompatibilityFailure): ResolveFailure {

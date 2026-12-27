@@ -104,8 +104,34 @@ pub(super) fn collect_gap_record_context_packet(
     if let Some(sentinel) = ledger_source_subject_sentinel(root, repo_config, &contents) {
         return Some(sentinel);
     }
-    let rendered = render_agent_gap_record_packet_json(&display_path(&ledger_path), record).ok()?;
+    // #4001: the packet's copied commands name the selected workspace, not
+    // `.`, like the diagnostic, code-action and status-packet projections of
+    // the same record. A command that cannot be bound withholds the packet.
+    let Some(record) = record_with_bound_commands(root, record) else {
+        return Some(repair_packet_sentinel(UNBOUND_PACKET_COMMANDS_REASON));
+    };
+    let rendered =
+        render_agent_gap_record_packet_json(&display_path(&ledger_path), &record).ok()?;
     serde_json::from_str(&rendered).ok()
+}
+
+/// The record with its verify and receipt commands bound to `root` through
+/// the shared binder, or `None` when one of them names a root the editor
+/// cannot bind. Commands without `--root` are workspace-relative runners and
+/// stay as recorded.
+fn record_with_bound_commands(root: &Path, record: &GapRecord) -> Option<GapRecord> {
+    let bind = |command: &String| crate::lsp::gap_artifacts::bind_portable_command(root, command);
+    let mut bound = record.clone();
+    bound.verification_commands = record
+        .verification_commands
+        .iter()
+        .map(bind)
+        .collect::<Option<Vec<_>>>()?;
+    bound.receipt_command = match record.receipt_command.as_ref() {
+        Some(command) => Some(bind(command)?),
+        None => None,
+    };
+    Some(bound)
 }
 
 /// #4544: a command-time packet read re-checks the ledger's `source_subject`
@@ -568,6 +594,14 @@ pub(super) fn validate_and_render_actionable_gap_packet(
     ) else {
         return Some(repair_packet_sentinel(UNBOUND_PACKET_COMMANDS_REASON));
     };
+    // Binding hands an unsafe command back unchanged for its caller to judge,
+    // and ingest validated `receipt_command_or_path`, not `receipt_command`.
+    if [&verify_command, &receipt_command]
+        .iter()
+        .any(|command| !crate::lsp::gap_artifacts::command_payload_is_safe(root, command))
+    {
+        return Some(repair_packet_sentinel(UNSAFE_PACKET_COMMANDS_REASON));
+    }
 
     let allowed_edit_surface: Vec<serde_json::Value> = packet
         .get("allowed_edit_surface")
@@ -818,6 +852,8 @@ pub(super) fn repair_packet_sentinel(reason: &str) -> LSPAny {
 pub(super) const MALFORMED_ACTIONABLE_GAPS_REASON: &str = "actionable-gaps.json is malformed; artifact regeneration required before exposure can be assessed";
 pub(super) const UNBOUND_PACKET_COMMANDS_REASON: &str =
     "packet commands cannot be bound to the selected workspace";
+const UNSAFE_PACKET_COMMANDS_REASON: &str =
+    "actionable-gaps.json records a command ripr does not offer; artifact regeneration required";
 
 pub(super) const MALFORMED_GAP_LEDGER_REASON: &str = "gap-decision-ledger.json is malformed; artifact regeneration required before exposure can be assessed";
 
