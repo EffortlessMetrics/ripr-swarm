@@ -174,7 +174,7 @@ fn a_constructor_in_the_owner_call_input_does_not_observe_the_tail() -> Result<(
         (
             "replaced result",
             &TRY,
-            "assert_eq!(Version::new(1, u64::MAX).next().or(Some(Version { major: 1, minor: 3 })), Some(Version { major: 1, minor: 3 }));",
+            "assert_eq!(Version::new(1, u64::MAX).next().map(|v| v.minor).or(Some(3)), Some(3));",
             false,
         ),
         (
