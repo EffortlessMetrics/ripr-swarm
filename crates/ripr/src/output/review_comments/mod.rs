@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+mod config_scope;
 pub(crate) mod digest;
 mod guidance;
 mod markdown;
@@ -24,6 +25,9 @@ mod render;
 mod scope;
 mod suppression;
 
+pub(crate) use config_scope::{
+    CONFIG_CHANGED_FILES, CONFIG_EXCLUDED_FILES, ReviewConfigScope, config_scope_warnings,
+};
 pub(crate) use scope::ReviewCommentsAnalysisScope;
 use scope::ReviewPlacement;
 pub(crate) use suppression::{

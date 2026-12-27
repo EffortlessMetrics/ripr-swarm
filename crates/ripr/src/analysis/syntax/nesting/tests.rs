@@ -689,3 +689,28 @@ fn an_unterminated_char_literal_does_not_invert_string_parity() {
         1
     );
 }
+
+/// #21429: a pin check reads the test's file and more short texts than the
+/// memo has entries for each assertion. The file must stay.
+#[test]
+fn short_texts_do_not_push_a_file_out_of_the_memo() {
+    let file = rust_source_of_len(SHORT_TEXT_MAX_BYTES + 1);
+    assert!(parse_clean_source_file(&file).is_some());
+    for n in 0..(PARSE_CACHE_ENTRIES * 2) {
+        let short = format!("fn short_beside_a_file_21429_{n}() {{}}\n");
+        assert!(parse_clean_source_file(&short).is_some());
+    }
+    let before = VALIDATION_PASSES.with(std::cell::Cell::get);
+    assert!(parse_clean_source_file(&file).is_some());
+    let after = VALIDATION_PASSES.with(std::cell::Cell::get);
+    assert_eq!(after, before, "the file was parsed again");
+
+    // Files still replace each other, so the memo stays bounded.
+    for n in 0..PARSE_CACHE_ENTRIES {
+        let other = rust_source_of_len(SHORT_TEXT_MAX_BYTES + 2 + n);
+        assert!(parse_clean_source_file(&other).is_some());
+    }
+    assert!(parse_clean_source_file(&file).is_some());
+    let evicted = VALIDATION_PASSES.with(std::cell::Cell::get);
+    assert_eq!(evicted - after, PARSE_CACHE_ENTRIES + 1);
+}

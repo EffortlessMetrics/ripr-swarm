@@ -110,8 +110,8 @@ fn identifier(text: &str) -> Option<String> {
     }
     let mut chars = text.chars();
     let first = chars.next()?;
-    let plain = (first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+    let plain = (first.is_alphabetic() || first == '_')
+        && chars.all(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
     let keyword = matches!(
         text,
         "None" | "True" | "False" | "not" | "and" | "or" | "is" | "in" | "if" | "else" | "lambda"
@@ -432,7 +432,7 @@ fn class_body_lines<'a>(source: &'a str, class_name: &str) -> Option<Vec<&'a str
         let boundary = rest
             .chars()
             .next()
-            .is_none_or(|ch| !ch.is_ascii_alphanumeric() && ch != '_');
+            .is_none_or(|ch| !crate::analysis::is_name_letter(ch) && ch != '_');
         if !boundary {
             continue;
         }
@@ -758,7 +758,10 @@ fn parameter_only_read(
     // The changed line is a plain read statement itself: an assignment that
     // holds the swapped condition (`x = i if not x else x`) rebinds the
     // parameter. It is also subject to the f-string and non-ASCII refusals.
-    if !plain_read_statement(changed) || has_fstring(changed_line) || has_unicode_name(changed) {
+    if !plain_read_statement(changed)
+        || has_fstring(changed_line)
+        || unicode_name_may_alias(changed, name)
+    {
         return false;
     }
     owner_source
@@ -771,7 +774,7 @@ fn parameter_only_read(
             // f-string. A non-ASCII letter can NFKC-normalize to the
             // parameter name (fullwidth `ｘ`), so refuse those too.
             // An owner docstring doctest (`>>>`) can call the owner too.
-            if has_fstring(raw) || has_unicode_name(raw) || raw.contains(">>>") {
+            if has_fstring(raw) || unicode_name_may_alias(raw, name) || raw.contains(">>>") {
                 return false;
             }
             let line = strip_trailing_comment(raw).trim();
@@ -785,11 +788,29 @@ fn parameter_only_read(
         })
 }
 
-/// Whether the text holds a non-ASCII letter or digit (an identifier
-/// character that Python NFKC-normalizes).
-fn has_unicode_name(text: &str) -> bool {
-    text.chars()
-        .any(|ch| !ch.is_ascii() && ch.is_alphanumeric())
+/// Whether `text` may spell `name`, or one of its own names, in a second way
+/// that Python reads as the same name: it NFKC-normalizes identifiers, so a
+/// fullwidth `ｘ` is `x`, and `e` with a combining accent is `é`. A letter
+/// that normalizes to itself (`é`, Greek, Cyrillic, kana, Han, Hangul) is
+/// no second spelling unless combining marks are used beside it.
+fn unicode_name_may_alias(text: &str, name: &str) -> bool {
+    let (mut plain, mut marks) = (false, false);
+    for ch in text.chars().chain(name.chars()) {
+        match ch {
+            '\u{300}'..='\u{36f}' | '\u{3099}' | '\u{309a}' => marks = true,
+            '\u{c0}'..='\u{ff}'
+            | '\u{391}'..='\u{3a9}'
+            | '\u{3ac}'..='\u{3ce}'
+            | '\u{400}'..='\u{45f}'
+            | '\u{3041}'..='\u{3096}'
+            | '\u{30a1}'..='\u{30fa}'
+            | '\u{4e00}'..='\u{9fff}'
+            | '\u{ac00}'..='\u{d7a3}' => plain = true,
+            _ if !ch.is_ascii() && ch.is_alphanumeric() => return true,
+            _ => {}
+        }
+    }
+    plain && marks
 }
 
 /// Whether the text holds an f-string literal (`f"`, `rf'`, `Fr"`).
@@ -888,7 +909,7 @@ fn owner_reached_indirectly(
         .any(|candidate| {
             let text = candidate.test.body_text.as_str();
             let names = owner_call_names(owner, candidate.test, method_call);
-            has_unicode_name(text)
+            names.iter().any(|name| unicode_name_may_alias(text, name))
                 || has_fstring(text)
                 || calls_through_a_result(text)
                 || owner_call_nested_in_owner_call(text, &names, method_call)
@@ -1060,7 +1081,7 @@ fn calls_unrecognized_callee(
 }
 
 fn is_ident_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_'
 }
 
 /// Whether `name` (the last segment of a dotted alias) occurs as a whole

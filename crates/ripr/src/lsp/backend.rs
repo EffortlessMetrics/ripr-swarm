@@ -133,8 +133,10 @@ use tower_lsp_server::{Client, LanguageServer};
 
 mod command_handler;
 mod refresh_orchestrator;
+mod stale_reads;
 use command_handler::*;
 use refresh_orchestrator::RefreshOrchestrator;
+use stale_reads::{mark_lenses_stale, mark_packet_stale};
 
 pub(super) struct Backend {
     client: Client,
@@ -208,6 +210,8 @@ pub(super) struct Backend {
     /// request. Compared per committed snapshot; a request is sent only when
     /// the visible lens view changed. `None` until the first commit.
     last_lens_view_identity: Mutex<Option<LensViewIdentity>>,
+    /// Snapshot whose lenses are marked stale (#20781, `stale_reads`).
+    stale_lens_snapshot: Mutex<Option<String>>,
     dynamic_file_watch_registration: Mutex<bool>,
     watched_files_relative_pattern_support: AtomicBool,
     /// The diagnostics-input watcher registration (#4896). Those watchers
@@ -391,6 +395,7 @@ impl Backend {
             code_lens_refresh_support: Mutex::new(false),
             code_lens_refresh_armed: AtomicBool::new(false),
             last_lens_view_identity: Mutex::new(None),
+            stale_lens_snapshot: Mutex::new(None),
             dynamic_file_watch_registration: Mutex::new(false),
             watched_files_relative_pattern_support: AtomicBool::new(false),
             diagnostics_input_watch: AsyncMutex::new(DiagnosticsInputWatch::default()),
@@ -2327,6 +2332,7 @@ impl Backend {
                         .collect::<Vec<_>>(),
                     value.analysis_outcome.clone(),
                     withheld_findings_summary(value),
+                    value.start_here.clone(),
                     value.partial_scope.clone(),
                     // Read under the snapshot guard (the commit's lock order:
                     // `latest_analysis`, then `resolved_findings`), so the
@@ -2343,18 +2349,28 @@ impl Backend {
             components,
             analysis_outcome,
             withheld_summary,
+            start_here,
             partial_scope,
             resolved_findings,
         ) = match snapshot_state {
-            Some((identity, components, analysis_outcome, withheld, partial_scope, resolved)) => (
+            Some((
                 identity,
                 components,
                 analysis_outcome,
                 withheld,
+                start_here,
+                partial_scope,
+                resolved,
+            )) => (
+                identity,
+                components,
+                analysis_outcome,
+                withheld,
+                start_here,
                 partial_scope,
                 resolved,
             ),
-            None => (None, Vec::new(), None, None, None, Vec::new()),
+            None => (None, Vec::new(), None, None, None, None, Vec::new()),
         };
         let snapshot_input = snapshot_identity.map(|identity| identity.status_payload());
         let current_input = match (
@@ -2480,6 +2496,10 @@ impl Backend {
             // and the `diagnostic_profile = "full"` recovery route, so
             // `finding_count` and the served listings reconcile on the wire.
             "withheld_findings": withheld_findings_status_payload(withheld_summary),
+            // The place of the finding `ripr check` leads with (#21212), in
+            // either profile; null without a snapshot or when no finding asks
+            // for a look.
+            "start_here": start_here.as_ref().map(super::start_here::StartHere::status_payload),
             // Gaps the committed snapshot now finds `exposed` that the
             // previous one listed as gaps (#13636): clients render these so a
             // vanished diagnostic reads as progress, not a silent failure.
@@ -2978,6 +2998,7 @@ impl Backend {
                 // indefinitely (the refresh guard below returns before any
                 // re-analysis can replace them).
                 self.publish_analysis_pending_push_markers(false).await;
+                self.mark_retained_lenses_stale().await;
                 if !repeated {
                     self.disclose_configuration_reload_failure(warning, shown)
                         .await;
@@ -5918,6 +5939,9 @@ impl Backend {
         // early-return fast path; the handler reads no client-supplied
         // fields, so only the params blob size is enforced.
         check_list_actionable_items_params(&params)?;
+        // Read before the snapshot, so a refresh that commits in between can
+        // only make a current answer say it is stale, never the reverse.
+        let stale = self.stale_read_marker();
         // A poisoned lock and an empty slot both fail closed to `no_snapshot`;
         // `and_then` flattens the stored `Option<Arc<AnalysisSnapshot>>`.
         let snapshot = self
@@ -6103,6 +6127,8 @@ impl Backend {
         Ok(Some(serde_json::json!({
             "kind": "actionable_items",
             "status": "ok",
+            // `null` while the snapshot is current (#20781).
+            "stale": stale,
             // `snapshot_id` echoes the refresh-transaction generation
             // identity (`RefreshMetadata::snapshot_id`). This is an interim
             // compatibility state for the first #1603 slice — it is NOT
@@ -7051,11 +7077,15 @@ impl LanguageServer for Backend {
         let result = if self.document_quarantine(uri).is_some() {
             Ok(Some(Vec::new()))
         } else {
-            Ok(Some(code_lens_response(
+            let mut lenses = code_lens_response(
                 uri,
                 snapshot.as_ref().map(|snapshot| snapshot.as_ref()),
                 &self.client_feature_profile(),
-            )))
+            );
+            if snapshot.is_some_and(|snapshot| self.lenses_are_stale(&snapshot)) {
+                mark_lenses_stale(&mut lenses);
+            }
+            Ok(Some(lenses))
         };
         self.trace_response("textDocument/codeLens", &result).await;
         result
@@ -7624,6 +7654,7 @@ impl Backend {
 
     async fn collect_context_packet(&self, arguments: &[LSPAny]) -> Option<LSPAny> {
         let args = context_arguments(arguments)?;
+        let stale = self.stale_read_marker();
         let snapshot = self.latest_analysis.lock().ok()?.clone();
         if let Some(gap_id) = args.get("gap_id").and_then(|v| v.as_str()) {
             let snapshot = snapshot.as_ref()?;
@@ -7650,7 +7681,9 @@ impl Backend {
                 return None;
             }
             let finding = snapshot.finding_by_canonical_gap_id(gap_id.trim())?;
-            return self.finding_context_packet(snapshot, finding);
+            return self
+                .finding_context_packet(snapshot, finding)
+                .map(|packet| mark_packet_stale(packet, stale));
         }
         if let Some(seam_id) = args.get("seam_id").and_then(|v| v.as_str()) {
             let Some(snapshot) = snapshot.as_ref() else {
@@ -7699,6 +7732,7 @@ impl Backend {
         let finding_id = args.get("finding_id").and_then(|v| v.as_str())?;
         let finding = snapshot.finding_by_id(finding_id)?;
         self.finding_context_packet(&snapshot, finding)
+            .map(|packet| mark_packet_stale(packet, stale))
     }
 
     /// The context packet for one snapshot finding, shared by the

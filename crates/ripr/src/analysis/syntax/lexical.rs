@@ -384,7 +384,7 @@ fn function_name(trimmed: &str) -> Option<String> {
     let cleaned = cleaned.strip_prefix("fn ")?;
     let mut name = String::new();
     for ch in cleaned.chars() {
-        if ch.is_alphanumeric() || ch == '_' {
+        if crate::analysis::is_name_letter(ch) || ch == '_' {
             name.push(ch);
         } else {
             break;

@@ -482,6 +482,8 @@ fn drop_unreached_test_files(
             }
         }
     }
+    // The mentions above scanned every loaded file.
+    workspace::keep_module_tree_scans(root);
     if orphans.is_empty() {
         return loaded_files;
     }
@@ -754,10 +756,10 @@ struct FileMentions {
     targets: Vec<PathBuf>,
 }
 
-/// Reads one file's [`FileMentions`]. A pure function of `path` and `bytes`
-/// (no file system, no run state), so the files of one run can be read on
-/// any thread in any order.
-fn file_mentions(path: &Path, bytes: &[u8]) -> FileMentions {
+/// Reads one file's [`FileMentions`]. The answer depends on `path` and `bytes`
+/// alone, so the files of one run can be read on any thread in any order;
+/// `root` only names the stored scans that may spare a parse (#11613).
+fn file_mentions(root: &Path, path: &Path, bytes: &[u8]) -> FileMentions {
     let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
     let mut declared = Vec::new();
     let mut path_stems = Vec::new();
@@ -808,7 +810,7 @@ fn file_mentions(path: &Path, bytes: &[u8]) -> FileMentions {
     // The exact files this file's module edges resolve to (#19984), so
     // the spare above can compare resolved targets instead of names.
     let directory = path.parent().unwrap_or_else(|| Path::new(""));
-    let edges = crate::analysis::syntax::rust_module_tree_edges(&String::from_utf8_lossy(bytes));
+    let edges = workspace::stored_module_tree_edges(root, &String::from_utf8_lossy(bytes));
     // The directory this file's modules resolve below: its own
     // directory, plus its stem when it is not a root or `mod.rs`
     // (#19984; the landed scan carries the inline prefix on the edge,
@@ -894,16 +896,20 @@ fn file_mentions(path: &Path, bytes: &[u8]) -> FileMentions {
 /// reads were the longest single-threaded stretch of a warm `check`
 /// (#13738). `parallel` maps them over the rayon pool; the result is the
 /// same vector either way.
-fn read_file_mentions(files: &[&(PathBuf, Vec<u8>)], parallel: bool) -> Vec<FileMentions> {
+fn read_file_mentions(
+    root: &Path,
+    files: &[&(PathBuf, Vec<u8>)],
+    parallel: bool,
+) -> Vec<FileMentions> {
     if parallel {
         files
             .par_iter()
-            .map(|(path, bytes)| file_mentions(path, bytes))
+            .map(|(path, bytes)| file_mentions(root, path, bytes))
             .collect()
     } else {
         files
             .iter()
-            .map(|(path, bytes)| file_mentions(path, bytes))
+            .map(|(path, bytes)| file_mentions(root, path, bytes))
             .collect()
     }
 }
@@ -918,7 +924,7 @@ fn mentioned_module_names<'a>(
     // siblings, and a nested fan-out would steal their work onto its stack.
     let parallel =
         files.len() >= MENTION_FAN_OUT_MIN_FILES && rayon::current_thread_index().is_none();
-    let parts = read_file_mentions(&files, parallel);
+    let parts = read_file_mentions(root, &files, parallel);
     let mut mentioned = MentionedModules::default();
     for ((path, _), part) in files.iter().zip(parts) {
         let package = owning_manifest_dir(root, path, manifests);
@@ -2479,8 +2485,8 @@ fn needs_static_unknown_reach_limit(finding: &Finding) -> bool {
 
 /// Whether a `weakly_exposed`, `reachable_unrevealed` or `infection_unknown`
 /// (#11481) finding's only reach is proximity: every
-/// related test shares the owner's file, module or a name token (an
-/// owner-named test counts only for `infection_unknown`). With reach
+/// related test shares the owner's file, module or a name token, or (except
+/// for `reachable_unrevealed`) only names the owner. With reach
 /// `weak`, the reach stage has already found no test calling the owner, so
 /// the weak reach rests on ripr not tracing a path, the same unresolved
 /// negative a `no_static_path` finding has, and a transitive or macro witness
@@ -2503,14 +2509,29 @@ fn needs_proximity_reach_limit(finding: &Finding) -> bool {
                     // #11481: a test related to an `infection_unknown`
                     // finding only by naming the owner never has to call it
                     // (RelationReason::establishes_reach is false), so it is
-                    // as unresolved as a shared file or token. Only that
-                    // class: a `weakly_exposed` owner-named test holds a real
-                    // weak assertion the repo-wide witness cannot replace
-                    // (decided under #11481).
-                    || (finding.class == ExposureClass::InfectionUnknown
-                        && reason == crate::domain::RelationReason::OwnerNamedTest)
+                    // as unresolved as a shared file or token. A
+                    // `weakly_exposed` finding is admitted too, under the
+                    // rule of `needs_witness_beyond_owner_named`.
+                    || (matches!(
+                        finding.class,
+                        ExposureClass::InfectionUnknown | ExposureClass::WeaklyExposed
+                    ) && reason == crate::domain::RelationReason::OwnerNamedTest)
             })
         })
+}
+
+/// Whether a witness must be a test that does not name the owner. A
+/// `weakly_exposed` finding with an owner-named test claims its gap from that
+/// test's weak assertion. While only such tests reach the owner, the gap is
+/// about them and stays. Once another test reaches it, that test may already
+/// check the change, so the finding must not claim a gap, whichever of them
+/// sorts first (#11481).
+fn needs_witness_beyond_owner_named(finding: &Finding) -> bool {
+    finding.class == ExposureClass::WeaklyExposed
+        && finding
+            .related_tests
+            .iter()
+            .any(|test| test.relation_reason == Some(crate::domain::RelationReason::OwnerNamedTest))
 }
 
 /// A recognized weak direct oracle does not rule out an opaque macro path.
@@ -2535,6 +2556,10 @@ fn apply_rust_no_static_path_limit(
     transitive_reach: &classify::TransitiveReachIndex<'_>,
     dependency_edges: Option<&classify::DependencyEdgeContext<'_>>,
 ) {
+    if needs_proximity_reach_limit(finding) && needs_witness_beyond_owner_named(finding) {
+        apply_rust_reach_limit_beyond_owner_named(finding, probe, transitive_reach);
+        return;
+    }
     if needs_proximity_reach_limit(finding) {
         apply_rust_proximity_reach_limit(finding, probe, index, transitive_reach, dependency_edges);
         return;
@@ -2782,6 +2807,56 @@ fn apply_rust_proximity_reach_limit(
     } else {
         transitive_reach.deep_transitive_witness(&owner_name)
     } {
+        apply_rust_transitive_reach_limit(finding, &owner_name, &witness, transitive_reach);
+        unresolved_reach_next_step(
+            finding,
+            &witness.test_name,
+            &witness.entry_symbol,
+            &owner_name,
+        );
+    }
+}
+
+/// [`apply_rust_proximity_reach_limit`] for a finding
+/// [`needs_witness_beyond_owner_named`] selects: the same three searches in the
+/// same order, naming only tests that do not name the owner.
+fn apply_rust_reach_limit_beyond_owner_named(
+    finding: &mut Finding,
+    probe: &Probe,
+    transitive_reach: &classify::TransitiveReachIndex<'_>,
+) {
+    let Some(owner_name) = owner_name_from_id(&probe.owner, &probe.location.file) else {
+        return;
+    };
+    // The same containment that relates a test as `owner_named_test`.
+    let owner_in_name = owner_name.to_ascii_lowercase();
+    let names_other = |test_name: &str| !test_name.to_ascii_lowercase().contains(&owner_in_name);
+    // The memoized witness answers unless it is an owner-named test.
+    let bounded = match transitive_reach.transitive_witness(&owner_name) {
+        Some(witness) if !names_other(&witness.test_name) => {
+            transitive_reach.transitive_witness_named(&owner_name, &names_other)
+        }
+        settled => settled,
+    };
+    if bounded.is_none()
+        && let Some(witness) = transitive_reach.macro_reach_witness_named(&owner_name, &names_other)
+    {
+        apply_rust_macro_reach_limit(finding, &owner_name, &witness);
+        unresolved_reach_next_step(
+            finding,
+            &witness.test_name,
+            &witness.entry_symbol,
+            &owner_name,
+        );
+        return;
+    }
+    let deep = || match transitive_reach.deep_transitive_witness(&owner_name) {
+        Some(witness) if !names_other(&witness.test_name) => {
+            transitive_reach.deep_transitive_witness_named(&owner_name, &names_other)
+        }
+        settled => settled,
+    };
+    if let Some(witness) = bounded.or_else(deep) {
         apply_rust_transitive_reach_limit(finding, &owner_name, &witness, transitive_reach);
         unresolved_reach_next_step(
             finding,
@@ -3313,6 +3388,7 @@ impl RustAdapter {
         language_config: &crate::config::LanguagesConfig,
     ) -> Result<LanguageDiffResult, CoreError> {
         let _syntax_memo = crate::analysis::syntax::run_memo::enter();
+        let _shared_parses = crate::analysis::syntax::share_parses();
         // Exclude conventional generated surfaces before hard line limits and
         // partial-diff budgeting so machine output cannot consume the budget
         // that protects actionable source analysis.
