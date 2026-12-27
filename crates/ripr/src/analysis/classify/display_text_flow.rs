@@ -1,5 +1,5 @@
-//! #5334: a test that pins the whole text of a workspace function's error
-//! reaches the `Display::fmt` that writes it.
+//! #5334: a test that pins the whole text of a value reaches the
+//! `Display::fmt` that writes it.
 //!
 //! `assert_eq!(parse("").unwrap_err().to_string(), "empty input")` names
 //! neither `fmt` nor the error's type, so no name-based relation finds it. This
@@ -7,23 +7,28 @@
 //!
 //! - the owner is `impl Display for T { fn fmt }` whose body only selects, by
 //!   `match` and `if`, one `write!(f, "..", ..)` or `f.write_str("..")`, or
-//!   the literal that a tail writer prints from a `let`;
-//! - the test formats, whole, the `Err` value of a call that runs a workspace
-//!   function returning `Result<_, T>`: a free one declared beside that
-//!   `impl`, or one that [`raised`] follows by name;
+//!   the literal that a tail writer prints from a `let`. Any other branch may
+//!   write anything;
+//! - the test formats, whole, either the `Err` value of a call that runs a
+//!   workspace function returning `Result<_, T>` (a free one declared beside
+//!   that `impl`, or one that [`raised`] follows by name), or a `T` that it
+//!   builds or that a function returns ([`built`]);
 //! - the asserted text can be written by the changed line and by no other
 //!   writer of the new `fmt`, and by no writer at all of the old `fmt` (or the
 //!   other way round, for a test that still expects the old text).
 //!
 //! The text itself then shows which writer ran, so nothing about the test's
-//! input is read: the assertion cannot hold with both texts. Whether the test
+//! input is read but the variant it spells: the assertion cannot hold with both
+//! texts. Whether the test
 //! gets that far (a panic or a failing `?` before the assertion) is not read, as
 //! for any other pin. Anything else yields `None`, and the finding keeps its
 //! ordinary reading.
 
+mod built;
 mod names;
 mod raised;
 
+use self::built::Built;
 use self::names::Builds;
 use self::raised::Raised;
 use super::gap_admission::is_ignored;
@@ -49,10 +54,12 @@ pub(in crate::analysis) struct DisplayTextFlow {
     pub file: std::path::PathBuf,
     pub line: usize,
     pub assertion: String,
-    /// The function whose error the test formats.
+    /// The function whose error the test formats, or the value as spelled.
     pub producer: String,
-    /// The error type the changed `fmt` belongs to.
-    pub error_type: String,
+    /// Whether the test formats the value itself, not a call's error.
+    pub built: bool,
+    /// The type the changed `fmt` belongs to.
+    pub type_name: String,
     /// The whole text the test expects.
     pub text: String,
     /// The changed line's new text can be the expected text; otherwise only
@@ -102,11 +109,17 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
     {
         return None;
     }
-    let new = writers(&base.new_text, base.new_first_line)?;
-    let old = writers(&base.old_text, base.old_first_line)?;
-    let mut on_line = new
-        .iter()
-        .filter(|writer| writer.lines.contains(&probe.location.line));
+    let source = parse_clean_source_file(&facts.source)?;
+    let file = source.tree();
+    let (type_name, display) = impl_of_owner(&file, owner, &facts.source)?;
+    let new = writers(&base.new_text, base.new_first_line, &type_name)?;
+    let old = writers(&base.old_text, base.old_first_line, &type_name)?;
+    let mut on_line = new.iter().filter(|writer| {
+        writer
+            .lines
+            .as_ref()
+            .is_some_and(|lines| lines.contains(&probe.location.line))
+    });
     let (Some(edited), None) = (on_line.next(), on_line.next()) else {
         return None;
     };
@@ -122,9 +135,6 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
         return None;
     }
 
-    let source = parse_clean_source_file(&facts.source)?;
-    let file = source.tree();
-    let (error_type, display) = display_impl(&file, owner, &facts.source)?;
     if macro_binding_candidates(&file).may_bind("write") {
         return None;
     }
@@ -132,19 +142,24 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
     let producers = if base.cfg_gated {
         Vec::new()
     } else {
-        producers(&error_type, &scope, owner, index)
+        producers(&type_name, &scope, owner, index)
     };
     // These read the whole workspace, so only once a text matches.
     let workspace_admits = std::cell::OnceCell::new();
     let result_is_standard = std::cell::OnceCell::new();
     let mut returns = std::collections::BTreeMap::new();
+    let mut built_values = std::collections::BTreeMap::new();
     let mut builds = Builds::default();
 
+    let replaced = old.iter().find(|writer| writer.path == edited.path);
     let mut found: Option<DisplayTextFlow> = None;
     let mut tests = Vec::new();
     let mut std_format = std::collections::BTreeMap::new();
     for test in index.tests() {
-        if !(test.body.contains("_err") || test.body.contains(".err()"))
+        if !(test.body.contains("_err")
+            || test.body.contains(".err()")
+            || edited.may_be_spelled_in(&test.body)
+            || replaced.is_some_and(|replaced| replaced.may_be_spelled_in(&test.body)))
             || test.generated.is_some()
             || is_ignored(test)
             || !test.attrs.iter().all(|attr| plain_test_attribute(attr))
@@ -156,52 +171,82 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
         };
         for oracle in &test.assertions {
             let Some(PinnedText {
-                raised,
+                value,
                 text,
                 by_format,
-            }) = body.pinned_error_text(oracle)
+            }) = body.pinned_text(oracle)
             else {
                 continue;
             };
-            let expects_new = if edited.is_only_writer_of(&text, &new)
-                && !old.iter().any(|writer| writer.may_write(&text))
-            {
+            // A branch that takes only other variants than a built one cannot run.
+            let variant = match &value {
+                Value::Raised(_) => None,
+                Value::Built(built) => {
+                    if !edited.may_write(&text)
+                        && !replaced.is_some_and(|replaced| replaced.may_write(&text))
+                    {
+                        continue;
+                    }
+                    let formatted = built_values
+                        .entry((&test.file, test.start_line, built.clone()))
+                        .or_insert_with(|| {
+                            built.formats(test, &display, &owner.file, index, &mut builds)
+                        });
+                    match formatted {
+                        Some(formatted) => formatted.variant.clone(),
+                        None => continue,
+                    }
+                }
+            };
+            let may_write = |writer: &Writer| {
+                variant
+                    .as_ref()
+                    .is_none_or(|variant| writer.may_take(variant))
+                    && writer.may_write(&text)
+            };
+            let writes_alone = |writer: &Writer, all: &[Writer]| {
+                may_write(writer) && all.iter().filter(|other| may_write(other)).count() == 1
+            };
+            let expects_new = if writes_alone(edited, &new) && !old.iter().any(may_write) {
                 true
-            } else if !new.iter().any(|writer| writer.may_write(&text))
-                && old
-                    .iter()
-                    .find(|writer| writer.path == edited.path)
-                    .is_some_and(|replaced| replaced.is_only_writer_of(&text, &old))
+            } else if !new.iter().any(may_write)
+                && replaced.is_some_and(|replaced| writes_alone(replaced, &old))
             {
                 false
             } else {
                 continue;
             };
             if !*workspace_admits.get_or_init(|| {
-                !workspace_defines_write(index) && to_string_is_display(&error_type, index)
+                !workspace_defines_write(index) && to_string_is_display(&type_name, index)
             }) {
                 return None;
             }
-            let beside = raised.call().is_some_and(|(name, qualifier)| {
-                producers
-                    .iter()
-                    .find(|function| function.name == name)
-                    .is_some_and(|function| {
-                        *result_is_standard.get_or_init(|| {
-                            result_is_standard_beside(&scope, &facts.source, index, syntax)
-                        }) && targeted_free_call_reaches_owner(
-                            test,
-                            function,
-                            qualifier.as_deref(),
-                            index,
-                            syntax,
-                        )
-                    })
-            });
-            if !(beside
-                || *returns
-                    .entry((&test.file, test.start_line, raised.clone()))
-                    .or_insert_with(|| raised.returns(test, &display, &owner.file, index, &mut builds)))
+            let reaches = match &value {
+                Value::Built(_) => true,
+                Value::Raised(raised) => {
+                    raised.call().is_some_and(|(name, qualifier)| {
+                        producers
+                            .iter()
+                            .find(|function| function.name == name)
+                            .is_some_and(|function| {
+                                *result_is_standard.get_or_init(|| {
+                                    result_is_standard_beside(&scope, &facts.source, index, syntax)
+                                }) && targeted_free_call_reaches_owner(
+                                    test,
+                                    function,
+                                    qualifier.as_deref(),
+                                    index,
+                                    syntax,
+                                )
+                            })
+                    }) || *returns
+                        .entry((&test.file, test.start_line, raised.clone()))
+                        .or_insert_with(|| {
+                            raised.returns(test, &display, &owner.file, index, &mut builds)
+                        })
+                }
+            };
+            if !reaches
                 || !syntax.admits_tier_return_assertion(test, oracle, index)
                 // Reads the whole test file, so it comes last.
                 || (by_format
@@ -218,8 +263,9 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
                     file: test.file.clone(),
                     line: test.start_line,
                     assertion: oracle.text.clone(),
-                    producer: raised.spelled(),
-                    error_type: error_type.clone(),
+                    producer: value.spelled(),
+                    built: matches!(value, Value::Built(_)),
+                    type_name: type_name.clone(),
                     text,
                     expects_new,
                 });
@@ -263,9 +309,15 @@ fn result_is_standard_beside(
         && !(macro_items && syntax.macro_may_declare("Result", index))
 }
 
-/// One `write!(f, "..", ..)` or `f.write_str("..")` the body may end in.
+/// One `write!(f, "..", ..)` or `f.write_str("..")` the body may end in, or a
+/// branch that is neither and may write anything.
 #[derive(Debug, PartialEq, Eq)]
 struct Writer {
+    /// The variants of the type that the outermost arm takes, when the body is a
+    /// `match` on `self` and the arm's pattern names nothing else.
+    takes: Option<Vec<String>>,
+    /// The variants that an earlier arm of that `match` always takes.
+    taken_before: Vec<String>,
     /// The patterns and conditions that select it.
     path: String,
     /// The fixed text around the placeholders, in order.
@@ -274,8 +326,8 @@ struct Writer {
     own: Vec<String>,
     /// The values of its placeholders, as spelled.
     arguments: String,
-    /// The lines of the text literal.
-    lines: std::ops::RangeInclusive<usize>,
+    /// The lines of the text literal; `None` for a branch that is not read.
+    lines: Option<std::ops::RangeInclusive<usize>>,
     /// The lines of the tail's format literal around a selected text.
     around: Option<std::ops::RangeInclusive<usize>>,
 }
@@ -306,20 +358,22 @@ impl Writer {
     /// another line changed the text too, or only the text a tail prints around
     /// an unchanged literal did, a test of the text says nothing about this line.
     fn text_is_changed_on(&self, line: usize, changed: &ChangedFile, old: &[Writer]) -> bool {
+        let Some(lines) = &self.lines else {
+            return false;
+        };
         let elsewhere = changed.added_lines.iter().any(|added| {
             added.line != line
-                && (self.lines.contains(&added.line)
+                && (lines.contains(&added.line)
                     || self
                         .around
                         .as_ref()
                         .is_some_and(|around| around.contains(&added.line)))
         });
         // A line taken out of a longer literal leaves no added line.
-        let removed = self.lines.end() > self.lines.start()
+        let height = |lines: &std::ops::RangeInclusive<usize>| lines.end() - lines.start();
+        let removed = height(lines) > 0
             && !old.iter().any(|writer| {
-                writer.path == self.path
-                    && writer.lines.end() - writer.lines.start()
-                        == self.lines.end() - self.lines.start()
+                writer.path == self.path && writer.lines.as_ref().map(height) == Some(height(lines))
             })
             || self
                 .around
@@ -328,14 +382,40 @@ impl Writer {
         !elsewhere && !removed && old.iter().all(|writer| writer.own != self.own)
     }
 
-    fn is_only_writer_of(&self, text: &str, all: &[Writer]) -> bool {
-        self.may_write(text) && all.iter().filter(|writer| writer.may_write(text)).count() == 1
+    /// Whether a value of `variant` may come to this branch. A name that is no
+    /// variant of the type may be a constant of any value.
+    fn may_take(&self, variant: &Variant) -> bool {
+        !self.taken_before.contains(&variant.name)
+            && self.takes.as_ref().is_none_or(|takes| {
+                takes.contains(&variant.name)
+                    || !takes.iter().all(|name| variant.declared.contains(name))
+            })
     }
+
+    /// Whether a test with this body may spell a text of this branch in one
+    /// literal. A text with an escape is not looked for.
+    fn may_be_spelled_in(&self, test: &str) -> bool {
+        self.fixed
+            .iter()
+            .max_by_key(|part| part.len())
+            .is_none_or(|part| {
+                test.contains(part.as_str())
+                    || part
+                        .contains(|c: char| c.is_control() || !c.is_ascii() || "\"\\".contains(c))
+            })
+    }
+}
+
+/// The variant a test spells, and all that its type declares.
+#[derive(Clone)]
+struct Variant {
+    name: String,
+    declared: Vec<String>,
 }
 
 /// Every writer the `fmt` item can end in, or `None` when its body holds
 /// anything but `match`, `if` and one writer in each branch.
-fn writers(item: &str, first_line: usize) -> Option<Vec<Writer>> {
+fn writers(item: &str, first_line: usize, type_name: &str) -> Option<Vec<Writer>> {
     // A method's `self` parameter needs an `impl` around it to parse cleanly.
     let wrapped = format!("impl T {{ {item}\n}}");
     let shift = "impl T { ".len();
@@ -379,9 +459,10 @@ fn writers(item: &str, first_line: usize) -> Option<Vec<Writer>> {
         source: &wrapped,
         shift,
         first_line,
+        type_name,
     };
     let mut found = Vec::new();
-    reader.expression(&ast::Expr::BlockExpr(body), "", &mut found)?;
+    reader.expression(&ast::Expr::BlockExpr(body), &Branch::default(), &mut found)?;
     Some(found)
 }
 
@@ -390,11 +471,54 @@ struct WriterReader<'a> {
     source: &'a str,
     shift: usize,
     first_line: usize,
+    type_name: &'a str,
+}
+
+/// What selects one end of the body.
+#[derive(Clone, Default)]
+struct Branch {
+    /// The patterns and conditions, as spelled.
+    path: String,
+    /// See [`Writer::takes`].
+    takes: Option<Vec<String>>,
+    /// See [`Writer::taken_before`].
+    taken_before: Vec<String>,
+}
+
+impl Branch {
+    fn on(&self, selector: &str) -> Self {
+        Self {
+            path: format!("{}|{selector}", self.path),
+            ..self.clone()
+        }
+    }
 }
 
 impl WriterReader<'_> {
-    fn expression(&self, expr: &ast::Expr, path: &str, found: &mut Vec<Writer>) -> Option<()> {
-        self.select(expr, path, &mut |leaf, path| match leaf {
+    fn expression(&self, expr: &ast::Expr, on: &Branch, found: &mut Vec<Writer>) -> Option<()> {
+        self.select(expr, on, &mut |leaf, on| {
+            let mut read = Vec::new();
+            if self.leaf(leaf, on, &mut read).is_some() {
+                found.append(&mut read);
+            } else {
+                found.push(Writer {
+                    takes: on.takes.clone(),
+                    taken_before: on.taken_before.clone(),
+                    path: on.path.clone(),
+                    fixed: vec![String::new(); 2],
+                    own: vec![String::new(); 2],
+                    arguments: String::new(),
+                    lines: None,
+                    around: None,
+                });
+            }
+            Some(())
+        })
+    }
+
+    /// The writers one end of the body holds, when this reader knows them.
+    fn leaf(&self, leaf: &ast::Expr, on: &Branch, found: &mut Vec<Writer>) -> Option<()> {
+        match leaf {
             // A block that ends in more than a branch or a writer.
             ast::Expr::BlockExpr(block) => {
                 let list = block.stmt_list()?;
@@ -403,17 +527,19 @@ impl WriterReader<'_> {
                 else {
                     return None;
                 };
-                self.selected_text(&text, &list.tail_expr()?, path, found)
+                self.selected_text(&text, &list.tail_expr()?, on, found)
             }
             ast::Expr::MacroExpr(call) => {
                 let (literal, arguments) = self.write_arguments(call)?;
                 let fixed = fixed_text(&literal.value().ok()?)?;
                 found.push(Writer {
-                    path: path.to_string(),
+                    takes: on.takes.clone(),
+                    taken_before: on.taken_before.clone(),
+                    path: on.path.clone(),
                     own: fixed.clone(),
                     fixed,
                     arguments,
-                    lines: self.lines_of(literal.syntax())?,
+                    lines: Some(self.lines_of(literal.syntax())?),
                     around: None,
                 });
                 Some(())
@@ -423,10 +549,10 @@ impl WriterReader<'_> {
                 let (Some(text), None) = (arguments.next(), arguments.next()) else {
                     return None;
                 };
-                self.literals(&text, path, found)
+                self.literals(&text, on, found)
             }
             _ => None,
-        })
+        }
     }
 
     /// Visit every expression that `expr` may end in, with the patterns and
@@ -434,8 +560,8 @@ impl WriterReader<'_> {
     fn select(
         &self,
         expr: &ast::Expr,
-        path: &str,
-        leaf: &mut dyn FnMut(&ast::Expr, &str) -> Option<()>,
+        on: &Branch,
+        leaf: &mut dyn FnMut(&ast::Expr, &Branch) -> Option<()>,
     ) -> Option<()> {
         match expr {
             ast::Expr::BlockExpr(block) => {
@@ -444,21 +570,32 @@ impl WriterReader<'_> {
                 }
                 let list = block.stmt_list()?;
                 if list.statements().next().is_some() {
-                    return leaf(expr, path);
+                    return leaf(expr, on);
                 }
-                self.select(&list.tail_expr()?, path, leaf)
+                self.select(&list.tail_expr()?, on, leaf)
             }
             ast::Expr::MatchExpr(selected) => {
                 let value = selected.expr()?;
                 self.writes_nothing(value.syntax())?;
-                let value = value.syntax().text();
+                let value = value.syntax().text().to_string();
+                let on_self = on.path.is_empty() && matches!(value.as_str(), "self" | "*self");
+                let mut taken_before = Vec::new();
                 for arm in selected.match_arm_list()?.arms() {
-                    let mut selector = format!("{value} is {}", arm.pat()?.syntax().text());
+                    let pattern = arm.pat()?;
+                    let mut selector = format!("{value} is {}", pattern.syntax().text());
                     if let Some(guard) = arm.guard() {
                         self.writes_nothing(guard.syntax())?;
                         selector.push_str(&guard.syntax().text().to_string());
                     }
-                    self.select(&arm.expr()?, &format!("{path}|{selector}"), leaf)?;
+                    let mut on = on.on(&selector);
+                    if on_self {
+                        on.takes = variants_taken(&pattern, self.type_name);
+                        on.taken_before = taken_before.clone();
+                        if arm.guard().is_none() && takes_any_payload(&pattern) {
+                            taken_before.extend(on.takes.iter().flatten().cloned());
+                        }
+                    }
+                    self.select(&arm.expr()?, &on, leaf)?;
                 }
                 Some(())
             }
@@ -468,16 +605,16 @@ impl WriterReader<'_> {
                 let selector = condition.syntax().text().to_string();
                 self.select(
                     &ast::Expr::BlockExpr(branch.then_branch()?),
-                    &format!("{path}|if {selector}"),
+                    &on.on(&format!("if {selector}")),
                     leaf,
                 )?;
                 let other = match branch.else_branch()? {
                     ast::ElseBranch::Block(block) => ast::Expr::BlockExpr(block),
                     ast::ElseBranch::IfExpr(nested) => ast::Expr::IfExpr(nested),
                 };
-                self.select(&other, &format!("{path}|else {selector}"), leaf)
+                self.select(&other, &on.on(&format!("else {selector}")), leaf)
             }
-            leaf_expr => leaf(leaf_expr, path),
+            leaf_expr => leaf(leaf_expr, on),
         }
     }
 
@@ -487,7 +624,7 @@ impl WriterReader<'_> {
         &self,
         binding: &ast::LetStmt,
         tail: &ast::Expr,
-        path: &str,
+        on: &Branch,
         found: &mut Vec<Writer>,
     ) -> Option<()> {
         let ast::Pat::IdentPat(name) = binding.pat()? else {
@@ -530,7 +667,7 @@ impl WriterReader<'_> {
             _ => return None,
         };
         let mut texts = Vec::new();
-        self.literals(&binding.initializer()?, path, &mut texts)?;
+        self.literals(&binding.initializer()?, on, &mut texts)?;
         for mut writer in texts {
             let [text] = writer.fixed.as_mut_slice() else {
                 return None;
@@ -543,8 +680,8 @@ impl WriterReader<'_> {
     }
 
     /// The string literals a `match` or `if` of plain literals selects from.
-    fn literals(&self, expr: &ast::Expr, path: &str, found: &mut Vec<Writer>) -> Option<()> {
-        self.select(expr, path, &mut |leaf, path| {
+    fn literals(&self, expr: &ast::Expr, on: &Branch, found: &mut Vec<Writer>) -> Option<()> {
+        self.select(expr, on, &mut |leaf, on| {
             let ast::Expr::Literal(text) = leaf else {
                 return None;
             };
@@ -553,11 +690,13 @@ impl WriterReader<'_> {
             };
             let fixed = vec![literal.value().ok()?.into_owned()];
             found.push(Writer {
-                path: path.to_string(),
+                takes: on.takes.clone(),
+                taken_before: on.taken_before.clone(),
+                path: on.path.clone(),
                 own: fixed.clone(),
                 fixed,
                 arguments: String::new(),
-                lines: self.lines_of(literal.syntax())?,
+                lines: Some(self.lines_of(literal.syntax())?),
                 around: None,
             });
             Some(())
@@ -620,6 +759,55 @@ impl WriterReader<'_> {
     }
 }
 
+/// The variants of `type_name` that `pattern` takes, when it names only variants
+/// by their path. A bare name may bind any value.
+fn variants_taken(pattern: &ast::Pat, type_name: &str) -> Option<Vec<String>> {
+    let path = match pattern {
+        ast::Pat::ParenPat(inner) => return variants_taken(&inner.pat()?, type_name),
+        ast::Pat::RefPat(inner) => return variants_taken(&inner.pat()?, type_name),
+        ast::Pat::OrPat(alternatives) => {
+            let mut taken = Vec::new();
+            for alternative in alternatives.pats() {
+                taken.extend(variants_taken(&alternative, type_name)?);
+            }
+            return Some(taken);
+        }
+        ast::Pat::PathPat(pattern) => pattern.path()?,
+        ast::Pat::TupleStructPat(pattern) => pattern.path()?,
+        ast::Pat::RecordPat(pattern) => pattern.path()?,
+        _ => return None,
+    };
+    let owner = path.qualifier()?.as_single_name_ref()?.text().to_string();
+    (owner == "Self" || owner == type_name)
+        .then(|| Some(vec![names::plain(path.segment()?.name_ref()?.text())]))?
+}
+
+/// Whether `pattern` takes every value of the variants it names. A lowercase
+/// name binds; any other may be a constant.
+fn takes_any_payload(pattern: &ast::Pat) -> bool {
+    let binds = |field: ast::Pat| match field {
+        ast::Pat::WildcardPat(_) | ast::Pat::RestPat(_) => true,
+        ast::Pat::IdentPat(name) => {
+            name.at_token().is_none()
+                && name
+                    .name()
+                    .is_some_and(|name| names::plain(name.text()).starts_with(char::is_lowercase))
+        }
+        _ => false,
+    };
+    match pattern {
+        ast::Pat::ParenPat(inner) => inner.pat().is_some_and(|inner| takes_any_payload(&inner)),
+        ast::Pat::RefPat(inner) => inner.pat().is_some_and(|inner| takes_any_payload(&inner)),
+        ast::Pat::OrPat(alternatives) => alternatives.pats().all(|inner| takes_any_payload(&inner)),
+        ast::Pat::PathPat(_) => true,
+        ast::Pat::TupleStructPat(tuple) => tuple.fields().all(binds),
+        ast::Pat::RecordPat(record) => record
+            .record_pat_field_list()
+            .is_some_and(|list| list.fields().all(|field| field.pat().is_some_and(binds))),
+        _ => false,
+    }
+}
+
 /// The fixed text of a format string, split at its placeholders.
 fn fixed_text(format: &str) -> Option<Vec<String>> {
     let mut fixed = vec![String::new()];
@@ -644,7 +832,7 @@ fn fixed_text(format: &str) -> Option<Vec<String>> {
 }
 
 /// The self type `impl Display for T` spells as one bare name, and the `impl`.
-fn display_impl(
+fn impl_of_owner(
     file: &ast::SourceFile,
     owner: &FunctionSummary,
     source: &str,
@@ -905,14 +1093,30 @@ fn plain_test_attribute(attr: &str) -> bool {
     attr == "#[test]" || attr.starts_with("#[allow(") || attr.starts_with("#[doc")
 }
 
-/// What `assert_eq!(<error>.to_string(), "text")` pins.
+/// What `assert_eq!(<value>.to_string(), "text")` pins.
 struct PinnedText {
-    /// The call whose error it is.
-    raised: Raised,
+    value: Value,
     /// The whole expected text.
     text: String,
-    /// The error is printed by a `format!` whose binding is not read yet.
+    /// The value is printed by a `format!` whose binding is not read yet.
     by_format: bool,
+}
+
+/// The value a test formats.
+enum Value {
+    /// The error of a call.
+    Raised(Raised),
+    /// One the test builds, or that a call returns.
+    Built(Built),
+}
+
+impl Value {
+    fn spelled(&self) -> String {
+        match self {
+            Self::Raised(raised) => raised.spelled(),
+            Self::Built(built) => built.spelled(),
+        }
+    }
 }
 
 /// The top-level statements of one test.
@@ -940,8 +1144,8 @@ impl TestBody {
         Some(Self { function })
     }
 
-    /// Read `assert_eq!(<error>.to_string(), "text")`.
-    fn pinned_error_text(&self, oracle: &OracleFact) -> Option<PinnedText> {
+    /// Read `assert_eq!(<value>.to_string(), "text")`.
+    fn pinned_text(&self, oracle: &OracleFact) -> Option<PinnedText> {
         if !matches!(
             oracle.kind,
             OracleKind::ExactValue | OracleKind::WholeObjectEquality
@@ -962,13 +1166,19 @@ impl TestBody {
             formatted = self.sole_binding(&name, false)?;
         }
         let value = formatted_value(&formatted)?;
-        let raised = match bare_name(&value) {
-            // Any other error put in a `mut` binding has the same type.
-            Some(name) => error_call(&self.sole_binding(&name, true)?)?,
-            None => error_call(&value)?,
+        // Any other value put in a `mut` binding has the same type.
+        let bound = bare_name(&value).and_then(|name| {
+            let fixed = self.sole_binding(&name, false);
+            let settled = fixed.is_some();
+            Some((fixed.or_else(|| self.sole_binding(&name, true))?, settled))
+        });
+        let (value, settled) = bound.unwrap_or((value, true));
+        let value = match error_call(&value) {
+            Some(call) => Value::Raised(Raised::read(&call)?),
+            None => Value::Built(Built::read(&value, settled)?),
         };
         Some(PinnedText {
-            raised: Raised::read(&raised)?,
+            value,
             text,
             by_format: matches!(formatted, ast::Expr::MacroExpr(_)),
         })
@@ -1048,7 +1258,10 @@ impl TestBody {
                 .and_then(|body| body.stmt_list())
                 .is_some_and(|body| *body.syntax() == list)
         });
-        if rebound || !top_level || binding.let_else().is_some() {
+        // `let text: &str = &Name(..);` reads the value through a `Deref`.
+        let coerced =
+            binding.ty().is_some() && matches!(binding.initializer(), Some(ast::Expr::RefExpr(_)));
+        if rebound || !top_level || coerced || binding.let_else().is_some() {
             return None;
         }
         binding.initializer()

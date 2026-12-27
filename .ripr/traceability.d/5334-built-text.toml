@@ -1,0 +1,12 @@
+# Registers the pinned text of a built or returned value (#5334) under RIPR-SPEC-0297.
+[[extend]]
+id = "RIPR-SPEC-0297"
+tests = [
+  "crates/ripr/tests/display_built_text.rs::the_text_of_a_built_value_is_pinned",
+  "crates/ripr/tests/display_built_text.rs::the_text_of_a_struct_or_of_a_returned_value_is_pinned",
+  "crates/ripr/tests/display_built_text.rs::another_type_that_prints_the_text_says_nothing",
+  "crates/ripr/tests/display_built_text.rs::a_branch_that_may_print_the_text_keeps_it_open",
+]
+code = [
+  "crates/ripr/src/analysis/classify/display_text_flow/built.rs",
+]
