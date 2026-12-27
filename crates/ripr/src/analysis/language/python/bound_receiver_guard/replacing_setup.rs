@@ -106,7 +106,7 @@ struct Outside<'a> {
     test_names: BTreeSet<String>,
     /// The modules the imports of the file, at any depth, bind a name from.
     modules: Modules,
-    /// The functions and classes the file defines, at any depth.
+    /// The functions, classes and assigned names of the file, at any depth.
     defined: BTreeSet<String>,
     shared: CodeFacts,
     /// Fixtures and helpers that run only where they are named.
@@ -126,6 +126,18 @@ impl Outside<'_> {
             }
             Stmt::ClassDef(class) => {
                 self.defined.insert(class.name.to_string());
+            }
+            // `self.prepare = helper` and `prepare = staticmethod(helper)`.
+            Stmt::Assign(assign) => {
+                for target in &assign.targets {
+                    match target {
+                        Expr::Name(name) => self.defined.insert(name.id.to_string()),
+                        Expr::Attribute(attribute) => {
+                            self.defined.insert(attribute.attr.to_string())
+                        }
+                        _ => continue,
+                    };
+                }
             }
             Stmt::Import(import) => {
                 for name in &import.names {

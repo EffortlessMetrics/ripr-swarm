@@ -1236,8 +1236,7 @@ impl Replaced {
             .args
             .first()
             .is_some_and(|first| is_receiver(first, receiver))
-            // `super().__setattr__(name, value)` in a method.
-            || (receiver.is_some() && callee == "super.__setattr__")
+            || (receiver.is_some() && is_super_setattr(&call.func))
         {
             return;
         }
@@ -1580,6 +1579,18 @@ fn is_instance_dict(expr: &Expr) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether `callee` is `super().__setattr__`, which in a method writes on its
+/// own object.
+fn is_super_setattr(callee: &Expr) -> bool {
+    let Expr::Attribute(attribute) = callee else {
+        return false;
+    };
+    attribute.attr.as_str() == "__setattr__"
+        && matches!(attribute.value.as_ref(), Expr::Call(call)
+            if call.args.is_empty()
+                && matches!(call.func.as_ref(), Expr::Name(name) if name.id.as_str() == "super"))
 }
 
 /// Whether `dict`, an instance dict, is that of `receiver`.

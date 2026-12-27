@@ -116,7 +116,10 @@ fn code_that_replaces_the_method_before_the_test_withholds() -> Result<(), Strin
         format!("import src.testing\n\nsrc.testing.stub(Stats)\n\n{TEST}"),
         in_class("    def setup_method(self):\n        self.target = Stats\n        install(self.target)\n"),
         format!("mock.patch.object(Stats, NAME, fake).start()\n\n{TEST}"),
-        // An instance dict that is not the method's own object's.
+        // A helper of the file kept as an attribute.
+        in_class("    prepare = staticmethod(lambda each: install(each))\n\n    def setup_method(self):\n        self.prepare(Stats)\n"),
+        // Writes on an object that is not the method's own.
+        format!("class Kit:\n    def put(self, other, name):\n        super(Stats, other).__setattr__(name, fake)\n\n{TEST}"),
         in_class("    def setup_method(self):\n        vars(self.stats).update(self.fakes)\n"),
         format!("class Kit:\n    def put(self, each):\n        install(each)\n\nKit().put(Stats)\n\n{TEST}"),
         format!("for Stats.record in [fake]:\n    pass\n\n{TEST}"),
