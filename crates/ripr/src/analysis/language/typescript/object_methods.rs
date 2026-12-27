@@ -9,10 +9,10 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use oxc_ast::ast::{
-    AssignmentExpression, AssignmentTarget, BindingPattern, Declaration, Expression, Function,
-    ObjectExpression, ObjectProperty, ObjectPropertyKind, Program, PropertyKey, PropertyKind,
-    SimpleAssignmentTarget, Statement, StaticMemberExpression, TSType, ThisExpression,
-    UnaryExpression, UnaryOperator, UpdateExpression, VariableDeclaration, VariableDeclarationKind,
+    AssignmentTarget, BindingPattern, Declaration, Expression, Function, ObjectExpression,
+    ObjectProperty, ObjectPropertyKind, Program, PropertyKey, PropertyKind, SimpleAssignmentTarget,
+    Statement, StaticMemberExpression, TSType, ThisExpression, UnaryExpression, UnaryOperator,
+    UpdateExpression, VariableDeclaration, VariableDeclarationKind,
 };
 use oxc_ast_visit::{Visit, walk};
 
@@ -191,6 +191,8 @@ struct Uses {
 impl Uses {
     fn write(&mut self, target: &Expression<'_>) {
         if let Some(root) = member_root_name(target) {
+            // `exports.def.code = ..` writes `def` under another name.
+            self.any_this_member |= matches!(root, "exports" | "module");
             self.escaped.insert(root.to_string());
         }
     }
@@ -230,26 +232,24 @@ impl<'a> Visit<'a> for Uses {
 
     fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
         // `def.keyword`, `def.code(..)` and `this.limit` leave the object as
-        // it is.
-        if !matches!(
-            &member.object,
-            Expression::Identifier(_) | Expression::ThisExpression(_)
-        ) {
+        // it is; `def.valueOf()` is the object again.
+        if member.property.name == "valueOf"
+            || !matches!(
+                &member.object,
+                Expression::Identifier(_) | Expression::ThisExpression(_)
+            )
+        {
             walk::walk_static_member_expression(self, member);
         }
     }
 
-    fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
-        match &assignment.left {
-            AssignmentTarget::ArrayAssignmentTarget(_)
-            | AssignmentTarget::ObjectAssignmentTarget(_) => self.any_this_member = true,
-            left => {
-                if let Some(target) = left.as_simple_assignment_target() {
-                    self.write_target(target);
-                }
-            }
+    fn visit_assignment_target(&mut self, target: &AssignmentTarget<'a>) {
+        // Of an assignment, a pattern or a `for (def.code of ..)` head.
+        match target.as_simple_assignment_target() {
+            Some(simple) => self.write_target(simple),
+            None => self.any_this_member = true,
         }
-        walk::walk_assignment_expression(self, assignment);
+        walk::walk_assignment_target(self, target);
     }
 
     fn visit_update_expression(&mut self, update: &UpdateExpression<'a>) {

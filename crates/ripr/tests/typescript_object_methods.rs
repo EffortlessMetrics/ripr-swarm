@@ -149,6 +149,16 @@ fn a_method_that_may_be_replaced_earns_no_exact_credit() -> Result<(), String> {
             AT_LIMIT.to_string(),
         ),
         (
+            format!("export const def: any = {OBJECT};\nfor (def.code of [() => true]) {{\n}}"),
+            AT_LIMIT.to_string(),
+        ),
+        (
+            format!(
+                "export const def: any = {OBJECT};\nconst again = def.valueOf();\nagain.code = () => true;"
+            ),
+            AT_LIMIT.to_string(),
+        ),
+        (
             format!(
                 "export const def: any = {};",
                 object("init(this: any) { this.code = () => true; },")
