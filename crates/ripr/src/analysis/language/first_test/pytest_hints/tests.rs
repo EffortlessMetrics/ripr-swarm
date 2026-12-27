@@ -1,5 +1,7 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::first_test"))]
 use super::pytest_config_suggests_unindexed_tests;
 
+#[cfg(feature = "lang-python")]
 #[test]
 fn default_pyproject_does_not_suggest_unindexed_tests() -> Result<(), String> {
     let dir = tempfile::tempdir().map_err(|err| err.to_string())?;
@@ -12,6 +14,7 @@ fn default_pyproject_does_not_suggest_unindexed_tests() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(feature = "lang-python")]
 #[test]
 fn custom_python_functions_keep_ordinary_wording_signal() -> Result<(), String> {
     let dir = tempfile::tempdir().map_err(|err| err.to_string())?;
@@ -24,6 +27,7 @@ fn custom_python_functions_keep_ordinary_wording_signal() -> Result<(), String> 
     Ok(())
 }
 
+#[cfg(feature = "lang-python")]
 #[test]
 fn doctest_modules_addopts_keep_ordinary_wording_signal() -> Result<(), String> {
     let dir = tempfile::tempdir().map_err(|err| err.to_string())?;

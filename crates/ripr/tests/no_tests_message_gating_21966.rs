@@ -125,6 +125,17 @@ fn genuinely_testless_typescript_still_shows_no_tests_message() -> Result<(), St
     holds(&report, &[NO_TYPESCRIPT], &["inspect existing test calls"])
 }
 
+#[test]
+fn unsigned_right_shift_does_not_suppress_no_tests_message() -> Result<(), String> {
+    let mut files = TYPESCRIPT_BASE.to_vec();
+    files[1] = (
+        "src/fee.ts",
+        "export function fee(amount: number): number {\n  if (amount > 100) {\n    return amount / 20;\n  }\n  return amount >>> 2;\n}\n",
+    );
+    let report = Repo::create(&files, "src/fee.ts")?.report()?;
+    holds(&report, &[NO_TYPESCRIPT], &["inspect existing test calls"])
+}
+
 #[cfg(unix)]
 #[test]
 fn a_symlinked_python_tests_tree_keeps_ordinary_wording() -> Result<(), String> {

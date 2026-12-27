@@ -57,13 +57,20 @@ pub(in crate::analysis::language) fn source_text_may_hold_tests(source: &str) ->
     TEST_LIBRARY_MARKERS
         .iter()
         .any(|marker| source.contains(marker))
-        // A module doctest pytest may collect when configured (#21966).
-        || source.contains(">>> ")
         // Jest and Vitest globals, in a file another `testMatch` collects.
         || (source.contains("expect(")
             && ["describe(", "it(", "test("]
                 .iter()
                 .any(|block| source.contains(block)))
+}
+
+/// Python-only signals that pytest may collect tests ripr did not index.
+#[cfg(feature = "lang-python")]
+pub(in crate::analysis::language) fn python_source_may_hold_unindexed_tests(source: &str) -> bool {
+    source_text_may_hold_tests(source)
+        || source
+            .lines()
+            .any(|line| line.trim_start().starts_with(">>> "))
 }
 
 /// One language's wording: the ordinary phrases it replaces and the sentence

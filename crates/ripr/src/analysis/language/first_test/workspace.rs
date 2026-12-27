@@ -2,6 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
+fn skip_discovery_dir_name(name: &str) -> bool {
+    matches!(name, ".git" | "node_modules" | "__pycache__")
+}
+
 #[cfg(feature = "lang-python")]
 use super::super::adapter::LanguageAdapter;
 #[cfg(feature = "lang-python")]
@@ -68,6 +72,13 @@ fn shallow_tree_may_hold_python_tests(dir: &Path) -> bool {
             if is_python_test_file(&path) {
                 return true;
             }
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default();
+            if skip_discovery_dir_name(name) {
+                continue;
+            }
             if depth + 1 < MAX_DEPTH
                 && entry
                     .file_type()
@@ -101,14 +112,20 @@ pub(in crate::analysis::language) fn typescript_pruned_dirs_may_hold_tests(root:
             let Ok(file_type) = entry.file_type() else {
                 return true;
             };
-            if file_type.is_symlink() || file_type.is_dir() {
-                if is_typescript_dir_pruned_from_discovery(name) && file_type.is_dir() {
+            if file_type.is_symlink() {
+                continue;
+            }
+            if skip_discovery_dir_name(name) {
+                continue;
+            }
+            if file_type.is_dir() {
+                if is_typescript_dir_pruned_from_discovery(name) {
                     if shallow_tree_may_hold_typescript_tests(&path) {
                         return true;
                     }
                     continue;
                 }
-                if file_type.is_dir() && depth + 1 < MAX_DEPTH {
+                if depth + 1 < MAX_DEPTH {
                     stack.push((path, depth + 1));
                 }
                 continue;
@@ -139,6 +156,13 @@ fn shallow_tree_may_hold_typescript_tests(dir: &Path) -> bool {
             let path = entry.path();
             if is_test_file(&path) {
                 return true;
+            }
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default();
+            if skip_discovery_dir_name(name) {
+                continue;
             }
             if depth + 1 < MAX_DEPTH
                 && entry

@@ -17,7 +17,7 @@ pub(in crate::analysis::language) fn python_workspace_admits_no_tests_message(
         && excluded_file_patterns.is_empty()
         && !sources
             .into_iter()
-            .any(|source| super::source_text_may_hold_tests(source.as_ref()))
+            .any(|source| super::python_source_may_hold_unindexed_tests(source.as_ref()))
         && !super::pytest_hints::pytest_config_suggests_unindexed_tests(root)
 }
 
@@ -31,8 +31,8 @@ pub(in crate::analysis::language) fn typescript_workspace_admits_no_tests_messag
 ) -> bool {
     workspace_walk_complete
         && excluded_file_patterns.is_empty()
-        && !typescript_pruned_dirs_may_hold_tests(root)
         && !sources
             .into_iter()
             .any(|source| super::source_text_may_hold_tests(source.as_ref()))
+        && !typescript_pruned_dirs_may_hold_tests(root)
 }

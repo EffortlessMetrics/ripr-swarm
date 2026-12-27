@@ -23,9 +23,17 @@ fn plain_production_sources_hold_no_tests() {
     ]));
 }
 
+#[cfg(feature = "lang-python")]
 #[test]
 fn a_doctest_prompt_in_source_may_hold_tests() {
-    assert!(sources_may_hold_tests(&[
+    assert!(super::python_source_may_hold_unindexed_tests(
         "def fee(x):\n    \"\"\"\n    >>> fee(1)\n    2\n    \"\"\"\n    return x\n",
-    ]));
+    ));
+}
+
+#[test]
+fn unsigned_right_shift_does_not_count_as_a_doctest_prompt() {
+    assert!(!source_text_may_hold_tests(
+        "export function fee(x: number): number {\n  return x >>> 2;\n}\n",
+    ));
 }

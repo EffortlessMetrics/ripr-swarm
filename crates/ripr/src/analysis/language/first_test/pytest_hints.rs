@@ -75,5 +75,5 @@ fn section_suggests_unindexed(text: &str, file_name: &str) -> bool {
     false
 }
 
-#[cfg(all(test, feature = "lang-python"))]
+#[cfg(test)]
 mod tests;
