@@ -122,7 +122,7 @@ fn length_of_empty(text: &str, source: &str) -> Option<ComparisonFact> {
         .descendants()
         .filter_map(ast::Fn::cast)
         .filter_map(|function| function.name())
-        .any(|name| matches!(name.text().as_str(), "is_empty" | "len"));
+        .any(|name| name.text() == "is_empty" || name.text() == "len");
     let receiver = call.receiver()?.syntax().text().to_string();
     (!own_meaning)
         .then(|| single_comparison(&format!("{receiver}.len() {op} 0")))
