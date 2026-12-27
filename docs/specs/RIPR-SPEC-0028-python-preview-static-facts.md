@@ -2212,7 +2212,8 @@ The comparison is the whole condition or an operand of its `and` / `or`. There
   only raises (`if not isinstance(v, int): raise ...`, `assert`) is passed by a
   call in a test that expects no exception. In a test that expects one, a
   statement above the header that may raise leaves the call unread, unless
-  `match=` names text that the inserted body has and the code above it lacks;
+  `match=` names text that the inserted body has and the rest of the function
+  lacks;
 - the result shows the body. The body returns, raises or yields, or it
   changes a name, attribute or constant-key item that a later `return`, `raise`,
   condition or loop reads, directly or through what is computed from it. A value

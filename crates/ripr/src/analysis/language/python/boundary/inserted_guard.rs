@@ -476,11 +476,12 @@ impl<'a> Arm<'a> {
     }
 
     /// Whether the test expects the message the inserted body raises, and no
-    /// code before the header spells it.
+    /// other code of the function spells it.
     fn raise_is_pinned(&self, row: &CallRow, related: &[PythonRelatedCandidate<'_>]) -> bool {
         let within = |start: usize, end: usize| self.source.get(start..end).unwrap_or_default();
         let header = start_of(self.found.test.as_ref());
-        let before = within(start_of(self.function), header);
+        let above = within(start_of(self.function), header);
+        let below = within(end_of(self.found), end_of(self.function));
         let body = self.found.body.first().zip(self.found.body.last());
         let body = body.map_or("", |(first, last)| within(start_of(first), end_of(last)));
         calling_tests(row, related).any(|test| {
@@ -492,7 +493,9 @@ impl<'a> Arm<'a> {
                     rest[1..].split_once(quote)
                 })
                 .any(|(message, _)| {
-                    !message.is_empty() && body.contains(message) && !before.contains(message)
+                    !message.is_empty()
+                        && body.contains(message)
+                        && ![above, below].iter().any(|text| text.contains(message))
                 })
         })
     }
