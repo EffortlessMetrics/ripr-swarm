@@ -147,7 +147,9 @@ fn call_spells_target(tokens: &[(Tok, TextRange)], open: usize, second: bool) ->
     if literal(open + 1) {
         return true;
     }
+    // `setattr(*pair, "x")` takes its target from `pair`.
     second
+        && !matches!(token(open + 1), Some(Tok::Star | Tok::DoubleStar))
         && argument_end(tokens, open + 1)
             .is_some_and(|end| matches!(token(end), Some(Tok::Comma)) && literal(end + 1))
 }
@@ -292,6 +294,7 @@ mod tests {
             "setattr(mod, \"a\" + b, fake)\n",
             "setattr(mod, f\"{a}\", fake)\n",
             "setattr(*args)\n",
+            "setattr(*pair, \"now\")\n",
             "patch(target, fake)\n",
             "patch(\"m.%s\" % name)\n",
             "patch.object(mod, name)\n",
