@@ -10214,6 +10214,373 @@ fn ready_packet_routes_the_test_edit_to_a_gap_close_out() -> Result<(), String> 
     Ok(())
 }
 
+/// #20431: `tally` with its two guards rewritten on the `journey` branch.
+/// `second` is the second comparison: `>=` repeats the first guard's text,
+/// `<=` differs while normalizing to the same canonical id.
+fn install_shared_id_fixture(second: &str) -> Result<PathBuf, String> {
+    let root = install_b4_repair_ready_fixture()?;
+    let source = format!(
+        "pub fn tally(x: i32, limit: i32) -> i32 {{\n    if x >= limit {{\n        return 1;\n    }}\n    if x {second} limit {{\n        return 10;\n    }}\n    0\n}}\n"
+    );
+    std::fs::write(root.join("src/lib.rs"), &source).map_err(|error| error.to_string())?;
+    std::fs::write(
+        root.join("tests/pricing.rs"),
+        "use mcp_journey_fixture::tally;\n\n#[test]\nfn below() {\n    assert_eq!(tally(5, 10), 10);\n}\n\n#[test]\nfn above() {\n    assert_eq!(tally(50, 10), 1);\n}\n",
+    )
+    .map_err(|error| error.to_string())?;
+    std::fs::write(root.join(".gitignore"), ".ripr/\ntarget/\n")
+        .map_err(|error| error.to_string())?;
+    commit_fixture(&root, "shared id baseline")?;
+    fixture_git_ok(&root, &["update-ref", "refs/heads/main", "HEAD"])?;
+    let narrowed = source
+        .replace("x >= limit", "x > limit")
+        .replace("x <= limit", "x < limit");
+    std::fs::write(root.join("src/lib.rs"), narrowed).map_err(|error| error.to_string())?;
+    commit_fixture(&root, "narrow both guards")?;
+    Ok(root)
+}
+
+/// Call one tool and return its structured document, error or not.
+fn shared_id_call(
+    session: &mut SequentialStdio,
+    id: &str,
+    name: &str,
+    arguments: Value,
+) -> Result<Value, String> {
+    let reply = session.call_tool(id, name, arguments, Duration::from_secs(120))?;
+    reply
+        .pointer("/result/structuredContent")
+        .cloned()
+        .ok_or_else(|| format!("{name} omitted structuredContent: {reply}"))
+}
+
+/// The two listed rows of one shared canonical id, as
+/// `(canonical_id, [(finding_id, line)])`.
+fn shared_id_rows(list: &Value) -> Result<(String, Vec<(String, u64)>), String> {
+    let items = list["items"]
+        .as_array()
+        .filter(|items| items.len() == 2)
+        .ok_or_else(|| format!("expected two rows: {list}"))?;
+    let canonical = items[0]["canonical_id"]
+        .as_str()
+        .ok_or_else(|| format!("row without canonical_id: {list}"))?
+        .to_string();
+    let mut rows = Vec::new();
+    for item in items {
+        if item["canonical_id"] != json!(canonical) || item["canonical_gap_group_size"] != 2 {
+            return Err(format!("rows are not one disclosed group: {list}"));
+        }
+        let finding = item["finding_id"]
+            .as_str()
+            .ok_or_else(|| format!("shared row without an address: {item}"))?;
+        rows.push((finding.to_string(), item["line"].as_u64().unwrap_or(0)));
+    }
+    if rows[0].0 == rows[1].0 {
+        return Err(format!("the row addresses must differ: {list}"));
+    }
+    Ok((canonical, rows))
+}
+
+/// #20431: for every listed item, the list row, the repair card and
+/// `ripr_prepare_repair` give one readiness answer. Returns how many are ready.
+fn assert_list_card_prepare_agree(
+    session: &mut SequentialStdio,
+    list: &Value,
+) -> Result<usize, String> {
+    let items = list["items"]
+        .as_array()
+        .filter(|items| !items.is_empty())
+        .ok_or_else(|| format!("no listed items: {list}"))?;
+    let mut ready_items = 0;
+    for item in items {
+        let id = item["finding_id"]
+            .as_str()
+            .or_else(|| item["canonical_id"].as_str())
+            .ok_or_else(|| format!("row without an address: {item}"))?;
+        let listed = item["repair_packet_ready"] == true;
+        let card = shared_id_call(
+            session,
+            &format!("agree-card-{id}"),
+            "ripr_get_repair_card",
+            json!({ "canonical_id": id }),
+        )?;
+        let prepared = shared_id_call(
+            session,
+            &format!("agree-prepare-{id}"),
+            "ripr_prepare_repair",
+            json!({ "canonical_id": id }),
+        )?;
+        let card_ready = card["card"]["readiness"]["repair_ready"] == true;
+        assert_eq!(card_ready, listed, "row {item} card {card}");
+        assert_eq!(card["repair_route"].is_object(), listed, "{card}");
+        assert_eq!(
+            prepared["repair_packet_ready"] == true,
+            listed,
+            "row {item} prepare {prepared}"
+        );
+        ready_items += usize::from(listed);
+    }
+    Ok(ready_items)
+}
+
+/// #20431: a canonical id that names several items is refused by every
+/// single-item tool that cannot list them, with the finding ids to pick from.
+fn assert_shared_id_refused(
+    session: &mut SequentialStdio,
+    canonical: &str,
+    rows: &[(String, u64)],
+) -> Result<(), String> {
+    let members = rows.iter().map(|(finding, _)| finding).collect::<Vec<_>>();
+    for tool in [
+        "ripr_get_repair_card",
+        "ripr_get_top_limitation",
+        "ripr_prepare_repair",
+    ] {
+        let refused = shared_id_call(
+            session,
+            &format!("shared-{tool}"),
+            tool,
+            json!({ "canonical_id": canonical }),
+        )?;
+        assert_eq!(refused["failure"]["code"], "invalid_argument", "{refused}");
+        assert_eq!(
+            refused["failure"]["data"]["allowed"],
+            json!(members),
+            "{refused}"
+        );
+        assert!(refused.get("card").is_none(), "{refused}");
+        assert!(refused["attempt"].is_null(), "{refused}");
+        for member in &members {
+            assert!(refused.to_string().contains(member.as_str()), "{refused}");
+        }
+    }
+    for (index, uri) in [
+        format!("ripr://repair-card/{canonical}"),
+        format!("ripr://gap/{canonical}/limitation"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let reply = session.call(
+            &format!("shared-resource-{index}"),
+            "resources/read",
+            json!({ "uri": uri }),
+            Duration::from_secs(60),
+        )?;
+        assert_eq!(
+            reply.pointer("/error/data/code"),
+            Some(&json!("invalid_argument")),
+            "{reply}"
+        );
+    }
+    Ok(())
+}
+
+/// #20431: two findings that share one canonical id are each addressable,
+/// a read by the shared id names the group, and a re-check counts each one.
+#[test]
+fn shared_canonical_id_rows_are_addressable_and_counted_per_item() -> Result<(), String> {
+    let root = install_shared_id_fixture(">=")?;
+    let _guard = FixtureGuard { root: root.clone() };
+    let mut session = SequentialStdio::spawn(&root)?;
+    let base = json!({ "base": "main" });
+    shared_id_call(&mut session, "refresh", "ripr_refresh", base.clone())?;
+    let list = shared_id_call(&mut session, "list", "ripr_list_gaps", json!({}))?;
+    let (canonical, rows) = shared_id_rows(&list)?;
+
+    let shared = shared_id_call(
+        &mut session,
+        "shared",
+        "ripr_get_gap",
+        json!({ "canonical_id": canonical }),
+    )?;
+    assert_eq!(shared["item"]["location"]["line"], rows[0].1, "{shared}");
+    assert_eq!(
+        shared["shared_id"]["members"],
+        json!([
+            { "finding_id": rows[0].0, "line": rows[0].1 },
+            { "finding_id": rows[1].0, "line": rows[1].1 },
+        ]),
+        "{shared}"
+    );
+    assert_eq!(shared["shared_id"]["served_finding_id"], rows[0].0.as_str());
+
+    for (finding, line) in &rows {
+        let gap = shared_id_call(
+            &mut session,
+            finding,
+            "ripr_get_gap",
+            json!({ "canonical_id": finding }),
+        )?;
+        assert_eq!(gap["item"]["location"]["line"], *line, "{gap}");
+        assert_eq!(gap["item"]["canonical_id"], canonical.as_str(), "{gap}");
+        assert!(gap.get("shared_id").is_none(), "{gap}");
+        assert_eq!(
+            gap["item"]["links"]["gap"],
+            format!("ripr://gap/{finding}"),
+            "{gap}"
+        );
+        let resource = read_resource_document(
+            &mut session,
+            &format!("resource-{finding}"),
+            &format!("ripr://gap/{finding}"),
+            Duration::from_secs(60),
+        )?;
+        assert_eq!(resource["item"]["location"]["line"], *line, "{resource}");
+    }
+
+    assert_shared_id_refused(&mut session, &canonical, &rows)?;
+    // Identical guard text: the shared gate resolves each finding to both
+    // seams, so no surface may call either item ready.
+    for item in list["items"].as_array().into_iter().flatten() {
+        assert_eq!(item["repair_ineligibility"], "seam_ambiguous", "{list}");
+    }
+    assert_eq!(assert_list_card_prepare_agree(&mut session, &list)?, 0);
+
+    // A text-only host sees the addresses and the group too.
+    let mut brief = SequentialStdio::spawn_with_env(&root, &[("RIPR_MCP_TEXT_CONTENT", "brief")])?;
+    shared_id_call(&mut brief, "refresh", "ripr_refresh", base.clone())?;
+    let timeout = Duration::from_secs(60);
+    let list_reply = brief.call_tool("list", "ripr_list_gaps", json!({}), timeout)?;
+    let gap_reply = brief.call_tool(
+        "gap",
+        "ripr_get_gap",
+        json!({ "canonical_id": canonical }),
+        timeout,
+    )?;
+    for reply in [&list_reply, &gap_reply] {
+        let text = reply
+            .pointer("/result/content/0/text")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("brief reply without text: {reply}"))?;
+        for (finding, _) in &rows {
+            assert!(text.contains(finding.as_str()), "{text}");
+        }
+    }
+
+    let again = shared_id_call(&mut session, "again", "ripr_refresh", base)?;
+    let since = &again["since_previous"];
+    assert_eq!(since["unchanged"], 2, "{again}");
+    assert_eq!(since["added_total"], 0, "{again}");
+    assert_eq!(since["removed_total"], 0, "{again}");
+
+    // Revert only the first guard: one of the two items goes away.
+    let source =
+        std::fs::read_to_string(root.join("src/lib.rs")).map_err(|error| error.to_string())?;
+    std::fs::write(
+        root.join("src/lib.rs"),
+        source.replacen("x > limit", "x >= limit", 1),
+    )
+    .map_err(|error| error.to_string())?;
+    let reverted = shared_id_call(
+        &mut session,
+        "reverted",
+        "ripr_refresh",
+        json!({ "base": "main", "source": "worktree" }),
+    )?;
+    let since = &reverted["since_previous"];
+    assert_eq!(since["removed"], json!([canonical]), "{reverted}");
+    assert_eq!(since["removed_total"], 1, "{reverted}");
+    assert_eq!(since["added_total"], 0, "{reverted}");
+    assert_eq!(since["class_changed_total"], 0, "{reverted}");
+    assert_eq!(since["unchanged"], 1, "{reverted}");
+
+    // Control: the lone survivor keeps the unshared row and read shapes.
+    let list = shared_id_call(&mut session, "list-one", "ripr_list_gaps", json!({}))?;
+    let row = &list["items"][0];
+    assert_eq!(row["line"], rows[1].1, "{list}");
+    assert!(row.get("finding_id").is_none(), "{list}");
+    assert!(row.get("canonical_gap_group_size").is_none(), "{list}");
+    let gap = shared_id_call(
+        &mut session,
+        "lone",
+        "ripr_get_gap",
+        json!({ "canonical_id": canonical }),
+    )?;
+    assert!(gap.get("shared_id").is_none(), "{gap}");
+    assert_eq!(
+        gap["item"]["links"]["gap"],
+        format!("ripr://gap/{canonical}")
+    );
+    Ok(())
+}
+
+/// #20431: each member of a shared id binds its own seam. Keyed by canonical
+/// id the two claims cancelled out, so a ready row refused its card and its
+/// repair start; each now gets its own transaction.
+#[test]
+fn shared_canonical_id_members_bind_their_own_seams() -> Result<(), String> {
+    let root = install_shared_id_fixture("<=")?;
+    let _guard = FixtureGuard { root: root.clone() };
+    let mut session = SequentialStdio::spawn(&root)?;
+    shared_id_call(
+        &mut session,
+        "refresh",
+        "ripr_refresh",
+        json!({ "base": "main" }),
+    )?;
+    let list = shared_id_call(&mut session, "list", "ripr_list_gaps", json!({}))?;
+    let (canonical, rows) = shared_id_rows(&list)?;
+    assert_shared_id_refused(&mut session, &canonical, &rows)?;
+    assert_eq!(assert_list_card_prepare_agree(&mut session, &list)?, 2);
+    let mut attempts = Vec::new();
+    for ((finding, _), comparison) in rows.iter().zip(["x > limit", "x < limit"]) {
+        let card = shared_id_call(
+            &mut session,
+            &format!("card-{finding}"),
+            "ripr_get_repair_card",
+            json!({ "canonical_id": finding }),
+        )?;
+        assert_eq!(card["item"]["finding_id"], finding.as_str(), "{card}");
+        let other = if comparison == "x > limit" {
+            "x < limit"
+        } else {
+            "x > limit"
+        };
+        let card_text = card["card"].to_string();
+        assert!(
+            card_text.contains(comparison) && !card_text.contains(other),
+            "the card for {finding} must name only {comparison}: {card}"
+        );
+        let prepared = shared_id_call(
+            &mut session,
+            &format!("prepare-{finding}"),
+            "ripr_prepare_repair",
+            json!({ "canonical_id": finding }),
+        )?;
+        assert_eq!(prepared["repair_packet_ready"], true, "{prepared}");
+        assert_eq!(
+            prepared["attempt"]["finding_id"],
+            finding.as_str(),
+            "{prepared}"
+        );
+        assert_eq!(
+            prepared["next"]["close_out"]["mcp"]["arguments"]["canonical_id"],
+            finding.as_str(),
+            "{prepared}"
+        );
+        attempts.push((finding, prepared["attempt"]["attempt_id"].clone()));
+    }
+    assert_ne!(attempts[0].1, attempts[1].1, "{attempts:?}");
+    for (finding, attempt) in &attempts {
+        let gap = shared_id_call(
+            &mut session,
+            &format!("linked-{finding}"),
+            "ripr_get_gap",
+            json!({ "canonical_id": finding }),
+        )?;
+        assert_eq!(
+            gap["item"]["links"]["repair_attempt"],
+            format!(
+                "ripr://repair-attempt/{}",
+                attempt.as_str().unwrap_or_default()
+            ),
+            "{gap}"
+        );
+    }
+    Ok(())
+}
+
 /// #10760: the whole-row Vitest boundary that fails in the native control
 /// must yield the same producer decision in the digest, JSON and MCP.
 #[cfg(feature = "lang-typescript")]
