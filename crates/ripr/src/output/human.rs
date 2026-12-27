@@ -1777,6 +1777,13 @@ fn render_preview_language_advisories(out: &mut String, output: &CheckOutput, co
                 "\nNote: this diff contains {} {}. The {} adapter is preview and not enabled, so these files were not analyzed — this is not an all-clear. Enable it in ripr.toml [languages] to analyze them.\n",
                 advisory.file_count, file_label, language,
             ));
+            if let Some(reason) = crate::output::not_enabled_reason::not_enabled_reason(
+                &advisory.language,
+                &output.root,
+                config,
+            ) {
+                out.push_str(&format!("\n{reason}\n"));
+            }
             if snippet_count == 1 {
                 out.push_str(&enable_snippet_block(output, config));
             }
@@ -2194,6 +2201,7 @@ mod no_path_note;
 mod sections;
 mod shared;
 mod triage;
+pub(crate) use triage::lead_finding;
 pub(crate) use triage::python_no_repair_packet_reason;
 
 /// Whether a finding's class names a reaching test while its reach stage does
