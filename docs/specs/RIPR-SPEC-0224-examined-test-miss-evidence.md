@@ -698,9 +698,35 @@ or depended on source order. Delegation stays fail-closed: a weakly exposed
 finding with a no-family-relevant row surfaces `alignment_reason:
 no_family_relevant_assertion`, and one whose row now shows a different
 assertion than the strength-only pick surfaces
-`other_behavior_assertion_passed_over`. The gap ledger never delegates either
-reason, so no repair card becomes agent-packet eligible because of this
-selection.
+`other_behavior_assertion_passed_over`. The gap ledger delegates neither
+reason as a repair of the related test, so no repair card becomes agent-packet
+eligible because of this selection.
+
+One repair does start from `no_family_relevant_assertion` (#22006): a new test
+for a changed `raise` that no test checks, put beside the related test, which
+stays as it is. The adapter marks the finding with
+`suggested_new_test_beside: <test>` and `suggested_repair_action:
+add_new_test`, and the verify command runs the whole test file. It marks a
+finding only when all of these hold:
+
+- the missing check is `raises <type> matching "<text>"`, where the text is
+  plain and at least four characters long, and the class shows it to a caller
+  (a builtin that keeps its message, or a project class that defines neither
+  a constructor nor its own text);
+- the raise leaves the function: the owner is an undecorated function, or a
+  method of a top-level class with no decorator but `staticmethod` or
+  `classmethod`, and the statement is not in a `with`, a `try` body or a
+  `finally`;
+- the check fails on the code before the edit: the old raise was of a class
+  the new one does not cover, or showed other literal text, or did not exist
+  and the message stands nowhere else in the workspace;
+- no test may check it already: neither the message nor an exception check
+  stands in any test that reaches the owner by a name, and no production code
+  that reaches it handles exceptions;
+- the workspace was read to the end.
+
+Any shape the adapter cannot read keeps the ordinary placement and stays
+refused.
 
 For Python, a sink-alignment credit identifies its test while the producer
 still holds the file and name. An ambiguous identity supplies no preference.
@@ -964,6 +990,10 @@ discriminators remain unchanged.
   check output through the gap ledger: no-family-relevant and passed-over
   cards are never agent-packet eligible, and a changed raise keeps its class
   in either assertion order.
+- `crates/ripr/tests/python_new_error_test_repair.rs` — the repair that adds a
+  test for an unchecked raise closes the finding, and each case where the named
+  check could not tell the versions apart, the raise is caught, or a test may
+  check it already is refused.
 - Golden fixtures under `fixtures/*/expected/` — rendered parity.
 
 ## Implementation Mapping
@@ -980,7 +1010,8 @@ discriminators remain unchanged.
 | `crates/ripr/src/output/agent_seam_packets.rs` | targeted brief oracle prose |
 | `crates/ripr/src/analysis/language/python/assertion_selection.rs` | family-relevant assertion selection per related test |
 | `crates/ripr/src/analysis/language/python/{classify,related_tests,boundary,no_behavior,static_limits}.rs`, `python/repo/evidence.rs` | consumers of the one selection; non-delegatable alignment reasons |
-| `crates/ripr/src/output/gap_decision_ledger.rs` | never delegates `no_family_relevant_assertion` or `other_behavior_assertion_passed_over` |
+| `crates/ripr/src/output/gap_decision_ledger.rs` | never delegates `other_behavior_assertion_passed_over`; delegates `no_family_relevant_assertion` only as a new test beside the related one |
+| `crates/ripr/src/analysis/language/python/new_error_test.rs` | when a changed raise asks for a new test |
 | `crates/ripr/src/analysis/language/typescript/assertion_selection.rs` | TypeScript family-relevant assertion selection per related test |
 | `crates/ripr/src/analysis/language/typescript/{related_tests,classifier}.rs` | row projection from the selection; `typescript_assertion_selection` move disclosure |
 | `crates/ripr/src/analysis/language/typescript/{types,related_tests}.rs` | `TypeScriptOwnerPathDisposition` per candidate; `candidate_observes_owner_call` projects it |

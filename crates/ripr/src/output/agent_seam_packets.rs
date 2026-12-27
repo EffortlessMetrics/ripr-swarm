@@ -814,6 +814,7 @@ pub(crate) fn render_agent_gap_record_packet_json_with_causal(
     let allowed_edit_surface = allowed_edit_surface_for_gap_route(route);
     let allowed_files = allowed_edit_surface.clone();
     let rust_test_insertion = uses_rust_test_insertion(record, &allowed_edit_surface);
+    let new_test_beside = adds_python_test_beside_related(record);
     let recommended_file = if rust_test_insertion {
         allowed_edit_surface.first().cloned()
     } else {
@@ -859,8 +860,8 @@ pub(crate) fn render_agent_gap_record_packet_json_with_causal(
     });
     let recommended_test_json = json!({
         "file": if discriminator_gate.allows_targeted_test() { recommended_file } else { None },
-        "name": if discriminator_gate.allows_targeted_test() && !rust_test_insertion { route.related_test.as_deref() } else { None },
-        "reason": recommended_test_reason(route, &discriminator, rust_test_insertion),
+        "name": if discriminator_gate.allows_targeted_test() && !rust_test_insertion && !new_test_beside { route.related_test.as_deref() } else { None },
+        "reason": recommended_test_reason(route, &discriminator, rust_test_insertion || new_test_beside),
     });
     let mut repair_card_json = json!({
         "gap_kind": record.kind.as_str(),
@@ -1903,6 +1904,18 @@ fn non_empty(value: &str) -> Option<String> {
     (!value.trim().is_empty()).then(|| value.to_string())
 }
 
+/// Whether the repair adds a Python test beside the route's related test and
+/// leaves that one as it is (#22006).
+fn adds_python_test_beside_related(record: &GapRecord) -> bool {
+    record.language == "python"
+        && record
+            .projection_eligibility
+            .get("agent_packet")
+            .is_some_and(|projection| {
+                projection.reason == crate::output::gap_decision_ledger::PYTHON_NEW_ERROR_TEST
+            })
+}
+
 fn uses_rust_test_insertion(record: &GapRecord, allowed: &[String]) -> bool {
     record.language == "rust"
         && allowed
@@ -2301,6 +2314,10 @@ fn gap_record_packet_context(
                     "Related test anchor (leave unchanged): `{related_test}`."
                 ));
             }
+        } else if adds_python_test_beside_related(record) {
+            context.push(format!(
+                "Related test anchor (leave unchanged): `{related_test}`."
+            ));
         } else {
             context.push(format!("Related test or proof target: `{related_test}`."));
         }

@@ -3404,7 +3404,12 @@ The evidence-first fields are additive in schema `0.2`:
   `suggested_location`, `verify`, `receipt`, `stop_conditions`, and `limits`.
   `repair_action = "strengthen_existing_test"` means the card and derived
   packet should strengthen the named weak related test instead of adding a
-  redundant new test.
+  redundant new test. `repair_action = "add_new_test"` means the opposite: the
+  changed `raise` is checked by no test, `suggested_location.test_name` names
+  the test to put the new one beside, no `pytest_node_id` is given, and the
+  verify command runs the whole file. The gap-bound packet then leaves
+  `recommended_test.name` null and keeps the neighbour in
+  `repair_route.related_test` (#22006).
   `verify.cwd` is optional and appears only when the verify command runs from
   a nested Python project directory (the same root-relative directory as
   `repair_placement.verify_cwd`, #15302); the human card, SARIF properties,

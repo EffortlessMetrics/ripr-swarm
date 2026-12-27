@@ -29,7 +29,7 @@ use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, is_test_file, line_for_range_end, line_for_range_start};
 use super::{PythonFramework, PythonOwner, PythonTest, normalized_path};
 use crate::analysis::diff::ChangedFile;
-use crate::domain::{ExposureClass, Finding, ProbeFamily, PYTHON_NEW_TEST_BESIDE};
+use crate::domain::{ExposureClass, Finding, PYTHON_NEW_TEST_BESIDE, ProbeFamily};
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -69,9 +69,9 @@ pub(super) fn place_beside_related_test(finding: &mut Finding, raise: &ChangedRa
     let Some(placement) = placement(finding, raise) else {
         return;
     };
-    finding.evidence.retain(|line| {
-        !line.starts_with(TEST_NODE) && !line.starts_with(QUALIFIED_NAME)
-    });
+    finding
+        .evidence
+        .retain(|line| !line.starts_with(TEST_NODE) && !line.starts_with(QUALIFIED_NAME));
     for line in &mut finding.evidence {
         if line.starts_with(ACTION) {
             *line = format!("{ACTION}add_new_test");
@@ -127,9 +127,10 @@ fn placement(finding: &Finding, raise: &ChangedRaise<'_>) -> Option<Placement> {
     if !verify.ends_with(file) {
         return None;
     }
-    let mut beside = raise.tests.iter().filter(|test| {
-        test.name == name && normalized_path(&test.file) == file
-    });
+    let mut beside = raise
+        .tests
+        .iter()
+        .filter(|test| test.name == name && normalized_path(&test.file) == file);
     let test = beside.next()?;
     // A direct call shows how the function is imported and built there.
     if beside.next().is_some()
@@ -166,7 +167,10 @@ fn placement(finding: &Finding, raise: &ChangedRaise<'_>) -> Option<Placement> {
 /// plain string literal that a regular expression matches as written.
 fn named_check(missing: &str) -> Option<(&str, &str)> {
     let (class, literal) = missing.strip_prefix("raises ")?.split_once(" matching ")?;
-    let quote = literal.chars().next().filter(|ch| matches!(ch, '"' | '\''))?;
+    let quote = literal
+        .chars()
+        .next()
+        .filter(|ch| matches!(ch, '"' | '\''))?;
     let message = literal.strip_prefix(quote)?.strip_suffix(quote)?;
     let plain = !message.contains([
         '"', '\'', '\\', '^', '$', '*', '+', '?', '{', '}', '[', ']', '|', '(', ')',
@@ -304,12 +308,10 @@ fn shows_its_message(class: &str, sources: &HashMap<PathBuf, String>) -> bool {
 fn binds_name(source: &str, name: &str) -> bool {
     source.lines().any(|line| {
         let line = line.trim();
-        line.strip_prefix(name)
-            .is_some_and(|rest| {
-                let rest = rest.trim_start();
-                (rest.starts_with('=') && !rest.starts_with("==")) || rest.starts_with(':')
-            })
-            || line.contains(&format!(" as {name}"))
+        line.strip_prefix(name).is_some_and(|rest| {
+            let rest = rest.trim_start();
+            (rest.starts_with('=') && !rest.starts_with("==")) || rest.starts_with(':')
+        }) || line.contains(&format!(" as {name}"))
             || line.contains(&format!("{name} as "))
                 && (line.starts_with("from ") || line.starts_with("import "))
     })
@@ -481,7 +483,14 @@ fn exception_check_may_exist(
 fn names_exception_check(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     [
-        "raise", "except", "xfail", "exit_code", "returncode", "error", "stderr", "fail",
+        "raise",
+        "except",
+        "xfail",
+        "exit_code",
+        "returncode",
+        "error",
+        "stderr",
+        "fail",
     ]
     .iter()
     .any(|word| lower.contains(word))

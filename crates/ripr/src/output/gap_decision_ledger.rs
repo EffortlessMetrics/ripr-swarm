@@ -2008,6 +2008,9 @@ fn python_card_unread_owner_result_field(finding: &Value, card: &Value) -> bool 
     .is_some()
 }
 
+/// Why a repair that adds a new test for a changed `raise` may start (#22006).
+pub(crate) const PYTHON_NEW_ERROR_TEST: &str = "python_new_error_test_beside_related_test";
+
 /// Whether the card adds a new test for a changed `raise` beside the related
 /// test the producer named for it (#22006).
 fn python_card_adds_new_error_test(finding: &Value, card: &Value) -> bool {
@@ -2174,7 +2177,7 @@ fn python_agent_packet_eligibility(
         // none checks an exception and that the named check fails on the code
         // before the edit (#22006).
         (_, Some("no_family_relevant_assertion")) if new_error_test => {
-            (true, "python_new_error_test_beside_related_test")
+            (true, PYTHON_NEW_ERROR_TEST)
         }
         // A related row with no family-relevant assertion, or one that now
         // shows a different assertion than the strength-only pick

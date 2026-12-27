@@ -46,8 +46,7 @@ fn native_pytest_route(finding: &Finding, windows: bool) -> Option<NativePytestR
         "."
     };
     if let Some(beside) = python_new_test_beside(finding) {
-        return new_test_file_route(cwd, file, raw)
-            .filter(|_| beside == selected.name.as_str());
+        return new_test_file_route(cwd, file, raw).filter(|_| beside == selected.name.as_str());
     }
     let node = unique("suggested_test_node_id: ")?;
     native_pytest_route_parts_in(cwd, file, node, raw, &selected.name, windows, false)
