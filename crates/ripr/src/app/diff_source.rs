@@ -125,6 +125,7 @@ fn ignored_source_left_out_of_note(root: &Path, git_timeout: Option<std::time::D
 /// The default check that decided the range for this request. Only its consumers
 /// receive it. A later request (including an explicit base or worktree read)
 /// starts with its own inputs.
+#[derive(Debug)]
 pub(crate) struct DefaultBranchCheck {
     root: std::path::PathBuf,
     config: crate::config::RiprConfig,

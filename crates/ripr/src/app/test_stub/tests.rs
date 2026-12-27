@@ -2113,6 +2113,7 @@ fn write_test_stub_refuses_symlinked_tests_dir() -> Result<(), String> {
         next_repair: None,
         seam_line: 1,
         dropped_operand: None,
+        change: None,
         weak_oracle_guidance: None,
     };
     std::os::unix::fs::symlink(&outside, ws.join("tests")).map_err(|e| e.to_string())?;

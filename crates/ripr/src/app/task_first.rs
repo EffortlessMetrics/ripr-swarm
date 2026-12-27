@@ -4525,6 +4525,7 @@ fn unscoped_diff_note(
 #[cfg(test)]
 mod unscoped_note_tests;
 
+#[derive(Debug)]
 pub(crate) struct RepairChange {
     pub(super) files: Vec<crate::analysis::ChangedFile>,
     check: Option<super::diff_source::DefaultBranchCheck>,

@@ -104,6 +104,7 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
             &options.root,
             &config,
             &resolution.seam_id,
+            resolution.change.take(),
         );
         disclose_check_reading(&mut disclosure, &resolution.seam_id, &reading);
     }
