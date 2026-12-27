@@ -9,7 +9,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 
 use super::{
-    Path, PathBuf, TypeScriptOwner, is_ident_byte, normalized_path, ts_mask_literals_and_comments,
+    Path, PathBuf, TypeScriptOwner, is_ident_byte, normalized_path, ts_mask_keeping_byte_offsets,
+    ts_mask_literals_and_comments,
 };
 
 /// Calls that take the owner as a title and run nothing with it.
@@ -26,7 +27,7 @@ pub(super) fn owner_call_left_unread(
     observed: &[&str],
     lines: &[usize],
 ) -> bool {
-    let code = ts_mask_literals_and_comments(source);
+    let code = ts_mask_keeping_byte_offsets(source);
     if code.len() != source.len() {
         return true;
     }
@@ -50,7 +51,7 @@ pub(super) fn owner_call_left_unread(
 /// from an owner call (`const want = f(7); expect(f(5)).toBe(want)`): it
 /// moves with the edit.
 pub(super) fn expected_moves_with_owner(source: &str, names: &[&str], expected: &[&str]) -> bool {
-    let code = ts_mask_literals_and_comments(source);
+    let code = ts_mask_keeping_byte_offsets(source);
     let mut bound: BTreeSet<&str> = BTreeSet::new();
     for name in distinct(names) {
         for at in identifier_offsets(&code, name) {

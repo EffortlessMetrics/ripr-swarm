@@ -169,12 +169,13 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     ))
 }
 
-/// The text the analysis read `file` as.
+/// The text the analysis read `file` as, so an assertion's place in it holds.
 fn analyzed_source(root: &Path, file: &Path) -> Option<String> {
     crate::analysis::committed_source::read_source_bytes(root, file)
         .ok()
         .flatten()
         .and_then(super::super::decode_source_bytes)
+        .map(super::super::bounded_read::normalize_crlf)
 }
 
 /// The owner's file with the changed line, and with the old line in its

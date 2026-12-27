@@ -355,3 +355,46 @@ fn a_call_the_reader_cannot_finish_keeps_the_class() -> Result<(), String> {
     let test = file("import { f } from \"./m\";\nit(\"t\", () => { expect(f(6)).toBe(false) });\n");
     assert_class(&[("a call that takes too long", &calls, test)], "exposed")
 }
+
+/// #22251: a non-ASCII letter or Windows line ends move bytes, not meaning.
+/// The input both versions agree on stays weak, and one that tells them apart
+/// stays exposed.
+#[test]
+fn other_letters_and_line_ends_keep_the_reading() -> Result<(), String> {
+    for (input, want, class) in [("0", "0", "weakly_exposed"), ("3", "9", "exposed")] {
+        let test = |title: &str, above: &str, below: &str| {
+            file(&format!(
+                "import {{ f }} from \"./m\";\n{above}it(\"{title}\", () => {{ expect(f({input})).toBe({want}); }});\n{below}"
+            ))
+        };
+        assert_class(
+            &[
+                ("a comment above", &FACTOR, test("c", "// caf\u{e9}\n", "")),
+                (
+                    "a comment below",
+                    &FACTOR,
+                    test("c", "", "// \u{65e5}\u{672c}\n"),
+                ),
+                ("a title", &FACTOR, test("na\u{ef}ve \u{1f600}", "", "")),
+                (
+                    "a string",
+                    &FACTOR,
+                    test("c", "const name = \"\u{e9}\";\n", ""),
+                ),
+                (
+                    "Windows line ends",
+                    &FACTOR,
+                    test("c", "// a\n\n", "").replace('\n', "\r\n"),
+                ),
+                (
+                    "both",
+                    &FACTOR,
+                    test("\u{e9}", "// \u{e9}\n", "").replace('\n', "\r\n"),
+                ),
+            ],
+            class,
+        )
+        .map_err(|error| format!("f({input}): {error}"))?;
+    }
+    Ok(())
+}
