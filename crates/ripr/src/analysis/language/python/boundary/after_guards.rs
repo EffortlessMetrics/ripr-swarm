@@ -104,7 +104,12 @@ pub(super) fn split(
         {
             reach.off_boundary.push(row.clone());
         }
+        // `n >= low` -> `n >= high` gives a call with `n == high` one result
+        // when it holds for both: the new sides are equal, but nothing differs.
+        let same_at_equality =
+            !same_sides && reads.same_at_new_equality(old_comparison, new_comparison, row);
         let calls = match reaches {
+            Some(true) if same_at_equality => &mut reach.unreached,
             Some(true) => &mut reach.reaching,
             Some(false) => &mut reach.unreached,
             None => &mut reach.unknown,
@@ -266,11 +271,15 @@ impl<'a> Place<'a> {
                 Stmt::Expr(expr) if matches!(expr.value.as_ref(), Expr::Constant(_)) => {}
                 Stmt::Import(import)
                     if import.names.iter().all(|alias| {
-                        let bound = alias.asname.as_ref().unwrap_or(&alias.name);
+                        // `import a.b` binds `a`.
+                        let bound = match &alias.asname {
+                            Some(name) => name.as_str(),
+                            None => alias.name.split('.').next().unwrap_or_default(),
+                        };
                         owner
                             .parameters
                             .iter()
-                            .all(|parameter| parameter.name != bound.as_str())
+                            .all(|parameter| parameter.name != bound)
                     }) =>
                 {
                     imports.push(stmt);
@@ -368,15 +377,29 @@ impl Reads<'_> {
         Some(true)
     }
 
+    fn result(&self, (sides, op): (&[String; 2], &str), row: &CallRow) -> Option<bool> {
+        let [left, right] = sides.each_ref().map(|side| self.written_value(side, row));
+        compare_literal_values(&left?, op, &right?)
+    }
+
     /// Whether the call gives the old and the new comparison different results
     /// with the new sides unequal.
     fn differs_off_equality(&self, old: &Comparison, new: &Comparison, row: &CallRow) -> bool {
-        let result = |(sides, op): &([String; 2], &str)| {
-            let [left, right] = sides.each_ref().map(|side| self.written_value(side, row));
-            compare_literal_values(&left?, op, &right?)
-        };
-        result(&(new.0.clone(), "==")) == Some(false)
-            && matches!((result(old), result(new)), (Some(old), Some(new)) if old != new)
+        self.result((&new.0, "=="), row) == Some(false)
+            && matches!(
+                (self.result((&old.0, old.1), row), self.result((&new.0, new.1), row)),
+                (Some(old), Some(new)) if old != new
+            )
+    }
+
+    /// Whether the call makes the new sides equal and is known to give both
+    /// comparisons the same result.
+    fn same_at_new_equality(&self, old: &Comparison, new: &Comparison, row: &CallRow) -> bool {
+        self.result((&new.0, "=="), row) == Some(true)
+            && matches!(
+                (self.result((&old.0, old.1), row), self.result((&new.0, new.1), row)),
+                (Some(old), Some(new)) if old == new
+            )
     }
 
     /// The literal a side of a comparison, as written, stands for.

@@ -21,10 +21,10 @@
 use super::super::admission::mentions_word;
 use super::super::related_tests::PythonRelatedCandidate;
 use super::super::source_facts::parse_module_result;
-use super::super::{PythonAssertion, PythonTest};
-use super::{CallRow, PARAMETRIZE_ROW_MARKER};
+use super::super::{PythonAssertion, PythonOwner, PythonTest};
+use super::{CallRow, PARAMETRIZE_ROW_MARKER, owner_call_names};
 use crate::domain::{OracleKind, OracleStrength};
-use rustpython_parser::ast::{BoolOp, CmpOp, Expr, Mod, Ranged, Stmt};
+use rustpython_parser::ast::{BoolOp, CmpOp, Expr, Mod, Ranged, Stmt, StmtAssert};
 use std::path::Path;
 
 pub(in crate::analysis::language::python) mod weak_read;
@@ -77,23 +77,16 @@ fn discards(
 /// `row`: it is that assertion's only owner call, the call's result is bound to
 /// a name the assertion mentions, or the test makes no other owner call. This
 /// is stricter than `!result_is_discarded`, which keeps every unclear call.
+/// Python evaluates a failure message only when the assertion fails, so a call
+/// that only the message makes is not read.
 pub(super) fn strong_assertion_reads(
     row: &CallRow,
-    owner_name: &str,
+    owner: &PythonOwner,
     related_candidates: &[PythonRelatedCandidate<'_>],
 ) -> bool {
     if result_is_discarded(row, related_candidates) {
         return false;
     }
-    let calls = |text: &str| {
-        text.match_indices(owner_name)
-            .filter(|(at, _)| {
-                let before = text[..*at].chars().next_back();
-                !before.is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
-                    && text[at + owner_name.len()..].trim_start().starts_with('(')
-            })
-            .count()
-    };
     let statement = row
         .text
         .split(PARAMETRIZE_ROW_MARKER)
@@ -108,6 +101,32 @@ pub(super) fn strong_assertion_reads(
                 && (test.line..test.line + test.body_text.lines().count()).contains(&row.line)
         })
         .is_some_and(|test| {
+            // A dotted spelling ends in the owner's name or its alias.
+            let mut names = owner_call_names(owner, test, false);
+            for name in &mut names {
+                if let Some((_, last)) = name.rsplit_once('.') {
+                    *name = last.to_string();
+                }
+            }
+            names.sort();
+            names.dedup();
+            let calls = |text: &str| owner_calls(text, &names).len();
+            let holds_the_row = |assertion: &PythonAssertion| {
+                let lines = assertion.text.lines().count().max(1);
+                assertion.line == row.line && first_line(&assertion.text) == first_line(statement)
+                    || (assertion.line..assertion.line + lines).contains(&row.line)
+                        && assertion.text.contains(statement.trim())
+            };
+            if test.assertions.iter().any(|assertion| {
+                let (tested, message) = without_message(&assertion.text);
+                let tested = owner_calls(tested, &names);
+                holds_the_row(assertion)
+                    && owner_calls(message, &names)
+                        .iter()
+                        .any(|call| !tested.contains(call))
+            }) {
+                return false;
+            }
             let body = test.body_text.split_once(':').map_or("", |(_, body)| body);
             let bound = statement
                 .split_once('=')
@@ -123,40 +142,99 @@ pub(super) fn strong_assertion_reads(
                     .iter()
                     .filter(|assertion| is_strong(assertion))
                     .any(|assertion| {
-                        let lines = assertion.text.lines().count().max(1);
-                        if assertion.line == row.line
-                            && first_line(&assertion.text) == first_line(statement)
-                            || (assertion.line..assertion.line + lines).contains(&row.line)
-                                && assertion.text.contains(statement.trim())
-                        {
-                            calls(&assertion.text) == 1 || compares_every_operand(&assertion.text)
+                        let tested = without_message(&assertion.text).0;
+                        if holds_the_row(assertion) {
+                            calls(tested) == 1 || compares_every_operand(&assertion.text)
                         } else {
                             calls(statement) == 1
-                                && calls(&assertion.text) == 0
-                                && bound.is_some_and(|name| mentions_word(&assertion.text, name))
+                                && bound.is_some_and(|name| {
+                                    if calls(tested) == 0 {
+                                        mentions_word(tested, name)
+                                    } else {
+                                        compares_name(&assertion.text, name)
+                                    }
+                                })
                         }
                     })
         })
+}
+
+/// The owner calls in `text`, each from its name to its closing parenthesis.
+fn owner_calls<'a>(text: &'a str, names: &[String]) -> Vec<&'a str> {
+    let mut found = Vec::new();
+    for name in names {
+        for (at, _) in text.match_indices(name.as_str()) {
+            let before = text[..at].chars().next_back();
+            let after = at + name.len();
+            if before.is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+                || !text[after..].trim_start().starts_with('(')
+            {
+                continue;
+            }
+            let mut depth = 0usize;
+            let end = text[after..].char_indices().find_map(|(offset, ch)| {
+                match ch {
+                    '(' => depth += 1,
+                    ')' => depth = depth.saturating_sub(1),
+                    _ => return None,
+                }
+                (depth == 0).then_some(after + offset + 1)
+            });
+            found.push(&text[at..end.unwrap_or(text.len())]);
+        }
+    }
+    found
+}
+
+/// The one `assert` the text holds, or None.
+fn sole_assert(text: &str) -> Option<StmtAssert> {
+    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<assertion>"), text) else {
+        return None;
+    };
+    match <[Stmt; 1]>::try_from(module.body) {
+        Ok([Stmt::Assert(assertion)]) => Some(assertion),
+        _ => None,
+    }
+}
+
+/// An assertion's text up to its failure message, and the message.
+fn without_message(text: &str) -> (&str, &str) {
+    let text = text.trim();
+    sole_assert(text)
+        .and_then(|assertion| text.split_at_checked(usize::from(assertion.msg?.range().start())))
+        .unwrap_or((text, ""))
+}
+
+fn and_operands(assertion: &StmtAssert) -> &[Expr] {
+    match assertion.test.as_ref() {
+        Expr::BoolOp(joined) if joined.op == BoolOp::And => &joined.values,
+        test => std::slice::from_ref(test),
+    }
+}
+
+/// Whether one `and` operand of the `assert` compares `name` itself for
+/// equality.
+fn compares_name(text: &str, name: &str) -> bool {
+    let is_name = |side: &Expr| matches!(side, Expr::Name(found) if found.id.as_str() == name);
+    sole_assert(text.trim()).is_some_and(|assertion| {
+        and_operands(&assertion).iter().any(|operand| {
+            matches!(operand, Expr::Compare(comparison)
+                if matches!(comparison.ops.as_slice(), [CmpOp::Eq])
+                    && is_name(&comparison.left) != comparison.comparators.iter().any(is_name))
+        })
+    })
 }
 
 /// Whether the text is an `assert` whose every `and` operand is an equality
 /// comparison, so that each call in it is compared (`assert (pick(9),
 /// pick(1)) == (...)`). A call in the failure message only repeats one.
 fn compares_every_operand(text: &str) -> bool {
-    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<assertion>"), text.trim()) else {
-        return false;
-    };
-    let [Stmt::Assert(assertion)] = module.body.as_slice() else {
-        return false;
-    };
-    let compared = |operand: &Expr| {
-        matches!(operand, Expr::Compare(comparison)
-            if matches!(comparison.ops.as_slice(), [CmpOp::Eq | CmpOp::Is]))
-    };
-    match assertion.test.as_ref() {
-        Expr::BoolOp(joined) if joined.op == BoolOp::And => joined.values.iter().all(compared),
-        test => compared(test),
-    }
+    sole_assert(text.trim()).is_some_and(|assertion| {
+        and_operands(&assertion).iter().all(|operand| {
+            matches!(operand, Expr::Compare(comparison)
+                if matches!(comparison.ops.as_slice(), [CmpOp::Eq | CmpOp::Is]))
+        })
+    })
 }
 
 /// Whether the line sits deeper than the test body's own statements: inside

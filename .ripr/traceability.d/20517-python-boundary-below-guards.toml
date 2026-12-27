@@ -10,6 +10,9 @@ tests = [
   "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::an_edit_seen_away_from_the_boundary_counts_for_its_own_assertion",
   "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::the_gap_message_is_true_of_the_calls_kept_from_the_comparison",
   "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_guard_that_fills_in_the_value_keeps_the_verdict",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_call_no_exact_check_reads_is_no_witness_beside_an_unread_call",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::an_equal_call_that_both_comparisons_accept_is_no_witness",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_dotted_import_that_rebinds_a_parameter_places_no_call",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/boundary/after_guards.rs",

@@ -2373,7 +2373,10 @@ unequal numbers (`n < 5` to `n >= 5`, also when the edit rewrites an operand)
 is a witness too when a strong assertion reads it: the call is the only owner
 call of that assertion or of the test, the assertion is an `assert` whose every
 `and` operand is one `==` or `is` comparison, or the call's result is bound to a
-name the assertion mentions. A header that is one comparison and keeps its operands
+name the assertion mentions, and compares with `==` when the assertion also
+calls the owner. A call that only a failure message makes is not read. When the
+edit rewrites an operand, a call with the new operands equal is no witness if
+the old comparison is known to give it the same result. A header that is one comparison and keeps its operands
 keeps the limitation for such a call.
 Beside a call the reader cannot see, a call on the boundary counts only when a
 strong assertion reads it in that sense.

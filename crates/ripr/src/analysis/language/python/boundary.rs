@@ -1046,7 +1046,7 @@ fn boundary_evidence_from_test_calls(
         if discarded_call::result_is_unread(row, related_candidates, returns)
             || (below_guards
                 && gaps
-                && !discarded_call::strong_assertion_reads(row, &owner.name, related_candidates))
+                && !discarded_call::strong_assertion_reads(row, owner, related_candidates))
         {
             if below_guards {
                 // It still shows that the calls bind the operands.
@@ -1225,7 +1225,7 @@ fn boundary_evidence_from_test_calls(
     let mut observed_off_boundary = false;
     for row in &off_boundary {
         if !discarded_call::result_is_unread(row, related_candidates, returns)
-            && discarded_call::strong_assertion_reads(row, &owner.name, related_candidates)
+            && discarded_call::strong_assertion_reads(row, owner, related_candidates)
         {
             observed_off_boundary = true;
             record_observed(row);

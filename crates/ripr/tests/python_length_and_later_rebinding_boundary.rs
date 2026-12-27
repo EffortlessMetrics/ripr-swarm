@@ -1113,3 +1113,90 @@ fn a_guard_that_fills_in_the_value_keeps_the_verdict() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Beside a call the reader cannot see, only a call an exact check reads is a
+/// witness (#20517).
+#[test]
+fn a_call_no_exact_check_reads_is_no_witness_beside_an_unread_call() -> Result<(), String> {
+    let source = "def pick(value, flag=True):\n    if value is None:\n        return \"none\"\n    if flag and value >= 5:\n        value = 0\n        return \"big\"\n    return \"small\"\n";
+    let args = "    args = (None,)\n";
+    let aliased = "from size import pick as choose\n\n\n";
+    for (import, body, expected) in [
+        // Python skips the message of an assertion that passes.
+        (
+            "",
+            "    assert pick(*args) == \"none\", pick(5)",
+            "weakly_exposed",
+        ),
+        (
+            "",
+            "    assert pick(5) == \"big\", f\"got {pick(5)}\"\n    assert pick(*args) == \"none\"",
+            "exposed",
+        ),
+        // An imported alias is the same owner.
+        (
+            aliased,
+            "    assert choose(5) and choose(*args) == \"none\"",
+            "weakly_exposed",
+        ),
+        (
+            aliased,
+            "    assert choose(5) == \"big\"\n    assert choose(*args) == \"none\"",
+            "exposed",
+        ),
+        // A saved result compared in an operand of its own.
+        (
+            "",
+            "    got = pick(5)\n    assert got == \"big\" and pick(*args) == \"none\"",
+            "exposed",
+        ),
+        (
+            "",
+            "    got = pick(5)\n    assert got and pick(*args) == \"none\"",
+            "weakly_exposed",
+        ),
+    ] {
+        let tests = format!("{import}def test_pick():\n{args}{body}\n\n");
+        let found = finding(
+            source,
+            "    if flag and value > 5:",
+            "    if flag and value >= 5:",
+            &tests,
+        )?;
+        assert_eq!(class(&found), expected, "{body}: {}", missing(&found));
+    }
+    Ok(())
+}
+
+/// `value >= low` -> `value >= high`: equal to `high` is a witness only when
+/// the old comparison gives the call another result (#20517).
+#[test]
+fn an_equal_call_that_both_comparisons_accept_is_no_witness() -> Result<(), String> {
+    let source = "def pick(value, low, high):\n    if value is None:\n        return \"none\"\n    if value >= high:\n        value = 0\n        return \"big\"\n    return \"small\"\n";
+    let unread =
+        "def test_none():\n    args = (None, 1, 2)\n    assert pick(*args) == \"none\"\n\n\n";
+    for (inputs, expected) in [("5, 4, 5", "weakly_exposed"), ("5, 6, 5", "exposed")] {
+        let tests = format!("{}{unread}", asserts(&[(inputs, "big")]));
+        let found = finding(
+            source,
+            "    if value >= low:",
+            "    if value >= high:",
+            &tests,
+        )?;
+        assert_eq!(class(&found), expected, "{inputs}: {}", missing(&found));
+    }
+    Ok(())
+}
+
+/// `import email.utils` binds `email`, so the guard does not read the argument.
+#[test]
+fn a_dotted_import_that_rebinds_a_parameter_places_no_call() -> Result<(), String> {
+    let source = "def pick(value, email=None):\n    import email.utils\n    if email is not None:\n        return \"guard\"\n    if value >= 5:\n        value = 0\n        return \"big\"\n    return \"small\"\n";
+    let tests = format!(
+        "{}def test_guard():\n    args = (1,)\n    assert pick(*args) == \"guard\"\n\n",
+        asserts(&[("5", "guard")])
+    );
+    let found = finding(source, "    if value > 5:", "    if value >= 5:", &tests)?;
+    assert_eq!(class(&found), "weakly_exposed", "{}", missing(&found));
+    Ok(())
+}
