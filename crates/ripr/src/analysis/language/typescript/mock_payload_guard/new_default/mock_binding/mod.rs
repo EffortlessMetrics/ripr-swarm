@@ -1,0 +1,218 @@
+//! Recognizes a file-level mock binding for RIPR-SPEC-0247 rule 7: `const mock =
+//! vi.fn()` and mocks created through `vi.hoisted`.
+
+use super::super::super::classifier::ts_mask_literals_and_comments_division_only;
+use super::super::{identifier_offsets, is_identifier_part, is_identifier_start};
+use std::path::Path;
+
+/// Whether `mock` is bound once as a fresh `vi.fn()` / `jest.fn()`, including
+/// inside an immediate `vi.hoisted` initializer.
+pub(super) fn is_file_mock_binding(_file: &Path, source: &str, mock: &str) -> bool {
+    if !is_name(mock) {
+        return false;
+    }
+    let masked = ts_mask_literals_and_comments_division_only(source);
+    identifier_offsets(&masked, mock)
+        .into_iter()
+        .any(|at| binding_site_is_mock(&masked, at, mock))
+}
+
+fn binding_site_is_mock(masked: &str, at: usize, mock: &str) -> bool {
+    let Some((decl, start)) = const_declarator(masked, at) else {
+        return false;
+    };
+    if !at_in_binding_region(decl, start, at) {
+        return false;
+    }
+    let Some(init) = initializer_of(decl) else {
+        return false;
+    };
+    if direct_mock_factory(init) {
+        return simple_const_binding(decl, mock);
+    }
+    let Some(hoisted_body) = hoisted_callback_body(init) else {
+        return false;
+    };
+    if direct_mock_factory(hoisted_body) {
+        return simple_const_binding(decl, mock);
+    }
+    let Some(binding) = decl.strip_prefix("const").map(|rest| rest.trim_start()) else {
+        return false;
+    };
+    if !binding.starts_with('{') {
+        return false;
+    }
+    let Some(pattern_end) = top_level_char(binding, '}') else {
+        return false;
+    };
+    let pattern = &binding[..=pattern_end];
+    if !pattern_binds_name(pattern, mock) {
+        return false;
+    }
+    let Some(property) = destructured_property_for_mock(pattern, mock) else {
+        return false;
+    };
+    hoisted_object_mock_is_exclusive(hoisted_body, property)
+}
+
+fn at_in_binding_region(decl: &str, decl_start: usize, at: usize) -> bool {
+    let binding = match decl.strip_prefix("const") {
+        Some(rest) => rest.trim_start(),
+        None => return false,
+    };
+    let eq = match top_level_char(binding, '=') {
+        Some(index) => index,
+        None => return false,
+    };
+    at < decl_start + "const ".len() + eq
+}
+
+fn const_declarator(masked: &str, at: usize) -> Option<(&str, usize)> {
+    let start = masked[..=at].rfind("const ")?;
+    let end = at + masked[at..].find(';')?;
+    Some((&masked[start..end], start))
+}
+
+fn initializer_of(decl: &str) -> Option<&str> {
+    let binding = decl.strip_prefix("const")?.trim_start();
+    let eq = top_level_char(binding, '=')?;
+    Some(binding[eq + 1..].trim_start())
+}
+
+fn simple_const_binding(decl: &str, mock: &str) -> bool {
+    let Some(binding) = decl.strip_prefix("const").map(|rest| rest.trim_start()) else {
+        return false;
+    };
+    binding
+        .strip_prefix(mock)
+        .is_some_and(|rest| rest.trim_start().starts_with('='))
+}
+
+fn pattern_binds_name(pattern: &str, mock: &str) -> bool {
+    let Some(inner) = pattern
+        .strip_prefix('{')
+        .and_then(|rest| rest.strip_suffix('}'))
+        .map(str::trim)
+    else {
+        return false;
+    };
+    inner.split(',').any(|part| {
+        let part = part.trim();
+        part == mock
+            || part
+                .strip_prefix(mock)
+                .is_some_and(|rest| rest.trim_start().starts_with(':'))
+            || part
+                .split_once(':')
+                .is_some_and(|(_, alias)| alias.trim() == mock)
+    })
+}
+
+fn destructured_property_for_mock<'a>(pattern: &'a str, mock: &str) -> Option<&'a str> {
+    let inner = pattern.strip_prefix('{')?.strip_suffix('}')?.trim();
+    for part in inner.split(',') {
+        let part = part.trim();
+        if part == mock {
+            return Some(part);
+        }
+        if let Some((property, alias)) = part.split_once(':')
+            && alias.trim() == mock
+        {
+            return Some(property.trim());
+        }
+    }
+    None
+}
+
+fn hoisted_object_mock_is_exclusive(hoisted_body: &str, property: &str) -> bool {
+    let body = hoisted_body.trim();
+    let Some(open) = body.find("({").or_else(|| body.find('{')) else {
+        return false;
+    };
+    let object = &body[open..];
+    let Some(close) = top_level_char(object, '}') else {
+        return false;
+    };
+    let object = &object[..=close];
+    let mock_factories = object.matches("vi.fn").count() + object.matches("jest.fn").count();
+    if mock_factories != 1 {
+        return false;
+    }
+    let needle = format!("{property}:");
+    object.split(',').any(|entry| {
+        let entry = entry.trim();
+        entry.starts_with(&needle)
+            && direct_mock_factory(entry.split_once(':').map_or(entry, |(_, v)| v).trim())
+    })
+}
+
+fn hoisted_callback_body(init: &str) -> Option<&str> {
+    let tail = init
+        .strip_prefix("vi.hoisted")
+        .or_else(|| init.strip_prefix("jest.hoisted"))?
+        .trim_start();
+    let close = paren_group_end(tail)?;
+    let inside = tail[1..close].trim();
+    inside
+        .strip_prefix("() =>")
+        .or_else(|| inside.strip_prefix("function()"))
+        .or_else(|| inside.strip_prefix("function ()"))
+        .map(str::trim)
+}
+
+fn direct_mock_factory(text: &str) -> bool {
+    let text = text.trim();
+    ["vi.fn", "jest.fn"].iter().any(|factory| {
+        text.strip_prefix(factory)
+            .is_some_and(|rest| rest.starts_with(['(', '<']))
+    })
+}
+
+fn top_level_char(text: &str, ch: char) -> Option<usize> {
+    let mut depth_paren = 0u32;
+    let mut depth_brace = 0u32;
+    let mut depth_bracket = 0u32;
+    for (index, c) in text.char_indices() {
+        match c {
+            '(' => depth_paren += 1,
+            ')' if depth_paren > 0 => depth_paren -= 1,
+            '{' => depth_brace += 1,
+            '}' if depth_brace > 0 => depth_brace -= 1,
+            '[' => depth_bracket += 1,
+            ']' if depth_bracket > 0 => depth_bracket -= 1,
+            _ if c == ch && depth_paren == 0 && depth_brace == 0 && depth_bracket == 0 => {
+                return Some(index);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Index of the `)` that closes a leading `(`…`)` group.
+fn paren_group_end(text: &str) -> Option<usize> {
+    if !text.starts_with('(') {
+        return None;
+    }
+    let mut depth = 0u32;
+    for (index, ch) in text.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(index);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn is_name(text: &str) -> bool {
+    text.starts_with(is_identifier_start) && text.chars().all(is_identifier_part)
+}
+
+#[cfg(test)]
+mod tests;

@@ -142,6 +142,8 @@ pub(super) struct ModuleScan {
     pub(super) opaque: bool,
     /// A module chosen at run time, or loaded into names not read here.
     pub(super) opaque_load: bool,
+    /// `const mock = vi.fn()` and mocks from an immediate `vi.hoisted`.
+    pub(super) file_mocks: Vec<String>,
 }
 
 impl ModuleScan {
@@ -487,6 +489,84 @@ fn root_name<'e>(value: &'e Expression<'_>) -> Option<&'e str> {
 
 fn is_runner(name: &str) -> bool {
     matches!(name, "vi" | "jest")
+}
+
+fn is_mock_factory(expr: &Expression<'_>) -> bool {
+    let expr = expr.get_inner_expression();
+    let member = match expr {
+        Expression::CallExpression(call) => named_member(&call.callee),
+        _ => named_member(expr),
+    };
+    member.is_some_and(|(object, member)| is_runner(object) && member == "fn")
+}
+
+fn hoisted_return<'e>(call: &'e CallExpression<'_>) -> Option<&'e Expression<'e>> {
+    if !named_member(&call.callee)
+        .is_some_and(|(object, member)| is_runner(object) && member == "hoisted")
+    {
+        return None;
+    }
+    let Expression::ArrowFunctionExpression(arrow) = call
+        .arguments
+        .first()?
+        .as_expression()?
+        .get_inner_expression()
+    else {
+        return None;
+    };
+    match arrow.body.statements.as_slice() {
+        [Statement::ExpressionStatement(statement)] if arrow.expression => {
+            Some(&statement.expression)
+        }
+        _ => arrow.body.statements.iter().find_map(|statement| {
+            if let Statement::ReturnStatement(statement) = statement {
+                statement.argument.as_ref()
+            } else {
+                None
+            }
+        }),
+    }
+}
+
+fn hoisted_mock_name(id: &BindingPattern<'_>, body: &Expression<'_>) -> Option<String> {
+    match id {
+        BindingPattern::BindingIdentifier(binding) if is_mock_factory(body) => {
+            Some(binding.name.to_string())
+        }
+        BindingPattern::ObjectPattern(pattern) if pattern.rest.is_none() => {
+            let Expression::ObjectExpression(object) = body.get_inner_expression() else {
+                return None;
+            };
+            let mock_entries: Vec<_> = object
+                .properties
+                .iter()
+                .filter_map(|property| {
+                    let ObjectPropertyKind::ObjectProperty(property) = property else {
+                        return None;
+                    };
+                    let key = property.key.static_name()?;
+                    is_mock_factory(&property.value).then_some(key.into_owned())
+                })
+                .collect();
+            if mock_entries.len() != 1 {
+                return None;
+            }
+            let key = mock_entries[0].as_str();
+            for property in &pattern.properties {
+                if property.computed {
+                    continue;
+                }
+                let BindingPattern::BindingIdentifier(local) = &property.value else {
+                    continue;
+                };
+                if property.key.static_name().as_deref() == Some(key) {
+                    return Some(local.name.to_string());
+                }
+            }
+            None
+        }
+        _ => None,
+    }
 }
 
 /// `object.member` with a plain name in front.
@@ -839,6 +919,19 @@ impl<'a> Visit<'a> for Scanner<'_> {
             let names = vec![(export.to_string(), id.name.to_string())];
             self.load(specifier, LoadKind::Import, names);
             return;
+        }
+        match (&declarator.id, value.get_inner_expression()) {
+            (BindingPattern::BindingIdentifier(binding), expr) if is_mock_factory(expr) => {
+                self.found.file_mocks.push(binding.name.to_string());
+            }
+            (id, Expression::CallExpression(call)) => {
+                if let Some(body) = hoisted_return(call)
+                    && let Some(mock) = hoisted_mock_name(id, body)
+                {
+                    self.found.file_mocks.push(mock);
+                }
+            }
+            _ => {}
         }
         let instance = match &declarator.id {
             BindingPattern::BindingIdentifier(id) => constructed(value)

@@ -656,8 +656,11 @@ changed call's when all of these hold:
   the owner. So no other code gets the instance;
 - the mock stands for the method on that class. Either the test file replaces
   the class's module once and binds the mock there (`this.method = mock` or
-  `method: mock`, for a file-level `const mock = vi.fn(..)` or `jest.fn(..)`),
-  or the test declares it as `vi.spyOn(Class.prototype, 'method')` and the
+  `method: mock`, for a file-level `const mock = vi.fn(..)` or `jest.fn(..)`,
+  for `const mock = vi.hoisted(() => vi.fn())`, or for `const { mock } =
+  vi.hoisted(() => ({ mock: vi.fn() }))` when that hoisted object carries no
+  second `vi.fn` and the test does not take the mock from a shared hoisted
+  binding), or the test declares it as `vi.spyOn(Class.prototype, 'method')` and the
   class extends nothing, has no decorator, keeps `this` to itself, and its file
   names the method once. The test uses the mock otherwise only through its
   `.mock..` members;

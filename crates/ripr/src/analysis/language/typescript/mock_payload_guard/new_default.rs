@@ -16,6 +16,7 @@
 //! or spies on (`vi.spyOn(Devtools.prototype, 'setPosition')`).
 
 mod absent_value;
+mod mock_binding;
 mod module_scan;
 mod sole_caller;
 
@@ -257,7 +258,7 @@ impl NewDefault {
                     .count()
                     == 1;
                 if once && walk.is_closed(file, &roots(None), &self.class, None) {
-                    mock = self.only_mock(&scan, module, source);
+                    mock = self.only_mock(file, &scan, module, source);
                 }
             }
             [] => {
@@ -325,7 +326,13 @@ impl NewDefault {
 
     /// The `const mock = vi.fn(..)` that the replaced class holds as the
     /// method and that the file otherwise only checks or resets.
-    fn only_mock(&self, scan: &ModuleScan, module: &str, source: &str) -> Option<String> {
+    fn only_mock(
+        &self,
+        file: &Path,
+        scan: &ModuleScan,
+        module: &str,
+        source: &str,
+    ) -> Option<String> {
         let mut bound = scan.mentions.iter().filter_map(|mention| match mention {
             Mention::Bound {
                 mock,
@@ -341,11 +348,13 @@ impl NewDefault {
             Use::Member(member) => member.starts_with("mock"),
             _ => false,
         });
+        let ast_mock = scan.file_mocks.iter().filter(|name| *name == mock).count() == 1;
+        let text_mock = mock_binding::is_file_mock_binding(file, source, mock);
         (only_checked
             && scan.uses_of(mock).filter(|how| **how == Use::Bound).count() == 1
             && scan.bound_once(mock)
-            && is_mock_function(&ts_mask_literals_and_comments(source), mock))
-        .then(|| mock.clone())
+            && (ast_mock || text_mock))
+            .then(|| mock.clone())
     }
 
     pub(super) fn credits(&self, payload: &TypeScriptMockPayload, test: &TypeScriptTest) -> bool {
@@ -462,23 +471,6 @@ fn is_name(text: &str) -> bool {
 fn is_path(text: &str) -> bool {
     text.split('.')
         .all(|part| is_name(part.trim_end_matches(['?', '!'])))
-}
-
-/// `const mock = vi.fn(..)` or `jest.fn(..)`, with or without type arguments.
-fn is_mock_function(masked: &str, mock: &str) -> bool {
-    identifier_offsets(masked, mock).into_iter().any(|at| {
-        masked[..at].trim_end().ends_with("const")
-            && masked[at + mock.len()..]
-                .trim_start()
-                .strip_prefix('=')
-                .map(str::trim_start)
-                .is_some_and(|made| {
-                    ["vi.fn", "jest.fn"]
-                        .iter()
-                        .filter_map(|factory| made.strip_prefix(factory))
-                        .any(|rest| rest.starts_with(['(', '<']))
-                })
-    })
 }
 
 /// `const mock = vi.spyOn(Devtools.prototype, 'method')` in the test body.
