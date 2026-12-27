@@ -7259,6 +7259,41 @@ impl OwnerReturnPin {
         self
     }
 
+    /// A pin's bare-call closed reading pairs the changed line's old text
+    /// with the rest of the new owner. That is the old owner only when the
+    /// changed line is the owner's sole change (`sole_change`); otherwise the
+    /// reading is rebuilt from `old_owner`, the owner with every changed line
+    /// restored. When that old owner is not shown (`None`) or does not read,
+    /// the new owner stands for both versions (`has_old_line`: the diff pairs
+    /// the line with an old text): a pin the new owner provably does not
+    /// return is still refused, and a pin of the value it returns keeps its
+    /// credit, since no old line is needed to see that the pin holds now.
+    /// Every other gate is unchanged.
+    pub(in crate::analysis) fn reading_closed_old_owner(
+        mut self,
+        sole_change: bool,
+        old_owner: Option<&str>,
+        has_old_line: bool,
+        owner: &FunctionSummary,
+        index: &RustIndex,
+    ) -> Self {
+        if sole_change
+            || !has_old_line
+            || !matches!(self.call, PinCall::Bare)
+            || !owner_file_keeps_integer_names(owner, index)
+            || super::owner_value::ClosedChange::current(&owner.body, &self.name).is_none()
+        {
+            return self;
+        }
+        let current = super::owner_value::ClosedChange::current(&owner.body, &self.name);
+        self.closed_owner = old_owner
+            .and_then(|old| {
+                super::owner_value::ClosedChange::read_versions(&owner.body, old, &self.name)
+            })
+            .or(current);
+        self
+    }
+
     /// #14387: bind a guard-return pin to the diff's real old owner. The
     /// ordinary case accepts the rebuilt old line; #17440 also rebuilds a
     /// one-line tail `if` when its condition changed beside the arm. Every
@@ -12426,6 +12461,25 @@ fn inline_method_receiver(receiver: &str) -> bool {
     receiver[closing + 1..].trim().is_empty()
 }
 
+/// Where the first bracket group of an inline receiver ends in `operand`
+/// (`V { .. }`, `V(..)`), read on masked text so that a bracket
+/// in a string or comment does not close it. `None` when `operand` starts
+/// with neither a group nor one name followed by a group.
+fn inline_receiver_end(operand: &str) -> Option<usize> {
+    let open = operand.find(['(', '{'])?;
+    let head = operand[..open].trim();
+    if !head.is_empty() && !is_plain_identifier(head) {
+        return None;
+    }
+    let masked = mask_comments_and_strings(operand);
+    let closing = if masked.as_bytes().get(open) == Some(&b'{') {
+        matching_close(&masked, open, b'{', b'}')?
+    } else {
+        matching_close(&masked, open, b'(', b')')?
+    };
+    Some(closing + 1)
+}
+
 /// The operand as a complete call of `name`: `name(..)` or `recv.name(..)`
 /// with a plain identifier receiver and nothing chained after the call.
 fn owner_call_shape<'a>(operand: &'a str, name: &str) -> Option<CallShape<'a>> {
@@ -12463,16 +12517,36 @@ fn owner_call_shape<'a>(operand: &'a str, name: &str) -> Option<CallShape<'a>> {
     let (call_start, constructed) = if operand.starts_with(name) {
         (0, false)
     } else {
-        let dot = operand.find('.')?;
+        // #21996: a dot inside an inline receiver (`V { name: "".to_string()
+        // }.f()`, `V { size: 1.5 }.f()`) is not the method call's.
+        let inline_end = inline_receiver_end(operand);
+        let dot = match inline_end {
+            Some(end) => end + operand[end..].find('.')?,
+            None => operand.find('.')?,
+        };
         let receiver = operand[..dot].trim();
         if receiver == "self" || !operand[dot + 1..].starts_with(name) {
             return None;
         }
-        let constructed = if is_plain_identifier(receiver) {
+        let constructed = if let Some(end) = inline_end {
+            // Argument readers find the call by its literal `name(`, so a
+            // receiver that calls the name again would lend them that call.
+            let calls_name = receiver.contains('.') && {
+                let masked = mask_comments_and_strings(receiver);
+                whole_word_offsets(&masked, name)
+                    .into_iter()
+                    .any(|at| masked[at + name.len()..].trim_start().starts_with('('))
+            };
+            if !operand[end..dot].trim().is_empty()
+                || !inline_method_receiver(receiver)
+                || calls_name
+            {
+                return None;
+            }
+            true
+        } else if is_plain_identifier(receiver) {
             false
-        } else if inline_method_receiver(receiver)
-            || super::related_tests::item_receiver::is_anchored_item_path(receiver)
-        {
+        } else if super::related_tests::item_receiver::is_anchored_item_path(receiver) {
             true
         } else {
             return None;

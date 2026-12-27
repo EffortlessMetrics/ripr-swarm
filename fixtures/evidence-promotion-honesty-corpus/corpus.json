@@ -134,6 +134,27 @@
       ]
     },
     {
+      "id": "rust_receiver_rival_trait_answers_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_receiver_rival_trait_answers",
+      "vector": "boundary_receiver_whose_call_another_crates_by_value_trait_method_answers",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
       "id": "rust_field_collection_wrapped_unrun_receiver",
       "language": "rust",
       "tier": "pure",

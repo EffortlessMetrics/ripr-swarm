@@ -1,0 +1,23 @@
+{
+  "id": "javascript_tape_assertion_switched_off",
+  "language": "javascript",
+  "tier": "pure",
+  "source_fixture": "fixtures/javascript_tape_assertion_switched_off",
+  "vector": "javascript_tape_assertion_switched_off",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

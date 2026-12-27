@@ -101,8 +101,11 @@ mod related_tests;
 mod removed_owner_lines;
 mod reveal;
 mod self_copy_comparison;
+mod shared_owner_value;
 mod tolerance_macro;
+pub(in crate::analysis) use activation::MovedConstant;
 pub(in crate::analysis) use self_copy_comparison::SelfCopyComparisonAuthority;
+pub(in crate::analysis) use shared_owner_value::both_sides_read_one_owner_value;
 mod scanner_transfer;
 mod slice_boundary;
 mod slice_counter_boundary;
@@ -114,10 +117,13 @@ mod transitive_reach;
 mod unary_tail;
 mod uncalled_chain;
 mod unpolled_future;
+mod untouched_comparison;
+pub(in crate::analysis) use untouched_comparison::ChangedWrite;
 mod value_transfer;
 mod variant_field_pattern;
 
 pub(in crate::analysis) use absorbing_tail::absorbing_tail_sink;
+pub(in crate::analysis) use activation::drop_receivers_built_by_changed_code;
 #[cfg(feature = "lang-python")]
 pub(in crate::analysis) use activation::sort_value_facts;
 pub(in crate::analysis) use activation::{
@@ -219,6 +225,7 @@ pub(in crate::analysis) use gap_admission::{
     withhold_read_limited_workspace_gap, withhold_truncated_discovery_gap,
 };
 pub(in crate::analysis) use gated_doctest::withhold_gated_doctest_gap;
+pub(in crate::analysis) use helper_transfer::ChangedRustFiles;
 pub(in crate::analysis) use helper_transfer::receivers_are_entry_type;
 #[cfg(test)]
 pub(in crate::analysis) use helper_transfer::resolve_chain;
