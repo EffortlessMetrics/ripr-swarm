@@ -35,8 +35,9 @@ Each has a single-line and a multiline shape, except that Python test functions
 need separate lines. The two multiline Python test cells distinguish tests
 that never call the changed function (`python-test-lines`) from tests that
 each assert an exact value from it (`python-test-lines-calls`, #21960).
-The latter requires a strong exact-value row from the large file and a matched
-total covering every generated test, even when the displayed table is shorter.
+After timing the latter, the harness checks for complete analysis, strong
+exact-value rows from the large file, the expected total and one call relation
+for each generated name, including tests outside the displayed table.
 
 In each cell the large file
 sits beside a small changed file, and the diff touches only the small one, so

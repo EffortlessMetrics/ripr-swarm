@@ -121,21 +121,49 @@ fn a_fast_check_must_still_report_the_generated_callers() -> TestResult {
         role: "test",
         shape: super::cells::CALLS,
     };
-    let mut report = serde_json::json!({"findings":[{
-        "probe":{"file":cell.changed_path()},
-        "classification":"exposed",
-        "related_tests_total":1000,
-        "related_tests":[{"file":cell.big_path(),"oracle_kind":"exact_value","oracle_strength":"strong"}]
-    }]});
+    let evidence: Vec<_> = (0..12)
+        .map(|n| format!("related_test_relation: syntactic_call (test_small_{n})"))
+        .collect();
+    let report = serde_json::json!({
+        "analysis_outcome":{"analysis_complete":true},
+        "findings":[{
+            "probe":{"file":cell.changed_path()},
+            "classification":"exposed",
+            "related_tests_total":12,
+            "related_tests":[{"name":"test_small_0","file":cell.big_path(),
+                              "oracle_kind":"exact_value","oracle_strength":"strong"}],
+            "evidence":evidence
+        }]
+    });
     let analyzed = |report: &serde_json::Value, count| {
         super::analyzed(report.to_string().as_bytes(), &cell, count)
     };
-    analyzed(&report, 1000)?;
-    assert!(analyzed(&report, 1001).is_err());
-    report["findings"][0]["related_tests"][0]["file"] = "tests/test_other.py".into();
-    assert!(analyzed(&report, 1000).is_err());
-    report["findings"][0]["related_tests"] = serde_json::json!([]);
-    assert!(analyzed(&report, 1000).is_err());
+    analyzed(&report, 12)?;
+    assert!(analyzed(&report, 13).is_err());
+    let mut duplicate = evidence.clone();
+    duplicate.push(evidence[0].clone());
+    for (path, value) in [
+        ("/findings/0/evidence", serde_json::json!(&evidence[..11])),
+        ("/findings/0/evidence", serde_json::Value::Null),
+        ("/findings/0/evidence", serde_json::json!(duplicate)),
+        ("/findings/0/evidence/11", evidence[0].clone().into()),
+        (
+            "/findings/0/evidence/11",
+            "related_test_relation: syntactic_call (test_small_12)".into(),
+        ),
+        ("/analysis_outcome/analysis_complete", false.into()),
+        ("/findings/0/related_tests/0/name", "test_unrelated".into()),
+        (
+            "/findings/0/related_tests/0/file",
+            "tests/test_other.py".into(),
+        ),
+        ("/findings/0/related_tests/0/oracle_strength", "weak".into()),
+        ("/findings/0/related_tests", serde_json::json!([])),
+    ] {
+        let mut broken = report.clone();
+        *broken.pointer_mut(path).ok_or(path)? = value;
+        assert!(analyzed(&broken, 12).is_err(), "accepted invalid {path}");
+    }
     Ok(())
 }
 

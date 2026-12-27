@@ -6,6 +6,7 @@
 //! failure even when the output is correct (#10017), and a quadratic term is
 //! invisible at the sizes real repositories use.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -378,6 +379,9 @@ fn run_step(
 fn analyzed(stdout: &[u8], cell: &Cell, callers: usize) -> Result<(), String> {
     let report: serde_json::Value = serde_json::from_slice(stdout)
         .map_err(|error| format!("stdout is not a JSON report: {error}"))?;
+    if cell.shape == cells::CALLS && report["analysis_outcome"]["analysis_complete"] != true {
+        return Err("analysis of the Python callers did not complete".to_string());
+    }
     let changed = cell.changed_path();
     let has_finding = report
         .get("findings")
@@ -417,19 +421,38 @@ fn analyzed(stdout: &[u8], cell: &Cell, callers: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// The JSON table has a display limit. Its total must still cover every
-/// generated test, and a retained assertion must come from the large file.
+/// The displayed table is capped. Outside the timed interval, check its
+/// retained assertions and require one call relation per generated name,
+/// including callers beyond that window.
 fn analyzed_callers(finding: &serde_json::Value, file: &str, callers: usize) -> bool {
-    callers > 0
-        && finding["classification"] == "exposed"
+    let (Some(rows), Some(evidence)) = (
+        finding["related_tests"].as_array(),
+        finding["evidence"].as_array(),
+    ) else {
+        return false;
+    };
+    let mut expected: HashSet<_> = (0..callers).map(|i| format!("test_small_{i}")).collect();
+    finding["classification"] == "exposed"
         && finding["related_tests_total"] == callers
-        && finding["related_tests"].as_array().is_some_and(|rows| {
-            rows.iter().any(|row| {
-                row["file"] == file
-                    && row["oracle_kind"] == "exact_value"
-                    && row["oracle_strength"] == "strong"
-            })
+        && !rows.is_empty()
+        && rows.iter().all(|row| {
+            row["file"] == file
+                && row["oracle_kind"] == "exact_value"
+                && row["oracle_strength"] == "strong"
+                && row["name"]
+                    .as_str()
+                    .is_some_and(|name| expected.contains(name))
         })
+        && evidence
+            .iter()
+            .filter_map(|line| line.as_str()?.strip_prefix("related_test_relation: "))
+            .all(|relation| {
+                relation
+                    .strip_prefix("syntactic_call (")
+                    .and_then(|name| name.strip_suffix(')'))
+                    .is_some_and(|name| expected.remove(name))
+            })
+        && expected.is_empty()
 }
 
 /// Ambient `RIPR_*` configuration (including the file-read cap) must not
