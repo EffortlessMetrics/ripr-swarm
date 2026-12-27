@@ -130,6 +130,21 @@ pub(crate) trait AnalysisProgressSink {
     fn workspace_prep_unit_emitter(&self) -> Option<Arc<dyn Fn(u64, u64) + Send + Sync>> {
         None
     }
+
+    /// Records when the in-app check pipeline finished so the CLI can attribute
+    /// `finalizing` wall time after rendering (#21570).
+    fn note_app_pipeline_finished_for_deferred_cli(
+        &self,
+        _app_finished_ms: u64,
+        _scope: AnalysisProgressScope,
+    ) {
+    }
+
+    /// When set, the producer can avoid duplicating a stage the sink already
+    /// projected (for example a workspace-index boundary hook) (#21570).
+    fn current_progress_stage(&self) -> Option<AnalysisProgressStage> {
+        None
+    }
 }
 
 struct ProgressRunState<'a> {
@@ -138,6 +153,7 @@ struct ProgressRunState<'a> {
     started: Instant,
     terminal: bool,
     defer_terminal_to_cli: bool,
+    cli_owns_terminal: bool,
     last_boundary_ms: u64,
     phase_mark: Option<(AnalysisProgressStage, u64)>,
 }
@@ -179,6 +195,7 @@ impl<'a> ProgressRun<'a> {
             started: Instant::now(),
             terminal: false,
             defer_terminal_to_cli,
+            cli_owns_terminal: false,
             last_boundary_ms: 0,
             phase_mark: None,
         }));
@@ -196,6 +213,69 @@ impl<'a> ProgressRun<'a> {
             .borrow()
             .sink
             .and_then(AnalysisProgressSink::workspace_prep_unit_emitter)
+    }
+
+    pub(crate) fn emit_analyzing_if_not_reached(&mut self) {
+        let mut state = self.inner.borrow_mut();
+        if state.terminal
+            || state.phase_mark.is_some_and(|(stage, _)| stage == AnalysisProgressStage::Analyzing)
+            || state
+                .phase_mark
+                .is_some_and(|(stage, _)| stage == AnalysisProgressStage::BuildingOutput)
+        {
+            return;
+        }
+        let skip_sink = state
+            .sink
+            .and_then(AnalysisProgressSink::current_progress_stage)
+            == Some(AnalysisProgressStage::Analyzing);
+        let boundary_ms = elapsed_ms(state.started);
+        if crate::stderr_diagnostics() {
+            for line in phase_timing_lines(
+                state.scope,
+                state.phase_mark,
+                AnalysisProgressStage::Analyzing,
+                boundary_ms,
+            ) {
+                eprintln_best_effort!("{line}");
+            }
+        }
+        state.phase_mark = Some((AnalysisProgressStage::Analyzing, boundary_ms));
+        if skip_sink {
+            return;
+        }
+        let Some(sink) = state.sink else {
+            return;
+        };
+        let event =
+            AnalysisProgressEvent::boundary(AnalysisProgressStage::Analyzing, state.scope, boundary_ms);
+        let _ = catch_unwind(AssertUnwindSafe(|| sink.emit(event)));
+    }
+
+    /// Close in-app phases and record the handoff instant for CLI final timing.
+    pub(crate) fn handoff_deferred_terminal_to_cli(&mut self) {
+        let mut state = self.inner.borrow_mut();
+        if !state.defer_terminal_to_cli || state.terminal || state.cli_owns_terminal {
+            return;
+        }
+        let finished_ms = elapsed_ms(state.started);
+        if crate::stderr_diagnostics() {
+            if let Some((previous_stage, started_ms)) = state.phase_mark {
+                let duration_ms = finished_ms.saturating_sub(started_ms);
+                eprintln_best_effort!(
+                    "{}",
+                    format_phase_duration_line(state.scope, previous_stage.as_str(), duration_ms)
+                );
+            }
+        }
+        state.cli_owns_terminal = true;
+        state.phase_mark = Some((AnalysisProgressStage::BuildingOutput, finished_ms));
+        let scope = state.scope;
+        if let Some(sink) = state.sink {
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                sink.note_app_pipeline_finished_for_deferred_cli(finished_ms, scope);
+            }));
+        }
     }
 
     pub(crate) fn emit(&mut self, stage: AnalysisProgressStage) {
@@ -260,8 +340,8 @@ impl<'a> ProgressRun<'a> {
             for line in phase_timing_lines(state.scope, state.phase_mark, stage, report_ms) {
                 eprintln_best_effort!("{line}");
             }
-            state.phase_mark = Some((stage, boundary_ms));
         }
+        state.phase_mark = Some((stage, boundary_ms));
         let Some(sink) = state.sink else {
             return;
         };
@@ -273,7 +353,7 @@ impl<'a> ProgressRun<'a> {
 impl<'a> Drop for ProgressRun<'a> {
     fn drop(&mut self) {
         let mut state = self.inner.borrow_mut();
-        if state.terminal || state.defer_terminal_to_cli {
+        if state.terminal || state.cli_owns_terminal {
             return;
         }
         let stage = match crate::analysis::cancellation::current_abort_kind() {

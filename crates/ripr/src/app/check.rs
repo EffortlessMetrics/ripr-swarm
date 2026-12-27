@@ -517,7 +517,7 @@ fn check_with_progress_and_origins_run(
             .map_err(CoreError::from),
         });
     let mut analysis = analysis_result?;
-    progress.emit(AnalysisProgressStage::Analyzing);
+    progress.emit_analyzing_if_not_reached();
     // #5988: the published identity block must distinguish runs whose loaded
     // `ripr.toml` differs — a config edit that flips findings used to leave
     // every identity field equal. Bind the canonical finding-affecting
@@ -641,7 +641,7 @@ fn check_with_progress_and_origins_run(
         }
     }
     if progress.defers_terminal_to_cli() {
-        // The CLI finishes wall-clock timing after post-analysis rendering.
+        progress.handoff_deferred_terminal_to_cli();
     } else {
         progress.complete();
     }

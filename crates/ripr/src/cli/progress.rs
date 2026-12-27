@@ -102,6 +102,11 @@ pub(crate) fn verbose_env_value(value: Option<&str>) -> bool {
 
 /// `RIPR_QUIET` semantics: unset, empty, `0` or `false` (any case) leave
 /// progress on; any other value silences it.
+/// True when `RIPR_QUIET` suppresses voluntary stderr status not tied to errors.
+pub(crate) fn progress_suppressed_by_env() -> bool {
+    quiet_env_value(std::env::var(QUIET_ENV).ok().as_deref())
+}
+
 pub(crate) fn quiet_env_value(value: Option<&str>) -> bool {
     env_switch_on(value)
 }
@@ -374,6 +379,8 @@ struct Projection {
     completed_units: Option<u64>,
     total_units: Option<u64>,
     now: NowFn,
+    /// When the in-app check pipeline hands terminal completion to the CLI.
+    deferred_app_finished_ms: Option<u64>,
 }
 
 struct SinkInner {
@@ -443,6 +450,40 @@ impl Write for CaptureAwareStderr {
 }
 
 impl CliProgressSink {
+    /// Emit `analyzing` when the Rust workspace index is ready (#21570).
+    pub(crate) fn install_workspace_index_ready_boundary(
+        sink: Arc<CliProgressSink>,
+        scope: AnalysisProgressScope,
+    ) {
+        crate::analysis::workspace_prep_progress::set_sendable_workspace_index_ready_boundary(
+            Some(Arc::new(move || {
+                let projection = CliProgressSink::lock_state(&sink.inner);
+                if projection.terminal {
+                    return;
+                }
+                if projection.current_stage != Some(AnalysisProgressStage::PreparingWorkspace) {
+                    return;
+                }
+                let elapsed_ms = u64::try_from(
+                    (projection.now)()
+                        .duration_since(projection.started)
+                        .as_millis(),
+                )
+                .unwrap_or(u64::MAX);
+                drop(projection);
+                sink.emit_event(AnalysisProgressEvent::boundary(
+                    AnalysisProgressStage::Analyzing,
+                    scope,
+                    elapsed_ms,
+                ));
+            })),
+        );
+    }
+
+    pub(crate) fn clear_workspace_index_ready_boundary() {
+        crate::analysis::workspace_prep_progress::set_sendable_workspace_index_ready_boundary(None);
+    }
+
     pub(crate) fn for_stderr(tty: bool, policy: ProgressPolicy) -> Self {
         let mut policy =
             policy_with_progress_env(policy, tty, std::env::var(PROGRESS_ENV).ok().as_deref());
@@ -597,6 +638,7 @@ impl CliProgressSink {
                     completed_units: None,
                     total_units: None,
                     now,
+                    deferred_app_finished_ms: None,
                 }),
                 stop: Arc::new(AtomicBool::new(false)),
                 heartbeat: Mutex::new(None),
@@ -875,6 +917,18 @@ impl CliProgressSink {
 }
 
 impl AnalysisProgressSink for CliProgressSink {
+    fn note_app_pipeline_finished_for_deferred_cli(
+        &self,
+        app_finished_ms: u64,
+        _scope: AnalysisProgressScope,
+    ) {
+        Self::lock_state(&self.inner).deferred_app_finished_ms = Some(app_finished_ms);
+    }
+
+    fn current_progress_stage(&self) -> Option<AnalysisProgressStage> {
+        Self::lock_state(&self.inner).current_stage
+    }
+
     fn user_fixable_failure(&self) {
         Self::lock_state(&self.inner).user_fixable_failure = true;
     }
@@ -941,39 +995,35 @@ impl CliProgressSink {
         wall_started: std::time::Instant,
         scope: AnalysisProgressScope,
     ) {
-        if !crate::stderr_diagnostics() {
+        let (terminal, app_finished_ms) = {
+            let projection = Self::lock_state(&self.inner);
+            (projection.terminal, projection.deferred_app_finished_ms)
+        };
+        if terminal {
             return;
         }
-        let projection = Self::lock_state(&self.inner);
-        if projection.terminal {
-            return;
-        }
-        let run_ms = u64::try_from(
-            (projection.now)()
-                .duration_since(projection.started)
-                .as_millis(),
-        )
-        .unwrap_or(u64::MAX);
         let wall_ms = u64::try_from(wall_started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        drop(projection);
-        if wall_ms > run_ms {
-            let gap_ms = wall_ms.saturating_sub(run_ms);
+        if crate::stderr_diagnostics() {
+            if let Some(app_ms) = app_finished_ms
+                && wall_ms > app_ms
+            {
+                let gap_ms = wall_ms.saturating_sub(app_ms);
+                let _ = writeln!(
+                    io::stderr(),
+                    "ripr: timing [{}] finalizing took {gap_ms} ms",
+                    scope.as_str()
+                );
+            }
             let _ = writeln!(
                 io::stderr(),
-                "ripr: timing [{}] finalizing took {gap_ms} ms",
+                "ripr: timing [{}] completed after {wall_ms} ms total",
                 scope.as_str()
             );
         }
-        let total = wall_ms.max(run_ms);
-        let _ = writeln!(
-            io::stderr(),
-            "ripr: timing [{}] completed after {total} ms total",
-            scope.as_str()
-        );
         self.emit_event(AnalysisProgressEvent::boundary(
             AnalysisProgressStage::Completed,
             scope,
-            run_ms,
+            wall_ms,
         ));
     }
 }

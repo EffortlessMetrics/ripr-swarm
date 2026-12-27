@@ -3852,6 +3852,7 @@ impl RustAdapter {
             },
             main_index_started.elapsed(),
         );
+        crate::analysis::workspace_prep_progress::signal_workspace_index_ready();
         rust_consumed_sources.file_fact_cache = Some(cached.file_fact_cache.clone());
         let mut index = cached.index;
         // #14700: within one `ripr check`, this index owns each limitation

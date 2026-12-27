@@ -174,3 +174,51 @@ fn small_workspace_stays_quiet_without_verbose_or_progress() -> Result<(), Strin
     );
     Ok(())
 }
+
+#[test]
+fn large_json_without_verbose_discloses_workspace_index_on_stderr() -> Result<(), String> {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_nanos())
+        .unwrap_or(0);
+    let root = std::env::temp_dir().join(format!(
+        "ripr-check-large-json-quiet-{nonce}-{}",
+        std::process::id()
+    ));
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(root.clone());
+    write_many_crate(&root, 600)?;
+    let cache = root.join("cache");
+    fs::create_dir_all(&cache).map_err(|error| error.to_string())?;
+    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .args([
+            "check",
+            "--root",
+            root.to_str().ok_or("root path")?,
+            "--diff",
+            root.join("change.diff").to_str().ok_or("diff path")?,
+            "--format",
+            "json",
+        ])
+        .env("RIPR_CACHE_DIR", &cache)
+        .output()
+        .map_err(|error| format!("run check: {error}"))?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !output.status.success() {
+        return Err(format!("check failed: {}\n{stderr}", output.status));
+    }
+    assert!(
+        stderr.contains("ripr: preparing workspace index"),
+        "large cold json run should disclose indexing on stderr: {stderr}"
+    );
+    assert!(
+        output.stdout.starts_with(b"{"),
+        "stdout must remain JSON only"
+    );
+    Ok(())
+}

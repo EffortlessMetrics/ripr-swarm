@@ -2145,7 +2145,13 @@ fn check_inner(
                 }
             },
             move || {
-                app::check_with_progress_core(
+                if let Some(sink) = &worker_sink {
+                    crate::cli::progress::CliProgressSink::install_workspace_index_ready_boundary(
+                        std::sync::Arc::clone(sink),
+                        progress_scope,
+                    );
+                }
+                let result = app::check_with_progress_core(
                     input,
                     &worker_config,
                     progress_scope,
@@ -2153,10 +2159,13 @@ fn check_inner(
                         .as_ref()
                         .map(|sink| &**sink as &dyn crate::app::AnalysisProgressSink),
                     true,
-                )
+                );
+                crate::cli::progress::CliProgressSink::clear_workspace_index_ready_boundary();
+                result
             },
         )
     };
+    crate::cli::progress::CliProgressSink::clear_workspace_index_ready_boundary();
     let pr_target = (!base_explicitly_provided
         && !input_diff_file_is_some
         && candidate_tree.is_none()
