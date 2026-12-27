@@ -19,7 +19,7 @@
 
 use super::diagnostics::is_actionable_gap_class;
 use super::state::AnalysisSnapshot;
-use crate::domain::{DiagnosticWitness, ExposureClass, Finding};
+use crate::domain::{DiagnosticWitness, ExposureClass, Finding, RelatedTest};
 use serde_json::Value;
 
 /// Upper bound on listed rows; the count stays exact.
@@ -37,8 +37,9 @@ pub(super) struct ResolvedFinding {
     /// The gap class the previous snapshot carried, such as
     /// `weakly_exposed`.
     pub(super) previous_class: &'static str,
-    /// The witness-selected related test the new snapshot names, when one
-    /// exists; never a proximity-only test.
+    /// The related test the two snapshots show is new for this finding
+    /// (#21624); never a proximity-only test, and never a test that was
+    /// already related while the gap was open.
     pub(super) test: Option<String>,
 }
 
@@ -74,7 +75,7 @@ pub(super) fn resolved_since(
                 line: after.probe.location.line,
                 expression: after.probe.expression.clone(),
                 previous_class: before.class.as_str(),
-                test: DiagnosticWitness::selected_related_test(after).map(|test| test.name.clone()),
+                test: closing_test_name(before, after),
             })
         })
         .collect::<Vec<_>>();
@@ -85,6 +86,73 @@ pub(super) fn resolved_since(
     rows
 }
 
+/// The test to name for a finding that moved to `exposed` (#21624).
+///
+/// The witness picker chooses a fix site, which for an exposed finding can be
+/// a test that was already related while the gap was open. Naming that test
+/// credits it with closing the gap. Only a new test is named: one with no
+/// row (same file and name) in `before`. Row contents are not compared,
+/// because producers derive some of them (`miss`, and for Python caller
+/// rows the oracle text and kind) from the finding's class, so they move on
+/// untouched tests when the class moves. A strengthened existing test is
+/// therefore not named; the row still reports the line.
+///
+/// A new test counts when it has a row the fix-site picker could choose
+/// (not proximity-only) that carries an oracle and records no miss. A name
+/// is given only when:
+/// - neither snapshot's row list is bounded below its matched total (a
+///   hidden row could make an old test look new); and
+/// - there is exactly one such new test; or
+/// - there are several and the witness-selected test is one of them.
+///
+/// Rows are static evidence, so a renamed test reads as new here. A doctest
+/// is matched without the line its name carries (see [`line_free_name`]).
+fn closing_test_name(before: &Finding, after: &Finding) -> Option<String> {
+    let bounded = |finding: &Finding| {
+        finding
+            .related_tests_matched_total
+            .is_some_and(|total| total > finding.related_tests.len())
+    };
+    if bounded(before) || bounded(after) {
+        return None;
+    }
+    let same_test = |left: &RelatedTest, right: &RelatedTest| {
+        left.file == right.file && line_free_name(&left.name) == line_free_name(&right.name)
+    };
+    let is_new = |test: &RelatedTest| !before.related_tests.iter().any(|row| same_test(row, test));
+    let mut added: Vec<&RelatedTest> = Vec::new();
+    for test in after.oracle_related_tests().filter(|test| {
+        DiagnosticWitness::may_be_fix_site(test)
+            && test.oracle.is_some()
+            && test.miss.is_none()
+            && is_new(test)
+    }) {
+        if !added.iter().any(|known| same_test(known, test)) {
+            added.push(test);
+        }
+    }
+    if let [only] = added.as_slice() {
+        return Some(only.name.clone());
+    }
+    let selected = DiagnosticWitness::selected_related_test(after)?;
+    added
+        .iter()
+        .any(|test| same_test(test, selected))
+        .then(|| selected.name.clone())
+}
+
+/// A test name without the trailing ` (line N)` a doctest name carries
+/// (`src/lib.rs - price (line 12)`). That line moves when text is added
+/// above the example, which must not make the doctest read as a new test.
+/// Two examples on one item then share a name, so a second example added to
+/// an item that already had one is not named.
+fn line_free_name(name: &str) -> &str {
+    name.strip_suffix(')')
+        .and_then(|rest| rest.rsplit_once(" (line "))
+        .filter(|(_, line)| !line.is_empty() && line.bytes().all(|byte| byte.is_ascii_digit()))
+        .map_or(name, |(head, _)| head)
+}
+
 fn was_open_gap(finding: &Finding) -> bool {
     finding.is_candidate_actionable() && is_actionable_gap_class(&finding.class)
 }
@@ -93,12 +161,15 @@ fn is_now_exposed(finding: &Finding) -> bool {
     finding.is_candidate_actionable() && matches!(finding.class, ExposureClass::Exposed)
 }
 
-/// The human line for one row, in static vocabulary.
+/// The human line for one row, in static vocabulary. A named test is stated
+/// as what the snapshots show, a new related test, not as the test that
+/// closed the gap: when one save both strengthens an existing test and adds
+/// another, the rows cannot tell which did it (#21624).
 pub(super) fn resolved_row_text(row: &ResolvedFinding) -> String {
     let by = row
         .test
         .as_deref()
-        .map(|test| format!(" (`{test}`)"))
+        .map(|test| format!(" (new related test: `{test}`)"))
         .unwrap_or_default();
     format!(
         "{}:{}: now exposed: a test appears to observe the changed behavior{by}",

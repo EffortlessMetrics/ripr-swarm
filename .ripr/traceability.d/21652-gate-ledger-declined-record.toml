@@ -1,0 +1,7 @@
+# A guidance finding whose ledger record the gate does not judge is judged from the guidance (#21652).
+# The test is the one #21215 registered; this fragment records the second claim it pins.
+[[extend]]
+id = "RIPR-SPEC-0014"
+tests = [
+  "crates/ripr/tests/check_guidance_parity.rs::guidance_findings_missing_from_the_gap_ledger_never_read_pass",
+]
