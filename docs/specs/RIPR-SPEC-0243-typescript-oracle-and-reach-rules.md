@@ -1407,6 +1407,7 @@ and `typescript/assert_strict_equality.rs`.
   callback. The value is followed into a mock or into the parameter of a
   function the test wrote, and on into the names it is stored under. The
   reading stays as it was when the test uses a name that is not accounted for,
+  when the old file does not have exactly one function of that name and kind,
   when the function returns or uses the parameter in another way, when the
   callback writes into an object it was handed, or when another method of a
   handed object could read what this one kept. Two calls that both reach

@@ -39,7 +39,8 @@ impl OldFile {
     }
 
     /// `removed`: the words on the removed lines of the whole diff, to notice
-    /// a function that comes from another file.
+    /// a function that comes from another file. The diff keeps no lines of a
+    /// deleted file.
     pub(crate) fn owner(&self, new: &TypeScriptOwner, removed: &BTreeSet<String>) -> OldOwner {
         let mut same = self.owners.iter().filter(|old| is_same(old, new));
         match (same.next(), same.next()) {
