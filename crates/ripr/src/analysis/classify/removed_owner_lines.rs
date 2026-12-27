@@ -58,11 +58,12 @@ pub(in crate::analysis) fn one_line_tail_change(
     let old_tail = one_line_text(&old_tail_after_inert_lines(&texts, &owner.body)?)?;
     let indent_end = new_line.text.len() - new_line.text.trim_start().len();
     // The other removed lines leave the old file, so the old tail and every
-    // removed line after it move up. Readers rebuild the old file from these
+    // removed line below it move up. Readers rebuild the old file from these
     // numbers.
     let dropped = removed.len() - 1;
+    let old_end = last.line;
     let old_line = ChangedLine {
-        line: last.line.checked_sub(dropped)?,
+        line: old_end.checked_sub(dropped)?,
         text: format!("{}{old_tail}", new_line.text.get(..indent_end)?),
         new_side_line: new_line.new_side_line,
     };
@@ -70,7 +71,7 @@ pub(in crate::analysis) fn one_line_tail_change(
     let at = one_line.removed_lines.iter().position(&inside)?;
     one_line.removed_lines.retain(|line| !inside(line));
     for line in &mut one_line.removed_lines {
-        if line.line > last.line {
+        if line.line > old_end {
             line.line -= dropped;
         }
     }
