@@ -907,7 +907,7 @@ fn base_expression(text: &str) -> &str {
 fn assignment_follows(after: &str) -> bool {
     let after = after.trim_start();
     let compound = [
-        "+=", "-=", "*=", "/=", "%=", "||=", "&&=", "??=", "<<=", ">>=", "&=", "|=", "^=",
+        "+=", "-=", "*=", "/=", "%=", "**=", "||=", "&&=", "??=", "<<=", ">>=", "&=", "|=", "^=",
     ];
     (after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>"))
         || compound.iter().any(|op| after.starts_with(op))
@@ -930,6 +930,15 @@ pub(crate) fn same_file_class_prototype_may_be_mutated(source: &str, class_name:
         return true;
     }
     let mut named = Vec::new();
+    if class_prototype_deleted(
+        source,
+        class_name,
+        &aliases,
+        &bound_constructors,
+        &mut named,
+    ) {
+        return true;
+    }
     let dynamic =
         class_prototype_passed_to_call(
             source,
@@ -976,11 +985,7 @@ fn constructors_prototype_bound_to_class(
         if !assignment_follows(after) {
             continue;
         }
-        let base = base_expression(&source[..idx]);
-        let Some(owner) = base.strip_suffix(".prototype") else {
-            continue;
-        };
-        let owner = owner.trim();
+        let owner = base_expression(&source[..idx]).trim();
         if owner == class_name
             || owner.is_empty()
             || !owner
@@ -1146,7 +1151,11 @@ fn bounded_class_prototype(expr: &str, class_name: &str) -> bool {
 fn class_prototype_self_assigned(source: &str, class_name: &str, aliases: &[String]) -> bool {
     let key = format!("{class_name}.prototype");
     source.match_indices(&key).any(|(idx, _)| {
-        if !bounded_name_before(source, idx, class_name) {
+        if source[..idx]
+            .chars()
+            .next_back()
+            .is_some_and(|ch| is_javascript_identifier_char(ch) || ch == '.')
+        {
             return false;
         }
         let rest = &source[idx + key.len()..];
@@ -1171,15 +1180,6 @@ fn class_prototype_self_assigned(source: &str, class_name: &str, aliases: &[Stri
                 && assignment_follows(&source[idx + bind.len()..])
         })
     })
-}
-
-fn bounded_name_before(source: &str, at: usize, name: &str) -> bool {
-    at >= name.len()
-        && &source[at - name.len()..at] == name
-        && source[..at - name.len()]
-            .chars()
-            .next_back()
-            .is_none_or(|ch| !is_javascript_identifier_char(ch) && ch != '.')
 }
 
 fn class_prototype_destructured(source: &str, class_name: &str) -> bool {
@@ -1329,12 +1329,72 @@ fn class_prototype_passed_to_call(
         if !refers_to_class_prototype_object(first, class_name, aliases, bound_constructors) {
             continue;
         }
-        match string_literal(next_argument(&args[first.len() + 1..])) {
+        let rest = args.get(first.len()..).unwrap_or("").trim_start();
+        let rest = rest.strip_prefix(',').unwrap_or(rest).trim_start();
+        match string_literal(next_argument(rest)) {
             Some(member) => named.push(member.to_string()),
             None => dynamic = true,
         }
     }
     dynamic
+}
+
+fn class_prototype_deleted(
+    source: &str,
+    class_name: &str,
+    aliases: &[String],
+    bound_constructors: &[String],
+    named: &mut Vec<String>,
+) -> bool {
+    for (idx, _) in source.match_indices("delete") {
+        let before = source[..idx].trim_end();
+        if before
+            .chars()
+            .next_back()
+            .is_some_and(|ch| is_javascript_identifier_char(ch) || ch == '.')
+        {
+            continue;
+        }
+        let after = source[idx + "delete".len()..].trim_start();
+        let end = after.find([';', '\n']).unwrap_or(after.len());
+        let expr = after[..end].trim();
+        if expr.is_empty() {
+            continue;
+        }
+        if refers_to_class_prototype_object(expr, class_name, aliases, bound_constructors) {
+            return true;
+        }
+        for (dot, _) in expr.match_indices('.') {
+            let rest = &expr[dot + 1..];
+            let name_len: usize = rest
+                .chars()
+                .take_while(|ch| is_javascript_identifier_char(*ch))
+                .map(char::len_utf8)
+                .sum();
+            if name_len == 0 {
+                continue;
+            }
+            let base = base_expression(&expr[..dot]);
+            if refers_to_class_prototype_base(base, class_name, aliases, bound_constructors) {
+                named.push(rest[..name_len].to_string());
+                return true;
+            }
+        }
+        for (open, _) in expr.match_indices('[') {
+            let Some(close) = expr[open + 1..].find(']') else {
+                continue;
+            };
+            let key = &expr[open + 1..open + 1 + close];
+            let base = base_expression(&expr[..open]);
+            if refers_to_class_prototype_base(base, class_name, aliases, bound_constructors) {
+                if let Some(member) = string_literal(key) {
+                    named.push(member.to_string());
+                }
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn class_prototype_escapes(
