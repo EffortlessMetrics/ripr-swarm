@@ -259,6 +259,13 @@ fn a_let_bound_guard_is_read_as_its_literal() -> Result<(), String> {
                 "flag || price >= 100",
                 "let on = true;\n    let flag = on;\n    assert_eq!(app::cut(100, flag), 1);",
             ),
+            // Text outside ASCII in a comment or a string is not code.
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "let flag = true; // caf\u{e9}\n    assert_eq!(app::cut(100, flag), 1, \"caf\u{e9}\");",
+            ),
             (
                 IF_OWNER,
                 "flag || price > 100",
@@ -289,6 +296,20 @@ fn a_let_bound_guard_that_may_be_false_stays_exposed() -> Result<(), String> {
                 "flag || price > 100",
                 "flag || price >= 100",
                 "let flag = true;\n    let flag = !flag;\n    assert_eq!(app::cut(100, flag), 1);",
+            ),
+            // Rust also reads U+2028 as a blank, so this `let` shadows the first.
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "let flag = true;\n    let\u{2028}flag\u{2028}= false;\n    assert_eq!(app::cut(100, flag), 1);",
+            ),
+            // One name in Rust: U+00E9, and `e` followed by U+0301.
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "let \u{e9} = true;\n    let e\u{301} = false;\n    assert_eq!(app::cut(100, \u{e9}), 1);",
             ),
             (
                 IF_OWNER,

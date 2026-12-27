@@ -1216,6 +1216,8 @@ below. Then:
   function may use the name only as arguments of that one call. Neither its
   body nor the owner's may spell `fn`, `mod`, `impl`, `trait`, `const`,
   `static` or `use`, because an item or an import there may shadow the name.
+  Outside comments and strings neither body may hold a non-ASCII character,
+  because Rust can read two spellings of such a name as one.
   The rule runs only on a complete workspace index, and an
   indexed file that spells `include`, carries a `path` attribute, declares
   a `mod` whose file is not indexed beside it, or defines a macro beside a
@@ -1245,7 +1247,7 @@ below. Then:
   The joiner and the compared operands must be the same on both versions, and
   the line must be the owner's only change, because another edit may have
   moved what the guard means. The owner's body may spell none of the item
-  or import keywords listed above. A call that gets a different result, or
+  or import keywords listed above, nor a non-ASCII character. A call that gets a different result, or
   that the rule cannot read, leaves the reading as it was;
 - other compound shapes, such as `&&` mixed with `||`, two comparisons, and
   an edit that swaps `&&` for `||`, retain their existing reading.

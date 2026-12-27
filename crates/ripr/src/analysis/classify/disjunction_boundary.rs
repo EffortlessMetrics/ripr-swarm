@@ -516,17 +516,22 @@ fn let_bound_arguments(
 /// Whether a function's body spells the keyword of an item or an import. An
 /// item has its own scope, and either can shadow a local or a parameter; a
 /// glob import does so without spelling the name.
+///
+/// Code outside ASCII counts too: Rust reads two spellings of an accented
+/// letter as one name, and some of its blanks are not ASCII, so a comparison of
+/// the text can miss a later `let` of the same name.
 fn holds_other_names(function: &str) -> bool {
     let masked = crate::analysis::extract::mask_comments_and_strings(function);
     let Some((_signature, body)) = masked.split_once('{') else {
         return true;
     };
-    body.split(|ch: char| !is_word(ch)).any(|word| {
-        matches!(
-            word,
-            "fn" | "mod" | "impl" | "trait" | "const" | "static" | "use"
-        )
-    })
+    !body.is_ascii()
+        || body.split(|ch: char| !is_word(ch)).any(|word| {
+            matches!(
+                word,
+                "fn" | "mod" | "impl" | "trait" | "const" | "static" | "use"
+            )
+        })
 }
 
 /// One whole `use` statement on its line (`use app::{cut, other};`), with
