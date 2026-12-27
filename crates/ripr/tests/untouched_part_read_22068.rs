@@ -549,6 +549,30 @@ fn lists() {
     Ok(())
 }
 
+/// Another spelling of a parameter, and a `Some` that is not the standard one.
+#[test]
+fn a_part_fed_under_an_unusual_name_keeps_the_credit() -> Result<(), String> {
+    let grown = "assert_eq!(Shape::new(5, 2).grown().height, 10);";
+    all_read(
+        true,
+        &[
+            (
+                shape(CONSTRUCTOR)
+                    .replace("Self { width, height }", "Self { width, height: r#width }"),
+                grown,
+            ),
+            (
+                format!(
+                    "{}\n#[allow(non_snake_case)]\npub fn Some(shape: Shape) -> Shape {{\n    Shape {{ width: shape.width, height: shape.width }}\n}}\n",
+                    shape(CONSTRUCTOR)
+                        .replace("Self { width, height }", "Some(Self { width, height })")
+                ),
+                grown,
+            ),
+        ],
+    )
+}
+
 /// A closure or an import hides the free function of its name and mixes the
 /// inputs.
 #[test]
@@ -710,6 +734,14 @@ fn a_changed_part_that_may_panic_or_write_keeps_the_credit() -> Result<(), Strin
             (
                 shape(CONSTRUCTOR).replace("i64", "u32"),
                 "assert_eq!(Shape::new(-1i32 as u32 / 2, 2).grown().height, 2);",
+            ),
+            // A constant that is not written as one.
+            (
+                format!(
+                    "{}\n#[allow(non_upper_case_globals)]\npub const large_width: u32 = 2_000_000_000;\n",
+                    shape(CONSTRUCTOR).replace("i64", "u32")
+                ),
+                "assert_eq!(Shape::new(large_width, 2).grown().height, 2);",
             ),
             // `3 - 4` of an unsigned type.
             (

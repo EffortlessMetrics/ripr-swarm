@@ -122,7 +122,11 @@ pub(in crate::analysis) struct PartReadWorkspace {
     /// Code may run that no indexed line shows, or a value may act on drop or
     /// stand for another.
     runs_unseen: bool,
-    /// `+` or `*` may panic on everyday inputs or run a workspace operator.
+    /// Two spellings of one name (`width`, `r#width`), or a `Some` or `Ok` that
+    /// is not the standard one.
+    has_unusual_names: bool,
+    /// `+` or `*` may panic on everyday inputs or run a workspace operator, or
+    /// a constant is not written as one.
     has_small_numbers_or_operators: bool,
     /// The files that declare a type of this name or import any item under it,
     /// one entry for each time.
@@ -140,6 +144,7 @@ impl PartReadWorkspace {
     fn read(index: &RustIndex) -> Self {
         let mut found = Self {
             runs_unseen: mounts_path_module(index),
+            has_unusual_names: false,
             has_small_numbers_or_operators: false,
             declared: BTreeMap::new(),
         };
@@ -175,7 +180,11 @@ impl PartReadWorkspace {
                         | "Mul"
                 )
             });
+            found.has_unusual_names |= has_raw_identifier(&code);
+            found.has_small_numbers_or_operators |= has_lowercase_constant(&code);
             for pair in spelled.windows(2) {
+                found.has_unusual_names |=
+                    matches!(pair[0], "fn" | "struct" | "as") && is_wrapper(pair[1]);
                 if matches!(pair[0], "struct" | "enum" | "union" | "type" | "as") {
                     found
                         .declared
@@ -300,6 +309,7 @@ impl<'a> ReturnedParts<'a> {
             self.owner.item.container,
             FunctionContainer::Free | FunctionContainer::Inherent { .. }
         ) || PartReadWorkspace::of(self.index).runs_unseen
+            || PartReadWorkspace::of(self.index).has_unusual_names
             || tests_may_reach_owner_unread(related.iter().copied(), &self.owner.name, self.index)
             || self
                 .type_name
@@ -760,6 +770,29 @@ fn hands_on_value(index: &RustIndex, method: &str) -> bool {
 fn words(text: &str) -> impl Iterator<Item = &str> {
     text.split(|letter: char| !letter.is_alphanumeric() && letter != '_')
         .filter(|word| !word.is_empty())
+}
+
+/// Whether `code` spells a name as `r#name`.
+fn has_raw_identifier(code: &str) -> bool {
+    code.split("r#")
+        .skip(1)
+        .any(|rest| rest.starts_with(|first: char| first.is_alphabetic() || first == '_'))
+}
+
+/// Whether `code` declares `const limit: ..` or `static limit: ..`.
+fn has_lowercase_constant(code: &str) -> bool {
+    ["const ", "static "].iter().any(|keyword| {
+        code.split(keyword).skip(1).any(|rest| {
+            let rest = rest.trim_start();
+            let rest = rest.strip_prefix("mut ").unwrap_or(rest).trim_start();
+            words(rest).next().is_some_and(|name| {
+                name.contains(|letter: char| letter.is_lowercase())
+                    && rest
+                        .strip_prefix(name)
+                        .is_some_and(|after| after.trim_start().starts_with(':'))
+            })
+        })
+    })
 }
 
 /// How often `text` spells `word`, in comments and strings as well.
