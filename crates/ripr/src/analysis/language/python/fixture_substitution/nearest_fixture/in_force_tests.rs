@@ -7,11 +7,10 @@ fn fixture(class: Option<&str>, bound: &str, public: &str, stands: bool) -> Subs
     SubstitutionFixture {
         names: vec![bound.into(), public.into()],
         class: class.map(str::to_owned),
-        autouse: false,
-        patches: false,
         requests: vec![public.into()],
         skips: !stands,
         stands,
+        ..Default::default()
     }
 }
 
