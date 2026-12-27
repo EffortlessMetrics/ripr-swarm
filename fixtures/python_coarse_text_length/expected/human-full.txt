@@ -48,7 +48,7 @@ Evidence
   - related test tests/test_fees.py:13 test_length_fee uses strong exact value oracle: assert len(str(length_fee(3))) == 1; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
-  - A strong Python oracle reaches `length_fee`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_length_fee` (tests/test_fees.py:13); if it still passes, add an assertion that fails when the line is wrong
+  - A strong Python oracle reaches `length_fee`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_length_fee` (tests/test_fees.py:13); if it still passes, check that a test runs `length_fee`, and add an assertion that fails when the line is wrong
   - missing discriminator return value == <expected value>: changed Python returned-value at line 10 lacks a concrete repair discriminator
 
 Next step

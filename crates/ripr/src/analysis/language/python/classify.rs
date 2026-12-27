@@ -4524,11 +4524,13 @@ fn classify_change_for_owner_inner<'a>(
         && let Some(row) = unconfirmed_strong_row(&related, &related_candidates)
     {
         missing[0] = format!(
-            "A strong Python oracle reaches `{}`, but ripr cannot tell whether it would notice this change. Break the changed line and run `{}` ({}:{}); if it still passes, add an assertion that fails when the line is wrong.",
+            "A strong Python oracle reaches `{}`, but {}. Break the changed line and run `{}` ({}:{}); if it still passes, check that a test runs `{}`, and add an assertion that fails when the line is wrong.",
             owner.name,
+            crate::domain::PYTHON_UNCONFIRMED_ORACLE_MARKER,
             row.name,
             super::normalized_path(&row.file),
-            row.line
+            row.line,
+            owner.name
         );
     }
     evidence.extend(

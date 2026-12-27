@@ -30,13 +30,13 @@ Start here:
   Language status: preview
   Static exposure: weak (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
-  Why weak: a related test reaches this change but does not observe the exact changed value
+  Why weak: a related test reaches this change, but ripr could not tell whether it would notice it
   Gap ID (for scripts): gap:python:src/shop.py:fee:return_value:return_value:amount*3
   Changed behavior: return amount * 3
   Missing check (1 of 2): A strong Python oracle reaches `fee`, but ripr cannot tell whether it
     would notice this change. Break the changed line and run `test_local_aliased_mock`
-    (tests/test_aliased_mock.py:5); if it still passes, add an assertion that fails when the line is
-    wrong
+    (tests/test_aliased_mock.py:5); if it still passes, check that a test runs `fee`, and add an
+    assertion that fails when the line is wrong
   No discriminating test identified: the retained rows do not identify an observer (7 matched before the display limit).
   Suggested test file: tests/test_aliased_mock.py
   Suggested test: test_local_aliased_mock

@@ -23,7 +23,8 @@
 
 use crate::analysis::seams::SeamGripClass;
 use crate::domain::{
-    ExposureClass, Finding, PYTHON_HELPER_ONLY_REACH_MARKER, StageState, is_untied_strong_oracle,
+    ExposureClass, Finding, PYTHON_HELPER_ONLY_REACH_MARKER, PYTHON_UNCONFIRMED_ORACLE_MARKER,
+    StageState, is_untied_strong_oracle,
 };
 
 /// The canonical sentence for the shared missing-discriminator state.
@@ -45,14 +46,20 @@ pub(crate) const EXISTING_CHECK_UNREAD_SENTENCE: &str =
 pub(crate) const CHECK_EXISTING_TESTS_FIRST: &str =
     "check by hand whether a test observes this change, and add one only if none does";
 
-/// Whether a `weakly_exposed` TypeScript finding is weak because ripr could
+/// Whether a `weakly_exposed` TypeScript or Python finding is weak because ripr could
 /// not follow an existing check, not because it read the check as too weak:
 /// a strong oracle it could not tie to the changed line, or an assertion whose
-/// expected value it could not resolve. Wording only: the class, counts and
+/// expected value it could not resolve, or a Python assertion it could not
+/// confirm (#22151). Wording only: the class, counts and
 /// repair readiness never read this.
 pub(crate) fn existing_check_unread(finding: &Finding) -> bool {
     finding.class == ExposureClass::WeaklyExposed
-        && (is_untied_strong_oracle(finding) || unresolved_expected_value_site(finding).is_some())
+        && (is_untied_strong_oracle(finding)
+            || unresolved_expected_value_site(finding).is_some()
+            || finding
+                .missing
+                .iter()
+                .any(|line| line.contains(PYTHON_UNCONFIRMED_ORACLE_MARKER)))
 }
 
 /// The `file:line` of the assertion whose expected value ripr could not

@@ -50,7 +50,7 @@ Evidence
   - source function argument value n == 5 at line 5
 
 Weakness
-  - A strong Python oracle reaches `tier`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_tier` (tests/test_lib.py:4); if it still passes, add an assertion that fails when the line is wrong
+  - A strong Python oracle reaches `tier`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_tier` (tests/test_lib.py:4); if it still passes, check that a test runs `tier`, and add an assertion that fails when the line is wrong
   - missing discriminator n == 5: changed Python equality-boundary at line 2 lacks a concrete repair discriminator
 
 Next step

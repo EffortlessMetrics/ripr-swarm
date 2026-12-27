@@ -30,13 +30,13 @@ Start here:
   Language status: preview
   Static exposure: weak (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
-  Why weak: a related test reaches this change but does not observe the exact changed value
+  Why weak: a related test reaches this change, but ripr could not tell whether it would notice it
   Gap ID (for scripts): gap:python:src/version.py:Version.bump_pre:return_value:return_value:version_self.patch_2
   Changed behavior: return Version(self.patch, "2")
   Missing check (1 of 2): A strong Python oracle reaches `bump_pre`, but ripr cannot tell whether it
     would notice this change. Break the changed line and run `test_bump_pre_after_swap`
-    (tests/test_version.py:8); if it still passes, add an assertion that fails when the line is
-    wrong
+    (tests/test_version.py:8); if it still passes, check that a test runs `bump_pre`, and add an
+    assertion that fails when the line is wrong
   Related test: tests/test_version.py:8 test_bump_pre_after_swap (ripr could not confirm that this assertion observes the changed behavior)
   Next step — Python preview: ripr cannot tie the related test's call to the changed class; add a
     test that calls `Version.bump_pre` on its own class with an exact return-value assertion for the

@@ -30,12 +30,13 @@ Start here:
   Language status: preview
   Static exposure: weak (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
-  Why weak: a related test reaches this change but does not observe the exact changed value
+  Why weak: a related test reaches this change, but ripr could not tell whether it would notice it
   Gap ID (for scripts): gap:python:src/rx.py:Regex.__init__:predicate_boundary:predicate:self._label_str=flags=-str_flags_if_flags_else
   Changed behavior: self._label: str = "flags=" - str(flags) if flags else ""
   Missing check: A strong Python oracle reaches `__init__`, but ripr cannot tell whether it would
     notice this change. Break the changed line and run `test_regex` (tests/test_rx.py:4); if it
-    still passes, add an assertion that fails when the line is wrong
+    still passes, check that a test runs `__init__`, and add an assertion that fails when the line
+    is wrong
   Related test: tests/test_rx.py:4 test_regex (ripr could not confirm that this assertion observes the changed behavior)
   Suggested test file: tests/test_rx.py
   Suggested test: test_regex

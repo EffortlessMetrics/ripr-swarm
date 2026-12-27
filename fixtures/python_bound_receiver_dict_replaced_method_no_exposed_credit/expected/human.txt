@@ -30,12 +30,13 @@ Start here:
   Language status: preview
   Static exposure: weak (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
-  Why weak: a related test reaches this change but does not observe the exact changed value
+  Why weak: a related test reaches this change, but ripr could not tell whether it would notice it
   Gap ID (for scripts): gap:python:app/counter.py:Counter.bump:return_value:return_value:by+2
   Changed behavior: return by + 2
   Missing check (1 of 2): A strong Python oracle reaches `bump`, but ripr cannot tell whether it
     would notice this change. Break the changed line and run `test_bump` (tests/test_counter.py:4);
-    if it still passes, add an assertion that fails when the line is wrong
+    if it still passes, check that a test runs `bump`, and add an assertion that fails when the line
+    is wrong
   No discriminating test identified: the retained rows do not identify an observer (2 matched before the display limit).
   Next step — Python preview: ripr cannot tie the related test's call to the changed class; add a
     test that calls `Counter.bump` on its own class with an exact return-value assertion for the

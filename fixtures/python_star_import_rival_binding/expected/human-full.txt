@@ -51,7 +51,7 @@ Evidence
   - source function argument value n = 11 at line 6
 
 Weakness
-  - A strong Python oracle reaches `limit`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_limit` (tests/test_core.py:4); if it still passes, add an assertion that fails when the line is wrong
+  - A strong Python oracle reaches `limit`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_limit` (tests/test_core.py:4); if it still passes, check that a test runs `limit`, and add an assertion that fails when the line is wrong
   - missing discriminator n == 10: changed Python equality-boundary at line 2 lacks a concrete repair discriminator
 
 Next step

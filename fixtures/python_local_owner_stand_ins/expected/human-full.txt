@@ -53,7 +53,7 @@ Evidence
   - related tests (showing 5 of 7; more in --format json)
 
 Weakness
-  - A strong Python oracle reaches `fee`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_local_aliased_mock` (tests/test_aliased_mock.py:5); if it still passes, add an assertion that fails when the line is wrong
+  - A strong Python oracle reaches `fee`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_local_aliased_mock` (tests/test_aliased_mock.py:5); if it still passes, check that a test runs `fee`, and add an assertion that fails when the line is wrong
   - missing discriminator return value == <expected value>: changed Python returned-value at line 2 lacks a concrete repair discriminator
 
 Next step

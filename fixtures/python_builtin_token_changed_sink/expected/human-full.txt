@@ -48,7 +48,7 @@ Evidence
   - related test tests/test_rx.py:4 test_regex uses strong exact value oracle: assert Regex(str("foo")).validate("afoot") == "afoot"; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
-  - A strong Python oracle reaches `__init__`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_regex` (tests/test_rx.py:4); if it still passes, add an assertion that fails when the line is wrong
+  - A strong Python oracle reaches `__init__`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_regex` (tests/test_rx.py:4); if it still passes, check that a test runs `__init__`, and add an assertion that fails when the line is wrong
 
 Repair placement
   suggested file: tests/test_rx.py

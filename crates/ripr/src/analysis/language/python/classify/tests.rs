@@ -2991,9 +2991,13 @@ fn an_unconfirmed_strong_assertion_is_not_called_blind() -> Result<(), String> {
     assert_eq!(
         unconfirmed.missing,
         vec![
-            "A strong Python oracle reaches `pair`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_pair` (tests/test_subject.py:3); if it still passes, add an assertion that fails when the line is wrong.".to_string()
+            "A strong Python oracle reaches `pair`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_pair` (tests/test_subject.py:3); if it still passes, check that a test runs `pair`, and add an assertion that fails when the line is wrong.".to_string()
         ]
     );
+
+    assert!(crate::output::gap_vocabulary::existing_check_unread(
+        &unconfirmed
+    ));
 
     let elsewhere = classify(
         "from src.subject import pair\n\ndef test_pair():\n    pair(2)\n    total = 1 + 1\n    assert total == 2\n",
@@ -3005,6 +3009,9 @@ fn an_unconfirmed_strong_assertion_is_not_called_blind() -> Result<(), String> {
         "{:?}",
         elsewhere.missing
     );
+    assert!(!crate::output::gap_vocabulary::existing_check_unread(
+        &elsewhere
+    ));
     Ok(())
 }
 
