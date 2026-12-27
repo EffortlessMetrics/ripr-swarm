@@ -105,6 +105,7 @@ fn snapshot_with_selection(selection: Option<DiagnosticDeliverySelection>) -> An
         untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     }
 }
 
