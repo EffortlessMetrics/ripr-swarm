@@ -667,6 +667,11 @@ fn no_start_when_a_name_meant_something_else_before() -> Result<(), String> {
         )
     };
     let legacy = guarded(NEW);
+    let named = |name: &str| {
+        format!(
+            "import {{ area as legacy }} from \"./legacy\";\nimport {{ area as strict }} from \"./area\";\n\nexport const area = {name};\n"
+        )
+    };
     for (label, case) in [
         (
             "the old class is a project class",
@@ -701,6 +706,28 @@ fn no_start_when_a_name_meant_something_else_before() -> Result<(), String> {
                     ("src/legacy.ts", legacy.as_str()),
                 ],
                 head_extra: &[("src/index.ts", "export * from \"./area\";\n")],
+                ..Case::default()
+            },
+        ),
+        (
+            "the index file named another function",
+            Case {
+                extra: &[
+                    ("src/index.ts", named("legacy").as_str()),
+                    ("src/legacy.ts", legacy.as_str()),
+                ],
+                head_extra: &[("src/index.ts", named("strict").as_str())],
+                ..Case::default()
+            },
+        ),
+        (
+            "a comment inside the export",
+            Case {
+                extra: &[
+                    ("src/index.ts", "export /* all */ * from \"./legacy\";\n"),
+                    ("src/legacy.ts", legacy.as_str()),
+                ],
+                head_extra: &[("src/index.ts", "export /* all */ * from \"./area\";\n")],
                 ..Case::default()
             },
         ),

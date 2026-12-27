@@ -252,8 +252,12 @@ that ineligibility and remains the sole packet-readiness authority.
     at least one is the latter, and each of those makes a call that certainly
     runs the changed `throw`;
   - neither file binds a name that hides either built-in class, and no removed
-    line of the owner's file, nor a changed module that may hand on the owner,
-    suggests that the owner's name or a class meant something else before;
+    line of the owner's file suggests that the owner's name or a class meant
+    something else before;
+  - where a test reaches the owner through another module, every other changed
+    module exports only functions, classes and literals written there, or
+    takes in nothing: `export const area = strict` may have been another
+    function before;
   - a second assertion fits after the check in each of those tests: its file
     does not count assertions (`expect.assertions`), the test holds no
     `return`, and a rejection check is awaited where it stands.

@@ -211,28 +211,85 @@ fn only_used(text: &str, name: &str) -> bool {
     })
 }
 
-/// Whether the change also edits a module that may hand on `owner`: the tests
-/// may have reached another function of that name before. A module that only
-/// calls the owner and exports its own functions hands on nothing.
+/// Whether the change also edits a module that may hand on the owner: the
+/// tests may have reached another function through it before.
 pub(super) fn re_export_changed(
-    owner: &str,
     owner_file: &Path,
     changed: &[PathBuf],
     sources: &HashMap<PathBuf, String>,
 ) -> bool {
     changed.iter().any(|path| {
         path != owner_file
-            && sources.get(path).is_some_and(|source| {
-                let words = source.split_whitespace().collect::<Vec<_>>().join(" ");
-                let has = |form: &str| words.contains(form);
-                has("export *")
-                    || has("export*")
-                    || (["export {", "export{", "export default", "exports"]
-                        .into_iter()
-                        .any(has)
-                        && source.contains(owner))
-            })
+            && sources
+                .get(path)
+                .is_some_and(|source| !exports_only_its_own(path, source))
     })
+}
+
+/// Whether the module takes in nothing, or every value it exports is a
+/// function, a class or a literal that is written there. A function under
+/// another name (`export const area = strict`) is not.
+fn exports_only_its_own(file: &Path, source: &str) -> bool {
+    if source.contains("exports") {
+        return false;
+    }
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, source, source_type_for(file)).parse();
+    if parsed.panicked || !parsed.errors.is_empty() {
+        return false;
+    }
+    // `import`, `import()`, `require()` and `export ... from`.
+    let takes_in = ["import", "require", "from"]
+        .iter()
+        .any(|word| source.contains(word));
+    !takes_in
+        || parsed.program.body.iter().all(|statement| match statement {
+            Statement::ExportNamedDeclaration(export) => {
+                export.export_kind.is_type()
+                    || (export.specifiers.is_empty()
+                        && export.declaration.as_ref().is_none_or(declares_its_own))
+            }
+            Statement::ExportDefaultDeclaration(export) => matches!(
+                export.declaration,
+                ExportDefaultDeclarationKind::FunctionDeclaration(_)
+                    | ExportDefaultDeclarationKind::ClassDeclaration(_)
+                    | ExportDefaultDeclarationKind::TSInterfaceDeclaration(_)
+            ),
+            Statement::ExportAllDeclaration(_)
+            | Statement::TSExportAssignment(_)
+            | Statement::TSNamespaceExportDeclaration(_) => false,
+            _ => true,
+        })
+}
+
+fn declares_its_own(declaration: &Declaration<'_>) -> bool {
+    match declaration {
+        Declaration::FunctionDeclaration(_)
+        | Declaration::ClassDeclaration(_)
+        | Declaration::TSTypeAliasDeclaration(_)
+        | Declaration::TSInterfaceDeclaration(_)
+        | Declaration::TSEnumDeclaration(_) => true,
+        Declaration::VariableDeclaration(variables) => {
+            variables.kind.is_const()
+                && variables.declarations.iter().all(|declarator| {
+                    matches!(
+                        declarator
+                            .init
+                            .as_ref()
+                            .map(Expression::get_inner_expression),
+                        Some(
+                            Expression::ArrowFunctionExpression(_)
+                                | Expression::FunctionExpression(_)
+                                | Expression::StringLiteral(_)
+                                | Expression::NumericLiteral(_)
+                                | Expression::BooleanLiteral(_)
+                                | Expression::TemplateLiteral(_)
+                        )
+                    )
+                })
+        }
+        _ => false,
+    }
 }
 
 /// The arguments of the one `owner(...)` call that `observed` makes, alone or

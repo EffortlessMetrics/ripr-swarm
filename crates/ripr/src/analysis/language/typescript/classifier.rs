@@ -14787,12 +14787,7 @@ fn classify_resolved_owner_once(
         && let Some(owner_source) = sources.get(file)
         && !related_candidates.iter().any(|candidate| {
             candidate.relation == TypeScriptRelationKind::ReExportChainFollowed
-                && super::throw_reach::re_export_changed(
-                    &owner.name,
-                    file,
-                    &context.changed_paths,
-                    sources,
-                )
+                && super::throw_reach::re_export_changed(file, &context.changed_paths, sources)
         })
         && message_checks_run_throw(
             related_candidates,
