@@ -2,56 +2,111 @@
 //!
 //! [`super::wrapper`] takes the owner's declared `Option<..>` / `Result<..>`
 //! for the standard type once no workspace item declares the name and the
-//! owner's file imports nothing else under it. A macro can do either without
-//! spelling it where those scans look:
+//! owner's file imports nothing else under it. A macro call can do either
+//! without spelling it where those scans look:
 //!
 //! ```text
 //! macro_rules! mk { ($n:ident) => { pub struct $n<T>(pub T); /* .. */ }; }
 //! mk!(Option);
 //! ```
 //!
-//! The declared name arrives as a token of the call. The same holds for a
-//! macro whose expansion is `use other::Maybe as $n;`, and for a wrapper
-//! macro that names the type only inside its own definition.
+//! Where the name is spelled does not settle it: the call may reach `mk!`
+//! through a wrapper, a rename, a macro handed over by name, a generated
+//! macro or an included file. So each module-level macro call of the owner's
+//! file is judged by what its definitions can write, and the unwrapped pin
+//! is withheld unless every such call is shown to write no item of the name:
 //!
-//! This reading only refuses. The owner's file is read, as the import check
-//! beside it reads that file: a module-level macro call there withholds the
-//! unwrapped pin when its arguments hold the name as a token, or when it
-//! calls a workspace `macro_rules!` whose definition holds the name (directly
-//! or through another workspace macro it calls). A macro call that never
-//! meets the name keeps the pin, and so does one inside a function body or
-//! an `impl`: an item written there is not in the owner's module.
+//! - A call of workspace `macro_rules!` definitions (every definition of the
+//!   called name, or of the name a `use` of the file renames) keeps the pin
+//!   when each definition holds no `use` or `extern crate`, calls nothing but
+//!   the listed standard macros that expand to an expression, and, if the
+//!   call hands over the name or an item keyword, declares nothing from a
+//!   metavariable (`struct $n`).
+//! - A call of a macro the workspace does not define (another crate's)
+//!   keeps the pin unless it is `include!`, is handed the name or an item
+//!   keyword, or the workspace has a macro that defines macros.
+//! - Arguments that hold another macro call withhold either way.
 //!
-//! Not read: a macro defined outside the workspace that declares the name
-//! without being handed it, an attribute or derive macro, and a macro call in
-//! the file of a parent module reached by `use super::*;`.
+//! A literal `struct Option` inside a definition is already counted by the
+//! workspace type-name table. A macro call inside a function body or an
+//! `impl` writes no item of the owner's module and is not read.
+//!
+//! Not read: a macro of another crate that declares the name without being
+//! handed it, an attribute or derive macro, and a macro call in the file of
+//! a parent module reached by `use super::*;`.
 
 use super::super::super::super::rust_index::RustIndex;
-use super::super::whole_word_offsets;
-use crate::analysis::extract::mask_comments_and_strings;
-use ra_ap_syntax::{AstNode, SyntaxKind, ast};
-use std::collections::{BTreeMap, BTreeSet};
+use super::super::super::reveal::flattened_use_paths;
+use ra_ap_syntax::ast::HasName;
+use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, T, ast};
+use std::collections::BTreeMap;
 
-/// The standard names [`super::wrapper`] reads, in table order.
-const NAMES: [&str; 2] = ["Option", "Result"];
+/// Standard macros that expand to an expression or to nothing, so a call of
+/// one writes no item. Each counts only while the workspace defines no
+/// `macro_rules!` of its name.
+const EXPRESSION_MACROS: [&str; 30] = [
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "cfg",
+    "column",
+    "compile_error",
+    "concat",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "env",
+    "eprint",
+    "eprintln",
+    "file",
+    "format",
+    "format_args",
+    "line",
+    "matches",
+    "module_path",
+    "option_env",
+    "panic",
+    "print",
+    "println",
+    "stringify",
+    "todo",
+    "unimplemented",
+    "unreachable",
+    "vec",
+    "write",
+    "writeln",
+];
 
-/// Per standard name, the workspace `macro_rules!` names whose definition
-/// holds it. Built once per index.
-type NamingMacros = [BTreeSet<String>; 2];
+/// What one `macro_rules!` definition can write: whether it holds a `use`,
+/// an `extern crate` or a call that cannot be named; the macros it calls;
+/// and whether it declares a type from a metavariable.
+type Definition = (bool, Vec<String>, bool);
 
-/// Whether a module-level macro call of `source` (the owner's file) may
-/// declare or import `std_type` in a module of that file.
-pub(super) fn module_macro_may_bind(source: &str, std_type: &str, index: &RustIndex) -> bool {
-    // Every macro call has a `!`; most files that reach here have none at
-    // module level, and the parse is the costly part.
+/// Every workspace `macro_rules!` definition by name, and whether some macro
+/// of the workspace may define macros this table does not list.
+type Definitions = (BTreeMap<String, Vec<Definition>>, bool);
+
+/// Whether a module-level macro call of `source` (the owner's file at
+/// `file`) may declare or import `std_type` in a module of that file.
+pub(super) fn module_macro_may_bind(
+    file: &std::path::Path,
+    source: &str,
+    std_type: &str,
+    index: &RustIndex,
+) -> bool {
+    // One answer per file and name: the assertion that asks is one of many.
+    index.call_identity_memos.memo_flag(
+        format!("macro-made-name {std_type} {}", file.display()),
+        || may_bind(source, std_type, index),
+    )
+}
+
+fn may_bind(source: &str, std_type: &str, index: &RustIndex) -> bool {
     if !source.contains('!') {
         return false;
     }
-    let Some(slot) = NAMES.iter().position(|name| *name == std_type) else {
-        return true;
-    };
-    let file = ast::SourceFile::parse(source, ra_ap_syntax::Edition::CURRENT);
-    let mut calls = file
+    let parsed = ast::SourceFile::parse(source, ra_ap_syntax::Edition::CURRENT);
+    let calls: Vec<ast::MacroCall> = parsed
         .syntax_node()
         .descendants()
         .filter_map(ast::MacroCall::cast)
@@ -63,119 +118,178 @@ pub(super) fn module_macro_may_bind(source: &str, std_type: &str, index: &RustIn
                 )
             })
         })
-        .peekable();
-    if calls.peek().is_none() {
+        .collect();
+    if calls.is_empty() {
         return false;
     }
-    let naming = &naming_macros(index)[slot];
-    calls.any(|call| {
-        let handed = call.token_tree().is_some_and(|tree| {
-            tree.syntax()
-                .descendants_with_tokens()
-                .filter_map(|element| element.into_token())
-                .any(|token| {
-                    token.kind() == SyntaxKind::IDENT
-                        && token.text().trim_start_matches("r#") == std_type
-                })
-        });
-        let called = call
+    let (definitions, defines_macros) = workspace_definitions(index);
+    let uses = flattened_use_paths(source);
+    calls.iter().any(|call| {
+        let Some(name) = call
             .path()
             .and_then(|path| path.segment())
             .and_then(|segment| segment.name_ref())
-            .map(|name| name.text().trim_start_matches("r#").to_string());
-        // A call whose name cannot be read is not known to miss the name.
-        handed || called.is_none_or(|name| naming.contains(&name))
-    })
-}
-
-fn naming_macros(index: &RustIndex) -> &NamingMacros {
-    index.call_identity_memos.naming_macros(|| {
-        // Each workspace `macro_rules!` name with its definitions' text.
-        let mut bodies: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for facts in index.files().values() {
-            if !facts.source.contains("macro_rules") {
-                continue;
-            }
-            let masked = mask_comments_and_strings(&facts.source);
-            for (name, body) in macro_rules_definitions(&masked) {
-                bodies.entry(name).or_default().push(body.to_string());
+            .map(|name| name.text().trim_start_matches("r#").to_string())
+        else {
+            return true;
+        };
+        // Identifiers compare after normalization, which is not done here.
+        if !name.is_ascii() {
+            return true;
+        }
+        let arguments = call
+            .token_tree()
+            .map(|tree| tokens(tree.syntax()))
+            .unwrap_or_default();
+        let (unnamed, nested) = called_macros(&arguments);
+        if unnamed
+            || nested
+                .iter()
+                .any(|inner| !expression_macro(inner, definitions))
+        {
+            return true;
+        }
+        let handed = arguments.iter().any(|(kind, text)| {
+            matches!(
+                kind,
+                T![struct] | T![enum] | T![type] | T![use] | T![extern] | T![mod]
+            ) || (*kind == SyntaxKind::IDENT
+                && [std_type, "union"].contains(&text.trim_start_matches("r#")))
+        });
+        // The called name, and any name a `use` of the file binds it from.
+        let mut called = vec![name.clone()];
+        for import in &uses {
+            let last = import.path.rsplit("::").next().unwrap_or("");
+            if import.alias.as_deref().unwrap_or(last) == name {
+                called.push(last.trim_start_matches("r#").to_string());
             }
         }
-        NAMES.map(|std_type| {
-            let mut naming: BTreeSet<String> = bodies
-                .iter()
-                .filter(|(_, texts)| {
-                    texts
-                        .iter()
-                        .any(|text| !whole_word_offsets(text, std_type).is_empty())
-                })
-                .map(|(name, _)| name.clone())
-                .collect();
-            // A macro that calls a naming macro hands the name on.
-            loop {
-                let more: Vec<String> = bodies
+        let known: Vec<&Definition> = called
+            .iter()
+            .filter_map(|called| definitions.get(called))
+            .flatten()
+            .collect();
+        if known.is_empty() {
+            let bare = call.path().is_some_and(|path| {
+                path.qualifier().is_none() && path.coloncolon_token().is_none()
+            });
+            return *defines_macros
+                || name == "include"
+                || (handed && !(bare && name == "thread_local"));
+        }
+        known.into_iter().any(|(writes_import, inner, declares)| {
+            *writes_import
+                || inner
                     .iter()
-                    .filter(|(name, texts)| {
-                        !naming.contains(*name)
-                            && texts
-                                .iter()
-                                .any(|text| naming.iter().any(|inner| calls_macro(text, inner)))
-                    })
-                    .map(|(name, _)| name.clone())
-                    .collect();
-                if more.is_empty() {
-                    break naming;
-                }
-                naming.extend(more);
-            }
+                    .any(|inner| !expression_macro(inner, definitions))
+                || (handed && *declares)
         })
     })
 }
 
-/// Whether masked `text` holds `name` followed by `!`.
-fn calls_macro(text: &str, name: &str) -> bool {
-    whole_word_offsets(text, name)
-        .into_iter()
-        .any(|offset| text[offset + name.len()..].trim_start().starts_with('!'))
+fn expression_macro(name: &str, definitions: &BTreeMap<String, Vec<Definition>>) -> bool {
+    EXPRESSION_MACROS.contains(&name) && !definitions.contains_key(name)
 }
 
-/// Each `macro_rules! name <group>` of masked `text`: the name and the text
-/// of its delimited group. A definition whose group never closes runs to the
-/// end of the text.
-fn macro_rules_definitions(masked: &str) -> Vec<(String, &str)> {
-    let mut found = Vec::new();
-    for offset in whole_word_offsets(masked, "macro_rules") {
-        let after = masked[offset + "macro_rules".len()..].trim_start();
-        let Some(after) = after.strip_prefix('!') else {
-            continue;
-        };
-        let after = after.trim_start();
-        let after = after.strip_prefix("r#").unwrap_or(after);
-        let name_end = after
-            .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
-            .unwrap_or(after.len());
-        let (name, rest) = after.split_at(name_end);
-        if name.is_empty() {
-            continue;
-        }
-        let mut depth = 0usize;
-        let mut end = rest.len();
-        for (at, ch) in rest.char_indices() {
-            match ch {
-                '{' | '(' | '[' => depth += 1,
-                '}' | ')' | ']' => {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
-                        end = at + ch.len_utf8();
-                        break;
-                    }
-                }
-                // No group opened: not a definition's shape; read to the end.
-                ';' if depth == 0 => break,
-                _ => {}
+fn workspace_definitions(index: &RustIndex) -> &Definitions {
+    index.call_identity_memos.macro_definitions(|| {
+        let mut definitions: BTreeMap<String, Vec<Definition>> = BTreeMap::new();
+        let mut defines_macros = false;
+        for facts in index.files().values() {
+            if !facts.source.contains("macro_rules") {
+                continue;
             }
+            let parsed = ast::SourceFile::parse(&facts.source, ra_ap_syntax::Edition::CURRENT);
+            let mut listed = 0usize;
+            for rule in parsed
+                .syntax_node()
+                .descendants()
+                .filter_map(ast::MacroRules::cast)
+            {
+                listed += 1;
+                let body = rule
+                    .token_tree()
+                    .map(|tree| tokens(tree.syntax()))
+                    .unwrap_or_default();
+                let Some(name) = rule
+                    .name()
+                    .map(|name| name.text().trim_start_matches("r#").to_string())
+                else {
+                    defines_macros = true;
+                    continue;
+                };
+                let (unnamed, inner) = called_macros(&body);
+                defines_macros |= inner.iter().any(|inner| inner == "macro_rules");
+                let writes_import = unnamed
+                    || body
+                        .iter()
+                        .any(|(kind, _)| matches!(kind, T![use] | T![extern]));
+                let declares = body.windows(2).any(|pair| {
+                    (matches!(pair[0].0, T![struct] | T![enum] | T![type])
+                        || (pair[0].0 == SyntaxKind::IDENT && pair[0].1 == "union"))
+                        && pair[1].0 == T![$]
+                });
+                definitions
+                    .entry(name)
+                    .or_default()
+                    .push((writes_import, inner, declares));
+            }
+            // A definition spelled inside another macro's arguments is tokens,
+            // not an item: it is not listed above.
+            let spelled = tokens(&parsed.syntax_node())
+                .iter()
+                .filter(|(kind, text)| *kind == SyntaxKind::IDENT && text == "macro_rules")
+                .count();
+            defines_macros |= spelled > listed;
         }
-        found.push((name.to_string(), &rest[..end]));
+        (definitions, defines_macros)
+    })
+}
+
+/// The tokens of `node`, comments and whitespace left out.
+fn tokens(node: &SyntaxNode) -> Vec<(SyntaxKind, String)> {
+    node.descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !token.kind().is_trivia())
+        .map(|token| (token.kind(), token.text().to_string()))
+        .collect()
+}
+
+/// The macros `tokens` call (`name!(`, `name![`, `name!{`): whether some
+/// call's name cannot be read as one bare identifier (a path, a
+/// metavariable, a group), and the names of the others.
+fn called_macros(tokens: &[(SyntaxKind, String)]) -> (bool, Vec<String>) {
+    let mut unnamed = false;
+    let mut names = Vec::new();
+    for at in 1..tokens.len() {
+        let opens = tokens
+            .get(at + 1)
+            .is_some_and(|(next, _)| matches!(next, T!['('] | T!['['] | T!['{']));
+        if tokens[at].0 != T![!] || !opens {
+            continue;
+        }
+        let (kind, text) = &tokens[at - 1];
+        match kind {
+            SyntaxKind::IDENT => {
+                // `::`, also as the two `:` tokens a token tree holds, or a
+                // metavariable. One `:` (`field: vec![..]`) precedes a bare name.
+                let before = |back: usize| at.checked_sub(back).map(|index| tokens[index].0);
+                let qualified = match before(2) {
+                    Some(T![::] | T![$]) => true,
+                    Some(T![:]) => before(3) == Some(T![:]),
+                    _ => false,
+                };
+                if qualified || !text.is_ascii() {
+                    unnamed = true;
+                } else {
+                    names.push(text.trim_start_matches("r#").to_string());
+                }
+            }
+            // `$m!(..)`, `$($m)!(..)` and the like.
+            T![')'] | T![']'] | T!['}'] | T![$] => unnamed = true,
+            // Anything else before `!(` is an operand's negation.
+            _ => {}
+        }
     }
-    found
+    (unnamed, names)
 }
