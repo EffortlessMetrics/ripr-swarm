@@ -71,6 +71,10 @@ pub(super) fn exception_check_may_exist(
             let Some(leads) = module.leads_from(&name, owner, sources) else {
                 return true;
             };
+            // A file that only exports the name hands it on just as well.
+            if !module.test_file {
+                files.insert(file.as_path());
+            }
             for lead in leads {
                 if lead.name != name {
                     called.insert(name.clone());
@@ -78,8 +82,8 @@ pub(super) fn exception_check_may_exist(
                 if !lead.run_by_pytest {
                     needs_a_call.insert(lead.name.clone());
                 }
-                if !module.test_file {
-                    files.insert(file.as_path());
+                if !module.test_file && is_hook(&lead.name) {
+                    return true;
                 }
                 if leading.insert(lead.name.clone()) {
                     frontier.push(lead.name);
@@ -505,8 +509,18 @@ impl<'a> Module<'a> {
         if bound.is_empty() {
             return false;
         }
-        let is_bound =
-            |expr: &Expr| matches!(expr, Expr::Name(name) if bound.contains(name.id.as_str()));
+        // `import pkg.m` reads the module as `pkg.m`.
+        fn is_module(expr: &Expr, bound: &BTreeSet<String>, modules: &BTreeSet<&str>) -> bool {
+            match expr {
+                Expr::Name(name) => bound.contains(name.id.as_str()),
+                Expr::Attribute(attribute) => {
+                    modules.contains(attribute.attr.as_str())
+                        && is_module(&attribute.value, bound, modules)
+                }
+                _ => false,
+            }
+        }
+        let is_bound = |expr: &Expr| is_module(expr, &bound, modules);
         let (mut all, mut read) = (0, 0);
         visit_exprs_in_statements(&self.body, &mut |expr| {
             all += usize::from(is_bound(expr));

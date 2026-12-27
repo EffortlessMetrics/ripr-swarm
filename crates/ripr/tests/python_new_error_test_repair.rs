@@ -1014,6 +1014,43 @@ fn no_start_when_a_tool_may_call_the_way_in() -> Result<(), String> {
             ..Case::default()
         },
     )?;
+    let direct = "from shop.routes import includeme\n\n\nclass Config:\n    width = 2\n\n\ndef test_includeme():\n    includeme(Config())\n";
+    refuses(
+        "a plugin hook that a test also calls",
+        &Case {
+            extra: &[
+                ("shop/routes.py", hook),
+                ("tests/test_routes.py", hooked),
+                ("tests/test_direct.py", direct),
+            ],
+            ..Case::default()
+        },
+    )?;
+    let helpers = "from shop.core import area\n\n__all__ = [\"area\"]\n";
+    let helped = page
+        .replace("import core", "import helpers")
+        .replace("=core", "=helpers");
+    refuses(
+        "a template is handed a module that exports the function",
+        &Case {
+            extra: &[
+                ("shop/helpers.py", helpers),
+                ("shop/page.py", &helped),
+                ("tests/test_page.py", paged),
+            ],
+            ..Case::default()
+        },
+    )?;
+    let dotted = page
+        .replace("from shop import core", "import shop.core")
+        .replace("=core", "=shop.core");
+    refuses(
+        "a template is handed the module by its full name",
+        &Case {
+            extra: &[("shop/page.py", &dotted), ("tests/test_page.py", paged)],
+            ..Case::default()
+        },
+    )?;
     let hook_owner = |statement: &str| guarded(statement).replace("area(w, h)", "includeme(w, h)");
     refuses(
         "the function is a plugin hook",
