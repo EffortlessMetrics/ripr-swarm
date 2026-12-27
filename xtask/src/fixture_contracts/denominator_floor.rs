@@ -659,6 +659,7 @@ mod tests {
             &fs::read_to_string(root.join(FLOOR_PATH)).map_err(|err| err.to_string())?,
         )?;
         let (mut goldens, mut cases) = (0, 0);
+        let mut ids_by_corpus = std::collections::BTreeMap::<String, BTreeSet<String>>::new();
         for entry in &floor {
             let (kind, subject) = entry.split_once(' ').ok_or("unsplit floor line")?;
             if kind == GOLDEN {
@@ -668,12 +669,20 @@ mod tests {
             }
             cases += 1;
             let (path, id) = subject.split_once('#').ok_or("case line without an id")?;
-            let text =
-                fs::read_to_string(root.join(path)).map_err(|err| format!("{entry}: {err}"))?;
-            assert!(
-                corpus_case_ids(&text).iter().any(|found| found == id),
-                "{entry} is not in the tree"
-            );
+            // Each corpus file is read and parsed once, however many of its
+            // cases the floor names.
+            let known = match ids_by_corpus.get(path) {
+                Some(ids) => ids.contains(id),
+                None => {
+                    let text = fs::read_to_string(root.join(path))
+                        .map_err(|err| format!("{entry}: {err}"))?;
+                    let ids = corpus_case_ids(&text).into_iter().collect::<BTreeSet<_>>();
+                    let known = ids.contains(id);
+                    ids_by_corpus.insert(path.to_string(), ids);
+                    known
+                }
+            };
+            assert!(known, "{entry} is not in the tree");
         }
         assert!(goldens > 0 && cases > 0, "{goldens} goldens, {cases} cases");
         Ok(())

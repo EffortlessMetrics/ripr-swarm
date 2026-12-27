@@ -1521,6 +1521,24 @@ fn integer_range_arms_select_by_value() -> Result<(), String> {
             end: None
         })
     );
+    // #20460: char ranges read as scalar values, inclusive.
+    assert_eq!(
+        char_range("'a'..='f'"),
+        Some(PatternHead::CharRange {
+            start: Some(u32::from('a')),
+            end: Some(u32::from('f'))
+        })
+    );
+    assert_eq!(
+        char_range("'a'..'g'"),
+        Some(PatternHead::CharRange {
+            start: Some(u32::from('a')),
+            end: Some(u32::from('f'))
+        })
+    );
+    for text in ["1..=9", "b'a'..=b'z'", "'a'..=", ".."] {
+        assert_eq!(char_range(text), None, "{text}");
+    }
     // Not integer ranges: a char range, a path bound, a bare `..`, an
     // inclusive range without an end.
     for text in ["'a'..='z'", "MIN..=MAX", "..", "1..="] {
