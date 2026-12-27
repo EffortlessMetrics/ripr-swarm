@@ -287,6 +287,18 @@ exercised boundary from a missing one.
   The Rust canonical gap discriminator reads the same single comparison
   (#14719), so `a && s.len() > 1` mints `s.len==1`; every other predicate
   shape keeps the whole-line discriminator it minted before.
+- For a file-level function on an immutable `&str` and `usize`, a renamed
+  closure parameter in `text.chars().next().map_or(0, |c| c.len_utf8())`
+  preserves the byte width of the first Unicode scalar (zero for empty input).
+  The owner must bind only this value and return its equality with the width
+  parameter. Every admitted call must be a direct assertion on string and
+  decimal literals. The assertions must pin zero on empty input, equality at
+  two different nonzero widths, and an unequal row. One width cannot tell the
+  measure from a constant; equal rows alone cannot tell the equality from
+  `true`. The rows do not have to tell the leading width from the whole
+  string length, or bound the equality from both sides. This case
+  uses the closed literal-row and owner checks below. A different closure,
+  default, receiver, old initializer or unreadable row keeps the refusal.
 - Literal byte-length boundary (#9637): diff analysis also reads one closed
   owner shape, `fn f(text: &str, width: usize) -> bool { let end =
   text.as_bytes().len(); end <= width }`, with immutable parameters and local,
@@ -663,7 +675,8 @@ other file, and a second declaration of the name anywhere, still do.
     `infection_unknown`.
 19. Accept: the same shape with a second caller of the owner that no test
     reaches (`method-hop-multi-caller-hit`, a `Display::fmt`).
-20. Reject: one helper call reaching two callers of the owner
+20. Reject: one helper call reaching two callers of the owner, which carries
+    reach and no value
     (`method-hop-multi-caller-both-reached`, `infection_unknown`); a method
     that transforms the result (`method-hop-transformed-result`) and a
     helper that drops it (`method-hop-unobserved-result`), both

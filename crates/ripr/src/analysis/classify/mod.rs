@@ -189,7 +189,8 @@ pub(in crate::analysis) use diff_touched::{ChangedLineCounts, DiffTouchedTests};
 pub(in crate::analysis) use effect_carrier::{EffectObservation, EffectStateCarrier};
 pub(in crate::analysis) use element_field_pin::{
     drop_is_plain, drop_is_plain_in_closed_sources, observes_returned_element_field,
-    returned_array_construction_plain, workspace_has_visible_non_plain_drop,
+    returned_array_construction_plain, workspace_has_uncapitalised_non_plain_drop,
+    workspace_has_visible_non_plain_drop,
 };
 pub(in crate::analysis) use facade_reach::{
     FacadeReachWitness, RUST_FACADE_REACH_MESSAGE, facade_reach_limitation_detail_lines,
@@ -279,10 +280,10 @@ pub(in crate::analysis) use owner_pin::{
 };
 pub(in crate::analysis) use owner_shape::is_assertion_shaped_owner;
 pub(in crate::analysis) use owner_value_sink::{
-    OwnerValueFlow, bool_field_assertion, helper_ignores_its_argument,
+    OwnerValueFlow, bool_field_assertion, helper_answer, helper_ignores_its_argument,
     helper_tuple_projection_masks_kept_component, owner_field_value_flow,
     owner_record_read_masked_anywhere, owner_tuple_component_read_masked_anywhere,
-    same_file_super_glob, use_may_rebind_owner,
+    owner_value_masked_by_wrapping_helper, same_file_super_glob, use_may_rebind_owner,
 };
 pub(in crate::analysis) use pinned_shape::{
     withhold_pinned_shape_gap, withhold_result_collect_err_pin,
@@ -307,12 +308,12 @@ pub(in crate::analysis) use reach::file_is_a_program_entry;
 #[cfg(test)]
 pub(in crate::analysis) use reach::take_external_docs_parse_count;
 pub(in crate::analysis) use reach::{
-    UnseenReachNames, chain_language_dispatch_caller, includes_external_docs_with,
+    ProximityMacros, UnseenReachNames, chain_language_dispatch_caller, includes_external_docs_with,
     invokes_opaque_macro, is_proximity_only, is_trait_impl_method,
     names_identifier_outside_fn_definition, out_of_root_member_identity,
     owner_may_be_reached_unseen, owner_runs_through_language_dispatch,
-    owner_tested_through_production_caller, owner_unreferenced_in_workspace, reach_evidence,
-    reach_evidence_with_diff, relation_establishes_reach,
+    owner_tested_through_production_caller, owner_unreferenced_in_workspace,
+    reach_evidence_reading_macros, relation_establishes_reach,
 };
 pub(in crate::analysis) use receiver_unestablished::{
     mark_receiver_unestablished, withhold_receiver_unestablished_gap,
@@ -392,6 +393,8 @@ pub(in crate::analysis) use arm_selection::test_shadows_owner;
 pub(in crate::analysis) use helper_transfer::owner_is_unique_beside_tests;
 
 pub(in crate::analysis) use targeted_calls::{TargetedCallShape, TargetedCallSyntax};
+
+pub(in crate::analysis) use related_tests::assertion_misses_parse_result;
 
 pub(in crate::analysis) use call_identity::{call_sits_in_an_unsettled_macro, cfg_predicate};
 pub(in crate::analysis) use related_tests::call_text_only_calls_free_function;

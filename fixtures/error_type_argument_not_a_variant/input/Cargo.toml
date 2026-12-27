@@ -1,0 +1,8 @@
+[package]
+name = "error_type_argument_not_a_variant_fixture"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "error_type_argument_not_a_variant_fixture"
+path = "src/lib.rs"

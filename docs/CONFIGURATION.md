@@ -245,7 +245,9 @@ when the repository has Rust, then each Python or TypeScript project found. A
 repository with no Rust gets only what was detected (for example
 `["typescript"]`), and one where nothing is detected keeps `["rust"]`. Detection
 includes TypeScript source
-directly inside a child directory such as `web/`. In a repository with no Rust,
+directly inside a child directory such as `web/`, and Python packages beside
+nested Rust crates when the root itself is neither (for example
+`packages/billing/pyproject.toml` with `crates/core/Cargo.toml`). In a repository with no Rust,
 `init` also lists the preview languages whose source files are present in layouts
 the project markers miss (for example `mypkg/price.py` with no
 `pyproject.toml`); a root with Python project markers gains nothing this way.
@@ -1164,6 +1166,15 @@ static_class = "no_static_path"
 reason = "Generated sources are checked by the generator contract."
 owner = "code-generation"
 ```
+
+**A path glob without `static_class` suppresses every exposure class under
+it**, including findings added later: `path = "src/**"` alone hides every
+exposure gap in `src/`. Keep the glob narrow and pair it with `static_class`.
+An entry takes one class, so write one entry per class you intend to suppress.
+`ripr review-comments` does not apply a `static_class` entry to its own seams
+(see below); to carry a narrowed suppression into review comments and the gate,
+pass it the `ripr check --format json` output produced with the same policy as
+`--check-output`.
 
 Finding ids hash the parsed expression, so editing a suppressed function
 changes its id and silently drops an id-keyed entry. To keep suppressing a
