@@ -101,9 +101,9 @@ bind:
   inherited test method, `pytest.importorskip`) is not seen: the finding then
   reads as it does without the raising call, as every reading of this rule does
   (#22016).
-  A remaining call that is only not shown to get past a loop or `match` exit
-  (#20142, below) counts as excluded, and the finding says so and names no
-  missing input; a call with a weaker assertion must be shown to leave.
+  Every call that remains must be shown to leave: one that is only not shown to
+  get past a loop or `match` exit (#20142, below) keeps the existing verdict
+  beside a raising call.
   A test of another function of the module is accepted when nothing that
   function names leads back to the owner and nothing on the way imports from
   outside the standard library. A decorated owner (other than

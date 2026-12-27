@@ -406,20 +406,21 @@ fn guarded_arm_gap(
             .iter()
             .any(|chain| holds(chain, row) == Some(true))
     };
-    let settled_out =
-        |row: &CallRow| fails_a_guard(row) || exits_early(row) || takes_chain_arm(row);
+    let excluded = |row: &CallRow| fails_a_guard(row) || exits_early(row) || takes_chain_arm(row);
     // Not shown to get past a loop or `match` exit (#20142).
     let unproven = |row: &CallRow| {
         exits
             .iter()
             .any(|exit| exit.needs_proof_of_passage() && leaves(exit, row).is_none())
     };
-    let excluded = |row: &CallRow| settled_out(row) || unproven(row);
     let mut raising_lines = Vec::new();
-    if !rows.iter().all(excluded) {
+    // Whether every excluded row is shown to leave; otherwise some row is
+    // only not shown to get past a loop or `match` exit.
+    let mut every_exit_shown = rows.iter().all(excluded);
+    if !every_exit_shown && !rows.iter().all(|row| excluded(row) || unproven(row)) {
         // A call that raises before the changed line runs it no more than one
         // that leaves a guard untaken (`raising_calls.rs`, #21846). Such calls
-        // are set aside, and the reading stands on the calls that remain.
+        // are set aside when each call that remains is shown to leave.
         let expected = super::raising_calls::ExpectedRaises::read(owner, related_candidates)?;
         if super::raising_calls::is_wrapped(owner) {
             return None;
@@ -453,7 +454,7 @@ fn guarded_arm_gap(
         let weaker = weaker_owner_call_rows(owner, &constants, related_candidates, focus)?;
         if kept.is_empty()
             || !kept.iter().all(excluded)
-            || !weaker.iter().all(|row| settled_out(row) || raises(row))
+            || !weaker.iter().all(|row| excluded(row) || raises(row))
             || !every_path_is_read()
         {
             return None;
@@ -462,10 +463,8 @@ fn guarded_arm_gap(
         raising_lines.sort_unstable();
         raising_lines.dedup();
         rows = kept;
+        every_exit_shown = true;
     }
-    // Whether every remaining row is shown to leave; otherwise some row is
-    // only not shown to get past a loop or `match` exit.
-    let every_exit_shown = rows.iter().all(settled_out);
 
     let mut observed_values: Vec<ValueFact> = rows
         .iter()
@@ -484,20 +483,6 @@ fn guarded_arm_gap(
         .collect();
     crate::analysis::classify::sort_value_facts(&mut observed_values);
 
-    let raising = match raising_lines.as_slice() {
-        [] => String::new(),
-        [line] => {
-            format!("; the related call on test line {line} raises before the changed line runs")
-        }
-        lines => format!(
-            "; the related calls on test lines {} raise before the changed line runs",
-            lines
-                .iter()
-                .map(usize::to_string)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-    };
     if !every_exit_shown {
         let names = exits
             .iter()
@@ -505,20 +490,15 @@ fn guarded_arm_gap(
             .map(|exit| format!("`{}`", exit.header()))
             .collect::<Vec<_>>()
             .join(", ");
-        let other = if raising_lines.is_empty() {
-            ""
-        } else {
-            "other "
-        };
         return Some(GuardedArmGap {
             discriminator: String::new(),
             observed_values,
             reason: format!(
-                "no {other}strong related test input is shown to get past the preceding early exit ({names}), which leaves the owner before the changed line{raising}"
+                "no strong related test input is shown to get past the preceding early exit ({names}), which leaves the owner before the changed line"
             ),
             chained_receiver: false,
             no_input_runs: false,
-            some_call_raises: !raising_lines.is_empty(),
+            some_call_raises: false,
         });
     }
 
@@ -658,6 +638,20 @@ fn guarded_arm_gap(
             observed_in(&[&failed_guards])
         ));
     }
+    let raising = match raising_lines.as_slice() {
+        [] => String::new(),
+        [line] => {
+            format!("; the related call on test line {line} raises before the changed line runs")
+        }
+        lines => format!(
+            "; the related calls on test lines {} raise before the changed line runs",
+            lines
+                .iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
     let reason = format!(
         "{}{raising}; the changed line never executes under an observed input",
         parts.join(" and ")
