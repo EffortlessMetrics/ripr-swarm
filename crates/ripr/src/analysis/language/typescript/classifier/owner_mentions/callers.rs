@@ -204,7 +204,8 @@ impl<'a> Text<'a> {
                             || before.strip_suffix('!').is_some_and(|before| {
                                 before
                                     .trim_end()
-                                    .ends_with(['(', ',', ';', '{', '=', '&', '|', '?', ':'])
+                                    .ends_with(['(', ',', ';', '{', '=', '&', '|', '?', ':', '!'])
+                                    || before.trim_end().ends_with("=>")
                                     || before.trim_end().ends_with("return")
                             })
                             || before.ends_with([
@@ -360,19 +361,32 @@ impl<'a> HandedOn<'a> {
         // The files that gained something and have not yet handed it on. A
         // barrel that waits collects what each of its modules gains.
         let mut open = VecDeque::from([own_at]);
-        // What a component file hands on is not known.
-        for (at, (_, text)) in loaders.iter().enumerate() {
-            if super::loads_a_component(text.raw) {
-                files.get_mut(at)?.unread = true;
-                if at != own_at {
-                    open.push_back(at);
-                }
+        // What a component file hands on is not known, to any module above it.
+        let mut above: Vec<usize> = (0..loaders.len())
+            .filter(|&at| {
+                loaders
+                    .get(at)
+                    .is_some_and(|(_, text)| super::loads_a_component(text.raw))
+            })
+            .collect();
+        while let Some(at) = above.pop() {
+            let file = files.get_mut(at)?;
+            if file.unread {
+                continue;
             }
+            file.unread = true;
+            let stems = file.stems.iter();
+            above.extend(
+                stems
+                    .filter_map(|stem| takers.get(stem.as_str()))
+                    .flatten()
+                    .copied(),
+            );
         }
         let mut waiting: HashMap<usize, Vec<String>> = HashMap::from([(own_at, gained)]);
         let mut reads = 0usize;
         while let Some(from) = open.pop_front() {
-            let gained = waiting.remove(&from).unwrap_or_default();
+            let gained = waiting.remove(&from)?;
             let given = files.get(from)?;
             let (stems, by_default, unread) = (given.stems.clone(), given.by_default, given.unread);
             let by_path: BTreeSet<usize> = stems

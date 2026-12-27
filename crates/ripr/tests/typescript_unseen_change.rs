@@ -1026,6 +1026,14 @@ fn a_caller_no_test_runs_is_no_reason_to_keep_credit() -> Result<(), String> {
             ],
         ),
         (
+            "a test that speaks of a component",
+            "",
+            vec![(
+                "src/h.test.ts",
+                "import { expect, it } from \"vitest\";\n// \"Widget.vue\"\nit(\"h\", () => { expect(\"Foo.vue\".length).toBe(7); });\n",
+            )],
+        ),
+        (
             "a test that loads data and speaks of imports",
             "",
             vec![(
@@ -1039,7 +1047,7 @@ fn a_caller_no_test_runs_is_no_reason_to_keep_credit() -> Result<(), String> {
             vec![
                 (
                     "src/g.ts",
-                    "import { f } from \"./m\";\nexport function g<T>(n: number) { return !(f(n) > 2); }\n",
+                    "import { f } from \"./m\";\nexport function g<T>(n: number) { return !!(f(n) > 2); }\n",
                 ),
                 (
                     "src/g.test.ts",

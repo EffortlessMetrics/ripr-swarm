@@ -157,7 +157,16 @@ fn loads_a_component(source: &str) -> bool {
     [".vue", ".svelte", ".astro"].iter().any(|ending| {
         source.match_indices(ending).any(|(at, _)| {
             let after = source.get(at + ending.len()..).unwrap_or_default();
+            let before = source.get(..at).unwrap_or_default();
+            let before = before
+                .rfind(['\'', '"', '`'])
+                .and_then(|quote| before.get(..quote))
+                .unwrap_or_default()
+                .trim_end();
             after.starts_with(['\'', '"', '`', '?'])
+                && ["from", "import", "import(", "require("]
+                    .iter()
+                    .any(|load| before.ends_with(load))
         })
     })
 }
