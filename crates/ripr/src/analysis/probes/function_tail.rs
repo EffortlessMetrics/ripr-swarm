@@ -32,7 +32,7 @@
 //! and so is one whose old text belongs to a function that now stands elsewhere.
 
 use crate::analysis::diff::{ChangedFile, reconstruct_old_lines_with_origins};
-use crate::analysis::facts::FunctionFact;
+use crate::analysis::facts::{FunctionFact, TestFact};
 use crate::analysis::rust_index::{RustIndex, find_file_facts};
 use crate::analysis::syntax::{RaRustSyntaxAdapter, RustSyntaxAdapter};
 use std::borrow::Cow;
@@ -86,7 +86,7 @@ fn realign(changed: &ChangedFile, index: &RustIndex) -> Option<ChangedFile> {
         .collect::<Vec<_>>();
 
     // Read only when a function's end has a candidate match below it.
-    let mut old_functions: Option<Vec<FunctionFact>> = None;
+    let mut old_facts = None;
     let mut moved = BTreeMap::new();
     for function in ends {
         if crate::analysis::cancellation::checkpoint().is_err() {
@@ -102,7 +102,7 @@ fn realign(changed: &ChangedFile, index: &RustIndex) -> Option<ChangedFile> {
         if !(new_above + 1..=function.end_line).any(|line| text(line) == text(first.new)) {
             continue;
         }
-        if old_functions.is_none() {
+        if old_facts.is_none() {
             let old_source = old_lines
                 .iter()
                 .map(|(_, text)| text.as_str())
@@ -114,12 +114,15 @@ fn realign(changed: &ChangedFile, index: &RustIndex) -> Option<ChangedFile> {
             if old.used_lexical_fallback {
                 return None;
             }
-            old_functions = Some(old.functions);
+            old_facts = Some(old);
         }
+        let Some(old_facts) = &old_facts else {
+            continue;
+        };
         // The old function whose end starts at the first unchanged line below.
-        let Some(old_function) = old_functions
+        let Some(old_function) = old_facts
+            .functions
             .iter()
-            .flatten()
             .filter(|old| old.start_line < first.old && first.old <= old.end_line)
             .max_by_key(|old| old.start_line)
         else {
@@ -127,10 +130,11 @@ fn realign(changed: &ChangedFile, index: &RustIndex) -> Option<ChangedFile> {
         };
         // The old text can also have gone to a function that is new here, while
         // its own function is written anew below: a helper pulled out above
-        // `scaled` (#17366), or a second `store` for another target or type.
-        let namesake = |other: &&FunctionFact| other.name == old_function.name;
-        let now = facts.functions.iter().filter(namesake).count();
-        let before = old_functions.iter().flatten().filter(namesake).count();
+        // `scaled` (#17366), or a second `store` for another target or type. A
+        // `#[test] fn scaled` is a test of `scaled`, not a second one.
+        let name = &old_function.name;
+        let now = count_named(name, facts.functions.iter(), facts.tests.iter());
+        let before = count_named(name, old_facts.functions.iter(), old_facts.tests.iter());
         let same_function = if old_function.name == function.name {
             now <= before
         } else {
@@ -189,6 +193,21 @@ fn realign(changed: &ChangedFile, index: &RustIndex) -> Option<ChangedFile> {
     }
     realigned.added_lines.sort_by_key(|line| line.new_side_line);
     (realigned.added_lines.len() == changed.added_lines.len()).then_some(realigned)
+}
+
+/// How many functions other than tests have this name.
+fn count_named<'a>(
+    name: &str,
+    functions: impl Iterator<Item = &'a FunctionFact>,
+    tests: impl Iterator<Item = &'a TestFact>,
+) -> usize {
+    let tests = tests
+        .filter(|test| test.name == name)
+        .map(|test| test.start_line)
+        .collect::<Vec<_>>();
+    functions
+        .filter(|function| function.name == name && !tests.contains(&function.start_line))
+        .count()
 }
 
 /// The diff of a CRLF file spells the carriage return that `str::lines`

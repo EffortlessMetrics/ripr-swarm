@@ -151,7 +151,10 @@ fn a_test_module_after_an_edited_method_adds_no_finding() -> Result<(), String> 
         "    #[test]",
         "    fn make() -> V {\n        V(2)\n    }\n    #[test]",
     );
-    assert_append_adds_nothing(METHOD, &helper, 5)
+    assert_append_adds_nothing(METHOD, &helper, 5)?;
+    // A test is often named after what it tests.
+    let named = module.replace("fn scales()", "fn scaled()");
+    assert_append_adds_nothing(METHOD, &named, 5)
 }
 
 /// The free function's old line `x * 2` was also reported beside its edit.
