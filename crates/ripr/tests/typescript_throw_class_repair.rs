@@ -2,6 +2,8 @@
 //! only its message, starts a repair that adds the class to one of them
 //! (#22006). Each closing case follows the printed repair to a closed gap.
 
+#![cfg(feature = "lang-typescript")]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -250,6 +252,28 @@ fn a_swapped_class_closes_in_the_test_that_checks_the_message() -> Result<(), St
             head: with_second_throw(NEW),
             ..Case::default()
         },
+    )?;
+    // The removed line holds the function's name, but only as text.
+    closes(
+        "the message names the function",
+        &Case {
+            base: guarded("throw new RangeError(\"area: width is below zero\"); // area"),
+            head: guarded("throw new TypeError(\"area: width is below zero\"); // area"),
+            ..Case::default()
+        },
+    )?;
+    closes_with(
+        "a table of calls",
+        &Case {
+            tests: TESTS
+                .replace(
+                    "test(\"below zero\", () =>",
+                    "test.each([[-1]])(\"below zero %s\", (w) =>",
+                )
+                .replace("area(-1, 2)", "area(w, 2)"),
+            ..Case::default()
+        },
+        "expect(() => area(-1, 2)).toThrow(TypeError)",
     )?;
     // This file loads `area`, not the other way round.
     closes(
@@ -536,6 +560,19 @@ fn a_second_check_has_to_fit_into_the_test() -> Result<(), String> {
         &waiting("() => {\n  return expect(area(-1, 2)).rejects.toThrow(\"width is below zero\");"),
     )?;
     refuses(
+        "a returned and awaited rejection",
+        &waiting(
+            "async () => {\n  return await expect(area(-1, 2)).rejects.toThrow(\"width is below zero\");",
+        ),
+    )?;
+    refuses(
+        "a returned throw",
+        &Case {
+            tests: TESTS.replace("  expect(() =>", "  return expect(() =>"),
+            ..Case::default()
+        },
+    )?;
+    refuses(
         "a counted rejection",
         &waiting(
             "async () => {\n  expect.assertions(1);\n  await expect(area(-1, 2)).rejects.toThrow(\"width is below zero\");",
@@ -612,6 +649,52 @@ fn no_start_when_a_name_meant_something_else_before() -> Result<(), String> {
         ),
     ] {
         refuses(label, &case)?;
+    }
+    Ok(())
+}
+
+/// Through the index file, a boundary check starts a repair only where the
+/// call is not a promise: the assertion ripr prints would compare the promise.
+#[test]
+fn no_start_through_the_index_file_for_a_promise() -> Result<(), String> {
+    let boundary = |operator: &str, promise: bool| {
+        let source = format!(
+            "export function area(w: number, h: number): number {{\n  if (w {operator} 10) {{\n    return 1;\n  }}\n  return w * h;\n}}\n"
+        );
+        if promise {
+            source
+                .replace("export function", "export async function")
+                .replace("): number", "): Promise<number>")
+        } else {
+            source
+        }
+    };
+    let tests = |body: &str| {
+        format!(
+            "import {{ expect, test }} from \"vitest\";\nimport {{ area }} from \"../src\";\n\ntest(\"small\", {body}\n}});\n"
+        )
+    };
+    for (promise, body) in [
+        (false, "() => {\n  expect(area(2, 3)).toBe(1);"),
+        (
+            true,
+            "async () => {\n  await expect(area(2, 3)).resolves.toBe(1);",
+        ),
+        (
+            true,
+            "async () => {\n  await expect(area(2, 3), \"why\").resolves.toEqual(1);",
+        ),
+    ] {
+        let guard = repository(&Case {
+            base: boundary("<", promise),
+            head: boundary("<=", promise),
+            tests: tests(body),
+            ..Case::default()
+        })?;
+        let (gap, human) = printed_start(&guard.0)?;
+        if gap.is_some() == promise {
+            return Err(format!("{body}: start {gap:?}:\n{human}"));
+        }
     }
     Ok(())
 }

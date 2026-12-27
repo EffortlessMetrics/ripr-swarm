@@ -8,6 +8,7 @@
 //! guard conditions runs before the `throw`, so neither a stub, nor a helper,
 //! nor what an earlier call left behind can change the answer.
 
+use super::classifier::ts_mask_literals_and_comments;
 use super::error_payload_guard::SIBLING_CLASSES;
 use super::source_type_for;
 use super::types::{TypeScriptAssertion, TypeScriptErrorPayloadKind};
@@ -118,26 +119,46 @@ impl ChangedThrow<'_> {
     }
 }
 
-/// Whether another assertion can stand beside `check` in its test.
-/// `expect.assertions(n)` counts them, so one more turns the test red. A
-/// rejection check must be awaited where it stands: a returned one ends the
-/// test, and its callback need not be `async`.
+/// Whether another assertion can stand after `check` in its test.
+/// `expect.assertions(n)` counts them, so one more turns the test red. After a
+/// returned check nothing runs, and a rejection check that is not awaited may
+/// stand in a callback that is not `async`.
 pub(super) fn takes_a_second_check(check: &TypeScriptAssertion, test_source: &str) -> bool {
-    if test_source.contains("expect.assertions") {
+    // Any spelling of the count; `expect.hasAssertions()` only asks for one.
+    if ["assertions", "assertionCalls"]
+        .iter()
+        .any(|count| test_source.contains(count))
+    {
         return false;
     }
     let rejects = check
         .error_payload
         .as_ref()
         .is_some_and(|payload| payload.kind == TypeScriptErrorPayloadKind::RejectsThrowLiteral);
-    !rejects
-        || check
-            .observed_start
-            .and_then(|start| test_source.get(..usize::try_from(start).ok()?))
-            .and_then(|before| before.trim_end().strip_suffix('('))
-            .and_then(|before| before.trim_end().strip_suffix("expect"))
-            .and_then(|before| before.trim_end().strip_suffix("await"))
-            .is_some_and(|before| !before.ends_with(is_name_char))
+    // A check read once per row of a table holds no place of its own.
+    let Some(start) = check.observed_start else {
+        return !rejects && !test_source.contains("return expect");
+    };
+    let Some(before) = usize::try_from(start)
+        .ok()
+        .and_then(|start| test_source.get(..start))
+        .and_then(|before| before.trim_end().strip_suffix('('))
+        .and_then(|before| {
+            let before = before.trim_end();
+            without_word(before.strip_suffix(".soft").unwrap_or(before), "expect")
+        })
+    else {
+        return false;
+    };
+    let awaited = without_word(before, "await");
+    (awaited.is_some() || !rejects) && without_word(awaited.unwrap_or(before), "return").is_none()
+}
+
+/// `text` without `word` at its end.
+fn without_word<'a>(text: &'a str, word: &str) -> Option<&'a str> {
+    text.trim_end()
+        .strip_suffix(word)
+        .filter(|before| !before.ends_with(is_name_char))
 }
 
 fn is_name_char(c: char) -> bool {
@@ -146,26 +167,39 @@ fn is_name_char(c: char) -> bool {
 
 /// Whether no removed line of the owner's file suggests that the owner's name
 /// or a built-in error class meant something else before the change
-/// (`import { RangeError } from ...`, `export { strict as area }`): each such
-/// name is only called or constructed there.
+/// (`import { RangeError } from ...`, `export default strict`): none exports
+/// a name that stands elsewhere, and each of these names is only used there as
+/// a value.
 pub(super) fn removed_lines_keep_names(owner: &str, removed: &[ChangedLine]) -> bool {
     removed.iter().all(|line| {
-        let text = line.text.trim();
-        ["*", "//", "/*"]
-            .iter()
-            .any(|start| text.starts_with(start))
-            || std::iter::once(owner)
+        // The message of an error often names the function.
+        let code = ts_mask_literals_and_comments(&line.text);
+        let words = code.split_whitespace().collect::<Vec<_>>().join(" ");
+        let hands_on = [
+            "export default",
+            "export {",
+            "export{",
+            "export *",
+            "export =",
+        ]
+        .iter()
+        .any(|start| words.starts_with(start))
+            || words.contains("exports");
+        !hands_on
+            && std::iter::once(owner)
                 .chain(SIBLING_CLASSES)
-                .all(|name| only_called(text, name))
+                .all(|name| only_used(&code, name))
     })
 }
 
-/// Whether each `name` in `text` is a call, `name(...)`, and no declaration.
-fn only_called(text: &str, name: &str) -> bool {
+/// Whether each `name` in `text` is a call, `name(...)`, or the class of an
+/// `instanceof`, and no declaration.
+fn only_used(text: &str, name: &str) -> bool {
     text.match_indices(name).all(|(at, _)| {
         let (before, after) = (&text[..at], &text[at + name.len()..]);
         let part_of_another = before.ends_with(is_name_char) || after.starts_with(is_name_char);
         part_of_another
+            || before.trim_end().ends_with("instanceof")
             || (after.trim_start().starts_with('(') && !before.trim_end().ends_with("function"))
     })
 }

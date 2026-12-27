@@ -4887,18 +4887,20 @@ fn repair_callable_evidence(
     let Some(observed) = assertion.observed_expression.as_deref() else {
         return Vec::new();
     };
-    // The repair for a bare `.rejects.toThrow()` is still spelled without the
-    // `await` it needs (#20219), so an index import does not complete it.
-    let unnamed_rejection = assertion.error_payload.is_none()
-        && assertion.matcher.starts_with("toThrow")
+    // Only a rejection check that names what is thrown gets a repair with the
+    // `await` it needs; the others are spelled as if the call were synchronous
+    // (#20219), so an index import does not complete them.
+    let waits_unnamed = assertion.error_payload.is_none()
         && sources
             .and_then(|files| files.get(&test.file))
             .zip(assertion.observed_start)
-            .and_then(|(source, start)| source.get(start as usize + observed.len()..))
-            .is_none_or(|after| {
-                after
-                    .trim_start_matches(|c: char| c == ')' || c == ',' || c.is_whitespace())
-                    .starts_with(".rejects")
+            .and_then(|(source, start)| source.get(start as usize..))
+            .is_none_or(|check| {
+                check
+                    .split_once(&format!(".{}", assertion.matcher))
+                    .is_some_and(|(before, _)| {
+                        before.contains(".rejects") || before.contains(".resolves")
+                    })
             });
     let imports: Vec<_> = test
         .imports_in_file
@@ -4920,7 +4922,7 @@ fn repair_callable_evidence(
                 && (import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
                     // The package's index file hands on the owner's own name.
                     || import.imported.as_deref() == Some(owner.name.as_str())
-                        && !unnamed_rejection
+                        && !waits_unnamed
                         && reexport_index.resolve_to_owner(
                             test,
                             &import.source,

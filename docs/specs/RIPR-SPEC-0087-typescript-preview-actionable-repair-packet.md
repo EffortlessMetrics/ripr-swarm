@@ -250,11 +250,14 @@ that ineligibility and remains the sole packet-readiness authority.
   - neither file binds a name that hides either built-in class, and no removed
     line of the owner's file, nor a changed module that may hand on the owner,
     suggests that the owner's name or a class meant something else before;
-  - a second assertion fits into each of those tests: its file has no
-    `expect.assertions`, and a rejection check is awaited where it stands.
+  - a second assertion fits after the check in each of those tests: its file
+    does not count assertions (`expect.assertions`), the check is not
+    returned, and a rejection check is awaited where it stands.
 
-  A guard on the same line as its `throw` (`if (w < 0) throw new TypeError(m)`)
-  is read as a changed condition, not as a changed error, and does not start.
+  Two common edits do not start. A guard on the same line as its `throw`
+  (`if (w < 0) throw new TypeError(m)`) is read as a changed condition, not as
+  a changed error. A comment changed in the same file, such as `@throws`, stops
+  ripr from pairing the old lines with the new ones.
 
   Whether a call runs the `throw` is worked out, not guessed from the text,
   because a helper, a wrapper or a stub can fail with the same message. The
