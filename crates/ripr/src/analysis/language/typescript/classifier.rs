@@ -2529,7 +2529,14 @@ fn ts_mask_typeof_consumed_owner_names(
 /// the identifiers around it. A `/` opens a regex literal where an operand is
 /// expected (at the start, or after an operator or opening punctuation);
 /// elsewhere it is division.
+///
+/// The answer depends on the text alone, and one test body is asked for once
+/// per owner, import and gate, so a run keeps it (#11613).
 pub(crate) fn ts_mask_literals_and_comments(text: &str) -> String {
+    super::related_tests::run_cached_mask(text, ts_mask_literals_and_comments_uncached)
+}
+
+fn ts_mask_literals_and_comments_uncached(text: &str) -> String {
     let prepared = super::literal_mask::prepare(text, None);
     ts_mask_lexically(
         &prepared.code,
@@ -8489,6 +8496,13 @@ struct DynamicImportBinding {
     source: String,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Bodies [`dynamic_import_namespace_bindings`] masked and scanned.
+    pub(super) static DYNAMIC_IMPORT_BODY_READS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 /// `const|let|var <name> = [await] import("<module>")` bindings in a test
 /// body. Located on the string/comment-masked body so text inside literals
 /// cannot fabricate a binding; the module source is then read from the same
@@ -8511,6 +8525,13 @@ fn dynamic_import_namespace_bindings(body_text: &str) -> Vec<DynamicImportBindin
             && chars[at..at + n].iter().collect::<String>() == word
             && chars.get(at + n).is_none_or(|c| !is_ident_char(*c))
     }
+    // Every binding read below spells the `import` callee, and masking only
+    // blanks text, so a body without the word has none. Most bodies do.
+    if !body_text.contains("import") {
+        return Vec::new();
+    }
+    #[cfg(test)]
+    DYNAMIC_IMPORT_BODY_READS.with(|count| count.set(count.get() + 1));
     let masked = ts_mask_literals_and_comments(body_text);
     // The receiver extraction reads original characters at masked character
     // offsets; a length divergence would mean an offset-mismatched masker,
@@ -11056,6 +11077,9 @@ pub(crate) struct OwnerLineContext<'a> {
     /// `MAX_CROSS_MODULE_ENTRIES`, so none were followed (#13592); a
     /// `no_static_path` finding says so.
     pub(crate) cross_module_fan_in_limited: bool,
+    /// Exports that call the owner and that a test asserts on, when other
+    /// tests call the owner itself (`tested_callers`).
+    pub(crate) tested_callers: Vec<String>,
     /// #18940: the owner read once as a lookup collection, for the rows that
     /// name a member no source spells.
     pub(crate) collection_member_scan: CollectionMemberScan,
@@ -11091,6 +11115,15 @@ pub(crate) fn owner_line_context<'a>(
         relation_index,
     );
     let mock_paths = mock_paths_from_candidates(&related_candidates);
+    let tested_callers = tested_callers(
+        owner,
+        &related_candidates,
+        all_tests,
+        workspace_root,
+        reexport_index,
+        alias_map,
+        relation_index,
+    );
     // One relation-index enumeration feeds both named-limitation scans
     // (#10925); each used to enumerate the same candidates itself.
     let index_candidates = relation_index.candidates(owner, all_tests);
@@ -11120,6 +11153,7 @@ pub(crate) fn owner_line_context<'a>(
         single_owner_replacement: false,
         removed_throw_candidates: Vec::new(),
         cross_module_fan_in_limited: false,
+        tested_callers,
         collection_member_scan: CollectionMemberScan::default(),
         computed_module_load: None,
         changed_paths: Vec::new(),
@@ -12348,14 +12382,12 @@ fn classify_resolved_owner_once(
     });
     // #18936: a return replaced by a literal every related assertion on the
     // owner already expects; an assertion that held before holds after.
-    let returned_literal_expected = (strong_oracle_present
+    let return_pin_applies = strong_oracle_present
         && context.single_line_replacement
         && !context.cross_module_fan_in_limited
         && pin_facts.is_empty()
-        && lookup_change.is_none())
-    .then(|| returned_literal_pin(owner, line, line_text, old_line_text))
-    .flatten()
-    .filter(|change| {
+        && lookup_change.is_none();
+    let already_expected = |change: &ReturnedLiteralPin| {
         ts_returned_literal_already_expected(
             change,
             owner,
@@ -12365,7 +12397,11 @@ fn classify_resolved_owner_once(
             alias_map,
             workspace_root,
         )
-    });
+    };
+    let returned_literal_expected = return_pin_applies
+        .then(|| returned_literal_pin(owner, line, line_text, old_line_text))
+        .flatten()
+        .filter(already_expected);
     let returned_expression_unexercised = strong_oracle_present
         && !shape_has_its_own_rule
         && ts_returned_expression_unexercised(
@@ -12982,9 +13018,34 @@ fn classify_resolved_owner_once(
     // rule above that names the exact input to add (a collapsed conditional, a
     // dropped operand, an unentered arm) keeps its own text, still without a
     // discriminator every assertion already checks.
-    let literal_already_expected = returned_literal_expected.is_some();
-    let returned_literal_expected = returned_literal_expected
-        .filter(|_| !ladder_exposed || matches!(verdict.class, ExposureClass::Exposed));
+    let still_exposed = matches!(verdict.class, ExposureClass::Exposed);
+    let mut literal_already_expected = returned_literal_expected.is_some();
+    let mut returned_literal_expected =
+        returned_literal_expected.filter(|_| !ladder_exposed || still_exposed);
+    // A changed clause of the returned condition is read last: only when no
+    // other rule had anything to say about the line.
+    if ladder_exposed && still_exposed && return_pin_applies && !literal_already_expected {
+        returned_literal_expected = returned_clause_pin(owner, line, line_text, old_line_text)
+            .filter(already_expected)
+            // A worked-out result beats the assumption that the check passed
+            // before the edit: this one tells the two versions apart.
+            .filter(|_| {
+                super::direct_comparison::witness(
+                    owner,
+                    line,
+                    line_text,
+                    old_line_text,
+                    related_candidates,
+                    &predicate_activations,
+                    super::direct_comparison::Workspace {
+                        root: workspace_root,
+                        alias_map,
+                    },
+                )
+                .is_none()
+            });
+        literal_already_expected = returned_literal_expected.is_some();
+    }
     if ladder_exposed && let Some(change) = &returned_literal_expected {
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.observe_state = StageState::Weak;
@@ -12992,6 +13053,28 @@ fn classify_resolved_owner_once(
         verdict.missing = vec![ts_returned_literal_already_expected_missing(
             &owner.name,
             change,
+        )];
+    }
+    // The rules above judge the tests that call the owner. A test of one of
+    // its callers can notice the edit all the same (`g` returns `f(n) + 1`),
+    // and that reach reads unknown, as it does when it is the only one.
+    // A constant has readers, not callers: the test that pins its new value
+    // keeps the remedy that names it.
+    let is_constant = matches!(owner.owner_kind, OwnerKind::ModuleFunction)
+        && super::probe_shape::module_scalar_constant_literal(line_text).is_some();
+    let tested_caller_unknown = static_limit.is_none()
+        && matches!(verdict.class, ExposureClass::WeaklyExposed)
+        && (ladder_exposed || returned_expression_unexercised || literal_already_expected)
+        && !is_constant
+        && (!context.tested_callers.is_empty() || context.cross_module_fan_in_limited);
+    if tested_caller_unknown {
+        verdict.class = ExposureClass::StaticUnknown;
+        verdict.observe_state = StageState::Unknown;
+        verdict.discriminate_state = StageState::Unknown;
+        verdict.missing = vec![ts_tested_caller_summary(
+            &owner.name,
+            &context.tested_callers,
+            verdict.missing.first().map_or("", String::as_str),
         )];
     }
     // RIPR-SPEC-0246 rule 7: a setup hook that calls the owner outside every
@@ -13759,6 +13842,8 @@ fn classify_resolved_owner_once(
         "TypeScript preview adapter: the related tests reach the changed owner only through same-module callers or exported functions of other modules that import and call it; discriminate unknown (RIPR-SPEC-0243).".to_string()
     } else if ladder_entry_unknown {
         "TypeScript preview adapter: the related tests reach the changed owner only through a same-module caller; discriminate unknown (RIPR-SPEC-0027).".to_string()
+    } else if tested_caller_unknown {
+        "TypeScript preview adapter: the tests that call the changed owner do not discriminate the edit, and tests of its callers may; discriminate unknown (RIPR-SPEC-0243).".to_string()
     } else if hook_owner_unknown {
         "TypeScript preview adapter: a synchronous mocha setup hook calls the changed owner outside every test body; discriminate unknown (RIPR-SPEC-0246 rule 7).".to_string()
     } else if private_member_unknown {
@@ -13893,7 +13978,13 @@ fn classify_resolved_owner_once(
     {
         step
     } else if literal_already_expected && matches!(class, ExposureClass::WeaklyExposed) {
-        crate::domain::RETURNED_LITERAL_NEXT_STEP.to_string()
+        returned_literal_expected
+            .as_ref()
+            .map_or(
+                crate::domain::RETURNED_LITERAL_NEXT_STEP,
+                returned_literal_next_step,
+            )
+            .to_string()
     } else {
         match &class {
         ExposureClass::Exposed => {
@@ -13911,6 +14002,9 @@ fn classify_resolved_owner_once(
         }
         ExposureClass::ReachableUnrevealed if infection.is_some() => {
             "TypeScript preview advisory: no related test call enters the changed branch; add a test input that enters it before strengthening any assertion. No repair packet is emitted.".to_string()
+        }
+        ExposureClass::StaticUnknown if tested_caller_unknown => {
+            "TypeScript preview advisory: tests of a function that calls the changed owner may already notice the edit; check those tests by hand before adding one. No repair packet is emitted.".to_string()
         }
         ExposureClass::StaticUnknown if ladder_entry_unknown && reach_through_closure_entry => {
             "TypeScript preview advisory: the related test reaches the changed owner only through a callback or a value passed between functions, so that evidence cannot show whether a new assertion is needed; check that path by hand. No repair packet is emitted.".to_string()
@@ -14394,6 +14488,26 @@ struct TsPostLadderContext<'a> {
     reexport_index: &'a ReExportIndex,
     alias_map: Option<&'a TsAliasMap>,
     workspace_root: Option<&'a Path>,
+}
+
+/// Missing-evidence line for an edit the owner's own tests do not notice,
+/// while tests of the functions that call the owner might. `gap` is the line
+/// that says why the owner's own tests do not.
+fn ts_tested_caller_summary(owner: &str, callers: &[String], gap: &str) -> String {
+    const NAMED: usize = 3;
+    let named: Vec<String> = callers
+        .iter()
+        .take(NAMED)
+        .map(|caller| format!("`{caller}`"))
+        .collect();
+    let through = match (named.is_empty(), callers.len().saturating_sub(NAMED)) {
+        (true, _) => "many functions of other modules".to_string(),
+        (false, 0) => named.join(", "),
+        (false, more) => format!("{} and {more} more", named.join(", ")),
+    };
+    format!(
+        "Other tests reach `{owner}` through its callers ({through}), and static evidence cannot confirm whether they notice the change, so it is not established either way. For the tests that call `{owner}` itself: {gap}"
+    )
 }
 
 /// Rules that re-read the ladder verdict, in order:

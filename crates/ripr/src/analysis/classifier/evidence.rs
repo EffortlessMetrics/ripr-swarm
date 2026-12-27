@@ -1293,8 +1293,11 @@ impl ClassifiedProbeEvidence {
         // of the owner than the tail line; an old owner that held more (a
         // deleted early return) may have returned the same value.
         let bare_tail_unpaired = context.bare_name_tail_unpaired;
-        let propagation_witness =
-            propagation_witness.filter(|_| !context.owner_may_be_swapped && !bare_tail_unpaired);
+        // #20644: the same holds for a whole-body tail of any shape.
+        let whole_tail_unpaired = context.whole_body_tail_unpaired;
+        let propagation_witness = propagation_witness.filter(|_| {
+            !context.owner_may_be_swapped && !bare_tail_unpaired && !whole_tail_unpaired
+        });
         let valid_witness = propagation_witness
             .as_ref()
             .and_then(|diagnostic| match diagnostic {
@@ -1437,6 +1440,19 @@ impl ClassifiedProbeEvidence {
                     Confidence::Low,
                     format!(
                         "Propagation unknown: the diff changes more of `{}` than the returned name's line, so the old owner's return is not established (bare_name_tail_unpaired)",
+                        owner.name
+                    ),
+                )
+            }
+            Some(owner)
+                if whole_tail_unpaired
+                    && matches!(propagate.state, StageState::Yes | StageState::Weak) =>
+            {
+                StageEvidence::new(
+                    StageState::Unknown,
+                    Confidence::Low,
+                    format!(
+                        "Propagation unknown: the diff removes more of `{}` than its returned tail, so the old owner's return is not established (whole_body_tail_unpaired)",
                         owner.name
                     ),
                 )
@@ -1690,6 +1706,7 @@ impl ClassifiedProbeEvidence {
         // consumed-result and empty-start rules cover that. A
         // parameter the owner rebinds in its body (`let sku = "LAST"`) may
         // not be what a later use of its name holds, so it keys nothing.
+        let free_fn_owner = std::cell::OnceCell::<bool>::new();
         let constructor_memo: RefCell<BTreeMap<(String, String, String), bool>> =
             RefCell::new(BTreeMap::new());
         let owner_argument_names: Vec<String> = context
@@ -2706,10 +2723,18 @@ impl ClassifiedProbeEvidence {
                         None => (None, None, name),
                     };
                     let module_suffix = module.map(|path| format!("::{path}::{name}"));
+                    let functions = context.index.functions();
+                    // Asked for every name a test calls, so the functions of
+                    // that name come from the shared lookup, not a scan.
                     context
                         .index
-                        .functions()
+                        .call_identity_memos
+                        .function_positions_named(
+                            context.index,
+                            name.strip_prefix("r#").unwrap_or(name),
+                        )
                         .iter()
+                        .filter_map(|&position| functions.get(position))
                         .filter(|function| function.name == name)
                         .filter(|function| {
                             impl_type.is_none_or(|ty| {
@@ -2768,12 +2793,16 @@ impl ClassifiedProbeEvidence {
                     let Some(owner_id) = context.probe.owner.as_ref() else {
                         return false;
                     };
-                    let free_fn_owner = context.index.functions().iter().any(|function| {
-                        function.id == *owner_id
-                            && function.impl_context
-                                == crate::analysis::facts::FunctionImplContext::Free
+                    // Asked for every related assertion with one answer per
+                    // probe, so the index is searched once.
+                    let is_free_fn = free_fn_owner.get_or_init(|| {
+                        context.index.functions().iter().any(|function| {
+                            function.id == *owner_id
+                                && function.impl_context
+                                    == crate::analysis::facts::FunctionImplContext::Free
+                        })
                     });
-                    if !free_fn_owner {
+                    if !is_free_fn {
                         return false;
                     }
                     let Some(owner) = owner_id
@@ -3373,18 +3402,7 @@ impl ClassifiedProbeEvidence {
         // source naming them (`main`, build scripts, binary targets) and for
         // owners the stricter unreferenced check does not admit.
         let entry_point = context.unmounted_build_script
-            || context
-                .probe
-                .location
-                .file
-                .file_name()
-                .is_some_and(|name| name == "build.rs")
-            || context
-                .probe
-                .location
-                .file
-                .components()
-                .any(|part| part.as_os_str() == "bin");
+            || crate::analysis::classify::file_is_a_program_entry(&context.probe.location.file);
         // The claim is workspace-wide, so it needs an index that spans the
         // workspace: a mode that indexed only changed files may have left the
         // caller out.
