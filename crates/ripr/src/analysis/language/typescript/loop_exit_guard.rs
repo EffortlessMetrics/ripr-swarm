@@ -5,6 +5,9 @@
 //! an argument that selects a changed arm does not show that the arm runs. An
 //! assertion rules such an exit out only when it pins a value the exit cannot
 //! give: `expect(f(11)).toBe(900)` passes on no call that left with `400`.
+//! What a loop finds often leaves right after it (`hit = true; break; }` then
+//! `if (hit) return 400;`), so every exit between the first loop and the line
+//! counts, not only those inside the loop.
 
 use super::*;
 
@@ -12,14 +15,15 @@ use super::*;
 /// function or arrow declaration as-is, a class member inside a class body.
 const WRAPPERS: [(&str, &str); 2] = [("", ""), ("class __ripr_owner__ {\n", "\n}")];
 
-/// One `return` or `throw` inside a loop and the value it gives, as written.
+/// One `return` or `throw` above the changed line and the value it gives, as
+/// written.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LoopExit {
     thrown: bool,
     value: String,
 }
 
-/// The exits inside the loops above a changed line.
+/// The exits above a changed line, from the first loop on.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum LoopExits {
     Read(Vec<LoopExit>),
@@ -40,7 +44,7 @@ impl LoopExits {
     }
 }
 
-/// The exits inside the loops above `line_text` in `owner`. A line that
+/// The exits above `line_text` in `owner`, from the first loop on. A line that
 /// stands more than once counts from its last copy, and a line that is not
 /// found counts from the owner's end, so no exit above it is missed.
 pub(crate) fn ts_loop_exits_before(owner: &TypeScriptOwner, line_text: &str) -> LoopExits {
@@ -59,7 +63,7 @@ pub(crate) fn ts_loop_exits_before(owner: &TypeScriptOwner, line_text: &str) -> 
             .iter()
             .any(|word| !identifier_offsets(&source[..end], word).is_empty())
     };
-    if !names(&["for", "while", "do"]) || !names(&["return", "throw"]) {
+    if !names(&["for", "while", "do"]) || !names(&["return", "throw", "break", "continue"]) {
         return LoopExits::Read(Vec::new());
     }
     for (prefix, suffix) in WRAPPERS {
@@ -73,14 +77,16 @@ pub(crate) fn ts_loop_exits_before(owner: &TypeScriptOwner, line_text: &str) -> 
             let mut reader = ExitReader {
                 source: text,
                 limit,
-                loops: 0,
+                loops: false,
+                jumps: false,
                 catches: false,
                 exits: Vec::new(),
             };
             oxc_ast_visit::Visit::visit_program(&mut reader, &parsed.program);
-            // A `catch` can turn a thrown error into any result.
+            // A `catch` can turn a thrown error into any result, and a jump
+            // to a label can pass over the changed line.
             Some(
-                if reader.catches && reader.exits.iter().any(|exit| exit.thrown) {
+                if reader.jumps || (reader.catches && reader.exits.iter().any(|exit| exit.thrown)) {
                     LoopExits::Unread
                 } else {
                     LoopExits::Read(reader.exits)
@@ -98,14 +104,23 @@ struct ExitReader<'s> {
     source: &'s str,
     /// Only exits that start before this offset stand above the changed line.
     limit: usize,
-    loops: usize,
+    /// A loop has started above the node being read.
+    loops: bool,
+    /// A `break` or `continue` that counts names a label.
+    jumps: bool,
     catches: bool,
     exits: Vec<LoopExit>,
 }
 
 impl ExitReader<'_> {
+    /// Nodes are visited in source order, so a loop already seen stands
+    /// before `start`.
+    fn counts(&self, start: u32) -> bool {
+        self.loops && (start as usize) < self.limit
+    }
+
     fn exit(&mut self, thrown: bool, start: u32, value: Option<oxc_span::Span>) {
-        if self.loops == 0 || start as usize >= self.limit {
+        if !self.counts(start) {
             return;
         }
         let text = value.map_or(Some("undefined"), |span| {
@@ -144,14 +159,14 @@ impl<'a> oxc_ast_visit::Visit<'a> for ExitReader<'_> {
                 self.exit(true, statement.span.start, Some(statement.argument.span()));
             }
             AstKind::CatchClause(_) => self.catches = true,
-            _ if is_loop(&kind) => self.loops += 1,
+            AstKind::BreakStatement(jump) if jump.label.is_some() => {
+                self.jumps |= self.counts(jump.span.start);
+            }
+            AstKind::ContinueStatement(jump) if jump.label.is_some() => {
+                self.jumps |= self.counts(jump.span.start);
+            }
+            _ if is_loop(&kind) => self.loops = true,
             _ => {}
-        }
-    }
-
-    fn leave_node(&mut self, kind: oxc_ast::ast_kind::AstKind<'a>) {
-        if is_loop(&kind) {
-            self.loops -= 1;
         }
     }
 }

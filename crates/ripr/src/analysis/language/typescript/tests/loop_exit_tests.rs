@@ -85,11 +85,51 @@ fn a_loop_exit_with_the_pinned_value_withholds_the_threshold_credit() -> Result<
             "  try {\n    for (let i = 2; i < 9; i++) if (a % i === 0) throw new Error('x');\n  } catch {\n    return 400;\n  }\n",
             "expect(f(10)).toBe(400);",
         ),
+        // The search breaks, and the call leaves right after the loop.
+        (
+            "  let hit = false;\n  for (let i = 2; i < a; i++) {\n    if (a % i === 0) { hit = true; break; }\n  }\n  if (hit) return 400;\n",
+            "expect(f(10)).toBe(400);",
+        ),
+        (
+            "  try {\n    for (let i = 2; i < a; i++) a.toFixed();\n  } finally {\n    if (a === 10) return 400;\n  }\n",
+            "expect(f(10)).toBe(400);",
+        ),
     ] {
         assert_eq!(
             class_of(&owner(head, new), new, old, assertion)?,
             ExposureClass::WeaklyExposed,
             "{head}"
+        );
+    }
+    Ok(())
+}
+
+/// A jump to a label passes over the threshold: `f(10)` never compares.
+#[test]
+fn a_labelled_jump_past_the_threshold_withholds_its_credit() -> Result<(), String> {
+    let (new, old) = (
+        "    return a > 25 ? 900 : 400;",
+        "    return a > 5 ? 900 : 400;",
+    );
+    for (before, after) in [
+        (
+            "  out: {\n    for (let i = 2; i < a; i++) {\n      if (a % i === 0) break out;\n    }\n",
+            "\n  }\n  return 400;",
+        ),
+        (
+            "  next: for (const _ of [1]) {\n    for (let i = 2; i < a; i++) {\n      if (a % i === 0) continue next;\n    }\n",
+            "\n  }\n  return 400;",
+        ),
+    ] {
+        assert_eq!(
+            class_of(
+                &owner(before, &format!("{new}{after}")),
+                new,
+                old,
+                "expect(f(10)).toBe(400);"
+            )?,
+            ExposureClass::WeaklyExposed,
+            "{before}"
         );
     }
     Ok(())
@@ -115,7 +155,7 @@ fn a_loop_exit_with_another_value_keeps_the_threshold_credit() -> Result<(), Str
             "  for (let i = 2; i < 9; i++) if (i === a) throw new Error('x');\n",
             "expect(f(11)).toBe(400);",
         ),
-        // No exit, and an exit outside any loop, read as before.
+        // No exit, and an exit before the first loop, read as before.
         (
             "  let n = 0;\n  for (let i = 0; i < a; i++) n += i;\n",
             "expect(f(10)).toBe(400);",
