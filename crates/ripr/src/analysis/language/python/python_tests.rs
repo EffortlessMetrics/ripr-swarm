@@ -1367,6 +1367,7 @@ fn body_calls_owner_filters_comments_and_string_mentions() {
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
         class_reexport_modules: Vec::new(),
+        importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
         test_local_shadows: Vec::new(),
@@ -2076,6 +2077,7 @@ fn imported_module_matches_owner_compares_last_segment_to_owner_stem() {
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
         class_reexport_modules: Vec::new(),
+        importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
         test_local_shadows: Vec::new(),
@@ -2163,6 +2165,7 @@ fn shared_src_layout_module_name_identifies_owner_only_from_its_project() -> Res
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
         class_reexport_modules: Vec::new(),
+        importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
         test_local_shadows: Vec::new(),
@@ -2272,6 +2275,7 @@ fn nested_src_layout_rival_claims_tests_under_its_own_root() {
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
         class_reexport_modules: Vec::new(),
+        importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
         test_local_shadows: Vec::new(),
@@ -2351,6 +2355,7 @@ fn reexport_package_name_with_a_same_project_plain_module_identifies_neither() {
         parameters: Vec::new(),
         reexport_modules: vec!["core".to_string()],
         class_reexport_modules: Vec::new(),
+        importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
         test_local_shadows: Vec::new(),
@@ -2434,6 +2439,7 @@ fn reexport_package_receiver_spelling_is_withheld_when_the_package_is_shadowed()
         parameters: Vec::new(),
         reexport_modules: vec!["core".to_string()],
         class_reexport_modules: Vec::new(),
+        importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
         test_local_shadows: Vec::new(),
@@ -2512,6 +2518,7 @@ fn src_short_name_with_a_same_project_plain_module_identifies_neither() {
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
         class_reexport_modules: Vec::new(),
+        importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
         test_local_shadows: Vec::new(),
@@ -2646,6 +2653,7 @@ fn same_stem_related_handles_missing_stems() {
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
         class_reexport_modules: Vec::new(),
+        importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
         test_local_shadows: Vec::new(),
@@ -2690,6 +2698,7 @@ fn same_stem_related_handles_missing_stems() {
         collected_from: None,
         constant_rebinding: Default::default(),
         taken_exit: None,
+        warning_may_fail: false,
         name: "test_x".to_string(),
         qualified_name: "test_x".to_string(),
         file: PathBuf::from("tests/test_pricing.py"),
@@ -4638,6 +4647,7 @@ fn test_has_mocked_module_recognizes_dotted_patch_decorator() {
         collected_from: None,
         constant_rebinding: Default::default(),
         taken_exit: None,
+        warning_may_fail: false,
         name: "test_x".to_string(),
         qualified_name: "test_x".to_string(),
         file: PathBuf::from("tests/test_x.py"),
@@ -4673,6 +4683,7 @@ fn test_has_mocked_module_recognizes_dotted_patch_decorator() {
         collected_from: None,
         constant_rebinding: Default::default(),
         taken_exit: None,
+        warning_may_fail: false,
         name: "test_y".to_string(),
         qualified_name: "test_y".to_string(),
         file: PathBuf::from("tests/test_y.py"),
@@ -4706,6 +4717,7 @@ fn test_has_mocked_module_recognizes_dotted_patch_decorator() {
         collected_from: None,
         constant_rebinding: Default::default(),
         taken_exit: None,
+        warning_may_fail: false,
         name: "test_z".to_string(),
         qualified_name: "test_z".to_string(),
         file: PathBuf::from("tests/test_z.py"),
@@ -5061,6 +5073,50 @@ fn an_import_alias_is_matched_as_a_whole_name() {
     }
 }
 
+/// #21212 cause 11: attrs `if iskeyword(name):` and packaging
+/// `version = cast("AppleVersion", ...)` read "cannot tell" only because the
+/// called function is imported. A pure standard-library function needs no
+/// import graph; environment readers and project imports still do.
+#[test]
+fn a_pure_standard_function_call_is_not_an_unresolved_import() {
+    let import = |imported: &str, alias: &str, source_module: &str| PythonImport {
+        imported: imported.to_string(),
+        alias: alias.to_string(),
+        source_module: source_module.to_string(),
+    };
+    let pure = vec![
+        import("iskeyword", "iskeyword", "keyword"),
+        import("cast", "cast", "typing"),
+        import("cast", "typed", "typing_extensions"),
+    ];
+    for line in [
+        "    if iskeyword(name):",
+        "    version = cast(\"AppleVersion\", tuple(map(int, release.split(\".\")[:2])))",
+        "    return typed(int, x)",
+    ] {
+        assert!(!line_uses_imported_symbol(line, &pure), "{line}");
+    }
+    // The same names from another module, an attribute use, or an
+    // environment reader on the same line keep the limit.
+    let other = vec![
+        import("iskeyword", "iskeyword", "src.names"),
+        import("cast", "cast", "src.casting"),
+    ];
+    assert!(line_uses_imported_symbol("    if iskeyword(name):", &other));
+    assert!(line_uses_imported_symbol(
+        "    return cast.value",
+        &[import("cast", "cast", "typing")]
+    ));
+    let mixed = vec![
+        import("cast", "cast", "typing"),
+        import("platform", "platform", ""),
+    ];
+    assert!(line_uses_imported_symbol(
+        "    version = cast(str, platform.release())",
+        &mixed
+    ));
+}
+
 /// `file=sys.stderr` on a `print` names a standard stream; any other `sys`
 /// attribute use is still an imported symbol the adapter does not resolve.
 #[test]
@@ -5336,6 +5392,7 @@ fn strong_oracle_observes_owner_distinguishes_aligned_from_orthogonal() {
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
         class_reexport_modules: Vec::new(),
+        importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
         test_local_shadows: Vec::new(),
@@ -5440,6 +5497,7 @@ fn strong_oracle_observes_owner_resolves_import_alias() {
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
         class_reexport_modules: Vec::new(),
+        importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
         test_local_shadows: Vec::new(),
@@ -5502,6 +5560,7 @@ fn strong_oracle_observes_owner_resolves_import_alias() {
         collected_from: None,
         constant_rebinding: Default::default(),
         taken_exit: None,
+        warning_may_fail: false,
         name: "test_alias".to_string(),
         qualified_name: "test_alias".to_string(),
         file: PathBuf::from("t.py"),
@@ -5555,6 +5614,7 @@ fn align_owner(name: &str, qualified: &str) -> PythonOwner {
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
         class_reexport_modules: Vec::new(),
+        importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
         test_local_shadows: Vec::new(),
@@ -5623,6 +5683,7 @@ fn align_importing_test(imported: &str, module: &str) -> PythonTest {
         collected_from: None,
         constant_rebinding: Default::default(),
         taken_exit: None,
+        warning_may_fail: false,
         name: "t".to_string(),
         qualified_name: "t".to_string(),
         file: PathBuf::from("t.py"),
@@ -5681,6 +5742,7 @@ fn sink_alignment_is_alias_when_oracle_uses_import_alias() {
         collected_from: None,
         constant_rebinding: Default::default(),
         taken_exit: None,
+        warning_may_fail: false,
         name: "test_alias".to_string(),
         qualified_name: "test_alias".to_string(),
         file: PathBuf::from("t.py"),
@@ -6408,6 +6470,7 @@ fn test_local_module_shadows_a_bare_owner_import_for_tests_it_precedes() {
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
         class_reexport_modules: Vec::new(),
+        importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
         test_local_shadows: Vec::new(),
@@ -6531,6 +6594,7 @@ fn test_local_module_shadow_covers_project_names_import_forms_and_conftest_dirs(
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
         class_reexport_modules: Vec::new(),
+        importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
         test_local_shadows: Vec::new(),

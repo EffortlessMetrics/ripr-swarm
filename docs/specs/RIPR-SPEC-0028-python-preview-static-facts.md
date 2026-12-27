@@ -820,6 +820,21 @@ at top level the name must be listed in it; any other binding of `__all__`
 (an import, `del`, a loop target, a binding inside a conditional block, or a
 value other than a literal list or tuple of strings or a `+=` of one) fails
 closed, and a mention of `__all__` in a comment or docstring is not a binding.
+In diff mode a plain module that imports the function or class by name at its
+top level is an import path of it too (#21329): `from .writer import Writer` in
+`app/http.py` lets `from app import http` + `http.Writer(...)`,
+`import app.http` and `from app.http import Writer` name
+`app/writer.py::Writer`. The rules above apply, and more. A star import, an
+import inside a function and a module that may write to its own namespace
+(`globals()`, `locals()`, `setattr`) are not followed. Nor is a name the
+owner's file binds more than once, nor a module whose package `__init__.py`
+binds the module's own name to something else, assigns to its attributes
+(`http.Writer = Fake`), writes to `sys.modules` or has a star import. Nor is a
+name that some module writes on another object (`api.total = fake`, or a string
+beside `setattr`). Test
+files are never followed. For packages and modules alike, a `:=`, a `case`
+capture or a `global` declaration of the name counts as another binding, and
+an alias that two imports of the test bind to different things names neither.
 When the initializer also binds the name to something else (a second import
 under that name, a star import from another module that defines it, its own
 definition, an assignment, `del`, a loop or `with` target, or any binding
@@ -843,7 +858,7 @@ its class is (#15967): a method of a top-level class the file defines exactly
 once, and binds nowhere else except as `Name = wrap(Name)`, carries that
 class's re-exporting packages, so `from pkg import Manager`
 or `import pkg` / `pkg.Manager(...)` binds a receiver to the owner's class the
-way `from pkg.manager import Manager` does. Only a plain `import` names the
+way `from pkg.manager import Manager` does. Only a plain `import` names a
 package as a receiver: `from parent import pkg` binds whatever
 `parent/__init__.py` put under the name. A rival project's package of the
 same name makes the class exporter as ambiguous as a function's (#13786). A class imported under the same
@@ -987,6 +1002,20 @@ attribute store in another module, a class that reaches a base list through
 an expression (`type(...)`, a conditional, a container, a default argument),
 and a call inside a nested function or an `async` method, which stays a silent
 `no_static_path`.
+
+A method of a class written inside another class is reached through the outer
+class (#20581). `self.Parser.parse(...)`, `cls.Parser.parse(...)`,
+`Spec.Parser.parse(...)`, `Parser().parse(...)` on either spelling, and the
+same call on a local bound once to `self.Parser` or `self.Parser()` make an
+edge from the outer method to the nested one, when the outer class or its
+single same-file base chain defines `Parser` and nothing assigns that name. A
+test gets the weak `helper_owner_call` relation to the nested method when it
+constructs the outer class and `__init__` leads there, or when it calls an
+outer method that does. Calls between methods of each class are followed. The
+relation carries no oracle and never reaches `exposed`. An outer method the
+test does not call makes no relation, and neither does a test that replaces
+the nested class or a method on the way. A test under a conditional skip is
+left out when another test that runs has the relation.
 
 A test is also related with the weak `helper_owner_call` relation when its
 body bare-calls a same-file value helper whose own body calls the owner by the
@@ -2021,6 +2050,25 @@ spine as other languages:
   downgrades to `weakly_exposed` with a typed reason. Reach plus a strong oracle
   alone must not credit `exposed`, or the classification degrades into coverage.
 
+An edit that only swaps `==` for `is`, or `!=` for `is not`, in either
+direction, is not `exposed` when every value the strong calls show that equals
+the other operand is the same object (#20843). That holds for a builtin type
+against `type(value)`, or against an unrebound parameter for which every strong
+call spells a builtin type (`f(int)`); any other value may bring its own
+equality, as `numpy.dtype("float64") == float` does. It holds for a name bound once to `object()`, a member of a plain
+`Enum` of the owner's file, also through one local (`YEARS = Unit.YEARS`), a
+flag of `A, B, C = range(3)`, and a string of at most one Latin-1 character.
+It holds for a name-like string or an int from -5 to 256 against an unrebound
+parameter that every strong call binds to a literal. The finding is
+`weakly_exposed`, names no input and carries no repair card, since no ordinary
+input tells the two spellings apart. Two plain names, a longer computed
+string, `LIMIT = 1000`, an `IntEnum`, a class with its own `__eq__`, a display
+and a call the reader cannot place keep their verdict. So does a string or int
+literal when the pytest configuration holds a `filterwarnings` entry that
+starts with `error`, passes `-W`, or is not read whole: the `SyntaxWarning` of
+`x is "text"` may then fail every test. `None`, `True` and `False` are not
+read here.
+
 A changed relational predicate (`<`, `<=`, `>`, `>=`) additionally follows the
 Rust activation boundary rule. When a strong related test calls the owner with
 at least one literal argument, `exposed` requires one of those calls to bind
@@ -2033,7 +2081,25 @@ of the test mentions, and a call inside a weaker assertion
 (`assertIsNotNone(cache.expire(3, 3))`) place the boundary input without
 observing what the owner returns there. Only statements of the test body
 itself are read this way: a call nested in a `with pytest.raises(...)`, a
-loop or another block, and any other statement shape, keeps the call. Literal owner arguments, and the
+loop or another block, and any other statement shape, keeps the call.
+A bound name whose every other line only repeats what all results of the owner
+have in common is not read either (#20311). `assert r is not None` (or
+`!= None`) says nothing once every `return` holds a literal, an f-string or a
+display; `assert r` once each of those is also true
+whatever its operands hold; `assert isinstance(r, T)` once all of them have one
+builtin type; and the `assertIsNotNone`, `assertTrue` and `assertIsInstance`
+forms likewise. The owner must return at its end, carry no decorator other
+than `staticmethod` or `classmethod`, and hold no `yield`. From its first `if`
+on it may hold only `if`, `pass` and `return` over names, constants, displays,
+comparisons and plain f-strings: a branch that may raise (a `raise`, an
+`assert`, a call, a subscript, an attribute or arithmetic) is noticed by every
+one of these reads, and by a `print`, so it keeps them. A `return` of
+a name, a call or `None` keeps the read, since the check may then tell the two
+branches apart. `print(...)` of the result is not a read unless the test takes
+a fixture or names a capture of the output. An autouse fixture that captures
+it is not looked for. An assertion with a failure
+message, and a boundary call written inside such a message, keep the call.
+Literal owner arguments, and the
 boundary equality when observed, are recorded in `observed_values`. Otherwise
 the finding fails closed to `weakly_exposed` and the infection stage reads
 `weak`. A rewrite that keeps the predicate true on exactly the same integers
@@ -2235,6 +2301,15 @@ that enters the new arm: the bound alone may never run it. The first length stil
 missing is named (`len(items) == 5`) unless a strong call passes an input the
 reader cannot see, or code outside the tests names the owner. Any other shape
 keeps the existing reading.
+
+A readable list display is not a placed input for a condition the reader cannot
+split into two simple operands (#20275): one side is computed (`len(items) >= 5`
+after `items.pop()`, `sum(items) >= 5`, `items[0] >= 5`), or it holds several
+relational comparisons. Where the reading above does not place such a condition,
+a list or tuple argument no longer counts as an input another rule judged: the
+finding keeps the limitation the same condition over a scalar has, and names no
+missing input. A length copied into a local first (`n = len(items)`) is not
+covered and keeps the existing reading.
 
 For a changed `if` or `elif len(sequence) == N` threshold, a single
 `assert owner(*args) == expected` (either operand order) can establish an

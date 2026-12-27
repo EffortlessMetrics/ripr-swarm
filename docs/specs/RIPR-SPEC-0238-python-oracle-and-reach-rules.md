@@ -258,21 +258,27 @@ one changed raise only (#12952); the general class-only table row stays weak.
    only when a module-level `from unittest.mock import ANY [as X]` binds it,
    and `<r>.ANY` only when `<r>` is bound to `unittest.mock` by a
    module-level import (`from unittest import mock [as r]`,
-   `import unittest.mock [as r]`). A module-level assignment aliasing one of
-   those bindings, or a wildcard-only display of them (`anything = mock.ANY`),
-   binds the same wildcard under the alias name, under the same bound-once
-   and no-nested-binding conditions. They apply to every name on the way, so
-   an alias of a rebound `mock`, `ANY` or alias keeps the exact reading. A
-   list or dict display counts only while the file does nothing with its name
-   but compare it: `anything[0] = 8`, `anything.update(k=8)` or passing it to
-   a call may put a pinned value in it. A top-level `mock` (`from mock import
+   `import unittest.mock [as r]`). An import inside a module-level `try`
+   or `if` suite binds the same module global and counts the same way,
+   and an import inside a function counts for expected sides inside that
+   function only, while that function binds the name once and no nested
+   scope in it binds the same name. A module-level assignment aliasing one
+   of the module's bindings, or a wildcard-only display of them
+   (`anything = mock.ANY`), binds the same wildcard under the alias name,
+   under the same bound-once and no-nested-binding conditions. They apply to
+   every name on the way, so an alias of a rebound `mock`, `ANY` or alias
+   keeps the exact reading. A list or dict display counts only while the
+   file does nothing with its name but compare it: `anything[0] = 8`,
+   `anything.update(k=8)` or passing it to a call may put a pinned value in
+   it. A top-level `mock` (`from mock import
    ANY`, `import mock`) keeps the exact reading: it may be the backport or a
    project module of that name, such as `tests/mock.py` on pytest's rootdir
    path, and the file alone cannot tell them apart. The bound name must be bound once in the file, with
    no rebinding, no function or class body binding the same name and no
    assignment to an `ANY` attribute. An enum member or project constant named
-   `ANY`, a conditional or function-local import and a display that mixes
-   `ANY` with pinned values keep the exact reading. A hand-written matcher
+   `ANY`, a conditional import whose other branch binds the name, an import
+   local to a different function and a display that mixes `ANY` with pinned
+   values keep the exact reading. A hand-written matcher
    object reads the same way as `ANY` only when the test file itself proves
    it permissive: a module-level class bound once, with no nested scope
    binding the same name, whose single `__eq__` body is exactly
@@ -1397,7 +1403,10 @@ This order is the existing behavior and is normative:
 - L10: `missing_import_graph` for a changed line that uses a name the
   owner's own module imports (mock constructors and the click, typer and
   `sys` output calls are exempt, including `print(..., file=sys.stderr)`
-  and `file=sys.stdout`, `py-fixtures-warning-stderr`);
+  and `file=sys.stdout`, `py-fixtures-warning-stderr`; so is a call of a
+  pure standard function bound by `from keyword import iskeyword` or
+  `issoftkeyword`, or `from typing import cast` or `typing_extensions`,
+  when the line uses that name in no other way, #21212);
 - L11: `unsupported_syntax` for `lambda`;
 - L12: the implicit dunder dispatch limit (RIPR-SPEC-0028), then
   `python_transitive_reach_unresolved` on `no_static_path`
@@ -3171,6 +3180,23 @@ mutant calibrates the rule; ripr reports only the static shape.
     or of a yielded element is not read, since code around it or the
     assertion can still see the type. Any other edit keeps the wrappers
     transparent.
+    `len(f(x))` and a literal index `f(x)[1]` or `f(x)[-1]` directly over
+    the owner's result are coarse when the changed line is an `if` or `elif`
+    condition that only chooses between returned list literals (#20316): the
+    owner's body, after an optional docstring, holds nothing but
+    `if`/`elif`/`else` blocks and `return [...]` statements, returns on every
+    path, and every returned list has the same number of plain elements.
+    The length is then the same whichever list comes back. An index is
+    coarse only where every list holds the same parameter or the same
+    literal, so `assert tier(5)[1] == 5` passes on `["gold", n]` and
+    `["base", n]` alike while `tier(5)[0]` keeps its verdict. A decorator,
+    any other statement, `:=`, `await`, `yield`, a starred element, a list
+    of another length, a slice or a computed index keeps the verdict. So
+    does an edited condition that may raise where the other one does not
+    (`n[0] > 5` to `n[1] > 5`): the two conditions either compare the same
+    two operands, or hold only names, constants and comparisons of them. A
+    condition whose call changes a shared parameter in place on one path
+    only is not modeled.
 
 31. **A nested def is reached through its enclosing call only when the enclosing
     body calls it.** A def nested in a function is its own owner

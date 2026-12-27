@@ -1026,10 +1026,9 @@ fn owner_call_starts(masked: &str, owner_name: &str, free_owner: bool) -> Vec<us
                 return is_free_function_call_at(masked, at, owner_name);
             }
             let before_ok = at == 0
-                || !masked
-                    .as_bytes()
-                    .get(at - 1)
-                    .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_');
+                || !masked.as_bytes().get(at - 1).is_some_and(|byte| {
+                    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || *byte == b'_'
+                });
             let after = at + owner_name.len();
             before_ok
                 && masked
@@ -1164,7 +1163,7 @@ fn bound_identifiers_from_owner_calls(
         let head = initializer.trim_start();
         let first_word: String = head
             .chars()
-            .take_while(|character| character.is_ascii_alphanumeric() || *character == '_')
+            .take_while(|character| crate::analysis::is_name_letter(character) || *character == '_')
             .collect();
         if matches!(
             first_word.as_str(),
@@ -1267,7 +1266,9 @@ fn bound_identifiers_from_owner_calls(
         let pattern = &body[cursor..cursor + assign];
         let initializer = &body[cursor + assign + 1..cursor + terminator];
         let words: Vec<&str> = pattern
-            .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+            .split(|character: char| {
+                !crate::analysis::is_name_letter(character) && character != '_'
+            })
             .filter(|word| !word.is_empty() && !matches!(*word, "mut" | "ref"))
             .collect();
         let simple = words.first().copied().filter(|name| {
@@ -1363,7 +1364,7 @@ fn bound_identifiers_from_owner_calls(
                     if let Some(field) = after_field.strip_prefix('.') {
                         let field_end = field
                             .find(|character: char| {
-                                !character.is_ascii_alphanumeric() && character != '_'
+                                !crate::analysis::is_name_letter(character) && character != '_'
                             })
                             .unwrap_or(field.len());
                         if field_end == 0 {
@@ -1449,7 +1450,7 @@ fn bound_identifiers_from_owner_calls(
 }
 
 fn is_ident_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_'
 }
 
 /// Method names that mutate their receiver in place. A call on a candidate
@@ -1615,7 +1616,7 @@ fn match_arm_pattern_at(text: &str, from: usize) -> bool {
     // arrow follows within the same arm head.
     let run = &text[from..end];
     let guarded = run
-        .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+        .split(|character: char| !crate::analysis::is_name_letter(character) && character != '_')
         .any(|word| word == "if");
     guarded
         && text[from..]
@@ -1636,24 +1637,20 @@ fn destructuring_assignment_at(text: &str, from: usize) -> bool {
 }
 
 fn semantic_tokens(text: &str) -> Vec<String> {
-    text.split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+    text.split(|character: char| !crate::analysis::is_name_letter(character) && character != '_')
         .filter(|token| !token.is_empty())
-        .filter(|token| {
-            token
-                .chars()
-                .any(|character| character.is_ascii_alphabetic())
-        })
+        .filter(|token| token.chars().any(|character| character.is_alphabetic()))
         .map(str::to_string)
         .collect()
 }
 
 fn contains_identifier(text: &str, token: &str) -> bool {
-    text.split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+    text.split(|character: char| !crate::analysis::is_name_letter(character) && character != '_')
         .any(|candidate| candidate == token)
 }
 
 fn qualified_tokens(text: &str) -> Vec<String> {
-    text.split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+    text.split(|character: char| !crate::analysis::is_name_letter(character) && character != '_')
         .filter(|token| !token.is_empty())
         .map(str::to_string)
         .collect()
