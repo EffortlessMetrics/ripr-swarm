@@ -481,8 +481,15 @@ impl<'a> Project<'a> {
                         let first = lines.next().into_iter();
                         first.chain(lines.take_while(|line| !starts_with_key(line)))
                     })
-                    .filter(|line| !line.contains("coverage") && !line.contains("exclude"))
-                    .flat_map(|line| line.split(['"', '\'', '`']))
+                    .flat_map(|line| {
+                        let mut end = line.len();
+                        for marker in ["coverage:", "exclude:"] {
+                            if let Some(at) = line.find(marker) {
+                                end = end.min(at);
+                            }
+                        }
+                        line[..end].split(['"', '\'', '`'])
+                    })
                     .flat_map(|path| self.modules(file, path).into_iter().map(str::to_string))
             });
         let bound_setup_files = self.texts.iter().flat_map(|(_, (file, source))| {
@@ -920,9 +927,23 @@ impl Manifests<'_> {
 
 /// The preset entry file for a workspace package `name`, when it exists.
 fn preset_index_in_workspace(root: &Path, name: &str) -> Option<PathBuf> {
+    if name.is_empty()
+        || name.contains("..")
+        || name.contains('/')
+        || name.contains('\\')
+        || Path::new(name).is_absolute()
+    {
+        return None;
+    }
+    let root = root.canonicalize().ok()?;
     for stem in ["index.ts", "index.js", "index.mjs", "index.cjs"] {
         let path = PathBuf::from("packages").join(name).join(stem);
-        if root.join(&path).is_file() {
+        let full = root.join(&path);
+        if !full.is_file() {
+            continue;
+        }
+        let full = full.canonicalize().ok()?;
+        if full.starts_with(&root) {
             return Some(path);
         }
     }
@@ -931,8 +952,18 @@ fn preset_index_in_workspace(root: &Path, name: &str) -> Option<PathBuf> {
 
 fn setup_files_from_bindings(file: &Path, source: &str) -> Vec<String> {
     let mut bindings: HashMap<&str, Vec<String>> = HashMap::new();
-    for line in source.lines() {
-        let line = line.trim();
+    let mut idx = 0;
+    let bytes = source.as_bytes();
+    while idx < bytes.len() {
+        let rest = &source[idx..];
+        let line_start = idx;
+        let line_end = rest.find('\n').map_or(source.len(), |at| idx + at);
+        let line = source[line_start..line_end].trim();
+        idx = if line_end < source.len() {
+            line_end + 1
+        } else {
+            source.len()
+        };
         let Some((left, right)) = line.split_once('=') else {
             continue;
         };
@@ -946,7 +977,14 @@ fn setup_files_from_bindings(file: &Path, source: &str) -> Vec<String> {
         let Some(name) = name else {
             continue;
         };
-        let literals = right
+        let raw_line = &source[line_start..line_end];
+        let trim_left = raw_line.len().saturating_sub(raw_line.trim_start().len());
+        let Some(bracket_in_line) = line.find('[') else {
+            continue;
+        };
+        let array_start = line_start + trim_left + bracket_in_line;
+        let array_text = collect_bracket_literal(source, array_start);
+        let literals = array_text
             .split(['"', '\'', '`'])
             .skip(1)
             .step_by(2)
@@ -1090,50 +1128,73 @@ fn plugin_component_registrations(source: &str) -> Vec<(String, String)> {
 
 fn strip_string_literal(token: &str) -> Option<String> {
     let quote = token.chars().next()?;
-    if !matches!(quote, '"' | '\'' | '`') || !token.ends_with(quote) {
+    if !matches!(quote, '"' | '\'' | '`') {
         return None;
     }
-    Some(token[quote.len_utf8()..token.len() - quote.len_utf8()].to_string())
+    token
+        .strip_prefix(quote)?
+        .strip_suffix(quote)
+        .map(str::to_string)
 }
 
 fn parse_auto_import_aliases(text: &str) -> NamedModules {
     let mut out = NamedModules::new();
     let mut search_at = 0;
-    while let Some(start) = text[search_at..].find("[['") {
-        let at = search_at + start;
-        let before = &text[..at];
-        let Some(from) = before
-            .rsplit("from:")
-            .next()
-            .and_then(|tail| tail.split(['\"', '\'', '`']).nth(1))
-        else {
-            search_at = at + 3;
+    while let Some(from_at) = text[search_at..].find("from:") {
+        let from_at = search_at + from_at;
+        let Some(from) = text[from_at..].split(['\"', '\'', '`']).nth(1) else {
+            search_at = from_at + 5;
             continue;
         };
         let module = auto_import_module_path(from);
-        let pairs = text[at..].split("']]").next().unwrap_or_default();
-        for pair in pairs.split("[['").skip(1) {
-            let Some((alias, _)) = pair.split_once("', '") else {
-                continue;
-            };
-            if !alias.is_empty() {
-                out.entry(alias.to_string())
-                    .or_default()
-                    .push(module.clone());
+        let region_end = text[from_at..]
+            .find('}')
+            .map(|at| from_at + at)
+            .unwrap_or(text.len());
+        let region = &text[from_at..region_end];
+        for (at, _) in region.match_indices("['") {
+            let tail = &region[at + 2..];
+            let end = tail.find(']').unwrap_or(0);
+            let pair = &tail[..end];
+            if let Some(local) = auto_import_tuple_local(pair) {
+                out.entry(local).or_default().push(module.clone());
             }
         }
-        for pair in pairs.split("['").skip(1) {
-            let Some((alias, rest)) = pair.split_once("', '") else {
-                continue;
-            };
-            let is_default = rest.starts_with("'default'") || rest.starts_with("\"default\"");
-            if is_default && !alias.is_empty() {
-                out.entry(alias.to_string())
-                    .or_default()
-                    .push(module.clone());
+        search_at = region_end;
+    }
+    out
+}
+
+/// The local binding from an `unplugin-auto-import` `[export, local]` tuple fragment.
+fn auto_import_tuple_local(pair: &str) -> Option<String> {
+    let parts = pair
+        .split(',')
+        .filter_map(|part| strip_string_literal(part.trim()))
+        .collect::<Vec<_>>();
+    match parts.as_slice() {
+        [] => None,
+        [only] => Some(only.clone()),
+        [_, local, ..] => Some(local.clone()),
+    }
+}
+
+fn collect_bracket_literal(source: &str, open_at: usize) -> String {
+    if !source.as_bytes().get(open_at).is_some_and(|&b| b == b'[') {
+        return String::new();
+    }
+    let mut depth = 0usize;
+    let mut out = String::new();
+    for (offset, ch) in source[open_at..].char_indices() {
+        if ch == '[' {
+            depth += 1;
+        } else if ch == ']' {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                let end = open_at + offset + ch.len_utf8();
+                out.push_str(&source[open_at..end]);
+                break;
             }
         }
-        search_at = at + 3;
     }
     out
 }

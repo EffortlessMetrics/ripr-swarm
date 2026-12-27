@@ -77,7 +77,7 @@ fn page_middleware_names_reads_string_literals() {
 
 #[test]
 fn parse_auto_import_aliases_reads_preset_style_imports() {
-    let text = "export default { plugins: [] }\nimports: [{ from: './src/help', imports: [['presetTally', 'bumped']] }]\n";
+    let text = "export default { plugins: [] }\nimports: [{ from: './src/help', imports: [['bumped', 'presetTally']] }]\n";
     let aliases = parse_auto_import_aliases(text);
     let targets = aliases
         .get("presetTally")
@@ -105,7 +105,7 @@ fn parse_auto_import_aliases_maps_config_names() {
 export default {
   plugins: [
     AutoImport({
-      imports: [{ from: './src/help', imports: [['tally', 'bumped']] }],
+      imports: [{ from: './src/help', imports: [['bumped', 'tally']] }],
     }),
   ],
 }
@@ -125,5 +125,48 @@ fn strip_string_literal_reads_quoted_tokens() {
     assert_eq!(
         strip_string_literal("'first-visit'"),
         Some("first-visit".to_string())
+    );
+    assert_eq!(strip_string_literal("'"), None);
+}
+
+#[test]
+fn preset_index_in_workspace_rejects_escape_attempts() {
+    let dir = std::env::temp_dir().join(format!("ripr-preset-escape-{}", std::process::id()));
+    let _ = fs::create_dir_all(dir.join("packages/safe"));
+    let _ = fs::write(dir.join("packages/safe/index.ts"), "");
+    assert_eq!(preset_index_in_workspace(&dir, "../safe"), None);
+    assert_eq!(preset_index_in_workspace(&dir, "/etc/passwd"), None);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn parse_auto_import_aliases_indexes_local_binding_and_later_tuples() {
+    let text = r#"imports: [{
+      from: './src/sum',
+      imports: [
+        ['default', 'useSum'],
+        ['bumped', 'tally'],
+      ],
+    }]
+"#;
+    let aliases = parse_auto_import_aliases(text);
+    assert_eq!(
+        aliases.get("useSum").map(Vec::as_slice).unwrap_or_default(),
+        ["src/sum"]
+    );
+    assert_eq!(
+        aliases.get("tally").map(Vec::as_slice).unwrap_or_default(),
+        ["src/sum"]
+    );
+    assert!(aliases.get("default").is_none());
+    assert!(aliases.get("bumped").is_none());
+}
+
+#[test]
+fn setup_files_from_bindings_reads_multiline_arrays() {
+    let source = "const files = [\n  './src/start.ts',\n  './src/other.ts',\n];\nexport default { test: { setupFiles: files } }\n";
+    assert_eq!(
+        setup_files_from_bindings(Path::new("vitest.config.ts"), source),
+        vec!["./src/start.ts".to_string(), "./src/other.ts".to_string()]
     );
 }
