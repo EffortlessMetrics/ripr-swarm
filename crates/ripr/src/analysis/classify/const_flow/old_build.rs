@@ -28,7 +28,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-/// The diff's files, `None` when they are not all known, and the project they belong to as it was before them.
+/// The diff's files, `None` when they are not all known, and the project they
+/// belong to as it was before them.
 #[derive(Clone, Debug, Default)]
 pub(super) struct OldBuild {
     root: PathBuf,
@@ -323,13 +324,16 @@ fn old_sources(files: &[ChangedFile], index: &RustIndex) -> Option<BTreeMap<Path
 /// have given its name before.
 fn changed_names(files: &[ChangedFile], index: &RustIndex) -> Option<Changed> {
     let mut changed = Changed::default();
-    for (path, before) in old_sources(files, index)? {
-        let source = &index.files().get(&path)?.source;
+    let sources = old_sources(files, index)?;
+    for (path, before) in &sources {
+        let source = &index.files().get(path)?.source;
         // The assertion that holds today may have been another one.
-        if !std_macros_of(&before).is_subset(&std_macros_of(source)) {
+        if !std_macros_of(before).is_subset(&std_macros_of(source))
+            || before.trim().is_empty() && brought_macros_before(path, &sources, index)
+        {
             return None;
         }
-        let (Some(old), Some(new)) = (routes(&before), routes(source)) else {
+        let (Some(old), Some(new)) = (routes(before), routes(source)) else {
             // Outside `src` it is as good as a fixture.
             if path.components().any(|part| part.as_os_str() == "src") {
                 return None;
@@ -364,36 +368,75 @@ fn changed_names(files: &[ChangedFile], index: &RustIndex) -> Option<Changed> {
     Some(changed)
 }
 
+/// Whether the project had a `#[macro_use]` module of the name that the new file
+/// `path` stands for. The file it had then is gone, with what it brought.
+fn brought_macros_before(
+    path: &Path,
+    sources: &BTreeMap<PathBuf, String>,
+    index: &RustIndex,
+) -> bool {
+    let Some(name) = module_path(path).pop() else {
+        return false;
+    };
+    let ending = format!(" mod {name}");
+    index.files().iter().any(|(file, facts)| {
+        let before = sources.get(file).map_or(&*facts.source, String::as_str);
+        before.contains("macro_use")
+            && std_macros_of(before)
+                .iter()
+                .any(|item| item.replace("r#", "").ends_with(&ending))
+    })
+}
+
 /// The macros and imports of `source`, outside its tests, with the name of a
 /// standard macro that decides whether an assertion holds. A `#[macro_use]`
-/// module may bring one, and its file may be gone, so it counts by its name.
+/// module or crate may bring one, so it counts by its name and attributes.
 fn std_macros_of(source: &str) -> BTreeSet<String> {
     let Some(parse) = parse_clean_source_file_memoized(source) else {
         return BTreeSet::new();
     };
-    let decides = |name: &ast::NameLike| {
-        matches!(
-            plain(name.syntax().text().to_string()).as_str(),
-            "assert" | "assert_eq" | "assert_ne" | "format"
-        )
+    let decides = |name: &str| {
+        let name = name.trim_start_matches("r#");
+        matches!(name, "assert" | "assert_eq" | "assert_ne" | "format")
+    };
+    let brings = |item: &dyn HasAttrs, name: String| {
+        let attributes: Vec<String> = item
+            .attrs()
+            .filter(|attribute| !is_inert(attribute))
+            .map(|attribute| tokens(attribute.syntax()).join(" "))
+            .collect();
+        attributes
+            .iter()
+            .any(|attribute| attribute.contains("macro_use"))
+            .then(|| format!("{} {name}", attributes.join(" ")))
     };
     let given = |node: SyntaxNode| {
         if let Some(module) = ast::Module::cast(node.clone()) {
-            let brings = module
-                .attrs()
-                .any(|attribute| attribute.syntax().text().to_string().contains("macro_use"));
-            return brings.then(|| Some(format!("mod {}", module.name()?.text())))?;
+            return brings(&module, format!("mod {}", module.name()?.text()));
         }
-        let name = if let Some(rules) = ast::MacroRules::cast(node.clone()) {
-            ast::NameLike::Name(rules.name()?)
+        if let Some(import) = ast::ExternCrate::cast(node.clone()) {
+            return brings(
+                &import,
+                format!("extern crate {}", import.name_ref()?.text()),
+            );
+        }
+        let decisive = if let Some(rules) = ast::MacroRules::cast(node.clone()) {
+            decides(rules.name()?.text())
         } else {
             let tree = ast::UseTree::cast(node.clone())?;
+            if tree.use_tree_list().is_some() || tree.star_token().is_some() {
+                return None;
+            }
             match tree.rename() {
-                Some(rename) => ast::NameLike::Name(rename.name()?),
-                None => ast::NameLike::NameRef(tree.path()?.segment()?.name_ref()?),
+                Some(rename) => decides(rename.name()?.text()),
+                // Modules and functions are called `format` too.
+                None => {
+                    let name = tree.path()?.segment()?.name_ref()?;
+                    name.text() != "format" && decides(name.text())
+                }
             }
         };
-        decides(&name).then(|| tokens(&node).join(" "))
+        decisive.then(|| tokens(&node).join(" "))
     };
     let root = parse.tree();
     root.syntax()

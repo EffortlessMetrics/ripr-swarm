@@ -1799,8 +1799,20 @@ fn a_macro_the_diff_removes_does_not_clear_the_constant() -> Result<(), String> 
             ),
             false,
         ),
-        // Its file may be gone.
+        // What brought it may be gone, or its name may stand for another file.
         (format!("#[macro_use]\nmod m {{}}\n{}", source(10)), false),
+        (
+            format!("#[macro_use]\nextern crate alloc;\n{}", source(10)),
+            false,
+        ),
+        // A module or a function of the name is no macro.
+        (
+            format!(
+                "mod w {{\n    pub(crate) mod format {{\n        pub(crate) fn a() {{}}\n    }}\n    use self::format::{{a}};\n    use std::fmt::format;\n}}\n{}",
+                source(10)
+            ),
+            true,
+        ),
         // The assertions of the old tests decide nothing about today's.
         (
             format!(
@@ -1817,6 +1829,28 @@ fn a_macro_the_diff_removes_does_not_clear_the_constant() -> Result<(), String> 
             check.contains("holds with LIMIT = 12 and fails with 10"),
             cleared,
             "{old}\n{check}"
+        );
+    }
+    // The `mod` stays and stands for another file, which brings nothing.
+    let source = |limit: u32| format!("#[macro_use]\nmod m;\n{}", source(limit));
+    let files = [("src/m.rs", own("assert_eq"))];
+    let files = files.each_ref().map(|(name, text)| (*name, text.as_str()));
+    for (moved, cleared) in [(false, true), (true, false)] {
+        let repo = Repo::create_with_files(&source(10), &source(12), test, &files)?;
+        if moved {
+            repo.git(&["rm", "-q", "src/m.rs"])?;
+            std::fs::create_dir_all(repo.0.join("src/m")).map_err(|e| e.to_string())?;
+            repo.write("src/m/mod.rs", "pub fn q() {}\n")?;
+        }
+        // A new file of another name takes nothing away.
+        repo.write("src/n.rs", "pub fn q() {}\n")?;
+        repo.git(&["add", "-A"])?;
+        repo.git(&["commit", "-qm", "files"])?;
+        let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+        assert_eq!(
+            check.contains("holds with LIMIT = 12 and fails with 10"),
+            cleared,
+            "moved {moved}\n{check}"
         );
     }
     Ok(())

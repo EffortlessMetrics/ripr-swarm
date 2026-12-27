@@ -243,9 +243,11 @@ evaluates the test's assertion on each result.
     single declarations and attributes hold there too. The old initializer is
     read through the new reader, which no version had when both change
     (`n <= 12` to `n <= LIMIT` beside `LIMIT` 10 to 12);
-  - the diff removes or changes no macro of the crate called `assert`,
-    `assert_eq`, `assert_ne` or `format`, and no `#[macro_use]` module that may
-    have brought one: the test may have held by it;
+  - no changed file outside the tests loses or alters a macro called `assert`,
+    `assert_eq`, `assert_ne` or `format`, an import that gives an assertion
+    macro's name or ends in `as format`, or a `#[macro_use]` module or crate
+    that may have brought such a macro: the test may have held by it. The
+    same goes for a new file of such a module that was there before;
   - the names the test reaches the reader by led to it before the diff too.
     Otherwise another function may have answered the test before
     (`pub use self::tw::scale;` to `pub use self::rates::scale;`). When a
