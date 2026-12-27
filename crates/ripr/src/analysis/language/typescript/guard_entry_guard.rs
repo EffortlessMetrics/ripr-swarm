@@ -49,6 +49,15 @@ impl GuardCondition {
         }
     }
 
+    /// `text` must hold (`want`), or must not, for a line to run.
+    pub(super) fn needed(text: String, want: bool) -> Self {
+        Self {
+            text,
+            want,
+            ..Self::default()
+        }
+    }
+
     /// The condition as a reader would write the arm's guard.
     pub(crate) fn display(&self) -> String {
         let text = self.shown.as_ref().unwrap_or(&self.text);
@@ -195,6 +204,13 @@ pub(crate) fn inline_throw_guard(
         want: true,
         ..GuardCondition::default()
     })
+}
+
+/// Whether this call is shown to meet every condition. An unread one is not met.
+pub(crate) fn call_meets_all(inputs: &CallInputs<'_>, conditions: &[GuardCondition]) -> bool {
+    conditions
+        .iter()
+        .all(|condition| inputs.evaluate(condition) == Some(condition.want))
 }
 
 /// The `if` / `else if` / `else` conditions enclosing the changed line, from
@@ -1043,6 +1059,21 @@ pub(crate) fn parameter_defaults(owner_source: &str, params: &[String]) -> Optio
         parts
             .iter()
             .map(|part| default_offset(part).is_some())
+            .collect(),
+    )
+}
+
+/// Per parameter, the text of its default, with literals blanked. `None` when
+/// the list cannot be read against `params`.
+pub(crate) fn parameter_default_texts(
+    owner_source: &str,
+    params: &[String],
+) -> Option<Vec<Option<String>>> {
+    let parts = parameter_texts(owner_source, params)?;
+    Some(
+        parts
+            .iter()
+            .map(|part| default_offset(part).map(|at| part[at + 1..].trim().to_string()))
             .collect(),
     )
 }
@@ -2289,7 +2320,7 @@ pub(crate) fn early_exits_before(
 
 /// `x.exit(` / `x.abort(` calls (`process.exit`, `Deno.exit`, ...): they end
 /// the run like a `return`.
-fn exit_call_count(masked_line: &str) -> usize {
+pub(super) fn exit_call_count(masked_line: &str) -> usize {
     ["exit", "abort"]
         .iter()
         .map(|word| {
@@ -2306,7 +2337,7 @@ fn exit_call_count(masked_line: &str) -> usize {
 
 /// A statement call to `assert` / `invariant` / `expect` (also `assert.ok(`):
 /// it throws on a failed check, so the line after it may never run.
-fn implicit_throw_call(masked_line: &str) -> bool {
+pub(super) fn implicit_throw_call(masked_line: &str) -> bool {
     ["assert", "invariant", "expect"].iter().any(|word| {
         word_offsets(masked_line, word).into_iter().any(|at| {
             let rest = masked_line[at + word.len()..].trim_start();

@@ -250,44 +250,24 @@ fn typescript_boundary_parameters_fact(
 }
 
 /// #20481: for an edit of `==` to `===`, a complete packet would repeat
-/// `isBlank("a")` where the missing check is `value == null`, a call that both
-/// versions answer alike. The shape is kept only when the observed call passes
-/// one of the named inputs and its assertion is not exact yet, so that making
-/// it exact is the repair (`typescript_boundary_strictness: index=0;inputs=null`).
-fn refuse_call_both_equalities_answer_alike(
+/// `isBlank("a")` where the missing check is `value == undefined`, a call that
+/// both versions answer alike. Even a call that passes `undefined` may leave
+/// before the comparison, so no observed call is repeated for such an edit.
+fn refuse_repeat_for_strictness_edit(
     finding: &Finding,
     shape: TargetAssertionShape,
     observed: &str,
     missing_discriminator: Option<&str>,
     callable: Option<&str>,
-    oracle_strength: &OracleStrength,
 ) -> TargetAssertionShape {
-    let Some((index, inputs)) = single_evidence_line(finding, "typescript_boundary_strictness: ")
-        .and_then(|line| line.split_once("index=")?.1.split_once(";inputs="))
-    else {
-        return shape;
-    };
-    let (Some(discriminator), Some(callable)) = (missing_discriminator, callable) else {
+    let (Some(_), Some(discriminator), Some(callable)) = (
+        evidence_value(finding, "typescript_boundary_strictness: "),
+        missing_discriminator,
+        callable,
+    ) else {
         return shape;
     };
     if shape.packet_ineligibility_reason().is_some() {
-        return shape;
-    }
-    let passes_named_input = index.parse::<usize>().is_ok_and(|index| {
-        let ObservedOwnerValue::Text(text) = observed_owner_value(observed, Some(callable)) else {
-            return false;
-        };
-        value_preserving_core(&text)
-            .and_then(parse_static_call_expression)
-            .filter(call_positions_are_stable)
-            .is_some_and(|call| {
-                call.args.get(index).is_some_and(|argument| {
-                    let argument = argument.trim().replace('\'', "\"");
-                    inputs.split(' ').any(|input| input == argument)
-                })
-            })
-    });
-    if passes_named_input && *oracle_strength != OracleStrength::Strong {
         return shape;
     }
     TargetAssertionShape::Unreachable {
@@ -1926,13 +1906,12 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         missing_discriminator.as_deref(),
         callable,
     );
-    let target_shape = refuse_call_both_equalities_answer_alike(
+    let target_shape = refuse_repeat_for_strictness_edit(
         finding,
         target_shape,
         observed,
         missing_discriminator.as_deref(),
         callable,
-        &related_test.oracle_strength,
     );
     // #21888: a complete packet would ask for `ser("a")` where the missing check
     // is `value == null`, a call that both versions answer alike.

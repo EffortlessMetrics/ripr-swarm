@@ -23,6 +23,67 @@ pub(super) fn other_clauses_permit(
     params: &[String],
     owner_source: Option<&str>,
 ) -> bool {
+    let inputs = CallFacts {
+        arguments,
+        params,
+        owner_source,
+        whole_inputs: false,
+    };
+    clauses_permit(source_line, left, right, &inputs)
+}
+
+/// [`other_clauses_permit`] for `arguments` that hold every parameter's value
+/// as the body reads it (an omitted argument is `undefined`, a default is
+/// applied), so a clause may also test such a value for truth (#20481).
+pub(super) fn other_clauses_permit_inputs(
+    source_line: &str,
+    left: &str,
+    right: &str,
+    arguments: &[String],
+    params: &[String],
+    owner_source: Option<&str>,
+) -> bool {
+    let inputs = CallFacts {
+        arguments,
+        params,
+        owner_source,
+        whole_inputs: true,
+    };
+    clauses_permit(source_line, left, right, &inputs)
+}
+
+/// Whether some other clause of the changed line is known to decide the whole
+/// condition at these inputs, so that the changed comparison does not.
+pub(super) fn another_clause_decides(
+    source_line: &str,
+    left: &str,
+    right: &str,
+    arguments: &[String],
+    params: &[String],
+    owner_source: Option<&str>,
+) -> bool {
+    let facts = CallFacts {
+        arguments,
+        params,
+        owner_source,
+        whole_inputs: true,
+    };
+    let Some(mut split) = extract_condition(source_line).and_then(split_top_level) else {
+        return false;
+    };
+    for clause in &mut split.clauses {
+        *clause = strip_group(clause);
+    }
+    let Some(changed) = unique_changed_clause(&split.clauses, left, right) else {
+        return false;
+    };
+    split.clauses.iter().enumerate().any(|(index, clause)| {
+        index != changed && facts.evaluate(clause) == Some(!split.and_joined)
+    })
+}
+
+fn clauses_permit(source_line: &str, left: &str, right: &str, facts: &CallFacts<'_>) -> bool {
+    let owner_source = facts.owner_source;
     let Some(condition) = extract_condition(source_line) else {
         return !has_logical_operator(source_line)
             && !joined_across_lines(source_line, owner_source);
@@ -38,11 +99,6 @@ pub(super) fn other_clauses_permit(
     }
     let Some(changed) = unique_changed_clause(&split.clauses, left, right) else {
         return false;
-    };
-    let facts = CallFacts {
-        arguments,
-        params,
-        owner_source,
     };
     split
         .clauses
@@ -579,6 +635,8 @@ struct CallFacts<'a> {
     arguments: &'a [String],
     params: &'a [String],
     owner_source: Option<&'a str>,
+    /// `arguments` are the values the body reads, not the call's own text.
+    whole_inputs: bool,
 }
 
 /// A plain literal argument.
@@ -591,6 +649,15 @@ enum Literal {
 }
 
 impl Literal {
+    fn is_truthy(&self) -> bool {
+        match self {
+            Self::Bool(value) => *value,
+            Self::Number(value) => *value != 0.0,
+            Self::Text(text) => !text.is_empty(),
+            Self::Null | Self::Undefined => false,
+        }
+    }
+
     fn is_nullish(&self) -> bool {
         matches!(self, Self::Null | Self::Undefined)
     }
@@ -604,8 +671,10 @@ impl CallFacts<'_> {
         let negations = clause.chars().take_while(|ch| *ch == '!').count();
         let rest = clause.get(negations..)?.trim();
         if is_identifier(rest) {
-            let Literal::Bool(value) = self.argument_for(rest)? else {
-                return None;
+            let value = match self.argument_for(rest)? {
+                Literal::Bool(value) => value,
+                literal if self.whole_inputs => literal.is_truthy(),
+                _ => return None,
             };
             return Some(value ^ (negations % 2 == 1));
         }
@@ -702,6 +771,8 @@ impl CallFacts<'_> {
         }
         let argument = self.arguments.get(index)?.trim();
         parse_literal(argument)
+            // A default may replace an `undefined` written in the call.
+            .filter(|literal| self.whole_inputs || !matches!(literal, Literal::Undefined))
             .or_else(|| super::string_argument::literal_string_value(argument).map(Literal::Text))
     }
 }
@@ -776,6 +847,13 @@ fn compare(argument: &Literal, operator: &str, literal: &Literal) -> Option<bool
         },
         _ => None,
     }
+}
+
+/// Whether `source`, the owner's text up to some point, leaves parameter `name`
+/// holding the call's argument there.
+pub(super) fn keeps_its_value(source: &str, name: &str) -> bool {
+    let (code, closed) = lex_code(source);
+    closed && !name_written(&code, name, true)
 }
 
 /// Whether the owner text may rebind `name` anywhere: an assignment of any

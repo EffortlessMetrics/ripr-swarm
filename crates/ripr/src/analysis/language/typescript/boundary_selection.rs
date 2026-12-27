@@ -9,7 +9,7 @@ use oxc_parser::config::TokensParserConfig;
 use oxc_span::Span;
 use std::borrow::Cow;
 
-const OWNER_WRAPPERS: [(&str, &str); 3] =
+pub(super) const OWNER_WRAPPERS: [(&str, &str); 3] =
     [("", ""), ("class __ripr_owner__ { ", " }"), ("(", ");")];
 
 struct BoundaryToken {

@@ -265,22 +265,6 @@ fn a_strictness_edit_names_the_input_only_loose_equality_accepts() {
             "x === '' || x === undefined",
             expected("x == null", "null"),
         ),
-        // The other clause answers for `null` on both versions.
-        (
-            "x === null || x == undefined",
-            "x === null || x === undefined",
-            None,
-        ),
-        (
-            "null !== x && x != undefined",
-            "null !== x && x !== undefined",
-            None,
-        ),
-        (
-            "a.x === null || x == undefined",
-            "a.x === null || x === undefined",
-            expected("x == null", "null"),
-        ),
         // Only an object equals `"a"` loosely, a length is always a number,
         // and two parameters name no single input.
         ("x == 'a'", "x === 'a'", None),
@@ -300,45 +284,74 @@ fn a_strictness_edit_names_the_input_only_loose_equality_accepts() {
 }
 
 #[test]
-fn a_strictness_input_must_fit_the_declared_parameter() {
-    let within = |signature: &str, old: &str, new: &str| {
+fn a_strictness_input_must_be_able_to_decide() {
+    // The inputs left for `if (<old>)` becoming `if (<new>)` after `above`.
+    let left = |signature: &str, above: &str, old: &str, new: &str| {
+        let line = format!("  if ({new}) {{");
         let source = format!(
-            "export function f({signature}): number {{\n  {new}\n    return 1;\n  }}\n  return 2;\n}}\n"
+            "export function f({signature}): number {{\n{above}\n{line}\n    return 1;\n  }}\n  return 2;\n}}\n"
         );
         let owners = extract_owners(Path::new("src/a.ts"), &source);
         let owner = owners.first()?;
-        let change = read(old, new)?.within_declared_type(owner);
-        Some((
-            change.boundary_text().to_string(),
-            change.strictness_evidence(owner),
-        ))
-    };
-    let zero = ("if (x == 0) {", "if (x === 0) {");
-    let nullish = ("if (x == null) {", "if (x === null) {");
-    let named = |boundary: &str, evidence: &str| {
-        Some((
-            boundary.to_string(),
-            Some(format!("typescript_boundary_strictness: {evidence}")),
-        ))
-    };
-    let withheld = Some((String::new(), None));
-    assert_eq!(within("x: number", zero.0, zero.1), withheld);
-    assert_eq!(within("x: number | null", zero.0, zero.1), withheld);
-    assert_eq!(
-        within("y: number, x: number | boolean", zero.0, zero.1),
-        named("x == false", "index=1;inputs=false")
-    );
-    for open in ["x", "x: unknown", "x?: Id", "x: number | string | boolean"] {
-        assert_eq!(
-            within(open, zero.0, zero.1),
-            named("x == \"0\"", "index=0;inputs=\"0\" \"\" false"),
-            "{open}"
+        let old = format!("  if ({old}) {{");
+        let text = typescript_changed_boundary_text(
+            Path::new("src/a.ts"),
+            &ProbeFamily::Predicate,
+            Some(&old),
+            &line,
         );
+        let change = read(&old, &line)?;
+        let edit = super::super::super::strictness_edit::StrictnessEdit::read(
+            owner,
+            3,
+            &line,
+            &text,
+            change.strictness_inputs()?,
+        )?;
+        Some(edit.inputs().join(" "))
+    };
+    let some = |text: &str| Some(text.to_string());
+    let zero = |signature: &str| left(signature, "", "x == 0", "x === 0");
+    let nullish = |signature: &str, above: &str| left(signature, above, "x == null", "x === null");
+    // The declared type.
+    assert_eq!(zero("x: number"), some(""));
+    assert_eq!(zero("x: number | null"), some(""));
+    assert_eq!(zero("y: number, x: number | boolean"), some("false"));
+    for open in ["x", "x: unknown", "x?: Id", "x: number | string | boolean"] {
+        assert_eq!(zero(open), some("\"0\" \"\" false"), "{open}");
+    }
+    assert_eq!(nullish("x?: string", ""), some("undefined"));
+    // A default in place of `undefined`.
+    assert_eq!(nullish("x: unknown = 3", ""), some(""));
+    assert_eq!(nullish("x: unknown = undefined", ""), some("undefined"));
+    // The code above the line.
+    assert_eq!(nullish("x: unknown", "  if (!x) return 9;"), some(""));
+    assert_eq!(
+        nullish("x: unknown", "  if (x === 1) return 9;"),
+        some("undefined")
+    );
+    // The other clauses.
+    for (old, new) in [
+        ("!x || x == null", "!x || x === null"),
+        ("x != null && x", "x !== null && x"),
+        (
+            "x === undefined || x == null",
+            "x === undefined || x === null",
+        ),
+        (
+            "x == 0 && typeof x === 'number'",
+            "x === 0 && typeof x === 'number'",
+        ),
+    ] {
+        assert_eq!(left("x: unknown", "", old, new), some(""), "{new}");
     }
     assert_eq!(
-        within("x?: string", nullish.0, nullish.1),
-        named("x == undefined", "index=0;inputs=undefined")
+        left(
+            "x: unknown, y: string",
+            "",
+            "y === 'x == undefined' || x == null",
+            "y === 'x == undefined' || x === null"
+        ),
+        some("undefined")
     );
-    // The default replaces `undefined`, so no call passes it.
-    assert_eq!(within("x: unknown = 3", nullish.0, nullish.1), withheld);
 }

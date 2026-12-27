@@ -1,0 +1,482 @@
+//! An edit that only makes an equality strict or loose (`d == null` to
+//! `d === null`, #20481).
+//!
+//! Both versions answer alike for every input but the few that are loosely and
+//! not strictly equal to the constant. A call that passes one of them tells the
+//! versions apart only when it reaches the comparison with that value and no
+//! other clause decides. This module reads that positively: an earlier exit, an
+//! enclosing arm, a rewrite of the value or a clause it cannot decide leaves
+//! the call without credit.
+
+use super::classifier::{
+    argument_stands_alone_as_literal, is_boundary_literal, object_literal_field_value,
+};
+use super::guard_entry_guard::{
+    CallInputs, GuardCondition, call_excludes_arm, call_meets_all, exit_call_count,
+    implicit_throw_call, parameter_annotations, parameter_default_texts,
+};
+use super::*;
+use oxc_ast::ast::{Statement, VariableDeclarationKind};
+use oxc_ast_visit::Visit;
+use oxc_span::{GetSpan, Span};
+
+/// Stands for an input whose value is not known; no reader takes it as a
+/// literal.
+const UNKNOWN: &str = "/* unknown */";
+
+pub(crate) struct StrictnessEdit {
+    /// The compared value: a parameter or a member of one.
+    subject: String,
+    /// The changed comparison's operands as written.
+    left: String,
+    right: String,
+    line_text: String,
+    inputs: Vec<String>,
+    /// What a call must meet to reach the comparison; `None` when it is not
+    /// known, and then no call is credited.
+    path: Option<Vec<GuardCondition>>,
+    /// Per parameter, the text of its default, when the signature is read.
+    defaults: Option<Vec<Option<String>>>,
+}
+
+impl StrictnessEdit {
+    /// The edit in its owner, with the `inputs` that the declared type, the
+    /// other clauses or the code above the line rule out removed. `None` when
+    /// the comparison's operands cannot be read.
+    pub(crate) fn read(
+        owner: &TypeScriptOwner,
+        line: usize,
+        line_text: &str,
+        boundary_text: &str,
+        inputs: &[String],
+    ) -> Option<Self> {
+        let TsBoundaryComparison::Operands { left, right, .. } =
+            typescript_boundary_comparison_parts(boundary_text)?
+        else {
+            return None;
+        };
+        let subject = if is_boundary_literal(&right) {
+            left.clone()
+        } else {
+            right.clone()
+        };
+        let source = owner.source_text.as_deref();
+        let mut edit = Self {
+            path: source.and_then(|_| {
+                path_to_comparison(owner, line, line_text, boundary_text, base_name(&subject))
+            }),
+            defaults: source.and_then(|source| parameter_default_texts(source, &owner.params)),
+            subject,
+            left,
+            right,
+            line_text: line_text.to_string(),
+            inputs: Vec::new(),
+        };
+        edit.inputs = inputs
+            .iter()
+            .filter(|input| edit.may_arrive(owner, input))
+            .cloned()
+            .collect();
+        Some(edit)
+    }
+
+    pub(crate) fn inputs(&self) -> &[String] {
+        &self.inputs
+    }
+
+    /// Whether the call passes one of the inputs, reaches the comparison with
+    /// it and lets it decide the condition.
+    pub(crate) fn input_decides(
+        &self,
+        owner: &TypeScriptOwner,
+        arguments: &[String],
+        test_file: &Path,
+    ) -> bool {
+        let (Some(source), Some(path)) = (owner.source_text.as_deref(), &self.path) else {
+            return false;
+        };
+        let Some(values) = self.values(owner, arguments) else {
+            return false;
+        };
+        let Some(index) = owner
+            .params
+            .iter()
+            .position(|param| param == base_name(&self.subject))
+        else {
+            return false;
+        };
+        let value = values[index].trim();
+        let passed = match self.subject.split_once('.') {
+            None => Some(value.to_string()),
+            Some((_, field)) if plain_field(field) => {
+                match object_literal_field_value(value, field) {
+                    Some(value) => Some(value),
+                    None => empty_object(value).then(|| "undefined".to_string()),
+                }
+            }
+            Some(_) => None,
+        };
+        passed.is_some_and(|passed| {
+            let passed = passed.trim();
+            self.inputs
+                .iter()
+                .any(|input| argument_stands_alone_as_literal(passed, input, true))
+        }) && call_meets_all(&self.call_inputs(source, owner, &values, test_file), path)
+            && super::clause_witness::other_clauses_permit_inputs(
+                &self.line_text,
+                &self.left,
+                &self.right,
+                &values,
+                &owner.params,
+                Some(source),
+            )
+    }
+
+    /// The value each parameter has when the body starts: the argument,
+    /// `undefined` for one left out, or the default in place of `undefined`.
+    fn values(&self, owner: &TypeScriptOwner, arguments: &[String]) -> Option<Vec<String>> {
+        let defaults = self.defaults.as_ref()?;
+        if arguments
+            .iter()
+            .any(|argument| argument.trim_start().starts_with("..."))
+        {
+            return None;
+        }
+        let value = |index: usize| {
+            let argument = arguments
+                .get(index)
+                .map(|argument| argument.trim())
+                .filter(|argument| !argument.is_empty())
+                .unwrap_or("undefined");
+            let argument = if argument == "void 0" {
+                "undefined"
+            } else {
+                argument
+            };
+            match defaults.get(index).and_then(Option::as_deref) {
+                Some("undefined" | "void 0") | None => argument,
+                Some(_) if argument != "undefined" => argument,
+                Some("null") => "null",
+                Some(_) => UNKNOWN,
+            }
+            .to_string()
+        };
+        Some((0..owner.params.len()).map(value).collect())
+    }
+
+    /// Whether some call can bring `input` to the comparison and have it
+    /// decide, as far as the signature, the other clauses and the code above
+    /// the line show.
+    fn may_arrive(&self, owner: &TypeScriptOwner, input: &str) -> bool {
+        let Some(source) = owner.source_text.as_deref() else {
+            return true;
+        };
+        let Some(index) = owner.params.iter().position(|param| *param == self.subject) else {
+            return true;
+        };
+        if !declared_type_admits(source, owner, index, input) {
+            return false;
+        }
+        let default = self
+            .defaults
+            .as_ref()
+            .and_then(|defaults| defaults.get(index)?.as_deref());
+        if input == "undefined"
+            && default.is_some_and(|text| !matches!(text, "undefined" | "void 0"))
+        {
+            return false;
+        }
+        let mut values = vec![UNKNOWN.to_string(); owner.params.len()];
+        values[index] = input.to_string();
+        let excluded = self.path.as_ref().is_some_and(|path| {
+            call_excludes_arm(&self.call_inputs(source, owner, &values, &owner.file), path)
+        });
+        !excluded
+            && !super::clause_witness::another_clause_decides(
+                &self.line_text,
+                &self.left,
+                &self.right,
+                &values,
+                &owner.params,
+                Some(source),
+            )
+    }
+
+    fn call_inputs<'a>(
+        &self,
+        source: &'a str,
+        owner: &'a TypeScriptOwner,
+        values: &'a [String],
+        test_file: &'a Path,
+    ) -> CallInputs<'a> {
+        const NO_DEFAULTS: [bool; 64] = [false; 64];
+        CallInputs {
+            owner_source: source,
+            params: &owner.params,
+            // `values` already hold the defaults.
+            defaults: &NO_DEFAULTS,
+            options: &[],
+            arguments: values,
+            test_file,
+        }
+    }
+}
+
+fn base_name(subject: &str) -> &str {
+    subject.split_once('.').map_or(subject, |(base, _)| base)
+}
+
+/// A field name a plain object literal does not inherit.
+fn plain_field(field: &str) -> bool {
+    oxc_syntax::identifier::is_identifier_name(field)
+        && !field.starts_with("__")
+        && !super::guard_entry_guard::INHERITED_KEYS.contains(&field)
+}
+
+fn empty_object(value: &str) -> bool {
+    value
+        .strip_prefix('{')
+        .and_then(|rest| rest.strip_suffix('}'))
+        .is_some_and(|inner| inner.trim().is_empty())
+}
+
+/// Whether the parameter's declared type lets a plain `input` in. `"0"` never
+/// reaches `n: number`. `null` and `undefined` do, because only
+/// `strictNullChecks` keeps them out and that setting is not read here. A type
+/// this reader does not know admits everything.
+fn declared_type_admits(source: &str, owner: &TypeScriptOwner, index: usize, input: &str) -> bool {
+    let kind = match input {
+        "null" | "undefined" => return true,
+        "true" | "false" => "boolean",
+        text if text.starts_with('"') => "string",
+        _ => "number",
+    };
+    let Some(annotation) = parameter_annotations(source, &owner.params)
+        .and_then(|annotations| annotations.into_iter().nth(index).flatten())
+    else {
+        return true;
+    };
+    let words: Vec<&str> = annotation.split('|').map(str::trim).collect();
+    let known = |word: &&str| {
+        matches!(
+            *word,
+            "number" | "string" | "boolean" | "null" | "undefined"
+        )
+    };
+    let only_nullish = words
+        .iter()
+        .all(|word| matches!(*word, "null" | "undefined"));
+    only_nullish || !words.iter().all(known) || words.contains(&kind)
+}
+
+/// The conditions a call must meet for the owner to reach the changed
+/// comparison with `name` still holding the argument, or `None` when that is
+/// not known: the line sits in a loop, a `switch`, a `try` or a nested
+/// function, an exit above it has another shape than an `if`, or `name` is
+/// written first.
+fn path_to_comparison(
+    owner: &TypeScriptOwner,
+    line: usize,
+    line_text: &str,
+    boundary_text: &str,
+    name: &str,
+) -> Option<Vec<GuardCondition>> {
+    let source = owner.source_text.as_deref()?.to_string();
+    let index = line.checked_sub(owner.start_line)?;
+    let line_start = source
+        .split_inclusive('\n')
+        .take(index)
+        .map(str::len)
+        .sum::<usize>();
+    let at_line = source.get(line_start..)?;
+    if at_line.lines().next()?.trim() != line_text.trim() {
+        return None;
+    }
+    // The one place of the comparison on its line, by its operator: the
+    // boundary text can be the whole line.
+    let on_line = at_line.lines().next()?;
+    let Some(TsBoundaryComparison::Operands { left, right, .. }) =
+        typescript_boundary_comparison_parts(boundary_text)
+    else {
+        return None;
+    };
+    let mut places = super::probe_shape::comparison_operators_in_code(on_line)
+        .into_iter()
+        .filter(|(at, operator)| {
+            on_line[..*at].trim_end().ends_with(left.as_str())
+                && on_line[at + operator.len()..]
+                    .trim_start()
+                    .starts_with(right.as_str())
+        })
+        .map(|(at, _)| at);
+    let column = places.next()?;
+    if places.next().is_some() {
+        return None;
+    }
+    let target = line_start + column;
+    if !super::clause_witness::keeps_its_value(source.get(..target)?, name) {
+        return None;
+    }
+    for (prefix, suffix) in super::boundary_selection::OWNER_WRAPPERS {
+        let wrapped = format!("{prefix}{source}{suffix}");
+        let at = prefix.len() + target;
+        let read = parse_on_worker(&owner.file, &wrapped, move |file, text, allocator| {
+            let parsed = Parser::new(allocator, text, source_type_for(file)).parse();
+            if parsed.panicked || !parsed.errors.is_empty() {
+                return None;
+            }
+            let mut path = PathReader {
+                source: text,
+                at: at as u32,
+                read: None,
+            };
+            path.visit_program(&parsed.program);
+            // The outermost function body that holds the comparison.
+            Some(path.read.flatten())
+        });
+        if let Ok(Some(path)) = read {
+            return path;
+        }
+    }
+    None
+}
+
+struct PathReader<'s> {
+    source: &'s str,
+    at: u32,
+    /// Set by the first function body that holds the comparison.
+    read: Option<Option<Vec<GuardCondition>>>,
+}
+
+impl<'a> Visit<'a> for PathReader<'_> {
+    fn visit_function_body(&mut self, body: &oxc_ast::ast::FunctionBody<'a>) {
+        if self.read.is_none() && holds(body.span, self.at) {
+            let mut needed = Vec::new();
+            self.read = Some(self.reach(&body.statements, &mut needed).map(|()| needed));
+        }
+    }
+}
+
+fn holds(span: Span, at: u32) -> bool {
+    span.start <= at && at < span.end
+}
+
+impl PathReader<'_> {
+    fn text(&self, span: Span) -> String {
+        span.source_text(self.source).to_string()
+    }
+
+    /// Collect what must hold to get from the start of `statements` to the
+    /// comparison.
+    fn reach(&self, statements: &[Statement<'_>], needed: &mut Vec<GuardCondition>) -> Option<()> {
+        for statement in statements {
+            if holds(statement.span(), self.at) {
+                return self.enter(statement, needed);
+            }
+            self.pass(statement, needed)?;
+        }
+        None
+    }
+
+    /// The statement that holds the comparison.
+    fn enter(&self, statement: &Statement<'_>, needed: &mut Vec<GuardCondition>) -> Option<()> {
+        match statement {
+            Statement::BlockStatement(block) => self.reach(&block.body, needed),
+            Statement::IfStatement(branch) => {
+                if holds(branch.test.span(), self.at) {
+                    return self.in_expression(branch.test.span());
+                }
+                let taken = holds(branch.consequent.span(), self.at);
+                needed.push(GuardCondition::needed(self.text(branch.test.span()), taken));
+                if taken {
+                    self.enter(&branch.consequent, needed)
+                } else {
+                    self.enter(branch.alternate.as_ref()?, needed)
+                }
+            }
+            Statement::ReturnStatement(statement) => self.in_expression(statement.span),
+            Statement::ThrowStatement(statement) => self.in_expression(statement.span),
+            Statement::ExpressionStatement(statement) => self.in_expression(statement.span),
+            Statement::VariableDeclaration(statement)
+                if statement.kind == VariableDeclarationKind::Const =>
+            {
+                self.in_expression(statement.span)
+            }
+            // The test runs once before the body can write anything.
+            Statement::WhileStatement(statement) if holds(statement.test.span(), self.at) => {
+                self.in_expression(statement.test.span())
+            }
+            _ => None,
+        }
+    }
+
+    /// A comparison inside a nested function (`rows.filter((r) => ..)`) runs
+    /// when that function is called, which nothing here shows.
+    fn in_expression(&self, span: Span) -> Option<()> {
+        let text = span.source_text(self.source);
+        let before = text.get(..(self.at - span.start) as usize)?;
+        let code = ts_mask_literals_and_comments(before);
+        (!code.contains("=>") && identifier_offsets(&code, "function").is_empty()).then_some(())
+    }
+
+    /// A statement above the comparison: it must not leave the owner, unless
+    /// it is an `if` whose test says when it does.
+    fn pass(&self, statement: &Statement<'_>, needed: &mut Vec<GuardCondition>) -> Option<()> {
+        if !self.may_exit(statement) {
+            return Some(());
+        }
+        let Statement::IfStatement(branch) = statement else {
+            return None;
+        };
+        let test = self.text(branch.test.span());
+        let otherwise = branch.alternate.as_ref();
+        if !self.may_exit(&branch.consequent) {
+            needed.push(GuardCondition::needed(test, true));
+            return Some(());
+        }
+        needed.push(GuardCondition::needed(test, false));
+        otherwise.map_or(Some(()), |otherwise| self.pass(otherwise, needed))
+    }
+
+    /// Whether running `statement` may leave the owner or the block around the
+    /// comparison. A call that throws inside is a static limit, as it is for
+    /// every other boundary reader; `assert(..)` and `process.exit()` count.
+    fn may_exit(&self, statement: &Statement<'_>) -> bool {
+        struct Exits(bool);
+        impl<'a> Visit<'a> for Exits {
+            fn visit_return_statement(&mut self, _: &oxc_ast::ast::ReturnStatement<'a>) {
+                self.0 = true;
+            }
+            fn visit_throw_statement(&mut self, _: &oxc_ast::ast::ThrowStatement<'a>) {
+                self.0 = true;
+            }
+            fn visit_break_statement(&mut self, _: &oxc_ast::ast::BreakStatement<'a>) {
+                self.0 = true;
+            }
+            fn visit_continue_statement(&mut self, _: &oxc_ast::ast::ContinueStatement<'a>) {
+                self.0 = true;
+            }
+            fn visit_yield_expression(&mut self, _: &oxc_ast::ast::YieldExpression<'a>) {
+                self.0 = true;
+            }
+            // A nested function's own `return` leaves only that function.
+            fn visit_function(
+                &mut self,
+                _: &oxc_ast::ast::Function<'a>,
+                _: oxc_syntax::scope::ScopeFlags,
+            ) {
+            }
+            fn visit_arrow_function_expression(
+                &mut self,
+                _: &oxc_ast::ast::ArrowFunctionExpression<'a>,
+            ) {
+            }
+        }
+        let mut exits = Exits(false);
+        exits.visit_statement(statement);
+        exits.0 || {
+            let code = ts_mask_literals_and_comments(statement.span().source_text(self.source));
+            exit_call_count(&code) > 0 || implicit_throw_call(&code)
+        }
+    }
+}

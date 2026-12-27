@@ -5542,6 +5542,10 @@ pub(crate) struct TsBoundaryRowContext<'a> {
     /// literal (at which the old and new code agree). `None` reads the
     /// comparison's literals.
     pub(crate) witness_literals: Option<&'a [String]>,
+    /// #20481: the edit only makes the equality strict or loose. The call then
+    /// witnesses it by one of the few inputs the two versions answer
+    /// differently, at a call that reaches the comparison and lets it decide.
+    pub(crate) strictness: Option<&'a super::strictness_edit::StrictnessEdit>,
 }
 
 /// One related test's activation of the changed predicate boundary (#5527).
@@ -5624,6 +5628,7 @@ pub(crate) fn ts_predicate_boundary_row_activation(
         equality_negation,
         reexport_index,
         witness_literals,
+        strictness,
     } = *context;
     let (left, right, nullish_boundary) = match boundary {
         TsPredicateBoundary::NotPredicate => return TypeScriptPredicateActivation::NotApplicable,
@@ -5845,7 +5850,9 @@ pub(crate) fn ts_predicate_boundary_row_activation(
             } else {
                 arguments
             };
-            let witnessed = if let Some(operand) = left.strip_prefix("typeof ") {
+            let witnessed = if let Some(strictness) = strictness {
+                strictness.input_decides(owner, &arguments, &candidate.test.file)
+            } else if let Some(operand) = left.strip_prefix("typeof ") {
                 // #11196: a `typeof <param> == "<kind>"` guard is witnessed by
                 // an input of that kind, never by the kind's name as a string.
                 // #12281: when the edit only negates the guard's operator, an
@@ -5898,24 +5905,17 @@ pub(crate) fn ts_predicate_boundary_row_activation(
                 continue;
             }
             // #19510: another clause may keep the changed one from deciding.
-            // The clause is found by the operands it is written with, which
-            // a strictness edit does not name as its boundary (#20481).
-            let written = match typescript_boundary_comparison_parts(line_text) {
-                Some(TsBoundaryComparison::Operands { left, right, .. }) => Some((left, right)),
-                _ => None,
-            };
-            let (clause_left, clause_right) =
-                written.as_ref().map_or((left, right), |(left, right)| {
-                    (left.as_str(), right.as_str())
-                });
-            if !super::clause_witness::other_clauses_permit(
-                source_line,
-                clause_left,
-                clause_right,
-                &arguments,
-                &owner.params,
-                owner.source_text.as_deref(),
-            ) {
+            // A strictness edit has read the other clauses already (#20481).
+            if strictness.is_none()
+                && !super::clause_witness::other_clauses_permit(
+                    source_line,
+                    left,
+                    right,
+                    &arguments,
+                    &owner.params,
+                    owner.source_text.as_deref(),
+                )
+            {
                 continue;
             }
             // #16458: a wrapper call around the owner (`Math.max(owner(100),
@@ -8724,7 +8724,7 @@ pub(crate) fn ts_predicate_boundary_limitation(
     }
 }
 
-fn is_boundary_literal(operand: &str) -> bool {
+pub(crate) fn is_boundary_literal(operand: &str) -> bool {
     let operand = operand.trim();
     super::boundary_input::integer_literal(operand).is_some()
         || numeric_literal_value(operand).is_some()
@@ -9887,26 +9887,6 @@ fn boundary_literal_reaches_read_argument(
     } else {
         right
     };
-    // A call that omits the argument passes `undefined`, and a default
-    // replaces either spelling of it before the comparison runs (#20481).
-    if literal == "undefined"
-        && let Some(index) = owner.params.iter().position(|name| name == operand)
-        && let Some(has_default) = owner
-            .source_text
-            .as_deref()
-            .and_then(|source| super::guard_entry_guard::parameter_defaults(source, &owner.params))
-            .and_then(|defaults| defaults.get(index).copied())
-    {
-        if has_default {
-            return false;
-        }
-        let spread = arguments
-            .iter()
-            .any(|argument| argument.trim_start().starts_with("..."));
-        if arguments.len() <= index && !spread {
-            return true;
-        }
-    }
     if let Some((base, field)) = operand.split_once('.') {
         // #18978: a plain array literal pins its own element count.
         if field == "length" && array_argument_pins_length(owner, base, arguments, literal) {
@@ -9922,7 +9902,6 @@ fn boundary_literal_reaches_read_argument(
                 .and_then(|index| arguments.get(index))
                 .is_some_and(|argument| {
                     object_argument_pins_literal(argument, field, literal, strict_numeric_kind)
-                        || (literal == "undefined" && empty_object_leaves_out(argument, field))
                         || (field == "length"
                             && argument_pins_length(owner, base, argument, literal))
                 });
@@ -9942,27 +9921,6 @@ fn boundary_literal_reaches_read_argument(
             && (argument_stands_alone_as_literal(argument, literal, strict_numeric_kind)
                 || object_argument_pins_literal(argument, operand, literal, strict_numeric_kind))
     })
-}
-
-/// Whether `{}` gives `undefined` for `field`: any name that a plain object
-/// does not inherit (#20481).
-fn empty_object_leaves_out(argument: &str, field: &str) -> bool {
-    argument
-        .trim()
-        .strip_prefix('{')
-        .and_then(|rest| rest.strip_suffix('}'))
-        .is_some_and(|inner| inner.trim().is_empty())
-        && !field.starts_with("__")
-        && !matches!(
-            field,
-            "constructor"
-                | "hasOwnProperty"
-                | "isPrototypeOf"
-                | "propertyIsEnumerable"
-                | "toLocaleString"
-                | "toString"
-                | "valueOf"
-        )
 }
 
 /// A string built only from literals carries its JavaScript length in UTF-16
@@ -10060,7 +10018,7 @@ fn comparison_requires_strict_numeric_kind(line_text: &str) -> bool {
 /// decimal (`50`, `50.0`, `1_000`, `50n`), the same quoted string, or the
 /// bare token (`true` / `false` / `null` / `undefined` / an identifier
 /// operand).
-fn argument_stands_alone_as_literal(
+pub(crate) fn argument_stands_alone_as_literal(
     argument: &str,
     literal: &str,
     strict_numeric_kind: bool,
@@ -10110,7 +10068,7 @@ fn object_argument_pins_literal(
 /// computed key can overwrite the field, and a later member of the same name
 /// does. `{ ...defaults, total: 50 }` still pins `total`;
 /// `{ total: 50, ...overrides }` does not.
-fn object_literal_field_value(argument: &str, key: &str) -> Option<String> {
+pub(crate) fn object_literal_field_value(argument: &str, key: &str) -> Option<String> {
     let body = argument
         .trim()
         .strip_prefix('{')
@@ -12737,10 +12695,29 @@ fn classify_resolved_owner_once(
     )
     .map(|change| {
         if context.single_line_replacement {
-            change.within_declared_type(owner)
+            change
         } else {
             TsChangedConstant::Underived
         }
+    });
+    // #20481: an edit from `==` to `===` is told apart only by a value that is
+    // loosely but not strictly equal to the constant.
+    let strictness = changed_constant
+        .as_ref()
+        .and_then(|change| change.strictness_inputs())
+        .and_then(|inputs| {
+            super::strictness_edit::StrictnessEdit::read(
+                owner,
+                line,
+                line_text,
+                boundary_text,
+                inputs,
+            )
+        });
+    let changed_constant = changed_constant.map(|change| match &strictness {
+        Some(edit) => change.with_strictness_inputs(edit.inputs()),
+        None if change.strictness_inputs().is_some() => TsChangedConstant::Underived,
+        None => change,
     });
     let label_text = changed_constant
         .as_ref()
@@ -12786,6 +12763,7 @@ fn classify_resolved_owner_once(
             equality_negation: boundary_is_equality_negation,
             reexport_index: Some(reexport_index),
             witness_literals,
+            strictness: strictness.as_ref(),
         };
         ts_predicate_boundary_row_activation(&context, candidate)
     };
@@ -14860,7 +14838,7 @@ fn classify_resolved_owner_once(
     if !missing_discriminators.is_empty()
         && let Some(strictness) = changed_constant
             .as_ref()
-            .and_then(|change| change.strictness_evidence(owner))
+            .and_then(|change| change.strictness_evidence())
     {
         evidence.push(strictness);
     }

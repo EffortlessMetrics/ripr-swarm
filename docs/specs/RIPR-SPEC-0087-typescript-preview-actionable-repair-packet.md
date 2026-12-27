@@ -274,11 +274,9 @@ that ineligibility and remains the sole packet-readiness authority.
   arguments, a result
   held in a local (`const r = ser("c"); expect(r)`), and an edit of the operator.
   An edit that only makes an equality strict or loose (#20481) carries
-  `typescript_boundary_strictness` evidence: the position of the compared
-  parameter (`none` when the comparison reads no parameter whole) and the plain
-  inputs that tell the versions apart. The shape repeats the observed call only
-  when that call passes one of them at that position and its assertion is not
-  exact yet. Otherwise the packet fails closed with a boundary placeholder.
+  `typescript_boundary_strictness` evidence. The packet then fails closed with a
+  boundary placeholder: no observed call is repeated, because even one that
+  passes the named input may leave before the comparison.
   A plain-identifier boundary (`amount == threshold`, #4759) is judged only
   through `typescript_boundary_parameters` evidence naming both sides: the
   observed integer-literal arguments at those positions decide hit or miss,

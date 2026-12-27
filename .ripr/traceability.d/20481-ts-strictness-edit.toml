@@ -3,12 +3,14 @@ id = "RIPR-SPEC-0027"
 code = [
   "crates/ripr/src/analysis/language/typescript/classifier/changed_constant.rs",
   "crates/ripr/src/analysis/language/typescript/clause_witness.rs",
+  "crates/ripr/src/analysis/language/typescript/strictness_edit.rs",
 ]
 tests = [
   "crates/ripr/src/analysis/language/typescript/classifier/changed_constant/tests.rs::a_strictness_edit_names_the_input_only_loose_equality_accepts",
-  "crates/ripr/src/analysis/language/typescript/classifier/changed_constant/tests.rs::a_strictness_input_must_fit_the_declared_parameter",
+  "crates/ripr/src/analysis/language/typescript/classifier/changed_constant/tests.rs::a_strictness_input_must_be_able_to_decide",
   "crates/ripr/tests/typescript_strictness_edit.rs::a_strictness_edit_needs_an_input_only_one_equality_accepts",
   "crates/ripr/tests/typescript_strictness_edit.rs::a_joined_condition_must_let_the_input_decide",
+  "crates/ripr/tests/typescript_strictness_edit.rs::a_call_that_never_brings_the_input_to_the_line_earns_nothing",
 ]
 
 [[extend]]

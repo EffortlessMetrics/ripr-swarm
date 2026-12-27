@@ -36,9 +36,15 @@ struct Reading {
 }
 
 /// Read `if (<old>) {` becoming `if (<new>) {` in `isBlank(<signature>)`, which
-/// returns 1 inside the block and 2 after it. `checks` are the body lines of
+/// runs the line `above` first and returns 1 inside the block and 2 after it. `checks` are the body lines of
 /// the one test.
-fn read(signature: &str, old: &str, new: &str, checks: &[&str]) -> Result<Reading, String> {
+fn read_after(
+    above: &str,
+    signature: &str,
+    old: &str,
+    new: &str,
+    checks: &[&str],
+) -> Result<Reading, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "ripr-ts-strictness-edit-{}-{}",
@@ -58,7 +64,7 @@ fn read(signature: &str, old: &str, new: &str, checks: &[&str]) -> Result<Readin
     write_file(
         root,
         "src/m.ts",
-        &format!("{head}\n  if ({new}) {{\n    return 1;\n  }}\n  return 2;\n}}\n"),
+        &format!("{head}\n  {above}\n  if ({new}) {{\n    return 1;\n  }}\n  return 2;\n}}\n"),
     )?;
     let checks: String = checks.iter().map(|check| format!("  {check}\n")).collect();
     write_file(
@@ -72,7 +78,7 @@ fn read(signature: &str, old: &str, new: &str, checks: &[&str]) -> Result<Readin
         root,
         "change.diff",
         &format!(
-            "diff --git a/src/m.ts b/src/m.ts\n--- a/src/m.ts\n+++ b/src/m.ts\n@@ -1,3 +1,3 @@\n {head}\n-  if ({old}) {{\n+  if ({new}) {{\n     return 1;\n"
+            "diff --git a/src/m.ts b/src/m.ts\n--- a/src/m.ts\n+++ b/src/m.ts\n@@ -1,4 +1,4 @@\n {head}\n   {above}\n-  if ({old}) {{\n+  if ({new}) {{\n     return 1;\n"
         ),
     )?;
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
@@ -113,6 +119,10 @@ fn read(signature: &str, old: &str, new: &str, checks: &[&str]) -> Result<Readin
             .flatten()
             .map(str::to_string),
     })
+}
+
+fn read(signature: &str, old: &str, new: &str, checks: &[&str]) -> Result<Reading, String> {
+    read_after("", signature, old, new, checks)
 }
 
 fn weak(missing: Option<&str>) -> Reading {
@@ -229,8 +239,119 @@ fn a_strictness_edit_needs_an_input_only_one_equality_accepts() -> Result<(), St
 }
 
 #[test]
+fn a_call_that_never_brings_the_input_to_the_line_earns_nothing() -> Result<(), String> {
+    let open = "d?: any, e?: any";
+    // Both versions pass each of these.
+    for (above, old, new, check) in [
+        (
+            "if (d === undefined) return 9;",
+            "d == null",
+            "d === null",
+            "expect(isBlank(undefined)).toBe(9);",
+        ),
+        (
+            "if (d === undefined) return 9;",
+            "d == null",
+            "d === null",
+            "expect(isBlank()).toBe(9);",
+        ),
+        (
+            "if (!d) { return 9; }",
+            "d == 0",
+            "d === 0",
+            "expect(isBlank('')).toBe(9);",
+        ),
+        (
+            "if (typeof d !== 'string') return 9;",
+            "d == 0",
+            "d === 0",
+            "expect(isBlank(false)).toBe(9);",
+        ),
+        (
+            "d = d ?? 5;",
+            "d == null",
+            "d === null",
+            "expect(isBlank(undefined)).toBe(2);",
+        ),
+        (
+            "d = String(d);",
+            "d == 0",
+            "d === 0",
+            "expect(isBlank(false)).toBe(2);",
+        ),
+        (
+            "if (d === undefined) d = null;",
+            "d == null",
+            "d === null",
+            "expect(isBlank()).toBe(1);",
+        ),
+        (
+            "if (e) return 4;",
+            "d == null",
+            "d === null",
+            "expect(isBlank(undefined, true)).toBe(4);",
+        ),
+        (
+            "switch (d) { case undefined: return 9; }",
+            "d == null",
+            "d === null",
+            "expect(isBlank()).toBe(9);",
+        ),
+        (
+            "if (e) { return 4; } else",
+            "d == null",
+            "d === null",
+            "expect(isBlank(undefined, true)).toBe(4);",
+        ),
+    ] {
+        let reading = read_after(above, open, old, new, &[check])?;
+        assert!(!reading.exposed, "{above} {check}: {reading:?}");
+        assert_eq!(reading.repair, None, "{above} {check}");
+    }
+    // The same call gets past these, so only one version passes.
+    for (above, check) in [
+        (
+            "if (d === 1) return 9;",
+            "expect(isBlank(undefined)).toBe(2);",
+        ),
+        (
+            "if (e) return 4;",
+            "expect(isBlank(undefined, false)).toBe(2);",
+        ),
+        ("if (e) return 4;", "expect(isBlank()).toBe(2);"),
+        (
+            "if (e) { return 4; } else",
+            "expect(isBlank(undefined)).toBe(2);",
+        ),
+        (
+            "const seen = [d].length;",
+            "expect(isBlank(undefined)).toBe(2);",
+        ),
+    ] {
+        let reading = read_after(above, open, "d == null", "d === null", &[check])?;
+        assert!(reading.exposed, "{above} {check}: {reading:?}");
+    }
+    // A default of `null` turns the omitted argument into the input.
+    let reading = read(
+        "d: unknown = null",
+        "d == undefined",
+        "d === undefined",
+        &["expect(isBlank()).toBe(2);"],
+    )?;
+    assert!(reading.exposed, "{reading:?}");
+    Ok(())
+}
+
+#[test]
 fn a_joined_condition_must_let_the_input_decide() -> Result<(), String> {
     let at_null = "expect(isBlank(null)).toBe(2);";
+    let reading = read(
+        "d?: unknown",
+        "d == null || d === 1",
+        "d === null || d === 1",
+        &["expect(isBlank()).toBe(2);"],
+    )?;
+    assert!(reading.exposed, "{reading:?}");
     let blank = ("d === '' || d == undefined", "d === '' || d === undefined");
     let reading = read("d: unknown", blank.0, blank.1, &[at_null])?;
     assert!(reading.exposed, "{reading:?}");
@@ -265,6 +386,14 @@ fn the_repair_never_repeats_a_call_both_versions_answer_alike() -> Result<(), St
         &["expect(isBlank('a')).toBeTruthy();"],
     )?;
     assert_eq!(loose, weak(Some("d == undefined")));
+    let guarded = read_after(
+        "if (!d) return 9;",
+        "d: unknown",
+        edit.0,
+        edit.1,
+        &["expect(isBlank(undefined)).toBeGreaterThan(0);"],
+    )?;
+    assert_eq!(guarded, weak(None));
     // The control: a comparison edit still gets its finished repair.
     let control = read(
         "d: number",
