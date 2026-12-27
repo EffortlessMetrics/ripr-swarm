@@ -222,7 +222,13 @@ fn body_may_bind(test: &TestSummary, name: &str) -> bool {
 /// The workspace type an ordinary function declares it returns: one plain
 /// name, followed from the function's own module to its declaration.
 fn declared_workspace_type(function: &FunctionSummary, index: &RustIndex) -> Option<String> {
-    if !function.attrs.iter().all(|attr| attribute_is_inert(attr)) {
+    // An attribute inside the body, `#![cfg(..)]`, may drop the function too.
+    let masked = mask_comments_and_strings(&function.body);
+    let inner = masked
+        .split('#')
+        .skip(1)
+        .any(|rest| rest.trim_start().starts_with('!'));
+    if inner || !function.attrs.iter().all(|attr| attribute_is_inert(attr)) {
         return None;
     }
     let returned = declared_return_type(function, index, "")?

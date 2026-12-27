@@ -1067,7 +1067,9 @@ wrong credits.
      module that only a glob or a macro supplies, an alias, and in edition
      2015 a bare path outside the crate root are not followed. The called
      name is followed to its function in the same way, from the test's module
-     or its own top-level import; there `#[cfg(test)]` drops nothing. A name no declaration or import is seen to bind types
+     or its own top-level import; in the test's own crate `#[cfg(test)]` drops
+     nothing. An attribute that may be a macro on an import or a module, and
+     an inner attribute in the function's body, refuse. A name no declaration or import is seen to bind types
      nothing: `String` of the prelude and `Duration` of `use std::time::*`
      are not a workspace `String` or `Duration`. A `Result` or
      `Option` return, a reference, a qualified or generic return type, and a

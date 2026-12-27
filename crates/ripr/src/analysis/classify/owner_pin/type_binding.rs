@@ -38,7 +38,9 @@ use super::{
 };
 use crate::analysis::classify::reveal::{UsePath, flattened_use_paths};
 use crate::analysis::extract::mask_comments_and_strings;
-use crate::analysis::facts::inert_attribute::attribute_is_inert_builtin;
+use crate::analysis::facts::cfg_predicates::{
+    attribute_is_plain_test_gate, attribute_preserves_source_items,
+};
 use crate::analysis::rust_index::{FunctionSummary, RustIndex, TestSummary};
 use ra_ap_syntax::{
     AstNode, SyntaxKind, SyntaxNode,
@@ -311,7 +313,9 @@ impl NameWalk<'_> {
             if unread || !globs.is_empty() {
                 return None;
             }
-            if !bindings.is_empty() && (!at_top || has_cfg_that_may_drop(&item)) {
+            if !bindings.is_empty()
+                && (!at_top || has_cfg_that_may_drop(&item) || may_be_rewritten(&item))
+            {
                 return None;
             }
             found.extend(bindings.into_iter().cloned());
@@ -361,18 +365,24 @@ impl NameWalk<'_> {
         (!other).then_some(there)
     }
 
+    /// Whether `file` is compiled into the test's own crate, where
+    /// `#[cfg(test)]` holds. A test of another crate links a build without it.
+    fn shares_the_test_build(self, file: &Path) -> bool {
+        self.declaration.kind == Kind::Function
+            && composed_root(file, self.index) == composed_root(self.from.file, self.index)
+    }
+
     /// Whether every import of the called name in a module is dropped by nothing
     /// but `#[cfg(test)]`, which holds wherever a test calls it.
     fn imported_for_tests(self, items: &[ast::Item]) -> bool {
-        self.declaration.kind == Kind::Function
-            && items.iter().all(|item| match item {
-                ast::Item::Use(item) if has_cfg_that_may_drop(item) => {
-                    let paths = flattened_use_paths(&item.syntax().text().to_string());
-                    let (bindings, _) = partition_name_uses(&paths, &self.declaration.name);
-                    bindings.is_empty() || is_test_only(item)
-                }
-                _ => true,
-            })
+        items.iter().all(|item| match item {
+            ast::Item::Use(item) if has_cfg_that_may_drop(item) => {
+                let paths = flattened_use_paths(&item.syntax().text().to_string());
+                let (bindings, _) = partition_name_uses(&paths, &self.declaration.name);
+                bindings.is_empty() || is_test_only(item)
+            }
+            _ => true,
+        })
     }
 
     /// Whether the item has the name and is not of the declaration's kind.
@@ -398,7 +408,7 @@ impl NameWalk<'_> {
     fn visibility_in(self, place: Place<'_>, hops: usize) -> Option<Visible> {
         let name = self.declaration.name.as_str();
         let items = self.module_items(place)?;
-        if items.iter().any(import_is_unread) {
+        if items.iter().any(import_is_unread) || items.iter().any(import_may_be_rewritten) {
             return None;
         }
         let scopes = self.syntax.file_scopes(self.index, place.file)?;
@@ -410,7 +420,9 @@ impl NameWalk<'_> {
         }
         let hops = hops.checked_sub(1)?;
         let (conditional, conditional_globs) = partition_name_uses(&scope.conditional_uses, name);
-        if !conditional.is_empty() && !self.imported_for_tests(&items) {
+        if !conditional.is_empty()
+            && !(self.shares_the_test_build(place.file) && self.imported_for_tests(&items))
+        {
             return None;
         }
         let source = self.index.files().get(place.file)?.data().source.as_ref();
@@ -615,6 +627,9 @@ impl NameWalk<'_> {
             }
             let key = (parent.file.to_path_buf(), segment.to_string());
             let file = self.syntax.mod_children(self.index).get(&key)?.clone()?;
+            if may_be_rewritten(module) {
+                return None;
+            }
             if has_cfg_that_may_drop(module) && !self.is_above(&file) && file != self.from.file {
                 return None;
             }
@@ -629,6 +644,13 @@ impl NameWalk<'_> {
             [import] if conditional.is_empty() && import.alias.is_none() => *import,
             _ => return None,
         };
+        // `::name` is a crate, whatever module has the name.
+        if import.path.starts_with("::")
+            || items.iter().any(import_is_unread)
+            || items.iter().any(import_may_be_rewritten)
+        {
+            return None;
+        }
         let (first, middle) = split_binding_use(import, segment)?;
         let context = ScopeContext {
             file: parent.file,
@@ -681,9 +703,12 @@ impl NameWalk<'_> {
             };
             let shared = same_file && self.from.modules.starts_with(&place.modules[..=depth]);
             let list = module.item_list()?;
+            if may_be_rewritten(&module) {
+                return None;
+            }
             if !shared
                 && (has_cfg_that_may_drop(&module) || has_cfg_that_may_drop(&list))
-                && !(self.declaration.kind == Kind::Function
+                && !(self.shares_the_test_build(place.file)
                     && is_test_only(&module)
                     && !has_cfg_that_may_drop(&list))
             {
@@ -752,9 +777,27 @@ impl NameWalk<'_> {
 fn is_test_only(item: &impl HasAttrs) -> bool {
     item.attrs().all(|attr| {
         let text = attr.syntax().text().to_string();
-        text.split_whitespace().collect::<String>() == "#[cfg(test)]"
-            || attribute_is_inert_builtin(&attr)
+        attribute_is_plain_test_gate(&text) || attribute_preserves_source_items(&text)
     })
+}
+
+/// Whether an attribute of an import or a module may be a macro, which can put
+/// anything in its place.
+fn may_be_rewritten(item: &impl HasAttrs) -> bool {
+    item.attrs().any(|attr| {
+        let named = |known: &[&str]| {
+            attr.meta()
+                .and_then(|meta| meta.simple_name())
+                .is_some_and(|name| known.contains(&name.as_str()))
+        };
+        !named(&["cfg", "path", "macro_use"])
+            && !matches!(attr.meta(), Some(ast::Meta::CfgMeta(_)))
+            && !attribute_preserves_source_items(&attr.syntax().text().to_string())
+    })
+}
+
+fn import_may_be_rewritten(item: &ast::Item) -> bool {
+    matches!(item, ast::Item::Use(item) if may_be_rewritten(item))
 }
 
 /// Whether an item is a `use` without a space after the keyword

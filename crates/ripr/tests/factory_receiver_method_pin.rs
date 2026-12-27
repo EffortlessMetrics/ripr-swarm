@@ -600,15 +600,43 @@ fn a_module_path_that_may_lead_elsewhere_is_not_credited() -> Result<(), String>
     let mut credited = Vec::new();
     for (case, declared, built, files) in [
         (
-            "a cfg re-export beside a glob whose module hands on another",
+            "an import the library has only for its own tests",
             "src/clock.rs",
-            "backend::h::built",
+            "built",
             vec![
                 (
                     "src/lib.rs",
-                    "pub mod clock;\npub mod h;\npub mod fallback {\n    pub mod imp {\n        pub mod h {\n            pub fn built() -> std::time::Duration {\n                std::time::Duration::ZERO\n            }\n        }\n    }\n    pub use self::imp::*;\n}\npub mod backend {\n    #[cfg(feature = \"fast\")]\n    pub use crate::h;\n    pub use crate::fallback::*;\n}\n",
+                    "pub mod clock;\npub mod h;\npub mod other {\n    pub fn spare() -> std::time::Duration {\n        std::time::Duration::ZERO\n    }\n    pub use self::spare as built;\n}\n#[cfg(test)]\npub use h::built;\npub use other::*;\n",
                 ),
                 ("src/h.rs", &*direct),
+            ],
+        ),
+        (
+            "an attribute macro on the import",
+            "src/clock.rs",
+            "h::built",
+            vec![
+                ("src/lib.rs", "pub mod clock;\npub mod h;\n"),
+                (
+                    "src/h.rs",
+                    "#[shim::swap]\nuse crate::clock::Duration;\npub fn built() -> Duration {\n    Duration::from_secs(0)\n}\n",
+                ),
+            ],
+        ),
+        (
+            "a crate named like a module",
+            "src/clock.rs",
+            "h::built",
+            vec![
+                (
+                    "src/lib.rs",
+                    "pub mod clock;\npub mod h;\npub mod facade;\npub mod alt {\n    pub mod inner {\n        pub use crate::clock::Duration;\n    }\n}\n",
+                ),
+                ("src/facade.rs", "use crate::alt;\npub use ::alt::inner;\n"),
+                (
+                    "src/h.rs",
+                    "use crate::facade::inner::Duration;\npub fn built() -> Duration {\n    Duration::from_secs(0)\n}\n",
+                ),
             ],
         ),
         (
@@ -849,6 +877,13 @@ fn a_same_file_helper_another_item_may_replace_is_not_credited() -> Result<(), S
         if class(gate, name, items, body)? == ExposureClass::Exposed {
             credited.push(format!("{gate}{name}: {body}"));
         }
+    }
+    // A `cfg` inside the function's own body leaves the name to the glob.
+    let library = "mod other {\n    pub fn spare() -> std::time::Duration {\n        std::time::Duration::ZERO\n    }\n    pub use self::spare as built;\n}\npub mod fast {\n    use super::Duration;\n    pub use super::other::*;\n    pub fn built() -> Duration {\n        #![cfg(feature = \"fast\")]\n        Duration::new()\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    use super::fast::built;\n\n    #[test]\n    fn reads_the_answer() {\n        let _ = Duration::new().is_zero();\n        assert_eq!(built().is_zero(), true);\n    }\n}\n";
+    if TempRepo::create_named("src/lib.rs", &as_duration, library, &[])?.class()?
+        == ExposureClass::Exposed
+    {
+        credited.push("a cfg inside the body".to_string());
     }
     assert_eq!(credited, Vec::<String>::new());
     Ok(())
