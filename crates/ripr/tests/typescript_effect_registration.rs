@@ -311,3 +311,28 @@ fn registration_limits_read_current_profile_and_resolution_metadata() -> Result<
     }
     Ok(())
 }
+
+/// `@effect/vitest` runs under Vitest, so a file the Vitest config leaves out
+/// (#17986) does not run even when it never names `vitest` itself: here `it`
+/// and `expect` are Vitest's globals.
+#[test]
+fn adapter_file_left_out_by_the_vitest_config_earns_no_credit() -> Result<(), String> {
+    let workspace = Workspace::new(
+        "import { layer } from '@effect/vitest';\nit('exact', () => { expect(value(1)).toBe(3); });",
+    )?;
+    write(
+        &workspace.0,
+        "package.json",
+        r#"{"type":"module","scripts":{"test":"vitest run"},"devDependencies":{"@effect/vitest":"4.2.1","effect":"4.2.1","vitest":"5.1.2"}}"#,
+    )?;
+    for (exclude, expected) in [("other/**", "exposed"), ("test/**", "static_unknown")] {
+        write(
+            &workspace.0,
+            "vitest.config.ts",
+            &format!("export default {{ test: {{ globals: true, exclude: ['{exclude}'] }} }};\n"),
+        )?;
+        let finding = workspace.finding()?;
+        assert_eq!(finding["classification"], expected, "{exclude}: {finding}");
+    }
+    Ok(())
+}

@@ -1348,11 +1348,13 @@ impl TypeScriptAdapter {
                         .any(|import| import.source == "node:test")
                 });
                 // #17986: the same for a Vitest file the project's Vitest
-                // config leaves out.
+                // config leaves out. `@effect/vitest` runs under Vitest, so
+                // a file that imports only the adapter is selected the same
+                // way.
                 let loads_vitest = tests.iter().any(|test| {
                     test.imports_in_file
                         .iter()
-                        .any(|import| import.source == "vitest")
+                        .any(|import| matches!(import.source.as_str(), "vitest" | "@effect/vitest"))
                 });
                 let unselected = if loads_node_test {
                     node_test_selection.unselected(&options.root, relative, &source_cache)
