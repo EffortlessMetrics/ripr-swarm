@@ -463,3 +463,156 @@ fn an_uncommitted_typescript_file_does_not_credit_an_unused_default() -> Result<
         ],
     )
 }
+
+/// `tsc` finds the module an alias names through `tsconfig.json`, the files it
+/// extends and the files on disk. All three are the commit's.
+#[test]
+#[cfg(feature = "lang-typescript")]
+fn an_uncommitted_alias_edit_does_not_redirect_a_committed_import() -> Result<(), String> {
+    let config = |target: &str| {
+        format!(
+            "{{\"compilerOptions\":{{\"baseUrl\":\".\",\"paths\":{{\"@/*\":[\"{target}/*\"]}}}}}}\n"
+        )
+    };
+    let source =
+        |by: u8| format!("export function fee(a: number): number {{\n  return a + {by};\n}}\n");
+    let repo = |target: &str| {
+        TempRepo::create(
+            &[
+                ("ripr.toml", "[languages]\nenabled = [\"typescript\"]\n"),
+                (
+                    "package.json",
+                    "{\"type\":\"module\",\"devDependencies\":{\"vitest\":\"1.0.0\"}}\n",
+                ),
+                ("tsconfig.json", &config(target)),
+                ("gen/fee.ts", "export const fee = (a: number) => 5;\n"),
+                ("src/fee.ts", &source(1)),
+                (
+                    "test/fee.test.ts",
+                    "import { it, expect } from 'vitest';\nimport { fee } from '@/fee';\n\nit('fee', () => {\n  expect(fee(3)).toBe(5);\n});\n",
+                ),
+            ],
+            ("src/fee.ts", &source(2)),
+        )
+    };
+    let elsewhere = repo("gen")?;
+    elsewhere.assert_edits_stay_out("no_static_path", &[("tsconfig.json", &config("src"))])?;
+    elsewhere.assert_committed_stays("no_static_path", &[("gen/fee.ts", None)])?;
+    let here = repo("src")?;
+    here.assert_edits_stay_out("exposed", &[("tsconfig.json", &config("gen"))])?;
+    here.assert_committed_stays(
+        "exposed",
+        &[
+            ("tsconfig.json", None),
+            ("src/fee.js", Some("exports.fee = 0;\n")),
+            ("src/fee/index.ts", Some("export const fee = 0;\n")),
+        ],
+    )
+}
+
+/// Git names nothing inside an untracked repository or worktree, so the files
+/// in it look clean one at a time.
+#[test]
+#[cfg(feature = "lang-python")]
+fn a_worktree_inside_the_repository_tests_nothing_in_the_commit() -> Result<(), String> {
+    let source = |by: u8| format!("def fee(a):\n    return a + {by}\n");
+    let repo = TempRepo::create(
+        &[
+            ("ripr.toml", "[languages]\nenabled = [\"python\"]\n"),
+            ("src/fees.py", &source(1)),
+            (
+                "tests/test_fees.py",
+                "from src.fees import fee\n\n\ndef test_fee():\n    fee(3)\n",
+            ),
+        ],
+        ("src/fees.py", &source(2)),
+    )?;
+    let clean = repo.findings("--committed")?;
+    assert!(clean.iter().all(|(class, _)| class == "weakly_exposed"));
+    repo.git(&["worktree", "add", "-q", "wt"])?;
+    repo.write(
+        "wt/tests/test_fees.py",
+        "from src.fees import fee\n\n\ndef test_fee():\n    assert fee(3) == 5\n",
+    )?;
+    assert_eq!(repo.findings("--committed")?, clean);
+    Ok(())
+}
+
+/// A committed file the working tree has lost is still in the commit: here it
+/// is the module the test really imports.
+#[test]
+#[cfg(feature = "lang-python")]
+fn a_deleted_file_still_shadows_a_module_in_the_commit() -> Result<(), String> {
+    let source = |by: u8| format!("def fee(a):\n    return a + {by}\n");
+    let repo = TempRepo::create(
+        &[
+            ("ripr.toml", "[languages]\nenabled = [\"python\"]\n"),
+            ("fees.py", &source(1)),
+            ("tests/fees.py", "def fee(a):\n    return 5\n"),
+            (
+                "tests/test_fees.py",
+                "from fees import fee\n\n\ndef test_fee():\n    assert fee(3) == 5\n",
+            ),
+        ],
+        ("fees.py", &source(2)),
+    )?;
+    repo.assert_committed_stays(
+        "weakly_exposed",
+        &[
+            ("tests/fees.py", None),
+            ("tests/test_fees.py", None),
+            ("fees.py", None),
+        ],
+    )
+}
+
+/// The search for another way to compile a skipped file reads the commit's
+/// sources only. Each uncommitted file here once left that search in doubt,
+/// and doubt gave the skipped tests their credit back.
+#[test]
+fn uncommitted_sources_do_not_put_a_skipped_target_in_doubt() -> Result<(), String> {
+    const MANIFEST: &str = "[package]\nname = \"sums\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n\n[lib]\ntest = false\n";
+    let source = |by: u8| {
+        format!(
+            "pub fn sum(a: i32) -> i32 {{\n    a + {by}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn adds() {{\n        assert_eq!(sum(5), 7);\n    }}\n}}\n"
+        )
+    };
+    let repo = TempRepo::create(
+        &[
+            ("Cargo.toml", MANIFEST),
+            ("src/lib.rs", &source(1)),
+            ("docs/guide.txt", "guide\n"),
+        ],
+        ("src/lib.rs", &source(2)),
+    )?;
+    let include = "include!(concat!(env!(\"OUT_DIR\"), \"/x.rs\"));\n";
+    repo.assert_committed_stays(
+        "no_static_path",
+        &[
+            ("src/draft.rs", Some(include)),
+            ("src/lib.rs", Some(&format!("{include}{}", source(2)))),
+            ("src/lib.rs", None),
+        ],
+    )?;
+    #[cfg(unix)]
+    {
+        let clean = repo.findings("--committed")?;
+        let link = |target: &str, name: &str| {
+            std::os::unix::fs::symlink(target, repo.root.join(name))
+                .map_err(|error| error.to_string())
+        };
+        link("lib.rs", "src/alias.rs")?;
+        link("src", "alias")?;
+        assert_eq!(repo.findings("--committed")?, clean, "an untracked link");
+        // A committed link is laid out again beside the committed manifests.
+        for name in ["src/alias.rs", "alias"] {
+            std::fs::remove_file(repo.root.join(name)).map_err(|error| error.to_string())?;
+        }
+        link("docs", "doc")?;
+        repo.git(&["add", "doc"])?;
+        repo.git(&["commit", "-q", "--amend", "--no-edit"])?;
+        repo.write("Cargo.toml", &format!("{MANIFEST}# draft\n"))?;
+        assert_eq!(repo.findings("--committed")?, clean, "a committed link");
+    }
+    Ok(())
+}

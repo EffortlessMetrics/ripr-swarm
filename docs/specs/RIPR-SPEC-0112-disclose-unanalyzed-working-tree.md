@@ -148,16 +148,20 @@ the result while the note says it was not analyzed. The note's trigger is the
 adapter-routed subset of that dirty set (`AnalysisResult`
 `uncommitted_source_paths`). If the probe cannot establish committed content,
 the run fails closed with the failing git step named rather than mixing
-committed diff lines with working-tree bytes. Tracked files deleted from the
-working tree are named on stderr, since discovery cannot find them.
+committed diff lines with working-tree bytes. A tracked file deleted from the
+working tree is listed and read as committed.
 
 The files that configure a reading are read the same way (#21936): Cargo's
 `Cargo.toml`, `Cargo.lock`, `.cargo/config.toml` and toolchain files, and
 pytest's `pytest.ini`, `pytest.toml`, `pyproject.toml`, `tox.ini` and
 `setup.cfg` (with their dotted forms) and `conftest.py`. An edited one is read
 as committed and one that `HEAD` does not hold is absent. They are not source
-files, so they do not trigger the note. A source walk skips a file or directory
-that `HEAD` does not hold, whether it is untracked or git-ignored.
+files, so they do not trigger the note. JSON files (`tsconfig.json`, what it
+extends, `package.json`) are read as committed in the same way.
+
+A source walk lists what `HEAD` holds. It skips a file, link or directory that
+is untracked or git-ignored, a linked worktree and another repository inside
+the tree, and it lists a committed file the disk has lost.
 
 `cargo metadata` reads manifests from the disk. When a file it reads differs
 from `HEAD`, or a target source was added or removed, it runs in a temporary
@@ -168,10 +172,18 @@ removed when the run ends.
 Limits:
 
 - The copy is not made when the workspace is declared above the analysis root,
-  when a manifest or source is a link or the tree holds a submodule, when the
-  committed toolchain file names a toolchain by path, or above 20,000 files.
-  Target facts are then unknown, as when Cargo is not installed, so a finding
-  can differ from a clean checkout's while such a file is edited.
+  when a manifest or source is a link, when a link leads to a directory outside
+  the tree, when a submodule is checked out, when the committed toolchain file
+  names a toolchain by path, or above 20,000 files. On Windows any committed
+  link stops it. Target facts are then unknown, as when Cargo is not installed,
+  so while such a file is edited a finding can differ from a clean checkout's,
+  in either direction: a target the manifest never tests can keep its credit.
+- A run that is killed can leave the copy in the temporary directory.
+- Files inside a checked-out submodule are read from the disk.
+- An edit hidden with `git update-index --skip-worktree` or
+  `--assume-unchanged` is read from the disk, since Git reports no change.
+- An `include!`d file whose name routes to no language is read from the disk
+  (#21828).
 - A git-ignored `Cargo.lock` is read from the disk, as in a clean run beside it.
 - Whether a custom `cfg` is set in the default build is accepted only when the
   committed and the local Cargo configuration agree, which can withhold credit.
