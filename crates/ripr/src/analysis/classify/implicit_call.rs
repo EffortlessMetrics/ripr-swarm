@@ -589,6 +589,12 @@ fn test_makes_implicit_call(
     }
 }
 
+// Files [`trait_is_shadowed`] masked on this thread.
+#[cfg(test)]
+thread_local! {
+    static TRAIT_DECLARATION_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Whether the owner's trait is not the one the implicit call reaches. A
 /// dispatch trait is shadowed when it is declared more than once in the
 /// workspace or another impl of it for the same self type defines the same
@@ -619,7 +625,12 @@ fn trait_is_shadowed(
     let declarations: usize = index
         .files()
         .values()
+        // Masking blanks bytes in place, so a file that never spells the name
+        // declares no such trait and is not masked (#11613).
+        .filter(|file| file.source.contains(short_name))
         .map(|file| {
+            #[cfg(test)]
+            TRAIT_DECLARATION_SCANS.with(|scans| scans.set(scans.get() + 1));
             let masked = crate::analysis::extract::mask_comments_and_strings(&file.source);
             let tokens: Vec<&str> = masked
                 .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))

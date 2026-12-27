@@ -60,6 +60,20 @@ rust_gated_doctest_unread
 rust_unowned_literal_reader_unresolved
 test_activation_unresolved
 rust_computed_arm_input
+go_build_context_unresolved
+go_module_graph_unresolved
+go_interface_dispatch
+go_function_value
+go_cgo_boundary
+go_assembly_or_linkname
+go_concurrency_observer
+go_dynamic_table_or_subtest
+go_testmain_gate
+go_excluded_by_context
+go_transitive_helper_unresolved
+go_custom_cmp_options
+go_test_variant_ambiguous
+go_test_runner_unavailable
 ```
 
 When `static_limit_kind` is absent but stable static-limit text is present,
@@ -111,6 +125,20 @@ action.
 | `rust_unowned_literal_reader_unresolved` | A changed Rust line differs from its base side only inside string literals, sits outside every indexed function (a row of a `static` help table, a `const` array), every related test is related only by sharing its file or a name token, and no test assertion quotes a literal the change added. RIPR does not follow the text to the code that reads it, so a test that compares it (a golden file, rendered help output) is not seen. A `weakly_exposed` or `reachable_unrevealed` finding with reach `weak` is withheld as `static_unknown` (RIPR-SPEC-0240, #13843) and links none of those tests; nothing is credited. | Check whether a test compares the changed text; add one only if none does. A test whose assertion quotes the changed literal whole is related by `assertion_target_affinity` and keeps its own reading, as does a line whose code outside the literal changed. |
 | `test_activation_unresolved` | The only related Python tests carry an activation or collection control: a skip or xfail mark (including an aliased mark), a `conftest.py` `collect_ignore` / `collect_ignore_glob` entry or collection hook, or an `addopts` marker or keyword selection. The control is on the test, not on the changed owner, so static evidence does not establish that the test runs and that a failing assertion fails verification. The finding stays `static_unknown` with no repair card (#19342). Until #19342 these controls were reported as `decorator_indirection`. | Add an independent test with no skip mark or collection control that asserts on the changed behavior, or check the activation condition so the related test runs where verification runs. A test that provably never runs is no evidence either way and does not raise this limit. |
 | `rust_computed_arm_input` | A changed, unguarded Rust `match` arm whose scrutinee is computed inside the owner from a parameter, `self` or a local whose value derives from one (a tuple of `parse()` results, an iterator's `next()`) and not read directly from one, so ripr cannot tell statically which arm a test's inputs select; the arm's value reaches the owner's returned result (tail expression, `return` operand, a `let` binding later returned, or an arm body that is `return ..`); and a related test already calls the owner directly with an exact (`strong`) assertion on the owner call's own result (an `assert_eq!`/`assert_ne!` operand is the owner call itself, not `.len()` of it or a call that wraps it). The diff must not touch the owner from its first line through the `match` head (a changed match input or a changed binding before it keeps the ordinary gap). A local name that any site in the owner binds from something other than an input (`for i in 0..3`, a shadowing `let x = 3;`, a closure parameter) is not an input, and an arm that produces no value (a body holding `panic!`, `unreachable!`, `todo!`, `unimplemented!`, a call of `exit`/`abort`, `continue` or `break`) or a `match` inside a closure keeps its ordinary gap. The arm's pattern and guard must also be unchanged apart from binding names, or the arm must be new with no arm line removed from the owner; a narrowed or widened pattern, a changed literal or constructor, an unpairable removed arm and an unavailable base-side text keep the ordinary gap, since the discriminating input is then one that no longer takes the arm. The finding stays `weakly_exposed` with every proof leg unchanged; `verify=` stays refused; no repair packet is offered. The agent format prints no gap row and ends in `stop=` with one record naming the line and the pinning test (RIPR-SPEC-0229, #15320). | Make sure one exact assertion calls the owner with inputs that take the changed arm (add one if none does) and check that it fails on the base revision; further tests do not change this static result. A parameter or field scrutinee, a guarded arm, a removed arm, an owner with no input, a scrutinee built only from literals, constants or locals bound from them, an arm whose value does not reach the owner's result (for example one only pushed to a log), and an owner with no exact direct-call pin keep their ordinary reading. |
+| `go_build_context_unresolved` | A constrained Go file has no configured build context, so ripr cannot determine whether the file participates. | Check the file's build tags and filename against the intended build context. |
+| `go_module_graph_unresolved` | The Go module or workspace graph is incomplete, so ripr cannot establish the package identity or dependency edge. | Check the applicable `go.mod`, `go.work` and local replacement paths. |
+| `go_interface_dispatch` | The call uses a Go interface method, and ripr cannot establish which concrete implementation it invokes. | Check which concrete receiver is assigned to the interface at this call. |
+| `go_function_value` | The call uses a Go function or method value, and ripr cannot establish which function body it invokes. | Check the assignment of the function or bound method at the call site. |
+| `go_cgo_boundary` | The Go source refers to C through cgo, and ripr cannot trace behavior across that boundary. | Check the C declaration and implementation used by the Go caller. |
+| `go_assembly_or_linkname` | The Go path reaches assembly or `go:linkname`, and ripr cannot trace the linked implementation. | Check the assembly symbol or the target named by the linkname directive. |
+| `go_concurrency_observer` | The observation depends on a goroutine or channel, and ripr cannot trace the changed value to the observer. | Check the goroutine and channel operations between the changed value and its observer. |
+| `go_dynamic_table_or_subtest` | The Go table row or subtest cannot be identified statically, so ripr cannot establish which case is selected. | Check the row inputs and the name passed to `t.Run` for the case in question. |
+| `go_testmain_gate` | The package has a non-transparent or unresolved `TestMain` that may skip, filter or repeat `m.Run`, so ripr cannot establish how its tests run. | Check whether the package's `TestMain` skips, filters or repeats `m.Run`. |
+| `go_excluded_by_context` | The configured build context excludes the changed Go file, so ripr cannot analyze its behavior in that context. | Check which GOOS, GOARCH and build tags select the changed file. |
+| `go_transitive_helper_unresolved` | The Go helper or public-API chain exceeds the two-call-edge bound, or traversal stops at a cycle or dynamic edge, so ripr cannot establish whether it reaches the changed owner. | Check the calls after the last established edge for a further helper, a cycle or a dynamic call. |
+| `go_custom_cmp_options` | Custom or unresolved go-cmp options, a reachable `Equal` method on a compared or nested type, or an unresolved compared type prevent ordinary equality semantics. | Check the comparison options, the compared types and any `Equal` method they reach. |
+| `go_test_variant_ambiguous` | Internal (`package foo`) and external (`package foo_test`) tests in one package directory share the selected runtime name, so `-json` events cannot be attributed to either variant. | Rename the internal or external test so each has a distinct runtime name. |
+| `go_test_runner_unavailable` | The selected analysis target has no established compatible test runner or execution wrapper, so ripr cannot establish that its tests can run. | Check which runner or execution wrapper can run tests for the selected target. |
 
 ## Seam Readings: `opaque` and `activation_unknown`
 

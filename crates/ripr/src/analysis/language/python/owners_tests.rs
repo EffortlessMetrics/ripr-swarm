@@ -1,6 +1,7 @@
 use super::PythonFramework;
 use super::admission::{PythonAdmissionContext, PythonTestFunction, assertion_admission};
 use super::conditional_defs::live_conditional_functions;
+use super::conditional_methods::{another_source_may_supply, conditional_methods};
 use super::module_constants::{
     PythonModuleConstant, PythonModuleNames, constants_visible_in_function, python_test_rebinding,
 };
@@ -160,6 +161,46 @@ pub(super) fn collect_owners_from_statements(
                     module_constants,
                     out,
                 );
+                // A method under a block of the class body is an owner
+                // too, or a test of any other method would credit it (#21803).
+                let conditional = conditional_methods(&class.body, source);
+                for definition in &conditional.nested {
+                    collect_owners_from_statements(
+                        file,
+                        source,
+                        std::slice::from_ref(*definition),
+                        Some(class_path.as_str()),
+                        None,
+                        imports,
+                        module_constants,
+                        out,
+                    );
+                }
+                for definition in class
+                    .body
+                    .iter()
+                    .chain(conditional.nested.iter().copied())
+                    .filter(|definition| conditional.marks(definition))
+                {
+                    let lines = line_for_range_start(source, definition.range())
+                        ..=line_for_range_end(source, definition.range());
+                    for owner in &mut out[first..] {
+                        if lines.contains(&owner.start_line) {
+                            let facts = &mut owner.class_facts;
+                            facts.other_branch_defines |= conditional.may_be_replaced(definition);
+                            facts.replaced_in_class |= conditional.is_replaced(definition);
+                            if conditional.may_be_skipped(definition) {
+                                facts.definition_may_be_skipped = true;
+                                facts.another_source_may_supply |= another_source_may_supply(
+                                    class,
+                                    &owner.name,
+                                    conditional.may_be_absent(definition),
+                                    source,
+                                );
+                            }
+                        }
+                    }
+                }
                 // Class-level facts a dunder binding relies on (#9421): a class
                 // with decorators, a metaclass, odd body statements or a second
                 // definition of the same path may run another method than the
@@ -819,10 +860,12 @@ fn owner_from_function(
         parameters,
         reexport_modules: Vec::new(),
         class_reexport_modules: Vec::new(),
+        importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
         test_local_shadows: Vec::new(),
         rival_definition_modules: Vec::new(),
+        used_otherwise: false,
         module_constants: constants_visible_in_function(
             context.module_constants,
             args,
@@ -994,10 +1037,12 @@ fn owner_from_class(
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
         class_reexport_modules: Vec::new(),
+        importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
         test_local_shadows: Vec::new(),
         rival_definition_modules: Vec::new(),
+        used_otherwise: false,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
@@ -1053,10 +1098,12 @@ pub(super) fn module_owner(
         parameters: Vec::new(),
         reexport_modules: Vec::new(),
         class_reexport_modules: Vec::new(),
+        importing_modules: Vec::new(),
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
         test_local_shadows: Vec::new(),
         rival_definition_modules: Vec::new(),
+        used_otherwise: false,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
@@ -1564,6 +1611,7 @@ pub(super) fn collect_tests_from_statements(
                         &text_for_range(source, function.range),
                     ),
                     taken_exit,
+                    warning_may_fail: false,
                 });
             }
             Stmt::AsyncFunctionDef(function) if function.name.as_str().starts_with("test") => {
@@ -1760,6 +1808,7 @@ pub(super) fn collect_tests_from_statements(
                         &text_for_range(source, function.range),
                     ),
                     taken_exit,
+                    warning_may_fail: false,
                 });
             }
             Stmt::ClassDef(class) if local_classes.is_last_definition(class) => {

@@ -8872,7 +8872,7 @@ fn server_archive_qualification_workflow_is_sha_bound_and_credential_free() -> R
             return Err("qualification steps must not continue on error".to_owned());
         }
         if candidate
-            .matches("actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a")
+            .matches("actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9")
             .count()
             != 6
             || candidate
@@ -8979,7 +8979,7 @@ fn server_archive_qualification_workflow_is_sha_bound_and_credential_free() -> R
         (
             "publication",
             workflow.replacen(
-                "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+                "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
                 "actions/upload-release-asset@deadbeef",
                 1,
             ),
@@ -9568,6 +9568,7 @@ jobs:
       !cancelled() &&
       needs.admission.result == 'success' &&
       needs.admission.outputs.proof_phase == 'qualification' &&
+      (github.event_name != 'merge_group' || needs.admission.outputs.request == format('{0}-{1}', github.run_id, github.run_attempt)) &&
       needs.detect-docs-only.result == 'success' &&
       needs.admission.outputs.docs_only != 'true'
       )
@@ -9584,6 +9585,7 @@ jobs:
       !cancelled() &&
       needs.admission.result == 'success' &&
       needs.admission.outputs.proof_phase == 'qualification' &&
+      (github.event_name != 'merge_group' || needs.admission.outputs.request == format('{0}-{1}', github.run_id, github.run_attempt)) &&
       needs.detect-docs-only.result == 'success' &&
       needs.admission.outputs.docs_only != 'true'
       )
@@ -9636,6 +9638,12 @@ jobs:
       - name: Advisory reports
         if: success() && inputs.run-advisory-reports
       - name: Upload RIPR reports
+        if: failure() || inputs.upload-success-artifacts
+  pr-evidence:
+    runs-on: ${{ fromJSON(inputs.runner-config) }}
+    timeout-minutes: 90
+    steps:
+      - name: Upload PR evidence
         if: failure() || inputs.upload-success-artifacts
 defaults:
   run:
@@ -10367,7 +10375,7 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         ),
         (
             "the e2e job of this run",
-            "  vscode-e2e:\n    name: vscode extension e2e\n    needs: [vscode-select]\n",
+            "  vscode-e2e:\n    name: vscode extension e2e\n    needs: [vscode-select, admission]\n",
             "  vscode-e2e:\n    name: vscode extension e2e\n    needs: []\n",
             "run the extension e2e as a job of this run",
         ),
@@ -10379,7 +10387,7 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         ),
         (
             "the e2e job call and its selection condition",
-            "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (!cancelled() && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true')\n    uses: ./.github/workflows/vscode-e2e.yml\n",
+            "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (!cancelled() && needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && (github.event_name != 'merge_group' || needs.admission.outputs.request == format('{0}-{1}', github.run_id, github.run_attempt)) && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true')\n    uses: ./.github/workflows/vscode-e2e.yml\n",
             "    if: ${{ !cancelled() }}\n    uses: ./.github/workflows/noop.yml\n",
             "run the extension e2e only when selected",
         ),
@@ -26099,7 +26107,7 @@ fn ripr_spec_0140_cli_smoke_trace_reference_matches_live_test_fn() -> Result<(),
 }
 
 #[test]
-fn traceability_symbol_suffix_is_advisory_without_blocking() -> Result<(), String> {
+fn traceability_code_symbol_suffix_is_advisory_without_blocking() -> Result<(), String> {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs");
     let references = vec![format!("{}::tests::example", source.display())];
     let mut violations = Vec::new();
@@ -26107,11 +26115,12 @@ fn traceability_symbol_suffix_is_advisory_without_blocking() -> Result<(), Strin
 
     super::validate_trace_paths(
         "RIPR-SPEC-9999",
-        "tests",
+        "code",
         &references,
+        &mut Default::default(),
         &mut violations,
         &mut advisories,
-    );
+    )?;
 
     if !violations.is_empty() {
         return Err(format!(
@@ -26136,9 +26145,10 @@ fn traceability_missing_path_remains_blocking() -> Result<(), String> {
         "RIPR-SPEC-9999",
         "tests",
         &references,
+        &mut Default::default(),
         &mut violations,
         &mut advisories,
-    );
+    )?;
 
     if violations.len() != 1 || !violations[0].contains("path does not exist") {
         return Err(format!(
@@ -26177,6 +26187,7 @@ fn deprecated_traceability_entry_may_omit_runtime_metrics() -> Result<(), String
         super::validate_trace_behavior(
             &behavior,
             &mut behavior_ids,
+            &mut Default::default(),
             &mut violations,
             &mut advisories,
         )?;
@@ -30136,7 +30147,7 @@ fn traceability_pass_report_discloses_registered_only_scope() -> Result<(), Stri
         assert!(report.contains("## Scope of this result"));
         assert!(report.contains("does not enumerate Rust tests"));
         assert!(report.contains("does not require every newly added test"));
-        assert!(report.contains("a test role, ran, or establishes the behavior"));
+        assert!(report.contains("does not establish a test role, execution, or oracle strength"));
         assert!(report.contains("Advisories (non-blocking)"));
         assert!(report.contains("symbol suffix unverified"));
         Ok(())
@@ -30671,8 +30682,8 @@ fn packet_coverage_report_fixture() -> String {
     } else {
         concat!(
             "applicable; selected=2; tests=[",
-            "native_packet_analyzes_a_boundary_gap_without_path_or_compiler_fallback, ",
-            "native_packet_pilot_consumes_the_summary_artifact]",
+            "portable_consumer_packet::native_packet_analyzes_a_boundary_gap_without_path_or_compiler_fallback, ",
+            "portable_consumer_packet::native_packet_pilot_consumes_the_summary_artifact]",
         )
         .to_string()
     };
@@ -30683,7 +30694,7 @@ fn packet_coverage_report_fixture() -> String {
             "portable_consumer::tests::packet_digest_matches_the_producer_formula]; ",
             "`cargo test -p xtask --bin xtask --locked --offline portable_consumer`\n",
             "- line 1; host={host}; declared=unix; {native}; ",
-            "`cargo test -p ripr --locked --offline --test portable_consumer_packet`\n",
+            "`cargo test -p ripr --locked --offline --test suite_n_p portable_consumer_packet::`\n",
         ),
         host = host,
         native = native,
@@ -30734,8 +30745,8 @@ fn packet_coverage_report_rejects_neighboring_selected_names() -> Result<(), Str
         for subject in [
             "portable_consumer::tests::consumer_source_does_not_search_path_or_open_a_network_client",
             "portable_consumer::tests::packet_digest_matches_the_producer_formula",
-            "native_packet_analyzes_a_boundary_gap_without_path_or_compiler_fallback",
-            "native_packet_pilot_consumes_the_summary_artifact",
+            "portable_consumer_packet::native_packet_analyzes_a_boundary_gap_without_path_or_compiler_fallback",
+            "portable_consumer_packet::native_packet_pilot_consumes_the_summary_artifact",
         ] {
             // The native target is deliberately not enumerated on Windows.
             if !report.contains(subject) {

@@ -21,12 +21,11 @@ use crate::analysis::classify::{
     outer_imported_names, owner_record_read_masked_anywhere, owner_returns_record,
     owner_touches_field_only_at, owner_tuple_component_read_masked_anywhere, package_prefix,
     parameter_rebound, predicate_initialized_field, propagation_evidence_with_witness,
-    pushed_collection_compared_whole, pushed_literal_path, reach_evidence_with_diff,
-    removed_exit_guard, returned_array_construction_plain, returned_comparison_view,
-    returned_tuple_holding_predicate, reveal_outcome, same_test_pairing_missing_summary,
-    setter_plainly_writes, signature_parameters, threshold_move_oracle_pairs,
-    unconditional_owner_insert_field, unexercised_mask_bits, use_may_rebind_owner,
-    wrapper_return_boundary_pinned,
+    pushed_collection_compared_whole, pushed_literal_path, removed_exit_guard,
+    returned_array_construction_plain, returned_comparison_view, returned_tuple_holding_predicate,
+    reveal_outcome, same_test_pairing_missing_summary, setter_plainly_writes, signature_parameters,
+    threshold_move_oracle_pairs, unconditional_owner_insert_field, unexercised_mask_bits,
+    use_may_rebind_owner, wrapper_return_boundary_pinned,
 };
 use crate::analysis::extract::{
     PlaceholderScope, assertion_reads_placeholder, mask_comments_and_strings,
@@ -213,14 +212,74 @@ impl ClassifiedProbeEvidence {
             line: flow.sink_line,
             owner: None,
         }];
-        // Add a verified assertion only when all earlier rows fit and the
-        // renderer has a free slot; the classifier checks those preconditions.
-        // Keep every existing assertion and its own evidence intact.
-        let matches_test = |row: &RelatedTest| {
-            row.name == flow.test && row.file == flow.file && row.line == flow.line
-        };
+        self.cite_verified_row(&flow.test, &flow.file, flow.line, &flow.assertion)
+    }
+
+    /// #21357: the class of a changed match arm's value that a test notices.
+    #[cfg(feature = "lang-rust")]
+    pub(in crate::analysis) fn apply_arm_value_flow(
+        &mut self,
+        flow: &crate::analysis::classify::ArmValueFlow,
+    ) -> ExposureClass {
+        let stage =
+            |summary: String| StageEvidence::new(StageState::Yes, Confidence::Medium, summary);
+        self.reach = stage(format!("`{}` calls `{}`", flow.test, flow.owner));
+        self.infect = stage(format!(
+            "The test's input selects the arm that returns `{}`",
+            flow.value
+        ));
+        self.propagate = stage(format!("The arm's value is what `{}` returns", flow.owner));
+        self.observe = stage(format!(
+            "`{}` compares that return to an exact value",
+            flow.assertion
+        ));
+        self.discriminate = stage(format!(
+            "`{}` holds with `{}` and fails with the line put back",
+            flow.assertion, flow.value
+        ));
+        self.flow_sinks = vec![FlowSinkFact {
+            kind: FlowSinkKind::ReturnValue,
+            text: flow.value.clone(),
+            line: flow.value_line,
+            owner: None,
+        }];
+        self.cite_verified_row(&flow.test, &flow.file, flow.line, &flow.assertion)
+    }
+
+    /// Whether [`Self::cite_verified_row`] can show `assertion` without
+    /// replacing a row: its row exists, or every matched row is present and
+    /// one more fits.
+    #[cfg(feature = "lang-rust")]
+    pub(in crate::analysis) fn can_cite_row(
+        &self,
+        test: &str,
+        file: &std::path::Path,
+        line: usize,
+        assertion: &str,
+    ) -> bool {
+        let matching = |row: &RelatedTest| row.name == test && row.file == file && row.line == line;
+        self.related_tests
+            .iter()
+            .any(|row| matching(row) && row.oracle.as_deref() == Some(assertion))
+            || (self.related_tests_matched_total == self.related_tests.len()
+                && self.related_tests.len() < crate::analysis::classify::RELATED_TESTS_RENDER_CAP
+                && self.related_tests.iter().any(matching))
+    }
+
+    #[cfg(feature = "lang-rust")]
+    fn cite_verified_row(
+        &mut self,
+        test: &str,
+        file: &std::path::Path,
+        line: usize,
+        assertion: &str,
+    ) -> ExposureClass {
+        // Add the verified assertion when the renderer has a free slot, and
+        // otherwise show it in place of this test's last row.
+        let matches_test =
+            |row: &RelatedTest| row.name == test && row.file == file && row.line == line;
         let mark = |row: &mut RelatedTest| {
-            row.oracle = Some(flow.assertion.clone());
+            row.oracle = Some(assertion.to_string());
             row.oracle_kind = OracleKind::ExactValue;
             row.oracle_strength = OracleStrength::Strong;
             row.miss = None;
@@ -230,7 +289,7 @@ impl ClassifiedProbeEvidence {
         if let Some(row) = self
             .related_tests
             .iter_mut()
-            .find(|row| matches_test(row) && row.oracle.as_deref() == Some(flow.assertion.as_str()))
+            .find(|row| matches_test(row) && row.oracle.as_deref() == Some(assertion))
         {
             mark(row);
         } else if let Some(mut row) = self
@@ -240,8 +299,16 @@ impl ClassifiedProbeEvidence {
             .cloned()
         {
             mark(&mut row);
-            self.related_tests.push(row);
-            self.related_tests_matched_total += 1;
+            let shown = self.related_tests.len();
+            let full = shown >= crate::analysis::classify::RELATED_TESTS_RENDER_CAP
+                || self.related_tests_matched_total > shown;
+            match self.related_tests.iter().rposition(matches_test) {
+                Some(last) if full => self.related_tests[last] = row,
+                _ => {
+                    self.related_tests.push(row);
+                    self.related_tests_matched_total += 1;
+                }
+            }
         }
         if let Some(row) = self.direct_rows.iter_mut().find(|row| matches_test(row)) {
             mark(row);
@@ -362,10 +429,16 @@ impl ClassifiedProbeEvidence {
         // Without a resolved owner (a line in a `macro_rules!` template, an
         // impl the index did not attribute) there is no name to search for,
         // so nothing rules reach out.
-        let reach = reach_evidence_with_diff(
+        // A literal built-in (`cfg!`) or listed test macro in a proximity
+        // test is transparent only where the workspace does not rebind it
+        // (#20861).
+        let rebound =
+            |name: &str| crate::analysis::classify::macro_names_rebound(context.index, &[name]);
+        let reach = crate::analysis::classify::reach_evidence_reading_macros(
             &context.related_tests,
             context.owner_fn,
             context.diff_touched,
+            crate::analysis::classify::ProximityMacros(&rebound),
             || {
                 context
                     .owner_fn
@@ -632,8 +705,8 @@ impl ClassifiedProbeEvidence {
         // identical evidence reaches one verdict on both surfaces. A clean
         // or not-evaluable test keeps today's credit, so the fold can only
         // withhold, and a contradiction whose reading the owner pin refuses
-        // is not established (RIPR-SPEC-0240): such a test keeps its credit
-        // and the refusal's own named-limit reading stands.
+        // is not established (RIPR-SPEC-0240): it counts for neither version,
+        // and the refusal's own named-limit reading stands (#21553).
         let activation_credited: Vec<&TestSummary> = context
             .owner_fn
             .map(|owner| {
@@ -641,22 +714,23 @@ impl ClassifiedProbeEvidence {
                     .iter()
                     .copied()
                     .filter(|test| {
-                        use crate::analysis::test_grip_evidence::{
-                            contradicted_assertion_reading_is_established,
-                            test_fails_on_both_diff_versions,
-                        };
-                        !test_fails_on_both_diff_versions(
+                        !crate::analysis::test_grip_evidence::test_fails_on_both_diff_versions(
                             test,
                             owner,
                             context.probe.before.as_deref(),
                             context.probe.after.as_deref(),
                             context.index,
-                        ) || !contradicted_assertion_reading_is_established(
-                            test,
-                            owner,
-                            context.probe,
-                            pin_syntax,
-                            context.index,
+                            |assertion| {
+                                pin_syntax
+                                    .equality_assertion_refusal(
+                                        context.probe,
+                                        Some(owner),
+                                        test,
+                                        assertion,
+                                        context.index,
+                                    )
+                                    .is_none()
+                            },
                         )
                     })
                     .collect()
@@ -685,6 +759,13 @@ impl ClassifiedProbeEvidence {
             context.index,
             context.workspace_complete,
             context.test_value_facts,
+        );
+        crate::analysis::classify::drop_receivers_built_by_changed_code(
+            context.boundary_probe(),
+            context.owner_fn,
+            context.owner_file_diff.zip(context.changed_files),
+            context.index,
+            &mut gathered.activation,
         );
         crate::analysis::classify::refine_slice_boundary(
             context,
@@ -859,13 +940,12 @@ impl ClassifiedProbeEvidence {
             &activation,
             gathered.unresolved_boundary.as_deref(),
             OwnerInputs {
-                integer_names_rebound: context.probe.family == ProbeFamily::ReturnValue
-                    && context.owner_fn.is_some_and(|owner| {
-                        crate::analysis::classify::owner_uses_rebound_integer_name(
-                            owner,
-                            context.index,
-                        )
-                    }),
+                integer_names_rebound: matches!(
+                    context.probe.family,
+                    ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction
+                ) && context.owner_fn.is_some_and(|owner| {
+                    crate::analysis::classify::owner_uses_rebound_integer_name(owner, context.index)
+                }),
                 owner: context.owner_fn,
                 literal_length_boundary: gathered.literal_length_boundary.as_ref(),
                 slice_counter_boundary: gathered.slice_counter_boundary.as_ref(),
@@ -914,7 +994,9 @@ impl ClassifiedProbeEvidence {
         // A pure forwarding wrapper (`pub fn w(a) -> T { owner(a) }`, the
         // owner's only holder and itself held by nothing) feeds exactly its
         // own arguments, so a test's `w(args)` is `owner(args)` and the same
-        // fold applies. Withholding only: any other shape keeps the reading.
+        // fold applies. So does a wrapper of that wrapper, and one that hands
+        // the owner fixed arguments (#20135). Withholding only: any other
+        // shape keeps the reading.
         let infect = match (context.owner_fn, context.probe.before.as_deref()) {
             (Some(owner), Some(before))
                 if owner_has_other_callers
@@ -933,6 +1015,28 @@ impl ClassifiedProbeEvidence {
                 .unwrap_or(infect)
             }
             _ => infect,
+        };
+        // #20541: the diff moves the constant the comparison names as well as
+        // the comparison, and at every tested input the old pair and the new
+        // pair give the same answer.
+        let infect = if infect.state == StageState::Yes
+            && !owner_has_other_callers
+            && let Some(owner) = context.owner_fn
+            && context
+                .moved_constant
+                .as_ref()
+                .is_some_and(|moved| moved.no_row_separates(context.probe, owner, &test_summaries))
+        {
+            StageEvidence::new(
+                StageState::Unknown,
+                Confidence::Low,
+                format!(
+                    "The change also moves the constant that `{}` compares with, and at every related test input the old comparison with the old value and the new comparison with the new value give the same result; activation/infection is unknown",
+                    context.probe.expression.trim()
+                ),
+            )
+        } else {
+            infect
         };
         // Pure additions and deletions retain their independent push-presence
         // witness. A paired replacement needs both old and new payloads. An
@@ -1535,6 +1639,18 @@ impl ClassifiedProbeEvidence {
                     context.owner_suffix_unchanged,
                 )
             })
+            // A bare-call closed reading takes the owner's other lines from
+            // the old owner, not the new one.
+            .map(|pin| match context.owner_fn {
+                Some(owner) => pin.reading_closed_old_owner(
+                    context.owner_sole_change.is_some(),
+                    context.owner_old_whole_body.as_deref(),
+                    context.probe.before.is_some(),
+                    owner,
+                    context.index,
+                ),
+                None => pin,
+            })
             // #18826: a Display rendering reads the same swapped-back owner.
             .map(|pin| {
                 pin.confirm_display_sole_change(
@@ -1580,7 +1696,7 @@ impl ClassifiedProbeEvidence {
             .filter(|owner| {
                 selector_probe.is_some()
                     && context.workspace_complete
-                    && callee_is_unique(&owner.name, context.index)
+                    && crate::analysis::classify::owner_is_unique_beside_tests(owner, context.index)
             })
             .and_then(|owner| ArmSelector::establish(selector_probe.as_ref()?, owner))
             .map(|selector| {
@@ -1678,6 +1794,15 @@ impl ClassifiedProbeEvidence {
                 )
             })
         });
+        let directly_written_field = context.owner_fn.and_then(|owner| {
+            EffectStateCarrier::directly_written_field(
+                context.probe,
+                owner,
+                context.index,
+                context.workspace_complete,
+                &proximity_reach.effect_methods,
+            )
+        });
         let package_defeats_by_file = FileDefeatMemo::default();
         // The run-level graph is lazy and shared with reach-limit disclosure
         // (#6778). Keep this owner walk local to the probe; unused proximity
@@ -1685,6 +1810,7 @@ impl ClassifiedProbeEvidence {
         let owner_reach = std::cell::OnceCell::new();
         let pushed_path = std::cell::OnceCell::<Option<String>>::new();
         let assigned_path = std::cell::OnceCell::<Option<String>>::new();
+        let written_field = std::cell::OnceCell::new();
         let owner_locals = context
             .owner_fn
             .map(owner_local_binding_names)
@@ -1746,6 +1872,27 @@ impl ClassifiedProbeEvidence {
         // assertion asks or when the related-test window is ordered (#15026). The memo answers under its borrow without
         // cloning; unit-test contexts without a memo keep the per-probe cell.
         let owner_callers = std::cell::OnceCell::new();
+        // #21140: only a condition is credited by an assertion on the test's
+        // own values; every other family already refuses it, and its next step
+        // reads the assertion's own strength.
+        let reads_a_condition = context.probe.family == ProbeFamily::Predicate;
+        // Whether such an assertion was refused, so the same-test pairing
+        // below can still name the missing pairing as the reason.
+        let own_values_refused = std::cell::Cell::new(false);
+        let cleaned_argument = crate::analysis::classify::CleanedArgument::of(context);
+        // #20444, #20854: whether the assertion reads the
+        // same on both versions.
+        let reads_the_same = |test: &TestSummary, assertion: &str| {
+            cleaned_argument
+                .as_ref()
+                .is_some_and(|cleaned| cleaned.leaves(test, assertion))
+                || context
+                    .moved_expectations
+                    .zip(context.owner_fn)
+                    .is_some_and(|(moved, owner)| {
+                        moved.expected_side_moves(context.index, test, assertion, owner)
+                    })
+        };
         let expected_reaches_owner = |ty: Option<&str>, name: &str| {
             context.owner_fn.is_some_and(|owner| {
                 if let Some(memo) = context.owner_caller_names {
@@ -1881,7 +2028,12 @@ impl ClassifiedProbeEvidence {
         // returns the same `Err(E::V)`, so the pin passes on both versions.
         // Where the gates hold, the earlier reading stays.
         let early_err_pin_required = context.owner_fn.is_some_and(|owner| {
-            crate::analysis::classify::early_err_may_share_its_value(context.probe, owner)
+            crate::analysis::classify::early_err_may_share_its_value(
+                context.probe,
+                owner,
+                context.index,
+                context.owner_file_changed_lines.as_deref(),
+            )
         });
         let map_callback_pin_required = context.whole_function_arm.is_some()
             || inline_tail_if_arm_pin_required
@@ -2079,17 +2231,9 @@ impl ClassifiedProbeEvidence {
         let bool_field_pin_admitted = |test: &TestSummary, assertion: &OracleFact| {
             !test.attrs.iter().any(|attr| attr.contains("should_panic"))
                 && pin_syntax.admits(test, assertion, context.index)
-                && context.owner_fn.is_some_and(|owner| {
-                    context.index.files().get(&test.file).is_some_and(|facts| {
-                        !use_may_rebind_owner(
-                            &facts.source,
-                            &owner.name,
-                            &owner.file,
-                            owner.start_line,
-                            &test.file,
-                        )
-                    })
-                })
+                && context
+                    .owner_fn
+                    .is_some_and(|owner| !use_may_rebind_owner(&test.file, owner, context.index))
         };
         // #14701: the record field a predicate probe sets, for the same-test
         // pairing's bool-field pin.
@@ -2243,7 +2387,7 @@ impl ClassifiedProbeEvidence {
                     .owner_fn
                     .zip(owner_return_pin.as_ref())
                     .is_some_and(|(owner, pin)| {
-                        if crate::analysis::classify::test_body_shadows_owner(test, &owner.name) {
+                        if crate::analysis::classify::test_shadows_owner(test, &owner.name) {
                             return false;
                         }
                         let Some(qualified_owner_path) =
@@ -2472,6 +2616,18 @@ impl ClassifiedProbeEvidence {
                             .assertion_pins_other_function(owner, test, assertion, &text)
                     })
                 },
+                parse_result_unobserved: &|test, assertion| {
+                    context.owner_fn.is_some_and(|owner| {
+                        crate::analysis::classify::assertion_misses_parse_result(
+                            context.index,
+                            owner,
+                            test,
+                            assertion.line,
+                            &assertion.text,
+                            &context.probe.expression,
+                        )
+                    })
+                },
                 assertion_reads_other_receiver_method: &|test, assertion| {
                     context.owner_fn.is_some_and(|owner| {
                         let text = assertion_text_with_local_initializers(
@@ -2502,6 +2658,17 @@ impl ClassifiedProbeEvidence {
                     let Some(owner) = context.owner_fn else {
                         return false;
                     };
+                    // #20712: any family, both sides read one owner value.
+                    if crate::analysis::classify::both_sides_read_one_owner_value(
+                        &assertion.text,
+                        owner,
+                        context.index,
+                    ) {
+                        return true;
+                    }
+                    if !matches!(context.probe.family, ProbeFamily::Predicate) {
+                        return false;
+                    }
                     let change = context
                         .probe
                         .before
@@ -2546,6 +2713,20 @@ impl ClassifiedProbeEvidence {
                                 rebind_a_read_name: &rebind_a_read_name,
                             },
                         )
+                    }) || context.index.files().get(&test.file).is_some_and(|facts| {
+                        // #20329: the assertion reads only the shape of what
+                        // the file's own helper builds around the value.
+                        crate::analysis::classify::owner_value_masked_by_wrapping_helper(
+                            test,
+                            assertion,
+                            &owner.name,
+                            &|name| {
+                                crate::analysis::classify::helper_answer(
+                                    facts.data().source.as_ref(),
+                                    name,
+                                )
+                            },
+                        )
                     })
                 },
                 asserted_operand_separates_change: &|test, assertion| {
@@ -2563,16 +2744,62 @@ impl ClassifiedProbeEvidence {
                         })
                 },
                 expected_reaches_owner: &expected_reaches_owner,
+                equality_may_hold_on_both: &|test, assertion| {
+                    // Inputs already read as agreeing hold the change back on
+                    // their own, and their advice says so: another input, not
+                    // a stronger assertion.
+                    if infect.state != StageState::Yes {
+                        return false;
+                    }
+                    let own_values = reads_a_condition
+                        && crate::analysis::classify::compares_only_the_tests_own_values(
+                            test,
+                            &assertion.text,
+                        );
+                    if own_values {
+                        own_values_refused.set(true);
+                    }
+                    own_values
+                        || reads_the_same(test, &assertion.text)
+                            && context.owner_fn.is_some_and(|owner| {
+                                // The same test may check the owner elsewhere.
+                                crate::analysis::classify::every_use_is_judged(
+                                    test,
+                                    owner,
+                                    &assertion.text,
+                                    &|text| reads_the_same(test, text),
+                                )
+                            })
+                },
                 expected_operand_value: &|test, operand| {
                     context.owner_fn.and_then(|owner| {
                         expected_operand_value(context.index, test, operand, owner)
                     })
                 },
                 effect_state_carried: &|test, assertion| {
-                    effect_carrier.as_ref().map_or(
+                    let observation = effect_carrier.as_ref().map_or(
                         crate::analysis::classify::EffectObservation::Possible,
                         |carrier| carrier.observation(test, assertion, context.index, pin_syntax),
-                    )
+                    );
+                    let is_absent = || {
+                        context.owner_fn.is_some_and(|owner| {
+                            crate::analysis::classify::ChangedWrite {
+                                probe: context.probe,
+                                owner,
+                                index: context.index,
+                                field: directly_written_field.as_deref(),
+                            }
+                            .is_absent_from(test, assertion)
+                        })
+                    };
+                    if observation == crate::analysis::classify::EffectObservation::Possible
+                        && is_absent()
+                    {
+                        // #20707, #20713: neither side can show the write.
+                        crate::analysis::classify::EffectObservation::Unconfirmed
+                    } else {
+                        observation
+                    }
                 },
                 setter_writes_field: &|impl_type, setter, field| {
                     setter_plainly_writes(context.index, impl_type, setter, field)
@@ -2641,6 +2868,19 @@ impl ClassifiedProbeEvidence {
                                     context.index,
                                 )
                             })
+                    })
+                },
+                written_field_missed: &|test, assertion| {
+                    let written = crate::analysis::classify::field_assignment_target(
+                        &context.probe.expression,
+                    );
+                    context.owner_fn.zip(written).is_some_and(|(owner, path)| {
+                        let written = written_field.get_or_init(|| {
+                            crate::analysis::classify::WrittenField::of(owner, path, context.index)
+                        });
+                        crate::analysis::classify::assertion_misses_written_field(
+                            test, assertion, written,
+                        )
                     })
                 },
                 assigned_field_observed: &|test, assertion| {
@@ -3029,7 +3269,8 @@ impl ClassifiedProbeEvidence {
             || returned_comparison_pairing.is_some()
             || adaptor_return_pairing.is_some())
             && infect.state == StageState::Yes
-            && discriminate.state == StageState::Yes
+            && (discriminate.state == StageState::Yes
+                || discriminate.state == StageState::Weak && own_values_refused.get())
             && !guard_side_flip_paired
             && !byte_peek_asserted
             // #5305: the test that pins the guard's own return is the pair:
@@ -3408,6 +3649,18 @@ impl ClassifiedProbeEvidence {
                 reach.state,
                 reach.confidence,
                 format!("{} {UNREFERENCED_IN_WORKSPACE}", reach.summary),
+            )
+        } else if reach_ruled_out
+            && context.workspace_complete
+            && !entry_point
+            && let Some(chain) = context
+                .owner_fn
+                .and_then(|owner| context.uncalled_callers(owner))
+        {
+            StageEvidence::new(
+                reach.state,
+                reach.confidence,
+                format!("{}. {}", reach.summary, chain.sentence()),
             )
         } else {
             reach
@@ -4606,7 +4859,7 @@ fn call_names_function(
         match (&callee_type, segments.last()) {
             (Some(ty), Some(last)) => *last == ty.as_str() || (*last == "Self" && same_impl()),
             (None, Some(last)) => {
-                last.starts_with(|c: char| c.is_ascii_lowercase())
+                last.starts_with(crate::analysis::starts_value_name)
                     && segments
                         .first()
                         .is_some_and(|root| !FOREIGN_PATH_ROOTS.contains(root))
@@ -4621,22 +4874,26 @@ fn call_name_prefixes<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = 
     text.match_indices(name).filter_map(move |(at, _)| {
         let before = &text[..at];
         let after = text[at + name.len()..].trim_start();
-        let word_start = !before.ends_with(|c: char| c.is_alphanumeric() || c == '_');
+        let word_start =
+            !before.ends_with(|c: char| crate::analysis::is_name_letter(c) || c == '_');
         let called = after.starts_with('(') || after.starts_with("::<");
         (word_start && called).then(|| before.trim_end())
     })
 }
 
 fn ends_with_word(text: &str, word: &str) -> bool {
-    text.strip_suffix(word)
-        .is_some_and(|rest| !rest.ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+    text.strip_suffix(word).is_some_and(|rest| {
+        !rest.ends_with(|c: char| crate::analysis::is_name_letter(c) || c == '_')
+    })
 }
 
 fn receiver_is_self(receiver: &str) -> bool {
     receiver
         .trim_end()
         .strip_suffix("self")
-        .is_some_and(|rest| !rest.ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '.'))
+        .is_some_and(|rest| {
+            !rest.ends_with(|c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '.')
+        })
 }
 
 /// The `::`-separated identifier segments ending at the end of `path`, with
@@ -4652,7 +4909,7 @@ fn trailing_path_segments(path: &str) -> Vec<&str> {
     let start = path
         .char_indices()
         .rev()
-        .find(|(_, c)| !(c.is_alphanumeric() || *c == '_' || *c == ':'))
+        .find(|(_, c)| !(crate::analysis::is_name_letter(c) || *c == '_' || *c == ':'))
         .map_or(0, |(at, c)| at + c.len_utf8());
     path[start..]
         .split("::")
@@ -4733,10 +4990,13 @@ fn other_function_holds_owner(
     })
 }
 
-/// #15034: the weak infection reading for an owner reached only through one
-/// pure forwarding wrapper, when every related test pins the wrapper at
-/// literal inputs where the owner's change and its baseline fold to the same
-/// value. `None` keeps the caller's reading.
+/// #15034: the weak infection reading for an owner reached only through pure
+/// forwarding wrappers, when no call a related test makes can tell the owner's
+/// change from its baseline. `None` keeps the caller's reading.
+///
+/// #20135: a wrapper that hands the owner fixed arguments (`weight(0)`) gives
+/// it one input whatever the tests write, and a wrapper of a wrapper is read
+/// one hop at a time.
 fn forwarding_wrapper_invisibility(
     index: &RustIndex,
     owner: &FunctionSummary,
@@ -4745,66 +5005,98 @@ fn forwarding_wrapper_invisibility(
     test_summaries: &[&TestSummary],
     fold_helpers: Option<&crate::analysis::test_grip_evidence::FoldHelpers>,
 ) -> Option<StageEvidence> {
-    let (wrapper, arguments) = sole_forwarding_wrapper(index, owner, test_summaries)?;
-    if crate::analysis::classify::owner_uses_rebound_integer_name(owner, index)
-        || crate::analysis::classify::owner_uses_rebound_integer_name(wrapper, index)
+    let chain = forwarding_wrappers(index, owner, test_summaries)?;
+    let (outermost, inner) = chain.split_last()?;
+    if chain
+        .iter()
+        .map(|link| link.wrapper)
+        .chain([owner])
+        .any(|function| crate::analysis::classify::owner_uses_rebound_integer_name(function, index))
     {
         return None;
     }
-    // Every related test must call the wrapper, and none may name the owner:
-    // the fold reads only the wrapper's calls, so an owner call or a test
-    // reaching through some other path would go unread.
-    if test_summaries.iter().any(|test| {
-        mentions_identifier(&test.body, &owner.name)
-            || !mentions_identifier(&test.body, &wrapper.name)
-    }) {
+    // None of the related tests may name the owner or a wrapper inside the
+    // outermost one: the fold reads only the outermost wrapper's calls, so
+    // another call would go unread.
+    let inside = || {
+        inner
+            .iter()
+            .map(|link| link.wrapper.name.as_str())
+            .chain([owner.name.as_str()])
+    };
+    if test_summaries
+        .iter()
+        .any(|test| inside().any(|name| mentions_identifier(&test.body, name)))
+    {
         return None;
     }
-    // The stand-in is the owner seen from the wrapper's signature: when the
-    // wrapper passes its parameters straight through it is the owner renamed;
-    // when it passes closed integer expressions (`round(cents * 10)`), each
-    // owner parameter in the body, the change and its baseline is replaced by
-    // its argument, so the fold evaluates the composition at the wrapper's
-    // literal inputs.
-    let computed = inlined_owner(owner, wrapper, &arguments).is_some();
+    // A change no input shows is an equivalent rewrite, not a gap (#8659). A
+    // wrapper can hide a real change at every input of its own, so the owner
+    // itself is asked too.
+    let owner_separates = crate::analysis::test_grip_evidence::versions_differ_somewhere(
+        owner,
+        before,
+        after,
+        fold_helpers,
+    );
+    let mut stand_in = owner.clone();
+    let mut before = before.to_string();
+    let mut after = after.to_string();
+    let mut computed = false;
+    for link in inner {
+        computed |= inlined_owner(&stand_in, link.wrapper, &link.arguments).is_some();
+        (stand_in, before, after) =
+            seen_from_wrapper(&stand_in, link.wrapper, &link.arguments, &before, &after)?;
+    }
+    if outermost.fixed {
+        return (owner_separates
+            && crate::analysis::test_grip_evidence::versions_agree_at_arguments(
+                &stand_in,
+                &before,
+                &after,
+                &outermost.arguments,
+                fold_helpers,
+            ))
+        .then(|| {
+            StageEvidence::new(
+                StageState::Weak,
+                Confidence::Medium,
+                format!(
+                    "Every related test reaches the owner through `{}`, which always calls `{}({})`; there the changed expression and its baseline evaluate to the same value, so no test input reaches a difference",
+                    outermost.wrapper.name,
+                    stand_in.name,
+                    outermost.arguments.join(", ")
+                ),
+            )
+        });
+    }
+    // Every related test must call the outermost wrapper.
+    if test_summaries
+        .iter()
+        .any(|test| !mentions_identifier(&test.body, &outermost.wrapper.name))
+    {
+        return None;
+    }
+    computed |= inlined_owner(&stand_in, outermost.wrapper, &outermost.arguments).is_some();
     let hands = if computed {
         "which computes the owner's arguments from its own"
     } else {
         "which passes its arguments straight to the owner"
     };
-    let (stand_in, before, after) = match inlined_owner(owner, wrapper, &arguments) {
-        None => (
-            FunctionSummary {
-                name: wrapper.name.clone(),
-                ..owner.clone()
-            },
-            before.to_string(),
-            after.to_string(),
-        ),
-        Some(substitute) => {
-            let header = &wrapper.body[..mask_comments_and_strings(&wrapper.body).find('{')?];
-            let masked_owner = mask_comments_and_strings(&owner.body);
-            let open = masked_owner.find('{')?;
-            let close = masked_owner.rfind('}')?;
-            let inner = owner.body.get(open + 1..close)?;
-            (
-                FunctionSummary {
-                    name: wrapper.name.clone(),
-                    body: format!("{header}{{{}}}", substitute(inner)?).into(),
-                    ..owner.clone()
-                },
-                substitute(before)?,
-                substitute(after)?,
-            )
-        }
-    };
-    match crate::analysis::test_grip_evidence::change_is_invisible_to_every_assertion(
+    let (stand_in, before, after) = seen_from_wrapper(
+        &stand_in,
+        outermost.wrapper,
+        &outermost.arguments,
+        &before,
+        &after,
+    )?;
+    match crate::analysis::test_grip_evidence::change_is_invisible_through_wrapper(
         &stand_in,
         &before,
         &after,
         test_summaries,
+        owner_separates,
         fold_helpers,
-        !crate::analysis::classify::owner_uses_rebound_integer_name(owner, index),
         Some(index),
     )? {
         crate::analysis::test_grip_evidence::InvisibilityReason::SameValueAtEveryAssertedInput => {
@@ -4813,7 +5105,7 @@ fn forwarding_wrapper_invisibility(
                 Confidence::Medium,
                 format!(
                     "Every related test calls `{}`, {hands}, with literal inputs at which the changed expression and its baseline evaluate to the same value, so no test input reaches a difference",
-                    wrapper.name
+                    outermost.wrapper.name
                 ),
             ))
         }
@@ -4830,82 +5122,164 @@ fn forwarding_wrapper_invisibility(
                 Confidence::Medium,
                 format!(
                     "Every related test's assertions on `{}`, {hands}, hold with the same truth value on the baseline and the change, so no assertion tells the versions apart",
-                    wrapper.name
+                    outermost.wrapper.name
                 ),
             ))
         }
     }
 }
 
-/// The one production function other than the related tests that holds
-/// `owner`, when it is a free function whose whole body is `owner(p1, .., pn)`
-/// over its own plain parameters in declaration order, with the owner taking
-/// the same number of parameters, and nothing else (no function, test-file
-/// helper or macro body) holds the wrapper itself.
-fn sole_forwarding_wrapper<'a>(
+/// `callee`, its change and its baseline seen from the signature of
+/// `wrapper`, whose whole body is `callee(arguments)`: the callee renamed when
+/// the wrapper passes its parameters straight through, else the callee's body
+/// under the wrapper's header with each callee parameter replaced by its
+/// argument, so a fold evaluates the composition at the wrapper's inputs.
+fn seen_from_wrapper(
+    callee: &FunctionSummary,
+    wrapper: &FunctionSummary,
+    arguments: &[String],
+    before: &str,
+    after: &str,
+) -> Option<(FunctionSummary, String, String)> {
+    let Some(substitute) = inlined_owner(callee, wrapper, arguments) else {
+        return Some((
+            FunctionSummary {
+                name: wrapper.name.clone(),
+                ..callee.clone()
+            },
+            before.to_string(),
+            after.to_string(),
+        ));
+    };
+    let header = &wrapper.body[..mask_comments_and_strings(&wrapper.body).find('{')?];
+    let masked_callee = mask_comments_and_strings(&callee.body);
+    let open = masked_callee.find('{')?;
+    let close = masked_callee.rfind('}')?;
+    let inner = callee.body.get(open + 1..close)?;
+    Some((
+        FunctionSummary {
+            name: wrapper.name.clone(),
+            body: format!("{header}{{{}}}", substitute(inner)?).into(),
+            ..callee.clone()
+        },
+        substitute(before)?,
+        substitute(after)?,
+    ))
+}
+
+/// One hop of a forwarding chain: `wrapper`'s whole body is one call of the
+/// function before it in the chain, with `arguments`.
+struct ForwardingLink<'a> {
+    wrapper: &'a FunctionSummary,
+    arguments: Vec<String>,
+    /// Whether no argument reads a parameter of `wrapper`, so the callee gets
+    /// one input whoever calls the wrapper.
+    fixed: bool,
+}
+
+/// The wrappers that stand between the tests and `owner`, innermost first.
+///
+/// Each is the one production function other than the related tests that holds
+/// the function before it: a free function whose whole body is that call over
+/// closed integer expressions of its own plain parameters. The chain ends at a
+/// wrapper that nothing else (no function, test-file helper or macro body)
+/// holds, or at one that passes fixed arguments, whose own callers cannot
+/// change what the owner receives. `None` when a link has any other shape.
+fn forwarding_wrappers<'a>(
     index: &'a RustIndex,
     owner: &FunctionSummary,
     test_summaries: &[&TestSummary],
-) -> Option<(&'a FunctionSummary, Vec<String>)> {
+) -> Option<Vec<ForwardingLink<'a>>> {
     use crate::analysis::facts::{FunctionContainer, FunctionSourceRole};
+    let functions = index.functions();
     let is_related_test = |function: &FunctionSummary| {
         test_summaries
             .iter()
             .any(|test| test.file == function.file && test.name == function.name)
     };
-    let holders = |name: &str, except: &FunctionSummary| {
-        index
-            .functions()
-            .iter()
-            .filter(|function| {
-                function.id != except.id
-                    && !is_related_test(function)
-                    && (function.calls.iter().any(|call| call.name == name)
-                        || mentions_identifier(function.body.as_str(), name))
-            })
-            .collect::<Vec<_>>()
+    let is_free_production = |function: &FunctionSummary| {
+        function.item.container == FunctionContainer::Free
+            && function.source_role == FunctionSourceRole::Production
     };
-    let owner_holders = holders(&owner.name, owner);
-    let [wrapper] = owner_holders.as_slice() else {
-        return None;
-    };
-    let wrapper = *wrapper;
-    if owner.item.container != FunctionContainer::Free
-        || owner.source_role != FunctionSourceRole::Production
-        || wrapper.item.container != FunctionContainer::Free
-        || wrapper.source_role != FunctionSourceRole::Production
-        || wrapper.name == owner.name
-        || index
-            .functions()
+    let is_sole_declaration = |name: &str| {
+        functions
             .iter()
-            .filter(|function| function.name == wrapper.name || function.name == owner.name)
+            .filter(|function| function.name == name)
             .count()
-            != 2
-        || !holders(&wrapper.name, wrapper).is_empty()
-        || index.files().values().any(|file| {
-            macro_rules_bodies(&file.source).iter().any(|body| {
-                mentions_identifier(body, &wrapper.name) || mentions_identifier(body, &owner.name)
-            })
-        })
-        || !names_stay_in_their_readers(index, &[owner, wrapper], test_summaries, owner, wrapper)
-    {
+            == 1
+    };
+    if !is_free_production(owner) || !is_sole_declaration(&owner.name) {
         return None;
     }
+    let mut links: Vec<ForwardingLink<'a>> = Vec::new();
+    loop {
+        let callee = links.last().map_or(owner, |link| link.wrapper);
+        let mut holders = functions.iter().filter(|function| {
+            function.id != callee.id
+                && !is_related_test(function)
+                && (function.calls.iter().any(|call| call.name == callee.name)
+                    || mentions_identifier(function.body.as_str(), &callee.name))
+        });
+        let Some(wrapper) = holders.next() else {
+            break;
+        };
+        if holders.next().is_some()
+            || !is_free_production(wrapper)
+            || !is_sole_declaration(&wrapper.name)
+            || wrapper.id == owner.id
+            || links.iter().any(|link| link.wrapper.id == wrapper.id)
+        {
+            return None;
+        }
+        let link = forwarding_link(callee, wrapper)?;
+        let fixed = link.fixed;
+        links.push(link);
+        if fixed {
+            break;
+        }
+    }
+    // Callers of a wrapper that passes fixed arguments cannot reach the owner
+    // with another input, so that wrapper's name may be held anywhere.
+    let readers: Vec<&FunctionSummary> = links
+        .iter()
+        .map(|link| link.wrapper)
+        .chain([owner])
+        .collect();
+    let names: Vec<&str> = links
+        .iter()
+        .filter(|link| !link.fixed)
+        .map(|link| link.wrapper.name.as_str())
+        .chain([owner.name.as_str()])
+        .collect();
+    (!links.is_empty()
+        && !index.files().values().any(|file| {
+            macro_rules_bodies(&file.source)
+                .iter()
+                .any(|body| names.iter().any(|name| mentions_identifier(body, name)))
+        })
+        && names_stay_in_their_readers(index, &readers, test_summaries, &names))
+    .then_some(links)
+}
+
+/// The link from `callee` to `wrapper` when the wrapper's whole body is
+/// `callee(e1, .., en)`, each `ei` a closed integer expression over the
+/// wrapper's own plain parameters and integer literals.
+fn forwarding_link<'a>(
+    callee: &FunctionSummary,
+    wrapper: &'a FunctionSummary,
+) -> Option<ForwardingLink<'a>> {
     let wrapper_parameters = plain_parameter_names(&wrapper.body)?;
-    let owner_parameters = plain_parameter_names(&owner.body)?;
+    let callee_parameters = plain_parameter_names(&callee.body)?;
     let tail = whole_body_text(&wrapper.body)?;
     let arguments = tail
-        .strip_prefix(owner.name.as_str())?
+        .strip_prefix(callee.name.as_str())?
         .trim_start()
         .strip_prefix('(')?
         .strip_suffix(')')?;
     let arguments = split_top_level_commas(arguments)?;
-    // Each argument is the wrapper's parameter itself or a closed integer
-    // expression over the wrapper's parameters (`cents * 10 + 2`), and every
-    // wrapper parameter reaches the owner.
     let closed_integer = |argument: &str| {
         argument.chars().all(|character| {
-            character.is_ascii_alphanumeric()
+            crate::analysis::is_name_letter(character)
                 || matches!(
                     character,
                     '_' | ' ' | '+' | '-' | '*' | '/' | '%' | '(' | ')'
@@ -4917,19 +5291,55 @@ fn sole_forwarding_wrapper<'a>(
                 || token.chars().all(|character| character.is_ascii_digit())
         })
     };
-    (arguments.len() == owner_parameters.len()
-        && arguments.iter().all(|argument| closed_integer(argument))
-        && wrapper_parameters.iter().all(|parameter| {
-            arguments
-                .iter()
-                .any(|argument| identifier_tokens(argument).any(|token| token == parameter))
-        }))
-    .then_some((wrapper, arguments))
+    if arguments.len() != callee_parameters.len()
+        || !arguments.iter().all(|argument| closed_integer(argument))
+    {
+        return None;
+    }
+    let reaches = |parameter: &String| {
+        arguments
+            .iter()
+            .any(|argument| identifier_tokens(argument).any(|token| token == parameter))
+    };
+    let fixed = !wrapper_parameters.iter().any(reaches);
+    // A wrapper that drops a parameter still gives the callee only what the
+    // tests write. The fold reads integer widths off the declared parameters,
+    // so the two signatures must then declare the same set of types.
+    let drops_a_parameter = !wrapper_parameters.iter().all(reaches);
+    if !fixed
+        && drops_a_parameter
+        && parameter_types(&wrapper.body)? != parameter_types(&callee.body)?
+    {
+        return None;
+    }
+    Some(ForwardingLink {
+        wrapper,
+        arguments,
+        fixed,
+    })
+}
+
+/// The set of declared parameter types of the function text `function`, whose
+/// parameter list [`plain_parameter_names`] reads.
+fn parameter_types(function: &str) -> Option<BTreeSet<String>> {
+    let masked = mask_comments_and_strings(function);
+    let open = masked.find('(')?;
+    let close = open + masked[open..].find(')')?;
+    masked[open + 1..close]
+        .split(',')
+        .map(str::trim)
+        .filter(|parameter| !parameter.is_empty())
+        .map(|parameter| {
+            parameter
+                .split_once(':')
+                .map(|(_, ty)| ty.trim().to_string())
+        })
+        .collect()
 }
 
 /// The identifier-or-number tokens of `text`.
 fn identifier_tokens(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+    text.split(|character: char| !crate::analysis::is_name_letter(character) && character != '_')
         .filter(|token| !token.is_empty())
 }
 
@@ -5015,7 +5425,7 @@ fn inlined_owner<'a>(
         };
         let mut token_after_dot = false;
         for character in text.chars() {
-            if character.is_ascii_alphanumeric() || character == '_' {
+            if crate::analysis::is_name_letter(character) || character == '_' {
                 if token.is_empty() {
                     token_after_dot = previous == Some('.');
                 }
@@ -5035,8 +5445,8 @@ fn inlined_owner<'a>(
     })
 }
 
-/// Whether every occurrence of the owner's or the wrapper's name in the index
-/// sits in the text of the owner, the wrapper or a related test, or on a plain
+/// Whether every occurrence of one of `names` (the owner's and its wrappers')
+/// in the index sits in the text of a reader or a related test, or on a plain
 /// unaliased `use` line outside them. Occurrences are counted, not lines, so a
 /// `static TOTAL: fn(u32) -> u32 = cash_total;` on the wrapper's own closing
 /// line still counts as outside it. Any other mention (a `static`, a `const`,
@@ -5046,13 +5456,12 @@ fn names_stay_in_their_readers(
     index: &RustIndex,
     readers: &[&FunctionSummary],
     test_summaries: &[&TestSummary],
-    owner: &FunctionSummary,
-    wrapper: &FunctionSummary,
+    names: &[&str],
 ) -> bool {
     let occurrences = |text: &str| {
         mask_comments_and_strings(text)
             .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
-            .filter(|token| *token == owner.name || *token == wrapper.name)
+            .filter(|token| names.contains(token))
             .count()
     };
     let inside_reader = |path: &Path, line: usize| {
@@ -5064,7 +5473,7 @@ fn names_stay_in_their_readers(
     };
     index.files().iter().all(|(path, file)| {
         let source: &str = &file.source;
-        if !source.contains(owner.name.as_str()) && !source.contains(wrapper.name.as_str()) {
+        if !names.iter().any(|name| source.contains(name)) {
             return true;
         }
         let in_readers: usize = readers
@@ -5085,7 +5494,7 @@ fn names_stay_in_their_readers(
                 let trimmed = line.trim_start();
                 (trimmed.starts_with("use ") || trimmed.starts_with("pub use "))
                     && !trimmed
-                        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                        .split(|c: char| !crate::analysis::is_name_letter(c) && c != '_')
                         .any(|t| t == "as")
                     && !trimmed.contains('{')
                     && !trimmed.contains('}')
@@ -5128,7 +5537,7 @@ fn plain_parameter_names(function: &str) -> Option<Vec<String>> {
                 && pattern != "_"
                 && pattern
                     .chars()
-                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                    .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
                 && !pattern.starts_with(|ch: char| ch.is_ascii_digit()))
             .then(|| pattern.to_string())
         })
@@ -5248,7 +5657,8 @@ fn identifier_spellings<'t>(
     text: &'t str,
     name: &'t str,
 ) -> impl Iterator<Item = (usize, usize)> + 't {
-    let part = |ch: Option<char>| ch.is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+    let part =
+        |ch: Option<char>| ch.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
     text.match_indices(name).filter_map(move |(at, _)| {
         let end = at + name.len();
         (!part(text[..at].chars().next_back()) && !part(text[end..].chars().next()))
@@ -5263,7 +5673,7 @@ fn mentions_identifier(text: &str, name: &str) -> bool {
         return false;
     }
     mask_comments_and_strings(text)
-        .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+        .split(|character: char| !crate::analysis::is_name_letter(character) && character != '_')
         .any(|token| token == name)
 }
 
@@ -5331,12 +5741,17 @@ pub(in crate::analysis) fn assertion_text_with_local_initializers(
     let bytes = masked.as_bytes();
     let mut start = 0;
     while start < bytes.len() {
-        if !(bytes[start].is_ascii_alphabetic() || bytes[start] == b'_') {
+        if !((bytes[start].is_ascii_alphabetic() || !bytes[start].is_ascii())
+            || bytes[start] == b'_')
+        {
             start += 1;
             continue;
         }
         let mut end = start;
-        while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+        while end < bytes.len()
+            && ((bytes[end].is_ascii_alphanumeric() || !bytes[end].is_ascii())
+                || bytes[end] == b'_')
+        {
             end += 1;
         }
         let word = &masked[start..end];
@@ -5347,7 +5762,7 @@ pub(in crate::analysis) fn assertion_text_with_local_initializers(
         let reads_local = !after.starts_with(['(', '!', ':'])
             && !before.ends_with('.')
             && !before.ends_with("::")
-            && word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_');
+            && word.starts_with(|c: char| c.is_alphabetic() || c == '_');
         if reads_local
             && seen.insert(word.to_string())
             && let Some(value) = expected_operand_value(index, test, word, owner)
@@ -5380,7 +5795,9 @@ fn file_may_rebind_primitive_type(source: &str) -> bool {
         || masked.lines().any(|line| {
             !line.starts_with(char::is_whitespace)
                 && line
-                    .split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == ':'))
+                    .split(|ch: char| {
+                        !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':')
+                    })
                     .next()
                     .is_some_and(|head| {
                         !head.is_empty()
@@ -5393,7 +5810,7 @@ fn file_may_rebind_primitive_type(source: &str) -> bool {
         return true;
     }
     let words: Vec<(usize, &str)> = masked
-        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .scan(0usize, |offset, word| {
             let start = *offset;
             *offset += word.len() + 1;
@@ -5425,7 +5842,7 @@ fn file_may_rebind_primitive_type(source: &str) -> bool {
                     .is_some_and(|line| !line.starts_with(char::is_whitespace));
                 (statement.contains('*') && top_level)
                     || statement
-                        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                         .any(|part| PRIMITIVES.contains(&part))
             }
             _ => false,
@@ -5454,7 +5871,7 @@ fn top_level_constant(source: &str, name: &str) -> Option<(String, String)> {
     let mut declared_type = None;
     for line in masked.lines() {
         let words: Vec<&str> = line
-            .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
             .filter(|word| !word.is_empty())
             .collect();
         if !words.contains(&name) {

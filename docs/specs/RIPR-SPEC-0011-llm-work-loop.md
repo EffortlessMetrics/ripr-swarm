@@ -113,6 +113,11 @@ target/ripr/workflow/commands.md
 target/ripr/workflow/agent-brief.json
 ```
 
+`commands.md` prints each command once, under its step. Its `Missing Inputs`
+list names each file that did not exist when `commands.md` was written and the
+step that writes it; only a file that no printed step writes carries its own
+command (#20589).
+
 The command may run the same static seam selection used by
 `ripr agent brief --seam-id`, because the manifest needs the selected seam's
 missing discriminator, suggested assertion shape, related-test target, and

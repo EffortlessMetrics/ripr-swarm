@@ -2,7 +2,8 @@ use crate::agent::loop_commands::display_path;
 use crate::analysis_outcome::AnalysisOutcome;
 use crate::app::Mode;
 use crate::app::agent_brief::{
-    AgentBriefResolvedWorkingSet, AgentBriefSelection, AgentBriefWhyNowReason,
+    AgentBriefResolvedWorkingSet, AgentBriefSelection, AgentBriefWhyNowConfidence,
+    AgentBriefWhyNowReason,
 };
 use crate::app::causal_projection::{CausalDeltaArtifact, CausalDeltaSubject};
 use crate::config::RiprConfig;
@@ -15,6 +16,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+mod config_scope;
 pub(crate) mod digest;
 mod guidance;
 mod markdown;
@@ -24,6 +26,9 @@ mod render;
 mod scope;
 mod suppression;
 
+pub(crate) use config_scope::{
+    CONFIG_CHANGED_FILES, CONFIG_EXCLUDED_FILES, ReviewConfigScope, config_scope_warnings,
+};
 pub(crate) use scope::ReviewCommentsAnalysisScope;
 use scope::ReviewPlacement;
 pub(crate) use suppression::{
@@ -56,6 +61,9 @@ pub(crate) const PACKAGE_ROOT_RECOVERY: &str =
 pub(crate) const REVIEW_COMMENTS_SCHEMA_VERSION: &str = "0.1";
 pub(crate) const DEFAULT_REVIEW_MAX_INLINE_COMMENTS: usize = 3;
 pub(crate) const DEFAULT_REVIEW_MAX_SUMMARY_ITEMS: usize = 10;
+/// Owner functions listed in `unresolved_omitted_seams_by_owner`. Above this
+/// the key is left out.
+const MAX_UNRESOLVED_OMISSION_OWNERS: usize = 1000;
 
 // Closed selection-reason vocabulary (SPEC-0068). No free-text reason outside this set
 // may ship on the working-set selection path without amending the spec.
@@ -294,7 +302,7 @@ pub(crate) fn render_review_comments_json_for_subject(
     // Emitted only with a nonzero cap so other documents stay byte-stable.
     if selection.omitted_by_cap > 0 {
         scope_json["cap_omitted_seams_may_include_changed_lines"] =
-            json!(cap_may_omit_changed_line_seams(selection));
+            json!(cap_may_omit_changed_line_seams(selection, working_set));
     }
     scope_json["omitted_by_policy"] = json!(selection.omitted_by_policy);
     // #14082: the part of the policy omissions ripr could not judge. Emitted
@@ -327,6 +335,15 @@ pub(crate) fn render_review_comments_json_for_subject(
     // it is the only policy omission. Emitted only when nonzero.
     if selection.omitted_strongly_gripped > 0 {
         scope_json["strongly_gripped_omitted_seams"] = json!(selection.omitted_strongly_gripped);
+    }
+    // #21190: which functions hold the other policy omissions, so baseline
+    // diff can resolve an absent entry in any other function. Left out when
+    // there are too many to list; baseline diff then resolves nothing.
+    let owners = &selection.omitted_unresolved_owners;
+    if !owners.is_empty() && owners.len() <= MAX_UNRESOLVED_OMISSION_OWNERS {
+        scope_json["unresolved_omitted_seams_by_owner"] = json!(owners);
+        scope_json["unresolved_omitted_new_owners"] =
+            json!(selection.omitted_unresolved_new_owners);
     }
     let value = json!({
         "schema_version": REVIEW_COMMENTS_SCHEMA_VERSION,
@@ -765,24 +782,58 @@ pub(crate) fn gap_ledger_analysis_scope_json(
 
 pub(crate) const LLM_PROMPT_VERIFY_SENTENCE: &str = "Verify with ripr agent verify.";
 
-/// Whether the brief cap can have dropped a seam on a changed line (#17806).
-/// The selection ranks explicit and changed-line seams ahead of every other
-/// why-now reason, and a cap or retention drop removes only seams ranked at
-/// or below the last one kept. So when the last kept seam is not on a changed
-/// line, no changed-line seam was dropped. A retention overflow, or a
-/// selection with nothing kept, keeps the conservative reading.
-fn cap_may_omit_changed_line_seams(selection: &AgentBriefSelection<'_>) -> bool {
+/// Whether the brief cap can have dropped a seam that a card would place on
+/// a changed line (#17806, #21204): a seam on a changed line, or one in a
+/// function the diff edits, which is placed on that function's changed line.
+/// Only placed cards can block the gate, so this is also whether the cap can
+/// hide a blocking candidate.
+///
+/// The selection ranks explicit, changed-line, changed-function and
+/// edited-related-test seams ahead of every other why-now reason, and a seam
+/// in an edited function always gets one of those reasons. A cap or retention
+/// drop removes only seams ranked at or below the last one kept. So when the
+/// last kept seam has a later reason, no such seam was dropped. A retention
+/// overflow, a selection with nothing kept, or a changed line inside a nested
+/// function (whose outer function's seams are placed too, under any reason)
+/// keeps the conservative reading.
+fn cap_may_omit_changed_line_seams(
+    selection: &AgentBriefSelection<'_>,
+    working_set: &AgentBriefResolvedWorkingSet,
+) -> bool {
     selection
         .warnings
         .iter()
         .any(|warning| warning == crate::app::agent_brief::RETENTION_OVERFLOW_WARNING)
+        || outer_function_spans_a_change(working_set)
         || selection.top_seams.last().is_none_or(|last| {
             matches!(
-                last.why_now.reason,
-                AgentBriefWhyNowReason::ExplicitSeamId
-                    | AgentBriefWhyNowReason::ChangedLineIntersectsSeam
+                (last.why_now.reason, last.why_now.confidence),
+                (
+                    AgentBriefWhyNowReason::ExplicitSeamId
+                        | AgentBriefWhyNowReason::ChangedLineIntersectsSeam
+                        | AgentBriefWhyNowReason::ChangedOwnerFunction,
+                    _
+                ) | (
+                    AgentBriefWhyNowReason::ChangedTestForRelatedSeam,
+                    AgentBriefWhyNowConfidence::High
+                )
             )
         })
+}
+
+/// Whether a changed line sits in a function nested inside another one. The
+/// outer function is then not the line's owner, so its seams get no
+/// changed-function reason, yet `placement_for` still places them on that
+/// line (`same_file_changed_line`).
+fn outer_function_spans_a_change(working_set: &AgentBriefResolvedWorkingSet) -> bool {
+    working_set.enclosing_owners.iter().any(|enclosing| {
+        !placement::is_test_like_path(&enclosing.file)
+            && !working_set.changed_owners.iter().any(|owner| {
+                owner.file == enclosing.file
+                    && owner.line == enclosing.line
+                    && owner.owner == enclosing.owner
+            })
+    })
 }
 
 #[cfg(test)]

@@ -105,6 +105,12 @@ pub use ripr_contract::domain::MissingDiscriminatorFact;
 pub(crate) use ripr_contract::domain::NO_STATIC_PATH_NEXT_STEP;
 /// Diff guidance when the complete Rust workspace index contains no tests.
 pub(crate) const NO_INDEXED_RUST_TESTS_NEXT_STEP: &str = "Add a Rust test with an input that reaches the changed line and assert the result or effect you expect.";
+/// Said of a Python finding when the workspace holds no Python tests.
+pub(crate) const NO_PYTHON_TESTS: &str = "ripr found no Python tests in the analyzed workspace";
+/// Said of a TypeScript finding when the workspace holds no tests in either
+/// language the adapter reads.
+pub(crate) const NO_TYPESCRIPT_TESTS: &str =
+    "ripr found no TypeScript or JavaScript tests in the analyzed workspace";
 /// The inspection a TypeScript `no_static_path` Next step asks for before any
 /// new test. The producer writes it only for an ordinary owner; a method,
 /// module value or replaced member gets another step. The repair-start line
@@ -210,6 +216,8 @@ pub(crate) use ripr_contract::domain::rust_markers_at;
 #[cfg(feature = "lang-typescript")]
 pub(crate) use ripr_contract::domain::shell_quote_file_arg_for_host;
 #[cfg(feature = "lang-typescript")]
+pub(crate) use ripr_contract::domain::test_activation;
+#[cfg(feature = "lang-typescript")]
 pub(crate) use ripr_contract::domain::ts_oracle_kind_matches_seam;
 pub use ripr_contract::domain::verify_command_is_unbounded_repo_exposure_snapshot_compare;
 pub(crate) use ripr_contract::domain::why_capped_line;
@@ -277,7 +285,9 @@ pub use diagnostic_witness::{
     DiagnosticWitnessLimitation,
 };
 pub(crate) use diagnostic_witness::{
-    contract_confidence, perl_suggested_related_test, python_suggested_related_test,
+    WITNESS_LIMIT_NO_ASSERTION, WITNESS_LIMIT_NO_DISCRIMINATOR, WITNESS_LIMIT_NO_FIX_SITE,
+    WITNESS_LIMIT_NO_ORACLE_LINE, WITNESS_LIMIT_NO_ORACLE_TEXT, contract_confidence,
+    perl_suggested_related_test, python_suggested_related_test,
 };
 pub use fix_instruction::{
     FixInstructionIdentityContext, FixInstructionState, FixInstructionSummary,

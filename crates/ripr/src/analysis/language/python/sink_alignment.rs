@@ -264,6 +264,8 @@ fn is_control_flow_change_line(line_text: &str) -> bool {
         || (trimmed.starts_with("with ") && trimmed.contains("raises("))
 }
 
+mod like_words;
+
 /// Names the Python `builtins` module binds that a changed line spells as an
 /// annotation or a call (#19068). They identify no changed sink, so the
 /// changed-sink-token credit never matches on them.
@@ -329,6 +331,9 @@ const PYTHON_BUILTIN_NAMES: &[&str] = &[
 fn is_python_builtin_name(token: &str) -> bool {
     PYTHON_BUILTIN_NAMES.contains(&token)
 }
+
+pub(super) mod field_apart;
+use field_apart::FieldsApart;
 
 /// The plain name a function or method owner's changed line assigns
 /// (`code = ...`, `code: int = ...`), which is a local of that owner. `None`
@@ -1132,6 +1137,10 @@ pub(in crate::analysis::language::python) struct ChangedLineFacts {
     /// any read (#18742, [`super::dead_local_store`]), so no read of the
     /// result can carry the change.
     pub(in crate::analysis::language::python) changed_local_unread: bool,
+    /// The changed line is a condition that only chooses between same-length
+    /// returned list literals (#20316, [`super::chosen_return_lists`]).
+    pub(in crate::analysis::language::python) chosen_lists:
+        Option<super::chosen_return_lists::ChosenLists>,
 }
 
 /// What the owner source says about the changed line beyond its text: the
@@ -1142,6 +1151,9 @@ pub(in crate::analysis::language::python) struct ChangedLineFacts {
 pub(super) struct AlignmentSite<'a> {
     pub(super) literal_pair: Option<&'a (String, String)>,
     pub(super) result_selectors: Option<&'a [String]>,
+    /// Direct `is None` pins of the owner's return the changed line decides
+    /// (`direct_none.rs`, #18100 J2).
+    pub(super) none_pins: Option<&'a super::direct_none::Witnesses>,
     /// Names the owner declares `global`: an assignment to one writes module
     /// state a test reads as `<module>.<name>`, not a local (#17644).
     pub(super) module_globals: &'a [String],
@@ -1153,6 +1165,8 @@ pub(super) struct AlignmentSite<'a> {
     /// carries them (#19495 item 2); empty otherwise. A bound-receiver
     /// assertion observes the store only when it reads one of them.
     pub(super) self_returned_fields: &'a [String],
+    /// The result fields a changed constructor argument leaves alone (#21283).
+    pub(super) fields_apart: Option<&'a FieldsApart>,
     /// The changed line stores a value that the owner's result cannot carry
     /// and no test reads another way (#17962, [`super::result_unread_store`]).
     pub(super) unread_store: bool,
@@ -1569,6 +1583,10 @@ pub(super) fn classify_sink_alignment_prepared(
     sink_alignment_and_rows(owner, related, prep, line_facts, site, change).0
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the per-change proof inputs are independent and some analysis routes lack a source pair"
+)]
 pub(super) fn sink_alignment_and_rows(
     owner: &PythonOwner,
     related: &[RelatedTest],
@@ -1587,6 +1605,7 @@ pub(super) fn sink_alignment_and_rows(
         guard_entered,
         result_unread_effect,
         changed_local_unread,
+        chosen_lists,
     } = line_facts;
     // Whether the changed line is genuinely a control-flow construct gates the
     // empty-token-delta fallback below: only a control-flow change may credit
@@ -1600,10 +1619,12 @@ pub(super) fn sink_alignment_and_rows(
     let AlignmentSite {
         literal_pair,
         result_selectors,
+        none_pins,
         module_globals,
         feeds_return,
         unreturned_field_store,
         self_returned_fields,
+        fields_apart,
         unread_store,
     } = site;
     let changed_line_is_control_flow = is_control_flow_change_line(line_text);
@@ -1684,6 +1705,12 @@ pub(super) fn sink_alignment_and_rows(
     // Apply the guard to the gate text, after per-assertion expansion.
     units
         .retain(|unit| super::oracles::unittest_list::observes_owner(&unit.text, unit.test, owner));
+    // An exact None result only credits the edit when this particular call
+    // completes with None on exactly one side. A print-only edit still
+    // returns None, and an unrelated assertion cannot supply the witness.
+    units.retain(|unit| {
+        super::direct_none::admits(none_pins, &unit.related.file, unit.line, &unit.text)
+    });
     if units.is_empty() {
         let row_alignments = row_sink_alignments_for_evaluated_related(
             owner,
@@ -1911,6 +1938,19 @@ pub(super) fn sink_alignment_and_rows(
             .iter()
             .filter(|spelling| spelling.contains('.'))
             .any(|spelling| observes_body_scoped(unit, std::slice::from_ref(spelling)))
+    };
+    // A word the assertion happens to share with a message or a docstring of
+    // the changed line reads nothing the edit changed. An error assertion on a
+    // changed condition reads which branch ran, in the words of the raise.
+    let guards_a_raise =
+        changed_line_is_control_flow && !line_text.trim_start().starts_with("raise");
+    let delta_read_alike = |unit: &AlignmentUnit<'_>| -> bool {
+        observes_body_scoped(unit, &delta_tokens)
+            && (guards_a_raise && unit.kind == OracleKind::ExactErrorVariant
+                || observes_body_scoped(
+                    unit,
+                    &like_words::read_alike(line_text, &delta_tokens, &unit.text),
+                ))
     };
     let observes_imported_owner_body_scoped =
         |unit: &AlignmentUnit<'_>, group: &[String]| -> bool {
@@ -2200,7 +2240,10 @@ pub(super) fn sink_alignment_and_rows(
                 || (!owner.decorators.iter().any(|name| name == "async_def")
                     && !owner.term_facts.may_yield()))
     };
-    let edit_shape = EditShape::of(old_line_text, line_text);
+    let edit_shape = EditShape {
+        chosen_lists,
+        ..EditShape::of(old_line_text, line_text)
+    };
     // The module-call branch names the owner by the spellings its test imports
     // (`f`, `m.f`), which the identity tokens do not carry.
     let coarse_owner_names = |unit: &AlignmentUnit<'_>| {
@@ -2217,6 +2260,10 @@ pub(super) fn sink_alignment_and_rows(
         !unit.effect_only
             && helper_owner_supported(unit)
             && fstring_credit_ok(unit)
+            && !fields_apart.is_some_and(|apart| {
+                unit.test
+                    .is_some_and(|test| apart.is_all_read_by(&unit.text, &test.body_text))
+            })
             && !expected_computed_through_owner(&unit.text, &owner_reference_tokens)
             && !owner_call_only_inside_opaque_wrapper(&unit.text, &owner_reference_tokens)
             && !owner_call_only_in_coarse_projection(
@@ -2259,8 +2306,9 @@ pub(super) fn sink_alignment_and_rows(
     // owner's output and returns it), so the gate needs direct calls only.
     let every_strong_test_calls_owner = result_unread_effect
         && units.iter().all(|unit| {
-            unit.test
-                .is_some_and(|test| !super::effect_alignment::owner_calls(test, owner).is_empty())
+            unit.test.is_some_and(|test| {
+                !super::effect_alignment::owner_calls_by_class(test, owner).is_empty()
+            })
         });
     let unread_by_test = |unit: &AlignmentUnit<'_>| {
         unread_store
@@ -2482,7 +2530,7 @@ pub(super) fn sink_alignment_and_rows(
             "changed_sink_token",
             "strong_oracle_observes_changed_sink_token",
             &|unit| {
-                (observes_body_scoped(unit, &delta_tokens)
+                (delta_read_alike(unit)
                     || (matches!(unit.kind, OracleKind::ExactErrorVariant)
                         && observes_body_scoped(unit, &fallback_parameter_tokens))
                     || global_target_read(unit))

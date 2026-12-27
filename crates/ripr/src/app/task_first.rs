@@ -2172,6 +2172,29 @@ fn seam_touches_change(
         })
 }
 
+/// Whether the added or the removed lines `files` holds for the seam's file
+/// contain the seam's own code, on the seam or off it (#20497). Whitespace is
+/// ignored, so code split over several changed lines still matches.
+fn change_holds_seam_text(
+    entry: &crate::analysis::ClassifiedSeam,
+    files: &[crate::analysis::ChangedFile],
+) -> bool {
+    let squeeze = |text: &str| text.split_whitespace().collect::<String>();
+    let seam_file = normalized_relative_path(entry.seam.file());
+    let seam_text = squeeze(entry.seam.expression());
+    files
+        .iter()
+        .filter(|file| normalized_relative_path(&file.path) == seam_file)
+        .flat_map(|file| [&file.added_lines, &file.removed_lines])
+        .any(|lines| {
+            lines
+                .iter()
+                .map(|line| squeeze(&line.text))
+                .collect::<String>()
+                .contains(&seam_text)
+        })
+}
+
 /// #11400: whether `entry` is the return-value seam on a line, with the same
 /// returned expression, that the changed constant reaches
 /// (`changed_const_reader_return_lines`).
@@ -2700,22 +2723,49 @@ pub(crate) fn resolve_repair_subject_outcome(
         RefusalRoot::named(root),
     );
     // #18062: a `probe:` id `ripr check` printed names the seam on the
-    // change; read the same diff a bare check reads to pick it.
-    let outcome = match &outcome {
-        RepairSubjectOutcome::Ambiguous { .. } if item.starts_with("probe:") => {
-            match live_check_diff(root, None, None) {
-                Some(change) => narrow_probe_ambiguity_to_change(
-                    outcome,
-                    item,
-                    &classified,
-                    AgentBriefPolicy::from_config(&config),
-                    RefusalRoot::named(root),
-                    |entry| seam_touches_change(entry, &change.files),
-                ),
+    // change; read the same diff a bare check reads to pick it. A match whose
+    // code no line of that diff holds keeps its reading: the id then comes
+    // from a check of another diff (`--base`), which this command cannot see.
+    let may_name_the_change = |change: &RepairChange| match &outcome {
+        RepairSubjectOutcome::Seam(seam_id) | RepairSubjectOutcome::Ineligible { seam_id, .. } => {
+            classified
+                .iter()
+                .find(|entry| entry.seam.id().as_str() == seam_id)
+                .is_some_and(|entry| change_holds_seam_text(entry, &change.files))
+        }
+        _ => true,
+    };
+    // On a clean default branch this load runs a whole check, so the reading
+    // below reuses it instead of loading again (#16146).
+    let loaded = (item.starts_with("probe:") && !matches!(outcome, RepairSubjectOutcome::Unknown))
+        .then(|| live_check_diff(root, None, None));
+    let outcome = match &loaded {
+        Some(change) => {
+            match change.as_ref().filter(|change| may_name_the_change(change)) {
+                Some(change) => {
+                    // #11400: check also prints the returned expression a
+                    // changed `const` reaches, on a line the diff leaves alone.
+                    let const_readers = crate::analysis::changed_const_reader_return_lines(
+                        root,
+                        &change.files,
+                        config.analysis().test_harnesses(),
+                    );
+                    narrow_probe_id_to_change(
+                        outcome,
+                        item,
+                        &classified,
+                        AgentBriefPolicy::from_config(&config),
+                        RefusalRoot::named(root),
+                        |entry| {
+                            seam_touches_change(entry, &change.files)
+                                || seam_reads_changed_const(entry, &const_readers)
+                        },
+                    )
+                }
                 None => outcome,
             }
         }
-        _ => outcome,
+        None => outcome,
     };
     // #15278: the inventory reads the whole seam as already gripped, but the
     // item may sit on changed lines `ripr check` reads as a gap or a limit
@@ -2730,8 +2780,9 @@ pub(crate) fn resolve_repair_subject_outcome(
         && let Some(entry) = classified
             .iter()
             .find(|entry| entry.seam.id().as_str() == seam_id)
+        && let Some(change) = loaded.unwrap_or_else(|| live_check_diff(root, None, None))
         && let Some((kind, reason)) =
-            check_reading_of_gripped_seam(root, None, &config, entry, &classified).refusal()
+            check_reading_of_gripped_seam(root, None, &config, entry, &classified, change).refusal()
     {
         return Ok(RepairSubjectOutcome::Ineligible {
             seam_id: seam_id.clone(),
@@ -2776,26 +2827,6 @@ impl CheckReadingOfGrippedSeam {
     }
 }
 
-/// Ask the default `ripr check` about one already-gripped seam. The check
-/// runs only when the diff a bare `ripr check` would read touches the seam.
-/// The finding binds to the seam through the shared location join
-/// ([`finding_names_seam_by_location`]); a gap leads over a static limit on
-/// the same seam, as in [`reopen_gripped_that_check_reads_open`].
-///
-/// [`finding_names_seam_by_location`]: super::repair_card_handoff::finding_names_seam_by_location
-pub(crate) fn check_reading_of_gripped_seam(
-    root: &Path,
-    base: Option<&str>,
-    config: &crate::config::RiprConfig,
-    entry: &crate::analysis::ClassifiedSeam,
-    classified: &[crate::analysis::ClassifiedSeam],
-) -> CheckReadingOfGrippedSeam {
-    let Some(change) = live_check_diff(root, base, None) else {
-        return CheckReadingOfGrippedSeam::Stands;
-    };
-    check_reading_of_gripped_seam_on_change(root, base, config, entry, classified, change)
-}
-
 /// The changed files [`check_reading_of_gripped_seam`] scopes to, for a
 /// caller that tests overlap before it classifies a seam (#16082), and
 /// whether any of them is `file` (root-relative). `None` when no diff is
@@ -2814,9 +2845,15 @@ pub(crate) fn live_check_diff_files_touching(
         .then_some(change)
 }
 
-/// [`check_reading_of_gripped_seam`] against changed `files` the caller has
-/// already read.
-pub(crate) fn check_reading_of_gripped_seam_on_change(
+/// Ask the default `ripr check` about one already-gripped seam. The check
+/// runs only when `change`, the diff a bare `ripr check` would read, touches the
+/// seam.
+/// The finding binds to the seam through the shared location join
+/// ([`finding_names_seam_by_location`]); a gap leads over a static limit on
+/// the same seam, as in [`reopen_gripped_that_check_reads_open`].
+///
+/// [`finding_names_seam_by_location`]: super::repair_card_handoff::finding_names_seam_by_location
+pub(crate) fn check_reading_of_gripped_seam(
     root: &Path,
     base: Option<&str>,
     config: &crate::config::RiprConfig,
@@ -2906,20 +2943,109 @@ pub(crate) fn changed_seam_no_path_start_refusal(
     let entry = classified
         .iter()
         .find(|entry| entry.seam.id().as_str() == seam_id)?;
-    if entry.evidence.reach.state != crate::domain::StageState::No
-        || repair_packet_eligibility(entry)
-            .readiness
-            .canonical_gap_id
-            .is_none()
-    {
+    if !seam_start_may_lack_a_test_path(entry) {
         return None;
     }
     // Check scopes the evidence to the live change. Its producer can place
     // the finding at an unchanged consumer, so bind the exact occurrence
     // from that one run instead of filtering on the literal diff span.
     let check = super::gap_bound_repair::default_check_output(root, base, config).ok()?;
-    super::repair_card_handoff::bound_no_path_start_refusal(&check.findings, entry, classified)
+    changed_seam_no_path_refusal_among(&check.findings, entry, classified)
+}
+
+fn seam_start_may_lack_a_test_path(entry: &crate::analysis::ClassifiedSeam) -> bool {
+    entry.evidence.reach.state == crate::domain::StageState::No
+        && repair_packet_eligibility(entry)
+            .readiness
+            .canonical_gap_id
+            .is_some()
+}
+
+/// [`changed_seam_no_path_start_refusal`] over findings the caller already
+/// holds, for a surface that must not run a second check.
+fn changed_seam_no_path_refusal_among(
+    findings: &[crate::domain::Finding],
+    entry: &crate::analysis::ClassifiedSeam,
+    classified: &[crate::analysis::ClassifiedSeam],
+) -> Option<&'static str> {
+    if !seam_start_may_lack_a_test_path(entry) {
+        return None;
+    }
+    super::repair_card_handoff::bound_no_path_start_refusal(findings, entry, classified)
         .map(check_limited_reason)
+}
+
+/// Why `ripr agent repair --phase before` would refuse to start a seam, as far
+/// as it can be read without running or writing anything.
+pub(crate) enum SeamStartHold {
+    /// The root is not the exact Git top-level (#15363).
+    BelowGitTopLevel,
+    /// Check reads the changed seam as having no test path.
+    NoTestPath(&'static str),
+    /// No test file the edit can be confined to.
+    NoTestFileRoute,
+    /// Uncommitted tracked files the before phase refuses to start over.
+    Uncommitted(Vec<String>),
+    /// The tracked working-tree changes could not be read.
+    UnreadableWorktree,
+    /// Cargo's build directory is not Git-ignored, or could not be inspected.
+    BuildOutput(crate::edit_cage::BuildOutputPreconditionError),
+    /// Cargo's build directory does not exist, so no ignore rule can be judged.
+    BuildOutputMissing(String),
+}
+
+/// The before phase's start preconditions for `entry` (#20435), for a surface
+/// that offers the command without running it (the MCP repair packet). Every
+/// check is the predicate the CLI before phase itself calls, so the two cannot
+/// disagree about one of them.
+///
+/// Not answered here, because only the start itself can: the seam-id
+/// resolution (the caller's own, through [`resolve_repair_subject_in`]), the
+/// workflow and before-phase locks, writability and containment of
+/// `target/ripr`, capture of the edit-cage baseline, and any change to the
+/// workspace after this read.
+pub(crate) fn seam_start_hold(
+    root: &Path,
+    findings: &[crate::domain::Finding],
+    entry: &crate::analysis::ClassifiedSeam,
+    classified: &[crate::analysis::ClassifiedSeam],
+) -> Option<SeamStartHold> {
+    let seam_id = entry.seam.id().as_str();
+    if crate::edit_cage::subdirectory_attempt_root_refusal(root).is_some() {
+        return Some(SeamStartHold::BelowGitTopLevel);
+    }
+    if let Some(reason) = changed_seam_no_path_refusal_among(findings, entry, classified) {
+        return Some(SeamStartHold::NoTestPath(reason));
+    }
+    let Ok(policy) = crate::app::repair_attempt::seam_start_edit_cage_policy(root, entry) else {
+        return Some(SeamStartHold::NoTestFileRoute);
+    };
+    // The inline-target hold reads the index too (#16499), which the
+    // worktree-against-HEAD inventory does not.
+    let held = held_inline_start_file(root, seam_id, std::slice::from_ref(entry));
+    let Ok(mut files) = crate::app::repair_attempt::seam_start_refused_files(root, None, entry)
+    else {
+        return Some(SeamStartHold::UnreadableWorktree);
+    };
+    if let Some(held) = held
+        && !files.contains(&held)
+    {
+        files.push(held);
+    }
+    if !files.is_empty() {
+        return Some(SeamStartHold::Uncommitted(files));
+    }
+    if let Some(output) = policy
+        .ignored_build_output
+        .as_ref()
+        .map(|output| output.path())
+        && !root.join(output).is_dir()
+    {
+        return Some(SeamStartHold::BuildOutputMissing(output.to_string()));
+    }
+    crate::edit_cage::check_build_output_precondition(root, &policy)
+        .err()
+        .map(SeamStartHold::BuildOutput)
 }
 
 /// The reading of [`check_reading_of_gripped_seam`] from check's findings,
@@ -3046,9 +3172,13 @@ fn unique_innermost_seam<'a>(
 /// producer minted that id for a changed line, so when exactly one of the
 /// ambiguous candidates is on the change (`on_change`), it is the seam the
 /// id names. Several candidates on the change, or none, keep the ambiguity.
+/// A single candidate off the change is not the one the id names either: the
+/// changed code has no gap of its own (it sits in macro arguments, say) and
+/// the match is an identical line the diff did not touch (#20497), so the id
+/// names no gap.
 /// Other selectors and `repo-probe:` ids (minted over the whole repo, not a
 /// diff) are left as they are.
-pub(crate) fn narrow_probe_ambiguity_to_change(
+pub(crate) fn narrow_probe_id_to_change(
     outcome: RepairSubjectOutcome,
     item: &str,
     classified: &[crate::analysis::ClassifiedSeam],
@@ -3056,18 +3186,25 @@ pub(crate) fn narrow_probe_ambiguity_to_change(
     root: RefusalRoot<'_>,
     on_change: impl Fn(&crate::analysis::ClassifiedSeam) -> bool,
 ) -> RepairSubjectOutcome {
-    let RepairSubjectOutcome::Ambiguous { seam_ids, .. } = &outcome else {
-        return outcome;
-    };
     if !item.starts_with("probe:") {
         return outcome;
     }
-    let mut changed = seam_ids.iter().filter(|seam_id| {
+    let changed_seam = |seam_id: &str| {
         classified
             .iter()
-            .find(|entry| entry.seam.id().as_str() == seam_id.as_str())
+            .find(|entry| entry.seam.id().as_str() == seam_id)
             .is_some_and(&on_change)
-    });
+    };
+    let seam_ids = match &outcome {
+        RepairSubjectOutcome::Ambiguous { seam_ids, .. } => seam_ids,
+        RepairSubjectOutcome::Seam(seam_id) | RepairSubjectOutcome::Ineligible { seam_id, .. }
+            if !changed_seam(seam_id) =>
+        {
+            return RepairSubjectOutcome::Unknown;
+        }
+        _ => return outcome,
+    };
+    let mut changed = seam_ids.iter().filter(|seam_id| changed_seam(seam_id));
     match (changed.next(), changed.next()) {
         (Some(only), None) => resolve_repair_subject_in(classified, policy, only, root),
         _ => outcome,

@@ -785,6 +785,8 @@ pub(crate) struct FindingNavigation {
     explain_prefix: String,
     context_prefix: String,
     list_prefix: String,
+    /// [`Self::worktree_list_command`]; `None` for legacy navigation.
+    worktree_list_command: Option<String>,
     stub_prefix: String,
     repair_suffix: String,
     /// The analyzed root as the printed commands spell it (`.` for legacy).
@@ -815,6 +817,7 @@ impl FindingNavigation {
             explain_prefix: "ripr explain".to_string(),
             context_prefix: "ripr context".to_string(),
             list_prefix: "ripr check".to_string(),
+            worktree_list_command: None,
             stub_prefix: "ripr agent stub".to_string(),
             repair_suffix: String::new(),
             root_display: ".".to_string(),
@@ -965,6 +968,19 @@ impl FindingNavigation {
         format!("{} --json", self.list_prefix)
     }
 
+    /// The `ripr check` rerun that reads the working tree with this run's
+    /// root, explicit base, file scope and mode, for a repair that changes
+    /// what the working tree holds (#20830). `None` when the run's inputs are
+    /// unknown (library rendering).
+    pub(crate) fn worktree_list_command(&self) -> Option<&str> {
+        self.worktree_list_command.as_deref()
+    }
+
+    /// The analyzed root as the printed commands spell it.
+    pub(crate) fn root_display(&self) -> &str {
+        &self.root_display
+    }
+
     /// The `ripr check --format human-full` command for the same scope, where
     /// `explain` sends a reader for the full preview actionability record it
     /// trims (#18348). Like [`list_command`](Self::list_command) it re-runs
@@ -1012,6 +1028,10 @@ pub(crate) fn finding_navigation_with_worktree(
         explain_prefix: format!("ripr explain {args}"),
         context_prefix: format!("ripr context {args}"),
         list_prefix: format!("ripr check {list_args}"),
+        worktree_list_command: Some(format!(
+            "ripr check {}",
+            navigation_args(input, None, mode_explicit, true)
+        )),
         stub_prefix: format!(
             "ripr agent stub --root {}",
             shell_arg(&bound_root(&input.root.display().to_string()))

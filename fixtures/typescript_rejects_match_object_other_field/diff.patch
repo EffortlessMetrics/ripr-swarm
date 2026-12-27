@@ -1,0 +1,13 @@
+diff --git a/src/m.ts b/src/m.ts
+index 0000000..1111111 100644
+--- a/src/m.ts
++++ b/src/m.ts
+@@ -6,7 +6,7 @@
+ }
+ export async function load(id: number): Promise<number> {
+   if (id < 0) {
+-    throw new HttpError("bad id " + id, 400);
++    throw new HttpError("wrong id " + id, 400);
+   }
+   return id;
+ }

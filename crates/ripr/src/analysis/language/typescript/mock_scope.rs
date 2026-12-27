@@ -96,11 +96,16 @@ fn with_candidates<'a>(
 ) -> OwnerLineContext<'a> {
     OwnerLineContext {
         related_candidates,
+        several_owner_lines_changed: context.several_owner_lines_changed,
         mock_paths: Vec::new(),
         named_limitations_from_ownership: context.named_limitations_from_ownership.clone(),
         named_limitations_from_spy: context.named_limitations_from_spy.clone(),
         single_line_replacement: context.single_line_replacement,
+        versions: context.versions.clone(),
+        result_reading: std::sync::OnceLock::new(),
+        deleted_line: context.deleted_line,
         single_owner_replacement: context.single_owner_replacement,
+        math_patched_elsewhere: context.math_patched_elsewhere,
         removed_throw_candidates: context.removed_throw_candidates.clone(),
         cross_module_fan_in_limited: context.cross_module_fan_in_limited,
         tested_callers: context.tested_callers.clone(),

@@ -234,6 +234,36 @@ fn typescript_boundary_parameters_fact(
         .and_then(TypeScriptBoundaryParametersFact::parse)
 }
 
+/// #20482: the owner computes the compared value itself, so a call argument
+/// that equals the boundary literal is not shown to hit it. A shape that would
+/// be ready becomes an unbound operand; a shape already refused keeps its own
+/// reason.
+fn refuse_boundary_on_local(
+    finding: &Finding,
+    shape: TargetAssertionShape,
+    observed: &str,
+    missing_discriminator: Option<&str>,
+    callable: Option<&str>,
+) -> TargetAssertionShape {
+    let Some(local) = evidence_value(finding, "typescript_boundary_local: ") else {
+        return shape;
+    };
+    let (Some(discriminator), Some(callable)) = (missing_discriminator, callable) else {
+        return shape;
+    };
+    if shape.packet_ineligibility_reason().is_some() {
+        return shape;
+    }
+    TargetAssertionShape::UnboundOperand {
+        shape: format!(
+            "expect({callable}(/* boundary input for {discriminator} */)).toBe(expected)"
+        ),
+        observed_call: observed.to_string(),
+        discriminator: discriminator.to_string(),
+        operand: local.to_string(),
+    }
+}
+
 /// The only evidence line with `prefix`; none or several is `None`.
 fn single_evidence_line<'f>(finding: &'f Finding, prefix: &str) -> Option<&'f str> {
     let mut lines = finding
@@ -1780,6 +1810,13 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         boundary_parameters.as_ref(),
         evidence_value(finding, "typescript_oracle_nested_owner_call: "),
     );
+    let target_shape = refuse_boundary_on_local(
+        finding,
+        target_shape,
+        observed,
+        missing_discriminator.as_deref(),
+        callable,
+    );
     if unresolved_owner
         && !matches!(
             target_shape,
@@ -1821,13 +1858,40 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         .oracle
         .as_deref()
         .is_some_and(assertion_style::is_rejection_assertion);
-    let assertion_shape = assertion_shape.map(|shape| {
-        if rejection {
-            assertion_style::respell_rejection(&shape, style)
-        } else {
-            assertion_style::respell(&shape, style)
-        }
+    // RIPR-SPEC-0243 rule 9c (#21887): the shape awaits an `async` owner.
+    let call_result = single_evidence_value(finding, "typescript_repair_call_result: ");
+    let observed_result = single_evidence_value(finding, "typescript_repair_observed_result: ");
+    let has_shape = assertion_shape.is_some();
+    let assertion_shape = assertion_shape.and_then(|shape| match call_result {
+        None if rejection => Some(assertion_style::respell_rejection(&shape, style)),
+        None => Some(assertion_style::respell(&shape, style)),
+        Some("promise") => assertion_style::respell_awaited(
+            &shape,
+            style,
+            related_test.oracle.as_deref(),
+            |value| {
+                if parse_static_call_expression(value)
+                    .is_some_and(|call| call_callee_is_owner(&call.callee, callable))
+                {
+                    return Some(true);
+                }
+                match observed_result {
+                    Some("pending") if is_plain_identifier(value) => Some(true),
+                    Some("settled") => Some(false),
+                    _ => None,
+                }
+            },
+        ),
+        // An async iterator is not settled by `await`.
+        Some(_) => None,
     });
+    let unawaitable = has_shape && assertion_shape.is_none();
+    // A value comparison cannot hold where the call rejects, and which of the
+    // two the boundary does is not decided.
+    let boundary_may_reject = call_result == Some("promise")
+        && evidence_value(finding, "typescript_repair_boundary_result: ") == Some("may_reject")
+        && assertion_style::is_value_comparison(target_shape.shape());
+    let assertion_shape = assertion_shape.filter(|_| !boundary_may_reject);
     let mut stop_conditions = vec![
         "Stop if the gap record is no longer present or loses agent-packet eligibility."
             .to_string(),
@@ -1835,6 +1899,18 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
     ];
     if let Some(boundary_stop) = target_shape.boundary_stop_condition() {
         stop_conditions.push(boundary_stop);
+    }
+    if call_result == Some("promise")
+        && let Some(owner) = callable
+        && assertion_shape
+            .as_deref()
+            .is_some_and(|shape| shape.contains("await "))
+    {
+        stop_conditions.push(format!(
+            "`{owner}` is `async`, so the assertion awaits its promise. Stop if the test \
+             callback that would hold it cannot be `async`, or if the call rejects: then assert \
+             the rejection instead."
+        ));
     }
     if bare_variant.is_some() {
         stop_conditions.push(
@@ -1890,7 +1966,23 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
                 .to_string(),
         )
     } else {
-        target_shape.packet_ineligibility_reason()
+        target_shape.packet_ineligibility_reason().or_else(|| {
+            let owner = callable.unwrap_or("the changed function");
+            if boundary_may_reject {
+                return Some(format!(
+                    "`{owner}` may reject at this boundary. If it does, assert the rejection; \
+                     ripr does not credit that check yet, so this finding can stay"
+                ));
+            }
+            unawaitable.then(|| {
+                format!(
+                    "write an assertion that waits for the result of `{}` before this repair can \
+                     be handed to an agent: its call is asynchronous, and ripr has no awaited \
+                     spelling for the related assertion's form",
+                    owner
+                )
+            })
+        })
     };
     // A value-only assertion such as expect(result) introduces no callable.
     // Any eligible route that does introduce or borrow a call must carry the

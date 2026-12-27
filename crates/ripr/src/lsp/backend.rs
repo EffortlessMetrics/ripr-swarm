@@ -18,10 +18,10 @@ use super::config::{
 };
 use super::diagnostics::{
     AnalysisPendingRecovery, DiagnosticBatch, DiagnosticRefreshPlan, DiagnosticResultIdCache,
-    WorkspaceDiagnostics, analysis_pending_diagnostics, analysis_pending_withdrawal_diagnostics,
-    delivered_diagnostics_for_uri, delivery_omission_diagnostic, empty_scope_marker_payload,
-    is_empty_scope_marker, snapshot_serves_empty_scope_marker, take_all_uris,
-    withdrawn_quarantine_diagnostics,
+    WorkspaceAnalysisFailure, WorkspaceDiagnostics, analysis_pending_diagnostics,
+    analysis_pending_withdrawal_diagnostics, delivered_diagnostics_for_uri,
+    delivery_omission_diagnostic, empty_scope_marker_payload, is_empty_scope_marker,
+    snapshot_serves_empty_scope_marker, take_all_uris, withdrawn_quarantine_diagnostics,
 };
 use super::hover::{
     NoEvidenceState, UnanalyzedFileCause, classify_unanalyzed_file, unanalyzed_file_hover_route,
@@ -91,11 +91,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-/// Debounce window for interactive refresh triggers (did_open, did_save,
-/// did_close). Rapid saves within this window collapse into a single
-/// analysis run instead of canceling and re-queuing on every keystroke.
-/// Explicit refresh and config reload bypass the debounce (#1908).
-const INTERACTIVE_REFRESH_DEBOUNCE: Duration = Duration::from_millis(200);
 /// How long an explicit refresh waits for an announced settings change to
 /// apply before it runs under the settings it has (#16548). Long enough for a
 /// busy client to answer `workspace/configuration`; short enough that the
@@ -133,8 +128,10 @@ use tower_lsp_server::{Client, LanguageServer};
 
 mod command_handler;
 mod refresh_orchestrator;
+mod stale_reads;
 use command_handler::*;
 use refresh_orchestrator::RefreshOrchestrator;
+use stale_reads::{mark_lenses_stale, mark_packet_stale};
 
 pub(super) struct Backend {
     client: Client,
@@ -158,8 +155,6 @@ pub(super) struct Backend {
     /// Owns open documents, save digests and the last published
     /// diagnostics (#2941).
     quarantine: QuarantineLedger,
-    /// Highest workspace revision a published snapshot analyzed.
-    last_published_workspace_revision: AtomicU64,
     analysis_config: Mutex<LspAnalysisConfig>,
     configuration_failure: Mutex<Option<AnalysisFailure>>,
     /// Negotiated session-configuration transport (#2031, RIPR-SPEC-0136).
@@ -208,6 +203,8 @@ pub(super) struct Backend {
     /// request. Compared per committed snapshot; a request is sent only when
     /// the visible lens view changed. `None` until the first commit.
     last_lens_view_identity: Mutex<Option<LensViewIdentity>>,
+    /// Snapshot whose lenses are marked stale (#20781, `stale_reads`).
+    stale_lens_snapshot: Mutex<Option<String>>,
     dynamic_file_watch_registration: Mutex<bool>,
     watched_files_relative_pattern_support: AtomicBool,
     /// The diagnostics-input watcher registration (#4896). Those watchers
@@ -272,13 +269,6 @@ pub(super) struct Backend {
     /// recent disclosure attempt.
     initialize_failure_disclosure_omitted: AtomicBool,
     refresh: RefreshOrchestrator,
-    workspace_revision: Mutex<u64>,
-    #[cfg(test)]
-    last_requested_workspace_revision: AtomicU64,
-    #[cfg(test)]
-    last_requested_config: Mutex<Option<LspAnalysisConfig>>,
-    #[cfg(test)]
-    last_requested_root: Mutex<Option<(PathBuf, u64)>>,
     /// Liveness bound for one server→client request round-trip (#5278,
     /// `transport_bounds::CLIENT_REQUEST_TIMEOUT`): after the transport read
     /// loop fuses, a client response can never arrive, so an unbounded await
@@ -355,6 +345,8 @@ struct DiagnosticsInputWatch {
     /// means there is nothing to watch.
     ref_paths: Option<Vec<super::git_ref_watch::RefWatchPath>>,
     checkout: Option<super::git_ref_watch::Checkout>,
+    /// Files the checkout's index tracked when last compared.
+    tracked_files: Option<u32>,
 }
 
 impl Backend {
@@ -372,7 +364,6 @@ impl Backend {
             workspace_root_transition: AsyncMutex::new(()),
             workspace_folders: Mutex::new(WorkspaceFolderSet::default()),
             quarantine: QuarantineLedger::default(),
-            last_published_workspace_revision: AtomicU64::new(0),
             analysis_config: Mutex::new(LspAnalysisConfig::default()),
             configuration_failure: Mutex::new(None),
             configuration_mode: Mutex::new(ConfigurationMode::InitializationOnly),
@@ -391,6 +382,7 @@ impl Backend {
             code_lens_refresh_support: Mutex::new(false),
             code_lens_refresh_armed: AtomicBool::new(false),
             last_lens_view_identity: Mutex::new(None),
+            stale_lens_snapshot: Mutex::new(None),
             dynamic_file_watch_registration: Mutex::new(false),
             watched_files_relative_pattern_support: AtomicBool::new(false),
             diagnostics_input_watch: AsyncMutex::new(DiagnosticsInputWatch::default()),
@@ -405,13 +397,6 @@ impl Backend {
             unavailable_language_notices_shown: Mutex::new(BTreeSet::new()),
             initialize_failure_disclosure_omitted: AtomicBool::new(false),
             refresh: RefreshOrchestrator::default(),
-            workspace_revision: Mutex::new(0),
-            #[cfg(test)]
-            last_requested_workspace_revision: AtomicU64::new(0),
-            #[cfg(test)]
-            last_requested_config: Mutex::new(None),
-            #[cfg(test)]
-            last_requested_root: Mutex::new(None),
             client_request_timeout: crate::lsp::transport_bounds::CLIENT_REQUEST_TIMEOUT,
             session_ended: super::session_end::SessionEnded::default(),
             #[cfg(test)]
@@ -466,138 +451,8 @@ impl Backend {
         }
     }
 
-    /// Run a diagnostic refresh.
-    ///
-    /// `defer_seam_inventory` controls whether the expensive full-repo seam
-    /// inventory is included in this refresh:
-    ///
-    /// - `true` (interactive path: `did_open`/`did_save`/`did_close`): only
-    ///   the fast diff-scoped check runs. The snapshot carries complete findings
-    ///   and is marked `seams_deferred` (run_status = `"seams_deferred"`).
-    ///   This typically completes in 33ms–11s instead of 336s cold.
-    ///
-    /// - `false` (explicit `ripr.refresh` wire command): the full seam
-    ///   inventory also runs, transitioning the snapshot to `full` (or
-    ///   `limited`/`stale`/`cache_limited` per existing rules) with seam
-    ///   diagnostics present.
-    ///
-    /// See RIPR-SPEC-0105 for the design rationale.
     pub(super) async fn refresh_diagnostics(&self, scope: RefreshScope, reason: RefreshReason) {
-        // #8732: a push client that has never received diagnostics cannot
-        // distinguish "not analyzed yet" or "analysis is paused" from a
-        // clean run, so publish the typed pending marker for tracked
-        // documents before any blocked/no-snapshot early return. Once a
-        // snapshot commits (and no failure is latched) real payloads own
-        // the client state and this is a no-op decision-wise.
-        if self.configuration_failure().is_some() || self.latest_pull_snapshot().is_none() {
-            // #14447: when nothing blocks this refresh, analysis is about to
-            // start, so the marker must not tell the user to start it.
-            let authority = self.workspace_root_authority();
-            let analysis_starting = self.configuration_failure().is_none()
-                && authority.effective_root.is_some()
-                && authority.allows_analysis();
-            self.publish_analysis_pending_push_markers(analysis_starting)
-                .await;
-        }
-        if self.configuration_failure().is_some() {
-            return;
-        }
-        let authority = self.workspace_root_authority();
-        let Some(mut root) = authority.effective_root.clone() else {
-            return;
-        };
-        if !authority.allows_analysis() {
-            if matches!(
-                (&authority.state, scope),
-                (WorkspaceRootState::RootChanged, RefreshScope::Full)
-            ) {
-                self.apply_workspace_root_authority(WorkspaceRootAuthority::selected(root.clone()))
-                    .await;
-            } else {
-                return;
-            }
-        }
-        // Debounce interactive triggers (did_open/did_save/did_close) so
-        // rapid saves collapse into one analysis run. Explicit refresh,
-        // config reload, and watched-input bypass the debounce (#1908).
-        //
-        // #8528: park at most one notification handler in this sleep.
-        // tower-lsp-server runs four handlers at a time; sleeping in each
-        // didOpen filled every slot, stopped stdin reads, and published one
-        // status burst per open. A trigger that finds a window already open
-        // has already advanced `workspace_revision` and returns immediately.
-        // The owner drops the claim after waking, then reads the latest
-        // revision so a folded trigger is not sampled into a request that
-        // already chose its revision. The scheduler still deduplicates
-        // matching active/pending work once a request is issued.
-        //
-        let is_interactive = matches!(
-            reason,
-            RefreshReason::DidOpen | RefreshReason::DidSave | RefreshReason::DidClose
-        );
-        if is_interactive {
-            {
-                let Some(_claim) = self.refresh.claim_debounce() else {
-                    return;
-                };
-                tokio::time::sleep(INTERACTIVE_REFRESH_DEBOUNCE).await;
-                // Re-check preconditions after the debounce window — config or
-                // authority may have changed during the wait.
-                if self.configuration_failure().is_some() {
-                    return;
-                }
-                let post_authority = self.workspace_root_authority();
-                if !post_authority.allows_analysis() {
-                    return;
-                }
-                // #17025: the root sampled before the sleep can be stale. An
-                // A -> unavailable -> B change inside the window lands on a
-                // selected, analysable B, so the check above passes; the
-                // request must then name B, the root its late-sampled
-                // authority epoch belongs to, not A. A request pairing A with
-                // B's epoch never analyses (the execution guard drops it), but
-                // it is the newer submission and can displace B's own refresh.
-                let Some(post_root) = post_authority.effective_root else {
-                    return;
-                };
-                root = post_root;
-            }
-        }
-        // Read the session configuration only now, after every await above
-        // (the pending-marker publication, the root-authority transition and
-        // the interactive debounce). A `workspace/configuration` answer that
-        // commits during the debounce schedules its own `config_reload`
-        // refresh; a config sampled before the sleep would then reach the
-        // scheduler as a newer request carrying the superseded settings and
-        // replace that refresh, publishing e.g. the `actionable` profile while
-        // status reports the pulled `full` one (#16982). No await separates
-        // this read from `refresh_scheduler.request`, so the submitted request
-        // carries the configuration current at submission.
-        let Some(config) = self.analysis_config() else {
-            return;
-        };
-        let workspace_revision = self.workspace_revision();
-        #[cfg(test)]
-        self.last_requested_workspace_revision
-            .store(workspace_revision, Ordering::Release);
-        #[cfg(test)]
-        if let Ok(mut last) = self.last_requested_config.lock() {
-            *last = Some(config.clone());
-        }
-        let authority_epoch = self.workspace_root_epoch.load(Ordering::SeqCst);
-        #[cfg(test)]
-        if let Ok(mut last) = self.last_requested_root.lock() {
-            *last = Some((root.clone(), authority_epoch));
-        }
-        let decision = self.refresh.scheduler.request(
-            root,
-            config,
-            workspace_revision,
-            authority_epoch,
-            scope,
-            reason,
-        );
-        self.refresh.drive(self, decision).await;
+        RefreshOrchestrator::submit(self, scope, reason).await;
     }
 
     fn invalidate_rust_index_key(&self, uri: &Uri) {
@@ -627,19 +482,18 @@ impl Backend {
     pub(super) async fn report_refresh_failure_after(
         &self,
         request: &RefreshRequest,
-        message: String,
+        failure: WorkspaceAnalysisFailure,
         duration: Duration,
-        kind: AnalysisFailureKind,
     ) {
         // Record the failure (and drop uncovered save digests) before the
         // client can observe the failure log: a client that re-saves
         // identical bytes in response to that log must not race the
         // invalidation and be deduplicated (#10033).
-        self.mark_attempt_failed(request, kind, &message);
+        self.mark_attempt_failed(request, &failure);
         self.client
             .log_message(
                 MessageType::WARNING,
-                refresh_failed_log_message(&message, duration),
+                refresh_failed_log_message(&failure.message, duration),
             )
             .await;
         self.publish_analysis_status().await;
@@ -655,7 +509,7 @@ impl Backend {
             diagnostics.snapshot.input_identity = Some(
                 super::input_identity::LspAnalysisInputIdentity::from_refresh_inputs(
                     diagnostics.snapshot.root.clone(),
-                    self.workspace_revision(),
+                    self.refresh.workspace_revision(),
                     &config,
                 ),
             );
@@ -1010,43 +864,18 @@ impl Backend {
     }
 
     #[cfg(test)]
-    pub(super) fn last_requested_config_for_test(&self) -> Option<LspAnalysisConfig> {
-        self.last_requested_config
-            .lock()
-            .ok()
-            .and_then(|last| last.clone())
-    }
-
-    #[cfg(test)]
-    pub(super) fn last_requested_root_for_test(&self) -> Option<(PathBuf, u64)> {
-        self.last_requested_root
-            .lock()
-            .ok()
-            .and_then(|last| last.clone())
-    }
-
-    #[cfg(test)]
     pub(super) fn workspace_root_epoch_for_test(&self) -> u64 {
         self.workspace_root_epoch.load(Ordering::SeqCst)
     }
 
     #[cfg(test)]
-    pub(super) fn last_requested_workspace_revision_for_test(&self) -> u64 {
-        self.last_requested_workspace_revision
-            .load(Ordering::Acquire)
-    }
-
     pub(super) fn workspace_revision(&self) -> u64 {
-        self.workspace_revision
-            .lock()
-            .map(|revision| *revision)
-            .unwrap_or(0)
+        self.refresh.workspace_revision()
     }
 
+    #[cfg(test)]
     pub(super) fn advance_workspace_revision(&self) {
-        if let Ok(mut revision) = self.workspace_revision.lock() {
-            *revision = revision.saturating_add(1);
-        }
+        self.refresh.advance_workspace_revision();
     }
 
     fn effective_root(&self) -> Option<PathBuf> {
@@ -1111,6 +940,7 @@ impl Backend {
                 watch.ref_paths = None;
                 self.set_registered_git_ref_paths(Vec::new());
                 watch.checkout = None;
+                watch.tracked_files = None;
                 watch.synced_root = root.clone();
             }
         }
@@ -1155,6 +985,7 @@ impl Backend {
             return;
         }
         let checkout = super::git_ref_watch::checkout(root, config).await;
+        let tracked_files = super::git_ref_watch::tracked_file_count(paths);
         // Published before the round trip: an event the client sends once it
         // has accepted the registration then waits on this lock instead of
         // being dropped, and is compared against the checkout set below.
@@ -1162,6 +993,7 @@ impl Backend {
         if self.register_input_watch(GIT_REF_WATCH_ID, watchers).await {
             watch.ref_registered = true;
             watch.checkout = checkout;
+            watch.tracked_files = tracked_files;
         } else {
             self.set_registered_git_ref_paths(Vec::new());
         }
@@ -1230,32 +1062,49 @@ impl Backend {
 
     /// A ref-store event refreshes only when the active HEAD name or commit,
     /// or the effective analysis base, moved: a fetch of an unrelated branch
-    /// or a `git gc` that packs refs leaves the checkout where it was.
+    /// or a `git gc` that packs refs leaves the checkout where it was. An
+    /// index event refreshes only when the number of tracked files moved, and
+    /// is settled without starting Git: `git status` writes the index often.
     async fn git_ref_input_changed(&self, events: &[FileEvent]) -> bool {
         let Some(root) = self.effective_root() else {
             return false;
         };
-        let is_ref_event = match self.registered_git_ref_paths.lock() {
-            Ok(paths) => events.iter().any(|event| {
-                path_from_file_uri(&event.uri).is_some_and(|path| {
-                    paths
-                        .iter()
-                        .any(|watched| git_ref_path_matches(watched, &path))
-                })
-            }),
-            Err(_) => false,
-        };
-        if !is_ref_event {
+        let (mut index_event, mut ref_event) = (false, false);
+        if let Ok(paths) = self.registered_git_ref_paths.lock() {
+            for path in events
+                .iter()
+                .filter_map(|event| path_from_file_uri(&event.uri))
+            {
+                for watched in paths
+                    .iter()
+                    .filter(|watched| git_ref_path_matches(watched, &path))
+                {
+                    let index = watched.pattern == super::git_ref_watch::INDEX;
+                    index_event |= index;
+                    ref_event |= !index;
+                }
+            }
+        }
+        if !index_event && !ref_event {
             return false;
         }
         let mut watch = self.diagnostics_input_watch.lock().await;
         if !watch.ref_registered || watch.synced_root.as_ref() != Some(&root) {
             return false;
         }
+        let tracked_files = watch
+            .ref_paths
+            .as_deref()
+            .and_then(super::git_ref_watch::tracked_file_count);
+        let tracked_changed = tracked_files != watch.tracked_files;
+        watch.tracked_files = tracked_files;
+        if !ref_event {
+            return tracked_changed;
+        }
         let next =
             super::git_ref_watch::checkout(root, self.analysis_config().unwrap_or_default()).await;
         // An unreadable identity cannot establish that the checkout stayed put.
-        let changed = next.is_none() || next != watch.checkout;
+        let changed = tracked_changed || next.is_none() || next != watch.checkout;
         watch.checkout = next;
         changed
     }
@@ -1600,7 +1449,7 @@ impl Backend {
                 .map(|identity| identity.saved_workspace_revision)
         });
         let revision_moved =
-            analyzed_revision.is_some_and(|analyzed| analyzed < self.workspace_revision());
+            analyzed_revision.is_some_and(|analyzed| analyzed < self.refresh.workspace_revision());
         let debounce_open = self.refresh.debounce_is_open();
         if revision_moved || debounce_open {
             health.state = AnalysisAttemptState::Queued;
@@ -1669,6 +1518,7 @@ impl Backend {
             let failure = AnalysisFailure {
                 kind,
                 message: bounded_failure_message(message),
+                next_step: None,
             };
             self.latch_base_withdrawal(&failure);
             health.failure = Some(failure);
@@ -1843,12 +1693,7 @@ impl Backend {
         health.pending_scope = Some(request.scope.as_str().to_string());
     }
 
-    fn mark_attempt_failed(
-        &self,
-        request: &RefreshRequest,
-        kind: AnalysisFailureKind,
-        message: &str,
-    ) {
+    fn mark_attempt_failed(&self, request: &RefreshRequest, failure: &WorkspaceAnalysisFailure) {
         self.invalidate_uncovered_save_digests();
         let Ok(mut health) = self.analysis_health.lock() else {
             return;
@@ -1858,8 +1703,9 @@ impl Backend {
         health.reason = Some(request.reason.as_str().to_string());
         health.requested_scope = Some(request.scope.as_str().to_string());
         let failure = AnalysisFailure {
-            kind,
-            message: bounded_failure_message(message),
+            kind: failure.kind,
+            message: bounded_failure_message(&failure.message),
+            next_step: failure.next_step.as_deref().map(bounded_failure_message),
         };
         self.latch_base_withdrawal(&failure);
         health.failure = Some(failure);
@@ -1909,8 +1755,8 @@ impl Backend {
         health.requested_scope = Some(request.scope.as_str().to_string());
         match outcome {
             RefreshAttemptOutcome::Published => {
-                self.last_published_workspace_revision
-                    .fetch_max(request.workspace_revision, Ordering::AcqRel);
+                self.refresh
+                    .record_published_revision(request.workspace_revision);
                 health.state = AnalysisAttemptState::Succeeded;
                 health.failure = None;
                 self.release_base_withdrawal();
@@ -1960,6 +1806,7 @@ impl Backend {
                     message: bounded_failure_message(&deadline_exceeded_log_message(
                         refresh_deadline_ms(request.config.refresh_deadline),
                     )),
+                    next_step: None,
                 });
             }
             RefreshAttemptOutcome::Superseded => health.state = AnalysisAttemptState::Superseded,
@@ -2510,6 +2357,9 @@ impl Backend {
             "failure": health.failure.clone().map(|failure| serde_json::json!({
                 "kind": failure.kind.as_str(),
                 "message": failure.message,
+                // #21109: one step that can work in this repository; null
+                // when its Git facts name none.
+                "next_step": failure.next_step,
             })),
             "pending": health.pending(),
             "pending_attempt_id": health.pending_attempt_id.map(|id| id.to_string()),
@@ -2823,6 +2673,7 @@ impl Backend {
         let failure = AnalysisFailure {
             kind,
             message: bounded_failure_message(&message.into()),
+            next_step: None,
         };
         if let Ok(mut current) = self.configuration_failure.lock() {
             *current = Some(failure.clone());
@@ -2878,6 +2729,7 @@ impl Backend {
             .map(|failure| AnalysisPendingRecovery::AnalysisFailed {
                 kind: failure.kind,
                 detail: failure.message,
+                next_step: failure.next_step,
             })
     }
 
@@ -2900,6 +2752,7 @@ impl Backend {
                 |failure| AnalysisPendingRecovery::AnalysisFailed {
                     kind: failure.kind,
                     detail: failure.message,
+                    next_step: failure.next_step,
                 },
             ),
             recovery => recovery,
@@ -2993,6 +2846,7 @@ impl Backend {
                 // indefinitely (the refresh guard below returns before any
                 // re-analysis can replace them).
                 self.publish_analysis_pending_push_markers(false).await;
+                self.mark_retained_lenses_stale().await;
                 if !repeated {
                     self.disclose_configuration_reload_failure(warning, shown)
                         .await;
@@ -3228,6 +3082,7 @@ impl Backend {
                     message: bounded_failure_message(&format!(
                         "workspace/configuration scope URI for the selected root is invalid: {error}"
                     )),
+                    next_step: None,
                 }));
                 self.publish_analysis_status().await;
                 return;
@@ -3257,6 +3112,7 @@ impl Backend {
                     self.set_config_pull_state(ConfigPullState::Failed(AnalysisFailure {
                         kind: AnalysisFailureKind::ConfigPullInvalid,
                         message: bounded_failure_message(&pulled_rejection_summary(&rejections)),
+                        next_step: None,
                     }));
                     self.publish_analysis_status().await;
                     // #15312: the typed state lives only in
@@ -3285,6 +3141,7 @@ impl Backend {
                     message: bounded_failure_message(&format!(
                         "workspace/configuration request failed: {error}"
                     )),
+                    next_step: None,
                 }));
                 self.publish_analysis_status().await;
             }
@@ -3868,7 +3725,8 @@ impl Backend {
                     .analysis_config()
                     .and_then(|config| config.base_ref.clone());
                 let definite_cause = snapshot.analysis_outcome.as_ref().and_then(|outcome| {
-                    deletion_only_scope_disclosure(outcome, requested_base.as_deref())
+                    base_independent_scope_disclosure(outcome, requested_base.as_deref())
+                        .map(|(disclosure, _)| disclosure)
                 });
                 return NoEvidenceState::AnalyzedNoScope {
                     kind,
@@ -4208,8 +4066,10 @@ impl Backend {
         // save returned above and leaves every cached key warm.
         self.invalidate_rust_index_key(&uri);
         match digest {
-            Some(digest) => self.record_saved_content_digest_and_advance(&uri, digest),
-            None => self.advance_workspace_revision(),
+            Some(digest) => {
+                RefreshOrchestrator::record_saved_content_digest_and_advance(self, &uri, digest)
+            }
+            None => self.refresh.advance_workspace_revision(),
         }
         self.handle_document_quarantine_transition(&uri, transition, decision_version)
             .await;
@@ -4345,34 +4205,13 @@ impl Backend {
         self.quarantine.saved_content_digest_matches(uri, digest)
     }
 
-    /// Record a save digest and advance the workspace revision as one step,
-    /// stamping the digest with the exact revision this advance produces. The
-    /// record lands before any refresh for the revision can be scheduled, so a
-    /// fast failure cannot precede it, and a concurrent advance cannot make
-    /// the stamp an under-estimate.
-    fn record_saved_content_digest_and_advance(
-        &self,
-        uri: &tower_lsp_server::ls_types::Uri,
-        digest: String,
-    ) {
-        let Ok(mut revision) = self.workspace_revision.lock() else {
-            return;
-        };
-        let next = revision.saturating_add(1);
-        self.quarantine
-            .record_saved_content_digest(uri, digest, next);
-        *revision = next;
-    }
-
     /// Drop the save digests no published snapshot has covered. Called when a
     /// refresh ends without publishing and without a successor (failed,
     /// cancelled, deadline-exceeded, never started): nothing analyzed those
     /// bytes, so an identical re-save must retry (#9366). Digests a published
     /// snapshot covered stay, so unrelated unchanged saves still dedup.
     fn invalidate_uncovered_save_digests(&self) {
-        let covered = self
-            .last_published_workspace_revision
-            .load(Ordering::Acquire);
+        let covered = self.refresh.last_published_revision();
         self.quarantine.retain_covered_digests(covered);
     }
 
@@ -5475,8 +5314,8 @@ pub(super) fn empty_scope_disclosure(
     if let Some(untracked) = untracked_scope_disclosure(untracked_routed_paths) {
         return Some(untracked);
     }
-    if let Some(deletion) = deletion_only_scope_disclosure(outcome, requested_base) {
-        return Some(deletion);
+    if let Some((disclosure, _)) = base_independent_scope_disclosure(outcome, requested_base) {
+        return Some(disclosure);
     }
     if let Some(empty_diff) = default_base_empty_diff_disclosure(outcome, requested_base) {
         return Some(empty_diff);
@@ -5565,12 +5404,58 @@ fn default_base_empty_diff_disclosure(
     ))
 }
 
+/// An empty scope whose cause is in the changed files themselves, so another
+/// base is no recovery: the sentence, and the route it ends with. Shared by
+/// the status, the marker and the hover.
+pub(super) fn base_independent_scope_disclosure(
+    outcome: &crate::analysis_outcome::AnalysisOutcome,
+    requested_base: Option<&str>,
+) -> Option<(String, &'static str)> {
+    if let Some(deletion) = deletion_only_scope_disclosure(outcome, requested_base) {
+        return Some((deletion, EMPTY_SCOPE_LSP_DELETION_ROUTE));
+    }
+    evidence_only_scope_disclosure(outcome)
+        .map(|disclosure| (disclosure, EMPTY_SCOPE_LSP_EVIDENCE_ONLY_ROUTE))
+}
+
+/// #20489: every changed source file is test code or sits outside a source
+/// layout. The producers keep `evidence_only_change` records only when that
+/// holds for the whole run, and each one names its files and the reason, so
+/// the sentence is theirs.
+fn evidence_only_scope_disclosure(
+    outcome: &crate::analysis_outcome::AnalysisOutcome,
+) -> Option<String> {
+    if !outcome.kind.is_no_behavioral_candidates() {
+        return None;
+    }
+    let details = outcome
+        .limitations
+        .iter()
+        .filter(|limitation| {
+            limitation.kind == crate::analysis_outcome::AnalysisLimitationKind::EvidenceOnlyChange
+        })
+        .filter_map(|limitation| limitation.bounded_detail.as_deref())
+        .collect::<Vec<_>>();
+    if details.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{}. This is not an all-clear. {EMPTY_SCOPE_LSP_EVIDENCE_ONLY_ROUTE}",
+        details.join("; ")
+    ))
+}
+
+/// The recovery when only test evidence changed (#20489): production behavior
+/// is what ripr checks.
+pub(super) const EMPTY_SCOPE_LSP_EVIDENCE_ONLY_ROUTE: &str =
+    "Save a change to production code and run ripr.refresh to check it.";
+
 /// #16992: the saved diff only deleted files, so a base retry cannot help:
 /// deleted code has no new side to analyze. The deleted paths and the
 /// no-other-section fact are the producer's own record on the run-local
 /// changed-line index, under the same gate as MCP's `empty_scope_hint`
 /// deletion arm (`no_scope`, zero changed files, deletion-only index).
-pub(super) fn deletion_only_scope_disclosure(
+fn deletion_only_scope_disclosure(
     outcome: &crate::analysis_outcome::AnalysisOutcome,
     requested_base: Option<&str>,
 ) -> Option<String> {
@@ -5933,6 +5818,9 @@ impl Backend {
         // early-return fast path; the handler reads no client-supplied
         // fields, so only the params blob size is enforced.
         check_list_actionable_items_params(&params)?;
+        // Read before the snapshot, so a refresh that commits in between can
+        // only make a current answer say it is stale, never the reverse.
+        let stale = self.stale_read_marker();
         // A poisoned lock and an empty slot both fail closed to `no_snapshot`;
         // `and_then` flattens the stored `Option<Arc<AnalysisSnapshot>>`.
         let snapshot = self
@@ -6118,6 +6006,8 @@ impl Backend {
         Ok(Some(serde_json::json!({
             "kind": "actionable_items",
             "status": "ok",
+            // `null` while the snapshot is current (#20781).
+            "stale": stale,
             // `snapshot_id` echoes the refresh-transaction generation
             // identity (`RefreshMetadata::snapshot_id`). This is an interim
             // compatibility state for the first #1603 slice — it is NOT
@@ -6792,7 +6682,7 @@ impl LanguageServer for Backend {
         {
             return;
         }
-        self.advance_workspace_revision();
+        self.refresh.advance_workspace_revision();
         // Interactive path: defer the seam inventory (RIPR-SPEC-0105).
         // Diff-scoped findings are complete; seams run on explicit refresh only.
         self.refresh_diagnostics(RefreshScope::Interactive, RefreshReason::DidOpen)
@@ -6892,7 +6782,7 @@ impl LanguageServer for Backend {
         }
         self.close_document(params);
         drop(close_guard);
-        self.advance_workspace_revision();
+        self.refresh.advance_workspace_revision();
         // Interactive path: defer the seam inventory (RIPR-SPEC-0105).
         self.refresh_diagnostics(RefreshScope::Interactive, RefreshReason::DidClose)
             .await;
@@ -7066,11 +6956,15 @@ impl LanguageServer for Backend {
         let result = if self.document_quarantine(uri).is_some() {
             Ok(Some(Vec::new()))
         } else {
-            Ok(Some(code_lens_response(
+            let mut lenses = code_lens_response(
                 uri,
                 snapshot.as_ref().map(|snapshot| snapshot.as_ref()),
                 &self.client_feature_profile(),
-            )))
+            );
+            if snapshot.is_some_and(|snapshot| self.lenses_are_stale(&snapshot)) {
+                mark_lenses_stale(&mut lenses);
+            }
+            Ok(Some(lenses))
         };
         self.trace_response("textDocument/codeLens", &result).await;
         result
@@ -7639,6 +7533,7 @@ impl Backend {
 
     async fn collect_context_packet(&self, arguments: &[LSPAny]) -> Option<LSPAny> {
         let args = context_arguments(arguments)?;
+        let stale = self.stale_read_marker();
         let snapshot = self.latest_analysis.lock().ok()?.clone();
         if let Some(gap_id) = args.get("gap_id").and_then(|v| v.as_str()) {
             let snapshot = snapshot.as_ref()?;
@@ -7665,7 +7560,9 @@ impl Backend {
                 return None;
             }
             let finding = snapshot.finding_by_canonical_gap_id(gap_id.trim())?;
-            return self.finding_context_packet(snapshot, finding);
+            return self
+                .finding_context_packet(snapshot, finding)
+                .map(|packet| mark_packet_stale(packet, stale));
         }
         if let Some(seam_id) = args.get("seam_id").and_then(|v| v.as_str()) {
             let Some(snapshot) = snapshot.as_ref() else {
@@ -7714,6 +7611,7 @@ impl Backend {
         let finding_id = args.get("finding_id").and_then(|v| v.as_str())?;
         let finding = snapshot.finding_by_id(finding_id)?;
         self.finding_context_packet(&snapshot, finding)
+            .map(|packet| mark_packet_stale(packet, stale))
     }
 
     /// The context packet for one snapshot finding, shared by the
@@ -8981,6 +8879,9 @@ fn workspace_status_receipt_summary(
     let receipt_movement = top_gap
         .map(|artifact| receipt_status_from_ledger(root, &ledger_path, artifact).0)
         .unwrap_or_else(|| serde_json::Value::String("not_available".to_string()));
+    // The value `ripr.collectReceiptStatus` reports, which also reads the
+    // receipt the offered command writes (#20523).
+    let receipt_status = collect_receipt_status_fields(root, top_gap, snapshot).0;
 
     // latest_attempt_outcome from swarm-attempt-ledger.json.
     let attempt_ledger_path = root.join("target/ripr/reports/swarm-attempt-ledger.json");
@@ -8992,6 +8893,7 @@ fn workspace_status_receipt_summary(
 
     serde_json::json!({
         "receipt_movement": receipt_movement,
+        "receipt_status": receipt_status,
         "latest_attempt_outcome": latest_attempt_outcome,
         "route_quality_summary": route_quality_summary,
     })
@@ -9215,7 +9117,8 @@ fn workspace_status_top_actionable_packet(snapshot: &AnalysisSnapshot) -> serde_
         .map(String::as_str)
         .unwrap_or("");
     let repair_kind = artifact
-        .gap_state()
+        .repair_kind()
+        .or_else(|| artifact.gap_state())
         .unwrap_or(crate::domain::EvidenceState::Actionable.as_str());
     let mut packet = serde_json::json!({
         "canonical_gap_id": canonical_gap_id,

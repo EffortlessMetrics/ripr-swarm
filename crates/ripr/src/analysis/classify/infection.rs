@@ -1463,8 +1463,12 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
             } else if let Some(reason) = owner
                 .zip(probe.before.as_deref())
                 .filter(|_| {
-                    matches!(probe.family, ProbeFamily::ReturnValue)
-                        && !integer_names_rebound
+                    // #20262: a changed struct-literal field is the same
+                    // change to the returned value.
+                    matches!(
+                        probe.family,
+                        ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction
+                    ) && !integer_names_rebound
                         && !owner_has_other_callers
                         && !assertion_rebinding.after_module_resolution
                 })
@@ -1495,6 +1499,17 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                             !integer_names_rebound,
                             Some(index),
                         )
+                    })
+                    .or_else(|| {
+                        // #20337: the owner hands its literals to std methods
+                        // or `format!`, which the integer fold does not read.
+                        crate::analysis::test_grip_evidence::std_call_change_is_invisible(
+                            owner,
+                            (before, &probe.expression),
+                            related_tests,
+                            |path| Some(&*index.files().get(path)?.data().source),
+                        )
+                        .then_some(crate::analysis::test_grip_evidence::InvisibilityReason::SameValueAtEveryAssertedInput)
                     })
                 })
             {
@@ -2946,7 +2961,11 @@ fn unresolved_boundary_summary(reason: &str) -> String {
     // An operand that is a local or computed value comes from somewhere ripr
     // cannot trace (a test input it cannot fold, the runtime, a random draw).
     // Name what it can read, so the unknown ends in a next step.
-    let next = if reason.starts_with("boundary operand") {
+    let next = if reason.contains(super::activation::loop_operand::LOOP_BOUND_MARK) {
+        // #20297: the tests may already pass literal inputs; what ripr
+        // lacks is the loop's passes, and only a test run shows those.
+        "; reading the code cannot settle this, so run the related tests on the old and the new code to see whether they notice"
+    } else if reason.starts_with("boundary operand") {
         "; a related test that passes literal inputs on each side of the boundary would let ripr decide"
     } else {
         ""
