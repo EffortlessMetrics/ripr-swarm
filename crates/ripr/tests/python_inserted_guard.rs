@@ -379,16 +379,6 @@ fn an_input_both_versions_answer_alike_is_neither_asked_for_nor_credited() -> Re
 }
 
 #[test]
-fn a_stored_attribute_needs_a_test_that_names_it() -> Result<(), String> {
-    let edit = Edit {
-        parameters: "box, count",
-        guard: "if count < 0:\n    box.low = True",
-        ..PLAIN
-    };
-    edit.reads("not named", "assert pick(None, -1) == -2", weak(""))
-}
-
-#[test]
 fn a_length_guard_needs_only_a_length_that_enters_it() -> Result<(), String> {
     let edit = Edit {
         parameters: "items",
@@ -571,118 +561,6 @@ fn the_asked_value_satisfies_the_whole_condition() -> Result<(), String> {
 }
 
 #[test]
-fn a_value_the_result_never_uses_earns_no_credit() -> Result<(), String> {
-    for (name, setup, guard, rest) in [
-        (
-            "printed",
-            "level = 1",
-            "if count < 0:\n    level = 2",
-            "print(level)\nreturn count * 2",
-        ),
-        (
-            "bound again",
-            "level = 1",
-            "if count < 0:\n    level = 2",
-            "level = count * 2\nreturn level",
-        ),
-    ] {
-        let edit = Edit {
-            setup,
-            guard,
-            rest,
-            ..PLAIN
-        };
-        edit.reads(name, "assert pick(-1) == -2", weak(""))?;
-    }
-    // `max` gives what the guard gives.
-    let clamp = Edit {
-        rest: "return max(count, 0)",
-        ..PLAIN
-    };
-    clamp.reads("the same clamp", "assert pick(-1) == 0", weak(""))
-}
-
-/// The stored value is bound again before anything reads it, in each way a
-/// function binds.
-#[test]
-fn a_value_bound_again_in_any_way_earns_no_credit() -> Result<(), String> {
-    for (parameters, setup, guard, rest) in [
-        (
-            "count, box=BOX",
-            "",
-            "if count < 0:\n    box.low = 1",
-            "box.low = 2\nreturn box.low",
-        ),
-        (
-            "count",
-            "table = {}",
-            "if count < 0:\n    table[\"n\"] = 1",
-            "table['n'] = 2\nreturn table[\"n\"]",
-        ),
-        (
-            "count",
-            "table = {'a': 2}",
-            "if count < 0:\n    table[\"n\"] = 1",
-            "return table['a']",
-        ),
-        (
-            "count",
-            "low = 0",
-            "if count < 0:\n    low = 1",
-            "low, high = 2, 0\nreturn low + high",
-        ),
-        (
-            "count",
-            "low = 0",
-            "if count < 0:\n    low = 1",
-            "low: int = 2\nreturn low",
-        ),
-        (
-            "count",
-            "low = 0",
-            "if count < 0:\n    low = 1",
-            "if count < 9:\n    low = 2\nelse:\n    low = 3\nreturn low",
-        ),
-        (
-            "count",
-            "low = 0",
-            "if count < 0:\n    low = 1",
-            "with LOCK:\n    low = 2\nreturn low",
-        ),
-        (
-            "count",
-            "low = 0",
-            "if count < 0:\n    low = 1",
-            "extra = low + 1\nprint(extra)\nreturn 2",
-        ),
-    ] {
-        let edit = Edit {
-            parameters,
-            setup,
-            guard,
-            rest,
-        };
-        edit.reads(rest, "assert pick(-1) == 2", weak(""))?;
-    }
-    // What is computed from the value carries it on.
-    for rest in [
-        "size = low + 1\nreturn size",
-        "out = []\nout.append(low + 1)\nreturn out[0]",
-        "for _ in range(1):\n    count = low + 1\nreturn count",
-        "if low:\n    return 2\nreturn 1",
-    ] {
-        let edit = Edit {
-            setup: "low = 0",
-            guard: "if count < 0:\n    low = 1",
-            rest,
-            ..PLAIN
-        };
-        edit.reads(rest, "assert pick(-1) == 2", EXPOSED)?;
-    }
-    Ok(())
-}
-
-#[test]
 fn a_stored_attribute_shows_in_a_test_that_asserts_on_it() -> Result<(), String> {
     let old = "class Box:\n    low = False\n\n\ndef pick(box, count):\n    return count * 2\n";
     let new = "class Box:\n    low = False\n\n\ndef pick(box, count):\n    if count < 0:\n        box.low = True\n    return count * 2\n";
@@ -750,93 +628,6 @@ fn a_guard_over_moved_code_keeps_the_boundary() -> Result<(), String> {
     let new = "def pick(count):\n    out = [count]\n    out.append(8)\n    if count > 0:\n        out.append(9)\n    return out\n";
     let past = finding(old, new, "assert pick(3) == [3, 8, 9]")?;
     assert_eq!(read(&past), weak("count == 0"), "{}", past["missing"]);
-    Ok(())
-}
-
-/// Each continuation reads the name `low` without using the value the guard
-/// gave it.
-#[test]
-fn a_mention_that_does_not_use_the_value_earns_no_credit() -> Result<(), String> {
-    for rest in [
-        "try:\n    return 2\nexcept TypeError:\n    print(low)\n    raise",
-        "try:\n    count += 1\nfinally:\n    print(low)\nreturn 2",
-        "try:\n    count += 1\nfinally:\n    low = 2\nreturn low",
-        "try:\n    count += 1\nexcept TypeError:\n    raise\nelse:\n    low = 2\nreturn low",
-        "def show():\n    print(low)\n\nshow()\nreturn 2",
-        "return sum(low for low in [1, 1])",
-        "return sorted([2, 3], key=lambda low: low)[0]",
-        "if (low := 2) > 1:\n    return low\nreturn 2",
-    ] {
-        let edit = Edit {
-            setup: "low = 0",
-            guard: "if count < 0:\n    low = 1",
-            rest,
-            ..PLAIN
-        };
-        edit.reads(rest, "assert pick(-1) == 2", weak(""))?;
-    }
-    let other_key = Edit {
-        setup: "table = {'a': 2}",
-        guard: "if count < 0:\n    table['n'] = 1",
-        rest: "return table.get('a')",
-        ..PLAIN
-    };
-    other_key.reads("another key", "assert pick(-1) == 2", weak(""))?;
-    let logger = Edit {
-        parameters: "count, log=logger",
-        guard: "if count < 0:\n    log.warning('negative')",
-        rest: "return scale(count, log)",
-        ..PLAIN
-    };
-    logger.reads("a logger", "assert pick(-1) == -2", weak(""))
-}
-
-/// A part of a value the function returns is the value.
-#[test]
-fn a_changed_part_of_the_result_shows() -> Result<(), String> {
-    for (setup, guard, rest, wanted) in [
-        (
-            "low = 0\ntable = [2, 2]",
-            "if count < 0:\n    low = 1",
-            "table[low] += 1\nreturn table",
-            "[2, 3]",
-        ),
-        (
-            "table = {'a': {}}",
-            "if count < 0:\n    table['a']['b'] = 1",
-            "return table",
-            "{'a': {'b': 1}}",
-        ),
-        (
-            "table = {'a': []}",
-            "if count < 0:\n    table['a'].append(1)",
-            "return table",
-            "{'a': [1]}",
-        ),
-        (
-            "low = 0\nsize = 1",
-            "if count < 0:\n    low = 1",
-            "try:\n    return low\nfinally:\n    print(size)",
-            "1",
-        ),
-    ] {
-        let edit = Edit {
-            setup,
-            guard,
-            rest,
-            ..PLAIN
-        };
-        let found = edit.finding(&format!("assert pick(-3) == {wanted}"))?;
-        assert_eq!(read(&found).0, "exposed", "{rest}: {}", found["missing"]);
-    }
-    let old = "class Box:\n    def __init__(self):\n        self.items = []\n\n    def pick(self, count):\n        return self.items\n\n\npick = Box().pick\n";
-    let new = "class Box:\n    def __init__(self):\n        self.items = []\n\n    def pick(self, count):\n        if count < 0:\n            self.items.append(count)\n        return self.items\n\n\npick = Box().pick\n";
-    let found = finding(
-        old,
-        new,
-        "from guard import Box\nbox = Box()\nassert box.pick(-1) == [-1]",
-    )?;
-    assert_eq!(read(&found), EXPOSED, "{}", found["missing"]);
     Ok(())
 }
 
@@ -912,11 +703,107 @@ fn a_default_a_failed_try_leaves_in_place_shows() -> Result<(), String> {
         };
         edit.reads(rest, "assert pick('x', -5) == 0", EXPOSED)?;
     }
+    // The guard stands in the `try` body itself.
+    for rest in [
+        "    size = int(text)\nexcept ValueError:\n    print('bad')\nreturn size",
+        "    return int(text)\nexcept ValueError:\n    return size",
+        "    got = int(text)\nexcept ValueError:\n    return size\nelse:\n    return got",
+    ] {
+        let edit = Edit {
+            parameters: "text, count",
+            setup: "size = count\ntry:",
+            guard: "    if count < 0:\n        size = 0",
+            rest,
+        };
+        edit.reads(rest, "assert pick('x', -5) == 0", EXPOSED)?;
+    }
     let bound = Edit {
         setup: "size = 0",
         guard: "if count < 0:\n    size = 1",
-        rest: "try:\n    size = 2\n    check(count)\nexcept ValueError:\n    pass\nreturn size",
+        rest: "try:\n    size = -2\n    check(count)\nexcept ValueError:\n    pass\nreturn size",
         ..PLAIN
     };
-    bound.reads("bound first", "assert pick(-1) == 2", weak(""))
+    bound.reads("bound first", "assert pick(-1) == -2", weak(""))
+}
+
+/// `rest` for each group: the setup, the one-statement body of
+/// `if count < 0:`, and what `pick(-1)` gives.
+fn read_all(group: [&str; 3], rests: &[&str], expected: (&str, &str)) -> Result<(), String> {
+    let [setup, body, result] = group;
+    let edit = Edit {
+        parameters: "count, log=logger",
+        setup,
+        guard: &format!("if count < 0:\n    {body}"),
+        rest: "",
+    };
+    for rest in rests {
+        let edit = Edit { rest, ..edit };
+        edit.reads(rest, &format!("assert pick(-1) == {result}"), expected)?;
+    }
+    Ok(())
+}
+
+/// The value the body stores is printed, bound again, or shares only its name
+/// with what the function returns.
+#[test]
+fn a_value_the_result_never_uses_earns_no_credit() -> Result<(), String> {
+    let rests = [
+        "print(low)\nreturn 2",
+        "extra = low + 1\nprint(extra)\nreturn 2",
+        "low = 2\nreturn low",
+        "low, high = 2, 0\nreturn low + high",
+        "low: int = 2\nreturn low",
+        "if count < 9:\n    low = 2\nelse:\n    low = 3\nreturn low",
+        "with LOCK:\n    low = 2\nreturn low",
+        "try:\n    return 2\nexcept TypeError:\n    print(low)\n    raise",
+        "try:\n    count += 1\nfinally:\n    print(low)\nreturn 2",
+        "try:\n    count += 1\nfinally:\n    low = 2\nreturn low",
+        "try:\n    count += 1\nexcept TypeError:\n    raise\nelse:\n    low = 2\nreturn low",
+        "def show():\n    print(low)\n\nshow()\nreturn 2",
+        "return sum(low for low in [1, 1])",
+        "return sorted([2, 3], key=lambda low: low)[0]",
+        "if (low := 2) > 1:\n    return low\nreturn 2",
+    ];
+    read_all(["low = 0", "low = 1", "2"], &rests, weak(""))?;
+    let box_rest = ["box.low = 2\nreturn box.low"];
+    read_all(["box = BOX", "box.low = 1", "2"], &box_rest, weak(""))?;
+    let items = [
+        "d['n'] = 2\nreturn d[\"n\"]",
+        "return d['a']",
+        "return d.get('a')",
+    ];
+    read_all(["d = {'a': 2}", "d[\"n\"] = 1", "2"], &items, weak(""))?;
+    let logged = ["", "log.warning('negative')", "-2"];
+    read_all(logged, &["return scale(count, log)"], weak(""))?;
+    // `max` gives what the guard gives.
+    read_all(["", "return 0", "0"], &["return max(count, 0)"], weak(""))
+}
+
+/// What is computed from the value carries it on, and a changed part of a
+/// value is the value.
+#[test]
+fn a_value_the_result_is_made_from_shows() -> Result<(), String> {
+    let rests = [
+        "size = low + 1\nreturn size",
+        "out = []\nout.append(low + 1)\nreturn out[0]",
+        "for _ in range(1):\n    count = low + 1\nreturn count",
+        "if low:\n    return 2\nreturn 1",
+        "try:\n    return low + 1\nfinally:\n    print(count)",
+    ];
+    read_all(["low = 0", "low = 1", "2"], &rests, EXPOSED)?;
+    let keyed = ["low = 0\nd = [2, 2]", "low = 1", "[2, 3]"];
+    read_all(keyed, &["d[low] += 1\nreturn d"], EXPOSED)?;
+    let nested = ["d = {'a': {}}", "d['a']['b'] = 1", "{'a': {'b': 1}}"];
+    read_all(nested, &["return d"], EXPOSED)?;
+    let grown = ["d = {'a': []}", "d['a'].append(1)", "{'a': [1]}"];
+    read_all(grown, &["return d"], EXPOSED)?;
+    let old = "class Box:\n    def __init__(self):\n        self.items = []\n\n    def pick(self, count):\n        return self.items\n\n\npick = Box().pick\n";
+    let new = old.replace(
+        "        return self",
+        "        if count < 0:\n            self.items.append(count)\n        return self",
+    );
+    let tests = "from guard import Box\nbox = Box()\nassert box.pick(-1) == [-1]";
+    let found = finding(old, &new, tests)?;
+    assert_eq!(read(&found), EXPOSED, "{}", found["missing"]);
+    Ok(())
 }

@@ -57,6 +57,18 @@ use std::collections::{BTreeMap, BTreeSet};
 /// How far past the bound a separating input is looked for.
 const SEARCH: i128 = 8;
 
+fn start_of(node: &impl Ranged) -> usize {
+    usize::from(node.range().start())
+}
+
+fn end_of(node: &impl Ranged) -> usize {
+    usize::from(node.range().end())
+}
+
+fn span(node: &impl Ranged) -> std::ops::Range<usize> {
+    start_of(node)..end_of(node)
+}
+
 /// The added lines of `changed` that are the one-line header of an `if` or
 /// `elif` arm the diff inserts whole.
 pub(in crate::analysis::language::python) fn inserted_guard_lines(
@@ -116,7 +128,7 @@ pub(in crate::analysis::language::python) fn inserted_guard_lines(
         };
         if let Some(first) = body.first() {
             functions.push((
-                text.line_for_offset(usize::from(first.range().start())),
+                text.line_for_offset(start_of(first)),
                 text.line_for_offset(usize::from(end)),
             ));
         }
@@ -128,10 +140,10 @@ pub(in crate::analysis::language::python) fn inserted_guard_lines(
         let Some(closing) = arm.body.last() else {
             return;
         };
-        let start = text.line_for_offset(usize::from(arm.test.range().start()));
-        let test_end = text.line_for_offset(usize::from(arm.test.range().end()));
-        let end = text.line_for_offset(usize::from(closing.range().end()));
-        let chain_end = text.line_for_offset(usize::from(arm.range().end()));
+        let start = text.line_for_offset(start_of(arm.test.as_ref()));
+        let test_end = text.line_for_offset(end_of(arm.test.as_ref()));
+        let end = text.line_for_offset(end_of(closing));
+        let chain_end = text.line_for_offset(end_of(arm));
         if start != test_end
             || !new(start)
             || !(start + 1..=end).all(|line| new(line) || code(line).is_none())
@@ -291,7 +303,7 @@ struct Arm<'a> {
     /// The statement a call that skips the arm runs next, in the same block.
     next: Option<&'a Stmt>,
     /// What a call that falls out of the arm goes on with, block by block.
-    after: Vec<&'a [Stmt]>,
+    after: Vec<flow::After<'a>>,
     /// The conditions decided before the header. None when an earlier
     /// statement may leave in a way not read.
     path: Option<Vec<Step<'a>>>,
@@ -313,14 +325,14 @@ fn find_arm<'a>(
     body: &'a [Stmt],
     line: usize,
     text: &SourceText<'_>,
-    after: &mut Vec<&'a [Stmt]>,
+    after: &mut Vec<flow::After<'a>>,
 ) -> Option<(&'a ast::StmtIf, Option<&'a Stmt>)> {
     for (index, stmt) in body.iter().enumerate() {
         let rest = &body[index + 1..];
         let inner = match stmt {
             Stmt::If(found) => {
-                if text.line_for_offset(usize::from(found.test.range().start())) == line {
-                    after.push(rest);
+                if text.line_for_offset(start_of(found.test.as_ref())) == line {
+                    after.push(flow::After::Block(rest));
                     return Some((found, rest.first().filter(|_| found.orelse.is_empty())));
                 }
                 find_arm(&found.body, line, text, after)
@@ -328,20 +340,23 @@ fn find_arm<'a>(
             }
             Stmt::With(with) => find_arm(&with.body, line, text, after),
             Stmt::Try(tried) => {
-                let inner = find_arm(&tried.body, line, text, after);
-                if inner.is_some() {
-                    after.push(&tried.orelse);
+                let outside = after.len();
+                if let Some(inner) = find_arm(&tried.body, line, text, after) {
+                    let body = after.split_off(outside);
+                    after.push(flow::After::Try(body, tried));
+                    Some(inner)
+                } else {
+                    let inner = find_arm(&tried.orelse, line, text, after);
+                    if inner.is_some() {
+                        after.push(flow::After::Block(&tried.finalbody));
+                    }
+                    inner
                 }
-                let inner = inner.or_else(|| find_arm(&tried.orelse, line, text, after));
-                if inner.is_some() {
-                    after.push(&tried.finalbody);
-                }
-                inner
             }
             _ => None,
         };
         if inner.is_some() {
-            after.push(rest);
+            after.push(flow::After::Block(rest));
             return inner;
         }
     }
@@ -353,15 +368,12 @@ fn find_arm<'a>(
 /// that leave. None when an earlier statement may leave in another way.
 fn steps_to<'a>(body: &'a [Stmt], start: usize, path: &mut Vec<Step<'a>>) -> Option<()> {
     for stmt in body {
-        let range = usize::from(stmt.range().start())..usize::from(stmt.range().end());
+        let range = span(stmt);
         let encloses = range.contains(&start);
         match stmt {
-            Stmt::If(found) if usize::from(found.test.range().start()) == start => return Some(()),
+            Stmt::If(found) if start_of(found.test.as_ref()) == start => return Some(()),
             Stmt::If(found) if encloses => {
-                let within = found.body.iter().any(|stmt| {
-                    (usize::from(stmt.range().start())..usize::from(stmt.range().end()))
-                        .contains(&start)
-                });
+                let within = found.body.iter().any(|stmt| span(stmt).contains(&start));
                 path.push(Step {
                     test: &found.test,
                     needed: within,
@@ -418,7 +430,7 @@ impl<'a> Arm<'a> {
         let mut after = Vec::new();
         let (found, next) = find_arm(&function.body, line, &text, &mut after)?;
         let mut path = Vec::new();
-        let start = usize::from(found.test.range().start());
+        let start = start_of(found.test.as_ref());
         let reached = steps_to(&function.body, start, &mut path).is_some();
         Some(Self {
             source,
@@ -431,9 +443,7 @@ impl<'a> Arm<'a> {
     }
 
     fn text(&self, expr: &Expr) -> &'a str {
-        self.source
-            .get(usize::from(expr.range().start())..usize::from(expr.range().end()))
-            .unwrap_or_default()
+        self.source.get(span(expr)).unwrap_or_default()
     }
 
     /// The one strict comparison of the condition. None when it holds none,
@@ -464,9 +474,7 @@ impl<'a> Arm<'a> {
         let mut read = Some(true);
         for step in self.path.as_ref()? {
             let test = step.test;
-            let at = self.source[..usize::from(test.range().start())]
-                .matches('\n')
-                .count();
+            let at = self.source[..start_of(test)].matches('\n').count();
             match guard_condition_holds(
                 owner,
                 self.text(test),
@@ -489,15 +497,10 @@ impl<'a> Arm<'a> {
     /// code before the header spells it.
     fn raise_is_pinned(&self, row: &CallRow, related: &[PythonRelatedCandidate<'_>]) -> bool {
         let within = |start: usize, end: usize| self.source.get(start..end).unwrap_or_default();
-        let header = usize::from(self.found.test.range().start());
-        let before = within(usize::from(self.function.range().start()), header);
+        let header = start_of(self.found.test.as_ref());
+        let before = within(start_of(self.function), header);
         let body = self.found.body.first().zip(self.found.body.last());
-        let body = body.map_or("", |(first, last)| {
-            within(
-                usize::from(first.range().start()),
-                usize::from(last.range().end()),
-            )
-        });
+        let body = body.map_or("", |(first, last)| within(start_of(first), end_of(last)));
         calling_tests(row, related).any(|test| {
             test.body_text
                 .lines()
@@ -536,24 +539,21 @@ impl<'a> Arm<'a> {
         }
         fn steps(body: &[Stmt], start: usize) -> bool {
             body.iter()
-                .take_while(|stmt| usize::from(stmt.range().start()) < start)
+                .take_while(|stmt| start_of(*stmt) < start)
                 .any(|stmt| match stmt {
                     Stmt::Expr(expr) => !matches!(expr.value.as_ref(), Expr::Constant(_)),
                     Stmt::Assign(assign) => !plain(&assign.value),
                     // Its condition is a step of the path.
                     Stmt::If(found) => {
-                        usize::from(found.range().end()) > start
-                            && usize::from(found.test.range().start()) != start
+                        end_of(found) > start
+                            && start_of(found.test.as_ref()) != start
                             && (steps(&found.body, start) || steps(&found.orelse, start))
                     }
                     Stmt::Pass(_) | Stmt::Assert(_) => false,
                     _ => true,
                 })
         }
-        steps(
-            &self.function.body,
-            usize::from(self.found.test.range().start()),
-        )
+        steps(&self.function.body, start_of(self.found.test.as_ref()))
     }
 
     /// What the caller can see of a run of the body.
@@ -574,12 +574,12 @@ impl<'a> Arm<'a> {
         let [body] = self.found.body.as_slice() else {
             return None;
         };
-        let arm = usize::from(self.found.range().start())..usize::from(self.found.range().end());
+        let arm = span(self.found);
         let mut stored = BTreeSet::new();
         visit_exprs_in_statements(&self.function.body, &mut |expr| {
             if let Expr::Name(name) = expr
                 && !matches!(name.ctx, ExprContext::Load)
-                && !arm.contains(&usize::from(name.range().start()))
+                && !arm.contains(&start_of(name))
             {
                 stored.insert(name.id.to_string());
             }
@@ -832,9 +832,7 @@ fn holds(
 ) -> Option<bool> {
     let test = arm.found.test.as_ref();
     if !matches!(test, Expr::Compare(_)) {
-        let at = arm.source[..usize::from(test.range().start())]
-            .matches('\n')
-            .count();
+        let at = arm.source[..start_of(test)].matches('\n').count();
         return guard_condition_holds(owner, arm.text(test), at, row, constants, arm.source);
     }
     let left = resolve_gate_operand(strict.left, row, constants)?;
@@ -1141,15 +1139,13 @@ pub(super) fn binds_above(source: &str, owner: &PythonOwner, line: usize, name: 
     let Some((function, start)) =
         owner_function(&module.body, source, owner).and_then(|function| {
             let (found, _) = find_arm(&function.body, line, &text, &mut after)?;
-            Some((function, usize::from(found.test.range().start())))
+            Some((function, start_of(found.test.as_ref())))
         })
     else {
         return true;
     };
     // A walrus binds wherever it stands.
-    let above = source
-        .get(usize::from(function.range().start())..start)
-        .unwrap_or_default();
+    let above = source.get(start_of(function)..start).unwrap_or_default();
     let mut binds = above.match_indices(":=").any(|(at, _)| {
         above[..at]
             .trim_end()
@@ -1161,12 +1157,12 @@ pub(super) fn binds_above(source: &str, owner: &PythonOwner, line: usize, name: 
     let mut stores = Vec::new();
     visit_exprs_in_statements(&function.body, &mut |expr| match expr {
         Expr::ListComp(_) | Expr::SetComp(_) | Expr::DictComp(_) | Expr::GeneratorExp(_) => {
-            own.push(usize::from(expr.range().start())..usize::from(expr.range().end()));
+            own.push(span(expr));
         }
         Expr::Name(bound)
             if bound.id.as_str() == name && !matches!(bound.ctx, ExprContext::Load) =>
         {
-            stores.push(usize::from(bound.range().start()));
+            stores.push(start_of(bound));
         }
         _ => {}
     });
@@ -1174,7 +1170,7 @@ pub(super) fn binds_above(source: &str, owner: &PythonOwner, line: usize, name: 
         .iter()
         .any(|at| *at < start && !own.iter().any(|range| range.contains(at)));
     visit_statements(&function.body, &mut |stmt| {
-        if usize::from(stmt.range().start()) >= start {
+        if start_of(stmt) >= start {
             return;
         }
         let alias = |alias: &ast::Alias| {

@@ -20,5 +20,6 @@ Two findings, both `weakly_exposed`. The predicate finding asks for
 
 ## Must Not
 
-Report `exposed`, or ask for `count == 0`. The control is
-`python_inserted_guard_entering_input`.
+Report `exposed`, or ask for `count == 0`. The control, a test at `-1`, is
+`the_boundary_of_a_strict_inserted_guard_neither_clears_nor_is_asked_for` in
+`crates/ripr/tests/python_inserted_guard.rs`.
