@@ -13,7 +13,7 @@
 //! (`description`, `title`, `examples`, ...) never count.
 
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 const ANNOTATIONS: &[&str] = &[
@@ -58,9 +58,19 @@ pub(crate) fn version_key(rel: &str) -> &'static str {
 /// pin is the same sanctioned bump signal under either key, and a separate
 /// `schema_version` property is still compared (under `key`'s name) rather
 /// than overwritten.
+#[cfg(test)]
 pub(crate) fn assess_with_version_key(old: &Value, new: &Value, key: &str) -> Compat {
+    assess_with_version_key_and_sensitive_paths(old, new, key, &BTreeSet::new())
+}
+
+fn assess_with_version_key_and_sensitive_paths(
+    old: &Value,
+    new: &Value,
+    key: &str,
+    sensitive_paths: &BTreeSet<String>,
+) -> Compat {
     if key == "schema_version" {
-        return assess(old, new);
+        return assess_with_sensitive_paths(old, new, sensitive_paths);
     }
     let swap = |name: &str| match name {
         "schema_version" => Some(key),
@@ -88,13 +98,22 @@ pub(crate) fn assess_with_version_key(old: &Value, new: &Value, key: &str) -> Co
         }
         schema
     };
-    assess(&rename(old), &rename(new))
+    assess_with_sensitive_paths(&rename(old), &rename(new), sensitive_paths)
 }
 
 /// Compare `old` to `new` and decide whether the edit is acceptable.
+#[cfg(test)]
 pub(crate) fn assess(old: &Value, new: &Value) -> Compat {
+    assess_with_sensitive_paths(old, new, &BTreeSet::new())
+}
+
+fn assess_with_sensitive_paths(
+    old: &Value,
+    new: &Value,
+    sensitive_paths: &BTreeSet<String>,
+) -> Compat {
     let mut breaking = Vec::new();
-    compare(old, new, "#", &mut breaking);
+    compare_with_sensitive_paths(old, new, "#", &mut breaking, sensitive_paths);
     // Only a changed pin counts; deleting the pin is not a bump.
     let bumped = matches!(
         (version_const(old), version_const(new)),
@@ -308,6 +327,165 @@ fn local_ref_target(reference: &str) -> Option<String> {
     Some(target)
 }
 
+fn has_uri_scheme(reference: &str) -> bool {
+    let mut chars = reference.chars();
+    if !chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic())
+    {
+        return false;
+    }
+    for character in chars {
+        if character == ':' {
+            return true;
+        }
+        if !(character.is_ascii_alphanumeric() || matches!(character, '+' | '-' | '.')) {
+            return false;
+        }
+    }
+    false
+}
+
+/// Repository-relative target of a local or relative-file JSON reference.
+/// Absolute URIs and non-pointer fragments are outside the published-schema
+/// graph this checker can compare, so they are not sensitivity inputs.
+fn schema_ref_target(from_schema: &str, reference: &str) -> Option<(String, String)> {
+    let (file, fragment) = reference
+        .split_once('#')
+        .map_or((reference, ""), |(file, fragment)| (file, fragment));
+    let pointer = local_ref_target(&format!("#{fragment}"))?;
+    if file.is_empty() {
+        return Some((from_schema.to_string(), pointer));
+    }
+    if file.starts_with('/') || has_uri_scheme(file) {
+        return None;
+    }
+    let mut parts: Vec<String> = match from_schema.rsplit_once('/') {
+        Some((directory, _)) => directory.split('/').map(str::to_string).collect(),
+        None => Vec::new(),
+    };
+    for encoded in file.split('/') {
+        if encoded.is_empty() || encoded == "." {
+            continue;
+        }
+        if encoded == ".." {
+            parts.pop()?;
+            continue;
+        }
+        let segment = percent_decode(encoded)?;
+        if segment.contains('/') {
+            return None;
+        }
+        parts.push(segment);
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some((parts.join("/"), pointer))
+    }
+}
+
+fn collect_schema_ref_targets(
+    value: &Value,
+    from_schema: &str,
+    targets: &mut BTreeSet<(String, String)>,
+) {
+    match value {
+        Value::Object(map) => {
+            if let Some(reference) = map.get("$ref").and_then(Value::as_str)
+                && let Some(target) = schema_ref_target(from_schema, reference)
+            {
+                targets.insert(target);
+            }
+            for child in map.values() {
+                collect_schema_ref_targets(child, from_schema, targets);
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                collect_schema_ref_targets(child, from_schema, targets);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_one_of_schema_ref_targets(
+    value: &Value,
+    in_one_of: bool,
+    from_schema: &str,
+    targets: &mut BTreeSet<(String, String)>,
+) {
+    match value {
+        Value::Object(map) => {
+            if in_one_of
+                && let Some(reference) = map.get("$ref").and_then(Value::as_str)
+                && let Some(target) = schema_ref_target(from_schema, reference)
+            {
+                targets.insert(target);
+            }
+            for (key, child) in map {
+                if key == "oneOf"
+                    && let Some(arms) = child.as_array()
+                {
+                    for arm in arms {
+                        collect_one_of_schema_ref_targets(arm, true, from_schema, targets);
+                    }
+                } else {
+                    collect_one_of_schema_ref_targets(child, in_one_of, from_schema, targets);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                collect_one_of_schema_ref_targets(child, in_one_of, from_schema, targets);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Reference targets participating in exact-one matching across the whole
+/// published-schema graph, grouped by schema file. Both base and current
+/// copies are inputs so an edit cannot escape the rule by moving a reference.
+fn sensitive_schema_ref_targets(
+    versions: &[&BTreeMap<String, Value>],
+) -> BTreeMap<String, BTreeSet<String>> {
+    let mut sensitive = BTreeSet::new();
+    for version in versions {
+        for (schema_path, schema) in *version {
+            collect_one_of_schema_ref_targets(schema, false, schema_path, &mut sensitive);
+        }
+    }
+    loop {
+        let mut added = false;
+        let current: Vec<(String, String)> = sensitive.iter().cloned().collect();
+        for version in versions {
+            for (schema_path, pointer) in &current {
+                let Some(schema) = version.get(schema_path) else {
+                    continue;
+                };
+                let Some(target) = resolve_pointer(schema, pointer) else {
+                    continue;
+                };
+                let mut nested = BTreeSet::new();
+                collect_schema_ref_targets(target, schema_path, &mut nested);
+                for nested_target in nested {
+                    added |= sensitive.insert(nested_target);
+                }
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+    let mut grouped: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (schema_path, pointer) in sensitive {
+        grouped.entry(schema_path).or_default().insert(pointer);
+    }
+    grouped
+}
+
 fn collect_local_ref_targets(value: &Value, targets: &mut BTreeSet<String>) {
     match value {
         Value::Object(map) => {
@@ -410,10 +588,21 @@ struct ComparisonContext {
     sensitive_paths: BTreeSet<String>,
 }
 
+#[cfg(test)]
 fn compare(old: &Value, new: &Value, path: &str, out: &mut Vec<String>) {
-    let context = ComparisonContext {
-        sensitive_paths: sensitive_one_of_ref_paths(old, new),
-    };
+    compare_with_sensitive_paths(old, new, path, out, &BTreeSet::new());
+}
+
+fn compare_with_sensitive_paths(
+    old: &Value,
+    new: &Value,
+    path: &str,
+    out: &mut Vec<String>,
+    additional_sensitive_paths: &BTreeSet<String>,
+) {
+    let mut sensitive_paths = sensitive_one_of_ref_paths(old, new);
+    sensitive_paths.extend(additional_sensitive_paths.iter().cloned());
+    let context = ComparisonContext { sensitive_paths };
     compare_in_context(old, new, path, out, false, &context);
 }
 
@@ -829,6 +1018,24 @@ pub(crate) fn check(root: &Path, published: &[String]) -> (Vec<String>, String) 
         .lines()
         .filter(|path| path.ends_with(".json"))
         .collect();
+    let mut base_schema_values = BTreeMap::new();
+    let mut current_schema_values = BTreeMap::new();
+    for rel in published {
+        if base_schemas.contains(rel.as_str())
+            && let Some(base_text) = git(&["show", &format!("{rev}:{rel}")], "git show")
+            && let Ok(schema) = serde_json::from_str::<Value>(&base_text)
+        {
+            base_schema_values.insert(rel.clone(), schema);
+        }
+        if let Ok(text) = std::fs::read_to_string(root.join(rel))
+            && let Ok(schema) = serde_json::from_str::<Value>(&text)
+        {
+            current_schema_values.insert(rel.clone(), schema);
+        }
+    }
+    let sensitive_schema_paths =
+        sensitive_schema_ref_targets(&[&base_schema_values, &current_schema_values]);
+    let empty_sensitive_paths = BTreeSet::new();
     let mut violations = Vec::new();
     for removed in base_schemas
         .iter()
@@ -858,7 +1065,15 @@ pub(crate) fn check(root: &Path, published: &[String]) -> (Vec<String>, String) 
             continue;
         };
         compared += 1;
-        match assess_with_version_key(&old, &new, version_key(rel)) {
+        let sensitive_paths = sensitive_schema_paths
+            .get(rel)
+            .unwrap_or(&empty_sensitive_paths);
+        match assess_with_version_key_and_sensitive_paths(
+            &old,
+            &new,
+            version_key(rel),
+            sensitive_paths,
+        ) {
             Compat::Compatible {
                 bumped: true,
                 breaking,
@@ -1243,6 +1458,96 @@ mod tests {
         let instance = json!({"kind":"b"});
         assert!(validation_errors(&old, &instance).is_empty());
         assert!(!validation_errors(&new, &instance).is_empty());
+    }
+
+    /// A cross-file reference inside `oneOf` makes the referenced schema file
+    /// exactly-one-sensitive too; otherwise its own local widening proof would
+    /// miss the sibling overlap in the referring schema.
+    #[test]
+    fn external_ref_indirect_one_of_widening_fails_closed() {
+        let consumer_path = "schemas/ripr/consumer.schema.json";
+        let target_path = "schemas/ripr/target.schema.json";
+        let old_a = json!({
+            "type":"object",
+            "required":["kind"],
+            "properties":{"kind":{"const":"a"}}
+        });
+        let sibling = json!({
+            "type":"object",
+            "required":["kind"],
+            "properties":{"kind":{"const":"b"}}
+        });
+        let target_old = json!({
+            "$defs":{"a":old_a.clone(),"sibling":sibling.clone()}
+        });
+        let mut target_new = target_old.clone();
+        target_new["$defs"]["a"] = json!({"anyOf":[old_a.clone(),sibling.clone()]});
+        let consumer = json!({
+            "oneOf":[
+                {"$ref":"target.schema.json#/$defs/a"},
+                {"$ref":"target.schema.json#/$defs/sibling"}
+            ]
+        });
+        let mut version = BTreeMap::new();
+        version.insert(consumer_path.to_string(), consumer);
+        version.insert(target_path.to_string(), target_old.clone());
+        let sensitive = sensitive_schema_ref_targets(&[&version]);
+        let sensitive_paths = sensitive
+            .get(target_path)
+            .expect("external oneOf target must become sensitive");
+        assert!(sensitive_paths.contains("#/$defs/a"));
+        assert!(
+            matches!(
+                assess_with_sensitive_paths(&target_old, &target_new, sensitive_paths),
+                Compat::Violations(_)
+            ),
+            "{:?}",
+            assess_with_sensitive_paths(&target_old, &target_new, sensitive_paths)
+        );
+
+        let inline_old = json!({"oneOf":[old_a.clone(),sibling.clone()]});
+        let inline_new = json!({
+            "oneOf":[{"anyOf":[old_a,sibling.clone()]},sibling]
+        });
+        let instance = json!({"kind":"b"});
+        assert!(validation_errors(&inline_old, &instance).is_empty());
+        assert!(!validation_errors(&inline_new, &instance).is_empty());
+    }
+
+    #[test]
+    fn external_ref_indirect_one_of_sensitivity_is_transitive() {
+        let consumer_path = "schemas/ripr/consumer.schema.json";
+        let target_path = "schemas/ripr/target.schema.json";
+        let inner = json!({"type":"object","required":["kind"]});
+        let target_old = json!({
+            "$defs":{
+                "a":{"$ref":"#/$defs/inner"},
+                "inner":inner,
+                "sibling":{"type":"null"}
+            }
+        });
+        let mut target_new = target_old.clone();
+        target_new["$defs"]["inner"] = json!({
+            "anyOf":[{"type":"object","required":["kind"]},{"type":"null"}]
+        });
+        let consumer = json!({
+            "oneOf":[
+                {"$ref":"target.schema.json#/$defs/a"},
+                {"$ref":"target.schema.json#/$defs/sibling"}
+            ]
+        });
+        let mut version = BTreeMap::new();
+        version.insert(consumer_path.to_string(), consumer);
+        version.insert(target_path.to_string(), target_old.clone());
+        let sensitive = sensitive_schema_ref_targets(&[&version]);
+        let sensitive_paths = sensitive
+            .get(target_path)
+            .expect("external oneOf target must become sensitive");
+        assert!(sensitive_paths.contains("#/$defs/inner"));
+        assert!(matches!(
+            assess_with_sensitive_paths(&target_old, &target_new, sensitive_paths),
+            Compat::Violations(_)
+        ));
     }
 
     #[test]
