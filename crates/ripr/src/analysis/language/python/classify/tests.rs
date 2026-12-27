@@ -8930,7 +8930,23 @@ def test_pad(args, expected):
     assert pad(*args) == expected
 ",
     )?;
-    assert_eq!(named.class, ExposureClass::StaticUnknown, "{named:?}");
+    assert_eq!(named.class, ExposureClass::Exposed, "{named:?}");
+    let mutated_named = classify_splat_length_module(
+        SPLAT_LENGTH_OWNER,
+        "import pytest
+from src.subject import pad
+ROWS = [([[1, 2]], 'pair')]
+ROWS.append(([[1]], 'other'))
+@pytest.mark.parametrize('args, expected', ROWS)
+def test_pad(args, expected):
+    assert pad(*args) == expected
+",
+    )?;
+    assert_ne!(
+        mutated_named.class,
+        ExposureClass::Exposed,
+        "{mutated_named:?}"
+    );
     Ok(())
 }
 

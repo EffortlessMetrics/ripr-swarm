@@ -44,105 +44,138 @@ fn given_two_parametrized_names_then_the_call_is_an_exact_pin() {
 }
 
 #[test]
+fn given_a_stable_module_rows_constant_then_the_bare_assert_is_strong() {
+    let tests = format!(
+        "ROWS = [\"#qwe\"]\n{}",
+        comment_tests(
+            "@pytest.mark.parametrize(\"line\", ROWS)\n",
+            "line",
+            "    assert iscommentline(line)\n",
+        )
+    );
+    assert_eq!(
+        credited_strengths(COMMENT_OWNER, &tests),
+        vec![OracleStrength::Strong]
+    );
+}
+
+#[test]
 fn given_a_name_no_parametrize_row_supplies_then_the_assertion_stays_smoke() {
-    for (decorators, signature, body) in [
+    for (extra_module, decorators, signature, body) in [
         // A fixture: its value is fixture code ripr does not run.
-        ("", "line", "    assert iscommentline(line)\n"),
+        ("", "", "line", "    assert iscommentline(line)\n"),
         // A local the test computes.
         (
+            "",
             "",
             "",
             "    line = \"#qwe\"\n    assert iscommentline(line)\n",
         ),
         // The body rebinds the parametrized name before the assertion.
         (
+            "",
             "@pytest.mark.parametrize(\"line\", [\"#qwe\"])\n",
             "line",
             "    line = line.upper()\n    assert iscommentline(line)\n",
         ),
         // A loop target shadows the parametrized name.
         (
+            "",
             "@pytest.mark.parametrize(\"line\", [\"#qwe\"])\n",
             "line",
             "    for line in [\"x\"]:\n        assert iscommentline(line)\n",
         ),
         // One argument is parametrized, the other is a fixture.
         (
+            "",
             "@pytest.mark.parametrize(\"line\", [\"#qwe\"])\n",
             "line, other",
             "    assert iscommentline(line, other)\n",
         ),
         // `indirect=True` routes the row through a fixture of that name.
         (
+            "",
             "@pytest.mark.parametrize(\"line\", [\"#qwe\"], indirect=True)\n",
             "line",
             "    assert iscommentline(line)\n",
         ),
-        // Argvalues named by a variable: no case is recorded.
+        // Module rows mutated after bind: cases are not credited.
         (
+            "ROWS.append(\"x\")\n",
             "@pytest.mark.parametrize(\"line\", ROWS)\n",
             "line",
             "    assert iscommentline(line)\n",
         ),
         // Hypothesis generates the value; its `@example` row is not every input.
         (
+            "",
             "@given(st.text())\n@example(\"#qwe\")\n",
             "line",
             "    assert iscommentline(line)\n",
         ),
         // A nested scope in the body is never enumerated.
         (
+            "",
             "@pytest.mark.parametrize(\"line\", [\"#qwe\"])\n",
             "line",
             "    def inner():\n        return line\n    assert iscommentline(line)\n",
         ),
         // A walrus rebinds the name inside an expression.
         (
+            "",
             "@pytest.mark.parametrize(\"line\", [\"#qwe\"])\n",
             "line",
             "    if (line := \"zzz\"):\n        pass\n    assert iscommentline(line)\n",
         ),
         (
+            "",
             "@pytest.mark.parametrize(\"line\", [\"#qwe\"])\n",
             "line",
             "    rows = [(line := row) for row in [\"zzz\"]]\n    assert iscommentline(line)\n",
         ),
         // A walrus target split from `:=` by a continuation or a comment.
         (
+            "",
             "@pytest.mark.parametrize(\"line\", [\"#qwe\"])\n",
             "line",
             "    if (line \\\n            := \"zzz\"):\n        pass\n    assert iscommentline(line)\n",
         ),
         (
+            "",
             "@pytest.mark.parametrize(\"line\", [\"#qwe\"])\n",
             "line",
             "    if (line  # rebind\n            := \"zzz\"):\n        pass\n    assert iscommentline(line)\n",
         ),
         // Augmented assignment, `del` and a binding after the assertion.
         (
+            "",
             "@pytest.mark.parametrize(\"line\", [\"#qwe\"])\n",
             "line",
             "    line += \"x\"\n    assert iscommentline(line)\n",
         ),
         (
+            "",
             "@pytest.mark.parametrize(\"line\", [\"#qwe\"])\n",
             "line",
             "    assert iscommentline(line)\n    del line\n",
         ),
         (
+            "",
             "@pytest.mark.parametrize(\"line\", [\"#qwe\"])\n",
             "line",
             "    assert iscommentline(line)\n    line = \"zzz\"\n",
         ),
         // A `match` capture.
         (
+            "",
             "@pytest.mark.parametrize(\"line\", [\"#qwe\"])\n",
             "line",
             "    match \"zzz\":\n        case line:\n            pass\n    assert iscommentline(line)\n",
         ),
     ] {
         let tests = format!(
-            "from hypothesis import example, given, strategies as st\nROWS = [\"#qwe\"]\n{}",
+            "from hypothesis import example, given, strategies as st\nROWS = [\"#qwe\"]\n{}{}",
+            extra_module,
             comment_tests(decorators, signature, body)
         );
         let strengths = credited_strengths(COMMENT_OWNER, &tests);
