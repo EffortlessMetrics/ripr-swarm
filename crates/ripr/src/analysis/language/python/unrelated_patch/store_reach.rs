@@ -208,7 +208,8 @@ fn import_meets(
 
 /// The names in the text of the owner and, through them, of the top-level
 /// definitions and assignments of its file. Empty when the owner is not found
-/// there, `None` when it, or a file without it, looks names up at run time.
+/// there, `None` when it looks names up at run time or the file may bind it
+/// in a way this does not read.
 fn reached_names(owner: &PythonOwner, source: &str, body: &[Stmt]) -> Option<BTreeSet<String>> {
     let mut bound: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for stmt in body {
@@ -232,11 +233,15 @@ fn reached_names(owner: &PythonOwner, source: &str, body: &[Stmt]) -> Option<BTr
     }
     let mut pending = vec![owner.qualified_name.split('.').next()?.to_string()];
     if !bound.contains_key(&pending[0]) {
-        let looked_up = mentions_identifier(source, "__getattr__")
+        // The file may still have had one: imported, or set at run time.
+        let had_one = with_own_imports(&[], body)
+            .iter()
+            .any(|import| import.alias == "*" || import.alias == pending[0])
             || REBINDING_BUILTINS
                 .iter()
+                .chain(&["__getattr__", "__dict__", "modules"])
                 .any(|name| mentions_identifier(source, name));
-        return (!looked_up).then(BTreeSet::new);
+        return (!had_one).then(BTreeSet::new);
     }
     let mut names: BTreeSet<String> = BTreeSet::new();
     while let Some(name) = pending.pop() {

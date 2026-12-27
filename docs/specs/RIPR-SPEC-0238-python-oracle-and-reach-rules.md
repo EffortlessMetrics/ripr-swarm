@@ -1531,7 +1531,8 @@ This order is the existing behavior and is normative:
      (#21099). Where the store is in a form this limit did not read before
      #21099, it keeps the limit only when it may meet the owner before or after
      the edit (any name, when the old file cannot be rebuilt; only the
-     new names, when the edit adds or renames the owner): it stores on
+     new names, when the edit adds or renames the owner and the old file neither
+     imports its name nor looks names up at run time): it stores on
      the owner's module a name that the owner, or a definition of its file the
      owner names, mentions; on a module the owner uses (for a standard library
      module, an attribute the owner names); on the test's module a name the
@@ -2127,7 +2128,9 @@ mutant calibrates the rule; ripr reports only the static shape.
     integer a call passes, up to 2^53, unless the file binds that `int` or
     `float` itself or star-imports a module that has no standard library name. A float end is read below 2^53. This reading only adds credit to a changed `if`
     or `while` condition or to the test of an `a if test else b`
-    that is a whole returned or assigned value. With no such call the line keeps the answer it had,
+    that is a whole returned or assigned value. Whether the result of the branch
+    survives to the assertion (`return min(x, 3)`) is not read, as for a lone
+    comparison (#22189). With no such call the line keeps the answer it had,
     and so does an `elif`, which an earlier branch may have decided, and any
     other edit of the condition (`or`, a moved number, two changed
     operators) (#21999).

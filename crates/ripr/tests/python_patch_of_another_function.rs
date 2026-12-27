@@ -454,6 +454,13 @@ fn a_store_that_hides_what_the_old_version_called_keeps_the_limit() -> Result<()
     let module = "def other():\n    return 1\n\n\nCHECK\n";
     let found = read_under(conftest, module, edit, &[test])?;
     assert_eq!(found, ("exposed".to_owned(), String::new()));
+    // It imported one, which may read what the hook replaces.
+    let edit = ("from legacy import words", edit.1);
+    let found = read_under(conftest, module, edit, &[test])?;
+    assert_eq!(
+        found,
+        ("static_unknown".to_owned(), "mocked_module".to_owned())
+    );
     Ok(())
 }
 
