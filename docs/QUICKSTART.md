@@ -655,6 +655,42 @@ TypeScript path `ripr repair` refuses with exit `3` and points to the
 `ripr agent repair --gap-id ...` start that `ripr check` prints, and `ripr agent stub
 --at PATH:N` exits `3` with `stub generation supports Rust files only`.
 
+### Julia first check (preview)
+
+Julia support is new, reads source only, and is not in any released build. You
+do not need Julia installed for `ripr` itself. Build it from a clone of this
+repository:
+
+```bash
+cargo install --locked --path crates/ripr --features lang-julia
+```
+
+In your Julia package, enable it in `ripr.toml`:
+
+```toml
+[languages]
+enabled = ["julia"]
+```
+
+Then edit a file under `src/` and run:
+
+```bash
+ripr check
+```
+
+For a changed comparison such as `k > n`, `ripr` follows the calls in your
+`Test` suite into the method you changed. If every call it can read misses
+`k == n`, it says so and prints a call that lands there. For other changed
+values it reports when the tests reach the code but only check a type, a size or
+`isfinite`. Fill in the expected value from the specification, not from the code
+you just changed, run the printed `Pkg.test()` command, and run `ripr check`
+again.
+
+Expect `unknown` often: for methods made by `@eval`, for calls whose argument
+types are not visible in the test, and for functions Julia calls implicitly such
+as `iterate`. An unknown is not a gap and not a pass. `ripr agent repair` and
+repository-wide scans do not cover Julia.
+
 ## VS Code First Hour
 
 Install [EffortlessMetrics.ripr](https://marketplace.visualstudio.com/items?itemName=EffortlessMetrics.ripr)

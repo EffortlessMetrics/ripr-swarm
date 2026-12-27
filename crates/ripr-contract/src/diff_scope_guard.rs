@@ -143,7 +143,10 @@ impl DiffScopeOversized {
     /// Environment variable for the changed-line limit applied to this adapter.
     pub fn line_limit_env(language: LanguageId) -> &'static str {
         match language {
-            LanguageId::Rust | LanguageId::Perl => DIFF_CHANGED_RUST_LINE_LIMIT_ENV,
+            // Perl and Julia have no limit of their own.
+            LanguageId::Rust | LanguageId::Perl | LanguageId::Julia => {
+                DIFF_CHANGED_RUST_LINE_LIMIT_ENV
+            }
             LanguageId::Python => DIFF_CHANGED_PYTHON_LINE_LIMIT_ENV,
             LanguageId::TypeScript | LanguageId::JavaScript => {
                 DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT_ENV
@@ -180,7 +183,7 @@ impl DiffScopeOversized {
             } => match language {
                 LanguageId::Python => "python_diff_scope_budget",
                 LanguageId::TypeScript | LanguageId::JavaScript => "typescript_diff_scope_budget",
-                LanguageId::Rust | LanguageId::Perl => "rust_diff_scope_budget",
+                LanguageId::Rust | LanguageId::Perl | LanguageId::Julia => "rust_diff_scope_budget",
             },
             _ => "rust_diff_scope_budget",
         }

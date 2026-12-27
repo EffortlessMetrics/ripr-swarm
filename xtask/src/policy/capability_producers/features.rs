@@ -124,6 +124,8 @@ pub(super) fn compiled_feature_violations(
             "typescript" | "javascript" => "lang-typescript",
             "python" => "lang-python",
             "perl" => "lang-perl",
+            // Not in the 0.1 registry yet; pinned for its successor.
+            "julia" => "lang-julia",
             _ => {
                 violations.push(format!(
                     "language `{name}` has no canonical feature disposition"

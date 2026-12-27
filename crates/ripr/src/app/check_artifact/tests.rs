@@ -353,7 +353,16 @@ fn artifact_wire_form_uses_documented_snake_case_vocabulary() -> Result<(), Stri
             }
             if let Some(language) = finding["language"].as_str() {
                 language_checked = true;
-                if !["rust", "python", "typescript", "javascript", "perl"].contains(&language) {
+                if ![
+                    "rust",
+                    "python",
+                    "typescript",
+                    "javascript",
+                    "perl",
+                    "julia",
+                ]
+                .contains(&language)
+                {
                     return Err(format!(
                         "findings[{index}].language must serialize in the documented LanguageId vocabulary, got {language:?}"
                     ));

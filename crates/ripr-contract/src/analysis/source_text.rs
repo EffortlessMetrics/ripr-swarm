@@ -25,7 +25,12 @@ pub fn lf_cow(text: Cow<'_, str>) -> Cow<'_, str> {
 }
 
 /// Owned form of [`lf_cow`].
-#[cfg(any(feature = "lang-python", feature = "lang-typescript", test))]
+#[cfg(any(
+    feature = "lang-julia",
+    feature = "lang-python",
+    feature = "lang-typescript",
+    test
+))]
 pub fn lf_string(text: String) -> String {
     if text.contains("\r\n") {
         text.replace("\r\n", "\n")

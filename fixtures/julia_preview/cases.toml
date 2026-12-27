@@ -1,0 +1,132 @@
+# Each case is one edit to package source. "static" is what ripr must report
+# for it, "tests" is what the package's own tests do under the edit, and
+# "added" is the one-line test that notices it. See README.md.
+
+[package.SmallNumerics]
+path = "SmallNumerics"
+
+[package.Combinatorics]
+url = "https://github.com/JuliaMath/Combinatorics.jl"
+commit = "db2af9ca2f28202cebf8280f802d58ef7768ac3a"
+
+[package.NaNMath]
+url = "https://github.com/JuliaMath/NaNMath.jl"
+commit = "9a1a0a6ce5367cca21bac4dcaf3ec50589cf52ef"
+
+[[case]]
+id = "bigint_method_boundary"
+package = "SmallNumerics"
+file = "src/SmallNumerics.jl"
+line = 24
+from = "k > n"
+to = "k >= n"
+static = "weakly_exposed"
+tests = "pass"
+added = "@test falling(big(5), big(5)) == 1"
+
+[[case]]
+id = "generic_method_boundary_asserted"
+package = "SmallNumerics"
+file = "src/SmallNumerics.jl"
+line = 12
+from = "k > n"
+to = "k >= n"
+static = "exposed"
+tests = "fail"
+
+[[case]]
+id = "domain_edge_type_checks_only"
+package = "SmallNumerics"
+file = "src/SmallNumerics.jl"
+line = 35
+from = ">="
+to = ">"
+static = "weakly_exposed"
+tests = "pass"
+added = "@test logrisk(-1.0) === -Inf"
+
+[[case]]
+id = "array_value_shape_checks_only"
+package = "SmallNumerics"
+file = "src/SmallNumerics.jl"
+line = 46
+from = "x .- m"
+to = "x .+ m"
+static = "weakly_exposed"
+tests = "pass"
+added = "@test center([1.0, 2.0, 6.0]) == [-2.0, -1.0, 3.0]"
+
+[[case]]
+id = "chain_boundary_asserted"
+package = "SmallNumerics"
+file = "src/SmallNumerics.jl"
+line = 49
+from = "x < 1"
+to = "x <= 1"
+static = "exposed"
+tests = "fail"
+
+[[case]]
+id = "generated_method_unknown"
+package = "SmallNumerics"
+file = "src/SmallNumerics.jl"
+line = 40
+from = "<= 1"
+to = "< 1"
+static = "static_unknown"
+tests = "pass"
+added = "@test SmallNumerics.safe_asin(1.0) == asin(1.0)"
+
+[[case]]
+id = "combinatorics_factorial_generic"
+package = "Combinatorics"
+file = "src/factorials.jl"
+line = 21
+from = "k > n"
+to = "k >= n"
+static = "weakly_exposed"
+tests = "pass"
+added = "@test factorial(5, 5) == 1"
+
+[[case]]
+id = "combinatorics_factorial_bigint"
+package = "Combinatorics"
+file = "src/factorials.jl"
+line = 32
+from = "k > n"
+to = "k >= n"
+static = "weakly_exposed"
+tests = "pass"
+added = "@test factorial(big(5), big(5)) == 1"
+
+[[case]]
+id = "combinatorics_stirlings2_asserted"
+package = "Combinatorics"
+file = "src/numbers.jl"
+line = 165
+from = "n < 0"
+to = "n <= 0"
+static = "exposed"
+tests = "fail"
+
+[[case]]
+id = "nanmath_log1p_domain_edge"
+package = "NaNMath"
+file = "src/NaNMath.jl"
+line = 55
+from = ">="
+to = ">"
+static = "infection_unknown"
+tests = "pass"
+added = "@test NaNMath.log1p(-1.0) === -Inf"
+
+[[case]]
+id = "nanmath_generated_domain_edge"
+package = "NaNMath"
+file = "src/NaNMath.jl"
+line = 37
+from = "<= 1"
+to = "< 1"
+static = "static_unknown"
+tests = "pass"
+added = "@test NaNMath.asin(1.0) == asin(1.0)"

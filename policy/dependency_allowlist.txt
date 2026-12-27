@@ -26,6 +26,9 @@
 # tree-sitter-go|production_analyzer|analysis|ADR 0025 approves the official
 # tree-sitter-go grammar crate as the Go grammar for the same adapter. Add the
 # Cargo dependency only in the scoped scaffold PR (#5535).
+# fatou-parser|production_analyzer|analysis|ADR 0030 approves fatou-parser,
+# pinned to =1.0.1 behind the non-default lang-julia feature, as the Julia
+# syntax substrate. Only analysis/language/julia/syntax.rs may name it.
 # rayon|production_parallelism|analysis|Issue #2300 approves data-parallel
 # ra_ap_syntax parsing in the facts index build; the parallel collect preserves
 # input order and byte-identical output. Add the Cargo dependency only in the

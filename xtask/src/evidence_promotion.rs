@@ -4626,7 +4626,14 @@ fn evidence_promotion_non_empty_string_field<'a>(case: &'a Value, field: &str) -
 /// corpus `language` label that is none of these is a mislabel: the case
 /// would be counted and parity-checked under the wrong language.
 fn evidence_promotion_finding_languages(check_json: &Value) -> std::collections::BTreeSet<String> {
-    const KNOWN: [&str; 5] = ["rust", "python", "typescript", "javascript", "perl"];
+    const KNOWN: [&str; 6] = [
+        "rust",
+        "python",
+        "typescript",
+        "javascript",
+        "perl",
+        "julia",
+    ];
     let mut languages = std::collections::BTreeSet::new();
     if let Some(entries) = check_json
         .get("summary")
@@ -4661,6 +4668,7 @@ fn evidence_promotion_finding_languages(check_json: &Value) -> std::collections:
                     "js" | "mjs" | "cjs" | "jsx" => Some("javascript"),
                     "ts" | "tsx" | "mts" | "cts" => Some("typescript"),
                     "pl" | "pm" | "t" | "psgi" => Some("perl"),
+                    "jl" => Some("julia"),
                     _ => None,
                 };
                 if let Some(language) = language {
@@ -6015,6 +6023,7 @@ mod case_file_tests {
             ("src/app.cts", "typescript"),
             ("src/app.t", "perl"),
             ("src/app.psgi", "perl"),
+            ("src/app.jl", "julia"),
         ] {
             let check_json = serde_json::json!({
                 "findings": [{"probe": {"file": file}}]

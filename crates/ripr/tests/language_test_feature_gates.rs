@@ -16,6 +16,7 @@ const LANGUAGE_PREFIXES: &[(&str, &str)] = &[
     ("typescript_", "lang-typescript"),
     ("python_", "lang-python"),
     ("perl_", "lang-perl"),
+    ("julia_", "lang-julia"),
 ];
 
 /// Language-named files that deliberately carry no language gate, each with

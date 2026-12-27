@@ -8,7 +8,7 @@
 use crate::domain::LanguageId;
 use ripr_contract::domain::language_capability::{
     CAPABILITY_CELLS, COMMON_NON_CLAIMS, CapabilityCell, LANGUAGE_CAPABILITIES_SCHEMA_VERSION,
-    SupportState, cell_id, render_registry_block, semantic_digest,
+    SupportState, cell_id, in_published_registry, render_registry_block, semantic_digest,
 };
 use serde_json::{Value, json};
 
@@ -24,9 +24,11 @@ fn selected(language: Option<LanguageId>) -> Vec<&'static CapabilityCell> {
 fn language_status(language: LanguageId) -> &'static str {
     match language {
         LanguageId::Rust => "stable",
-        LanguageId::TypeScript | LanguageId::JavaScript | LanguageId::Python | LanguageId::Perl => {
-            "preview"
-        }
+        LanguageId::TypeScript
+        | LanguageId::JavaScript
+        | LanguageId::Python
+        | LanguageId::Perl
+        | LanguageId::Julia => "preview",
     }
 }
 
@@ -34,6 +36,7 @@ pub(crate) fn render_json(language: Option<LanguageId>) -> String {
     let cells = selected(language);
     let languages: Vec<Value> = LanguageId::ALL
         .into_iter()
+        .filter(|candidate| in_published_registry(*candidate))
         .filter(|candidate| language.is_none_or(|wanted| wanted == *candidate))
         .map(|candidate| {
             json!({
@@ -106,12 +109,19 @@ fn plain_summary(language: LanguageId) -> &'static str {
         LanguageId::Perl => {
             "not supported yet: it needs a special ripr build and a Perl facts exporter, and default builds only report that Perl files changed."
         }
+        // Not rendered while the 0.1 registry excludes Julia.
+        LanguageId::Julia => {
+            "opt-in preview, diff mode only: it needs a ripr build with Cargo feature lang-julia and `julia` in ripr.toml."
+        }
     }
 }
 
 pub(crate) fn render_human(language: Option<LanguageId>) -> String {
     let mut out = String::from("ripr language support\n\n");
-    for candidate in LanguageId::ALL {
+    for candidate in LanguageId::ALL
+        .into_iter()
+        .filter(|candidate| in_published_registry(*candidate))
+    {
         if language.is_some_and(|wanted| wanted != candidate) {
             continue;
         }

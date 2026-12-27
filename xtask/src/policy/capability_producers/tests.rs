@@ -66,6 +66,33 @@ fn language_declared_but_not_exported_fails() -> Result<(), String> {
     )
 }
 
+/// Julia may be declared, featured and implemented without a 0.1 row, but a
+/// 0.1 row for it is refused.
+#[test]
+fn julia_is_accepted_unregistered_and_refused_registered() -> Result<(), String> {
+    let mut inv = inventory();
+    inv.enum_languages.insert("julia".to_string());
+    inv.lang_features.insert("lang-julia".to_string());
+    inv.adapter_dirs.insert("julia".to_string());
+    assert_eq!(
+        capability_violations(&registry(), &inv),
+        Vec::<String>::new()
+    );
+    let mut reg = registry();
+    reg["languages"]
+        .as_array_mut()
+        .ok_or("languages")?
+        .push(json!({"language": "julia", "required_feature": "lang-julia"}));
+    reg["cells"]
+        .as_array_mut()
+        .ok_or("cells")?
+        .push(json!({"id": "julia/x", "language": "julia", "proof_refs": ["RIPR-SPEC-0001"]}));
+    only(
+        &capability_violations(&reg, &inv),
+        "lists as unpublished in schema",
+    )
+}
+
 #[test]
 fn registered_language_without_cell_fails() -> Result<(), String> {
     let mut reg = registry();
@@ -180,10 +207,17 @@ fn enum_parser_reads_variants_and_rejects_unrecognized_shapes() -> Result<(), St
 fn real_repository_inventory_is_nonempty_and_covers_known_adapters() -> Result<(), String> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let inv = read_inventory(&root)?;
-    for language in ["rust", "typescript", "javascript", "python", "perl"] {
+    for language in [
+        "rust",
+        "typescript",
+        "javascript",
+        "python",
+        "perl",
+        "julia",
+    ] {
         assert!(inv.enum_languages.contains(language), "{language}");
     }
-    for dir in ["rust", "typescript", "python", "perl"] {
+    for dir in ["rust", "typescript", "python", "perl", "julia"] {
         assert!(inv.adapter_dirs.contains(dir), "{dir}");
         assert!(inv.lang_features.contains(&format!("lang-{dir}")), "{dir}");
     }
@@ -253,17 +287,21 @@ fn parse_args_accepts_known_shapes_and_rejects_the_rest() -> Result<(), String> 
 
 #[test]
 fn rendered_registry_matches_real_inventory() -> Result<(), String> {
-    // A registry rendered from the real inventory (every enum language, its
+    // A registry rendered from the real inventory (every published enum language, its
     // feature, one cell each, a real spec id) must pass; removing one
     // language's cells must fail. Binds the pure check to real repo facts.
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let inv = read_inventory(&root)?;
     let spec = inv.spec_ids.iter().next().ok_or("no specs")?.clone();
-    let languages: Vec<Value> = inv
+    let published: BTreeSet<&String> = inv
         .enum_languages
         .iter()
+        .filter(|language| !super::UNPUBLISHED_IN_SCHEMA_0_1.contains(&language.as_str()))
+        .collect();
+    let languages: Vec<Value> = published
+        .iter()
         .map(|l| {
-            let dir = if l == "javascript" {
+            let dir = if l.as_str() == "javascript" {
                 "typescript"
             } else {
                 l.as_str()
@@ -271,8 +309,7 @@ fn rendered_registry_matches_real_inventory() -> Result<(), String> {
             json!({"language": l, "required_feature": format!("lang-{dir}")})
         })
         .collect();
-    let cells: Vec<Value> = inv
-        .enum_languages
+    let cells: Vec<Value> = published
         .iter()
         .map(|l| json!({"id": format!("{l}/x"), "language": l, "proof_refs": [spec]}))
         .collect();
@@ -331,7 +368,14 @@ fn minimal_and_individual_builds_require_exact_producer_presence() -> Result<(),
     ];
     assert_eq!(
         inv.lang_features,
-        set(&["lang-rust", "lang-typescript", "lang-python", "lang-perl"]),
+        // `lang-julia` has no 0.1 registry row, so no case below covers it.
+        set(&[
+            "lang-rust",
+            "lang-typescript",
+            "lang-python",
+            "lang-perl",
+            "lang-julia"
+        ]),
         "new language features need an explicit presence/absence control"
     );
     for (feature, compiled) in cases {

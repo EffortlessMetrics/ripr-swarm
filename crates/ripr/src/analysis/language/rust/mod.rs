@@ -1683,15 +1683,16 @@ impl PartialDiffBudgets {
 /// budget is clamped to the smallest, so a selected partition stays inside
 /// every language guard. A limit is read only for an enabled language, so an
 /// invalid override for a language the run does not analyze cannot fail it
-/// (Perl has no limit of its own and is judged by the Rust limit).
+/// (Perl and Julia have no limit of their own and are judged by the Rust limit).
 pub(crate) fn partial_diff_budgets(
     enabled_languages: &[LanguageId],
 ) -> Result<PartialDiffBudgets, String> {
     let enabled = |language| enabled_languages.contains(&language);
     let mut limits = Vec::new();
-    if enabled(LanguageId::Rust) || enabled(LanguageId::Perl) {
+    let rust_limited = [LanguageId::Rust, LanguageId::Perl, LanguageId::Julia];
+    if rust_limited.into_iter().any(enabled) {
         let limit = diff_changed_rust_line_limit()?;
-        for language in [LanguageId::Rust, LanguageId::Perl] {
+        for language in rust_limited {
             if enabled(language) {
                 limits.push(LanguageLineLimit {
                     language,
@@ -5455,6 +5456,7 @@ impl LanguageAdapter for RustAdapter {
                 LanguageId::JavaScript,
                 LanguageId::Python,
                 LanguageId::Perl,
+                LanguageId::Julia,
             ],
         )
         .map_err(|error| error.to_string())

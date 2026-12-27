@@ -777,7 +777,7 @@ fn agent_repair_rust_gap_id_parses_as_the_seam_repair_route() -> Result<(), Stri
 
 #[test]
 fn agent_repair_gap_id_is_exclusive_and_typescript_or_python_only() -> Result<(), String> {
-    let cases: [(Vec<&str>, &str); 8] = [
+    let cases: [(Vec<&str>, &str); 9] = [
         (
             vec![
                 "repair",
@@ -799,6 +799,16 @@ fn agent_repair_gap_id_is_exclusive_and_typescript_or_python_only() -> Result<()
                 "b",
             ],
             "covers Rust files only",
+        ),
+        (
+            vec![
+                "repair",
+                "--gap-id",
+                "gap:julia:src/Stats.jl:Stats.f:predicate:boundary:x>=0",
+                "--base",
+                "b",
+            ],
+            "so this Julia gap has no seam to start a repair from",
         ),
         (vec!["repair", "--gap-id", TS_GAP], "requires --base <ref>"),
         (

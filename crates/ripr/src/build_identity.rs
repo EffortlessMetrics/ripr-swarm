@@ -61,18 +61,23 @@ pub(crate) fn cache_identity() -> &'static str {
                 cfg!(feature = "lang-typescript"),
                 cfg!(feature = "lang-python"),
                 cfg!(feature = "lang-perl"),
+                cfg!(feature = "lang-julia"),
             ],
         )
     })
 }
 
-fn with_analysis_features(identity: String, [rust, typescript, python, perl]: [bool; 4]) -> String {
+fn with_analysis_features(
+    identity: String,
+    [rust, typescript, python, perl, julia]: [bool; 5],
+) -> String {
     format!(
-        "{identity}+languages:rust={},typescript={},python={},perl={}",
+        "{identity}+languages:rust={},typescript={},python={},perl={},julia={}",
         u8::from(rust),
         u8::from(typescript),
         u8::from(python),
         u8::from(perl),
+        u8::from(julia),
     )
 }
 

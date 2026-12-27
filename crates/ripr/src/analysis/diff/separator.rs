@@ -43,7 +43,9 @@ pub(crate) fn separator_only_lines(
     new_source: &str,
     language: LanguageId,
 ) -> BTreeSet<(usize, usize)> {
-    if language == LanguageId::Perl {
+    // Julia's `//` is rational division and its comments start with `#`; the
+    // reader below models neither, so it says nothing about a Julia list.
+    if matches!(language, LanguageId::Perl | LanguageId::Julia) {
         return BTreeSet::new();
     }
     let comma_ends = |text: &str| text.trim_end().ends_with(',');

@@ -24,6 +24,8 @@ pub(crate) mod adapter;
 #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
 mod first_test;
 mod id;
+#[cfg(feature = "lang-julia")]
+mod julia;
 #[cfg(feature = "lang-perl")]
 mod perl;
 #[cfg(feature = "lang-python")]
@@ -56,6 +58,8 @@ pub(crate) use adapter::{
 #[cfg(any(test, feature = "lang-python", feature = "lang-typescript"))]
 pub(crate) use adapter::{RepoCapFired, RepoFileAccounting, RepoLimitingStage};
 pub(crate) use id::LanguageId;
+#[cfg(feature = "lang-julia")]
+pub(crate) use julia::JuliaAdapter;
 #[cfg(all(test, feature = "lang-perl"))]
 pub(crate) use perl::{
     EXACT_RETURN_PACKET, only_finding, perl_direct_and_advisory_finding, perl_miss_matrix_findings,

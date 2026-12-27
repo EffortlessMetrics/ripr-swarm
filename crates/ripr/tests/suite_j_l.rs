@@ -14,6 +14,8 @@ mod json_artifact_encoding;
 mod json_artifact_encoding_commands;
 #[path = "json_compact_cli.rs"]
 mod json_compact_cli;
+#[path = "julia_preview.rs"]
+mod julia_preview;
 #[path = "kani_guard_transition_inputs.rs"]
 mod kani_guard_transition_inputs;
 #[path = "kani_proof_only_change.rs"]

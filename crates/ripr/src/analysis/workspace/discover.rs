@@ -721,6 +721,7 @@ pub(crate) fn has_inspectable_source_file(root: &Path) -> bool {
                         | LanguageId::JavaScript
                         | LanguageId::Python
                         | LanguageId::Perl
+                        | LanguageId::Julia
                 )
             })
             || (!in_vendored && unanalyzed_source_language(path).is_some())

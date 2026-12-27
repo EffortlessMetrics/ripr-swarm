@@ -491,7 +491,16 @@ jobs:
         id: perl-lib-tests
         if: ${{ matrix.shard == 1 && !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && (github.event_name != 'merge_group' || steps.rust-test-shard.outcome == 'success') && steps.queue-perl-current.outcome == 'success' }}
         timeout-minutes: 20
-        run: cargo test -p ripr --lib --locked --features lang-perl -- perl
+        run: cargo test -p ripr --lib --locked --features lang-perl,lang-julia -- perl
+
+      # The Julia adapter is behind the non-default `lang-julia` feature for the
+      # same reason. Both steps name the same feature set so this one reuses the
+      # library test build above.
+      - name: Julia adapter library tests (lang-julia)
+        id: julia-lib-tests
+        if: ${{ matrix.shard == 1 && !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && (github.event_name != 'merge_group' || steps.rust-test-shard.outcome == 'success') && steps.queue-perl-current.outcome == 'success' }}
+        timeout-minutes: 20
+        run: cargo test -p ripr --lib --locked --features lang-perl,lang-julia -- julia
 
       # #14263: the Rust-only library lint that rust-gates.yml runs itself when
       # it owns the tests. Shard 2 carries it here because the gates job is the

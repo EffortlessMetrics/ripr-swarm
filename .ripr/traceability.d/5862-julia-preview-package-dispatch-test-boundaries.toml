@@ -2,14 +2,18 @@
 id = "RIPR-SPEC-0405"
 name = "Julia preview package, dispatch, Test, numerical, array, and native boundaries"
 spec = "docs/specs/RIPR-SPEC-0405-julia-preview-package-dispatch-test-numerical-array-native-boundaries.md"
-tests = []
+tests = [
+  "crates/ripr/tests/julia_preview.rs",
+  "crates/ripr/src/analysis/language/julia/tests.rs",
+]
 fixtures = [
+  "fixtures/julia_preview",
   "fixtures/rust-verdict-corpus/spec-scopes/RIPR-SPEC-0405.toml",
   "fixtures/python-verdict-corpus/spec-scopes/RIPR-SPEC-0405.toml",
   "fixtures/typescript-verdict-corpus/spec-scopes/RIPR-SPEC-0405.toml",
   "fixtures/perl-verdict-corpus/spec-scopes/RIPR-SPEC-0405.toml",
 ]
-code = []
+code = ["crates/ripr/src/analysis/language/julia/mod.rs"]
 outputs = [
   "docs/specs/RIPR-SPEC-0405-julia-preview-package-dispatch-test-numerical-array-native-boundaries.md",
   "docs/spec-index.d/RIPR-SPEC-0405.md",

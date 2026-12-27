@@ -4115,7 +4115,7 @@ JSON fields:
   `<module>` as the owner segment.
 - `language` is the per-finding source language reported by the language
   adapter that produced it (see [RIPR-SPEC-0026](specs/RIPR-SPEC-0026-language-adapter-contract.md)).
-  Values are `rust`, `typescript`, `javascript`, `python`, or `perl`. Omitted
+  Values are `rust`, `typescript`, `javascript`, `python`, `perl`, or `julia`. Omitted
   when no adapter populated it. Rust findings always carry `language: "rust"`;
   preview adapters set the preview-language value when configured.
 - `language_status` is the per-finding adapter status. Values are `stable`
@@ -23369,7 +23369,7 @@ targeted-rerun receipt shape:
     "invalidation_status": "not_available",
     "input_fingerprint": {
       "schema_version": "1.254",
-      "analyzer_version": "0.11.0+0123456789abcdef0123456789abcdef01234567+languages:rust=1,typescript=1,python=1,perl=0",
+      "analyzer_version": "0.11.0+0123456789abcdef0123456789abcdef01234567+languages:rust=1,typescript=1,python=1,perl=0,julia=0",
       "workspace_root_hash": "…",
       "files_content_hash": "…",
       "cfg_features_hash": "…",
@@ -23459,7 +23459,7 @@ language features, not only the package version. Its source prefix is
 commit-less build has no source digest, `process:<pid>:<nanos>` replaces
 `src:<digest>` so persisted entries are not reused across processes.
 Every form ends with
-`+languages:rust=<bit>,typescript=<bit>,python=<bit>,perl=<bit>`, in that order,
+`+languages:rust=<bit>,typescript=<bit>,python=<bit>,perl=<bit>,julia=<bit>`, in that order,
 where each bit is exactly `0` or `1`. These are the analyzer's compiled Cargo
 features; `cfg_features_hash` separately identifies the analyzed workspace's
 feature configuration. Different source or language-feature identities report

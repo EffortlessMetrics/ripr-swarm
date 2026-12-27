@@ -164,6 +164,17 @@ pub struct CapabilityCell {
     pub proof_refs: &'static [&'static str],
 }
 
+/// Whether the published 0.1 capability contract carries `language`.
+///
+/// `schemas/ripr/capabilities.schema.json` closes its language enum over the
+/// five languages 0.1 was published with, so a Julia row would make every 0.1
+/// consumer reject the document. Julia is therefore left out of the rows and
+/// the cells; a versioned capabilities successor owns adding it. Its absence
+/// here is not a support claim either way.
+pub const fn in_published_registry(language: LanguageId) -> bool {
+    !matches!(language, LanguageId::Julia)
+}
+
 /// Claims every cell refuses, regardless of state.
 pub const COMMON_NON_CLAIMS: &[&str] = &[
     "static evidence only: no runtime mutation outcome and no sufficiency claim",
@@ -485,7 +496,10 @@ pub fn capability_violations(cells: &[CapabilityCell]) -> Vec<String> {
             ));
         }
     }
-    for language in LanguageId::ALL {
+    for language in LanguageId::ALL
+        .into_iter()
+        .filter(|language| in_published_registry(*language))
+    {
         if !cells.iter().any(|cell| cell.language == language) {
             violations.push(format!(
                 "routed language `{}` has no capability cell",

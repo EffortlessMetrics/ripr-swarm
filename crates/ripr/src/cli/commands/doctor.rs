@@ -1709,14 +1709,16 @@ fn enable_before_first_command_line(
 /// Language-to-status mapping used by the doctor first-run diagnosis.
 ///
 /// Only Rust is `Stable`. All preview surfaces (TypeScript, JavaScript,
-/// Python, Perl) carry `Preview` per `LanguageStatus::as_str()` and
+/// Python, Perl, Julia) carry `Preview` per `LanguageStatus::as_str()` and
 /// RIPR-SPEC-0026.
 fn language_status(id: LanguageId) -> LanguageStatus {
     match id {
         LanguageId::Rust => LanguageStatus::Stable,
-        LanguageId::TypeScript | LanguageId::JavaScript | LanguageId::Python | LanguageId::Perl => {
-            LanguageStatus::Preview
-        }
+        LanguageId::TypeScript
+        | LanguageId::JavaScript
+        | LanguageId::Python
+        | LanguageId::Perl
+        | LanguageId::Julia => LanguageStatus::Preview,
     }
 }
 
@@ -2571,6 +2573,17 @@ fn detect_test_surfaces(
                         format!("{lang}: test framework not detected"),
                     )),
                 }
+            }
+            LanguageId::Julia => {
+                let framework = root.join("test/runtests.jl").is_file().then_some("Test");
+                surfaces.push(surface(
+                    "julia",
+                    framework,
+                    match framework {
+                        Some(name) => format!("julia: {name} (test/runtests.jl)"),
+                        None => "julia: test/runtests.jl not found".to_string(),
+                    },
+                ));
             }
             LanguageId::Perl => {
                 // Phase D PR 2 (#1408): upgraded Perl doctor diagnostics.

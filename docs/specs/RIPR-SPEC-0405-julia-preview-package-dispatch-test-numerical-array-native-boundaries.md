@@ -35,8 +35,8 @@ Policy impact:
 - Register `.ripr/traceability.d/` behavior `RIPR-SPEC-0405`.
 - Register `fixtures/*/verdict-corpus/spec-scopes/RIPR-SPEC-0405.toml` as out of
   scope for runtime mutant corpora until Julia judged corpora land.
-- No adapter, parser, routing, feature gate, or `LanguageId` registration is
-  introduced by this document alone.
+- The first diff-mode slice adds `LanguageId::Julia`, the non-default
+  `lang-julia` feature and the parser chosen by ADR 0030.
 
 ## Problem
 
@@ -322,9 +322,62 @@ Scientific or numerical package corpora (#5560) are judged separately from
 general Julia fixtures when promotion work lands; this spec requires separate
 capability reporting by analysis mode but does not define corpus files here.
 
+## First slice: diff mode
+
+This section governs what the shipped adapter does. The sections above remain
+the target.
+
+In scope: added and replaced lines in `src/` and `ext/`; methods in long and
+assignment form; comparison boundaries (`<`, `<=`, `>`, `>=` and chains) and
+changed values; `Test` assertions in `test/`. Out of scope, each disclosed as a
+typed limitation: repository mode, signature edits, deleted lines, changes
+outside a function, native and GPU code.
+
+**Reading tests.** The adapter follows test source from `test/runtests.jl`
+through literal `include`s, nested `@testset`s, loops over literal collections,
+local variables, test helper functions and functions held in variables, and from
+a test call into the package methods it selects. It evaluates only literals,
+known conversions, arithmetic and comparisons. Reading is bounded in depth, loop
+length and steps. Whatever it cannot read is unknown.
+
+**Dispatch.** A call selects a method only if no other method in the package
+could be chosen instead. A call may be attributed to the sole package method
+that could apply when the function belongs to the package. Any other call is
+`julia_dispatch_set_unresolved` for each method it might select.
+
+**Boundary law.** A missing equal case (`lhs == rhs`) is claimed only when at
+least one test call certainly reaches the comparison, every call that might
+reach it has known and unequal operands, and no direct call or mention of the
+method is unread. Otherwise the finding is an unknown. It may still show the
+unread place and a call that would reach the boundary. If the equal case gives
+the same result either way, no gap is claimed.
+
+**Indirect routes.** Another package function may lead to the method through a
+call the adapter did not resolve. That does not withdraw the claim about direct
+calls. The finding must carry it as `julia_indirect_route_unread`.
+
+**Suggested call.** `suggested_assertion` holds a call the adapter has read and
+found to land on the boundary, with `<expected value>` left open. The adapter
+must not compute the expected value from the changed code.
+
+**`@testitem`** is on the closed inspect list. A test item is a registered test
+with `using Test` and `using <Package>` in scope.
+
+**Default `≈`** counts as a value check for these assertions; an explicit
+`atol` or `rtol` of 0.05 or more, or one that cannot be read, does not.
+
+**Output mapping.** The spec's `assertion_kind` values are not in the shared
+schema. They map to `oracle_kind` and `oracle_strength`, and the plain meaning
+follows the assertion text. Julia limit tokens appear in `julia_static_limit`
+evidence lines next to the shared `static_limit_kind`. `@test_broken` and
+`@test_skip` earn nothing.
+
+The `ripr capabilities` 0.1 document keeps its published five languages. A
+successor version owns the Julia row.
+
 ## Required Evidence
 
-This spec slice is documentation-only. Satisfaction requires:
+The original contract slice was documentation-only. Its satisfaction requires:
 
 - this document with positive and negative acceptance examples for each contract
   family named in **Behavior** (wire/project, owners, probes, Test activation,
@@ -348,7 +401,7 @@ are keyed for future Julia judged corpora as `RIPR-SPEC-0405#<slug>`.
 - No claim that static evidence proves numerical or scientific correctness.
 - No universal macro expansion, dispatch resolution, or generated-function
   evaluation.
-- No parser dependency selection, adapter implementation, generated tests, or edits.
+- No generated tests or edits.
 - No support-tier promotion, release, publication, gate, badge, baseline, or
   RIPR Zero authority.
 - No Julia-only JSON schema fork or parallel activation/oracle enums in output.

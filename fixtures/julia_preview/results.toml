@@ -1,0 +1,106 @@
+julia = "1.12.2"
+
+[[result]]
+added_test_on_edit = "fail"
+added_test_on_original = "pass"
+id = "bigint_method_boundary"
+package = "SmallNumerics"
+prepare_seconds = 1.5
+ripr = "weakly_exposed"
+ripr_after_added_test = "exposed"
+ripr_seconds = 0.2
+suite_on_edit = "pass"
+suite_seconds = 3.5
+[[result]]
+id = "generic_method_boundary_asserted"
+package = "SmallNumerics"
+ripr = "exposed"
+ripr_seconds = 0.15
+suite_on_edit = "fail"
+suite_seconds = 6.5
+[[result]]
+added_test_on_edit = "fail"
+added_test_on_original = "pass"
+id = "domain_edge_type_checks_only"
+package = "SmallNumerics"
+ripr = "weakly_exposed"
+ripr_after_added_test = "exposed"
+ripr_seconds = 0.2
+suite_on_edit = "pass"
+suite_seconds = 4.1
+[[result]]
+added_test_on_edit = "fail"
+added_test_on_original = "pass"
+id = "array_value_shape_checks_only"
+package = "SmallNumerics"
+ripr = "weakly_exposed"
+ripr_after_added_test = "exposed"
+ripr_seconds = 0.19
+suite_on_edit = "pass"
+suite_seconds = 3.9
+[[result]]
+id = "chain_boundary_asserted"
+package = "SmallNumerics"
+ripr = "exposed"
+ripr_seconds = 0.1
+suite_on_edit = "fail"
+suite_seconds = 7.8
+[[result]]
+added_test_on_edit = "fail"
+added_test_on_original = "pass"
+id = "generated_method_unknown"
+package = "SmallNumerics"
+ripr = "static_unknown"
+ripr_after_added_test = "static_unknown"
+ripr_seconds = 0.19
+suite_on_edit = "pass"
+suite_seconds = 4.4
+[[result]]
+added_test_on_edit = "fail"
+added_test_on_original = "pass"
+id = "combinatorics_factorial_generic"
+package = "Combinatorics"
+prepare_seconds = 2.1
+ripr = "weakly_exposed"
+ripr_after_added_test = "exposed"
+ripr_seconds = 0.74
+suite_on_edit = "pass"
+suite_seconds = 23.1
+[[result]]
+added_test_on_edit = "fail"
+added_test_on_original = "pass"
+id = "combinatorics_factorial_bigint"
+package = "Combinatorics"
+ripr = "weakly_exposed"
+ripr_after_added_test = "exposed"
+ripr_seconds = 0.71
+suite_on_edit = "pass"
+suite_seconds = 22.4
+[[result]]
+id = "combinatorics_stirlings2_asserted"
+package = "Combinatorics"
+ripr = "exposed"
+ripr_seconds = 0.4
+suite_on_edit = "fail"
+suite_seconds = 10.5
+[[result]]
+added_test_on_edit = "fail"
+added_test_on_original = "pass"
+id = "nanmath_log1p_domain_edge"
+package = "NaNMath"
+prepare_seconds = 7.4
+ripr = "infection_unknown"
+ripr_after_added_test = "exposed"
+ripr_seconds = 0.23
+suite_on_edit = "pass"
+suite_seconds = 34.3
+[[result]]
+added_test_on_edit = "fail"
+added_test_on_original = "pass"
+id = "nanmath_generated_domain_edge"
+package = "NaNMath"
+ripr = "static_unknown"
+ripr_after_added_test = "static_unknown"
+ripr_seconds = 0.24
+suite_on_edit = "pass"
+suite_seconds = 34.2

@@ -65,3 +65,20 @@ fn other_languages_keep_their_order() {
         0
     );
 }
+
+#[cfg(feature = "lang-julia")]
+#[test]
+fn julia_test_paths_sort_after_production() {
+    for (path, tier) in [
+        ("src/Stats.jl", 0),
+        ("src/testing.jl", 0),
+        ("test/runtests.jl", 1),
+        ("lib/Sub/test/moments.jl", 1),
+    ] {
+        assert_eq!(
+            partial_selection_test_tier(Path::new(path), LanguageId::Julia),
+            tier,
+            "{path}"
+        );
+    }
+}

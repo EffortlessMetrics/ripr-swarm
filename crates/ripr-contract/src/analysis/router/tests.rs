@@ -89,3 +89,18 @@ fn route_ignores_unknown_or_extensionless_paths() {
     assert_eq!(route(Path::new("README.md")), None);
     assert_eq!(route(Path::new("Makefile")), None);
 }
+
+/// A `.jl` file is routed only when its adapter is compiled in; otherwise it
+/// stays named as unanalyzed source, never silently dropped.
+#[test]
+fn julia_is_routed_or_named_unanalyzed_by_build_feature() {
+    let path = Path::new("src/Stats.jl");
+    if cfg!(feature = "lang-julia") {
+        assert_eq!(route(path), Some(LanguageId::Julia));
+        assert_eq!(unanalyzed_source_language(path), None);
+    } else {
+        assert_eq!(route(path), None);
+        assert_eq!(unanalyzed_source_language(path), Some("Julia"));
+    }
+    assert_eq!(route(Path::new("Project.toml")), None);
+}
