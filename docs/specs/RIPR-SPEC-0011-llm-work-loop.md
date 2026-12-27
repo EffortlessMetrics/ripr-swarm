@@ -992,7 +992,9 @@ stored refusal stays until an indexed file or the configuration changes.
 Known limits, where a caller is still not seen: a file outside the workspace
 root (an out-of-tree `#[path]` or a link that leaves the repository), a
 mounted file whose name does not end in `.rs`, a non-`.rs` `include!`
-fragment, a gitignored file with an ordinary name, an ordinary-named file
+fragment, a documentation file that a skipped source includes
+(`#![doc = include_str!("d.md")]`, whose code fence can call the function),
+a gitignored file with an ordinary name, an ordinary-named file
 that a `#[path]` mounts from a root-level ignored directory
 (`#[path = "../fixtures/h.rs"]`), a workspace member below
 a root-level ignored directory, a source below a directory that holds a
