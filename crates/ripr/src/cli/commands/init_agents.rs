@@ -100,9 +100,19 @@ impl AgentLanguages {
     /// Detect from the file markers `ripr check` uses, keeping the preview
     /// languages `enabled` (the effective `[languages].enabled`) turns on.
     /// Nothing covered means Rust, the primary language.
+    ///
+    /// The marker scan is shallow. When it finds no Rust and `enabled` does
+    /// not name `rust`, the enabled preview languages count as found too, so a
+    /// repository `ripr init` enabled from its deeper source (#20301) is not
+    /// given the Rust instructions. This trusts the written config: every
+    /// enabled preview language is added, with no check that its source exists.
     pub(super) fn detect(root: &Path, enabled: &[LanguageId]) -> Self {
         let outcome = crate::config::language_detection::detect_languages_with_outcome(root);
-        let mut languages = Self::from_languages(&outcome.languages, enabled);
+        let mut found = outcome.languages;
+        if !found.contains(&LanguageId::Rust) && !enabled.contains(&LanguageId::Rust) {
+            found.extend_from_slice(enabled);
+        }
+        let mut languages = Self::from_languages(&found, enabled);
         // A partial walk cannot prove a language absent (#16387): keep the
         // block's language choice, but disclose the incomplete scan instead
         // of silently writing instructions for the wrong language set.

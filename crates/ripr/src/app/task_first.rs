@@ -507,11 +507,32 @@ fn route_not_ready_reason(
     } else {
         format!("{label} (missing evidence: {missing})")
     };
+    // An unconfirmed activation stage is named above, but it says what ripr
+    // could not confirm, not what a test must add. It takes no part in the
+    // choice of a manual route below, which answers the other items (#12257).
+    let actionable = missing_evidence
+        .iter()
+        .filter(|item| {
+            item.as_str() != crate::analysis::repair_route::UNCONFIRMED_ACTIVATION_EVIDENCE
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    let missing_evidence = actionable.as_slice();
     // A file with no test module blocks the producer's own new-test proposal,
     // but `ripr agent stub` adds one, so the target facts do not keep the
     // manual routes below from applying: only the discriminator fact does.
     let routable = stub_routable_missing_evidence(entry, missing_evidence);
-    let adds_module = routable.is_some();
+    let stub_adds_home = routable.is_some();
+    // The note names a fact only the no-module blocker establishes (#15279).
+    let adds_module = stub_adds_home
+        && entry
+            .evidence
+            .new_test_target
+            .as_ref()
+            .is_some_and(|admission| {
+                admission.blocker
+                    == Some(crate::analysis::new_test_target::NewTestProposalBlocker::NoTestModule)
+            });
     let missing_evidence = routable.as_deref().unwrap_or(missing_evidence);
     // The skeleton's call to the owner is the missing test input when no test
     // calls the owner at all, so that gap does not keep the stub route back.
@@ -519,7 +540,7 @@ fn route_not_ready_reason(
     // Nothing else missing once the module blocker or the owner-call gap is
     // routed means only the test home or the call is absent, and the stub
     // supplies it (#11466, #11895).
-    let stub_supplies_rest = adds_module || without_owner_gap.is_some();
+    let stub_supplies_rest = stub_adds_home || without_owner_gap.is_some();
     let missing_evidence = without_owner_gap.as_deref().unwrap_or(missing_evidence);
     // #10622: a Rust predicate boundary whose only missing fact
     // is the boundary discriminator has a concrete manual route —
@@ -785,7 +806,15 @@ fn stub_routable_missing_evidence(
 ) -> Option<Vec<String>> {
     use crate::analysis::new_test_target::NewTestProposalBlocker;
     let admission = entry.evidence.new_test_target.as_ref()?;
-    if admission.blocker != Some(NewTestProposalBlocker::NoTestModule) {
+    // #15279: a package with no `tests/` layout is the same dead end from the
+    // other side. The proposal looked for an integration file because the
+    // owner file has no inline module, and the stub adds that module.
+    if !matches!(
+        admission.blocker,
+        Some(
+            NewTestProposalBlocker::NoTestModule | NewTestProposalBlocker::MissingIntegrationLayout
+        )
+    ) {
         return None;
     }
     let blocked = admission.missing_reason()?;
@@ -1547,7 +1576,11 @@ pub(crate) fn resolve_repair_start_with_progress(
                                 None,
                                 format!("{}: {CHECK_NOTICED_REASON}", seam_label(entry)),
                             ))
-                        } else if super::gap_bound_repair::finding_is_static_limited(finding) {
+                        } else if super::gap_bound_repair::finding_is_static_limited(finding)
+                            && !super::repair_card_handoff::workspace_reads_uncalled_value(
+                                finding, entry,
+                            )
+                        {
                             // #15926: check's top gap (the finding its human
                             // triage selects), when it is a changed candidate
                             // check closes, leads the open rows so the cap
@@ -2836,6 +2869,31 @@ pub(crate) fn count_gripped_seams_check_reads_open(
     )
 }
 
+/// How many seams pilot withholds on the change (`withheld_on_change`) the
+/// default `ripr check` reads as a gap (#16230): a finding on that seam that
+/// is neither `exposed` nor unreached or limited. Check's Start here can then
+/// name a spot pilot's ranking never lists. `findings` is the one check run
+/// the caller already made for the change.
+pub(crate) fn count_withheld_seams_check_reads_as_gap(
+    classified: &[crate::analysis::ClassifiedSeam],
+    withheld_on_change: impl Fn(&crate::analysis::ClassifiedSeam) -> bool,
+    findings: &[crate::domain::Finding],
+) -> usize {
+    classified
+        .iter()
+        .filter(|entry| withheld_on_change(entry))
+        .filter(|entry| {
+            findings.iter().any(|finding| {
+                finding.class != crate::domain::ExposureClass::Exposed
+                    && !super::gap_bound_repair::finding_reads_unreached_or_limited(finding)
+                    && super::repair_card_handoff::finding_names_seam_by_location(
+                        finding, entry, classified,
+                    )
+            })
+        })
+        .count()
+}
+
 /// An exact seam start still needs the same no-path veto as the editor and
 /// MCP when the current change binds an unreached finding to it.
 pub(crate) fn changed_seam_no_path_start_refusal(
@@ -3859,11 +3917,14 @@ pub(crate) fn selected_gap_bound_route(
 /// (`seams_a_finding_join_reads`, #18343), with test-grip evidence from
 /// the finding's own related-test files
 /// ([`classify_seams_in_file_with_shared_index_where`](crate::analysis::classify_seams_in_file_with_shared_index_where)).
-/// A fresh workspace inventory — full or diff-scoped — is never built
-/// here: on a large workspace either one builds a workspace-wide index
-/// and evidence context, and the full inventory additionally classified
-/// every seam in the repo, spinning human `ripr check` indefinitely
-/// (#8320). Scoping to the finding's file is sound for the binding
+/// A fresh workspace inventory — full or diff-scoped — is not built to
+/// find a route: on a large workspace either one builds a workspace-wide
+/// index and evidence context, and the full inventory additionally
+/// classified every seam in the repo, spinning human `ripr check`
+/// indefinitely (#8320). The one exception (#20755) is a changed return
+/// value of a function nothing calls that is about to be offered a start:
+/// that one seam is read over the workspace index, inside the time budget
+/// of the lookup. Scoping to the finding's file is sound for the binding
 /// because both binding branches require the seam's file to equal the
 /// finding's gap file, so no seam outside that file could claim this
 /// finding. Fail-closed throughout: a seam-limit-truncated candidate
@@ -4105,6 +4166,7 @@ fn repair_route_lookup(
             &gap_file,
             &evidence_files,
             seam_index,
+            finding.is_unreferenced_no_static_path(),
             &|seams| {
                 super::repair_card_handoff::seams_a_finding_join_reads(gap, &output.findings, seams)
             },
@@ -4163,6 +4225,39 @@ fn repair_route_lookup(
     if bound.next().is_some() {
         return CheckRepairRoute::Refused(RepairRouteRefusal::SeveralBindingSeams);
     }
+    // #20755: the value start for a function nothing calls rests on what no
+    // test in the workspace does, and the bounded index above read only the
+    // finding's file and its listed tests. A test it did not read can still
+    // leave the spot undecided for `ripr repair`, which reads the whole
+    // workspace, so read this one spot the same way before offering that
+    // start. Every other start keeps the bounded lookup alone.
+    let workspace_entry;
+    let entry = if entry.evidence.owner_is_uncalled_value()
+        && repair_refusal(entry, policy, RefusalRoot::named(root)).is_none()
+    {
+        let seam_id = entry.seam.id().as_str();
+        let scoped = crate::analysis::inventory_diff_scoped_seam_at_with_config(
+            root,
+            &config,
+            std::slice::from_ref(&gap_file),
+            seam_id,
+        )
+        .and_then(|scoped| {
+            scoped.require_complete_evidence("repair start")?;
+            Ok(scoped.classified)
+        });
+        let Some(found) = scoped.ok().and_then(|classified| {
+            classified
+                .into_iter()
+                .find(|found| found.seam.id().as_str() == seam_id)
+        }) else {
+            return CheckRepairRoute::Refused(RepairRouteRefusal::ClassificationFailed);
+        };
+        workspace_entry = found;
+        &workspace_entry
+    } else {
+        entry
+    };
     if let Some((kind, reason)) = repair_refusal(entry, policy, RefusalRoot::named(root)) {
         // #12867: a static-limited finding never offered a start, so the new
         // no-card refusal adds nothing to its screen (its limitation
@@ -5483,7 +5578,8 @@ pub(crate) fn select_continue_attempt(
             }
             RepairAttemptInventoryEntry::Invalid { directory, error } => {
                 return Err(format!(
-                    "continue selection refused: attempt row `{directory}` is invalid: {error}"
+                    "continue selection refused: attempt row `{directory}` is invalid: {error}; remove `{}/{directory}` to discard that attempt, then rerun `ripr continue`",
+                    crate::app::repair_attempt::REPAIR_ATTEMPT_DIRECTORY
                 ));
             }
         }

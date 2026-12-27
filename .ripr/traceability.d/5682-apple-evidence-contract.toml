@@ -1,4 +1,4 @@
-# Spec-only contract for #5682 / RIPR-SPEC-0395. Implementation tests land in #5684–#5694.
+# Spec-only contract for #5682 / RIPR-SPEC-0395. Implementation tests land in #5828–#5837.
 [[behavior]]
 id = "RIPR-SPEC-0395"
 name = "Apple shared project facts and separate Swift and Objective-C evidence contracts"

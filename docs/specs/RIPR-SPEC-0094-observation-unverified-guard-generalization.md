@@ -1016,6 +1016,40 @@ Fail-open spellings such as `let z = 0; over(10) * z`,
 `over(10) * (-0i32)`, `over(10) * (1u32 - 1)` and `over(10) * 0.0` keep
 their existing reading.
 
+Async wrappers are containers (#20329). A one-argument call of `spawn`,
+`spawn_local` or `spawn_blocking` (any path: `tokio::spawn`,
+`tokio::task::spawn`, `tokio_test::task::spawn`), of `join_all` or
+`try_join_all`, or of `iter` or `once` behind a `stream` or `tokio_stream`
+path segment hands back a container around its argument's output, not the
+output: a join handle that is a `Result` once awaited, a `Vec` of outputs, a
+stream. So do the zero-argument future methods `now_or_never` and
+`catch_unwind` on the call itself. Such a result is read like `Some(..)`:
+compared whole it carries the value, `unwrap` / `expect` and the payload
+macros take the value out, `collect` and `poll` keep it, and a shape-only
+read is `Masked`:
+
+```rust
+assert_eq!(tokio::spawn(over(10)).await.is_ok(), true);    // joined, whatever it returned
+assert_eq!(handle.is_finished(), true);                    // `let handle = tokio::spawn(over(10));`
+assert_eq!(join_all([over(10)]).await.len(), 1);           // one output, whatever it is
+assert_eq!(stream::once(over(10)).count().await, 1);
+assert_eq!(over(10).now_or_never().is_some(), true);       // ready, whatever it returned
+```
+
+The names are matched by spelling and withhold only: a test's own
+one-argument `spawn` helper reads as a container too. Known limits: `.ok()`
+is not a payload-keeping method, so
+`assert_eq!(tokio::spawn(over(10)).await.ok(), Some(true))` reads
+`weakly_exposed`; a bare `iter(..)` or `once(..)`, a two-argument wrapper
+such as `timeout(d, over(10))` (already `Masked` as a multi-argument call)
+and a future combinator whose closure ignores the output
+(`over(10).map(|_| 7)`) keep their existing readings. Proof:
+`crates/ripr/tests/predicate_async_wrapper_masked.rs` through
+`check_workspace`, the unit tests beside the reader, and
+`fixtures/rust_predicate_async_wrapper_masked_spawn_is_ok`,
+`fixtures/rust_predicate_async_wrapper_masked_stream_count` and the control
+`fixtures/rust_predicate_async_wrapper_observed_spawn_unwrap`.
+
 Everything else that names the call is `Masked`, including either side of
 `||`, a branch or arm body, a closure, an argument of a call with two or more
 arguments, a method argument, and any other macro. The rule is fail-closed

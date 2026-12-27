@@ -438,6 +438,52 @@ fn a_drop_the_test_cannot_be_shown_to_run_relates_nothing() -> Result<(), String
 }
 
 #[test]
+fn a_function_whose_name_only_starts_with_drop_shadows_nothing() -> Result<(), String> {
+    const BODY: &str = "let counter = Rc::new(Cell::new(0));\n        let g = Guard(counter.clone());\n        drop(g);\n        assert_eq!(counter.get(), 1);";
+    let helper = Case {
+        label: "helper_named_drop_prefix",
+        extra_items: "\npub fn drop_count() {}\n",
+        test_body: BODY,
+        ..DROP
+    };
+    check_all(&[helper], &["syntax_under_test"])?;
+    let test_name = Case {
+        label: "test_named_drop_prefix",
+        extra_items: "
+#[cfg(test)]
+mod named {
+    use super::*;
+
+    #[test]
+    fn drop_releases_lock() {
+        let counter = Rc::new(Cell::new(0));
+        let g = Guard(counter.clone());
+        drop(g);
+        assert_eq!(counter.get(), 1);
+    }
+}
+",
+        test_body: BODY,
+        ..DROP
+    };
+    check_all(&[test_name], &["drop_releases_lock", "syntax_under_test"])?;
+    // A free `fn drop` in the file is what a bare `drop(..)` calls.
+    let shadowing = Case {
+        label: "free_fn_named_drop",
+        extra_items: "\npub fn drop(held: Guard) {\n    std::mem::forget(held.0);\n}\n",
+        test_body: BODY,
+        ..DROP
+    };
+    let shadowing_generic = Case {
+        label: "free_generic_fn_named_drop",
+        extra_items: "\npub fn drop<T>(_held: T) {}\n",
+        test_body: BODY,
+        ..DROP
+    };
+    check_all(&[shadowing, shadowing_generic], &[])
+}
+
+#[test]
 fn a_drop_the_test_may_rebind_or_not_run_relates_nothing() -> Result<(), String> {
     let cases = [
         // A local closure named `drop` can hold the guard past the assertion.

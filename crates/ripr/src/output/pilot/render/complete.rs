@@ -25,6 +25,7 @@ use crate::output::pilot::types::PilotPythonFirstUseStatus;
 use crate::output::pilot::{
     ChangeSeams, PILOT_SUMMARY_SCHEMA_VERSION, PilotCurrentChange, PilotLanguageRoute,
     PilotLanguageRoutes, PilotPythonFirstUse, PilotSummaryContext, RUST_EXCLUDED_GUIDANCE,
+    RustNotAnalyzed,
 };
 use crate::output::python_repair_card::PythonRepairCard;
 
@@ -93,7 +94,9 @@ fn scope_is_incomplete(context: PilotSummaryContext<'_>) -> bool {
 fn actionable_total_is_lower_bound(context: PilotSummaryContext<'_>) -> bool {
     context.seam_limit.is_some()
         || !declined_rust_files(context).is_empty()
+        || !unparsed_rust_files(context).is_empty()
         || scope_is_incomplete(context)
+        || nothing_analyzed(context)
 }
 
 /// `pilot-summary.json` with no repair-start observation: a top seam's
@@ -166,6 +169,10 @@ fn render_pilot_summary_json_with_start(
         .filter(|change| !change.scope_limitations().is_empty())
     {
         push_analysis_scope_json(&mut out, context.root, change);
+    } else if let Some(not_analyzed) = rust_not_analyzed(context)
+        && nothing_analyzed(context)
+    {
+        push_nothing_analyzed_scope_json(&mut out, context.root, not_analyzed);
     }
     out.push_str(&format!(
         "  \"root\": \"{}\",\n",
@@ -278,6 +285,7 @@ fn render_pilot_summary_json_with_start(
         out.push_str("\n  ],\n");
     }
     push_declined_rust_files_json(&mut out, declined_rust_files(context));
+    push_unparsed_rust_files_json(&mut out, unparsed_rust_files(context));
     out.push_str(&format!(
         "  \"withheld_static_limitations_total\": {},\n",
         withheld_static_limitations(classified)
@@ -322,7 +330,8 @@ fn render_pilot_summary_json_with_start(
     let loop_withheld = unanalyzed_only(context).is_some()
         || rust_excluded(context).is_some()
         || withheld_only
-        || scope_is_incomplete(context);
+        || scope_is_incomplete(context)
+        || nothing_analyzed(context);
     if loop_withheld {
         out.push_str("    \"after_snapshot_command\": null,\n");
         out.push_str("    \"outcome_command\": null,\n");
@@ -893,6 +902,8 @@ fn render_pilot_summary_md_with_target(
         out.push_str("- Rust scan: not run (Rust is not enabled)\n");
     } else if no_rust_source(context) && unreadable_skips(context) == 0 {
         out.push_str("- Rust scan: not run (no Rust code found)\n");
+    } else if rust_unanalyzed(context) {
+        out.push_str("- Rust scan: no code analyzed\n");
     } else if let Some(limit) = context.seam_limit {
         // #5371: name how the analyzed slice was chosen. The pilot budget
         // keeps the inventory's path-order prefix plus the seams the current
@@ -911,7 +922,7 @@ fn render_pilot_summary_md_with_target(
             limit.analyzed, limit.total
         ));
     }
-    if rust_excluded(context).is_none() && !no_rust_source(context) {
+    if rust_excluded(context).is_none() && !no_rust_source(context) && !rust_unanalyzed(context) {
         if actionable_total_is_lower_bound(context) {
             out.push_str(&format!(
                 "- Actionable seams{actionable_scope}: at least {}, showing up to {}\n",
@@ -963,6 +974,11 @@ fn render_pilot_summary_md_with_target(
                 out.push_str(
                     "Pilot found no Rust code to scan. This is not a clean result for the languages listed under Languages Outside The Rust Seam Scan.\n\n",
                 );
+            } else if let Some(not_analyzed) = rust_not_analyzed(context) {
+                out.push_str(&format!(
+                    "No Rust code was analyzed: {}. This is not a clean result for the languages listed under Languages Outside The Rust Seam Scan.\n\n",
+                    not_analyzed.markdown_reason()
+                ));
             } else {
                 out.push_str(
                     "Pilot ranks Rust seams and found none in this repository. This is not a clean result for the languages listed under Languages Outside The Rust Seam Scan.\n\n",
@@ -973,6 +989,11 @@ fn render_pilot_summary_md_with_target(
                 out.push_str(
                     "Pilot found no Rust code to scan. This is not a clean result for the languages listed under Languages Outside The Rust Seam Scan.\n\n",
                 );
+            } else if let Some(not_analyzed) = rust_not_analyzed(context) {
+                out.push_str(&format!(
+                    "No Rust code was analyzed: {}. This is not a clean result for the languages listed under Languages Outside The Rust Seam Scan.\n\n",
+                    not_analyzed.markdown_reason()
+                ));
             } else {
                 out.push_str(
                     "Pilot ranks Rust seams and found none in this repository. This is not a clean result for the languages listed under Languages Outside The Rust Seam Scan.\n\n",
@@ -985,6 +1006,10 @@ fn render_pilot_summary_md_with_target(
             ));
         } else if unreadable_skips(context) > 0 {
             out.push_str(&format!("None ranked: {UNREADABLE_RANKING_WITHHELD}\n\n"));
+        } else if let Some(not_analyzed) = rust_not_analyzed(context)
+            && nothing_analyzed(context)
+        {
+            out.push_str(&format!("None: {}\n\n", not_analyzed.markdown_verdict()));
         } else if withheld > 0 {
             out.push_str(&format!(
                 "None ranked: {} {WITHHELD_ONLY_VERDICT} Inspect them in `{}`.\n\n",
@@ -1083,6 +1108,7 @@ fn render_pilot_summary_md_with_target(
         push_python_first_use_md(&mut out, first_use);
     }
     push_declined_rust_files_md(&mut out, declined_rust_files(context));
+    push_unparsed_rust_files_md(&mut out, unparsed_rust_files(context));
     if let Some(excluded) = rust_excluded(context) {
         push_rust_exclusion_md(&mut out, excluded);
     }
@@ -1224,6 +1250,10 @@ fn render_pilot_summary_md_with_target(
                 "Analyze the changed code in the languages outside the Rust seam scan with the diff-first check:\n\n",
             );
             commands
+        }
+        (None, None) if nothing_analyzed(context) => {
+            push_not_analyzed_next(&mut out, context);
+            return out;
         }
         (None, None) if unanalyzed_only(context).is_some() => {
             out.push_str(NO_ANALYZED_LANGUAGE_COMMAND);
@@ -1618,7 +1648,12 @@ fn render_pilot_terminal_unescaped(
             "  analyze the {} diff: {command}\n",
             route.language.display_name(),
         ));
-        if !no_rust_source(context) {
+        if let Some(not_analyzed) = rust_not_analyzed(context) {
+            out.push_str(&format!(
+                "  {}; see the other languages below\n",
+                not_analyzed.reason()
+            ));
+        } else if !no_rust_source(context) {
             out.push_str(
                 "  (pilot found no gaps in the Rust code it checked; see the other languages below)\n",
             );
@@ -1631,6 +1666,11 @@ fn render_pilot_terminal_unescaped(
             out.push_str(
                 "  none: pilot found no Rust code to scan; see the other languages below\n\n",
             );
+        } else if let Some(not_analyzed) = rust_not_analyzed(context) {
+            out.push_str(&format!(
+                "  none: {}; see the other languages below\n\n",
+                not_analyzed.reason()
+            ));
         } else {
             out.push_str(
                 "  none: pilot found no gaps in the Rust code it checked; see the other languages below\n\n",
@@ -1647,6 +1687,12 @@ fn render_pilot_terminal_unescaped(
     } else if unreadable_skips(context) > 0 {
         out.push_str("Top recommendation:\n");
         out.push_str(&format!("  none ranked: {UNREADABLE_RANKING_WITHHELD}\n\n"));
+        false
+    } else if let Some(not_analyzed) = rust_not_analyzed(context)
+        && nothing_analyzed(context)
+    {
+        out.push_str("Top recommendation:\n");
+        out.push_str(&format!("  none: {}\n\n", not_analyzed.verdict()));
         false
     } else if withheld > 0 {
         out.push_str("Top recommendation:\n");
@@ -1672,6 +1718,7 @@ fn render_pilot_terminal_unescaped(
         push_python_first_use_terminal(&mut out, first_use);
     }
     push_declined_rust_files_terminal(&mut out, declined_rust_files(context));
+    push_unparsed_rust_files_terminal(&mut out, unparsed_rust_files(context));
     if let Some(excluded) = rust_excluded(context) {
         push_rust_exclusion_terminal(&mut out, excluded);
     }
@@ -1790,6 +1837,10 @@ fn render_pilot_terminal_unescaped(
         }
         return out;
     }
+    if nothing_analyzed(context) {
+        push_not_analyzed_next(&mut out, context);
+        return out;
+    }
     if unanalyzed_only(context).is_some() {
         out.push_str(NO_ANALYZED_LANGUAGE_COMMAND);
         out.push('\n');
@@ -1851,8 +1902,14 @@ fn push_empty_ranking_follow_up(out: &mut String, context: PilotSummaryContext<'
             limit.total.saturating_sub(limit.analyzed),
             limit.total
         )),
+        None if !declined_rust_files(context).is_empty() && rust_unanalyzed(context) => out.push_str(
+            "The Rust files listed above were not checked and may hold gaps: split them as described, then rerun `ripr pilot`.\n",
+        ),
         None if !declined_rust_files(context).is_empty() => out.push_str(
             "No gap was found in the files ripr could read, but the Rust files listed above were not checked and may hold gaps: split them as described, then rerun `ripr pilot`.\n",
+        ),
+        None if !unparsed_rust_files(context).is_empty() => out.push_str(
+            "No gap was found in the files ripr could read, but the Rust files listed above do not parse and may hold gaps: fix them, then rerun `ripr pilot`.\n",
         ),
         // #15278: no ranked gap is not "no test to add" while check
         // reports a gap on the change.
@@ -1863,9 +1920,15 @@ fn push_empty_ranking_follow_up(out: &mut String, context: PilotSummaryContext<'
             Some((CheckFollowUp::Unconfirmed, check)) => out.push_str(&format!(
                 "Pilot ranked no gap, but ripr could not confirm what `ripr check` reads for your changed code: run `{check}` and follow its next step.\n"
             )),
-            None => out.push_str(
-                "No gap was found, so there is no test to add; rerun `ripr pilot` after the code or its tests change.\n",
-            ),
+            // #20773: code skipped only for its file name was never checked.
+            None => match naming_skip_recovery(context) {
+                Some(recovery) => out.push_str(&format!(
+                    "No gap was found in the files ripr checked, but it skipped others because their path looks generated. {recovery} Then rerun `ripr pilot`.\n"
+                )),
+                None => out.push_str(
+                    "No gap was found, so there is no test to add; rerun `ripr pilot` after the code or its tests change.\n",
+                ),
+            },
         },
     }
 }
@@ -1907,7 +1970,10 @@ fn dirty_target_precondition(file: &str) -> String {
 /// recommendation below actually is (#9857).
 fn scope_line(context: PilotSummaryContext<'_>, code: bool, ranked: &str) -> Option<String> {
     let change = context.current_change?;
-    let repository_scope = if no_rust_source(context) || rust_excluded(context).is_some() {
+    let repository_scope = if no_rust_source(context)
+        || rust_excluded(context).is_some()
+        || rust_not_analyzed(context).is_some()
+    {
         "no repository-wide ranking"
     } else if language_scope_is_partial(context) {
         "the repository's Rust files"
@@ -1919,7 +1985,15 @@ fn scope_line(context: PilotSummaryContext<'_>, code: bool, ranked: &str) -> Opt
     // there; say pilot has nothing to rank and point at the routes below.
     let rust_label = matches!(ranked, "Rust seams" | "gaps in Rust code");
     Some(
-        if change.is_changed() && rust_label && no_rust_source(context) {
+        // Also true beside an unreadable path or an incomplete scope, which
+        // disclose their own cause.
+        if change.is_changed()
+            && rust_label
+            && (rust_not_analyzed(context).is_some()
+                || (no_rust_source(context) && unreadable_skips(context) > 0))
+        {
+            "change-first (pilot analyzed no Rust code to rank)".to_string()
+        } else if change.is_changed() && rust_label && no_rust_source(context) {
             "change-first (no Rust code here for pilot to rank; the languages below are checked with `ripr check`)"
             .to_string()
         } else if change.is_changed() {
@@ -1962,6 +2036,9 @@ enum CurrentChangeLabel {
         /// #16230: what `ripr check` reads on the other changed spots the
         /// inventory reads as gripped, with the bound check command.
         check: Option<(CheckFollowUp, String)>,
+        /// #16230: how many other changed spots pilot withholds while
+        /// `ripr check` reads a gap there, with the bound check command.
+        withheld: Option<(usize, String)>,
     },
     Elsewhere {
         base: Option<String>,
@@ -2052,6 +2129,11 @@ fn current_change_label(
         CurrentChangeLabel::PartOfChange {
             base,
             check: change_check_follow_up(context),
+            withheld: change
+                .seams()
+                .map(|seams| seams.check_reads_withheld_gap)
+                .filter(|count| *count > 0)
+                .map(|count| (count, bound_check_command(context, change))),
         }
     } else {
         CurrentChangeLabel::Elsewhere {
@@ -2165,6 +2247,9 @@ impl CurrentChangeLabel {
             unanalyzed,
             check_reads_open,
             check_unconfirmed,
+            // The part-of-change label owns this count (#16230); this
+            // sentence already says the withheld spots are not listed.
+            check_reads_withheld_gap: _,
         } = seams;
         let lines = |count| Self::changed_lines(base, code, count);
         // Seams past the inventory limit were never classified, so a reason
@@ -2278,12 +2363,43 @@ impl CurrentChangeLabel {
         }
     }
 
+    /// #16230: pilot withholds a changed spot it cannot judge, so it never
+    /// ranks it, while `ripr check` reads a gap on the changed lines there and
+    /// can lead with it. Printed only when the gripped-spot clause above is
+    /// silent, so the line names the check command once.
+    fn check_on_withheld(
+        check: Option<&(CheckFollowUp, String)>,
+        withheld: Option<&(usize, String)>,
+        code: bool,
+    ) -> String {
+        let (Some((count, command)), None) = (withheld, check) else {
+            return String::new();
+        };
+        let command = if code {
+            format!("`{command}`")
+        } else {
+            command.clone()
+        };
+        let which = match count {
+            1 => "1 other changed spot".to_string(),
+            count => format!("{count} other changed spots"),
+        };
+        format!(
+            ". `ripr check` reads {which} as a gap, which pilot holds back because its whole-spot reading cannot tell (check reads only your changed lines), so check's Start here can name a different gap: run {command}"
+        )
+    }
+
     fn terminal(&self) -> String {
         match self {
-            Self::PartOfChange { base, check } => format!(
-                "part of it (this gap is on {}){}",
+            Self::PartOfChange {
+                base,
+                check,
+                withheld,
+            } => format!(
+                "part of it (this gap is on {}){}{}",
                 Self::changed_line(base.as_ref(), false),
-                Self::check_elsewhere(check.as_ref(), false)
+                Self::check_elsewhere(check.as_ref(), false),
+                Self::check_on_withheld(check.as_ref(), withheld.as_ref(), false)
             ),
             Self::Elsewhere {
                 base,
@@ -2299,10 +2415,15 @@ impl CurrentChangeLabel {
 
     fn markdown(&self) -> String {
         match self {
-            Self::PartOfChange { base, check } => format!(
-                "part of it (this gap is on {}){}",
+            Self::PartOfChange {
+                base,
+                check,
+                withheld,
+            } => format!(
+                "part of it (this gap is on {}){}{}",
                 Self::changed_line(base.as_ref(), true),
-                Self::check_elsewhere(check.as_ref(), true)
+                Self::check_elsewhere(check.as_ref(), true),
+                Self::check_on_withheld(check.as_ref(), withheld.as_ref(), true)
             ),
             Self::Elsewhere {
                 base,
@@ -2356,6 +2477,29 @@ fn push_inventory_evidence_limitations(
             prose_path_text(&limitation.recovery.detail)
         )));
     }
+}
+
+/// The additive incomplete marker for a run that read no code (#20253), so
+/// `status: complete` (the run finished) is never read as a clean result.
+fn push_nothing_analyzed_scope_json(
+    out: &mut String,
+    root: &std::path::Path,
+    not_analyzed: &RustNotAnalyzed,
+) {
+    let root = json_escape(&display_path(root));
+    out.push_str("  \"analysis_status\": \"incomplete\",\n");
+    out.push_str(&format!(
+        "  \"analysis_scope\": {{\"selected_root\": \"{root}\", \"executed_root\": \"{root}\", \"limited_scope\": \"no_source_analyzed\", \"rust_file_count\": {}, \"generated_file_count\": {}, \"skipped_by_name_only\": {}, \"generated_files\": [{}], \"limitations\": []}},\n",
+        not_analyzed.rust_file_count,
+        not_analyzed.generated_file_count,
+        not_analyzed.skipped_by_name_only,
+        not_analyzed
+            .generated_files
+            .iter()
+            .map(|path| format!("\"{}\"", json_escape(path)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    ));
 }
 
 /// Structured form of a producer-limited change-analysis scope. This is
@@ -2633,6 +2777,41 @@ fn withheld_count_label(
     }
 }
 
+/// Why the Rust scan analyzed nothing, in a repository that has Rust source
+/// or nothing else to name (#20253).
+fn rust_not_analyzed<'a>(context: PilotSummaryContext<'a>) -> Option<&'a RustNotAnalyzed> {
+    let routes = context.language_routes?;
+    // A repository with no Rust source keeps the other-language verdicts.
+    let other_languages_explain = routes.no_rust_source()
+        && (routes.disclosure().is_some() || routes.unanalyzed_only().is_some());
+    routes
+        .rust_not_analyzed()
+        .filter(|_| !other_languages_explain)
+}
+
+fn push_not_analyzed_next(out: &mut String, context: PilotSummaryContext<'_>) {
+    if let Some(not_analyzed) = rust_not_analyzed(context) {
+        out.push_str(not_analyzed.next_step());
+        out.push('\n');
+    }
+}
+
+/// Rust wording must not say Rust code was checked. An incomplete change
+/// scope keeps its own disclosure.
+fn rust_unanalyzed(context: PilotSummaryContext<'_>) -> bool {
+    rust_not_analyzed(context).is_some() && !scope_is_incomplete(context)
+}
+
+/// Pilot analyzed no Rust and nothing else marks the run incomplete or
+/// reports a Python card: no declined Rust file, unreadable path or
+/// incomplete scope.
+fn nothing_analyzed(context: PilotSummaryContext<'_>) -> bool {
+    rust_unanalyzed(context)
+        && declined_rust_files(context).is_empty()
+        && context.inventory_evidence_limitations.is_empty()
+        && python_top_repair_card(context.python_first_use).is_none()
+}
+
 /// Closing line for [`UNANALYZED_ONLY_VERDICT`]: no ripr command applies.
 const NO_ANALYZED_LANGUAGE_COMMAND: &str =
     "No follow-up command applies: review changes in these languages with their own tests.";
@@ -2677,6 +2856,7 @@ fn can_follow_language_routes(
         && unreadable_skips(context) == 0
         && context.seam_limit.is_none()
         && declined_rust_files(context).is_empty()
+        && unparsed_rust_files(context).is_empty()
         && !scope_is_incomplete(context)
 }
 
@@ -2885,6 +3065,77 @@ fn push_declined_rust_files_terminal(
         out.push_str(&format!("  and {} more\n", declined.len() - 10));
     }
     out.push_str(&format!("  {DECLINED_RUST_GUIDANCE}\n\n"));
+}
+
+/// Production Rust files that do not parse (#20773); empty when all do.
+fn unparsed_rust_files(context: PilotSummaryContext<'_>) -> &[std::path::PathBuf] {
+    context
+        .language_routes
+        .map(|routes| routes.unparsed_rust_files.as_slice())
+        .unwrap_or(&[])
+}
+
+/// What to do about Rust files skipped only for their name (#20773).
+fn naming_skip_recovery(context: PilotSummaryContext<'_>) -> Option<&str> {
+    context
+        .language_routes
+        .and_then(|routes| routes.naming_skip_recovery.as_deref())
+}
+
+const UNPARSED_RUST_GUIDANCE: &str = "ripr could not parse these files, so it checked no code in them and this run is not a complete result. Run `cargo check` to see the syntax error, fix it, then rerun `ripr pilot`.";
+
+fn portable_path(path: &std::path::Path) -> String {
+    crate::terminal_text::terminal_safe(path.to_string_lossy().replace('\\', "/"))
+}
+
+fn push_unparsed_rust_files_json(out: &mut String, unparsed: &[std::path::PathBuf]) {
+    // Omitted when every file parsed, so ordinary pilot JSON is unchanged.
+    if unparsed.is_empty() {
+        return;
+    }
+    let files = unparsed
+        .iter()
+        .take(10)
+        .map(|path| format!("\"{}\"", json_escape(&portable_path(path))))
+        .collect::<Vec<_>>()
+        .join(", ");
+    out.push_str("  \"unparsed_rust_files\": {\n");
+    out.push_str(&format!("    \"file_count\": {},\n", unparsed.len()));
+    out.push_str(&format!("    \"files\": [{files}],\n"));
+    out.push_str(&format!(
+        "    \"files_omitted\": {},\n",
+        unparsed.len().saturating_sub(10)
+    ));
+    json_string_field(out, 4, "guidance", UNPARSED_RUST_GUIDANCE, false);
+    out.push_str("  },\n");
+}
+
+fn push_unparsed_rust_files_md(out: &mut String, unparsed: &[std::path::PathBuf]) {
+    if unparsed.is_empty() {
+        return;
+    }
+    out.push_str("## Rust Files That Do Not Parse\n\n");
+    for path in unparsed.iter().take(10) {
+        out.push_str(&format!("- {}\n", code_span(&portable_path(path))));
+    }
+    if unparsed.len() > 10 {
+        out.push_str(&format!("- and {} more\n", unparsed.len() - 10));
+    }
+    out.push_str(&format!("\n{UNPARSED_RUST_GUIDANCE}\n\n"));
+}
+
+fn push_unparsed_rust_files_terminal(out: &mut String, unparsed: &[std::path::PathBuf]) {
+    if unparsed.is_empty() {
+        return;
+    }
+    out.push_str("Rust files that do not parse:\n");
+    for path in unparsed.iter().take(10) {
+        out.push_str(&format!("  {}\n", portable_path(path)));
+    }
+    if unparsed.len() > 10 {
+        out.push_str(&format!("  and {} more\n", unparsed.len() - 10));
+    }
+    out.push_str(&format!("  {UNPARSED_RUST_GUIDANCE}\n\n"));
 }
 
 fn route_status_label(route: &PilotLanguageRoute) -> &'static str {
