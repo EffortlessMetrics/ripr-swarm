@@ -195,10 +195,6 @@ pub(in crate::analysis) struct OwnerReturnPin {
     /// arithmetic subset, when both are and it is called by its bare name. It
     /// lets a pinned literal that neither version returns withhold the credit.
     closed_owner: Option<super::owner_value::ClosedChange>,
-    /// The diff changes the owner beyond the paired line and shows no exact
-    /// old owner, so [`Self::closed_owner`] (the gate's only refusal) cannot
-    /// be formed from one version of each line. The pin is then not credited.
-    closed_old_owner_unknown: bool,
     /// #8361: the edit only drops or adds whole guard operands of the bool
     /// owner's `&&` / `||` tail. A pinned call whose literal arguments leave
     /// every such operand at its chain's identity value runs both versions
@@ -6981,10 +6977,11 @@ impl OwnerReturnPin {
     /// changed line is the owner's sole change (`sole_change`); otherwise the
     /// reading is rebuilt from `old_owner`, the owner with every changed line
     /// restored. When that old owner is not shown (`None`) or does not read,
-    /// a pin the closed subset could have read (`has_old_line`: the diff
-    /// pairs the line with an old text) is refused outright: the reading is
-    /// the gate's only refusal, so dropping it would turn a refusal into a
-    /// credit. Every other gate is unchanged.
+    /// the new owner stands for both versions (`has_old_line`: the diff pairs
+    /// the line with an old text): a pin the new owner provably does not
+    /// return is still refused, and a pin of the value it returns keeps its
+    /// credit, since no old line is needed to see that the pin holds now.
+    /// Every other gate is unchanged.
     pub(in crate::analysis) fn reading_closed_old_owner(
         mut self,
         sole_change: bool,
@@ -7001,10 +6998,12 @@ impl OwnerReturnPin {
         {
             return self;
         }
-        self.closed_owner = old_owner.and_then(|old| {
-            super::owner_value::ClosedChange::read_versions(&owner.body, old, &self.name)
-        });
-        self.closed_old_owner_unknown = self.closed_owner.is_none();
+        let current = super::owner_value::ClosedChange::current(&owner.body, &self.name);
+        self.closed_owner = old_owner
+            .and_then(|old| {
+                super::owner_value::ClosedChange::read_versions(&owner.body, old, &self.name)
+            })
+            .or(current);
         self
     }
 
@@ -7536,7 +7535,6 @@ impl OwnerReturnPin {
             root_glob_trait: SyncMemo::default(),
             identity,
             closed_owner,
-            closed_old_owner_unknown: false,
             guard_operands,
             float_tail,
             skip_current_literal_check: Cell::new(false),
@@ -7655,7 +7653,6 @@ impl OwnerReturnPin {
             tuple_projection: None,
             tuple_change: None,
             closed_owner: None,
-            closed_old_owner_unknown: false,
             guard_operands: None,
             float_tail: None,
             skip_current_literal_check: Cell::new(false),
@@ -7828,7 +7825,6 @@ impl OwnerReturnPin {
             tuple_projection: None,
             tuple_change: None,
             closed_owner: None,
-            closed_old_owner_unknown: false,
             guard_operands: None,
             float_tail: None,
             skip_current_literal_check: Cell::new(false),
@@ -7953,7 +7949,6 @@ impl OwnerReturnPin {
             tuple_projection: None,
             tuple_change: None,
             closed_owner: None,
-            closed_old_owner_unknown: false,
             guard_operands: None,
             float_tail: None,
             skip_current_literal_check: Cell::new(false),
@@ -9364,11 +9359,6 @@ impl OwnerReturnPin {
             (true, None) => return false,
             (false, _) => expected,
         };
-        // The closed reading is the only refusal of a bare-call pin; with the
-        // old owner unshown, no pinned value is credited.
-        if self.closed_old_owner_unknown {
-            return false;
-        }
         // #12716: a literal that neither the owner before the diff nor after
         // it returns for this call's literal arguments fails on both versions,
         // so it cannot notice the change. The closed subset answers only that

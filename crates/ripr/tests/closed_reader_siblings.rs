@@ -279,17 +279,21 @@ fn a_pin_of_the_old_value_is_exposed_when_the_guard_also_changed() -> Result<(),
     Ok(())
 }
 
-/// With an unrelated line added, the diff shows no exact old owner, so the
-/// neither-version check cannot run: no pinned value is credited.
+/// With an unrelated line added, the diff shows no exact old owner. The new
+/// owner still answers: a pin of the value it returns holds now and keeps its
+/// credit, and a pin of a value it provably does not return is refused.
 #[test]
-fn an_owner_the_diff_does_not_show_whole_credits_no_pinned_value() -> Result<(), String> {
-    for pinned in [
-        "assert_eq!(owner(9), Ok(10));",
-        "assert_eq!(owner(9), Ok(8));",
+fn an_owner_the_diff_does_not_show_whole_credits_only_the_new_value() -> Result<(), String> {
+    for (pinned, expected) in [
+        (
+            "assert_eq!(owner(9), Ok(10));",
+            ExposureClass::WeaklyExposed,
+        ),
+        ("assert_eq!(owner(9), Ok(8));", ExposureClass::Exposed),
     ] {
         assert_eq!(
             class(&guard_and_tail_with_added_guard(pinned), NEW_TAIL)?,
-            ExposureClass::WeaklyExposed,
+            expected,
             "{pinned}"
         );
     }

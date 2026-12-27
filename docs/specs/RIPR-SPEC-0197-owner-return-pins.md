@@ -2390,10 +2390,9 @@ removed comment or blank line inside the owner, a paired old line outside
 the owner, a removed owner line left unpaired, or an old owner the subset
 does not read; a removed line the diff places at the owner's first line
 with nothing paired, such as a doc comment deleted above an unchanged
-signature, is not an owner line and is not counted) the neither-version check, the gate's only refusal, cannot
-be formed, and dropping it would turn a refusal into a credit, so the
-pin is refused for every pinned value, even an honest one. This
-over-refuses by design; a missed credit is the safe direction. The
+signature, is not an owner line and is not counted) the new owner alone answers: a pin
+of a value it provably does not return is refused, and a pin of the value it
+returns keeps its credit. A pin of the old value is refused there too. The
 single-changed-line reading is unchanged, and the guard-return pin
 (#14387) already refuses an owner with another changed line.
 
