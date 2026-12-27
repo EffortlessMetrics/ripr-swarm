@@ -1337,6 +1337,72 @@ fn a_relaxed_clause_a_check_may_tell_keeps_its_verdict() -> Result<(), String> {
     Ok(())
 }
 
+/// The old condition may throw where the new one does not, and the `catch`
+/// then gives the expected boolean on the old version only (#21989).
+#[test]
+fn a_changed_clause_whose_throw_the_owner_may_catch_is_refused() {
+    let old = "    return protocol.has('a') && protocol.length > 0;";
+    let new = "    return protocol.length > 0 || protocol.has('a');";
+    let pinned = |body: &str| {
+        let source =
+            format!("export function isScript(protocol: any) {{\n{body}\n  return true;\n}}\n");
+        let line = 4 + source.lines().position(|text| text == new).unwrap_or(0);
+        returned_clause_pin(&owner(&source), line, new, Some(old)).is_some()
+    };
+    assert!(pinned(&format!("  if (protocol) {{\n{new}\n  }}")));
+    assert!(!pinned(&format!("  try {{\n{new}\n  }} catch {{}}")));
+    assert!(!pinned(&format!(
+        "  try {{\n  if (protocol) {{\n{new}\n  }}\n  }} finally {{\n    done = true;\n  }}"
+    )));
+    // Nothing catches a throw of the `catch` block itself.
+    assert!(pinned(&format!(
+        "  try {{\n    load();\n  }} catch {{\n{new}\n  }}"
+    )));
+}
+
+/// Two test files that import one name from a shared index: the second one
+/// parses only itself (#21989).
+#[test]
+fn shared_helpers_are_parsed_once_for_all_test_files() {
+    use super::imported_recorders::{ImportedModules, imports_no_recorder};
+    let mut sources: std::collections::HashMap<PathBuf, String> = (0..20)
+        .map(|at| {
+            (
+                PathBuf::from(format!("helpers/part{at}.ts")),
+                format!("export function part{at}() {{\n  return {at};\n}}\n"),
+            )
+        })
+        .collect();
+    let index: String = (0..20)
+        .map(|at| format!("export * from './part{at}';\n"))
+        .collect();
+    sources.insert(PathBuf::from("helpers/index.ts"), index);
+    for (file, name) in [("a.test.ts", "part3"), ("b.test.ts", "part7")] {
+        sources.insert(
+            PathBuf::from(file),
+            format!("import {{ {name} }} from './helpers';\n{name}();\n"),
+        );
+    }
+    let mut imported = ImportedModules::of(&sources, None, Path::new("."));
+    let mut parses_for = |file: &str| {
+        parse::parse_job_sink::count(|| {
+            imports_no_recorder(
+                Path::new(file),
+                &mut imported,
+                |_| false,
+                |source, _| source.contains("return 7;"),
+            )
+        })
+    };
+    let (clean, first) = parses_for("a.test.ts");
+    assert!(clean);
+    assert!(first >= 22, "{first}");
+    // Its own file, and the text of the one part it asks for.
+    let (clean, second) = parses_for("b.test.ts");
+    assert!(!clean, "the part it imports records");
+    assert!(second <= 3, "{second}");
+}
+
 /// The helper only forwards the object. Whether the check can notice the edit
 /// rests on what the helper, or a file it loads, runs while it loads.
 #[test]

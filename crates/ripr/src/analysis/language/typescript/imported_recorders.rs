@@ -27,6 +27,7 @@ use oxc_ast::ast::{
 use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::{operator::UnaryOperator, scope::ScopeFlags};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::rc::Rc;
 
 /// Files read for one test file before the search is given up.
 const MAX_FILES: usize = 256;
@@ -60,40 +61,104 @@ struct Module {
     common_js: bool,
 }
 
-/// `true` when every workspace file that supplies a name to `test_file` is
-/// one for which `changed` answers `false`, and holds no code for which
-/// `records` answers `true`. `records` gets the source and the same text with
-/// comments and strings masked.
-pub(super) fn imports_no_recorder(
-    test_file: &Path,
-    sources: &HashMap<PathBuf, String>,
-    alias_map: Option<&TsAliasMap>,
-    root: &Path,
-    changed: impl Fn(&Path) -> bool,
-    records: impl Fn(&str, &str) -> bool,
-) -> bool {
-    let by_module: HashMap<String, &PathBuf> = sources
-        .keys()
-        .map(|path| (normalized_module_path(path), path))
-        .collect();
-    // Outer `None` is a workspace file that was not found; inner `None` is a
-    // package.
-    let resolve = |importer: &Path, specifier: &str| -> Option<Option<PathBuf>> {
-        match normalized_relative_import_module(importer, specifier, alias_map, Some(root)) {
-            Some(module) => by_module
+/// The workspace files the related tests of one changed line import from.
+///
+/// Test files share their helpers, so each helper is parsed and scanned once
+/// for all of them: doing it again for every test file took most of the check
+/// where a hundred of them import one large index (#21989).
+pub(super) struct ImportedModules<'a> {
+    sources: &'a HashMap<PathBuf, String>,
+    alias_map: Option<&'a TsAliasMap>,
+    root: &'a Path,
+    by_path: HashMap<String, &'a PathBuf>,
+    by_module: HashMap<String, &'a PathBuf>,
+    /// `None` for a file that cannot be read.
+    modules: HashMap<&'a Path, Option<Rc<Module>>>,
+    /// Whether the code of a file may record a read.
+    recording: HashMap<&'a Path, bool>,
+}
+
+impl<'a> ImportedModules<'a> {
+    pub(super) fn of(
+        sources: &'a HashMap<PathBuf, String>,
+        alias_map: Option<&'a TsAliasMap>,
+        root: &'a Path,
+    ) -> Self {
+        let by = |name: fn(&Path) -> String| -> HashMap<String, &'a PathBuf> {
+            sources.keys().map(|path| (name(path), path)).collect()
+        };
+        Self {
+            sources,
+            alias_map,
+            root,
+            by_path: by(normalized_path),
+            by_module: by(normalized_module_path),
+            modules: HashMap::new(),
+            recording: HashMap::new(),
+        }
+    }
+
+    /// Outer `None` is a workspace file that was not found; inner `None` is a
+    /// package.
+    fn resolve(&self, importer: &Path, specifier: &str) -> Option<Option<&'a PathBuf>> {
+        match normalized_relative_import_module(
+            importer,
+            specifier,
+            self.alias_map,
+            Some(self.root),
+        ) {
+            Some(module) => self
+                .by_module
                 .get(&module)
-                .or_else(|| by_module.get(&format!("{module}/index")))
-                .map(|path| Some((*path).clone())),
+                .or_else(|| self.by_module.get(&format!("{module}/index")))
+                .map(|path| Some(*path)),
             None => (!specifier.starts_with(['.', '/', '~', '#', '$'])
                 && !specifier.starts_with("@/"))
             .then_some(None),
         }
-    };
+    }
+
+    fn module(&mut self, path: &'a Path) -> Option<Rc<Module>> {
+        let sources = self.sources;
+        self.modules
+            .entry(path)
+            .or_insert_with(|| {
+                let source = sources.get(path)?;
+                read_module(path, source).map(Rc::new)
+            })
+            .clone()
+    }
+
+    /// `records` gets the source and the same text with comments and strings
+    /// masked.
+    fn may_record(&mut self, path: &'a Path, records: impl Fn(&str, &str) -> bool) -> bool {
+        let sources = self.sources;
+        *self.recording.entry(path).or_insert_with(|| {
+            sources.get(path).is_none_or(|source| {
+                let code = ts_mask_literals_and_comments(source);
+                // An escape outside a literal can spell any name.
+                code.contains("\\u") || records(source, &code)
+            })
+        })
+    }
+}
+
+/// `true` when every workspace file that supplies a name to `test_file` is
+/// one for which `changed` answers `false`, and holds no code for which
+/// `records` answers `true`. Every call on one `workspace` passes the same
+/// `records`.
+pub(super) fn imports_no_recorder(
+    test_file: &Path,
+    workspace: &mut ImportedModules<'_>,
+    changed: impl Fn(&Path) -> bool,
+    records: impl Fn(&str, &str) -> bool,
+) -> bool {
     let test_path = normalized_path(test_file);
-    let Some(test) = sources
-        .iter()
-        .find(|(path, _)| normalized_path(path) == test_path)
-        .and_then(|(path, text)| read_module(path, text))
+    let Some(test) = workspace
+        .by_path
+        .get(&test_path)
+        .copied()
+        .and_then(|path| workspace.module(path))
     else {
         return false;
     };
@@ -101,38 +166,30 @@ pub(super) fn imports_no_recorder(
     // is only being asked for the name.
     let mut queue: VecDeque<(PathBuf, String, Wanted, bool)> = test
         .imports
-        .into_iter()
-        .map(|(from, name)| (test_file.to_path_buf(), from, name, false))
+        .iter()
+        .map(|(from, name)| (test_file.to_path_buf(), from.clone(), name.clone(), false))
         .collect();
-    let mut seen: HashSet<(PathBuf, Wanted)> = HashSet::new();
-    let mut read: HashMap<PathBuf, Module> = HashMap::new();
-    let mut scanned: HashSet<PathBuf> = HashSet::new();
+    let mut seen: HashSet<(&Path, Wanted)> = HashSet::new();
+    let mut read: HashSet<&Path> = HashSet::new();
+    let mut scanned: HashSet<&Path> = HashSet::new();
     while let Some((importer, from, name, asked)) = queue.pop_front() {
-        let Some(found) = resolve(&importer, &from) else {
+        let Some(found) = workspace.resolve(&importer, &from) else {
             return false;
         };
         let Some(path) = found else {
             continue;
         };
-        if normalized_path(&path) == test_path || !seen.insert((path.clone(), name.clone())) {
+        if normalized_path(path) == test_path || !seen.insert((path, name.clone())) {
             continue;
         }
-        let Some(source) = sources.get(&path) else {
+        let Some(module) = workspace.module(path) else {
             return false;
         };
-        if !read.contains_key(&path) {
-            let Some(module) = read_module(&path, source) else {
-                return false;
-            };
-            if read.len() >= MAX_FILES {
-                return false;
-            }
-            read.insert(path.clone(), module);
+        read.insert(path);
+        if read.len() > MAX_FILES {
+            return false;
         }
-        let Some(module) = read.get(&path) else {
-            return false;
-        };
-        if changed(&path) && (name != Wanted::Load || module.runs) {
+        if changed(path) && (name != Wanted::Load || module.runs) {
             return false;
         }
         let supplies = match &name {
@@ -142,17 +199,15 @@ pub(super) fn imports_no_recorder(
                 module.common_js || module.exports.iter().any(|exported| exported == name)
             }
         };
-        if (supplies || module.runs) && scanned.insert(path.clone()) {
-            let code = ts_mask_literals_and_comments(source);
-            // An escape outside a literal can spell any name.
-            if code.contains("\\u") || records(source, &code) {
+        if (supplies || module.runs) && scanned.insert(path) {
+            if workspace.may_record(path, &records) {
                 return false;
             }
             queue.extend(
                 module
                     .imports
                     .iter()
-                    .map(|(from, name)| (path.clone(), from.clone(), name.clone(), false)),
+                    .map(|(from, name)| (path.to_path_buf(), from.clone(), name.clone(), false)),
             );
         }
         // Loading this file loads all it names, which may run code.
@@ -162,7 +217,7 @@ pub(super) fn imports_no_recorder(
             .map(|(from, _)| from)
             .chain(module.reexports.iter().map(|(from, ..)| from))
             .chain(&module.stars);
-        queue.extend(loaded.map(|from| (path.clone(), from.clone(), Wanted::Load, false)));
+        queue.extend(loaded.map(|from| (path.to_path_buf(), from.clone(), Wanted::Load, false)));
         if name == Wanted::Load {
             continue;
         }
@@ -172,7 +227,7 @@ pub(super) fn imports_no_recorder(
                 || matches!(&name, Wanted::Name(name) if name == exported)
             {
                 named = true;
-                queue.push_back((path.clone(), from.clone(), taken.clone(), false));
+                queue.push_back((path.to_path_buf(), from.clone(), taken.clone(), false));
             }
         }
         // A name neither declared nor listed comes from one of the stars.
@@ -184,7 +239,7 @@ pub(super) fn imports_no_recorder(
                 module
                     .stars
                     .iter()
-                    .map(|from| (path.clone(), from.clone(), name.clone(), true)),
+                    .map(|from| (path.to_path_buf(), from.clone(), name.clone(), true)),
             );
         }
     }

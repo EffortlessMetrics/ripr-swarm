@@ -142,8 +142,14 @@ fn only_return_on(
     if source.lines().nth(changed).map(str::trim) != Some(line_text.trim()) {
         return None;
     }
-    let (returns, _) = owner_returns(&owner.file, source)?;
-    let mut on_line = returns.iter().filter(|(at, _)| *at == changed);
+    let found = owner_returns(&owner.file, source)?;
+    // The old condition may have thrown for a tested input, and the owner's
+    // `catch` returned the expected boolean (#21989). A literal returns the
+    // expected value there too.
+    if value.is_none() && found.guarded.contains(&changed) {
+        return None;
+    }
+    let mut on_line = found.returns.iter().filter(|(at, _)| *at == changed);
     let (_, found) = on_line.next()?;
     (on_line.next().is_none() && found.as_ref() == value).then_some(())
 }
@@ -283,22 +289,24 @@ pub(crate) fn ts_returned_literal_already_expected(
             .iter()
             .all(|file| owner_named_only_in_checks(file, owner, root))
         && no_other_source_names_owner(owner, &accounted, sources)
-        && accounted.iter().all(|file| {
-            super::imported_recorders::imports_no_recorder(
-                &file.test.file,
-                sources,
-                alias_map,
-                root,
-                |path| {
-                    let path = normalized_path(path);
-                    path != normalized_path(&owner.file)
-                        && changed_paths
-                            .iter()
-                            .any(|changed| normalized_path(changed) == path)
-                },
-                may_record_a_read,
-            )
-        })
+        && {
+            let mut imported =
+                super::imported_recorders::ImportedModules::of(sources, alias_map, root);
+            accounted.iter().all(|file| {
+                super::imported_recorders::imports_no_recorder(
+                    &file.test.file,
+                    &mut imported,
+                    |path| {
+                        let path = normalized_path(path);
+                        path != normalized_path(&owner.file)
+                            && changed_paths
+                                .iter()
+                                .any(|changed| normalized_path(changed) == path)
+                    },
+                    may_record_a_read,
+                )
+            })
+        }
         && !super::discovery::workspace_may_hold_component_sources(root)
 }
 
