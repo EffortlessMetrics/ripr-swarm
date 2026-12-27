@@ -864,17 +864,20 @@ type when all of these are read from syntax:
   free function; or a method of a trait that extends `Iterator`. Every
   workspace function the call could mean must return the type;
 - the value, followed through the test's own `let`, the standard lazy adapters
-  and up to two helper calls (fewer when it passes through many `let`s), is used in a way that may run the owner: a draw
-  from the back for `next_back`, a `skip` for `nth`, `.size_hint()` (or
-  `.len()` when the type has no `len` of its own) for `size_hint`. For `drop`,
-  every use must be a plain `let`, a statement, a method call, a field read or
-  a `for`, and none may move the value into a function other than `drop`, into
-  a method that takes `self`, or through `into`;
+  and up to two helper calls (fewer when it passes through many `let`s), is
+  used in a way that may run the owner: a draw from the back for `next_back`, a
+  `skip` for `nth`, `.size_hint()` (or `.len()` when the type has no `len` of
+  its own) for `size_hint`. For `drop`, every use must be a plain `let`, a
+  statement, a method call, a field read or a `for`, and none may move the
+  value into a function other than `drop`, into a method that takes `self`, or
+  through `into`;
 - nothing that syntax shows may keep the call or the use from running: a
-  branch, the right side of `&&` or `||`, a `match` arm, a `let .. else` block, the body of a loop whose items
-  are not written out in the test (or stand in a `mut` binding), a closure other than one passed to
-  `catch_unwind`, a macro that is not a standard one, an `async` block, a `cfg`, a function inside the test, or an earlier `return`,
-  `break` or `continue`;
+  branch, the right side of `&&` or `||`, a `match` arm, a `let .. else` block,
+  the body of a loop whose items are not written out in the test (or stand in a
+  `mut` binding), a closure other than one passed to `catch_unwind`, a macro
+  that is not a standard one, the message of an assertion, an `async` block, a
+  `cfg`, a function inside the test, or an earlier `return`, `break` or
+  `continue`;
 - an exact assertion holds the call or stands below its statement. For `drop`
   it stands below the end of the value's scope.
 
@@ -882,25 +885,35 @@ The rule withholds and never credits: whether the assertion depends on the
 changed line is what stays unknown. A changed condition stays a gap, because
 running a comparison does not show that a test would notice a moved boundary.
 The gap also stays when the test, its file, the method or its impl stands under
-a `cfg` other than `test`, `not(miri)` or `any(test, ..)`; when the type name is declared twice,
-imported from another crate or implemented for different type arguments
+a `cfg` other than `test`, `not(miri)` or `any(test, ..)`, when the test's
+inline module does and the default features do not turn that on, or when the
+method's body holds a `#[cfg(..)]`; when the test is `#[should_panic]` or some
+builds ignore it (`cfg_attr(windows, ignore)`); when the type name is declared
+twice, imported from another crate or implemented for different type arguments
 (`Cursor<Fwd>` beside `Cursor<Bwd>`); when a method that an iterator extension
 trait adds shares its name with one of the standard collections; when the type
-overrides the method that runs instead (`fold` under `sum` or `collect`, `rfold` under
-`rev().count()`, `nth` under `skip`); and when nothing can be drawn (`take(0)`,
-the far end of a `chain`). A finding that already reads
+overrides the method that runs instead (`fold` under `sum`, `collect` or
+`extend`, `rfold` for the same from the back, `nth` under `skip`) or an adapter
+the test calls; and when nothing can be drawn (`take(0)`, the far end of a
+`chain` that is not drawn to its end). A finding that already reads
 `rust_transitive_reach_unresolved`, because ripr could not follow a caller,
 takes this limit instead when a test gets the value this way.
 
 Known limits, where the rule may withhold a real gap: a condition inside the
-owner that the test's input never meets, a length that is zero only at run
-time or through a constant, a function a macro generates under the same name, a feature set on an
-enclosing module, and an `async` function whose future is never awaited.
+owner that the test's input never meets, a length that is zero only at run time
+or through an expression (`take(1 - 1)`), a function a macro generates under
+the same name, a feature set on the `mod name;` line of a file or on a module
+around the method, an `async` function whose future is never awaited, a test
+that ends early through a macro of its own or `process::exit`, an assertion
+that stands below the call but above the use, a second impl for `&T`, and a
+collection of the workspace that ignores the items it is given.
 
-On 12 crates used while writing the rule, it moves 37 changed lines that tests
-run from a gap to `static_unknown`, and 2 that tests run without noticing an
-edit. On 25 other crates it moves 26 lines in four crates. For 24 of them a
-panic placed on the line gives an answer: tests run 23, and one is never run.
+Measured by editing changed lines of published crates and running their own
+tests. On 12 crates used while writing the rule, it moves 39 lines with a known
+answer: tests notice an edit of 37, and run 2 without noticing it. On 25 other
+crates it moves 26 lines, all in four crates, and 24 have an answer. Tests run
+23: an edit of 16 is noticed and of 1 is not, and for 6 only a panic was tried.
+No test runs the last one.
 
 ### Owners reached without a call ripr can place (#9442, #9443)
 

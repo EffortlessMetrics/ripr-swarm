@@ -705,8 +705,12 @@ impl Other {
 ";
 
 fn returned_value_findings(body: &str) -> Result<Vec<Finding>, String> {
+    returned_value_findings_under("", body)
+}
+
+fn returned_value_findings_under(attribute: &str, body: &str) -> Result<Vec<Finding>, String> {
     let lib = format!(
-        "{RETURNED}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn uses_it() {{\n        {body}\n    }}\n}}\n"
+        "{RETURNED}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    {attribute}\n    #[test]\n    fn uses_it() {{\n        {body}\n    }}\n}}\n"
     );
     findings_on(
         &lib,
@@ -727,8 +731,14 @@ fn a_returned_iterator_used_from_the_back_is_not_a_gap() -> Result<(), String> {
         "assert_eq!(Clock::day().rev().next(), Some(24));",
         "assert_eq!(\n            once(4).take(3).rev().count(),\n            3\n        );",
         "let mut seen = Vec::new();\n        for tick in once(2).rev() {\n            seen.push(tick);\n        }\n        assert_eq!(seen, [2, 1]);",
+        "let (odd, even): (Vec<u32>, Vec<u32>) = once(2).rev().partition(|tick| tick % 2 == 1);\n        assert_eq!((odd, even), (vec![1], vec![2]));",
+        "let table = [1, 2];\n        let rows = &table;\n        for to in rows.iter() {\n            assert_eq!(once(*to).rev().next(), Some(*to));\n        }",
+        "let all: Vec<u32> = [7].into_iter().chain(once(2).rev()).collect();\n        assert_eq!(all, [7, 2, 1]);",
+        "let mut seen = vec![0];\n        seen.extend(once(2).rev());\n        assert_eq!(seen, [0, 2, 1]);",
     ] {
-        for finding in returned_value_findings(body)? {
+        let findings = returned_value_findings(body)?;
+        assert!(!findings.is_empty(), "{body}");
+        for finding in findings {
             assert_eq!(finding.class, ExposureClass::StaticUnknown, "{body}");
             assert_eq!(
                 finding.static_limit_kind.map(|kind| kind.as_str()),
@@ -785,10 +795,93 @@ fn a_returned_iterator_not_used_that_way_stays_a_gap() -> Result<(), String> {
         "let set = std::collections::BTreeSet::from([1, 2]);\n        assert_eq!(set.range(2..).rev().next(), Some(&2));",
         "use super::short::noon;\n        assert_eq!(noon().into_iter().rev().next(), Some(2));",
         "let shelf = Shelf(1_u8);\n        assert_eq!(shelf.items().rev().next(), Some(1));",
+        // An outer `table` that is not a plain `let`: the name finds itself.
+        "let (table, _one) = (vec![1, 2], 1);\n        let table = &table;\n        for to in table {\n            assert_eq!(once(*to).rev().next(), Some(*to));\n        }",
+        "let (table, _one) = (vec![1, 2], 1);\n        let table = table.iter();\n        for to in table {\n            assert_eq!(once(*to).rev().next(), Some(*to));\n        }",
+        // A list emptied through `&mut`, and one that holds only a comment.
+        "let table = &mut vec![1];\n        table.clear();\n        for to in table.iter() {\n            assert_eq!(once(*to).rev().next(), None);\n        }\n        assert_eq!(1 + 1, 2);",
+        "let table: Vec<u32> = vec![/* none yet */];\n        for to in table {\n            assert_eq!(once(to).rev().next(), None);\n        }\n        assert_eq!(1 + 1, 2);",
+        "for to in 0..=-1_i32 {\n            assert_eq!(once(to as u32).rev().next(), None);\n        }\n        assert_eq!(1 + 1, 2);",
+        // The draw ends before the far end of the chain.
+        "assert_eq!([7, 8].into_iter().chain(once(2).rev()).take(2).collect::<Vec<_>>(), [7, 8]);",
+        "assert_eq!([7, 8].into_iter().chain(once(2).rev()).zip([1]).count(), 1);",
+        "let mut last = 0;\n        for tick in once(2).chain([7]).rev() {\n            last = tick;\n            break;\n        }\n        assert_eq!(last, 7);",
+        // The message of an assertion that holds is never made.
+        "assert_eq!(1 + 1, 2, \"{:?}\", once(2).rev().next());",
+        "assert_eq!(1 + 1, 2);\n        assert!(true, \"{:?}\", once(2).rev().next());\n        assert_eq!(2 + 2, 4);",
+        "assert_eq!(true || once(2).rev().count() == 2, true);",
         "let _late = || Clock::new(2).ticks().rev().next();\n        assert_eq!(1 + 1, 2);",
     ] {
         let findings = returned_value_findings(body)?;
         assert!(findings.iter().any(is_gap), "{body}: {findings:?}");
+    }
+    Ok(())
+}
+
+/// A test that the ordinary run may leave out, or that is meant to panic.
+#[test]
+fn a_returned_iterator_in_a_test_that_may_not_run_stays_a_gap() -> Result<(), String> {
+    let body = "assert_eq!(once(2).rev().next(), Some(2));";
+    let withheld = |findings: &[Finding]| {
+        findings
+            .iter()
+            .any(|finding| finding.static_limit_kind.map(|kind| kind.as_str()) == Some(LIMIT))
+    };
+    for attribute in ["", "#[cfg_attr(miri, ignore)]", "#[cfg(not(miri))]"] {
+        let findings = returned_value_findings_under(attribute, body)?;
+        assert!(withheld(&findings), "{attribute}: {findings:?}");
+    }
+    for attribute in [
+        "#[cfg(feature = \"slow\")]",
+        "#[cfg_attr(not(feature = \"slow\"), ignore)]",
+        "#[cfg_attr(windows, ignore = \"slow\")]",
+        "#[should_panic]",
+    ] {
+        let findings = returned_value_findings_under(attribute, body)?;
+        assert!(
+            !findings.is_empty() && !withheld(&findings),
+            "{attribute}: {findings:?}"
+        );
+    }
+    // A module that only some builds have.
+    for (gate, inner, expected) in [
+        ("#[cfg(all(test, not(miri)))]", "", true),
+        ("#[cfg(all(test, feature = \"slow\"))]", "", false),
+        ("#[cfg(test)]", "#![cfg(feature = \"slow\")]", false),
+    ] {
+        let lib = format!(
+            "{RETURNED}\n{gate}\nmod tests {{\n    {inner}\n    use super::*;\n    #[test]\n    fn uses_it() {{\n        {body}\n    }}\n}}\n"
+        );
+        let findings = findings_on(
+            &lib,
+            &diff(14, "        Some(self.to)", "        Some(self.to + 1)"),
+            14,
+        )?;
+        assert_eq!(
+            withheld(&findings),
+            expected,
+            "{gate} {inner}: {findings:?}"
+        );
+    }
+    // The same for the whole file, however the attribute is laid out.
+    for (attribute, expected) in [
+        ("#![allow(dead_code)]", true),
+        ("#![cfg(feature = \"slow\")]", false),
+        (
+            "#![allow(dead_code)] #![cfg(\n    feature = \"slow\"\n)] // not cfg(test)",
+            false,
+        ),
+    ] {
+        let lib = format!(
+            "{attribute} {RETURNED}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn uses_it() {{\n        {body}\n    }}\n}}\n"
+        );
+        let line = 14 + attribute.matches('\n').count();
+        let findings = findings_on(
+            &lib,
+            &diff(line, "        Some(self.to)", "        Some(self.to + 1)"),
+            line,
+        )?;
+        assert_eq!(withheld(&findings), expected, "{attribute}: {findings:?}");
     }
     Ok(())
 }
@@ -816,7 +909,9 @@ fn a_returned_guard_is_dropped_unless_the_test_keeps_it() -> Result<(), String> 
         "let held = pool.lock();\n        drop(held);\n        assert_eq!(pool.count.get(), 0);",
         "let _ = pool.lock();\n        assert_eq!(pool.count.get(), 0);",
     ] {
-        for finding in guard_findings(body)? {
+        let findings = guard_findings(body)?;
+        assert!(!findings.is_empty(), "{body}");
+        for finding in findings {
             assert_eq!(
                 finding.class,
                 ExposureClass::StaticUnknown,
@@ -835,6 +930,10 @@ fn a_returned_guard_is_dropped_unless_the_test_keeps_it() -> Result<(), String> 
         "let (held, one) = (pool.lock(), 1);\n        held.defuse();\n        assert_eq!(pool.count.get(), one);",
         "match pool.lock() { held => held.defuse() }\n        assert_eq!(pool.count.get(), 1);",
         "give_away(pool.lock());\n        assert_eq!(pool.count.get(), 1);",
+        // A borrowed value lives as long as the name.
+        "let _held = &pool.lock();\n        assert_eq!(pool.count.get(), 1);",
+        "let _held = (pool.lock());\n        assert_eq!(pool.count.get(), 1);",
+        "let _count = &pool.lock().count;\n        assert_eq!(pool.count.get(), 1);",
         "std::mem::forget(Some(pool.lock()));\n        assert_eq!(pool.count.get(), 1);",
     ] {
         let findings = guard_findings(body)?;
@@ -849,6 +948,8 @@ fn a_returned_guard_is_dropped_unless_the_test_keeps_it() -> Result<(), String> 
 #[test]
 fn a_returned_iterator_whose_impl_may_not_run_stays_a_gap() -> Result<(), String> {
     const SUM: &str = ".sum::<u32>(), 3";
+    const EXTENDS: &str =
+        ".map(|left| (left, ())).collect::<std::collections::HashMap<_, _>>().len(), 2";
     const SKIP: &str = ".skip(1).find(|left| *left == 1), Some(1)";
     let source = |attribute: &str, extra: &str, line: &str, uses: &str| {
         format!(
@@ -872,7 +973,7 @@ fn a_returned_iterator_whose_impl_may_not_run_stays_a_gap() -> Result<(), String
             6,
         )
     };
-    for uses in [SUM, SKIP] {
+    for uses in [SUM, SKIP, EXTENDS] {
         let plain = read("", "}", value, old_value, uses)?;
         assert!(withheld(&plain), "premise: {uses} is withheld: {plain:?}");
     }
@@ -888,6 +989,16 @@ fn a_returned_iterator_whose_impl_may_not_run_stays_a_gap() -> Result<(), String
             "",
             "    fn nth(&mut self, _n: usize) -> Option<u32> { Some(1) }\n}",
             SKIP,
+        ),
+        (
+            "",
+            "    fn fold<B, F: FnMut(B, u32) -> B>(self, init: B, _f: F) -> B { init }\n}",
+            EXTENDS,
+        ),
+        (
+            "",
+            "    fn take(self, _n: usize) -> std::ops::Range<u32> { 0..3 }\n}",
+            ".take(3).sum::<u32>(), 3",
         ),
         ("", "}\nmod other { pub struct Steps; }", SUM),
         (
@@ -907,5 +1018,63 @@ fn a_returned_iterator_whose_impl_may_not_run_stays_a_gap() -> Result<(), String
             .all(is_gap),
         "{findings:?}"
     );
+    Ok(())
+}
+
+/// #22116: an own `rfold` runs instead of `next_back` when a set is built from
+/// the back, and an own `len` instead of `size_hint`.
+#[test]
+fn an_own_method_that_runs_instead_keeps_the_gap() -> Result<(), String> {
+    let read = |own: &str, uses: &str| {
+        let lib = format!(
+            "pub struct Steps {{ left: u32 }}\nimpl DoubleEndedIterator for Steps {{\n    fn next_back(&mut self) -> Option<u32> {{\n        self.left = self.left.checked_sub(1)?; Some(self.left + 1)\n    }}\n    {own}\n}}\nimpl Iterator for Steps {{\n    type Item = u32;\n    fn next(&mut self) -> Option<u32> {{ None }}\n}}\npub fn steps() -> Steps {{ Steps {{ left: 2 }} }}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn uses_it() {{\n        {uses}\n    }}\n}}\n"
+        );
+        findings_on(
+            &lib,
+            &diff(
+                4,
+                "        self.left = self.left.checked_sub(1)?; Some(self.left)",
+                "        self.left = self.left.checked_sub(1)?; Some(self.left + 1)",
+            ),
+            4,
+        )
+    };
+    let withheld = |findings: &[Finding]| {
+        findings
+            .iter()
+            .any(|finding| finding.static_limit_kind.map(|kind| kind.as_str()) == Some(LIMIT))
+    };
+    let own = "fn rfold<B, F: FnMut(B, u32) -> B>(self, init: B, _f: F) -> B { init }";
+    for uses in [
+        "let (odd, even): (Vec<u32>, Vec<u32>) = steps().rev().partition(|left| left % 2 == 1);\n        assert_eq!((odd.len(), even.len()), (1, 1));",
+        "let seen: std::collections::BTreeSet<u32> = steps().rev().collect();\n        assert_eq!(seen.len(), 2);",
+        "let mut seen = std::collections::HashSet::new();\n        seen.extend(steps().rev());\n        assert_eq!(seen.len(), 2);",
+    ] {
+        let plain = read("", uses)?;
+        assert!(withheld(&plain), "premise: {uses}: {plain:?}");
+        let findings = read(own, uses)?;
+        assert!(
+            !findings.is_empty() && !withheld(&findings),
+            "{uses}: {findings:?}"
+        );
+    }
+    let sized = |own: &str| {
+        let lib = format!(
+            "pub struct Steps {{ left: usize }}\nimpl Iterator for Steps {{\n    type Item = usize;\n    fn next(&mut self) -> Option<usize> {{ None }}\n    fn size_hint(&self) -> (usize, Option<usize>) {{\n        (self.left, Some(self.left))\n    }}\n}}\nimpl ExactSizeIterator for Steps {{ {own} }}\npub fn steps() -> Steps {{ Steps {{ left: 2 }} }}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn uses_it() {{ assert_eq!(steps().len(), 2); }}\n}}\n"
+        );
+        findings_on(
+            &lib,
+            &diff(
+                6,
+                "        (self.left, None)",
+                "        (self.left, Some(self.left))",
+            ),
+            6,
+        )
+    };
+    let plain = sized("")?;
+    assert!(withheld(&plain), "premise: len asks size_hint: {plain:?}");
+    let findings = sized("fn len(&self) -> usize { self.left }")?;
+    assert!(!findings.is_empty() && !withheld(&findings), "{findings:?}");
     Ok(())
 }

@@ -23,7 +23,10 @@
 //!   what stays unknown.
 
 use super::super::indirect_owner::asserting_tests_spelling;
-use crate::analysis::facts::{FunctionContainer, FunctionSourceRole, TestFact};
+use crate::analysis::facts::cfg_predicates;
+use crate::analysis::facts::{
+    FunctionContainer, FunctionSourceRole, TestFact, test_gate_is_default_enabled,
+};
 use crate::analysis::rust_index::{FunctionSummary, RustIndex};
 use crate::domain::OracleStrength;
 use ra_ap_syntax::{
@@ -71,6 +74,7 @@ const JUMP_BACK: &[&str] = &["step_by", "take"];
 const EXHAUSTS: &[&str] = &[
     "collect",
     "count",
+    "extend",
     "fold",
     "for",
     "for_each",
@@ -267,6 +271,13 @@ const DRAWS_SINGLY: &[&str] = &[
     "zip",
 ];
 
+/// Adapters that may end before the iterator inside does.
+const ENDS_EARLY: &[&str] = &["map_while", "scan", "take", "take_while", "zip"];
+
+/// Methods that build something and may do so through `fold`: `collect` into a
+/// `String` or a set does.
+const MAY_FOLD: &[&str] = &["collect", "extend", "partition", "unzip"];
+
 /// How deep a `let` of a `let`, or a helper of a helper, is followed.
 const MAX_STEPS: usize = 4;
 
@@ -303,6 +314,8 @@ struct Path {
     front_waits: bool,
     back_waits: bool,
     singly: bool,
+    /// An adapter outside a `chain` may end before its far end is reached.
+    cut: bool,
 }
 
 impl Uses {
@@ -313,7 +326,7 @@ impl Uses {
         } else {
             path.front_waits
         };
-        if waits && !EXHAUSTS.contains(&method) {
+        if waits && (path.cut || !EXHAUSTS.contains(&method)) {
             return;
         }
         // `skip(1).next()` asks the value for `nth` and nothing else. Drawn to
@@ -411,7 +424,10 @@ impl<'a> ReturnedValue<'a> {
                 .then_some(Producer { function, wrapped })
             })
             .collect();
-        // Whether the test run builds the impl is not known.
+        // Whether the test run builds the impl, or all of its body, is not known.
+        if owner.body.contains("#[cfg(") {
+            return None;
+        }
         if owner
             .attrs
             .iter()
@@ -476,7 +492,7 @@ impl<'a> ReturnedValue<'a> {
         if test
             .attrs
             .iter()
-            .any(|attribute| selects_a_build(attribute))
+            .any(|attribute| selects_a_build(attribute) || may_not_finish(attribute))
             || file_selects_a_build(&test.file, self.index)
             || !test
                 .assertions
@@ -502,6 +518,7 @@ impl<'a> ReturnedValue<'a> {
                     && exact_assertion_from(test, &call, self.owner.name == "drop")
                     && self.may_run(&reader, &call)
             })
+            && !module_selects_a_build(test, self.index)
     }
 
     /// Whether `expr` is a call that returns the impl's type: a producer, or
@@ -634,15 +651,21 @@ impl<'a> ReturnedValue<'a> {
         // The type's own method stands for the trait's default of the name. An
         // adapter may pass `count` on to it, so it counts through those too.
         let own = |name: &str| name != method && self.own_methods.contains(name);
-        // An overridden `fold` runs instead of `next` under `sum` and the like.
-        let folds_itself = own("fold");
-        let draws = |drawn: &BTreeSet<String>| {
+        // The type's own `rev`, `take` and so on may return anything.
+        if method != "drop"
+            && uses
+                .direct
+                .iter()
+                .any(|name| LAZY_ADAPTERS.contains(&name.as_str()) && own(name))
+        {
+            return false;
+        }
+        // An overridden `fold` runs instead of `next` under `sum` and the like,
+        // and an overridden `rfold` instead of `next_back`.
+        let draws = |drawn: &BTreeSet<String>, fold: &str| {
             drawn.iter().any(|name| {
-                // `collect` into a `String` or a set folds, and so do these.
-                !own(name)
-                    && !(folds_itself
-                        && (FOLDS.contains(&name.as_str())
-                            || matches!(name.as_str(), "collect" | "partition" | "unzip")))
+                let name = name.as_str();
+                !own(name) && !(own(fold) && (FOLDS.contains(&name) || MAY_FOLD.contains(&name)))
             })
         };
         let folds = |drawn: &BTreeSet<String>| {
@@ -661,8 +684,8 @@ impl<'a> ReturnedValue<'a> {
                         uses.direct.contains(&function.name) && takes_self_by_value(function)
                     })
             }
-            "next" => uses.direct.contains(method) || draws(&uses.front),
-            "next_back" => uses.direct.contains(method) || draws(&uses.back),
+            "next" => uses.direct.contains(method) || draws(&uses.front, "fold"),
+            "next_back" => uses.direct.contains(method) || draws(&uses.back, "rfold"),
             "fold" => folds(&uses.front),
             "rfold" => uses.back.contains(method),
             "nth" => uses.direct.contains(method) || uses.jumps_front,
@@ -814,6 +837,8 @@ impl Reader<'_> {
                     }
                     path.adapted |= name != "into_iter" && name != "by_ref";
                     path.singly |= DRAWS_SINGLY.contains(&name.as_str());
+                    path.cut |= (path.front_waits || path.back_waits)
+                        && ENDS_EARLY.contains(&name.as_str());
                     if name == "rev" {
                         path.reversed = !path.reversed;
                         std::mem::swap(&mut path.front_waits, &mut path.back_waits);
@@ -875,7 +900,7 @@ impl Reader<'_> {
                                 .any(|function| function.name == name)
                         {
                             path.adapted = true;
-                            uses.draw("next", path);
+                            uses.draw(if name == "extend" { "extend" } else { "next" }, path);
                         }
                     }
                     _ => {}
@@ -888,7 +913,15 @@ impl Reader<'_> {
                 });
                 if !in_body {
                     path.adapted = true;
-                    uses.draw("for", path);
+                    // A loop that may stop early draws one item for certain.
+                    let stops = looped.loop_body().is_some_and(|body| {
+                        body.syntax().descendants().any(|inside| {
+                            ast::BreakExpr::can_cast(inside.kind())
+                                || ast::ReturnExpr::can_cast(inside.kind())
+                                || ast::TryExpr::can_cast(inside.kind())
+                        })
+                    });
+                    uses.draw(if stops { "next" } else { "for" }, path);
                 }
                 return;
             }
@@ -1039,10 +1072,34 @@ fn may_execute(node: &SyntaxNode) -> bool {
         }
         match ast::Expr::cast(around) {
             Some(ast::Expr::ForExpr(looped)) => {
-                within(looped.iterable()) || looped.iterable().is_some_and(|all| holds_items(&all))
+                within(looped.iterable())
+                    || looped.iterable().is_some_and(|all| holds_items(&all, 0))
             }
             Some(ast::Expr::BinExpr(both)) => {
                 !matches!(both.op_kind(), Some(ast::BinaryOp::LogicOp(_))) || within(both.lhs())
+            }
+            // The message of an assertion is made only when it is broken.
+            Some(ast::Expr::CallExpr(call)) => {
+                let operands = match called_path(&call) {
+                    Some((None, name)) => match name.as_str() {
+                        "assert_" | "debug_assert_" => 1,
+                        name if name.starts_with("assert_")
+                            || name.starts_with("debug_assert_") =>
+                        {
+                            2
+                        }
+                        _ => usize::MAX,
+                    },
+                    _ => usize::MAX,
+                };
+                call.arg_list().is_none_or(|list| {
+                    !list.args().skip(operands).any(|message| {
+                        message
+                            .syntax()
+                            .text_range()
+                            .contains_range(node.text_range())
+                    })
+                })
             }
             Some(ast::Expr::IfExpr(branch)) => within(branch.condition()),
             Some(ast::Expr::WhileExpr(looped)) => within(looped.condition()),
@@ -1087,15 +1144,71 @@ fn selects_a_build(attribute: &str) -> bool {
             .any(|met| text.contains(met))
 }
 
-/// Whether the file of a test starts with `#![cfg(feature = "slow")]`.
+/// Whether a test attribute may skip the test (`cfg_attr(windows, ignore)`) or
+/// says that it panics, perhaps before it uses the value. Only Miri sets `miri`.
+fn may_not_finish(attribute: &str) -> bool {
+    let text: String = attribute.split_whitespace().collect();
+    mentions_any(&text, &["should_panic"])
+        || (text.contains("cfg_attr(")
+            && !text.contains("cfg_attr(miri,")
+            && mentions_any(&text, &["ignore"]))
+}
+
+/// Whether the file of a test holds an inner `#![cfg(feature = "slow")]`.
 fn file_selects_a_build(file: &std::path::Path, index: &RustIndex) -> bool {
-    index.files().get(file).is_some_and(|facts| {
-        let source: &str = facts.data().source.as_ref();
-        source
-            .lines()
-            .filter(|line| line.trim_start().starts_with("#![cfg("))
-            .any(selects_a_build)
+    let key = format!("returned value: {} is built for some", file.display());
+    index.call_identity_memos.workspace_import_fact(&key, || {
+        index.files().get(file).is_some_and(|facts| {
+            let source: &str = facts.data().source.as_ref();
+            source.contains("cfg")
+                && SourceFile::parse(source, Edition::CURRENT)
+                    .tree()
+                    .syntax()
+                    .children()
+                    .filter_map(ast::Attr::cast)
+                    .any(|attribute| selects_a_build(&attribute.syntax().text().to_string()))
+        })
     })
+}
+
+/// Whether a module around the test in its file is built only for some feature
+/// or target, unless the default features turn it on. It parses the file, so
+/// it is asked last.
+fn module_selects_a_build(test: &TestFact, index: &RustIndex) -> bool {
+    let Some(facts) = index.files().get(&test.file) else {
+        return false;
+    };
+    let source: &str = facts.data().source.as_ref();
+    let defaults = index.member_crates.default_test_features(&test.file);
+    let selects = |attribute: ast::Attr| {
+        let text = attribute.syntax().text().to_string();
+        selects_a_build(&text)
+            && cfg_predicates::attribute_test_build_availability(&text) != Some(true)
+            && !test_gate_is_default_enabled(&text, defaults.as_ref())
+    };
+    SourceFile::parse(source, Edition::CURRENT)
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|item| item.name().is_some_and(|name| name.text() == test.name))
+        .any(|item| {
+            item.syntax()
+                .ancestors()
+                .filter_map(ast::Module::cast)
+                .any(|module| {
+                    let inner = module
+                        .item_list()
+                        .into_iter()
+                        .flat_map(|list| list.syntax().children());
+                    module
+                        .syntax()
+                        .children()
+                        .chain(inner)
+                        .filter_map(ast::Attr::cast)
+                        .any(selects)
+                })
+        })
 }
 
 /// The call that `node` is an argument of.
@@ -1104,11 +1217,16 @@ fn call_with_argument(node: &SyntaxNode) -> Option<ast::CallExpr> {
 }
 
 /// Whether a loop over `all` runs its body: a range, or a list written with
-/// items here or in the one binding of the name.
-fn holds_items(all: &ast::Expr) -> bool {
+/// items here or in the one binding of the name. `steps` counts the names
+/// followed: `let table = &table;` names an outer `table` and would find itself.
+fn holds_items(all: &ast::Expr, steps: usize) -> bool {
     match all {
-        ast::Expr::ParenExpr(inner) => inner.expr().is_some_and(|inner| holds_items(&inner)),
-        ast::Expr::RefExpr(inner) => inner.expr().is_some_and(|inner| holds_items(&inner)),
+        ast::Expr::ParenExpr(inner) => inner.expr().is_some_and(|inner| holds_items(&inner, steps)),
+        // `&mut vec![1]` may be emptied before the loop.
+        ast::Expr::RefExpr(inner) => {
+            inner.mut_token().is_none()
+                && inner.expr().is_some_and(|inner| holds_items(&inner, steps))
+        }
         ast::Expr::MethodCallExpr(call) => {
             call.name_ref().is_some_and(|name| {
                 matches!(
@@ -1117,21 +1235,34 @@ fn holds_items(all: &ast::Expr) -> bool {
                 )
             }) && call
                 .receiver()
-                .is_some_and(|receiver| holds_items(&receiver))
+                .is_some_and(|receiver| holds_items(&receiver, steps))
         }
         ast::Expr::ArrayExpr(array) => {
-            array.semicolon_token().is_none() && array.exprs().next().is_some()
+            array.semicolon_token().is_none()
+                && array.exprs().next().is_some()
+                && !array
+                    .syntax()
+                    .descendants()
+                    .any(|item| ast::Attr::can_cast(item.kind()))
         }
         ast::Expr::MacroExpr(made) => {
-            let text = made.syntax().text().to_string();
-            text.strip_prefix("vec!").is_some_and(|items| {
-                !items.contains(';') && items.chars().any(char::is_alphanumeric)
-            })
+            let text: String = made
+                .syntax()
+                .descendants_with_tokens()
+                .filter_map(|element| element.into_token())
+                .filter(|token| !token.kind().is_trivia())
+                .map(|token| token.text().to_string())
+                .collect();
+            !text.contains("#[")
+                && text.strip_prefix("vec!").is_some_and(|items| {
+                    !items.contains(';') && items.chars().any(char::is_alphanumeric)
+                })
         }
         // `0..=n` runs once at least when it starts at zero.
         ast::Expr::RangeExpr(range) => {
             let text = range.syntax().text().to_string();
-            text.starts_with("0..=")
+            text.strip_prefix("0..=")
+                .is_some_and(|to| !to.trim_start().starts_with('-'))
                 || text.split_once("..").is_some_and(|(from, to)| {
                     match (
                         from.trim().parse::<u64>(),
@@ -1163,7 +1294,8 @@ fn holds_items(all: &ast::Expr) -> bool {
             matches!(
                 (values.next(), values.next()),
                 (Some(Some(value)), None) if !ast::PathExpr::can_cast(value.syntax().kind())
-                    && holds_items(&value)
+                    && steps < MAX_STEPS
+                    && holds_items(&value, steps + 1)
             )
         }
         _ => false,
@@ -1216,7 +1348,11 @@ fn dropped_at(call: &ast::Expr, statement: &SyntaxNode) -> usize {
         if value.syntax() == call.syntax() {
             break;
         }
+        // `let held = &pool.lock();` keeps the value as long as the name.
         kept = match value {
+            ast::Expr::RefExpr(outer) => outer.expr(),
+            ast::Expr::ParenExpr(outer) => outer.expr(),
+            ast::Expr::FieldExpr(outer) => outer.expr(),
             ast::Expr::MethodCallExpr(outer)
                 if outer
                     .name_ref()
