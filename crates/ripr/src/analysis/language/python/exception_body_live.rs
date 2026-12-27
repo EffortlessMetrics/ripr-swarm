@@ -8,8 +8,9 @@
 use super::expr_full_name;
 use super::message_pin::argument_raise::exception_body_statements_from_gate;
 use super::module_constants::visit_exprs_in_statements;
+use super::oracles::constant_truth;
 use super::related_tests::{exception_body, exception_body_defers};
-use rustpython_parser::ast::{self, Expr, Stmt};
+use rustpython_parser::ast::{self, Expr, Stmt, UnaryOp};
 
 fn is_unittest_raises_receiver(full_name: &str) -> bool {
     full_name.ends_with(".assertRaises") || full_name.ends_with(".assertRaisesRegex")
@@ -51,7 +52,16 @@ pub(super) fn raises_with_truncating_body(items: &[ast::WithItem]) -> bool {
 /// A subscript or attribute target (`d[5] = 1`) and a name value (`x = y`) can
 /// raise, so neither counts.
 pub(super) fn statement_cannot_raise(stmt: &Stmt) -> bool {
-    let literal = |value: &Expr| matches!(value, Expr::Constant(_));
+    fn literal(value: &Expr) -> bool {
+        match value {
+            Expr::Constant(_) => true,
+            Expr::UnaryOp(unary) => {
+                matches!(unary.op, UnaryOp::USub | UnaryOp::UAdd)
+                    && matches!(unary.operand.as_ref(), Expr::Constant(_))
+            }
+            _ => false,
+        }
+    }
     match stmt {
         Stmt::Pass(_) => true,
         Stmt::Assign(assign) => {
@@ -96,13 +106,24 @@ pub(super) fn live_body_prefix(body: &[Stmt]) -> &[Stmt] {
         .iter()
         .position(|stmt| !statement_cannot_raise(stmt))
         .map_or(body.len(), |at| {
-            if statement_is_compound(&body[at]) {
+            if truncates_at_first_compound(&body[at]) {
                 at
             } else {
                 at + 1
             }
         });
     &body[..end]
+}
+
+/// Whether the first statement that can raise ends the live prefix before the
+/// statement itself, rather than including it (e.g. an `if True:` body runs).
+fn truncates_at_first_compound(stmt: &Stmt) -> bool {
+    if let Stmt::If(if_stmt) = stmt
+        && constant_truth(&if_stmt.test) == Some(true)
+    {
+        return false;
+    }
+    statement_is_compound(stmt)
 }
 
 /// Whether a call to `callee` appears in the live prefix of an exception
@@ -142,13 +163,15 @@ pub(super) fn exception_body_observes_token_reachable(
 
 fn calls_callee_in_statements(statements: &[Stmt], callee: &str) -> bool {
     let mut found = false;
-    visit_exprs_in_statements(statements, &mut |expr| {
-        let Expr::Call(call) = expr else {
-            return;
-        };
-        if call_matches_callee(call, callee) {
-            found = true;
-        }
+    walk_live_statements(statements, &mut |stmts| {
+        visit_exprs_in_statements(stmts, &mut |expr| {
+            let Expr::Call(call) = expr else {
+                return;
+            };
+            if call_matches_callee(call, callee) {
+                found = true;
+            }
+        });
     });
     found
 }
@@ -166,12 +189,29 @@ fn call_matches_callee(call: &ast::ExprCall, callee: &str) -> bool {
 
 fn observes_token_in_statements(statements: &[Stmt], token: &str) -> bool {
     let mut found = false;
-    visit_exprs_in_statements(statements, &mut |expr| {
-        if observes_token_in_expr(expr, token) {
-            found = true;
-        }
+    walk_live_statements(statements, &mut |stmts| {
+        visit_exprs_in_statements(stmts, &mut |expr| {
+            if observes_token_in_expr(expr, token) {
+                found = true;
+            }
+        });
     });
     found
+}
+
+/// Visit statement groups in the live prefix, recursing into a literal-true `if`
+/// body the way dead-code marking does.
+fn walk_live_statements(statements: &[Stmt], visit: &mut impl FnMut(&[Stmt])) {
+    let prefix = live_body_prefix(statements);
+    for stmt in prefix {
+        if let Stmt::If(if_stmt) = stmt
+            && constant_truth(&if_stmt.test) == Some(true)
+        {
+            walk_live_statements(&if_stmt.body, visit);
+        } else {
+            visit(std::slice::from_ref(stmt));
+        }
+    }
 }
 
 fn observes_token_in_expr(expr: &Expr, token: &str) -> bool {

@@ -141,6 +141,24 @@ fn owner_call_after_literal_binding_stays_exposed() -> Check {
 }
 
 #[test]
+fn owner_call_after_signed_literal_binding_stays_exposed() -> Check {
+    expect_class(
+        "signed literal",
+        "import pytest\nfrom src.shop import total\n\n\ndef test_a():\n    with pytest.raises(ValueError, match=\"too big\"):\n        limit = -1\n        total(2)\n",
+        ExposureClass::Exposed,
+    )
+}
+
+#[test]
+fn owner_call_under_literal_true_if_in_raises_stays_exposed() -> Check {
+    expect_class(
+        "if True body",
+        "import pytest\nfrom src.shop import total\n\n\ndef test_a():\n    with pytest.raises(ValueError, match=\"too big\"):\n        if True:\n            total(2)\n",
+        ExposureClass::Exposed,
+    )
+}
+
+#[test]
 fn owner_call_first_in_body_stays_exposed_when_later_call_would_not_run() -> Check {
     expect_class(
         "reversed order",
@@ -179,6 +197,17 @@ fn dead_code_marks_unreachable_raises_body_lines() {
     assert!(
         !dead.iter().any(|chunk| chunk.contains("total(9)")),
         "first call must stay live: {dead:?}"
+    );
+}
+
+#[test]
+fn dead_code_marks_second_call_dead_inside_literal_true_if_in_raises() {
+    let dead = dead_text::dead_text(
+        "def test_a():\n    with pytest.raises(ValueError):\n        if True:\n            total(9)\n            total(2)\n",
+    );
+    assert!(
+        dead.iter().any(|chunk| chunk.contains("total(2)")),
+        "expected total(2) dead inside if True, got {dead:?}"
     );
 }
 

@@ -26,7 +26,7 @@ use rustpython_parser::text_size::TextSize;
 /// test's text).
 pub(super) fn dead_ranges(body: &[Stmt], base: TextSize) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
-    walk(body, base, &mut out);
+    walk(body, base, &mut out, false);
     out
 }
 
@@ -44,48 +44,56 @@ fn walk_raises_or_full(
     out: &mut Vec<(usize, usize)>,
 ) {
     if raises_with_truncating_body(items) {
-        let prefix = live_body_prefix(body);
-        walk(prefix, base, out);
-        if prefix.len() < body.len() {
-            push_block(&body[prefix.len()..], base, out);
-        }
+        walk_raises_live(body, base, out);
         return;
     }
-    walk(body, base, out);
+    walk(body, base, out, false);
 }
 
-fn walk(stmts: &[Stmt], base: TextSize, out: &mut Vec<(usize, usize)>) {
+fn walk_raises_live(stmts: &[Stmt], base: TextSize, out: &mut Vec<(usize, usize)>) {
+    let prefix = live_body_prefix(stmts);
+    walk(prefix, base, out, true);
+    if prefix.len() < stmts.len() {
+        push_block(&stmts[prefix.len()..], base, out);
+    }
+}
+
+fn walk(stmts: &[Stmt], base: TextSize, out: &mut Vec<(usize, usize)>, raises_live: bool) {
     for (index, stmt) in stmts.iter().enumerate() {
         match stmt {
             Stmt::If(if_stmt) => match constant_truth(&if_stmt.test) {
                 Some(true) => {
-                    walk(&if_stmt.body, base, out);
+                    if raises_live {
+                        walk_raises_live(&if_stmt.body, base, out);
+                    } else {
+                        walk(&if_stmt.body, base, out, raises_live);
+                    }
                     push_block(&if_stmt.orelse, base, out);
                 }
                 Some(false) => {
                     push_block(&if_stmt.body, base, out);
-                    walk(&if_stmt.orelse, base, out);
+                    walk(&if_stmt.orelse, base, out, raises_live);
                 }
                 None => {
-                    walk(&if_stmt.body, base, out);
-                    walk(&if_stmt.orelse, base, out);
+                    walk(&if_stmt.body, base, out, raises_live);
+                    walk(&if_stmt.orelse, base, out, raises_live);
                 }
             },
             Stmt::While(while_stmt) => {
                 if constant_truth(&while_stmt.test) == Some(false) {
                     push_block(&while_stmt.body, base, out);
                 } else {
-                    walk(&while_stmt.body, base, out);
+                    walk(&while_stmt.body, base, out, raises_live);
                 }
-                walk(&while_stmt.orelse, base, out);
+                walk(&while_stmt.orelse, base, out, raises_live);
             }
             Stmt::For(for_stmt) => {
-                walk(&for_stmt.body, base, out);
-                walk(&for_stmt.orelse, base, out);
+                walk(&for_stmt.body, base, out, raises_live);
+                walk(&for_stmt.orelse, base, out, raises_live);
             }
             Stmt::AsyncFor(for_stmt) => {
-                walk(&for_stmt.body, base, out);
-                walk(&for_stmt.orelse, base, out);
+                walk(&for_stmt.body, base, out, raises_live);
+                walk(&for_stmt.orelse, base, out, raises_live);
             }
             Stmt::With(with_stmt) => {
                 walk_raises_or_full(&with_stmt.items, &with_stmt.body, base, out)
@@ -94,18 +102,18 @@ fn walk(stmts: &[Stmt], base: TextSize, out: &mut Vec<(usize, usize)>) {
                 walk_raises_or_full(&with_stmt.items, &with_stmt.body, base, out)
             }
             Stmt::Try(try_stmt) => {
-                walk(&try_stmt.body, base, out);
+                walk(&try_stmt.body, base, out, raises_live);
                 for rustpython_parser::ast::ExceptHandler::ExceptHandler(handler) in
                     &try_stmt.handlers
                 {
-                    walk(&handler.body, base, out);
+                    walk(&handler.body, base, out, raises_live);
                 }
-                walk(&try_stmt.orelse, base, out);
-                walk(&try_stmt.finalbody, base, out);
+                walk(&try_stmt.orelse, base, out, raises_live);
+                walk(&try_stmt.finalbody, base, out, raises_live);
             }
             Stmt::Match(match_stmt) => {
                 for case in &match_stmt.cases {
-                    walk(&case.body, base, out);
+                    walk(&case.body, base, out, raises_live);
                 }
             }
             _ => {}
