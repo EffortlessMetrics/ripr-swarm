@@ -650,6 +650,10 @@ fn function_parts<'b, 'a>(
     }
 }
 
+/// The functions of a test whose effect on the changed argument is known, by
+/// where they start, with the names each one uses for something else.
+type Judged = BTreeMap<u32, BTreeSet<String>>;
+
 /// What the test hands the function as the callback.
 enum Handed {
     /// The names that hold a changed argument once the callback has run.
@@ -719,7 +723,7 @@ impl<'c, 'b, 'a> TestBody<'c, 'b, 'a> {
         let mut calls = OwnerCalls {
             test: self,
             holds: BTreeSet::new(),
-            judged: BTreeSet::new(),
+            judged: Judged::new(),
             same_value: true,
             unknown: false,
         };
@@ -760,6 +764,11 @@ impl<'c, 'b, 'a> TestBody<'c, 'b, 'a> {
                 break;
             }
         }
+        // `() => { b = a; }`, where another callback of the test stores the
+        // value in `a`.
+        if judged.values().any(|others| !others.is_disjoint(&holds)) {
+            return None;
+        }
         self.statements
             .iter()
             .filter(|statement| is_assertion(statement))
@@ -772,7 +781,7 @@ impl<'c, 'b, 'a> TestBody<'c, 'b, 'a> {
     /// The names `statement` reads or binds, without the functions whose
     /// effect [`OwnerCalls`] has judged and without reads of a mock that
     /// leave the changed argument out.
-    fn names_read(&self, statement: &Statement<'a>, judged: &BTreeSet<u32>) -> BTreeSet<String> {
+    fn names_read(&self, statement: &Statement<'a>, judged: &Judged) -> BTreeSet<String> {
         let mut read = NamesRead {
             change: self.change,
             judged,
@@ -826,7 +835,7 @@ impl<'c, 'b, 'a> TestBody<'c, 'b, 'a> {
     }
 
     /// What the callback `value` keeps of the changed arguments.
-    fn handed(&self, value: &Expression<'a>, judged: &mut BTreeSet<u32>) -> Handed {
+    fn handed(&self, value: &Expression<'a>, judged: &mut Judged) -> Handed {
         let Some(method) = &self.change.method else {
             return self.kept(value, judged);
         };
@@ -862,7 +871,7 @@ impl<'c, 'b, 'a> TestBody<'c, 'b, 'a> {
         let Handed::Holds(mut holds) = self.kept(run, judged) else {
             return Handed::Unknown;
         };
-        judged.insert(object.span.start);
+        judged.insert(object.span.start, BTreeSet::new());
         if let Some(name) = name {
             holds.insert(name.to_string());
         }
@@ -884,7 +893,7 @@ impl<'c, 'b, 'a> TestBody<'c, 'b, 'a> {
     }
 
     /// The names a mock or a function of the test keeps the arguments under.
-    fn kept(&self, value: &Expression<'a>, judged: &mut BTreeSet<u32>) -> Handed {
+    fn kept(&self, value: &Expression<'a>, judged: &mut Judged) -> Handed {
         let (made, name) = match value {
             Expression::Identifier(id) => match self.initializer(id.name.as_str()) {
                 Some(made) => (made, Some(&id.name)),
@@ -907,7 +916,7 @@ impl<'c, 'b, 'a> TestBody<'c, 'b, 'a> {
     }
 
     /// The names a function of the test stores a changed argument under.
-    fn kept_by(&self, run: &Expression<'a>, judged: &mut BTreeSet<u32>) -> Handed {
+    fn kept_by(&self, run: &Expression<'a>, judged: &mut Judged) -> Handed {
         let Some((params, body)) = function_parts(run) else {
             return Handed::Unknown;
         };
@@ -926,7 +935,16 @@ impl<'c, 'b, 'a> TestBody<'c, 'b, 'a> {
             };
             holds.insert(id.name.to_string());
         }
-        judged.insert(run.span().start);
+        // `(v, label = String(v)) => ..` hands the value on in the head.
+        if !params.items.iter().all(|param| {
+            matches!(param.pattern, BindingPattern::BindingIdentifier(_))
+                && param
+                    .initializer
+                    .as_ref()
+                    .is_none_or(|value| is_literal(value))
+        }) {
+            return Handed::Unknown;
+        }
         // What this function returns goes nowhere, unless another call of the
         // callback uses it.
         let returned = matches!(run, Expression::ArrowFunctionExpression(arrow) if arrow.expression)
@@ -952,6 +970,12 @@ impl<'c, 'b, 'a> TestBody<'c, 'b, 'a> {
                 }
             }
             if holds.len() == known {
+                let mut others = BTreeSet::new();
+                for statement in &body.statements {
+                    others.extend(self.names_read(statement, &Judged::new()));
+                }
+                others.retain(|name| !holds.contains(name));
+                judged.insert(run.span().start, others);
                 return Handed::Holds(holds);
             }
         }
@@ -965,7 +989,7 @@ impl<'c, 'b, 'a> TestBody<'c, 'b, 'a> {
         stands_for: &BTreeSet<String>,
         holds: &mut BTreeSet<String>,
     ) -> bool {
-        let names = self.names_read(statement, &BTreeSet::new());
+        let names = self.names_read(statement, &Judged::new());
         if names.is_disjoint(holds) {
             return true;
         }
@@ -1306,7 +1330,7 @@ struct OwnerCalls<'t, 'c, 'b, 'a> {
     test: &'t TestBody<'c, 'b, 'a>,
     holds: BTreeSet<String>,
     /// Where the functions start whose effect is judged.
-    judged: BTreeSet<u32>,
+    judged: Judged,
     same_value: bool,
     unknown: bool,
 }
@@ -1345,7 +1369,7 @@ impl<'a> Visit<'a> for OwnerCalls<'_, '_, '_, 'a> {
 /// See [`TestBody::names_read`].
 struct NamesRead<'c> {
     change: &'c CallbackChange,
-    judged: &'c BTreeSet<u32>,
+    judged: &'c Judged,
     names: BTreeSet<String>,
 }
 
@@ -1437,7 +1461,7 @@ impl<'a> Visit<'a> for NamesRead<'_> {
                 Some(Some(run)) => run,
                 None => made,
             };
-            self.judged.contains(&run.span().start)
+            self.judged.contains_key(&run.span().start)
         });
         if !judged {
             walk::walk_variable_declarator(self, item);
@@ -1445,19 +1469,19 @@ impl<'a> Visit<'a> for NamesRead<'_> {
     }
 
     fn visit_object_expression(&mut self, object: &ObjectExpression<'a>) {
-        if !self.judged.contains(&object.span.start) {
+        if !self.judged.contains_key(&object.span.start) {
             walk::walk_object_expression(self, object);
         }
     }
 
     fn visit_arrow_function_expression(&mut self, run: &ArrowFunctionExpression<'a>) {
-        if !self.judged.contains(&run.span.start) {
+        if !self.judged.contains_key(&run.span.start) {
             walk::walk_arrow_function_expression(self, run);
         }
     }
 
     fn visit_function(&mut self, run: &Function<'a>, flags: ScopeFlags) {
-        if !self.judged.contains(&run.span.start) {
+        if !self.judged.contains_key(&run.span.start) {
             walk::walk_function(self, run, flags);
         }
     }

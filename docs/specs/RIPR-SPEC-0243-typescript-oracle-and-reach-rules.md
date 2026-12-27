@@ -1409,7 +1409,8 @@ and `typescript/assert_strict_equality.rs`.
   reading stays as it was when the test uses a name that is not accounted for,
   when the old file does not have exactly one function of that name and kind,
   when the function returns or uses the parameter in another way, when the
-  callback writes into an object it was handed, or when another method of a
+  callback writes into an object it was handed or has a default that is not a
+  literal, when another callback of the test reads what this one stored, or when another method of a
   handed object could read what this one kept. Two calls that both reach
   `cb.mock.calls[0][0]`, and a value taken from `calls` by destructuring, are
   known limits and keep their credit.

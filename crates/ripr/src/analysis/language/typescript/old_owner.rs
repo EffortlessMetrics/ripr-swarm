@@ -4,7 +4,7 @@
 //! helper is written above a function, or the function moves, its old lines
 //! stand anywhere in the file (#21918).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::comment_whitespace_only::reconstruct_old_source;
@@ -38,17 +38,16 @@ impl OldFile {
         })
     }
 
-    /// `removed`: the words on the removed lines of the whole diff, to notice
-    /// a function that comes from another file. The diff keeps no lines of a
-    /// deleted file.
-    pub(crate) fn owner(&self, new: &TypeScriptOwner, removed: &BTreeSet<String>) -> OldOwner {
+    /// `elsewhere`: see [`known_elsewhere`].
+    pub(crate) fn owner(&self, new: &TypeScriptOwner, elsewhere: &BTreeSet<String>) -> OldOwner {
         let mut same = self.owners.iter().filter(|old| is_same(old, new));
         match (same.next(), same.next()) {
             (Some(old), None) if old.source_text.is_some() => OldOwner::Known(Arc::clone(old)),
             // `export const f = g;` names it too.
             (None, _)
                 if !self.lost_one
-                    && !removed.contains(last_segment(&new.name))
+                    && !elsewhere.contains(last_segment(&new.name))
+                    && !elsewhere.contains(&twin_key(new))
                     && !names(&self.code, last_segment(&new.name)) =>
             {
                 OldOwner::Absent
@@ -62,9 +61,26 @@ fn is_same(old: &TypeScriptOwner, new: &TypeScriptOwner) -> bool {
     old.name == new.name && old.class_name == new.class_name && old.owner_kind == new.owner_kind
 }
 
-/// The words on the removed lines of a diff.
-pub(crate) fn removed_words(files: &[ChangedFile]) -> BTreeSet<String> {
-    files
+fn twin_key(owner: &TypeScriptOwner) -> String {
+    let class = owner.class_name.as_deref().unwrap_or_default();
+    format!("{class} {}", owner.name)
+}
+
+/// What shows that a function comes from another file: the words on the removed
+/// lines of the whole diff, and the functions that two files have. The diff
+/// keeps no lines of a deleted file.
+pub(crate) fn known_elsewhere(
+    files: &[ChangedFile],
+    owners: &[TypeScriptOwner],
+) -> BTreeSet<String> {
+    let mut first = BTreeMap::new();
+    let twins = owners.iter().filter_map(|owner| {
+        let key = twin_key(owner);
+        let file = *first.entry(key.clone()).or_insert(&owner.file);
+        (file != &owner.file).then_some(key)
+    });
+    let mut known: BTreeSet<String> = twins.collect();
+    let removed = files
         .iter()
         .flat_map(|file| &file.removed_lines)
         .flat_map(|line| {
@@ -72,8 +88,9 @@ pub(crate) fn removed_words(files: &[ChangedFile]) -> BTreeSet<String> {
                 .split(|ch| !mock_payload_guard::is_identifier_part(ch))
         })
         .filter(|word| !word.is_empty())
-        .map(str::to_string)
-        .collect()
+        .map(str::to_string);
+    known.extend(removed);
+    known
 }
 
 #[derive(Clone, Debug, Default)]

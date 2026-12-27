@@ -242,6 +242,15 @@ const SEEN: &[Row] = &[
         after: "return cb;",
         body: "const r = f(2, vi.fn()); expect(r.mock.calls[0][0]).toBe(6);",
     },
+    // A default of the callback, or another callback, hands the value on.
+    row(
+        CALL,
+        "const seen = []; f(2, (a, b, label = `n=${a}`) => { seen.push(label); }); expect(seen).toEqual(['n=6']);",
+    ),
+    row(
+        CALL,
+        "let a = 0; let b = 0; f(2, (v) => { a = v; }); f(1, () => { b = a; }); expect(b).toBe(6);",
+    ),
     // The callback writes into an object that the test or the function holds.
     row(
         ["cb(n * 2, out);", "cb(n * 3, out);"],

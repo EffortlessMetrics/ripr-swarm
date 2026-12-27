@@ -1611,7 +1611,7 @@ impl TypeScriptAdapter {
         // all-test change is named as evidence only.
         let mut evidence_only_files: Vec<String> = Vec::new();
         let mut any_non_evidence_file = false;
-        let mut removed_words = None;
+        let mut known_elsewhere = None;
         for changed in changed_files {
             for added in &changed.added_lines {
                 if let Some(finding) = bun_cross_language_finding_for_changed_rust_line(
@@ -2057,10 +2057,10 @@ impl TypeScriptAdapter {
                                 })
                                 .as_ref()
                                 .map(|file| {
-                                    let removed = removed_words.get_or_insert_with(|| {
-                                        old_owner::removed_words(changed_files)
+                                    let elsewhere = known_elsewhere.get_or_insert_with(|| {
+                                        old_owner::known_elsewhere(changed_files, &all_owners)
                                     });
-                                    file.owner(owner, removed)
+                                    file.owner(owner, elsewhere)
                                 })
                                 .unwrap_or_default();
                             context.named_object_sites = named_object_calls::sites_for(
