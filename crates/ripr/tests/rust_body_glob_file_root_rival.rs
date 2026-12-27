@@ -15,9 +15,9 @@ impl Drop for TempRepo {
     }
 }
 
-const LIB_AFTER: &str = "pub fn discounted_total(amount: i32, threshold: i32) -> i32 {\n    if amount >= threshold { amount - 10 } else { amount }\n}\n";
+const LIB_AFTER: &str = "pub fn discounted_total(amount: i32, threshold: i32) -> i32 {\n    if amount >= threshold { amount - 10 } else { amount }\n}\n\npub mod unrelated {\n    pub fn other() {}\n}\n";
 
-fn write_repo(root: &PathBuf, tests: &str) -> Result<(), String> {
+fn write_repo(root: &std::path::Path, tests: &str) -> Result<(), String> {
     std::fs::create_dir_all(root.join("src")).map_err(|error| format!("src dir: {error}"))?;
     std::fs::create_dir_all(root.join("tests")).map_err(|error| format!("tests dir: {error}"))?;
     let write = |path: &str, text: &str| {
@@ -36,7 +36,7 @@ fn write_repo(root: &PathBuf, tests: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn related_tests(tests: &str) -> Result<Vec<String>, String> {
+fn predicate_finding(tests: &str) -> Result<ripr_contract::domain::probe::Finding, String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let repo = TempRepo {
@@ -56,16 +56,16 @@ fn related_tests(tests: &str) -> Result<Vec<String>, String> {
         ..CheckInput::default()
     })
     .map_err(|error| format!("check failed: {error}"))?;
-    let families: Vec<_> = output
-        .findings
-        .iter()
-        .map(|finding| finding.probe.family.as_str())
-        .collect();
-    let finding = output
+    let count = output.findings.len();
+    output
         .findings
         .into_iter()
         .find(|finding| finding.probe.family.as_str() == "predicate")
-        .ok_or_else(|| format!("missing predicate finding (saw {families:?})"))?;
+        .ok_or_else(|| format!("missing predicate finding (saw {count} findings)"))
+}
+
+fn related_tests(tests: &str) -> Result<Vec<String>, String> {
+    let finding = predicate_finding(tests)?;
     let mut names = finding
         .related_tests
         .iter()
@@ -96,6 +96,16 @@ fn a_nested_module_super_import_still_reaches_the_file_root_decoy() -> Result<()
     assert!(
         related_tests(tests)?.is_empty(),
         "#20795: nested `use super::*` must not credit the production owner"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_body_glob_over_a_module_without_the_name_does_not_credit_the_owner() -> Result<(), String> {
+    let tests = "fn discounted_total(_amount: i32, _threshold: i32) -> i32 { 777 }\n\n#[test]\nfn wrong_module() {\n    use lib_proptest::unrelated::*;\n    assert_eq!(discounted_total(100, 100), 777);\n}\n";
+    assert!(
+        related_tests(tests)?.is_empty(),
+        "a body glob over a submodule that does not export the owner must not credit production"
     );
     Ok(())
 }
