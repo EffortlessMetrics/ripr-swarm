@@ -41,6 +41,11 @@ curl -fsSLO "$b/$f" && curl -fsSLO "$b/$f.sha256" && \
   && export PATH="$PWD/ripr-bin:$PATH"   # ripr-bin/ripr is now first on PATH for this shell
 ```
 
+The Linux 0.10.0 archives require glibc 2.39 or newer; `ldd --version` prints
+the host's glibc version. Ubuntu 22.04 ships glibc 2.35, so its loader rejects
+the archive with `GLIBC_2.39 not found`; on Linux hosts with older glibc,
+use `cargo install ripr` instead.
+
 Windows (PowerShell):
 
 <!-- prebuilt-snippet:powershell -->
@@ -630,7 +635,9 @@ characters) and your root.
    without a receipt, with two exceptions, so the focused test can run now.
    Python: interpreter and tool caches (`__pycache__/*.pyc`, `.pytest_cache`,
    `.mypy_cache`, `.ruff_cache`, `.hypothesis`, `htmlcov`, a root `.coverage`
-   or `coverage.xml`). TypeScript: Vitest's cache under a Git-ignored
+   or `coverage.xml`, and Git-ignored `.tox/<env>/log/*.log` step logs at the
+   root; creating or reinstalling an environment during the attempt, including
+   tox reinstalling your own package, still counts). TypeScript: Vitest's cache under a Git-ignored
    `node_modules/` (`node_modules/.vite`, `node_modules/.vitest-cache`), which
    is why `node_modules/` must already be ignored. Hold other JavaScript runners,
    and anything that writes elsewhere, until after `continue`.
