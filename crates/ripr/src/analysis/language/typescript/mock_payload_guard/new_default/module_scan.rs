@@ -62,6 +62,9 @@ pub(super) const HOOK_PACKAGES: [&str; 3] = ["react", "preact/hooks", "preact/co
 /// The modules a test file imports its runner from.
 const RUNNERS: [&str; 3] = ["vitest", "@jest/globals", "bun:test"];
 
+/// The calls that JSX stands for.
+const MAKE_ELEMENTS: [&str; 5] = ["createElement", "h", "jsx", "jsxs", "jsxDEV"];
+
 /// How a module is loaded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum LoadKind {
@@ -162,6 +165,11 @@ impl ModuleScan {
             scan.read_hooks(&parsed.program.body, None);
             let mut found = scan.found;
             let is_solid = |load: &Load| load.specifier.starts_with("solid-js");
+            found.has_jsx |= found
+                .loads
+                .iter()
+                .flat_map(|load| &load.names)
+                .any(|(export, _)| MAKE_ELEMENTS.contains(&export.as_str()));
             found.rebuilds_elements |=
                 found.reads_type && found.has_jsx && !found.loads.iter().any(is_solid);
             Some(found)
@@ -1116,6 +1124,7 @@ impl Scanner<'_> {
     /// `value.name`, or `name` taken out of a value.
     fn reads_member(&mut self, name: &str) {
         self.found.rebuilds_elements |= name == "cloneElement";
+        self.found.has_jsx |= MAKE_ELEMENTS.contains(&name);
         self.found.reads_type |= name == "type";
         self.found.reads_mocked_this |= matches!(name, "contexts" | "instances" | "mockReturnThis");
     }

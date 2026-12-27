@@ -447,9 +447,17 @@ impl OwnerUses {
                 default: &default,
                 test: None,
                 functions: 0,
+                rendered: false,
+                props: Vec::new(),
                 found: Self::default(),
             };
             scan.visit_program(&parsed.program);
+            if scan.rendered {
+                let props = scan.props.into_iter();
+                scan.found
+                    .uses
+                    .extend(props.map(|(test, line)| (Passed::Unknown, test, line)));
+            }
             scan.found.run_at_once = runs_at_once;
             Some(scan.found)
         })
@@ -542,6 +550,11 @@ struct UseScan<'s> {
     test: Option<Lines>,
     /// How many functions of the test hold this place, its own included.
     functions: usize,
+    /// Whether the file renders the owner as an element.
+    rendered: bool,
+    /// Objects that hold the member the owner reads, with a value nobody can
+    /// read. A wrapper can give them to the element as its props.
+    props: Vec<(Option<Lines>, usize)>,
     found: OwnerUses,
 }
 
@@ -698,15 +711,6 @@ impl UseScan<'_> {
     }
 }
 
-/// `h` of `h(..)` and `React.h(..)`.
-fn called_name<'e>(callee: &'e Expression<'_>) -> Option<&'e str> {
-    match callee.get_inner_expression() {
-        Expression::Identifier(id) => Some(id.name.as_str()),
-        Expression::StaticMemberExpression(member) => Some(member.property.name.as_str()),
-        _ => None,
-    }
-}
-
 impl<'a> Visit<'a> for UseScan<'_> {
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
         self.functions += 1;
@@ -738,14 +742,6 @@ impl<'a> Visit<'a> for UseScan<'_> {
             return;
         }
         let is_test = matches!(&call.callee, Expression::Identifier(id) if id.name == "it" || id.name == "test");
-        if let (Some("createElement" | "h" | "jsx" | "jsxs"), Input::Member(0, member)) =
-            (called_name(&call.callee), self.input)
-            && let Some(props) = call.arguments.get(1).and_then(Argument::as_expression)
-            && !matches!(props.get_inner_expression(), Expression::NullLiteral(_))
-            && self.member_of(member, props) == Passed::Unknown
-        {
-            self.record(Passed::Unknown, call.span.start);
-        }
         if is_test && self.test.is_none() {
             self.test = Some(self.line(call.span.start)..=self.line(call.span.end));
             let outside = std::mem::take(&mut self.functions);
@@ -766,6 +762,7 @@ impl<'a> Visit<'a> for UseScan<'_> {
             _ => false,
         };
         if used {
+            self.rendered = true;
             let passed = self.attributes(element);
             self.record(passed, element.span.start);
             for attribute in &element.attributes {
@@ -782,6 +779,20 @@ impl<'a> Visit<'a> for UseScan<'_> {
             }
             walk::walk_jsx_opening_element(self, element);
         }
+    }
+
+    fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
+        if let Input::Member(0, member) = self.input
+            && property
+                .key
+                .static_name()
+                .is_some_and(|name| name == member.as_str())
+            && self.expression(&property.value) == Passed::Unknown
+        {
+            let line = self.line(property.span.start);
+            self.props.push((self.test.clone(), line));
+        }
+        walk::walk_object_property(self, property);
     }
 
     fn visit_jsx_closing_element(&mut self, _: &JSXClosingElement<'a>) {}

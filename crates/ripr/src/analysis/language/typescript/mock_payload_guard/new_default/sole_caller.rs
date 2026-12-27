@@ -33,7 +33,7 @@ const ASSETS: [&str; 9] = [
 ];
 
 /// Packages that load no class a test replaces.
-const FRAMEWORKS: [&str; 14] = [
+const FRAMEWORKS: [&str; 15] = [
     "react",
     "react-dom",
     "preact",
@@ -44,30 +44,11 @@ const FRAMEWORKS: [&str; 14] = [
     "bun:test",
     "@testing-library/react",
     "@testing-library/preact",
+    "@testing-library/vue",
     "@testing-library/dom",
     "@testing-library/jest-dom",
     "@testing-library/user-event",
     "@solidjs/testing-library",
-];
-
-/// Where Vitest and Bun may be told to run the tests of a file together.
-const RUNNER_CONFIGS: [&str; 16] = [
-    "package.json",
-    "bunfig.toml",
-    "vitest.config.ts",
-    "vitest.config.mts",
-    "vitest.config.cts",
-    "vitest.config.js",
-    "vitest.config.mjs",
-    "vitest.config.cjs",
-    "vite.config.ts",
-    "vite.config.mts",
-    "vite.config.cts",
-    "vite.config.js",
-    "vite.config.mjs",
-    "vite.config.cjs",
-    "vitest.workspace.ts",
-    "vitest.workspace.js",
 ];
 
 /// The export a file loads: the module's specifier as the file spells it.
@@ -272,19 +253,29 @@ impl Walk<'_> {
         Some((file, scans?))
     }
 
-    /// Whether a runner config beside `test` or at the root speaks of
-    /// concurrent tests. The package `concurrently` is something else.
+    /// Whether a runner config in a directory above `test` speaks of concurrent
+    /// tests. The package `concurrently` is something else.
     pub(super) fn config_runs_tests_together(&self, test: &Path) -> bool {
         let root = self.modules.root;
-        let mut dirs = vec![PathBuf::from(".")];
-        dirs.extend(package_root_for_file_path(test, root));
-        dirs.iter().any(|dir| {
-            RUNNER_CONFIGS.iter().any(|name| {
-                let path = root.join(dir).join(name);
-                super::super::super::bounded_read::read_config_capped(root, &path)
-                    .is_ok_and(|text| text.replace("concurrently", "").contains("concurrent"))
+        let test = root.join(test);
+        test.ancestors()
+            .skip(1)
+            .take_while(|dir| dir.starts_with(root))
+            .any(|dir| {
+                let Ok(entries) = std::fs::read_dir(dir) else {
+                    return true;
+                };
+                entries.flatten().any(|entry| {
+                    is_runner_config(&entry.file_name().to_string_lossy())
+                        && super::super::super::bounded_read::read_config_capped(
+                            root,
+                            &entry.path(),
+                        )
+                        .map_or(true, |text| {
+                            text.replace("concurrently", "").contains("concurrent")
+                        })
+                })
             })
-        })
     }
 
     /// Whether `specifier` in `importer` names a module of this workspace.
@@ -359,19 +350,16 @@ impl Walk<'_> {
                 Edge::Module(module) => module,
                 Edge::Outside if load.specifier.starts_with("node:") => continue,
                 Edge::Outside => {
-                    // `./styles.css?inline` too.
-                    let file = load.specifier.split('?').next().unwrap_or_default();
-                    let asset = file
-                        .rsplit_once('.')
-                        .is_some_and(|(_, extension)| ASSETS.contains(&extension));
-                    if asset {
+                    if is_asset(&load.specifier) {
                         continue;
                     }
                     return false;
                 }
                 Edge::Opaque(_) => {
                     if self.modules.is_outside_package(&importer, &load.specifier)
-                        && (!package_class || FRAMEWORKS.contains(&package_of(&load.specifier)))
+                        && (!package_class
+                            || is_asset(&load.specifier)
+                            || FRAMEWORKS.contains(&package_of(&load.specifier)))
                     {
                         continue;
                     }
@@ -463,6 +451,21 @@ impl Walk<'_> {
         }
         None
     }
+}
+
+/// `vitest.config.unit.ts`, `vite.config.js`, `vitest.workspace.json`.
+fn is_runner_config(name: &str) -> bool {
+    ["package.json", "bunfig.toml"].contains(&name)
+        || name.starts_with("vitest.")
+        || name.starts_with("vite.")
+}
+
+/// A file that a loader reads and that runs no workspace code;
+/// `./styles.css?inline` too.
+fn is_asset(specifier: &str) -> bool {
+    let file = specifier.split('?').next().unwrap_or_default();
+    file.rsplit_once('.')
+        .is_some_and(|(_, extension)| ASSETS.contains(&extension))
 }
 
 /// `@scope/name` of `@scope/name/part`, `name` of `name/part`.
