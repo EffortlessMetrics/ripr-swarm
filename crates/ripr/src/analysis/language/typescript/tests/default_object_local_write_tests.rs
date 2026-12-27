@@ -88,6 +88,10 @@ fn a_called_member_passed_as_a_value_keeps_its_credit() -> Result<(), String> {
             "default-object-element-read",
             "  expect([utils.merge].length).toBe(1);",
         ),
+        (
+            "default-object-read-before-a-write",
+            "  let seen;\n  if (typeof (utils.merge) === \"function\") seen = 1;\n  expect(seen).toBe(1);",
+        ),
     ] {
         let body = format!("{CALL}\n{extra}");
         let finding = merge_finding(label, siblings, &body)?;
@@ -117,6 +121,23 @@ fn a_called_member_passed_as_a_value_keeps_its_credit() -> Result<(), String> {
         (
             "default-object-loop-target",
             "  for ([utils.merge] of [[() => ({})]]) {}",
+        ),
+        // Parentheses around the member, and a `;` inside a nested body.
+        (
+            "default-object-parenthesized-target",
+            "  (utils.merge) = () => ({});",
+        ),
+        (
+            "default-object-parenthesized-element",
+            "  [(utils.merge)] = [() => ({})];",
+        ),
+        (
+            "default-object-parenthesized-or",
+            "  (utils.merge) &&= () => ({});",
+        ),
+        (
+            "default-object-target-beside-a-body",
+            "  let q;\n  [utils.merge, q = () => { return 1; }] = [() => ({})];",
         ),
     ] {
         let body = format!("{CALL}\n{extra}");

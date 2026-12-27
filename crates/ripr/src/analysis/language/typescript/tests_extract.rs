@@ -2725,9 +2725,9 @@ fn default_member_only_locals(imports: &[TypeScriptImport], code: &str) -> Vec<(
 
 /// The member `local.name` reads as a whole value: an argument, element,
 /// property value or statement end follows it (`,` `)` `]` `}` `;`), so
-/// nothing writes, indexes or calls through it. An element or property of a
-/// destructuring target (`[u.merge] = [fake]`, `({ a: u.merge } = ..)`) is a
-/// write and reads as none.
+/// nothing writes, indexes or calls through it. A write through parentheses
+/// (`(u.merge) = fake`) or by a destructuring target (`[u.merge] = [fake]`,
+/// `({ a: u.merge } = ..)`) reads as none.
 fn member_value_read(after: Option<&str>, name: Option<&str>) -> Option<String> {
     let (after, name) = after.zip(name)?;
     if name.is_empty() {
@@ -2737,37 +2737,54 @@ fn member_value_read(after: Option<&str>, name: Option<&str>) -> Option<String> 
     if !tail.starts_with([',', ')', ']', '}', ';']) {
         return None;
     }
-    let written = !tail.starts_with([')', ';']) && destructured_target(tail);
-    (!written).then(|| name.to_string())
+    (!stands_in_a_target(tail)).then(|| name.to_string())
 }
 
-/// Whether a `]` or `}` that closes a group around this point, before an
-/// unmatched `)` or a `;`, is followed by `=` (not `==` or `=>`), `of` or
-/// `in`: the group is then an assignment or loop target.
-fn destructured_target(tail: &str) -> bool {
+/// Whether a group around this point is an assignment or loop target: its
+/// `)`, `]` or `}` is followed by `=` (not `==` or `=>`), another assignment
+/// operator, `of` or `in`. The statement ends at a `;` outside every group
+/// opened since; one inside a nested function body does not end it.
+fn stands_in_a_target(tail: &str) -> bool {
     let ident = |ch: char| ch == '_' || ch == '$' || ch.is_alphanumeric();
     let mut depth = 0_usize;
     for (at, ch) in tail.char_indices() {
         match ch {
             '(' | '[' | '{' => depth += 1,
             ')' | ']' | '}' if depth > 0 => depth -= 1,
-            ']' | '}' => {
+            ')' | ']' | '}' => {
                 let next = tail[at + ch.len_utf8()..].trim_start();
-                let assigned =
-                    next.starts_with('=') && !next.starts_with("==") && !next.starts_with("=>");
-                let looped = ["of", "in"].iter().any(|keyword| {
-                    next.strip_prefix(keyword)
+                let words: &[&str] = if ch == ')' {
+                    // `(u.merge) as any = fake`
+                    &["of", "in", "as", "satisfies"]
+                } else {
+                    &["of", "in"]
+                };
+                let word = words.iter().any(|word| {
+                    next.strip_prefix(word)
                         .is_some_and(|rest| !rest.starts_with(ident))
                 });
-                if assigned || looped {
+                if word || starts_with_a_write(next) {
                     return true;
                 }
             }
-            ')' | ';' => return false,
+            ';' if depth == 0 => return false,
             _ => {}
         }
     }
     false
+}
+
+/// `= x`, `||= x` or `! = x`, but no comparison and no arrow.
+fn starts_with_a_write(next: &str) -> bool {
+    let assigns =
+        |text: &str| text.starts_with('=') && !text.starts_with("==") && !text.starts_with("=>");
+    assigns(next)
+        || ["&&=", "||=", "??="]
+            .iter()
+            .any(|operator| next.starts_with(operator))
+        || next
+            .strip_prefix('!')
+            .is_some_and(|rest| rest.starts_with(char::is_whitespace) && assigns(rest.trim_start()))
 }
 
 /// `(local, member)` for each member the file directly calls
