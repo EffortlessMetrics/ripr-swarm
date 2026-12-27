@@ -112,8 +112,13 @@ fn read_file(
         // A declaration of the file may be its own `ref`.
         let mut declared = DeclaredNames::default();
         declared.visit_program(&parsed.program);
-        if declared.shadows_vue || !deleted && !WholeWrite::found(&parsed.program, written, &target)
-        {
+        let mut whole = WholeWrite {
+            line: written,
+            target: &target,
+            found: deleted,
+        };
+        whole.visit_program(&parsed.program);
+        if declared.shadows_vue || !whole.found {
             return None;
         }
         later_read(
@@ -151,18 +156,6 @@ struct WholeWrite<'t> {
     found: bool,
 }
 
-impl<'t> WholeWrite<'t> {
-    fn found(program: &oxc_ast::ast::Program<'_>, line: Span, target: &'t str) -> bool {
-        let mut finder = Self {
-            line,
-            target,
-            found: false,
-        };
-        finder.visit_program(program);
-        finder.found
-    }
-}
-
 impl<'a> Visit<'a> for WholeWrite<'_> {
     fn visit_statements(&mut self, statements: &oxc_allocator::Vec<'a, Statement<'a>>) {
         self.found |= statements.iter().any(|statement| match statement {
@@ -191,10 +184,8 @@ impl<'a> Visit<'a> for WholeWrite<'_> {
 /// The ref a statement writes: `open.value = ..` or `count.value++`.
 fn written_ref(file: &Path, change: ChangedText<'_>) -> Option<String> {
     let name = line_ref_write(file, change.text)?;
-    match change.old {
-        Some(old) => (line_ref_write(file, old)? == name).then_some(name),
-        None => Some(name),
-    }
+    let same = |old| line_ref_write(file, old).as_ref() == Some(&name);
+    change.old.is_none_or(same).then_some(name)
 }
 
 fn line_ref_write(file: &Path, line: &str) -> Option<String> {
@@ -1032,17 +1023,12 @@ impl OrderReader<'_, '_> {
         self.at_base();
         self.order.push(used);
     }
-
     /// The arguments of `owner(..)` in `owner(..).member`.
     fn owner_arguments(&mut self, expression: &Expression<'_>) {
         if let Expression::StaticMemberExpression(member) = untyped(expression)
             && let Expression::CallExpression(call) = untyped(&member.object)
         {
-            let nested = call
-                .arguments
-                .iter()
-                .any(|argument| !argument_is_value(argument));
-            self.refused |= nested;
+            self.refused |= !call.arguments.iter().all(argument_is_value);
             self.at_base();
         }
     }
@@ -1181,26 +1167,23 @@ fn callee_root<'e>(callee: &'e Expression<'_>) -> Option<&'e str> {
 }
 
 impl OutsideUse<'_> {
-    /// The 1-based line `at` is on.
-    fn line(&self, at: u32) -> usize {
-        self.line_starts
-            .partition_point(|start| *start <= at as usize)
-    }
-
     fn is_listed(&self, span: Span) -> bool {
-        let lines = self.line(span.start)..=self.line(span.end);
+        // The 1-based line a place is on.
+        let line = |at: u32| {
+            self.line_starts
+                .partition_point(|start| *start <= at as usize)
+        };
+        let lines = line(span.start)..=line(span.end);
         self.test_lines.iter().any(|line| lines.contains(line))
     }
 }
 
 impl<'a> Visit<'a> for OutsideUse<'_> {
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        let titled = call.arguments.first().is_some_and(|title| {
-            matches!(
-                title,
-                Argument::StringLiteral(_) | Argument::TemplateLiteral(_)
-            )
-        });
+        let titled = matches!(
+            call.arguments.first(),
+            Some(Argument::StringLiteral(_) | Argument::TemplateLiteral(_))
+        );
         if titled
             && matches!(callee_root(&call.callee), Some("it" | "test"))
             && self.is_listed(call.span)

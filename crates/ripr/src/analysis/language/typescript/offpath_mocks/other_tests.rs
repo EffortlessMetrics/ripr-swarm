@@ -23,21 +23,12 @@ const ASSET_EXTENSIONS: &[&str] = &[
 /// What an import may leave out of a component file's path.
 const COMPONENT_ENDINGS: &[&str] = &["", ".vue", "/index.vue", ".svelte", "/index.svelte"];
 
-/// Files whose text says that names reach a module without an import.
-const AUTO_IMPORT_CONFIGS: &[&str] = &[
-    "package.json",
-    "nuxt.config.ts",
-    "nuxt.config.js",
-    "vite.config.ts",
-    "vite.config.mts",
-    "vite.config.js",
-    "vitest.config.ts",
-    "vitest.config.mts",
-    "vitest.config.js",
-];
+/// Bundler and runner configs, which may name aliases and auto-imports.
+const CONFIGS: &str = "nuxt.config.ts nuxt.config.js vite.config.ts vite.config.mts vite.config.js \
+     vitest.config.ts vitest.config.mts vitest.config.js";
 
-/// Modules Nuxt makes up or brings along. A name of the project one of them
-/// holds is found by the name.
+/// Modules Nuxt makes up or brings along. A name of the project that one of
+/// them holds is found by the name.
 const NUXT_MODULES: &[&str] = &["#app", "#imports", "#components", "#build", "vue-router"];
 
 /// Most directory entries read while looking for component files.
@@ -48,8 +39,8 @@ const MAX_ENTRIES: usize = 200_000;
 /// own. Its assertions may see an edit the files in `read_files` do not.
 ///
 /// An import that does not resolve is followed to every module whose path ends
-/// with it. In a project with auto-imports, a name a module exports counts as
-/// an import of that module, and a component's tag as an import of its file.
+/// with it. In a project with auto-imports, a name counts as an import of each
+/// module that exports it, and a component's tag as an import of its file.
 pub(crate) fn module_loaded_by_other_tests(
     (owner_module, owner_name): (&str, &str),
     all_tests: &[TypeScriptTest],
@@ -59,47 +50,56 @@ pub(crate) fn module_loaded_by_other_tests(
     let Some(project) = Project::new(inputs) else {
         return true;
     };
-    let auto_imports = project.manifests.auto_imports(owner_module);
-    let names = if auto_imports {
-        project.names_reaching(owner_name)
-    } else {
-        HashSet::from([owner_name.to_string()])
-    };
-    // A test file ripr lists no test of (`test.skipIf(..)` alone) runs too, and
-    // a setup file may register components for every test.
-    let is_setup = |file: &Path| {
-        file.file_stem()
-            .is_some_and(|stem| stem.to_string_lossy().contains("setup"))
-    };
     let mut seen: HashSet<String> = inputs
         .workspace_files
         .iter()
+        .filter(|file| {
+            is_test_file(file)
+                || is_run_by_tests(file, || {
+                    let source = project.graph.sources.get(&normalized_path(file));
+                    source.map_or("", |source| source.as_str())
+                })
+        })
         .map(PathBuf::as_path)
-        .filter(|file| is_test_file(file) || is_setup(file))
         .chain(all_tests.iter().map(|test| test.file.as_path()))
         .filter(|file| !read_files.contains(file))
         .map(normalized_module_path)
+        .chain(project.setup_files().map(str::to_string))
         .collect();
     let mut queue: Vec<String> = seen.iter().cloned().collect();
     while let Some(module) = queue.pop() {
         let Some((file, source)) = project.texts.get(&module) else {
             return true;
         };
-        let (Some(loaded), Some(mut next)) = (actual_modules(source), project.globbed(source))
+        let auto_imports = project.manifests.auto_imports(file);
+        let auto = if auto_imports {
+            project.auto_imported(source)
+        } else {
+            Some(Vec::new())
+        };
+        let (Some(loaded), Some(globbed), Some(auto)) =
+            (actual_modules(source), project.globbed(source), auto)
         else {
             return true;
         };
         if has_computed_import(source) && !imports_listed_paths(source)
-            || words(source).any(|word| names.contains(word))
+            || words(source).any(|word| word == owner_name)
         {
             return true;
         }
+        let imported = imported_modules(source);
+        let mut next = [globbed, auto].concat();
         for specifier in import_specifiers(source).into_iter().chain(loaded.clone()) {
             let path = specifier.split(['?', '#']).next().unwrap_or_default();
             let is_asset = Path::new(path)
                 .extension()
                 .and_then(|extension| extension.to_str())
                 .is_some_and(|extension| ASSET_EXTENSIONS.contains(&extension));
+            if specifier.starts_with("vue-router/") {
+                // `vue-router/auto-routes` holds every page.
+                next.extend(project.in_folder("pages"));
+                continue;
+            }
             if is_asset
                 || auto_imports
                     && NUXT_MODULES.contains(&specifier.split('/').next().unwrap_or_default())
@@ -107,15 +107,14 @@ pub(crate) fn module_loaded_by_other_tests(
                 continue;
             }
             let named = project.modules(file, &specifier);
+            let is_package = || project.manifests.is_package(file, &specifier);
+            let is_import = imported.contains(specifier.as_str()) || loaded.contains(&specifier);
             if !is_relative_specifier(&specifier)
                 && (unresolved_specifier_tail_matches(&specifier, owner_module)
-                    || project.manifests.is_alias(file, &specifier))
-            {
-                return true;
-            }
-            if named.is_empty()
-                && (is_import(source, &specifier) || loaded.contains(&specifier))
-                && !project.manifests.is_package(file, &specifier)
+                    || is_import
+                        && !is_package()
+                        && project.manifests.is_configured(file, &specifier))
+                || named.is_empty() && is_import && !is_package()
             {
                 return true;
             }
@@ -131,6 +130,13 @@ pub(crate) fn module_loaded_by_other_tests(
         }
     }
     false
+}
+
+/// Whether a file runs with the tests though it is not named as one: a setup
+/// file may register components, and a story may check what it renders.
+fn is_run_by_tests<'s>(file: &Path, source: impl Fn() -> &'s str) -> bool {
+    let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+    stem.to_lowercase().contains("setup") || stem.ends_with(".stories") && source().contains("play")
 }
 
 /// Whether a test file loads a module other than by a static import, so its
@@ -177,26 +183,25 @@ fn imports_listed_paths(source: &str) -> bool {
         })
 }
 
-/// Whether `source` imports `specifier` for more than its types, in code.
-/// [`import_specifiers`] also gives strings that only look like a path
-/// (`'/api/users'`).
-fn is_import(source: &str, specifier: &str) -> bool {
-    source.match_indices(specifier).any(|(at, _)| {
-        at > 0
-            && source[..at].ends_with(['"', '\'', '`'])
-            && source[at + specifier.len()..].starts_with(['"', '\'', '`'])
-            && is_loaded_at(source, at - 1)
-            && !source[..at]
-                .lines()
-                .next_back()
-                .is_some_and(|line| line.trim_start().starts_with("//"))
-            && !source[at - 1..].starts_with(|quote| is_type_import(&source[..at - 1], quote))
-    })
+/// What `source` imports for more than its types, in code. [`import_specifiers`]
+/// also gives strings that only look like a path (`'/api/users'`).
+fn imported_modules(source: &str) -> HashSet<&str> {
+    source
+        .match_indices(['"', '\'', '`'])
+        .filter_map(|(at, quote)| {
+            let before = &source[..at];
+            let line = before.rfind('\n').map_or(before, |end| &before[end..]);
+            let is_code = !line.trim_start().starts_with("//");
+            (is_code && is_loaded_at(source, at) && !is_type_import(before, quote))
+                .then(|| source[at + 1..].split(quote).next())
+                .flatten()
+        })
+        .collect()
 }
 
 /// Whether `before`, the text up to a specifier's quote, leaves no import at
 /// run time: `import type { A } from`, or prose such as "from `stores`".
-fn is_type_import(before: &str, quote: char) -> bool {
+fn is_type_import(before: &str, quote: &str) -> bool {
     let Some(clause) = before.trim_end().strip_suffix("from") else {
         return false;
     };
@@ -205,7 +210,7 @@ fn is_type_import(before: &str, quote: char) -> bool {
         .filter_map(|keyword| clause.rfind(keyword).map(|at| at + keyword.len()))
         .max()
         .map_or("", |at| clause[at..].trim_start());
-    quote == '`' || clause.starts_with("type {") || clause.starts_with("type *")
+    quote == "`" || clause.starts_with("type {") || clause.starts_with("type *")
 }
 
 /// The modules `vi.importActual(..)` and its like load, or `None` when one of
@@ -239,7 +244,12 @@ struct Project<'a> {
     graph: ModuleGraph<'a>,
     texts: HashMap<String, (PathBuf, Cow<'a, str>)>,
     manifests: Manifests<'a>,
+    /// The modules behind each exported name, and behind each component's own
+    /// name in small letters. A default export goes by its file's, like that.
+    names: std::cell::OnceCell<(NamedModules, NamedModules)>,
 }
+
+type NamedModules = HashMap<String, Vec<String>>;
 
 impl<'a> Project<'a> {
     /// `None` when the component files cannot all be listed.
@@ -250,7 +260,10 @@ impl<'a> Project<'a> {
             .iter()
             .filter_map(|(module, file)| {
                 let source: &'a String = graph.sources.get(&normalized_path(file))?;
-                Some((module.clone(), ((*file).clone(), with_tag_names(source))))
+                Some((
+                    module.clone(),
+                    ((*file).clone(), Cow::Borrowed(source.as_str())),
+                ))
             })
             .collect();
         let root = inputs.workspace_root?;
@@ -262,7 +275,6 @@ impl<'a> Project<'a> {
                 members.extend(manifest.and_then(|json| Some(json["name"].as_str()?.to_string())));
                 continue;
             }
-            let text = with_tag_names(&text).into_owned();
             texts.insert(normalized_path(&file), (file, Cow::Owned(text)));
         }
         Some(Self {
@@ -273,6 +285,7 @@ impl<'a> Project<'a> {
                 members,
                 texts: std::cell::RefCell::new(HashMap::new()),
             },
+            names: std::cell::OnceCell::new(),
         })
     }
 
@@ -350,31 +363,88 @@ impl<'a> Project<'a> {
         Some(out)
     }
 
-    /// `owner_name`, and every name exported by a module that uses one of
-    /// these names: what an auto-import can reach the owner through.
-    fn names_reaching(&self, owner_name: &str) -> HashSet<String> {
-        let mut users: HashMap<&str, Vec<&str>> = HashMap::new();
-        for (module, (file, source)) in &self.texts {
-            if !is_test_file(file) {
-                for word in words(source).collect::<HashSet<_>>() {
-                    users.entry(word).or_default().push(module);
-                }
-            }
-        }
-        let mut names = HashSet::from([owner_name.to_string()]);
-        let mut queue = vec![owner_name.to_string()];
-        while let Some(name) = queue.pop() {
-            for module in users.remove(name.as_str()).unwrap_or_default() {
-                let exported = self.texts.get(module).map(|(_, source)| source);
-                for name in exported.map_or_else(Vec::new, |text| exported_names(module, text)) {
-                    if names.insert(name.clone()) {
-                        queue.push(name);
-                    }
-                }
-            }
-        }
-        names
+    /// The modules whose path has the folder `name`, itself in any folder.
+    fn in_folder(&self, name: &str) -> impl Iterator<Item = &str> {
+        self.texts
+            .keys()
+            .map(String::as_str)
+            .filter(move |module| module.rsplit('/').skip(1).any(|part| part == name))
     }
+
+    /// The files a test runner config names under `setupFiles`.
+    fn setup_files(&self) -> impl Iterator<Item = &str> {
+        self.texts
+            .iter()
+            .filter(|(module, _)| module.ends_with(".config") || module.contains("vitest"))
+            .flat_map(|(_, (file, source))| {
+                source
+                    .split("setupFiles")
+                    .skip(1)
+                    .flat_map(|list| list.split([']', '\n']).next())
+                    .flat_map(|list| list.split(['"', '\'', '`']).skip(1).step_by(2))
+                    .flat_map(|path| self.modules(file, path))
+            })
+    }
+
+    /// The modules `source` can use without an import, or `None` when its tags
+    /// cannot be read.
+    fn auto_imported(&self, source: &str) -> Option<Vec<&str>> {
+        if source.contains("lang=\"pug\"") {
+            return None;
+        }
+        let (exports, components) = self.names.get_or_init(|| {
+            let mut names = (NamedModules::new(), NamedModules::new());
+            for (module, (file, source)) in &self.texts {
+                if is_test_file(file) {
+                    continue;
+                }
+                let stem = bare_module(module).rsplit('/').next().unwrap_or_default();
+                for name in exported_names(source) {
+                    names.0.entry(name).or_default().push(module.clone());
+                }
+                if source.contains("export default") && !is_component(module) {
+                    let modules = names.0.entry(tag_name(stem)).or_default();
+                    modules.push(module.clone());
+                }
+                let is_page = ["pages/", "layouts/"]
+                    .iter()
+                    .any(|part| module.contains(part));
+                if module.contains("components/") || !is_page && is_component(module) {
+                    // `Counter.client.vue` is `Counter`.
+                    let name = stem.split('.').next().unwrap_or_default();
+                    let modules = names.1.entry(tag_name(name)).or_default();
+                    modules.push(module.clone());
+                }
+            }
+            names
+        });
+        let mut out: Vec<&str> = Vec::new();
+        for word in words(source).collect::<HashSet<_>>() {
+            let named = [exports.get(word), exports.get(&tag_name(word))];
+            out.extend(named.into_iter().flatten().flatten().map(String::as_str));
+            if word.len() > 1 && word.starts_with('$') {
+                // Nuxt runs every plugin, and `$name` is what one provides.
+                out.extend(self.in_folder("plugins"));
+            }
+        }
+        for tag in tags(source) {
+            match tag.as_str() {
+                "nuxtpage" | "routerview" => out.extend(self.in_folder("pages")),
+                "nuxtlayout" => out.extend(self.in_folder("layouts")),
+                _ => {}
+            }
+            // `components/user/Card.vue` is `UserCard`, and `LazyUserCard`.
+            for (at, _) in tag.char_indices() {
+                let named = components.get(&tag[at..]);
+                out.extend(named.into_iter().flatten().map(String::as_str));
+            }
+        }
+        Some(out)
+    }
+}
+
+fn is_component(module: &str) -> bool {
+    module.ends_with(".vue") || module.ends_with(".svelte")
 }
 
 /// A module's path without a component extension and a last `index`.
@@ -418,40 +488,24 @@ fn component_files(root: &Path) -> Option<Vec<PathBuf>> {
     Some(out)
 }
 
-/// `text`, with the component name of each tag that spells it another way:
-/// `<side-bar>` and `<LazySideBar>` are `SideBar`.
-fn with_tag_names(text: &str) -> Cow<'_, str> {
-    let names: String = text
-        .split('<')
-        .skip(1)
-        .filter_map(|rest| {
-            let end = rest.find(|ch: char| !(ch.is_alphanumeric() || ch == '-'));
-            let tag = &rest[..end.unwrap_or(rest.len())];
-            match tag.strip_prefix("Lazy") {
-                Some(name) => Some(format!("\n{name}")),
-                None => tag.contains('-').then(|| format!("\n{}", pascal(tag))),
-            }
+/// Every word of `source` that may name a component, as [`tag_name`] spells it:
+/// `SideBar`, `side-bar` or `<counter`.
+fn tags(source: &str) -> HashSet<String> {
+    let mut before = ' ';
+    source
+        .split_inclusive(|ch: char| !(ch.is_alphanumeric() || ch == '-' || ch == '_'))
+        .filter_map(|word| {
+            let opens = std::mem::replace(&mut before, word.chars().next_back()?) == '<';
+            (opens || word.contains('-') || word.starts_with(char::is_uppercase))
+                .then(|| tag_name(word))
         })
-        .collect();
-    if names.is_empty() {
-        Cow::Borrowed(text)
-    } else {
-        Cow::Owned(format!("{text}{names}"))
-    }
+        .collect()
 }
 
-/// `side-bar`, `side_bar` and `sideBar` as `SideBar`.
-fn pascal(name: &str) -> String {
-    name.split(|ch: char| !ch.is_alphanumeric())
-        .flat_map(|part| {
-            let mut letters = part.chars();
-            letters
-                .next()
-                .into_iter()
-                .flat_map(char::to_uppercase)
-                .chain(letters)
-                .collect::<Vec<_>>()
-        })
+fn tag_name(name: &str) -> String {
+    name.chars()
+        .filter(|ch| ch.is_alphanumeric())
+        .flat_map(char::to_lowercase)
         .collect()
 }
 
@@ -461,34 +515,11 @@ fn words(source: &str) -> impl Iterator<Item = &str> {
         .filter(|word| !word.is_empty())
 }
 
-/// The names other code can use `module` by without an import: those it
-/// exports, its file's name for a default export, and a component's tags.
-fn exported_names(module: &str, source: &str) -> Vec<String> {
+/// The names that `source` exports, but for a default export.
+fn exported_names(source: &str) -> Vec<String> {
     const LEADING: &[&str] = &[
         "async", "const", "let", "var", "function", "class", "declare", "abstract", "enum",
     ];
-    let bare = bare_module(module);
-    let stem = bare.rsplit('/').next().unwrap_or(bare);
-    if module.ends_with(".vue") || module.ends_with(".svelte") {
-        // Nuxt picks a layout and a page by the route, not by a name.
-        for (folder, name) in [("layouts/", "NuxtLayout"), ("pages/", "NuxtPage")] {
-            if bare.contains(folder) && !bare.contains("components/") {
-                return vec![name.to_string()];
-            }
-        }
-        // `components/base/Button.vue` is `BaseButton` or `Button`.
-        let path = bare
-            .rsplit_once("components/")
-            .map_or(stem, |(_, path)| path);
-        let mut tag = String::new();
-        return path
-            .rsplit('/')
-            .map(|part| {
-                tag.insert_str(0, &pascal(part));
-                tag.clone()
-            })
-            .collect();
-    }
     source
         .split("export ")
         .skip(1)
@@ -507,13 +538,9 @@ fn exported_names(module: &str, source: &str) -> Vec<String> {
                     .filter(|word| !["type", "as", "default"].contains(word))
                     .map(str::to_string)
                     .collect(),
-                (None, Some("default")) => {
-                    let name = pascal(stem);
-                    let mut letters = name.chars();
-                    let first = letters.next().into_iter().flat_map(char::to_lowercase);
-                    vec![first.chain(letters).collect(), name, stem.to_string()]
+                (None, Some("default" | "type" | "interface" | "namespace" | "from") | None) => {
+                    Vec::new()
                 }
-                (None, Some("type" | "interface" | "namespace" | "from") | None) => Vec::new(),
                 (None, Some(name)) => vec![name.to_string()],
             }
         })
@@ -580,28 +607,25 @@ impl Manifests<'_> {
         })
     }
 
-    /// Whether a bundler or runner config has `specifier` as a key: an alias,
+    /// Whether a bundler or runner config names `specifier`: it may be an alias
     /// for a file whose path need not end like it.
-    fn is_alias(&self, importer: &Path, specifier: &str) -> bool {
-        AUTO_IMPORT_CONFIGS.iter().skip(1).any(|config| {
-            self.any_above(importer, config, |text| {
-                ['"', '\''].iter().any(|quote| {
-                    text.split(&format!("{quote}{specifier}{quote}"))
-                        .skip(1)
-                        .any(|rest| rest.trim_start().starts_with(':'))
-                })
-            })
-        })
+    fn is_configured(&self, importer: &Path, specifier: &str) -> bool {
+        CONFIGS
+            .split(' ')
+            .any(|config| self.any_above(importer, config, |text| text.contains(specifier)))
     }
 
-    /// Whether the project that holds `module` imports some names for its code.
-    fn auto_imports(&self, module: &str) -> bool {
-        AUTO_IMPORT_CONFIGS.iter().any(|config| {
-            self.any_above(Path::new(module), config, |text| {
-                ["nuxt", "Nuxt", "auto-import", "vue-components"]
-                    .iter()
-                    .any(|tool| text.contains(tool))
+    /// Whether the project that holds `file` imports some names for its code.
+    fn auto_imports(&self, file: &Path) -> bool {
+        ["package.json"]
+            .into_iter()
+            .chain(CONFIGS.split(' '))
+            .any(|config| {
+                self.any_above(file, config, |text| {
+                    ["nuxt", "Nuxt", "auto-import", "vue-components"]
+                        .iter()
+                        .any(|tool| text.contains(tool))
+                })
             })
-        })
     }
 }

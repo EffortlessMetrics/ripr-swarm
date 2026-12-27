@@ -376,7 +376,7 @@ weakly_exposed | src/one.vue | import One from '../src/one.vue'
 weakly_exposed | src/one.ts | const one = await vi.importActual<any>('@/one')
 weakly_exposed | src/help.ts | import { h } from 'vue/dist/vue'
 weakly_exposed | src/help.ts | import { join } from 'node:path'
-weakly_exposed | nuxt.config.ts src/components/Panel.vue | const page = '<one-panel /><Other />'
+weakly_exposed | nuxt.config.ts src/components/Panel.vue | const page = '<one-box /><Other />'
 weakly_exposed | src/one.ts | import type { One } from '~/types/one'
 weakly_exposed | src/one.ts | // Names come from `stores`.
 weakly_exposed | src/one.ts | // require('dotenv').config()
@@ -406,6 +406,14 @@ exposed | vitest.setup.ts |
 exposed | nuxt.config.ts src/help.ts | const seen = bumped()
 exposed | nuxt.config.ts src/components/side/Panel.vue | const page = '<side-panel />'
 exposed | nuxt.config.ts src/components/Panel.vue | const page = '<LazyPanel />'
+exposed | nuxt.config.ts src/components/user/card/CardPanel.vue | const page = '<UserCardPanel />'
+exposed | nuxt.config.ts src/components/Panel.client.vue | const page = '<lazy-panel />'
+exposed | nuxt.config.ts src/composables/use-total.ts | const total = useTotal()
+exposed | nuxt.config.ts src/plugins/total.ts | const page = '{{ $total }}'
+exposed | src/pages/users.vue | import { routes } from 'vue-router/auto-routes'
+exposed | src/testSetup.ts |
+exposed | vitest.config.ts src/start.ts |
+exposed | src/Panel.stories.ts |
 exposed | nuxt.config.ts src/layouts/admin.vue | const page = '<NuxtLayout name="admin" />'
 "#;
 
@@ -428,6 +436,11 @@ fn a_test_that_reaches_the_owner_through_other_code_keeps_the_credit() -> Result
                 "export default { resolve: { alias: { '@app/kit': '/src/help.ts' } } }\n"
                     .to_string()
             }
+            Some("vitest.config.ts") => {
+                "export default { test: { setupFiles: ['src/start.ts'] } }\n".to_string()
+            }
+            Some("use-total.ts") => call.replace("const bumped =", "default"),
+            Some("Panel.stories.ts") => format!("{call}export const One = {{ play: bumped }}\n"),
             Some("kit.ts") => "export const kit = 1\n".to_string(),
             Some("one.ts") => "export const one = 1\n".to_string(),
             Some("one.vue") => "<template><p>don't</p></template>\n".to_string(),

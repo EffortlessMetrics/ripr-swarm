@@ -750,21 +750,22 @@ not a member of anything else, which may throw) and all of this holds:
 - those files name the owner only in their imports and in tests ripr lists
   (`test.skipIf(..)(..)` is not one), import nothing else from the project, load
   no module while they run, and mock no Vue module;
-- no other test file, nor a file with `setup` in its name, loads the owner's
-  module or code that names the owner, through any chain of imports, or loads a
-  computed path. `import.meta.glob` loads the folder its pattern names, and
-  `import(row.path)` the relative paths that the file lists under `path:`.
-  `.vue` and `.svelte` files are read as text for their imports
-  and names. An import that does not resolve (`@/help`, `src/help`, `@app/help`)
-  is followed to every module whose path ends that way. When there is none, the
-  ladder result stands unless the import is type-only, an asset, a Node
-  built-in, a test library, or a package that a `package.json` above the importer
-  declares and no `package.json` of the workspace names. It also stands when a
-  bundler config has the import as an alias key. In a
-  project that names `nuxt` or `auto-import` in its manifest, Nuxt or Vite
-  config, using a name that a module exports counts as importing that module,
-  and so does a component's tag (`<side-panel>` for `components/side/Panel.vue`),
-  `NuxtLayout` for a layout and `NuxtPage` for a page;
+- no other test file, story with a `play`, or setup file (`setup` in its name, or
+  named under `setupFiles`) loads the owner's module or code that names the
+  owner, through any chain of imports, or loads a computed path.
+  `import.meta.glob` loads the folder its pattern names, `import(row.path)` the
+  relative paths that the file lists under `path:`, and `vue-router/auto-routes`
+  every page. `.vue` and `.svelte` files are read as text. An import that does
+  not resolve (`@/help`, `src/help`, `@app/help`) is followed to every module
+  whose path ends that way. When there is none, or a bundler config names the
+  import, the ladder result stands unless the import is type-only, an asset, a
+  Node built-in, a test library, or a package that a `package.json` above the
+  importer declares and no `package.json` of the workspace names. In a file whose
+  project names `nuxt`, `auto-import` or `vue-components` in its manifest, Nuxt
+  or Vite config, a name counts as an import of each module that exports it; a
+  tag, in any spelling, of each component whose own name it ends with;
+  `NuxtPage` and `RouterView` of every page, `NuxtLayout` of every layout, and
+  `$name` of every plugin. A Pug template there keeps the ladder result;
 - the owner's file holds no in-source tests (`import.meta.vitest`).
 
 A returned function shows the ref unless all it does with it is `=` to
