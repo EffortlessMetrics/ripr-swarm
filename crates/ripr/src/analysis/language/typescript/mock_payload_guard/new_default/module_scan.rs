@@ -46,6 +46,8 @@ pub(super) enum Use {
     Constructed,
     /// `expect(name)`.
     Expected,
+    /// `vi.spyOn(name.prototype, ..)`.
+    SpiedOn,
     /// The value of a [`Mention::Bound`].
     Bound,
     /// Named by an `export`.
@@ -152,7 +154,10 @@ impl ModuleScan {
                 test: None,
                 factory: None,
             };
-            scan.found.plain_functions = plain_functions(&parsed.program);
+            scan.found.plain_functions = plain_functions(&parsed.program)
+                .iter()
+                .map(|function| function.name.to_string())
+                .collect();
             scan.visit_program(&parsed.program);
             scan.read_hooks(&parsed.program.body, None);
             let mut found = scan.found;
@@ -209,55 +214,71 @@ impl ModuleScan {
     }
 }
 
+/// A function that is a module statement or a `const` of its own.
+pub(super) struct PlainFunction<'e, 'a> {
+    pub(super) name: &'e str,
+    pub(super) params: &'e FormalParameters<'a>,
+    pub(super) body: &'e FunctionBody<'a>,
+    /// Neither `async` nor a generator.
+    pub(super) runs_at_once: bool,
+}
+
 /// `function open`, `export function open`, `export default function open`
 /// and `const open = () => ..`. A function some other call wraps is left out,
 /// because the wrapper can hand it a value of its own.
-fn plain_functions(program: &Program<'_>) -> Vec<String> {
-    let mut names = Vec::new();
-    let mut declared = |declaration: &Declaration<'_>| match declaration {
-        Declaration::FunctionDeclaration(function) => {
-            names.extend(function.id.iter().map(|id| id.name.to_string()));
-        }
-        Declaration::VariableDeclaration(variables) => {
-            for one in &variables.declarations {
-                if let BindingPattern::BindingIdentifier(id) = &one.id
-                    && matches!(
-                        one.init.as_ref().map(Expression::get_inner_expression),
-                        Some(
-                            Expression::ArrowFunctionExpression(_)
-                                | Expression::FunctionExpression(_)
-                        )
-                    )
+pub(super) fn plain_functions<'e, 'a>(program: &'e Program<'a>) -> Vec<PlainFunction<'e, 'a>> {
+    fn named<'e, 'a>(
+        name: Option<&'e str>,
+        function: &'e Function<'a>,
+    ) -> Option<PlainFunction<'e, 'a>> {
+        Some(PlainFunction {
+            name: name.or_else(|| Some(function.id.as_ref()?.name.as_str()))?,
+            params: &function.params,
+            body: function.body.as_deref()?,
+            runs_at_once: !function.r#async && !function.generator,
+        })
+    }
+    let mut found = Vec::new();
+    for statement in &program.body {
+        let declaration = match statement {
+            Statement::ExportNamedDeclaration(export) => export.declaration.as_ref(),
+            Statement::ExportDefaultDeclaration(export) => {
+                if let ExportDefaultDeclarationKind::FunctionDeclaration(function) =
+                    &export.declaration
                 {
-                    names.push(id.name.to_string());
+                    found.extend(named(None, function));
+                }
+                None
+            }
+            other => other.as_declaration(),
+        };
+        match declaration {
+            Some(Declaration::FunctionDeclaration(function)) => found.extend(named(None, function)),
+            Some(Declaration::VariableDeclaration(variables)) => {
+                for one in &variables.declarations {
+                    let BindingPattern::BindingIdentifier(id) = &one.id else {
+                        continue;
+                    };
+                    match one.init.as_ref().map(Expression::get_inner_expression) {
+                        Some(Expression::ArrowFunctionExpression(arrow)) => {
+                            found.push(PlainFunction {
+                                name: id.name.as_str(),
+                                params: &arrow.params,
+                                body: &arrow.body,
+                                runs_at_once: !arrow.r#async,
+                            });
+                        }
+                        Some(Expression::FunctionExpression(function)) => {
+                            found.extend(named(Some(id.name.as_str()), function));
+                        }
+                        _ => {}
+                    }
                 }
             }
-        }
-        _ => {}
-    };
-    for statement in &program.body {
-        match statement {
-            Statement::ExportNamedDeclaration(export) => {
-                if let Some(declaration) = &export.declaration {
-                    declared(declaration);
-                }
-            }
-            Statement::ExportDefaultDeclaration(_) => {}
-            other => {
-                if let Some(declaration) = other.as_declaration() {
-                    declared(declaration);
-                }
-            }
+            _ => {}
         }
     }
-    for statement in &program.body {
-        if let Statement::ExportDefaultDeclaration(export) = statement
-            && let ExportDefaultDeclarationKind::FunctionDeclaration(function) = &export.declaration
-        {
-            names.extend(function.id.iter().map(|id| id.name.to_string()));
-        }
-    }
-    names
+    found
 }
 
 /// The export a mocked module's factory is describing.
@@ -444,11 +465,12 @@ fn callback_body<'e, 'a>(callback: Option<&'e Argument<'a>>) -> Option<&'e Funct
     }
 }
 
-/// The name at the start of `name.a.b`.
+/// The name at the start of `name.a().b`.
 fn root_name<'e>(value: &'e Expression<'_>) -> Option<&'e str> {
     let value = value.get_inner_expression();
     match value {
         Expression::Identifier(id) => Some(id.name.as_str()),
+        Expression::CallExpression(call) => root_name(&call.callee),
         _ => root_name(value.as_member_expression()?.object()),
     }
 }
@@ -658,6 +680,9 @@ impl<'a> Visit<'a> for Scanner<'_> {
                 None => self.found.opaque = true,
             },
         }
+        if matches!(&member.object, Expression::MetaProperty(_)) {
+            self.found.opaque_load = true;
+        }
         self.visit_expression(&member.expression);
         self.object(&member.object, "[]");
     }
@@ -825,6 +850,11 @@ impl<'a> Visit<'a> for Scanner<'_> {
         self.load_unbound(plain_text(&import.source));
     }
 
+    // `import run = require('./run')`.
+    fn visit_ts_import_equals_declaration(&mut self, _: &TSImportEqualsDeclaration<'a>) {
+        self.found.opaque_load = true;
+    }
+
     fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
         self.found.has_jsx = true;
         walk::walk_jsx_element(self, element);
@@ -974,6 +1004,20 @@ impl<'a> Visit<'a> for Scanner<'_> {
                 _ => {}
             }
         }
+        // `mock.mockClear()('x')` calls the mock, `mock.mock.calls.push(..)`
+        // adds a call it did not get.
+        let callee = call.callee.get_inner_expression();
+        let adds_a_call = match callee {
+            Expression::CallExpression(_) => true,
+            Expression::StaticMemberExpression(member) => {
+                ["push", "unshift", "splice", "fill", "copyWithin"]
+                    .contains(&member.property.name.as_str())
+            }
+            _ => false,
+        };
+        if adds_a_call && let Some(root) = root_name(callee) {
+            self.used(root, Use::Other);
+        }
         // `require.context(..)`.
         if named_member(&call.callee).is_some_and(|(object, _)| object == "require") {
             self.found.opaque_load = true;
@@ -1004,18 +1048,18 @@ impl<'a> Visit<'a> for Scanner<'_> {
                     self.factory = outer;
                     return;
                 }
-                "spyOn"
-                    if call
-                        .arguments
-                        .get(1)
-                        .and_then(Argument::as_expression)
-                        .and_then(plain_text)
-                        == Some(self.method) =>
-                {
-                    let test = self.test.clone();
-                    self.mention(Mention::Spied(test));
-                    if let Some(target) = first {
-                        self.visit_expression(target);
+                "spyOn" => {
+                    let spied = call.arguments.get(1).and_then(Argument::as_expression);
+                    if spied.and_then(plain_text) == Some(self.method) {
+                        let test = self.test.clone();
+                        self.mention(Mention::Spied(test));
+                    } else if let Some(spied) = spied {
+                        self.visit_expression(spied);
+                    }
+                    match first.map(|target| (named_member(target), target)) {
+                        Some((Some((object, "prototype")), _)) => self.used(object, Use::SpiedOn),
+                        Some((_, target)) => self.visit_expression(target),
+                        None => {}
                     }
                     return;
                 }

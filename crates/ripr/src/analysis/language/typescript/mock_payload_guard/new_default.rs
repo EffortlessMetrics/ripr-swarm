@@ -17,18 +17,18 @@
 
 mod absent_value;
 mod module_scan;
-mod old_version;
 mod sole_caller;
 
-pub(crate) use self::sole_caller::{Modules, RemovedLines};
+pub(crate) use self::sole_caller::{Changes, Modules};
 
-use self::absent_value::{Input, OwnerNames, OwnerUses, Reading, Recorder};
+use self::absent_value::{Input, OwnerNames, OwnerUses, ReadCall, Reading, Recorder};
 use self::module_scan::{HOOK_PACKAGES, Load, Mention, ModuleScan, Use};
-use self::old_version::ChangedCall;
 use self::sole_caller::{Export, Walk};
 use super::super::classifier::ts_mask_literals_and_comments;
+use super::super::related_tests::normalized_module_path;
 use super::super::{TypeScriptMockPayload, TypeScriptMockPayloadKind, TypeScriptTest};
 use super::{identifier_offsets, is_identifier_part, is_identifier_start};
+use crate::analysis::diff::reconstruct_old_source;
 use std::path::{Path, PathBuf};
 
 /// The changed call and the mocks that stand for its method.
@@ -41,6 +41,8 @@ pub(super) struct NewDefault {
     operator: &'static str,
     /// What the owner reads in front of the default.
     input: Input,
+    /// Both versions make the call before the owner's own call or render ends.
+    runs_at_once: bool,
     /// The class whose instance the owner calls.
     class: Export,
     /// What the owner's module loads.
@@ -58,26 +60,23 @@ struct TestFile {
     mock: Option<String>,
     /// `Devtools.prototype`, when a spy on it sees the owner's call.
     spied: Option<String>,
+    /// Names that some code may call or change.
+    handed_on: Vec<String>,
 }
 
 /// The function that holds the changed line.
 pub(crate) struct OwnerModule<'a> {
     pub(crate) name: &'a str,
     pub(crate) file: &'a Path,
-    pub(crate) start_line: usize,
     /// The text of `file`.
     pub(crate) module: &'a str,
     pub(crate) modules: &'a Modules<'a>,
 }
 
 impl NewDefault {
-    /// `removed` holds the lines the diff removes from the file.
-    pub(super) fn read(
-        line: &str,
-        owner_source: &str,
-        removed: &[String],
-        owner: &OwnerModule<'_>,
-    ) -> Option<Self> {
+    /// The changed call, when the old text of the module makes the same call
+    /// with the same value and no default.
+    pub(super) fn read(line: &str, owner_source: &str, owner: &OwnerModule<'_>) -> Option<Self> {
         let (receiver, method, argument) = whole_method_call(line)?;
         let (operator, (value, literal)) = ["||", "??"]
             .into_iter()
@@ -89,35 +88,44 @@ impl NewDefault {
         if !is_path(value) || literal.is_empty() || spellings(owner_source, literal) != 1 {
             return None;
         }
-        let scan = ModuleScan::read(owner.file, owner.module, method)?;
-        let class = called_class(&scan, receiver, owner)?;
-        let (input, object) = Input::find(owner.file, owner.module, owner.start_line, line, value)?;
-        let mut others = vec![owner.name, class.name.as_str(), class.local.as_str()];
-        others.extend(
-            value
-                .split('.')
-                .map(|part| part.trim_end_matches(['?', '!'])),
-        );
-        others.extend(object.as_deref());
-        let call = ChangedCall {
-            receiver,
-            method,
-            value,
-            literal,
-            others,
-        };
-        // A name the body takes from a parameter has no other binding the old
-        // call could have read.
-        if !call.is_the_only_source(removed) || (object.is_some() && !scan.bound_once(value)) {
+        let changed = owner
+            .modules
+            .changes
+            .get(&normalized_module_path(owner.file))?;
+        if changed
+            .removed_lines
+            .iter()
+            .any(|removed| spellings(&removed.text, literal) != 0)
+        {
             return None;
         }
+        let old_text = reconstruct_old_source(owner.module, changed)?;
+        let read = |text: &str| {
+            let scan = ModuleScan::read(owner.file, text, method)?;
+            let class = called_class(&scan, receiver, owner)?;
+            let call = ReadCall::find(owner.file, text, owner.name, method)?;
+            // Such a name has no other binding that the call could read.
+            call.locals
+                .iter()
+                .all(|name| scan.bound_once(name))
+                .then_some((class, call, scan.loads))
+        };
+        let (class, call, mut owner_loads) = read(owner.module)?;
+        let (old_class, old_call, old_loads) = read(&old_text)?;
+        if (&old_class.specifier, &old_class.name) != (&class.specifier, &class.name)
+            || old_call.input != call.input
+        {
+            return None;
+        }
+        owner_loads.extend(old_loads);
         Some(Self {
             method: method.to_string(),
             literal: literal.to_string(),
             operator,
-            input,
+            input: call.input,
+            runs_at_once: call.runs_at_once && old_call.runs_at_once,
             class,
-            owner_loads: scan.loads,
+            owner_loads,
             files: Vec::new(),
         })
     }
@@ -201,6 +209,7 @@ impl NewDefault {
             input: &self.input,
             nullish: self.operator == "??",
             default: &self.literal,
+            runs_at_once: self.runs_at_once,
         };
         let mut uses = OwnerUses::read(file, source, known, &reading)?;
         uses.clears.clone_from(&scan.clears);
@@ -262,6 +271,12 @@ impl NewDefault {
             uses,
             mock,
             spied,
+            handed_on: scan
+                .uses
+                .iter()
+                .filter(|(_, how)| *how == Use::Other)
+                .map(|(name, _)| name.clone())
+                .collect(),
         })
     }
 
@@ -271,17 +286,21 @@ impl NewDefault {
         scan.loads
             .iter()
             .filter(|load| {
-                walk.is_workspace(file, &load.specifier)
+                (walk.is_workspace(file, &load.specifier)
+                    && !walk.loads_owner(file, &load.specifier))
                     || walk.same_module(&self.class, file, &load.specifier)
             })
             .flat_map(|load| &load.names)
-            .filter(|(export, _)| *export == self.class.name || export == "*")
+            .filter(|(export, _)| {
+                [self.class.name.as_str(), "*", "default"].contains(&export.as_str())
+            })
             .all(|(_, local)| {
                 scan.uses_of(local).all(|how| match how {
-                    Use::Expected => true,
+                    Use::Expected | Use::SpiedOn => true,
                     // `mod.Devtools` or `Devtools.mock.instances`.
                     Use::Member(member) => {
-                        *member != self.class.name && !["[]", "mock"].contains(&member.as_str())
+                        *member != self.class.name
+                            && !["[]", "mock", "prototype"].contains(&member.as_str())
                     }
                     _ => false,
                 })
@@ -318,7 +337,7 @@ impl NewDefault {
             && string_content(payload.expected.trim()) == Some(self.literal.as_str())
             && spellings(&test.body_text, &self.literal) == 1
             && self.files.iter().any(|admitted| {
-                if admitted.file != test.file {
+                if admitted.file != test.file || admitted.handed_on.contains(&payload.target) {
                     return false;
                 }
                 if admitted.mock.as_ref() == Some(&payload.target) {

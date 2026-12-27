@@ -14,7 +14,7 @@ use super::*;
 mod new_default;
 mod spy;
 
-pub(crate) use new_default::{Modules, OwnerModule, RemovedLines};
+pub(crate) use new_default::{Changes, Modules, OwnerModule};
 
 /// The facts rule 1 reads from one changed line.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -215,14 +215,13 @@ impl MockCallFacts {
         &mut self,
         line_text: &str,
         owner_source: Option<&str>,
-        removed_lines: &[String],
         owner: &OwnerModule<'_>,
         test_files: impl IntoIterator<Item = &'t std::path::Path>,
         read_file: impl Fn(&std::path::Path) -> Option<String>,
     ) {
-        let Some(mut added) = owner_source.and_then(|source| {
-            new_default::NewDefault::read(line_text, source, removed_lines, owner)
-        }) else {
+        let Some(mut added) =
+            owner_source.and_then(|source| new_default::NewDefault::read(line_text, source, owner))
+        else {
             return;
         };
         let mut seen = Vec::new();

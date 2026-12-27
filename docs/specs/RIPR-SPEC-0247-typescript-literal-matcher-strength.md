@@ -583,14 +583,11 @@ changed call's when all of these hold:
 
 - the owner names the literal once, and its module calls or reads `.method`
   only on the changed line;
-- the old code had no second source of the literal. The rest of the rule reads
-  the code after the change; the old code is that code plus the removed lines.
-  No removed line of the file names the literal. A removed line that names the
-  value, its object, the instance, the method, the class or the owner must
-  only pass the value on: `if (value) {`, `if (!value) return`,
-  `receiver.method(value)`, `const copy = value` (and then the copy in place
-  of the value), a call of another method of the instance with a value, a
-  `const` that reads another member, or the end of a hook's dependency list;
+- the old text of the module, rebuilt from the diff, makes the same call with
+  the same value and without the literal: the same method on an instance of the
+  same class, and an argument read from the same parameter or member. Every
+  condition on the module below holds for both texts, and no removed line of
+  the file names the literal. So the old code had no default to hand over;
 - the test names the literal only in that assertion;
 - `value` is what the caller passes: a parameter, a member of one
   (`props.position`), or a name taken from one (`const { position } = props`),
@@ -608,7 +605,9 @@ changed call's when all of these hold:
   file-level `afterEach`, or by this test before it uses the owner. The hook is
   a statement of the file or of the suite, not one a branch, a helper or
   `describe.skipIf` may leave out. The clear is a plain statement in front of
-  any branch or `return`, and clears every mock or this one;
+  any branch or `return`, and clears every mock or this one. When the changed
+  call sits in a callback other than an effect of the render, no clear helps: a
+  listener that the earlier test registered can still fire in this one;
 - `receiver` holds the one instance the owner makes of an imported class
   (`new Class(..)`, or the one value of a React `useState` or `useMemo`
   callback). The module uses the instance only as `receiver.member` and in the
@@ -628,9 +627,8 @@ changed call's when all of these hold:
 - no other module can reach the class or the owner. The rule reads each
   workspace module that the test file, the owner's module and (for a spy) the
   class's module load, directly or through others. None may load the class or
-  the owner, except to export it again under the same name, and no line the
-  change removes from one may have done so. For a spy, the change removes no
-  code from the class's module. A package that the
+  the owner, except to export it again under the same name. A module that the
+  diff changes is read in both versions. A package that the
   nearest or root `package.json` declares with a version is not read, because
   it cannot import workspace code. A `vi.mock` without a factory beside a
   `__mocks__` directory, a module the rule cannot find or parse, a
@@ -641,8 +639,8 @@ Rejected: crediting a spy on any object with a method of that name, and
 reading any later `.mockClear()` as a clear of this mock. Both credited tests
 that pass before and after the change.
 
-Not read: runner setup files, and a call that an earlier test starts and does
-not wait for.
+Not read: runner setup files, a call that an earlier test starts and does not
+wait for, and whether the assertion itself runs.
 
 The recorded call then shows that the line ran, inside whatever callback holds
 it, with an input that needs the default. So the rules that ask a test for
@@ -887,7 +885,8 @@ such an input, or for proof that a callback runs, do not withdraw this credit.
 - `crates/ripr/tests/typescript_new_default_mock.rs` pins rule 7: the replaced
   class and the prototype spy, each fact that refuses, the ways a test
   leaves the value out or may still pass it, the other code that can call the
-  mock, and the removed lines that had a default.
+  mock, and the old code that had a default. Its rows are in
+  `crates/ripr/tests/data/typescript_new_default_mock.json`.
 
 ## Implementation Mapping
 
@@ -907,10 +906,9 @@ such an input, or for proof that a callback runs, do not withdraw this credit.
   `admit_spy_files` and `credits_in_test`.
 - `crates/ripr/src/analysis/language/typescript/mock_payload_guard/new_default.rs`:
   `NewDefault` (rule 7), read through `MockCallFacts::read_new_default` and
-  `sees_new_default_in`. `new_default/absent_value.rs`: `Input` and
+  `sees_new_default_in`. `new_default/absent_value.rs`: `ReadCall` and
   `OwnerUses`, what the owner reads and what the test file passes.
-  `new_default/old_version.rs`: `ChangedCall::is_the_only_source`, what the
-  removed lines could hand over. `new_default/module_scan.rs`: `ModuleScan`, how one module uses the method,
+`new_default/module_scan.rs`: `ModuleScan`, how one module uses the method,
   the class and the mocks. `new_default/sole_caller.rs`: `Walk::is_closed` and
   `Walk::plain_class`, whether other code can call the mock.
 - `crates/ripr/src/analysis/language/typescript/classifier.rs`:

@@ -13,7 +13,8 @@ use super::super::super::related_tests::{normalized_module_path, package_root_fo
 use super::super::super::tsconfig::TsAliasMap;
 use super::OwnerModule;
 use super::module_scan::{Load, LoadKind, Mention, ModuleScan, Use};
-use super::old_version::{is_comment, reached_nothing};
+use crate::analysis::diff::{ChangedFile, reconstruct_old_source};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
@@ -44,27 +45,34 @@ pub(crate) struct Modules<'a> {
     pub(crate) files: Vec<PathBuf>,
     pub(crate) sources: &'a HashMap<PathBuf, String>,
     pub(crate) alias_map: Option<&'a TsAliasMap>,
-    pub(crate) removed: &'a RemovedLines,
+    pub(crate) changes: &'a Changes,
 }
 
-/// The lines a diff removes, by the module path of their file.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct RemovedLines(HashMap<String, Vec<String>>);
+/// The files a diff changes, by module path.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Changes(HashMap<String, ChangedFile>);
 
-impl RemovedLines {
-    pub(crate) fn of<'c>(files: impl IntoIterator<Item = (&'c Path, Vec<String>)>) -> Self {
-        let mut by_module: HashMap<String, Vec<String>> = HashMap::new();
-        for (file, lines) in files {
-            by_module
-                .entry(normalized_module_path(file))
-                .or_default()
-                .extend(lines);
-        }
-        Self(by_module)
+impl Changes {
+    pub(crate) fn of(files: &[ChangedFile]) -> Self {
+        Self(
+            files
+                .iter()
+                .map(|file| (normalized_module_path(&file.path), file.clone()))
+                .collect(),
+        )
     }
 
-    fn from_module(&self, module: &str) -> &[String] {
-        self.0.get(module).map_or(&[], Vec::as_slice)
+    pub(super) fn get(&self, module: &str) -> Option<&ChangedFile> {
+        self.0.get(module)
+    }
+
+    /// The text of `module` and, when the diff changes it, its old text.
+    fn versions<'s>(&self, module: &str, source: &'s str) -> Option<Vec<Cow<'s, str>>> {
+        let mut versions = vec![Cow::Borrowed(source)];
+        if let Some(changed) = self.get(module) {
+            versions.push(Cow::Owned(reconstruct_old_source(source, changed)?));
+        }
+        Some(versions)
     }
 }
 
@@ -73,14 +81,14 @@ impl<'a> Modules<'a> {
         root: &'a Path,
         sources: &'a HashMap<PathBuf, String>,
         alias_map: Option<&'a TsAliasMap>,
-        removed: &'a RemovedLines,
+        changes: &'a Changes,
     ) -> Self {
         Self {
             root,
             files: sources.keys().cloned().collect(),
             sources,
             alias_map,
-            removed,
+            changes,
         }
     }
 
@@ -114,7 +122,6 @@ impl<'a> Modules<'a> {
             modules: self,
             method,
             owner: normalized_module_path(owner.file),
-            owner_name: owner.name,
         })
     }
 
@@ -185,7 +192,6 @@ pub(super) struct Walk<'a> {
     method: &'a str,
     /// The module path of the owner's file.
     owner: String,
-    owner_name: &'a str,
 }
 
 impl Walk<'_> {
@@ -286,21 +292,23 @@ impl Walk<'_> {
             let Some((file, source)) = self.graph.module(&module) else {
                 return false;
             };
-            let Some(scan) = ModuleScan::read(file, source, self.method) else {
+            // The old code ran the old text of a changed module.
+            let Some(versions) = self.modules.changes.versions(&module, source) else {
                 return false;
             };
-            let names = [self.method, self.owner_name, &class.name];
-            if scan.opaque_load
-                || scan.rebuilds_elements
-                || !reached_nothing(self.modules.removed.from_module(&module), &names)
-            {
-                return false;
+            for version in versions {
+                let Some(scan) = ModuleScan::read(file, &version, self.method) else {
+                    return false;
+                };
+                if scan.opaque_load || scan.rebuilds_elements {
+                    return false;
+                }
+                queue.extend(
+                    scan.loads
+                        .into_iter()
+                        .map(|load| (file.to_path_buf(), load)),
+                );
             }
-            queue.extend(
-                scan.loads
-                    .into_iter()
-                    .map(|load| (file.to_path_buf(), load)),
-            );
         }
         // A module that takes something from a carrier may take the owner or
         // the class.
@@ -332,23 +340,30 @@ impl Walk<'_> {
                 return None;
             };
             let (file, source) = self.graph.module(&module)?;
-            let scan = ModuleScan::read(file, source, self.method)?;
-            if scan.classes.iter().any(|(declared, _)| *declared == name) {
-                let plain = scan.classes.contains(&(name.clone(), false))
-                    && scan.bound_once(&name)
-                    && scan.uses_of(&name).all(|how| *how == Use::Exported)
-                    && scan.mentions == [Mention::Definition]
-                    && !scan.this_escapes
-                    && !scan.opaque
-                    && !scan.opaque_load
-                    && self
-                        .modules
-                        .removed
-                        .from_module(&module)
-                        .iter()
-                        .all(|line| is_comment(line.trim()));
-                return plain.then(|| (module, file.to_path_buf(), scan.loads));
+            let versions = self.modules.changes.versions(&module, source)?;
+            let scans: Vec<ModuleScan> = versions
+                .iter()
+                .map(|version| ModuleScan::read(file, version, self.method))
+                .collect::<Option<_>>()?;
+            let declares =
+                |scan: &ModuleScan| scan.classes.iter().any(|(declared, _)| *declared == name);
+            if scans.iter().any(declares) {
+                let plain = scans.iter().all(|scan| {
+                    scan.classes.contains(&(name.clone(), false))
+                        && scan.bound_once(&name)
+                        && scan.uses_of(&name).all(|how| *how == Use::Exported)
+                        && scan.mentions == [Mention::Definition]
+                        && !scan.this_escapes
+                        && !scan.opaque
+                        && !scan.opaque_load
+                });
+                let loads = scans.into_iter().flat_map(|scan| scan.loads).collect();
+                return plain.then(|| (module, file.to_path_buf(), loads));
             }
+            // A changed barrel may have passed on another class.
+            let [scan] = scans.as_slice() else {
+                return None;
+            };
             let next = scan.loads.iter().find_map(|load| match &load.kind {
                 LoadKind::ReExport(names) => names
                     .iter()

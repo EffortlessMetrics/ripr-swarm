@@ -9,7 +9,7 @@
 use super::super::super::owners::identifier_writes;
 use super::super::super::parse::parse_on_worker;
 use super::super::super::source_type_for;
-use super::module_scan::{Clear, Lines, Runs};
+use super::module_scan::{Clear, HOOK_PACKAGES, Lines, Runs, plain_functions};
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -25,106 +25,193 @@ pub(super) enum Input {
     Member(usize, String),
 }
 
-impl Input {
-    /// The input that `value` stands for on the line `text`, the first such
-    /// line from `start_line` of the owner's module on. `None` when the owner
-    /// can give it another value: a parameter default, a second binding of the
-    /// name, or a write. With it, the parameter that a `const { value } =
-    /// props` in the body reads.
-    pub(super) fn find(
-        file: &Path,
-        module: &str,
-        start_line: usize,
-        text: &str,
-        value: &str,
-    ) -> Option<(Self, Option<String>)> {
-        let from: usize = module
-            .split_inclusive('\n')
-            .take(start_line.checked_sub(1)?)
-            .map(str::len)
-            .sum();
-        let at = from + module.get(from..)?.find(text.trim())?;
-        let path: Vec<String> = value
-            .split('.')
-            .map(|part| part.trim_end_matches(['?', '!']).to_string())
-            .collect();
+/// The one call of the method, and what the owner reads for its argument.
+pub(super) struct ReadCall {
+    pub(super) input: Input,
+    /// The names the owner's body gives the value or its object.
+    pub(super) locals: Vec<String>,
+    /// The call runs while the owner runs, or in an effect of its render: not
+    /// in a callback that a later test can fire.
+    pub(super) runs_at_once: bool,
+}
+
+impl ReadCall {
+    /// `None` when the owner can give the call another value: a parameter
+    /// default, a second binding of the name, or a write.
+    pub(super) fn find(file: &Path, module: &str, owner: &str, method: &str) -> Option<Self> {
+        let (owner, method) = (owner.to_string(), method.to_string());
         parse_on_worker(file, module, move |file, source, allocator| {
             let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
             if parsed.panicked || !parsed.errors.is_empty() {
                 return None;
             }
-            let mut search = OwnerSearch {
-                from,
-                at,
-                path: &path,
+            let functions = plain_functions(&parsed.program);
+            let function = functions.iter().find(|function| function.name == owner)?;
+            let mut search = CallSearch {
+                method: &method,
+                effects: effect_names(&parsed.program),
+                later: !function.runs_at_once,
                 found: None,
             };
-            search.visit_program(&parsed.program);
-            search.found.flatten()
+            search.visit_function_body(function.body);
+            let (path, later) = search.found?;
+            let (input, locals) = read_input(function.params, function.body, path)?;
+            Some(Self {
+                input,
+                locals,
+                runs_at_once: !later,
+            })
         })
         .ok()?
     }
 }
 
-/// Reads the outermost function from `from` on that holds the offset `at`.
-struct OwnerSearch<'p> {
-    from: usize,
-    at: usize,
-    path: &'p [String],
-    found: Option<Option<(Input, Option<String>)>>,
+/// The imported names of effect hooks, and of modules that hold them.
+fn effect_names(program: &Program<'_>) -> Vec<String> {
+    program
+        .body
+        .iter()
+        .filter_map(|statement| match statement {
+            Statement::ImportDeclaration(import) => Some(import),
+            _ => None,
+        })
+        .filter(|import| {
+            let from = import.source.value.as_str();
+            HOOK_PACKAGES.contains(&from) || from == "solid-js"
+        })
+        .flat_map(|import| import.specifiers.iter().flatten())
+        .map(|specifier| specifier.local().name.to_string())
+        .collect()
 }
 
-impl OwnerSearch<'_> {
-    fn holds(&self, span: oxc_span::Span) -> bool {
-        self.found.is_none()
-            && self.from <= span.start as usize
-            && (span.start as usize..span.end as usize).contains(&self.at)
+/// Finds the argument of the one `.method(argument)`.
+struct CallSearch<'s> {
+    method: &'s str,
+    effects: Vec<String>,
+    /// Inside a function that something else calls.
+    later: bool,
+    found: Option<(Vec<String>, bool)>,
+}
+
+impl CallSearch<'_> {
+    fn is_effect(&self, callee: &Expression<'_>) -> bool {
+        let (root, hook) = match callee.get_inner_expression() {
+            Expression::Identifier(id) => (id.name.as_str(), id.name.as_str()),
+            Expression::StaticMemberExpression(member) => match &member.object {
+                Expression::Identifier(object) => {
+                    (object.name.as_str(), member.property.name.as_str())
+                }
+                _ => return false,
+            },
+            _ => return false,
+        };
+        [
+            "useEffect",
+            "useLayoutEffect",
+            "useInsertionEffect",
+            "createEffect",
+        ]
+        .contains(&hook)
+            && self.effects.iter().any(|name| name == root)
+    }
+
+    fn nested(&mut self, body: &FunctionBody<'_>) {
+        let outer = std::mem::replace(&mut self.later, true);
+        self.visit_function_body(body);
+        self.later = outer;
     }
 }
 
-impl<'a> Visit<'a> for OwnerSearch<'_> {
-    fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
-        if self.holds(function.span) {
-            self.found = Some(
-                function
-                    .body
-                    .as_ref()
-                    .and_then(|body| read_input(&function.params, body, self.path)),
-            );
-        } else {
-            walk::walk_function(self, function, flags);
+impl<'a> Visit<'a> for CallSearch<'_> {
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if let Expression::StaticMemberExpression(member) = call.callee.get_inner_expression()
+            && member.property.name == self.method
+            && let [argument] = call.arguments.as_slice()
+            && let Some(path) = argument.as_expression().and_then(value_path)
+        {
+            self.found = Some((path, self.later));
+        }
+        if self.is_effect(&call.callee)
+            && let Some(Expression::ArrowFunctionExpression(work)) =
+                call.arguments.first().and_then(Argument::as_expression)
+            && !work.r#async
+        {
+            self.visit_function_body(&work.body);
+            return;
+        }
+        walk::walk_call_expression(self, call);
+    }
+
+    fn visit_function(&mut self, function: &Function<'a>, _: ScopeFlags) {
+        if let Some(body) = &function.body {
+            self.nested(body);
         }
     }
 
     fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
-        if self.holds(arrow.span) {
-            self.found = Some(read_input(&arrow.params, &arrow.body, self.path));
-        } else {
-            walk::walk_arrow_function_expression(self, arrow);
+        self.nested(&arrow.body);
+    }
+}
+
+/// `position` or `props.position`, in front of a string default or alone.
+fn value_path(value: &Expression<'_>) -> Option<Vec<String>> {
+    let value = match value.get_inner_expression() {
+        Expression::LogicalExpression(logical)
+            if logical.operator != LogicalOperator::And
+                && matches!(&logical.right, Expression::StringLiteral(_)) =>
+        {
+            logical.left.get_inner_expression()
         }
+        value => value,
+    };
+    let member = match value {
+        Expression::Identifier(id) => return Some(vec![id.name.to_string()]),
+        Expression::StaticMemberExpression(member) => member,
+        Expression::ChainExpression(chain) => match &chain.expression {
+            ChainElement::StaticMemberExpression(member) => member,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    match member.object.get_inner_expression() {
+        Expression::Identifier(object) => Some(vec![
+            object.name.to_string(),
+            member.property.name.to_string(),
+        ]),
+        // `props.config.position`: other code can hold `props.config`.
+        _ => None,
     }
 }
 
 fn read_input(
     params: &FormalParameters<'_>,
     body: &FunctionBody<'_>,
-    path: &[String],
-) -> Option<(Input, Option<String>)> {
-    let (root, members) = path.split_first()?;
-    // `props.config.position`: other code can hold `props.config`.
-    if members.len() > 1 {
-        return None;
-    }
+    mut path: Vec<String>,
+) -> Option<(Input, Vec<String>)> {
     let mut names = Names::default();
     names.visit_formal_parameters(params);
     names.visit_function_body(body);
     let rebound = identifier_writes(&body.statements);
+    let mut locals = Vec::new();
     // The one binding of the name in the owner, never written.
     let settled = |name: &str| {
-        names.bound.iter().filter(|bound| *bound == name).count() == 1 && !rebound.contains(name)
+        names.bound.iter().filter(|bound| *bound == name).count() == 1
+            && !rebound.contains(name)
+            && !names.written.iter().any(|written| written == name)
     };
     // An object whose members the owner may change is no longer the caller's.
     let untouched = |name: &str| settled(name) && !names.changed.iter().any(|it| it == name);
+    // `const pos = props.position`.
+    if let [name] = path.as_slice()
+        && let Some((_, copied)) = names.copies.iter().find(|(local, _)| local == name)
+    {
+        if !settled(name) {
+            return None;
+        }
+        locals.push(name.clone());
+        path = copied.clone();
+    }
+    let (root, members) = path.split_first()?;
     // `arguments` is a second way to every parameter.
     if !settled(root) || names.reads_arguments {
         return None;
@@ -137,8 +224,8 @@ fn read_input(
     };
     if let Some(index) = whole_parameter(root) {
         return match members.first() {
-            None => Some((Input::Argument(index), None)),
-            Some(member) => untouched(root).then(|| (Input::Member(index, member.clone()), None)),
+            None => Some((Input::Argument(index), locals)),
+            Some(member) => untouched(root).then(|| (Input::Member(index, member.clone()), locals)),
         };
     }
     if !members.is_empty() {
@@ -150,7 +237,7 @@ fn read_input(
             return item
                 .initializer
                 .is_none()
-                .then_some((Input::Member(index, member), None));
+                .then_some((Input::Member(index, member), locals));
         }
     }
     names
@@ -159,7 +246,10 @@ fn read_input(
         .find(|(local, _, _)| local == root)
         .and_then(|(_, member, object)| {
             let index = whole_parameter(object)?;
-            untouched(object).then(|| (Input::Member(index, member.clone()), Some(object.clone())))
+            untouched(object).then(|| {
+                locals.push(root.clone());
+                (Input::Member(index, member.clone()), locals)
+            })
         })
 }
 
@@ -184,6 +274,9 @@ struct Names {
     bound: Vec<String>,
     /// `(local, member, object)` for each `const { member: local } = object`.
     picked: Vec<(String, String, String)>,
+    /// `(local, path)` for each `const local = path`.
+    copies: Vec<(String, Vec<String>)>,
+    written: Vec<String>,
     /// Names used other than to read a member, to take members out with a
     /// pattern, or to copy the members with a spread. Whoever gets the object
     /// that way can write its members.
@@ -197,6 +290,16 @@ impl<'a> Visit<'a> for Names {
     }
 
     fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+        if let (BindingPattern::BindingIdentifier(id), Some(value)) =
+            (&declarator.id, &declarator.init)
+            && !matches!(
+                value.get_inner_expression(),
+                Expression::LogicalExpression(_)
+            )
+            && let Some(path) = value_path(value)
+        {
+            self.copies.push((id.name.to_string(), path));
+        }
         if let (BindingPattern::ObjectPattern(object), Some(Expression::Identifier(source))) = (
             &declarator.id,
             declarator
@@ -247,7 +350,10 @@ impl<'a> Visit<'a> for Names {
 
     fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
         if let Some(member) = target.as_member_expression() {
-            self.written(member.object());
+            self.changes(member.object());
+        }
+        if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = target {
+            self.written.push(id.name.to_string());
         }
         walk::walk_simple_assignment_target(self, target);
     }
@@ -256,7 +362,7 @@ impl<'a> Visit<'a> for Names {
         if unary.operator == UnaryOperator::Delete
             && let Some(member) = unary.argument.get_inner_expression().as_member_expression()
         {
-            self.written(member.object());
+            self.changes(member.object());
         }
         self.visit_expression(&unary.argument);
     }
@@ -264,7 +370,7 @@ impl<'a> Visit<'a> for Names {
     // `props.fill()` gets the object as `this`.
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         if let Some(member) = call.callee.get_inner_expression().as_member_expression() {
-            self.written(member.object());
+            self.changes(member.object());
         }
         walk::walk_call_expression(self, call);
     }
@@ -273,7 +379,7 @@ impl<'a> Visit<'a> for Names {
 }
 
 impl Names {
-    fn written(&mut self, object: &Expression<'_>) {
+    fn changes(&mut self, object: &Expression<'_>) {
         if let Expression::Identifier(object) = object.get_inner_expression() {
             self.changed.push(object.name.to_string());
         }
@@ -322,6 +428,7 @@ pub(super) struct Reading<'a> {
     /// `??`, so that an empty string is a value.
     pub(super) nullish: bool,
     pub(super) default: &'a str,
+    pub(super) runs_at_once: bool,
 }
 
 /// What records the call.
@@ -339,6 +446,8 @@ pub(super) struct OwnerUses {
     /// With the lines of the `test(..)` call around each use.
     uses: Vec<(Passed, Option<Lines>, usize)>,
     pub(super) clears: Vec<Clear>,
+    /// Every call that a use leads to ends with it.
+    run_at_once: bool,
     /// The test around each spy on the method.
     pub(super) spies: Vec<Option<Lines>>,
 }
@@ -350,7 +459,7 @@ impl OwnerUses {
         names: OwnerNames,
         reading: &Reading<'_>,
     ) -> Option<Self> {
-        let nullish = reading.nullish;
+        let (nullish, runs_at_once) = (reading.nullish, reading.runs_at_once);
         let (input, default) = (reading.input.clone(), reading.default.to_string());
         parse_on_worker(file, source, move |file, source, allocator| {
             let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
@@ -367,6 +476,7 @@ impl OwnerUses {
                 found: Self::default(),
             };
             scan.visit_program(&parsed.program);
+            scan.found.run_at_once = runs_at_once;
             Some(scan.found)
         })
         .ok()?
@@ -405,6 +515,8 @@ impl OwnerUses {
         };
         left_out
             && !unknown(&|lines| here(lines))
+            // An earlier test's listener can still fire in this one.
+            && (self.run_at_once || !unknown(&|lines| !here(lines)))
             && (!kept || self.starts_empty(line, recorder) || !unknown(&|lines| !here(lines)))
     }
 
