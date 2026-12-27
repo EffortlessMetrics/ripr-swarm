@@ -229,6 +229,101 @@ fn exposed_change_says_nothing_to_repair_in_both_commands() -> Result<(), String
     Ok(())
 }
 
+/// #22136: `pilot` prints no repair command that `ripr agent repair` refuses.
+/// No test reaches `fee` and `total` calls it, so the start refuses it; the
+/// loosely tested `discount` in the same change keeps the lead and its start.
+/// A function nothing calls keeps its start too.
+#[test]
+fn pilot_offers_no_start_that_repair_refuses_for_an_unreached_called_function() -> Result<(), String>
+{
+    let discount = |op: &str| {
+        format!(
+            "pub fn discount(a: u32) -> u32 {{\n    if a {op} 100 {{ 10 }} else {{ 0 }}\n}}\n\n"
+        )
+    };
+    let fee = |op: &str| {
+        format!("pub fn fee(w: u32) -> u32 {{\n    if w {op} 50 {{ 7 }} else {{ 3 }}\n}}\n")
+    };
+    let caller = "\npub fn total(w: u32) -> u32 {\n    fee(w)\n}\n";
+    let test = "use ar::discount;\n\n#[test]\nfn big() {\n    assert!(discount(200) > 1);\n}\n";
+    let note = "`ripr check` finds no test that reaches this changed code, so `ripr agent repair` will not start here";
+    let start = |pilot: &str| -> Option<String> {
+        pilot
+            .lines()
+            .find_map(|line| line.trim_start().strip_prefix("repair this gap: ripr "))
+            .map(str::to_string)
+    };
+    let summary = |repo: &Repo| -> Result<serde_json::Value, String> {
+        let text = std::fs::read_to_string(repo.0.join("target/ripr/pilot/pilot-summary.json"))
+            .map_err(|e| e.to_string())?;
+        serde_json::from_str(&text).map_err(|e| e.to_string())
+    };
+
+    // Only `fee` changes: no start, and every surface says why.
+    let repo = Repo::create(
+        &format!("{}{}{caller}", discount(">"), fee(">")),
+        &format!("{}{}{caller}", discount(">"), fee(">=")),
+        test,
+    )?;
+    let pilot = repo.ripr(&["pilot", "--root", "."])?;
+    assert!(pilot.contains("src/lib.rs:6 fee"), "{pilot}");
+    assert_eq!(start(&pilot), None, "{pilot}");
+    assert!(pilot.contains(note), "{pilot}");
+    let json = summary(&repo)?;
+    let top = &json["top_actionable_seams"][0];
+    assert_eq!(top["repair_eligible"], false, "{top:#}");
+    assert_eq!(
+        top["repair_ineligibility"]["reason"], "check_finds_no_test_path",
+        "{top:#}"
+    );
+    assert!(json["next"]["repair_command"].is_null(), "{json:#}");
+    let seam = top["seam_id"].as_str().ok_or("no seam id")?.to_string();
+    let args = [
+        "agent",
+        "repair",
+        "--root",
+        ".",
+        "--seam-id",
+        &seam,
+        "--phase",
+        "before",
+    ];
+    let (code, refused) = repo.ripr_status(&args)?;
+    assert_ne!(code, Some(0), "the start must refuse: {refused}");
+    let md = std::fs::read_to_string(repo.0.join("target/ripr/pilot/pilot-summary.md"))
+        .map_err(|e| e.to_string())?;
+    assert!(
+        md.contains(note) && !md.contains(&format!("--seam-id {seam}")),
+        "{md}"
+    );
+
+    // Both change: the gap whose start works leads.
+    let repo = Repo::create(
+        &format!("{}{}{caller}", discount(">"), fee(">")),
+        &format!("{}{}{caller}", discount(">="), fee(">=")),
+        test,
+    )?;
+    let pilot = repo.ripr(&["pilot", "--root", "."])?;
+    assert!(pilot.contains("src/lib.rs:2 discount"), "{pilot}");
+    let command = start(&pilot).ok_or_else(|| format!("no start: {pilot}"))?;
+    let args: Vec<&str> = command.split_whitespace().collect();
+    let (code, started) = repo.ripr_status(&args)?;
+    assert_eq!(code, Some(0), "{started}");
+
+    // Nothing calls `fee`: the start works and stays.
+    let repo = Repo::create(
+        &format!("{}{}", discount(">"), fee(">")),
+        &format!("{}{}", discount(">"), fee(">=")),
+        test,
+    )?;
+    let pilot = repo.ripr(&["pilot", "--root", "."])?;
+    let command = start(&pilot).ok_or_else(|| format!("no start: {pilot}"))?;
+    let args: Vec<&str> = command.split_whitespace().collect();
+    let (code, started) = repo.ripr_status(&args)?;
+    assert_eq!(code, Some(0), "{started}");
+    Ok(())
+}
+
 #[test]
 fn check_never_reports_no_seam_where_repair_lists_seams_in_the_file() -> Result<(), String> {
     let repo = Repo::create(

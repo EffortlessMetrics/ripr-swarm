@@ -2894,6 +2894,25 @@ pub(crate) fn count_withheld_seams_check_reads_as_gap(
         .count()
 }
 
+/// The ids of the `offered` seams whose exact start
+/// [`changed_seam_no_path_start_refusal`] would refuse, from check's findings
+/// for the same change (#22136).
+pub(crate) fn seams_check_refuses_to_start(
+    classified: &[crate::analysis::ClassifiedSeam],
+    offered: impl Fn(&crate::analysis::ClassifiedSeam) -> bool,
+    findings: &[crate::domain::Finding],
+) -> std::collections::BTreeSet<String> {
+    classified
+        .iter()
+        .filter(|entry| offered(entry))
+        .filter(|entry| {
+            super::repair_card_handoff::bound_no_path_start_refusal(findings, entry, classified)
+                .is_some()
+        })
+        .map(|entry| entry.seam.id().as_str().to_string())
+        .collect()
+}
+
 /// An exact seam start still needs the same no-path veto as the editor and
 /// MCP when the current change binds an unreached finding to it.
 pub(crate) fn changed_seam_no_path_start_refusal(

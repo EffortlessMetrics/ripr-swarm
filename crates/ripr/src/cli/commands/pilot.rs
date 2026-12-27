@@ -547,12 +547,15 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
     // such a spot exists, inside what is left of pilot's deadline.
     // #16230: the same run also tells whether check reads a gap on a changed
     // spot pilot withholds, which check can lead with and pilot never ranks.
+    // #22136: and whether the repair start would refuse a changed spot no test
+    // reaches, which pilot must then not offer.
     let check_findings = classified
         .iter()
         .any(|entry| {
             current_change.touches(entry)
                 && (entry.class == analysis::seams::SeamGripClass::StronglyGripped
-                    || current_change.touches_withheld(entry))
+                    || current_change.touches_withheld(entry)
+                    || current_change.offers_unreached_start(entry, Some(&config)))
         })
         .then(|| {
             check_findings_within_deadline(
@@ -576,9 +579,20 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
             findings,
         )
     });
+    let refused_starts =
+        check_findings
+            .as_deref()
+            .map_or_else(std::collections::BTreeSet::new, |findings| {
+                crate::app::task_first::seams_check_refuses_to_start(
+                    &classified,
+                    |entry| current_change.offers_unreached_start(entry, Some(&config)),
+                    findings,
+                )
+            });
     let current_change = current_change
         .with_check_reads_open(check_reads_open)
-        .with_check_reads_withheld_gap(check_reads_withheld_gap);
+        .with_check_reads_withheld_gap(check_reads_withheld_gap)
+        .with_refused_starts(refused_starts);
     let budget_started = Instant::now();
     let mut pilot_budget_info = if options.unbounded_seam_limits {
         None

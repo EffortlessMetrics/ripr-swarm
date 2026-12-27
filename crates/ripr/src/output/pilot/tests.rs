@@ -2785,7 +2785,7 @@ fn has_repair_route_agrees_with_repair_start_command_for() -> Result<(), String>
     let mut routes = 0;
     for entry in &entries {
         let expected = repair_start_command_for(entry, ".").is_some();
-        if has_repair_route(entry, None) != expected {
+        if has_repair_route(entry, commands::PilotStartGate::default()) != expected {
             return Err(format!("predicates disagree for {:?}", entry.seam.id()));
         }
         routes += usize::from(expected);
@@ -2811,9 +2811,9 @@ fn pilot_json_rows_state_repair_eligibility_and_the_failing_gate() -> Result<(),
     let routable = route_ready_entry_at(&["tests/pricing.rs"], "src/zeta.rs", 5);
     let no_target = route_ready_entry(&["src/pricing.rs"]);
     let not_ready = classified_in_owner(SeamGripClass::WeaklyGripped, "src/a.rs", "f", 1);
-    if !has_repair_route(&routable, None)
+    if !has_repair_route(&routable, commands::PilotStartGate::default())
         || !repair_packet_eligibility(&no_target).eligible()
-        || has_repair_route(&no_target, None)
+        || has_repair_route(&no_target, commands::PilotStartGate::default())
         || repair_packet_eligibility(&not_ready).eligible()
     {
         return Err(
@@ -2941,10 +2941,12 @@ fn pilot_headline_prefers_a_gap_that_has_a_repair_route() -> Result<(), String> 
     let unroutable = route_ready_entry(&["src/pricing.rs"]);
     let mut routable = route_ready_entry_at(&["tests/pricing.rs"], "src/zeta.rs", 5);
     routable.class = SeamGripClass::Ungripped;
-    if !repair_packet_eligibility(&unroutable).eligible() || has_repair_route(&unroutable, None) {
+    if !repair_packet_eligibility(&unroutable).eligible()
+        || has_repair_route(&unroutable, commands::PilotStartGate::default())
+    {
         return Err("fixture: pricing seam must be eligible but have no edit target".to_string());
     }
-    if !has_repair_route(&routable, None) {
+    if !has_repair_route(&routable, commands::PilotStartGate::default()) {
         return Err("fixture: zeta seam must have a repair route".to_string());
     }
     let entries = [unroutable, routable];
@@ -2972,7 +2974,9 @@ fn pilot_route_note_is_absent_when_a_routable_gap_exists_elsewhere() -> Result<(
 
     let unroutable = route_ready_entry(&["src/pricing.rs"]);
     let routable = route_ready_entry_at(&["tests/pricing.rs"], "src/zeta.rs", 5);
-    if has_repair_route(&unroutable, None) || !has_repair_route(&routable, None) {
+    if has_repair_route(&unroutable, commands::PilotStartGate::default())
+        || !has_repair_route(&routable, commands::PilotStartGate::default())
+    {
         return Err("fixture: one routable and one unroutable seam".to_string());
     }
     let entries = [unroutable, routable];
@@ -2996,7 +3000,9 @@ fn pilot_route_preference_does_not_cross_current_change_buckets() -> Result<(), 
 
     let unroutable = route_ready_entry(&["src/pricing.rs"]);
     let routable = route_ready_entry_at(&["tests/pricing.rs"], "src/zeta.rs", 5);
-    if has_repair_route(&unroutable, None) || !has_repair_route(&routable, None) {
+    if has_repair_route(&unroutable, commands::PilotStartGate::default())
+        || !has_repair_route(&routable, commands::PilotStartGate::default())
+    {
         return Err("fixture: one routable and one unroutable seam".to_string());
     }
     let entries = [routable, unroutable];
@@ -3086,7 +3092,11 @@ fn pilot_repair_line_follows_the_canonical_pilot_decision() -> Result<(), String
     let root = Path::new(".");
 
     let eligible = route_ready_entry(&["tests/pricing.rs"]);
-    let action = commands::canonical_next_action_for_pilot(root, &eligible, None)?;
+    let action = commands::canonical_next_action_for_pilot(
+        root,
+        &eligible,
+        commands::PilotStartGate::default(),
+    )?;
     assert_eq!(action.producer(), NextActionProducer::PilotDelegation);
     assert_eq!(action.action_class(), NextActionClass::InspectDetails);
     let Some(NextActionStop::PilotDelegated {
@@ -3101,7 +3111,8 @@ fn pilot_repair_line_follows_the_canonical_pilot_decision() -> Result<(), String
     };
     assert_eq!(transaction_ref, eligible.seam.id().as_str());
     assert_eq!(
-        commands::repair_start_command(root, &eligible, None).as_deref(),
+        commands::repair_start_command(root, &eligible, commands::PilotStartGate::default())
+            .as_deref(),
         Some(route.as_str())
     );
     let entries = [eligible];
@@ -3112,14 +3123,18 @@ fn pilot_repair_line_follows_the_canonical_pilot_decision() -> Result<(), String
     // Negative control: past the flip no delegation is bound, so the decision
     // is a typed limitation and the screen carries no repair route.
     let ineligible = route_ready_entry(&["tests/pricing.rs", "tests/pricing.test.ts"]);
-    let action = commands::canonical_next_action_for_pilot(root, &ineligible, None)?;
+    let action = commands::canonical_next_action_for_pilot(
+        root,
+        &ineligible,
+        commands::PilotStartGate::default(),
+    )?;
     assert_eq!(action.action_class(), NextActionClass::UnsupportedOrLimited);
     assert!(matches!(
         action.stop(),
         Some(NextActionStop::Unsupported { .. })
     ));
     assert_eq!(
-        commands::repair_start_command(root, &ineligible, None),
+        commands::repair_start_command(root, &ineligible, commands::PilotStartGate::default()),
         None
     );
     let entries = [ineligible];
@@ -3145,14 +3160,20 @@ fn pilot_premise_probe_runs_only_when_a_repair_start_is_printed() -> Result<(), 
     };
     let ineligible = route_ready_entry(&["tests/pricing.rs", "tests/pricing.test.ts"]);
     assert_eq!(
-        commands::repair_start_command(context.root, &ineligible, None),
+        commands::repair_start_command(
+            context.root,
+            &ineligible,
+            commands::PilotStartGate::default()
+        ),
         None
     );
     assert_eq!(spawns(&ineligible, false), 0);
     assert_eq!(spawns(&ineligible, true), 0, "no start, so no probe");
 
     let eligible = route_ready_entry(&["tests/pricing.rs"]);
-    if commands::repair_start_command(context.root, &eligible, None).is_none() {
+    if commands::repair_start_command(context.root, &eligible, commands::PilotStartGate::default())
+        .is_none()
+    {
         return Err("fixture seam must offer a repair start".to_string());
     }
     let without = spawns(&eligible, false);
@@ -3267,8 +3288,9 @@ fn pilot_next_steps_name_the_dirty_target_precondition_only_when_it_applies() ->
                   change: &PilotCurrentChange,
                   expected_spawns: usize|
      -> Result<(String, String), String> {
-        let route = commands::repair_start_command(render_root, entry, None)
-            .ok_or_else(|| "fixture seam must offer a repair start".to_string())?;
+        let route =
+            commands::repair_start_command(render_root, entry, commands::PilotStartGate::default())
+                .ok_or_else(|| "fixture seam must offer a repair start".to_string())?;
         let mut context = pilot_context(&artifacts);
         context.root = render_root;
         context.current_change = Some(change);
@@ -3312,8 +3334,9 @@ fn pilot_next_steps_name_the_dirty_target_precondition_only_when_it_applies() ->
 
     // Worktree edit: the line sits between heading and step 1.
     write("src/pricing.rs", "pub fn price() { let _ = 1; }\n")?;
-    let route = commands::repair_start_command(root, &inline_entry, None)
-        .ok_or_else(|| "inline fixture must offer a repair start".to_string())?;
+    let route =
+        commands::repair_start_command(root, &inline_entry, commands::PilotStartGate::default())
+            .ok_or_else(|| "inline fixture must offer a repair start".to_string())?;
     let (inline_dirty, markdown) = render(root, &inline_entry, &change, 5)?;
     let positions = (
         inline_dirty.find("Next, in order:"),
@@ -3422,7 +3445,7 @@ fn pilot_next_steps_name_the_dirty_target_precondition_only_when_it_applies() ->
 fn pilot_repair_start_preserves_a_literal_backslash_unix_root() -> Result<(), String> {
     let entry = route_ready_entry(&["tests/pricing.rs"]);
     let root = Path::new("/tmp/team\\repo");
-    let route = commands::repair_start_command(root, &entry, None)
+    let route = commands::repair_start_command(root, &entry, commands::PilotStartGate::default())
         .ok_or_else(|| "eligible seam must offer a repair start".to_string())?;
     if cfg!(unix) {
         assert!(
@@ -4343,7 +4366,11 @@ fn pilot_mixed_scope_keeps_incomplete_counts_and_follow_up() -> Result<(), Strin
             expected_total
         );
         assert_eq!(withheld_static_limitations(&entries), 0);
-        assert!(entries.iter().all(|entry| !has_repair_route(entry, None)));
+        assert!(
+            entries
+                .iter()
+                .all(|entry| !has_repair_route(entry, commands::PilotStartGate::default()))
+        );
         let enabled: &[LanguageId] = if typescript_enabled {
             &[LanguageId::Rust, LanguageId::TypeScript]
         } else {
@@ -4471,7 +4498,10 @@ fn pilot_supplementary_routes_preserve_rust_and_python_repair_priority() -> Resu
 
     let artifacts = pilot_artifacts();
     let rust = [route_ready_entry(&["tests/pricing.rs"])];
-    assert!(has_repair_route(&rust[0], None));
+    assert!(has_repair_route(
+        &rust[0],
+        commands::PilotStartGate::default()
+    ));
     assert_eq!(top_actionable_seams(&rust, 5, None, None).len(), 1);
     let python = python_first_use();
     assert!(python.top_repair_card.is_some());
@@ -7237,9 +7267,12 @@ fn pilot_json_row_reads_configured_off_beside_a_null_command() -> Result<(), Str
     let off = weakly_gripped_off_config()?;
     let default = crate::config::tests_only_parse("")?;
     if entries[0].class != SeamGripClass::WeaklyGripped
-        || !has_repair_route(&entries[0], None)
-        || !has_repair_route(&entries[0], Some(&default))
-        || has_repair_route(&entries[0], Some(&off))
+        || !has_repair_route(&entries[0], commands::PilotStartGate::default())
+        || !has_repair_route(
+            &entries[0],
+            commands::PilotStartGate::new(Some(&default), None),
+        )
+        || has_repair_route(&entries[0], commands::PilotStartGate::new(Some(&off), None))
     {
         return Err("fixture: a routable weakly_gripped seam that only the setting parks".into());
     }
@@ -7289,9 +7322,9 @@ fn pilot_ranking_prefers_a_seam_whose_class_is_not_configured_off() -> Result<()
     on_class.class = SeamGripClass::Ungripped;
     let off = weakly_gripped_off_config()?;
     if off_class.class != SeamGripClass::WeaklyGripped
-        || !has_repair_route(&off_class, None)
-        || !has_repair_route(&on_class, Some(&off))
-        || has_repair_route(&off_class, Some(&off))
+        || !has_repair_route(&off_class, commands::PilotStartGate::default())
+        || !has_repair_route(&on_class, commands::PilotStartGate::new(Some(&off), None))
+        || has_repair_route(&off_class, commands::PilotStartGate::new(Some(&off), None))
     {
         return Err("fixture: two routable seams, only the weakly_gripped one parked".into());
     }
@@ -7305,8 +7338,14 @@ fn pilot_ranking_prefers_a_seam_whose_class_is_not_configured_off() -> Result<()
         ranked_places(&top_actionable_seams(&entries, 2, None, Some(&off))),
         ranked_places(&[&entries[1], &entries[0]]),
     );
-    assert_eq!(routable_total(&entries, None), 2);
-    assert_eq!(routable_total(&entries, Some(&off)), 1);
+    assert_eq!(
+        routable_total(&entries, commands::PilotStartGate::default()),
+        2
+    );
+    assert_eq!(
+        routable_total(&entries, commands::PilotStartGate::new(Some(&off), None)),
+        1
+    );
     Ok(())
 }
 
@@ -7322,9 +7361,9 @@ fn pilot_surfaces_rank_with_the_context_configuration() -> Result<(), String> {
     let mut on_class = route_ready_entry_at(&["tests/pricing.rs"], "src/b.rs", 6);
     on_class.class = SeamGripClass::Ungripped;
     let off = weakly_gripped_off_config()?;
-    if !has_repair_route(&off_class, None)
-        || !has_repair_route(&on_class, Some(&off))
-        || has_repair_route(&off_class, Some(&off))
+    if !has_repair_route(&off_class, commands::PilotStartGate::default())
+        || !has_repair_route(&on_class, commands::PilotStartGate::new(Some(&off), None))
+        || has_repair_route(&off_class, commands::PilotStartGate::new(Some(&off), None))
     {
         return Err("fixture: two routable seams, only the weakly_gripped one parked".into());
     }
