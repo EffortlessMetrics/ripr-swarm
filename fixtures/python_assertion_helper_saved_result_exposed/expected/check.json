@@ -1,0 +1,137 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_assertion_helper_saved_result_exposed/input",
+  "config_path": "<cwd>/fixtures/python_assertion_helper_saved_result_exposed/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":1,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:5f09bd20125c78157516f893901efc1345cdef0d39fcfa1726ae923a80d09e67","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_lib.py:python_preview:bfea30b1",
+      "canonical_gap_id": "gap:python:src/lib.py:is_debt:predicate_boundary:predicate:balance<=0",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:src/lib.py:is_debt:predicate_boundary:predicate:balance<=0",
+        "language": "python",
+        "file": "src/lib.py",
+        "owner": "is_debt",
+        "behavior_kind": "predicate_boundary",
+        "probe_kind": "predicate",
+        "normalized_discriminator": "balance<=0"
+
+      },
+      "classification": "exposed",
+      "severity": "info",
+      "confidence": 0.60,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:src_lib.py:python_preview:bfea30b1",
+        "family": "predicate",
+        "delta": "control",
+        "file": "src/lib.py",
+        "line": 2,
+        "expression": "    return balance <= 0",
+        "owner": "python:src/lib.py::is_debt"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `is_debt`"},
+        "infect": {"state":"yes","confidence":"low","summary":"Changed Python expression can alter preview-classified predicate behavior: `return balance <= 0`"},
+        "propagate": {"state":"weak","confidence":"low","summary":"Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink."},
+        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"yes","confidence":"low","summary":"Related Python test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"yes","confidence":"low"},
+        {"stage":"propagate","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"low"},
+        {"stage":"discriminate","state":"yes","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `is_debt`", "infection yes: Changed Python expression can alter preview-classified predicate behavior: `return balance <= 0`", "propagation weak: Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator yes: Related Python test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated.", "local flow reaches unknown sink: return balance <= 0 (line 2)", "related test tests/test_lib.py:9 test_is_debt uses strong exact value oracle: assert is_debt(0) == False", "source function argument value balance = 0 at line 10", "source function argument value balance == 0 at line 10"],
+      "flow_sinks": [
+        {"kind":"unknown","text":"return balance <= 0","line":2}
+      ],
+      "evidence": ["owner: is_debt", "owner_kind: function", "test_framework: pytest (test_is_debt)", "test_verify_command: python -m pytest tests/test_lib.py::test_is_debt (test_is_debt)", "related_test_relation: syntactic_call (test_is_debt)", "test_oracle: exact_value strong (test_is_debt)"],
+      "missing": ["Related Python test reaches `is_debt` with an `exact_value` oracle. Static evidence suggests the changed behavior is observed under an exact-value check."],
+      "assertion_texts": {
+        "10": "assert is_debt(0) == False"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 10,
+            "value": "balance = 0",
+            "context": "function_argument"
+          },
+          {
+            "line": 10,
+            "value": "balance == 0",
+            "context": "function_argument",
+            "provenance": "assert is_debt(0) == False | balance = 0; literal operand 0"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 10,
+          "value": "balance = 0",
+          "context": "function_argument"
+        },
+        {
+          "line": 10,
+          "value": "balance == 0",
+          "context": "function_argument",
+          "provenance": "assert is_debt(0) == False | balance = 0; literal operand 0"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "test_is_debt",
+          "file": "tests/test_lib.py",
+          "line": 9,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert is_debt(0) == False"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Python preview: changed behavior is observed under a strong oracle; verify the assertion targets the changed behavior.",
+      "suggested_next_action": "Python preview: changed behavior is observed under a strong oracle; verify the assertion targets the changed behavior.",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "changed_sink": "balance",
+      "observed_sink": "assert is_debt(0) == False",
+      "oracle_alignment": "direct",
+      "alignment_reason": "strong_oracle_observes_owner_name",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["src/lib.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/lib.py","digest":"sha256:ef5f55eeba8c863c14b5e215d38db088f9efd889e5467fa1fc909d76f6d0acdd"}]}
+}

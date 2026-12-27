@@ -3526,6 +3526,8 @@ mod approx_behind_name_tests;
 #[cfg(test)]
 mod callee_patch_tests;
 #[cfg(test)]
+mod helper_inline_shape_tests;
+#[cfg(test)]
 mod helper_inline_tests;
 #[cfg(test)]
 mod literal_patch_tests;

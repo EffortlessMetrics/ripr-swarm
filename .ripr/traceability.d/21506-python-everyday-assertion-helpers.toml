@@ -1,0 +1,20 @@
+# RIPR-SPEC-0028: everyday shapes of a same-file assertion helper (#21506).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/helper_inline_shape_tests.rs::an_argument_is_placed_as_the_call_gives_it",
+  "crates/ripr/src/analysis/language/python/helper_inline_shape_tests.rs::a_name_bound_for_the_next_statement_is_folded_into_it",
+  "crates/ripr/src/analysis/language/python/helper_inline_shape_tests.rs::a_helper_is_read_through_another_helper_and_a_class",
+  "crates/ripr/src/analysis/language/python/helper_inline_shape_tests.rs::a_call_whose_meaning_would_change_stays_as_written",
+]
+fixtures = [
+  "fixtures/python_assertion_helper_saved_result_exposed",
+  "fixtures/python_assertion_helper_saved_result_far_input",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_assertion_helper_saved_result_exposed",
+  "fixtures/python_assertion_helper_saved_result_far_input",
+]

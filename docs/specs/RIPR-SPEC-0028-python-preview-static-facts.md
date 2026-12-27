@@ -3097,43 +3097,51 @@ precedence. It corrects three oracle lines in place above: `!=`,
 exact-value oracles, but the code records all three as
 `relational_check` / weak, and no broad-type kind exists.
 
-## Helper Inlining Amendment (2026-10-22, #9636)
+## Helper Inlining Amendment (2026-10-22, #9636; widened 2026-12-27, #21506)
 
-A plain test that calls a same-file assertion helper with literal arguments
-(`check_pass(50, True)` over `def check_pass(score, want): assert passes(score) == want`)
-reads as the helper's `assert` statements with each parameter replaced by its
-literal argument, on the call's own line (every line number is unchanged). The
-rewrite is credit or unknown only: the substituted asserts pass through the
-ordinary oracle admission, so a weak or unrecognised assert is no stronger than
-when written inline; no new finding kind or repair rule is added and the
-ordinary classifier applies. It applies only to
-test files, and only when all of these hold; otherwise the call reads as before:
+A test that calls an assertion helper of its own file, such as
+`check_pass(50, True)` over `def check_pass(score, want): assert passes(score) == want`,
+reads as the helper's statements with each parameter replaced by its argument,
+`;`-joined where the call stood; every other line keeps its number. The rewrite
+is credit or unknown only: the substituted asserts pass through the ordinary
+oracle admission, so a weak or unrecognised assert is no stronger than when
+written inline; no new finding kind or repair rule is added and the ordinary
+classifier applies. It applies only to test files, and only where both
+spellings run the same code. All of these must hold; otherwise the call reads as
+before:
 
-- the helper is a module-level, undecorated, synchronous `def`, spelled
-  `def NAME` exactly once in the file (and never also a `class NAME`), with plain positional parameters (no
-  default, `*args`, keyword-only or `**kwargs`), whose body is only `assert`
-  statements (and an optional leading docstring), one per line; every mention
-  of its name is its definition or a direct call;
-- the file does not use `globals(`, `setattr(`, `exec(`, `eval(`, a star import
-  or `__getattr__`;
-- the call is a top-level expression statement, alone on its line, of a
-  module-level `test*` function with no parameters and no decorators, whose
-  body holds only expression and `assert` statements and no walrus, with
-  exactly one argument per parameter, each a string, number, boolean or `None`
-  literal (a signed number is parenthesised);
-- a parameter is used in the asserts only as a plain value: not as an
-  attribute name, keyword, inside a string, or as the object of a member access
-  or call when the argument is a number, or directly followed by a quote
-  (a string prefix); the asserts hold no `lambda`, comprehension, walrus,
-  `await`, `yield`, backslash, or any `[` or `{` (every one is refused). A
-  rewrite that does not parse is discarded and the original source is read.
+- the helper is an undecorated, synchronous `def` of the module, or a method of
+  the test's class called on `self`, with no `*args` or `**kwargs` and only
+  literal defaults. Its class has no decorator but `pytest.mark`. The file
+  defines the name once, and mentions it otherwise only in direct calls,
+  comments and docstrings;
+- the helper's body, after an optional docstring, only binds plain names, each
+  once and none a parameter, asserts, or calls something as a statement, with at
+  least one assertion or call of another helper. It holds no `lambda`,
+  comprehension, f-string, walrus, `await` or `yield`; an assert message that is
+  not a plain name or literal is left out. A name read once, first, by the next
+  statement is replaced by its value (`assert total(0) == False`). Another name
+  stays its own statement, only when the test does not spell that name;
+- the file does not use `globals(`, `exec(`, `eval(`, `__dict__`, a star import,
+  `__getattr__` or `__getattribute__`, or a `setattr` whose target name is not a
+  string;
+- the call is a whole statement of a `test*` function or method, nested blocks
+  included, alone on its lines but for a comment. The test holds no `match` and
+  binds no name that the helper reads from the module;
+- each argument stands where it means the same: a literal, a plain name or an
+  attribute of an imported or module-level name (`Color.RED`) anywhere; a list,
+  tuple, dict, set or new object of a class named with a capital letter only for
+  a parameter read at most once; any other call or attribute, at most one per
+  call, only for a parameter read once before the helper runs anything.
 
-A helper in another file (#9419), a call under `if`/loop/`with`, a computed
-argument or a helper with control flow stays `no_static_path`.
+A helper that calls nothing of its own, such as `assert obj.writes == want`,
+takes literal arguments only: `helper_assertions` (#9419, #9711) reads its other
+calls and also asks whether the object still holds what the test ran. A helper
+that calls another is read through up to three calls. A rewrite that does not
+parse is discarded and the original source is read.
 
-This differs from `helper_assertions` (#9419, #9711): it is a same-file,
-literal-argument, multi-assert source rewrite that runs first, so
-`helper_assertions` then sees no call to resolve.
+A helper in another file (#9419), a helper with control flow, and a helper that
+returns a value (related through #15350) are not inlined.
 
 ## Predicate Swap Amendment (2026-10-30, #9186)
 
