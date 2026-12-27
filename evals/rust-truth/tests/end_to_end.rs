@@ -1149,3 +1149,31 @@ fn a_test_that_looks_at_its_own_name_still_counts() -> Outcome<()> {
     assert_eq!(row(&receipt, 2)?["verdict"], "caught", "{receipt:#}");
     Ok(())
 }
+
+/// Another compiler setting can make an old test fail for the wrong version.
+/// No test got better, so that is no repair.
+#[test]
+fn a_changed_compiler_setting_is_no_repair() -> Outcome<()> {
+    let case = Case {
+        name: "setting",
+        manifest: NO_DOCTESTS,
+        same: &[(
+            "tests/t.rs",
+            "#[test]\nfn t() {\n    assert!(shop::f() > 0);\n    assert!(!cfg!(strict) || shop::f() == 2);\n}\n",
+        )],
+        file: "src/lib.rs",
+        old: "pub fn f() -> u32 {\n    1\n}\n",
+        new: "pub fn f() -> u32 {\n    2\n}\n",
+        mutants: &[],
+    };
+    let shop = case.shop()?;
+    let (before, _) = shop.measure_with("first", &[], &[("RUSTFLAGS", "")])?;
+    let (after, _) = shop.measure_with("second", &[], &[("RUSTFLAGS", "--cfg strict")])?;
+    assert_eq!(row(&before, 2)?["verdict"], "missed", "{before:#}");
+    assert_eq!(row(&after, 2)?["verdict"], "caught", "{after:#}");
+    let refused = shop.repair()?;
+    assert!(!refused.status.success());
+    let why = String::from_utf8_lossy(&refused.stderr).into_owned();
+    assert!(why.contains("differ in /build/environment"), "{why}");
+    Ok(())
+}
