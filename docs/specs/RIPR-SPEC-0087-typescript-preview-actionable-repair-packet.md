@@ -266,10 +266,11 @@ that ineligibility and remains the sole packet-readiness authority.
   decimal integer or fraction, quoted string without an escape, `{}` or `[]` at
   that position that is strictly equal to neither the keyword nor the literal it
   replaced fails the packet closed with a boundary placeholder. The call is the
-  one the shape would repeat, so `!ser("c")` and `ser("c") === false` are judged
-  by `ser("c")`. Not decided: `undefined`, which a default may replace, an
-  argument that is left out, any other spelling of a value (`NaN`, `1.0`, a
-  template, `[1]`), and an edit of the operator.
+  one the shape would repeat, so `!ser("c")`, `ser("c") === false`, `ser("c")!`
+  and `ser("c") as T` are judged by `ser("c")`. Not decided: `undefined`, which a
+  default may replace, an argument that is left out, any other spelling of a
+  value (`NaN`, `1.0`, a template, `[1]`), a call with type arguments, a result
+  held in a local (`const r = ser("c"); expect(r)`), and an edit of the operator.
   A plain-identifier boundary (`amount == threshold`, #4759) is judged only
   through `typescript_boundary_parameters` evidence naming both sides: the
   observed integer-literal arguments at those positions decide hit or miss,

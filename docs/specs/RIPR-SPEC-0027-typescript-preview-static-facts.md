@@ -814,9 +814,10 @@ boundary without changing the guards (#4104 E):
   nothing.
 - **Keyword boundary evidence** (#21888): where the whole edit puts `null`,
   `undefined`, `true` or `false` in the place of one keyword, integer or plain
-  string literal that `<param>` is compared with by `===` or `!==`, and `<param>` meets the same rules, the
-  adapter emits
+  string literal that `<param>` is compared with by `===` or `!==`,
+  and `<param>` meets the same rules, the adapter emits
   `typescript_boundary_keyword: parameter=<param>;index=<i>;operand=<keyword>;replaced=<literal>`.
+  A module whose line is not the diff's new line emits nothing.
   It says which argument the comparison reads. It does not say that a call with
   either value reaches the comparison.
 - **Positional comparison witnesses** (#15582): a field read such as `o.ms`

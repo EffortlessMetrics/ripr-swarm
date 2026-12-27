@@ -2315,6 +2315,17 @@ fn an_argument_that_misses_a_keyword_boundary_gets_no_complete_packet() -> Resul
         ("!login('a')", "null", fact(0, "null"), true),
         ("login('a') === false", "null", fact(0, "null"), true),
         ("login('a') !== true", "null", fact(0, "null"), true),
+        ("login('a')!", "null", fact(0, "null"), true),
+        ("login('a') as boolean", "null", fact(0, "null"), true),
+        (
+            "login('a') satisfies boolean",
+            "null",
+            fact(0, "null"),
+            true,
+        ),
+        ("login('z') as boolean", "null", fact(0, "null"), false),
+        // The call behind a result local is not in the finding.
+        ("result", "null", fact(0, "null"), false),
         ("login('z')", "null", fact(0, "null"), false),
         ("!login('z')", "null", fact(0, "null"), false),
         ("login(null) === false", "null", fact(0, "null"), false),
@@ -2329,6 +2340,12 @@ fn an_argument_that_misses_a_keyword_boundary_gets_no_complete_packet() -> Resul
         ("login('a')", "null", None, false),
     ] {
         let mut finding = boundary_finding(observed, "'x'", &format!("value == {keyword}"));
+        // `boundary_finding` writes the producer's witness for a bare call only.
+        if observed.contains("login") && parse_static_call_expression(observed).is_none() {
+            finding
+                .evidence
+                .push(format!("typescript_repair_witness: login = {observed}"));
+        }
         finding.evidence.extend(fact);
         let record = typescript_gap_record_for(&finding)
             .ok_or_else(|| format!("no record for {observed}"))?;

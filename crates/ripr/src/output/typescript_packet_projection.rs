@@ -18,7 +18,7 @@ use crate::domain::{Finding, OracleKind, OracleStrength, ProbeFamily, StageState
 use crate::output::gap_decision_ledger::{
     GapAnchor, GapRecord, GapRepairRoute, ProjectionEligibility, preview_receipt_write_command,
 };
-use observed_value::{ObservedOwnerValue, observed_owner_value};
+use observed_value::{ObservedOwnerValue, observed_owner_value, value_preserving_core};
 use ripr_contract::domain::language_capability::{
     CapabilityFamily, cell_state, state_establishes_capability,
 };
@@ -1876,11 +1876,11 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         missing_discriminator.as_deref(),
     ) {
         (TargetAssertionShape::Observed { shape }, Some((index, values)), Some(discriminator)) => {
-            // The shape holds the owner call that `!ser("c")` or
-            // `ser("c") === false` wraps, so judge that call.
+            // The shape repeats the owner call inside `!ser("c")`,
+            // `ser("c") === false` or `ser("c") as T`, so judge that call.
             let call = match observed_owner_value(observed, callable) {
                 ObservedOwnerValue::Text(text) => {
-                    parse_static_call_expression(text.trim_start_matches("await "))
+                    value_preserving_core(&text).and_then(parse_static_call_expression)
                 }
                 ObservedOwnerValue::NotWholeOwnerCall => None,
             };
