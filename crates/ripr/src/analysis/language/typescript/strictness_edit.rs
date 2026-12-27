@@ -17,7 +17,7 @@ use super::guard_entry_guard::{
     implicit_throw_call, object_property_text, parameter_annotations, parameter_default_texts,
 };
 use super::*;
-use oxc_ast::ast::{Statement, VariableDeclarationKind};
+use oxc_ast::ast::{Expression, SimpleAssignmentTarget, Statement, VariableDeclarationKind};
 use oxc_ast_visit::Visit;
 use oxc_span::{GetSpan, Span};
 
@@ -62,8 +62,12 @@ impl StrictnessEdit {
             right.clone()
         };
         let source = owner.source_text.as_deref();
+        // `(d as any) = 5` anywhere in the owner may change what the
+        // comparison or a condition before it reads.
+        let hidden_writes = wrapped_writes(owner);
         let mut edit = Self {
             path: source
+                .filter(|_| hidden_writes.as_ref().is_some_and(Vec::is_empty))
                 .and_then(|_| path_to_comparison(owner, line, line_text, boundary_text, &subject)),
             defaults: source.and_then(|source| parameter_default_texts(source, &owner.params)),
             subject,
@@ -73,7 +77,10 @@ impl StrictnessEdit {
             inputs: Vec::new(),
         };
         // `d = d ?? 5` above the line: no input of the call is known to decide.
-        if source.is_some() && edit.path.is_none() && written_above(owner, line, &edit.subject) {
+        let written = written_above(owner, line, &edit.subject)
+            || hidden_writes
+                .is_some_and(|names| names.iter().any(|name| name == base_name(&edit.subject)));
+        if source.is_some() && edit.path.is_none() && written {
             return Some(edit);
         }
         edit.inputs = inputs
@@ -270,6 +277,137 @@ fn written_above(owner: &TypeScriptOwner, line: usize, subject: &str) -> bool {
         source.get(..line_start_in(source, line.checked_sub(owner.start_line)?))
     });
     above.is_some_and(|above| held(above, subject) == HeldValue::Written)
+}
+
+/// The parameters of `owner` written, or a member of them written or deleted,
+/// through parentheses, a type cast or `!` (`(d as any) = 5`, `(d.kind)++`,
+/// `[d!] = [3]`). `held_value` reads the plain spellings; these it can miss.
+/// `None` when the owner cannot be parsed.
+fn wrapped_writes(owner: &TypeScriptOwner) -> Option<Vec<String>> {
+    let source = owner.source_text.as_deref()?;
+    super::boundary_selection::OWNER_WRAPPERS
+        .into_iter()
+        .find_map(|(prefix, suffix)| {
+            let wrapped = format!("{prefix}{source}{suffix}");
+            let params = owner.params.clone();
+            parse_on_worker(&owner.file, &wrapped, move |file, text, allocator| {
+                let parsed = Parser::new(allocator, text, source_type_for(file)).parse();
+                if parsed.panicked || !parsed.errors.is_empty() {
+                    return None;
+                }
+                let mut writes = WrappedWrites {
+                    source: text,
+                    params: &params,
+                    found: Vec::new(),
+                };
+                writes.visit_program(&parsed.program);
+                Some(writes.found)
+            })
+            .ok()
+            .flatten()
+        })
+}
+
+struct WrappedWrites<'s> {
+    source: &'s str,
+    params: &'s [String],
+    found: Vec<String>,
+}
+
+impl WrappedWrites<'_> {
+    /// Record a write to `target` when it goes through a wrapper. The parser
+    /// drops the parentheses of a written target, so the text around the bare
+    /// target is read for them too. That also reports a plain write that is
+    /// itself in parentheses (`(d = 5)`), which only withholds credit.
+    fn record(&mut self, target: WriteTarget<'_, '_>) {
+        let (Some(name), bare, cast) = target.root() else {
+            return;
+        };
+        if !self.params.iter().any(|param| param == name) {
+            return;
+        }
+        let before = self.source.get(..bare.start as usize);
+        let after = self.source.get(bare.end as usize..);
+        let enclosed = before.is_none_or(|text| text.trim_end().ends_with('('))
+            || after.is_none_or(|text| text.trim_start().starts_with(')'));
+        if cast || enclosed {
+            self.found.push(name.to_string());
+        }
+    }
+}
+
+/// A written place, down to the name it starts from.
+enum WriteTarget<'t, 'a> {
+    Target(&'t SimpleAssignmentTarget<'a>),
+    Expression(&'t Expression<'a>),
+}
+
+impl<'t> WriteTarget<'t, '_> {
+    /// The name the place starts from (`d` in `d.kind`), the span of the place
+    /// without its wrappers, and whether a wrapper sits anywhere in it.
+    fn root(self) -> (Option<&'t str>, Span, bool) {
+        let (mut expression, mut bare, mut cast) = match self {
+            Self::Expression(expression) => (expression, None, false),
+            Self::Target(target) => match target {
+                SimpleAssignmentTarget::AssignmentTargetIdentifier(name) => {
+                    return (Some(name.name.as_str()), name.span, false);
+                }
+                SimpleAssignmentTarget::TSAsExpression(inner) => (&inner.expression, None, true),
+                SimpleAssignmentTarget::TSSatisfiesExpression(inner) => {
+                    (&inner.expression, None, true)
+                }
+                SimpleAssignmentTarget::TSNonNullExpression(inner) => {
+                    (&inner.expression, None, true)
+                }
+                SimpleAssignmentTarget::TSTypeAssertion(inner) => (&inner.expression, None, true),
+                SimpleAssignmentTarget::ComputedMemberExpression(member) => {
+                    (&member.object, Some(member.span), false)
+                }
+                SimpleAssignmentTarget::StaticMemberExpression(member) => {
+                    (&member.object, Some(member.span), false)
+                }
+                SimpleAssignmentTarget::PrivateFieldExpression(member) => {
+                    (&member.object, Some(member.span), false)
+                }
+            },
+        };
+        loop {
+            let (inner, member) = match expression {
+                Expression::ParenthesizedExpression(inner) => (&inner.expression, false),
+                Expression::TSAsExpression(inner) => (&inner.expression, false),
+                Expression::TSSatisfiesExpression(inner) => (&inner.expression, false),
+                Expression::TSNonNullExpression(inner) => (&inner.expression, false),
+                Expression::TSTypeAssertion(inner) => (&inner.expression, false),
+                Expression::ComputedMemberExpression(member) => (&member.object, true),
+                Expression::StaticMemberExpression(member) => (&member.object, true),
+                Expression::PrivateFieldExpression(member) => (&member.object, true),
+                Expression::Identifier(name) => {
+                    return (Some(name.name.as_str()), bare.unwrap_or(name.span), cast);
+                }
+                other => return (None, bare.unwrap_or(other.span()), cast),
+            };
+            if member {
+                bare = bare.or(Some(expression.span()));
+            } else {
+                cast = true;
+            }
+            expression = inner;
+        }
+    }
+}
+
+impl<'a> Visit<'a> for WrappedWrites<'_> {
+    fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
+        self.record(WriteTarget::Target(target));
+        oxc_ast_visit::walk::walk_simple_assignment_target(self, target);
+    }
+
+    fn visit_unary_expression(&mut self, expression: &oxc_ast::ast::UnaryExpression<'a>) {
+        if expression.operator == oxc_syntax::operator::UnaryOperator::Delete {
+            self.record(WriteTarget::Expression(&expression.argument));
+        }
+        oxc_ast_visit::walk::walk_unary_expression(self, expression);
+    }
 }
 
 fn held(source: &str, subject: &str) -> HeldValue {

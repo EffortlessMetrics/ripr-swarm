@@ -158,6 +158,9 @@ pub(crate) fn typescript_changed_constant(
         // edit to the boundary.
         let new = comparison_operands(new_line)?;
         let old = comparison_operands(old_line)?;
+        if strictness_change(&old, &new).is_some() {
+            return Some(TsChangedConstant::Underived);
+        }
         return changed_constant_between(old, new).map(|_| TsChangedConstant::Underived);
     };
     if let Some(change) = strictness_change(&old, &new) {

@@ -1341,21 +1341,16 @@ pub(crate) fn parameter_default_texts(
     owner_source: &str,
     params: &[String],
 ) -> Option<Vec<Option<String>>> {
-    let parts = parameter_texts(owner_source, params)?;
-    Some(
-        parts
-            .iter()
-            .map(|(part, start)| {
-                let from = start + default_offset(part)? + 1;
-                Some(
-                    owner_source
-                        .get(from..start + part.len())?
-                        .trim()
-                        .to_string(),
-                )
-            })
-            .collect(),
-    )
+    parameter_texts(owner_source, params)?
+        .iter()
+        .map(|(part, start)| {
+            let Some(offset) = default_offset(part) else {
+                return Some(None);
+            };
+            let default = owner_source.get(start + offset + 1..start + part.len())?;
+            Some(Some(default.trim().to_string()))
+        })
+        .collect()
 }
 
 /// Per parameter, the type its signature declares (`d?: string | null` reads

@@ -563,6 +563,73 @@ fn a_joined_condition_must_let_the_input_decide() -> Result<(), String> {
 }
 
 #[test]
+fn a_write_through_a_cast_or_parentheses_is_a_write() -> Result<(), String> {
+    let edit = ("d == null", "d === null");
+    let at_undefined = "expect(isBlank(undefined)).toBe(2);";
+    // Both versions pass each of these: the comparison never sees `undefined`.
+    for above in [
+        "(d as string) = d?.trim() ?? '';",
+        "(d as any) ??= 3;",
+        "(d satisfies any) = 3;",
+        "(<any>d)++;",
+        "d! = 5;",
+        "(d!) = 3;",
+        "(d)++;",
+        "--(d);",
+        "[(d)] = [3];",
+        "({ x: (d) } = { x: 3 });",
+        "for ((d) of [3]) {}",
+        "const set = () => { (d as any) = 3; }; set();",
+    ] {
+        let reading = read_after(above, "d?: any, e?: any", edit.0, edit.1, &[at_undefined])?;
+        assert_eq!(reading, weak(None), "{above}");
+    }
+    // The same for a field, for another value an exit reads, and for one
+    // another clause reads.
+    let field = ("d.kind == null", "d.kind === null");
+    let at_empty = "expect(isBlank({})).toBe(2);";
+    for (above, (old, new), check) in [
+        ("(d.kind)++;", field, at_empty),
+        ("--(d.kind as number);", field, at_empty),
+        ("d.kind!++;", field, at_empty),
+        ("((d.kind)) = 3;", field, at_empty),
+        ("(d.kind!) = 3;", field, at_empty),
+        ("[(d.kind)] = [3];", field, at_empty),
+        ("for ((d.kind) of [3]) {}", field, at_empty),
+        (
+            "(e.n as number)++; if (e.n === 1) return 9;",
+            edit,
+            "expect(isBlank(undefined, { n: 0 })).toBe(9);",
+        ),
+        (
+            "(e as any) = 5; if (e > 2) return 9;",
+            edit,
+            "expect(isBlank(undefined, 1)).toBe(9);",
+        ),
+        (
+            "(e as any) = 1;",
+            ("e || d == null", "e || d === null"),
+            "expect(isBlank(undefined, 0)).toBe(1);",
+        ),
+    ] {
+        let reading = read_after(above, "d?: any, e?: any", old, new, &[check])?;
+        assert!(!reading.exposed, "{above} {check}: {reading:?}");
+        assert_eq!(reading.repair, None, "{above} {check}");
+    }
+    // Reads through the same spellings, and writes to anything else, keep the
+    // credit.
+    for above in [
+        "const kept = (d as any);",
+        "(globalThis as any).last = (d);",
+        "let count = 0; (count)++;",
+    ] {
+        let reading = read_after(above, "d?: any, e?: any", edit.0, edit.1, &[at_undefined])?;
+        assert!(reading.exposed, "{above}: {reading:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn the_repair_never_repeats_a_call_both_versions_answer_alike() -> Result<(), String> {
     let edit = ("d == null", "d === null");
     let loose = read(

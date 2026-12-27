@@ -700,7 +700,9 @@ A call witnesses the edit when all of these are read:
   one of the inputs. An argument left out is `undefined`, a default replaces
   `undefined`, a field an object literal does not have is `undefined`, and a
   cast (`undefined as any`) is looked through.
-- Nothing above the comparison writes that parameter. For a field, nothing
+- Nothing above the comparison writes that parameter. A write to any parameter
+  through parentheses, a cast or `!` (`(d as any) = 5`, `(d.kind)++`) withholds
+  credit wherever it stands in the function. For a field, nothing
   above it writes a field of the object or hands it on (`fill(o)`,
   `o.init()`, `const p = o`). A field another condition reads is held to the
   same rule.
@@ -722,9 +724,14 @@ them out (`strictNullChecks`) is not read.
 The boundary is withheld, and the change reads weak, when no input is left, for
 a `.length`, for two values that both come from the call, and when another line
 of the file was also edited. A `typeof` comparison, a returned equality
-(`return a == null`) and one inside a larger returned value
-(`return a ?? (b == null ? 1 : 2)`) keep the reading they have without this
-rule.
+(`return a == null`), one inside a larger returned value
+(`return a ?? (b == null ? 1 : 2)`, also when it spans lines) and one in the
+value of an assignment or a parameter default (`r = d == null ? 1 : 2`) keep
+the reading they have without this rule, so a test at the written constant can
+still earn credit there.
+As for every other boundary, code after the comparison is not read: when it
+gives the input the same result on both versions
+(`if (d === null) return 0; return d ? 1 : 0;`), the edit still reads exposed.
 `crates/ripr/tests/typescript_strictness_edit.rs` checks these readings.
 
 A test can also observe a changed comparison through a mutable argument
