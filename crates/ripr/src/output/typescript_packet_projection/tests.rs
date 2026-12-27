@@ -2561,6 +2561,32 @@ fn a_missing_check_on_the_result_keeps_the_local() -> Result<(), String> {
         (ProbeFamily::ReturnValue, "return value == 7", true),
         (ProbeFamily::ReturnValue, "return value == '<b>'", true),
         (ProbeFamily::ReturnValue, "return value == (n <= 10)", false),
+        (ProbeFamily::ReturnValue, "return value == `<b>${n}`", true),
+        (
+            ProbeFamily::ReturnValue,
+            "return value == `it's ${n <= 10 ? 1 : 2}`",
+            false,
+        ),
+        (
+            ProbeFamily::ReturnValue,
+            "return value == n.replace(/'/g, '') + (n <= 10)",
+            false,
+        ),
+        (
+            ProbeFamily::ReturnValue,
+            "return value == [n].map((x) => x + 1)",
+            true,
+        ),
+        (
+            ProbeFamily::SideEffect,
+            "call out.push includes n <= 10",
+            false,
+        ),
+        (
+            ProbeFamily::SideEffect,
+            "call out.push includes `${n <= 10}`",
+            false,
+        ),
         (ProbeFamily::Predicate, "return value == 7", false),
     ] {
         let mut finding = boundary_finding("r", "9", missing);

@@ -241,6 +241,14 @@ fn a_comparison_inside_a_returned_value_does_not_repeat_an_exact_check() -> Resu
         )?,
         None
     );
+    assert_eq!(
+        shape(
+            "return `a${w <= 10 ? 1 : 2}`;",
+            "return `a${w < 10 ? 1 : 2}`;",
+            "toContain('a')"
+        )?,
+        None
+    );
     // The repair would go to the first test and repeat the second one's check.
     let twice = "const r = area(2, 3); expect(r).toBe(true);";
     assert_eq!(

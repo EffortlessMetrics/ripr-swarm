@@ -39,11 +39,14 @@ pub(super) fn judge_local_call(
     owner: Option<&str>,
 ) -> TargetAssertionShape {
     let discriminator = facts.discriminator;
-    let Some((operand, ..)) = split_static_comparison(discriminator)
-        .filter(|_| matches!(shape, TargetAssertionShape::Observed { .. }))
-    else {
-        return shape;
+    let operand = match split_static_comparison(discriminator) {
+        Some((operand, ..)) => operand,
+        None if holds_a_comparison(discriminator) => "the changed value",
+        None => return shape,
     };
+    if !matches!(shape, TargetAssertionShape::Observed { .. }) {
+        return shape;
+    }
     let placeholder = |callee: &str| {
         format!("expect({callee}(/* boundary input for {discriminator} */)).toBe(expected)")
     };
@@ -151,29 +154,71 @@ fn names_an_input(facts: &BoundaryFacts<'_>) -> bool {
         || facts.input.is_some()
         || facts.parameters.is_some()
         || typescript_boundary_keyword_fact(facts.finding).is_some()
-        // `return value == (w <= 10 || h > 100)`: the result has a comparison
-        // in it, and the call may give it the same answer on both versions.
-        || split_static_comparison(facts.discriminator)
-            .is_some_and(|(_, _, value)| holds_a_comparison(value))
+        || holds_a_comparison(facts.discriminator)
 }
 
-/// Whether `expression` has a comparison, or any other `<` or `>`, outside of
-/// its strings.
-fn holds_a_comparison(expression: &str) -> bool {
-    let mut quote = None;
-    let mut escaped = false;
+/// Whether the value that the missing check names has a comparison in it, as in
+/// `return value == (w <= 10 || h > 100)` or `call out.push includes w <= 10`:
+/// the call may give it the same answer on both versions. A shift, a type
+/// argument and markup outside of a string count too.
+fn holds_a_comparison(discriminator: &str) -> bool {
+    // `<what> == <value>`, unless `==` belongs to the value.
+    let value = match discriminator.split_once(" == ") {
+        Some((what, value)) if !what.contains(['<', '>', '=', '`', '\'', '"']) => {
+            if what.starts_with("call ") {
+                return true;
+            }
+            value
+        }
+        _ => discriminator,
+    };
+    let code = code_of(value).replace("=>", "");
+    code.contains(['<', '>']) || code.contains("==") || code.contains("!=")
+}
+
+/// `expression` without the text of its strings and templates. The code inside
+/// a template's `${}` stays. After a `/` a quote may belong to a regular
+/// expression or a comment, so such an expression stays whole.
+fn code_of(expression: &str) -> String {
+    /// The text of a literal, by its quote, or the code of a `${}`, by its open
+    /// braces.
+    enum Inside {
+        Text(char),
+        Code(usize),
+    }
+    let mut inside: Vec<Inside> = Vec::new();
     let mut code = String::new();
-    for c in expression.chars() {
-        match quote {
-            Some(_) if escaped => escaped = false,
-            Some(_) if c == '\\' => escaped = true,
-            Some(open) if c == open => quote = None,
-            Some(_) => {}
-            None if matches!(c, '\'' | '"' | '`') => quote = Some(c),
-            None => code.push(c),
+    let mut chars = expression.chars().peekable();
+    while let Some(c) = chars.next() {
+        match inside.last_mut() {
+            Some(Inside::Text(quote)) => {
+                if c == '\\' {
+                    chars.next();
+                } else if c == *quote {
+                    inside.pop();
+                } else if *quote == '`' && c == '$' && chars.next_if_eq(&'{').is_some() {
+                    inside.push(Inside::Code(0));
+                }
+                continue;
+            }
+            Some(Inside::Code(0)) if c == '}' => {
+                inside.pop();
+                continue;
+            }
+            Some(Inside::Code(depth)) => match c {
+                '{' => *depth += 1,
+                '}' => *depth -= 1,
+                _ => {}
+            },
+            None => {}
+        }
+        match c {
+            '/' => return expression.to_string(),
+            '\'' | '"' | '`' => inside.push(Inside::Text(c)),
+            _ => code.push(c),
         }
     }
-    code.contains(['<', '>']) || code.contains("==") || code.contains("!=")
+    code
 }
 
 /// Whether the literal inputs of `call` meet the missing check. Only a fact of
