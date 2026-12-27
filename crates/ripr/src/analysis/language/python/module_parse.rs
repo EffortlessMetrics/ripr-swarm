@@ -21,6 +21,7 @@
 //! theirs between runs, so the process-wide ceiling is that times the number
 //! of threads that parse Python.
 
+use super::decimal_integer_budget::decimal_integer_budget_reason;
 use super::parse_budget::nesting_budget_reason;
 use rustpython_parser::{Mode, ast::Mod, parse};
 use std::cell::RefCell;
@@ -82,6 +83,9 @@ pub(super) fn parse_module_shared(path: &Path, source: &str) -> SharedModulePars
 
 /// The real parse: the nesting budget first, then `rustpython_parser`.
 fn parse_module_uncached(path: &Path, source: &str) -> Result<Mod, String> {
+    if let Some(reason) = decimal_integer_budget_reason(source) {
+        return Err(reason);
+    }
     if let Some(reason) = nesting_budget_reason(source) {
         return Err(reason);
     }

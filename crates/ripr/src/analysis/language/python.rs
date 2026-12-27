@@ -389,6 +389,7 @@ mod compound_atom_boundary;
 mod connective_swap;
 mod constant_arithmetic;
 mod constructor_raise;
+mod decimal_integer_budget;
 mod default_equal_keyword;
 mod discriminators;
 mod effect_alignment;

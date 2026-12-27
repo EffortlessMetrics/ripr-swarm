@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: refuse decimal integer literals over 4,300 digits before `rustpython_parser` performs quadratic `num-bigint` parsing, with the existing typed `parse_budget` limitation instead of multi-minute stalls on hostile literals (#20754).
