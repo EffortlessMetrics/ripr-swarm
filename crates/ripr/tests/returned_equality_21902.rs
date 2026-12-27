@@ -4,7 +4,7 @@
 //! another way, and an `eq` that reads as telling the two apart, keep their
 //! credit. Each `misses` row passes on both versions.
 
-use ripr::{CheckInput, ExposureClass, Finding, Mode, OutputFormat, ProbeFamily, check_workspace};
+use ripr::{CheckInput, ExposureClass, Finding, Mode, OutputFormat, check_workspace};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
