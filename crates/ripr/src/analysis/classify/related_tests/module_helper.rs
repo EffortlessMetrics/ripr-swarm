@@ -71,6 +71,15 @@ pub(in crate::analysis::classify) fn test_root_binds_module_function(
     })
 }
 
+/// Whether the paths alone let `test` mount `function`'s file as a module: a
+/// check without a parse, for a caller that holds many same-named functions.
+pub(in crate::analysis::classify) fn may_be_mounted_module_function(
+    test: &TestSummary,
+    function: &FunctionSummary,
+) -> bool {
+    module_file_name(test, function).is_some()
+}
+
 /// The conditions both readings share; `binds` settles the import form from
 /// the test file's source and the module's name.
 fn module_function_is_bound(
@@ -131,6 +140,22 @@ fn mounted_module_name(
     test: &TestSummary,
     helper: &FunctionSummary,
 ) -> Option<String> {
+    let (module, via_mod_rs) = module_file_name(test, helper)?;
+    let tests_dir = test.file.parent()?;
+    let twin = if via_mod_rs {
+        tests_dir.join(format!("{module}.rs"))
+    } else {
+        tests_dir.join(module).join("mod.rs")
+    };
+    (index.files().get(&twin).is_none()).then(|| module.to_string())
+}
+
+/// `m` for a helper file `tests/<m>.rs`, or `tests/<m>/mod.rs` (then `true`),
+/// beside the test file.
+fn module_file_name<'h>(
+    test: &TestSummary,
+    helper: &'h FunctionSummary,
+) -> Option<(&'h str, bool)> {
     let tests_dir = test.file.parent()?;
     if tests_dir.file_name()? != "tests" || test.file.extension()? != "rs" {
         return None;
@@ -146,15 +171,8 @@ fn mounted_module_name(
         Some(_) => return None,
         None => (first.strip_suffix(".rs")?, false),
     };
-    if module.is_empty() || !crate::analysis::classify::helper_transfer::is_identifier(module) {
-        return None;
-    }
-    let twin = if via_mod_rs {
-        tests_dir.join(format!("{module}.rs"))
-    } else {
-        tests_dir.join(module).join("mod.rs")
-    };
-    (index.files().get(&twin).is_none()).then(|| module.to_string())
+    (!module.is_empty() && crate::analysis::classify::helper_transfer::is_identifier(module))
+        .then_some((module, via_mod_rs))
 }
 
 /// The root declares `mod <module>;` exactly once at its top level, out of

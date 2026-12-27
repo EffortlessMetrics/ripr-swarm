@@ -16,28 +16,43 @@
 //!   the owner-pin call authority or the shared
 //!   test module reading (`mod util; use util::version;`; imports, globs, twins, local bindings,
 //!   `cfg` gates and unindexed definitions refuse there);
-//! - the function is an ordinary one: free, not `async`, no generic
-//!   parameters, and only attributes that expand to nothing;
-//! - its declared return type is one plain name, and that name, read in the
-//!   function's own scope and never the test's, meets every refusal an
-//!   annotation meets and is declared once in the workspace.
+//! - the function is an ordinary one: free, not `async`, and only attributes
+//!   that expand to nothing;
+//! - its declared return type is one plain name, no type parameter of the
+//!   function, and that name leads from the function's own module to the
+//!   workspace's one declaration of it ([`super::type_binding`]). A name that
+//!   no declaration or import is seen to bind (`String` from the prelude,
+//!   `Duration` from `use std::time::*`) types nothing.
 
+use super::type_binding::{declaration_bound_in_scope, workspace_type_declaration};
 use super::{
-    ForeignImport, OwnerPinSyntax, OwnerScope, ReceiverType, binds_outside_let, bound_by_macro,
-    contains_as_whole_word, free_call_reaches_definition, function_declaration_is_async,
-    is_plain_identifier, matching_close, named_or_slice, same_file_free_helper_call_reaches_owner,
-    test_body_shadows_owner, workspace_type_name_count,
+    ReceiverType, binds_outside_let, bound_by_macro, contains_as_whole_word,
+    free_call_reaches_definition, is_plain_identifier, matching_close,
+    same_file_free_helper_call_reaches_owner, test_body_shadows_owner,
 };
-use crate::analysis::classify::related_tests::test_root_binds_module_function;
+use crate::analysis::classify::related_tests::{
+    declared_return_type, may_be_mounted_module_function, test_root_binds_module_function,
+};
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionContainer, inert_attribute::attribute_is_inert_builtin};
 use crate::analysis::rust_index::{FunctionSummary, RustIndex, TestSummary};
 use crate::analysis::syntax::parse_clean_source_file;
 use ra_ap_syntax::{
     AstNode,
-    ast::{self, HasAttrs, HasGenericParams},
+    ast::{self, HasAttrs},
 };
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+/// Answers kept for the run: they are asked per assertion and per changed
+/// line, and are pure functions of the index.
+#[derive(Clone, Debug, Default)]
+pub(super) struct FactoryMemo {
+    /// By the test's file and first line and the called name.
+    calls: BTreeMap<(PathBuf, usize, String), Option<String>>,
+    /// By the function's file, first line and name.
+    returns: BTreeMap<(PathBuf, usize, String), Option<String>>,
+}
 
 /// The type of `initializer` when it is one bare call of a free function that
 /// declares it.
@@ -45,36 +60,8 @@ pub(super) fn factory_receiver_type(
     initializer: &str,
     test: &TestSummary,
     index: &RustIndex,
-    owner: OwnerScope<'_>,
-    syntax: &OwnerPinSyntax,
 ) -> Option<ReceiverType> {
-    called_function_type(bare_call_name(initializer)?, test, index, owner, syntax)
-}
-
-/// The type a bare call `name(..)` in `test` builds, as [`factory_receiver_type`]
-/// reads it.
-fn called_function_type(
-    name: &str,
-    test: &TestSummary,
-    index: &RustIndex,
-    owner: OwnerScope<'_>,
-    syntax: &OwnerPinSyntax,
-) -> Option<ReceiverType> {
-    let functions = index.functions();
-    let positions = index
-        .call_identity_memos
-        .function_positions_named(index, name);
-    // The type is read first: it is a small parse, and the call's identity
-    // may scan the workspace.
-    positions
-        .iter()
-        .filter_map(|&position| functions.get(position))
-        .find_map(|function| {
-            let returned = declared_plain_return(function, index)?;
-            bare_call_reaches(test, function, index, syntax)
-                .then(|| type_in_function_scope(&returned, function, index, owner))
-        })
-        .flatten()
+    called_function_type(bare_call_name(initializer)?, test, index).map(ReceiverType::Named)
 }
 
 /// Whether a bare call `name(..)` in `test` builds a `type_name`. The relation
@@ -86,13 +73,73 @@ pub(in crate::analysis::classify) fn called_function_builds(
     type_name: &str,
     test: &TestSummary,
     index: &RustIndex,
-    owner: OwnerScope<'_>,
-    syntax: &OwnerPinSyntax,
 ) -> bool {
-    matches!(
-        called_function_type(name, test, index, owner, syntax),
-        Some(ReceiverType::Named(built)) if built == type_name
-    )
+    called_function_type(name, test, index).as_deref() == Some(type_name)
+}
+
+/// The workspace type a bare call `name(..)` in `test` builds.
+fn called_function_type(name: &str, test: &TestSummary, index: &RustIndex) -> Option<String> {
+    let memo = &index.call_identity_memos.receiver_pin_syntax.factory_memo;
+    let key = (test.file.clone(), test.start_line, name.to_string());
+    if let Some(known) = memo.borrow().calls.get(&key) {
+        return known.clone();
+    }
+    let built = called_function(name, test, index).and_then(|function| {
+        let key = (
+            function.file.clone(),
+            function.start_line,
+            function.name.clone(),
+        );
+        if let Some(known) = memo.borrow().returns.get(&key) {
+            return known.clone();
+        }
+        let returned = declared_workspace_type(function, index);
+        memo.borrow_mut().returns.insert(key, returned.clone());
+        returned
+    });
+    memo.borrow_mut().calls.insert(key, built.clone());
+    built
+}
+
+/// The one function a bare call `name(..)` in `test` provably reaches.
+///
+/// Every test file may hold its own `fn setup()`, so only the candidates whose
+/// place lets this test call them are read: those of the test's file, those of
+/// a module file the test's directory may mount, and a free function no other
+/// one shares its name with.
+fn called_function<'i>(
+    name: &str,
+    test: &TestSummary,
+    index: &'i RustIndex,
+) -> Option<&'i FunctionSummary> {
+    let syntax = &index.call_identity_memos.receiver_pin_syntax;
+    let functions = index.functions();
+    let positions = index
+        .call_identity_memos
+        .function_positions_named(index, name);
+    let free = || {
+        positions
+            .iter()
+            .filter_map(|&position| functions.get(position))
+            .filter(|function| function.item.container == FunctionContainer::Free)
+    };
+    if let Some(beside) = free().find(|function| {
+        function.file == test.file
+            && same_file_free_helper_call_reaches_owner(test, function, None, index, syntax)
+    }) {
+        return Some(beside);
+    }
+    let mut elsewhere = free().filter(|function| function.file != test.file);
+    if let (Some(only), None) = (elsewhere.next(), free().nth(1))
+        && free_call_reaches_definition(test, only, None, index, syntax, false)
+    {
+        return Some(only);
+    }
+    free()
+        .filter(|function| may_be_mounted_module_function(test, function))
+        .find(|function| {
+            !body_may_bind(test, name) && test_root_binds_module_function(test, function, index)
+        })
 }
 
 /// The receiver of `helper(..).name(` when `operand` starts with one bare call
@@ -126,21 +173,6 @@ fn bare_call_name(expression: &str) -> Option<&str> {
         .then_some(name)
 }
 
-fn bare_call_reaches(
-    test: &TestSummary,
-    function: &FunctionSummary,
-    index: &RustIndex,
-    syntax: &OwnerPinSyntax,
-) -> bool {
-    if function.file == test.file {
-        same_file_free_helper_call_reaches_owner(test, function, None, index, syntax)
-    } else {
-        free_call_reaches_definition(test, function, None, index, syntax, false)
-            || (!body_may_bind(test, &function.name)
-                && test_root_binds_module_function(test, function, index))
-    }
-}
-
 /// Whether anything in the test's own body may bind `name`.
 fn body_may_bind(test: &TestSummary, name: &str) -> bool {
     let masked = mask_comments_and_strings(&test.body);
@@ -149,23 +181,28 @@ fn body_may_bind(test: &TestSummary, name: &str) -> bool {
         || bound_by_macro(&masked, name)
 }
 
-/// The one plain type name an ordinary free function declares it returns.
-fn declared_plain_return(function: &FunctionSummary, index: &RustIndex) -> Option<String> {
-    if function.item.container != FunctionContainer::Free
-        || function.item.has_self_param
-        || !function.item.has_body
-        || function_declaration_is_async(function, index) != Some(false)
-        || !function.attrs.iter().all(|attr| attribute_is_inert(attr))
-    {
+/// The workspace type an ordinary function declares it returns: one plain
+/// name, followed from the function's own module to its declaration.
+fn declared_workspace_type(function: &FunctionSummary, index: &RustIndex) -> Option<String> {
+    if !function.attrs.iter().all(|attr| attribute_is_inert(attr)) {
         return None;
     }
-    let parse = parse_clean_source_file(&function.body)?;
-    let declared = parse.tree().syntax().children().find_map(ast::Fn::cast)?;
-    if declared.generic_param_list().is_some() {
+    let returned = declared_return_type(function, index, "")?
+        .syntax()
+        .text()
+        .to_string();
+    if !is_plain_identifier(&returned) {
         return None;
     }
-    let returned = declared.ret_type()?.ty()?.syntax().text().to_string();
-    is_plain_identifier(&returned).then_some(returned)
+    // A type parameter of that name is not the workspace type.
+    declared_return_type(function, index, &returned)?;
+    let declaration = workspace_type_declaration(&returned, index)?;
+    let syntax = &index.call_identity_memos.receiver_pin_syntax;
+    let modules = syntax
+        .item_nesting(index, &function.file, &function.name, function.start_line)?
+        .modules;
+    declaration_bound_in_scope(&declaration, &function.file, &modules, index, syntax)
+        .then_some(returned)
 }
 
 /// Whether an attribute's text is one the compiler resolves to nothing. Any
@@ -174,29 +211,4 @@ fn attribute_is_inert(attribute: &str) -> bool {
     parse_clean_source_file(&format!("{attribute}\nfn item() {{}}"))
         .and_then(|parse| parse.tree().syntax().children().find_map(ast::Fn::cast))
         .is_some_and(|item| item.attrs().all(|attr| attribute_is_inert_builtin(&attr)))
-}
-
-/// `returned` as the function's own file and module bind it.
-fn type_in_function_scope(
-    returned: &str,
-    function: &FunctionSummary,
-    index: &RustIndex,
-    owner: OwnerScope<'_>,
-) -> Option<ReceiverType> {
-    let source: Option<&str> = index
-        .files()
-        .get(&function.file)
-        .map(|facts| facts.data().source.as_ref());
-    let imports_foreign: ForeignImport<'_> = &|_: &Path, name: &str| {
-        source.is_none_or(|source| {
-            crate::analysis::classify::reveal::file_imports_foreign_callee_name(
-                source,
-                name,
-                &index.package_names,
-            )
-        })
-    };
-    let scope = crate::analysis::classify::helper_transfer::function_as_test_fact(function);
-    named_or_slice(returned, &scope, source, index, imports_foreign, owner)
-        .filter(|_| workspace_type_name_count(returned, index) == 1)
 }

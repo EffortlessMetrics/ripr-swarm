@@ -48,18 +48,28 @@ impl TempRepo {
     /// A crate whose library gains `is_prerelease`, with `library_tests`
     /// appended to the library and `files` beside it.
     fn create(library_tests: &str, files: &[(&str, &str)]) -> Result<Self, String> {
+        Self::create_named(&|text| text.to_string(), library_tests, files)
+    }
+
+    /// [`Self::create`] with the library's own text passed through `rename`.
+    fn create_named(
+        rename: &dyn Fn(&str) -> String,
+        library_tests: &str,
+        files: &[(&str, &str)],
+    ) -> Result<Self, String> {
+        let (before, added) = (rename(BEFORE), rename(ADDED));
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
             "ripr-factory-receiver-{}-{}",
             std::process::id(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));
-        let context: String = BEFORE.lines().map(|line| format!(" {line}\n")).collect();
-        let added: String = ADDED.lines().map(|line| format!("+{line}\n")).collect();
-        let old = BEFORE.lines().count() + 1;
-        let new = old + ADDED.lines().count();
+        let context: String = before.lines().map(|line| format!(" {line}\n")).collect();
+        let added_lines: String = added.lines().map(|line| format!("+{line}\n")).collect();
+        let old = before.lines().count() + 1;
+        let new = old + added.lines().count();
         let patch = format!(
-            "diff --git a/src/lib.rs b/src/lib.rs\nindex 1111111..2222222 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,{old} +1,{new} @@\n{context}{added} }}\n"
+            "diff --git a/src/lib.rs b/src/lib.rs\nindex 1111111..2222222 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,{old} +1,{new} @@\n{context}{added_lines} }}\n"
         );
         let write = |path: &str, text: &str| {
             let path = root.join(path);
@@ -72,7 +82,7 @@ impl TempRepo {
             "Cargo.toml",
             "[package]\nname = \"factory_receiver\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
         )?;
-        write("src/lib.rs", &format!("{BEFORE}{ADDED}}}\n{library_tests}"))?;
+        write("src/lib.rs", &format!("{before}{added}}}\n{library_tests}"))?;
         for (path, text) in files {
             write(path, text)?;
         }
@@ -283,5 +293,75 @@ fn a_test_module_helper_another_binding_may_replace_is_not_credited() -> Result<
         )?;
         assert_ne!(repo.class()?, ExposureClass::Exposed, "{test}");
     }
+    Ok(())
+}
+
+/// The library declares a type whose name the standard library also has, and
+/// the helper's file names the standard one.
+#[test]
+fn a_helper_that_returns_a_namesake_of_the_type_is_not_credited() -> Result<(), String> {
+    let as_duration = |text: &str| {
+        text.replace("Version", "Duration")
+            .replace("is_prerelease", "is_zero")
+    };
+    let as_string = |text: &str| {
+        text.replace("Version", "String")
+            .replace("is_prerelease", "is_empty")
+            .replace("pre: String", "pre: std::string::String")
+            .replace("<String, String>", "<String, std::string::String>")
+    };
+    let run = |rename: &dyn Fn(&str) -> String,
+               library: &str,
+               util: &str,
+               asserted: &str|
+     -> Result<ExposureClass, String> {
+        let test = format!(
+            "mod util;\n\nuse util::built;\n\n#[test]\nfn reads_the_answer() {{\n    let _ = factory_receiver::version_of(\"\").{asserted};\n    assert_eq!(built().{asserted}, true);\n}}\n"
+        );
+        TempRepo::create_named(
+            rename,
+            library,
+            &[("tests/util/mod.rs", util), ("tests/answer.rs", &test)],
+        )?
+        .class()
+    };
+    // The control: the helper names the library's own type, whose namesake
+    // changes nothing.
+    assert_eq!(
+        run(
+            &as_duration,
+            "",
+            "use factory_receiver::{version_of, Duration};\n\npub fn built() -> Duration {\n    version_of(\"\")\n}\n",
+            "is_zero()",
+        )?,
+        ExposureClass::Exposed
+    );
+    for (library, util) in [
+        ("", "use std::time::*;\n"),
+        (
+            "\npub mod compat {\n    pub use std::time::Duration;\n}\n",
+            "use factory_receiver::compat::Duration;\n",
+        ),
+        (
+            "\npub mod compat {\n    pub use std::time::Duration;\n}\n",
+            "use factory_receiver::compat::*;\n",
+        ),
+    ] {
+        let util = format!("{util}\npub fn built() -> Duration {{\n    Duration::ZERO\n}}\n");
+        assert_ne!(
+            run(&as_duration, library, &util, "is_zero()")?,
+            ExposureClass::Exposed,
+            "{library}{util}"
+        );
+    }
+    assert_ne!(
+        run(
+            &as_string,
+            "",
+            "pub fn built() -> String {\n    String::new()\n}\n",
+            "is_empty()",
+        )?,
+        ExposureClass::Exposed
+    );
     Ok(())
 }

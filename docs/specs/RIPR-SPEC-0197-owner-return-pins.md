@@ -961,11 +961,17 @@ wrong credits.
      the integration-test crate (`mod util;`) that the test file's lone glob
      (`use util::*;`) or its one import of the name (`use util::version;`)
      binds, with no binding of the name in the test's body. The function is
-     free, has a body, no generic parameters, is not `async`, and carries only
-     attributes the compiler resolves to nothing (`track_caller`, `inline`,
-     `allow`, ..). Its declared return type is one plain name, read in the
-     function's own file and module under the same import, rename, alias and
-     shadow refusals, and declared once in the workspace. A `Result` or
+     free, has a body, is not `async`, and carries only attributes the
+     compiler resolves to nothing (`track_caller`, `inline`, `allow`, ..).
+     Its declared return type is one plain name, not one of its type
+     parameters, that leads from the function's own module to the
+     workspace's one declaration of a type of that name: declared in that
+     module, or bound by the module's one unconditional import of the name,
+     or by a glob import that can see it (`use super::*`, or a `pub` item).
+     An import or glob may pass one re-export (`pub use version::Version;`)
+     and no more. A name no declaration or import is seen to bind types
+     nothing: `String` of the prelude and `Duration` of `use std::time::*`
+     are not a workspace `String` or `Duration`. A `Result` or
      `Option` return, a reference, a qualified or generic return type, and a
      helper called by path (`util::version(..)`) keep the earlier reading.
      A name bound by any other pattern (a closure parameter, a `for` or

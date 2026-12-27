@@ -70,6 +70,7 @@ mod scalar_exits;
 mod shared_macro_scan;
 pub(super) mod short_circuit;
 mod tuple_receiver;
+mod type_binding;
 mod type_name_counts;
 mod unseen_member;
 mod value_collapse;
@@ -661,6 +662,8 @@ pub(in crate::analysis) struct OwnerPinSyntax {
     projected_collection_workspace: SyncMemo<ProjectedCollectionWorkspaceMemo>,
     /// #7097: bare-call binding verdicts per [`BareCallKey`].
     bare_call_memo: SyncMemo<BTreeMap<BareCallKey, bool>>,
+    /// #20447: what each bare call of a test builds (see `factory_receiver`).
+    factory_memo: SyncMemo<factory_receiver::FactoryMemo>,
     /// #7097: out-of-line module children per (parent file, `mod` name):
     /// the composed child file, or `None` when declarations conflict.
     /// Built once per run; the index is immutable.
@@ -22194,8 +22197,7 @@ fn binding_type(
     // #20447: `= version("1.0.0")`, a bare call of a function that declares
     // the type it returns.
     if !unwrapped
-        && let Some(typed) =
-            factory_receiver::factory_receiver_type(initializer, test, index, owner, syntax)
+        && let Some(typed) = factory_receiver::factory_receiver_type(initializer, test, index)
     {
         return Some(typed);
     }

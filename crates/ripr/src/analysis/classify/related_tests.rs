@@ -50,7 +50,9 @@ mod invoked_closure;
 mod iterator_dispatch;
 mod member_qualifier;
 mod module_helper;
-pub(in crate::analysis::classify) use module_helper::test_root_binds_module_function;
+pub(in crate::analysis::classify) use module_helper::{
+    may_be_mounted_module_function, test_root_binds_module_function,
+};
 pub(in crate::analysis) mod operator_dispatch;
 mod parent_tuple_import;
 mod parse_dispatch;
@@ -6704,7 +6706,7 @@ pub(in crate::analysis::classify) fn free_fn_tuple_element_type(
 
 /// The declared return type of an indexed, synchronous function with a body
 /// and no type parameter spelled `ty`; anything unknown fails closed.
-fn declared_return_type(
+pub(in crate::analysis::classify) fn declared_return_type(
     function: &FunctionSummary,
     index: &RustIndex,
     ty: &str,
@@ -8362,20 +8364,9 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
                 // #20447: a head whose name is not unique in the workspace is
                 // settled by the call's own binding in this test.
                 if free_fn_returns_type(index, head, impl_type)
-                    || owner.is_some_and(|owner| {
-                        super::owner_pin::factory_receiver::called_function_builds(
-                            head,
-                            impl_type,
-                            test,
-                            index,
-                            super::owner_pin::OwnerScope::new(
-                                &owner.name,
-                                owner.start_line,
-                                &owner.file,
-                            ),
-                            pin_syntax,
-                        )
-                    })
+                    || super::owner_pin::factory_receiver::called_function_builds(
+                        head, impl_type, test, index,
+                    )
                 {
                     return true;
                 }
