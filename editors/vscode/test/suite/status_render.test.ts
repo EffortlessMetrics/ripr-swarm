@@ -94,6 +94,38 @@ suite('Passive stale status presentation (#5319)', () => {
     assert.notStrictEqual(statusForRunStatus('limited', { withheldCount: 3 }).kind, 'analysisFiltered');
   });
 
+  test('a trusted status names the finding to look at first (#21212)', () => {
+    const startHere = { file: 'src/prefix.rs', line: 203, class: 'weakly_exposed' };
+    const place = 'Look at src/prefix.rs:203 first. ';
+    for (const [runStatus, input, kind] of [
+      ['full', { withheldCount: 3 }, 'analysisFiltered'],
+      ['full', {}, 'analysisReady'],
+      ['seams_deferred', { withheldCount: 3 }, 'analysisDeferred']
+    ] as const) {
+      const plain = statusForRunStatus(runStatus, input);
+      const led = statusForRunStatus(runStatus, { ...input, startHere });
+      assert.strictEqual(led.kind, kind);
+      assert.strictEqual(led.nextStep, `${place}${plain.nextStep}`);
+      assert.strictEqual(led.summary, plain.summary);
+    }
+    // A degraded or stale run keeps its recovery as the only step, and a
+    // malformed place is ignored.
+    for (const [runStatus, input] of [
+      ['stale', {}],
+      ['limited_partial_scope', {}],
+      ['full', { dirtyRoutedDocuments: ['src/prefix.rs'] }]
+    ] as const) {
+      assert.deepStrictEqual(
+        statusForRunStatus(runStatus, { ...input, startHere }),
+        statusForRunStatus(runStatus, input)
+      );
+    }
+    assert.deepStrictEqual(
+      statusForRunStatus('full', { startHere: { file: ' ', line: 3 } }),
+      statusForRunStatus('full', {})
+    );
+  });
+
   test('degraded and failure kinds keep warning or error styling', () => {
     assert.ok(statusBarColors('analysisLimited'));
     assert.ok(statusText('analysisLimited').includes('$(warning)'));

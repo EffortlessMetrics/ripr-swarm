@@ -10579,6 +10579,7 @@ const ORACLE_FAMILY_MATCHES: &[(ProbeFamily, OracleKind)] = &[
     (ProbeFamily::FieldConstruction, OracleKind::RelationalCheck),
     (ProbeFamily::FieldConstruction, OracleKind::Snapshot),
     (ProbeFamily::Predicate, OracleKind::ExactValue),
+    (ProbeFamily::Predicate, OracleKind::WholeObjectEquality),
     (ProbeFamily::Predicate, OracleKind::RelationalCheck),
     (ProbeFamily::Predicate, OracleKind::ExactErrorVariant),
     (ProbeFamily::Predicate, OracleKind::Snapshot),
@@ -10593,6 +10594,7 @@ const ORACLE_FAMILY_MATCHES: &[(ProbeFamily, OracleKind)] = &[
     (ProbeFamily::CallDeletion, OracleKind::SmokeOnly),
     (ProbeFamily::MatchArm, OracleKind::ExactErrorVariant),
     (ProbeFamily::MatchArm, OracleKind::ExactValue),
+    (ProbeFamily::MatchArm, OracleKind::WholeObjectEquality),
     (ProbeFamily::MatchArm, OracleKind::RelationalCheck),
     (ProbeFamily::MatchArm, OracleKind::Snapshot),
 ];
