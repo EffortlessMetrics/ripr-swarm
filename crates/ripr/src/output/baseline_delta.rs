@@ -186,7 +186,7 @@ impl Bucket {
             Self::NewPolicyEligible => "New policy-eligible",
             Self::Acknowledged => "Acknowledged",
             Self::Suppressed => "Suppressed",
-            Self::StaleBaselineEntry => "Stale baseline entry",
+            Self::StaleBaselineEntry => "Baseline identity refused",
             Self::InvalidBaselineEntry => "Invalid baseline entry",
             Self::MissingCurrentInput => "Missing current input",
         }
@@ -673,6 +673,7 @@ pub(crate) fn build_baseline_delta_report(input: BaselineDeltaInput) -> Baseline
     });
 
     drop(absence_scope);
+    collapse_baseline_entry_warnings(&mut warnings);
     let delta = count_items(&items);
     BaselineDeltaReport {
         root: input.root,
@@ -1013,12 +1014,11 @@ fn parse_baseline_records(path: &str, json_text: Result<String, String>) -> Base
     };
     let schema_version = string_field(value.get("schema_version"));
     if schema_version.as_deref() != Some(SCHEMA_VERSION) {
+        let warning = unsupported_baseline_schema_version_warning(path, schema_version.as_deref());
         return BaselineParse {
             schema_version,
             unavailable: true,
-            warnings: vec![format!(
-                "required baseline input {path} has unsupported schema_version; expected {SCHEMA_VERSION}"
-            )],
+            warnings: vec![warning],
             ..BaselineParse::default()
         };
     }
@@ -1038,6 +1038,18 @@ fn parse_baseline_records(path: &str, json_text: Result<String, String>) -> Base
         };
     };
 
+    let mut parse_warnings = Vec::new();
+    if let Some(kind) = value.get("kind").and_then(Value::as_str)
+        && kind != crate::output::baseline::BASELINE_LEDGER_KIND
+    {
+        return BaselineParse {
+            schema_version,
+            unavailable: true,
+            warnings: vec![unsupported_baseline_kind_warning(path, kind)],
+            ..BaselineParse::default()
+        };
+    }
+
     let mut entries = Vec::new();
     let mut invalid_items = Vec::new();
     for record in records {
@@ -1046,13 +1058,14 @@ fn parse_baseline_records(path: &str, json_text: Result<String, String>) -> Base
             None => invalid_items.push(invalid_baseline_item(record)),
         }
     }
+    entries = dedupe_baseline_records(path, entries, &mut parse_warnings);
 
     BaselineParse {
         schema_version,
         subject_analyzer_version: string_field(value.pointer("/subject/analyzer_version")),
         entries,
         invalid_items,
-        warnings: Vec::new(),
+        warnings: parse_warnings,
         unavailable: false,
         raw_entries: records.len(),
     }
@@ -2697,6 +2710,131 @@ fn string_field(value: Option<&Value>) -> Option<String> {
 }
 
 pub(crate) use crate::output::path::display_path;
+
+pub(crate) fn stale_baseline_entry_bucket_title() -> &'static str {
+    Bucket::StaleBaselineEntry.title()
+}
+
+/// Recovery text appended to gate baseline refusals when the defect names a
+/// fixable ledger-shape problem (#20370).
+pub(crate) fn gate_baseline_document_recover_hint(defect: &str) -> Option<&'static str> {
+    if defect.contains("unsupported schema_version") {
+        Some(
+            "upgrade ripr to a release that supports this schema, or re-create the baseline with \
+             `ripr baseline create --from <gate-decision.json>` on the current ripr",
+        )
+    } else if defect.contains("field `kind`") || defect.contains("`kind:") {
+        Some(
+            "pass a gate baseline ledger (`kind: gate_baseline` with an `entries` array) from \
+             `ripr baseline create`, or edit `kind` to `gate_baseline`",
+        )
+    } else {
+        None
+    }
+}
+
+fn unsupported_baseline_schema_version_warning(path: &str, found: Option<&str>) -> String {
+    let found = found.unwrap_or("<missing>");
+    format!(
+        "required baseline input {path} has unsupported schema_version `{found}`; expected \
+         `{SCHEMA_VERSION}`; upgrade ripr to a release that supports this schema, or re-create the \
+         baseline with `ripr baseline create --from <gate-decision.json>` on the current ripr"
+    )
+}
+
+fn unsupported_baseline_kind_warning(path: &str, kind: &str) -> String {
+    let expected = crate::output::baseline::BASELINE_LEDGER_KIND;
+    format!(
+        "required baseline input {path} has unsupported kind `{kind}`; expected \
+         `{expected}`; pass a gate baseline ledger from `ripr baseline create`, or edit `kind` to \
+         `{expected}`"
+    )
+}
+
+fn dedupe_baseline_records(
+    path: &str,
+    entries: Vec<BaselineRecord>,
+    warnings: &mut Vec<String>,
+) -> Vec<BaselineRecord> {
+    let mut seen = BTreeSet::new();
+    let mut deduped = Vec::new();
+    let mut duplicate_keys = BTreeMap::<String, usize>::new();
+    for entry in entries {
+        let key = entry.identity.sort_key();
+        if key.is_empty() {
+            deduped.push(entry);
+            continue;
+        }
+        if !seen.insert(key.clone()) {
+            *duplicate_keys.entry(key).or_insert(0) += 1;
+            continue;
+        }
+        deduped.push(entry);
+    }
+    if duplicate_keys.is_empty() {
+        return deduped;
+    }
+    let duplicate_rows: usize = duplicate_keys.values().sum();
+    let examples = duplicate_keys
+        .keys()
+        .take(3)
+        .map(|key| format!("`{key}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    warnings.push(format!(
+        "required baseline input {path} carries {duplicate_rows} duplicate entr{} for {} {}; only the first of each identity is used for matching",
+        if duplicate_rows == 1 { "y" } else { "ies" },
+        if duplicate_keys.len() == 1 { "identity" } else { "identities" },
+        examples,
+    ));
+    deduped
+}
+
+fn collapse_baseline_entry_warnings(warnings: &mut Vec<String>) {
+    collapse_warnings_matching(
+        warnings,
+        "treated as stale identity discontinuity, not resolved debt",
+        "are absent from current evidence with analyzer-version identity discontinuity (not resolved debt)",
+    );
+    collapse_warnings_matching(
+        warnings,
+        "matched current evidence by fallback path/line/static_class;",
+        "matched current evidence by fallback path/line/static_class and are treated as stale, not historical",
+    );
+    collapse_warnings_matching(
+        warnings,
+        "matched current evidence by fallback path/line/static_class but canonical identity diverged",
+        "matched current evidence by fallback path/line/static_class but canonical identity diverged (treated as stale, not historical)",
+    );
+}
+
+fn collapse_warnings_matching(warnings: &mut Vec<String>, needle: &str, summary: &str) {
+    let (matched, rest): (Vec<_>, Vec<_>) = warnings
+        .drain(..)
+        .partition(|warning| warning.contains(needle));
+    warnings.extend(rest);
+    if matched.is_empty() {
+        return;
+    }
+    if matched.len() == 1 {
+        warnings.push(matched.into_iter().next().unwrap_or_default());
+        return;
+    }
+    let first = matched.first().map(String::as_str).unwrap_or_default();
+    let example = baseline_entry_identity_from_warning(first).unwrap_or_else(|| {
+        "see the delta items for identities".to_string()
+    });
+    warnings.push(format!(
+        "{} baseline entries {summary}; first: {example}",
+        matched.len()
+    ));
+}
+
+fn baseline_entry_identity_from_warning(warning: &str) -> Option<String> {
+    let rest = warning.strip_prefix("baseline entry ")?;
+    let identity = rest.split_whitespace().next()?;
+    Some(identity.to_string())
+}
 
 #[cfg(test)]
 mod tests;
