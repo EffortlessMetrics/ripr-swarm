@@ -284,6 +284,8 @@ fn held(code: &str, start: usize, end: usize) -> Held {
         return Held::Nowhere;
     }
     before = before.strip_suffix("await").unwrap_or(before).trim_end();
+    // `const cart = new Cart()` runs a method only where `cart` is used.
+    before = before.strip_suffix("new").unwrap_or(before).trim_end();
     if let Some(target) = before.strip_suffix('=') {
         return held_by_target(code, statement_of(target));
     }
