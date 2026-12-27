@@ -319,9 +319,13 @@ impl PushArgumentFacts {
     /// Return true when this bounded witness cannot attribute the assertion to
     /// the appended value. Both rank and sink observation use this decision.
     pub(crate) fn withhold(&self, test: &TypeScriptTest, assertion: &TypeScriptAssertion) -> bool {
-        if self
-            .callback_blind
-            .contains_key(&(test as *const TypeScriptTest))
+        // A looser check says nothing exact, and keeps its own name.
+        let exact = assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
+            || matches!(assertion.oracle_kind, OracleKind::MockExpectation);
+        if exact
+            && self
+                .callback_blind
+                .contains_key(&(test as *const TypeScriptTest))
             || self.unseen_write.missed_by(test, assertion).is_some()
             || self.single_value.is_missed_by(assertion)
         {
