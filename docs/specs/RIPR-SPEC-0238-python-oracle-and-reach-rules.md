@@ -2074,10 +2074,11 @@ mutant calibrates the rule; ripr reports only the static shape.
     comparison's operands are equal and every other comparison holds: the two
     versions then answer differently. Operands are bare names and numbers.
     A parameter rebound only by `n = int(n)` or `n = float(n)` keeps the
-    integer a call passes. This reading only credits: with no such call the
-    line keeps the answer that several comparisons leave the missed boundary
-    unknown, and so does any other edit of the condition (`or`, a moved
-    number, two changed operators) (#21999).
+    integer a call passes. This reading only adds credit to a changed `if`
+    or `while` condition. With no such call the line keeps the answer it had,
+    and so does an `elif`, which an earlier branch may have decided, and any
+    other edit of the condition (`or`, a moved number, two changed
+    operators) (#21999).
 17. **An assertion on the written channel observes a changed effect.**
     When the changed line is a statement whose effect is a write rather
     than a value, a strong assertion in a related test that calls the

@@ -229,6 +229,18 @@ fn only_a_call_on_the_moved_end_notices_a_moved_range() -> Result<(), String> {
     Ok(())
 }
 
+/// An earlier branch answers the call, so both versions agree.
+#[test]
+fn an_elif_range_is_not_credited() -> Result<(), String> {
+    let module = MODULE.replace(
+        "    CHECK\n",
+        "    if value > 9:\n        return \"big\"\n    CHECK\n",
+    );
+    let test = "def test_words():\n    assert demo.words(10) == \"big\"\n";
+    let edit = ("elif 0 <= value < 10:", "elif 0 <= value <= 10:");
+    expect(&module, edit, &[test], "weakly_exposed", "")
+}
+
 #[test]
 fn a_converted_argument_keeps_its_place_and_any_other_rebinding_does_not() -> Result<(), String> {
     let module = |step: &str| MODULE.replace("    CHECK\n", &format!("{step}    CHECK\n"));

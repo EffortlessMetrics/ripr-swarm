@@ -44,8 +44,12 @@ pub(super) struct MovedEnd {
 
 impl MovedEnd {
     /// `None` unless the line around the condition, the operands and every
-    /// other operator are the same in both versions.
+    /// other operator are the same in both versions. An `elif` is not read: an
+    /// earlier branch may have taken the call.
     pub(super) fn read(old_line: &str, new_line: &str) -> Option<Self> {
+        if new_line.trim_start().starts_with("elif") {
+            return None;
+        }
         let (old_condition, new_condition) =
             (predicate_condition(old_line), predicate_condition(new_line));
         let around = |line: &str, condition: &str| {

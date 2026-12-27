@@ -402,8 +402,14 @@ fn receiver_literal_and_target_shapes_keep_the_limit() -> Result<(), String> {
         "    base = amount * 3\n    key = f\"{base}-x\"\n    return rate_for(key)\n",
     ];
     for body in bodies {
+        // A patch of a function the owner never calls is no limit (#21999).
+        let call = if body.contains("rate_for") {
+            ""
+        } else {
+            "    return rate_for(region)\n"
+        };
         let source = format!(
-            "def rate_for(region):\n    return 1\n\n\ndef tax_for(amount, region):\n{body}"
+            "def rate_for(region):\n    return 1\n\n\ndef tax_for(amount, region):\n{body}{call}"
         );
         let line = source
             .lines()

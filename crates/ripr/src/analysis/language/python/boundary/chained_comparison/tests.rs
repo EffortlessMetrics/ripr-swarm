@@ -44,6 +44,8 @@ fn one_moved_end_is_read() {
 #[test]
 fn any_other_edit_is_not_read() {
     for (old, new) in [
+        // An earlier branch may answer the call.
+        ("elif 0 <= v < 10:", "elif 0 <= v <= 10:"),
         // One comparison is the plain rule's.
         ("if v < 10:", "if v <= 10:"),
         // Unchanged, two moved, reversed, a moved number, another operand.
