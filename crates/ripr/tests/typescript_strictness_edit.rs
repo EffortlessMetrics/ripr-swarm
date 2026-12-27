@@ -579,6 +579,8 @@ fn a_write_through_a_cast_or_parentheses_is_a_write() -> Result<(), String> {
         "[(d)] = [3];",
         "({ x: (d) } = { x: 3 });",
         "for ((d) of [3]) {}",
+        "(/* a */ d /* b */)++;",
+        "[(/* a */ d /* b */), e] = [3, 4];",
         "const set = () => { (d as any) = 3; }; set();",
     ] {
         let reading = read_after(above, "d?: any, e?: any", edit.0, edit.1, &[at_undefined])?;
@@ -592,6 +594,7 @@ fn a_write_through_a_cast_or_parentheses_is_a_write() -> Result<(), String> {
         ("(d.kind)++;", field, at_empty),
         ("--(d.kind as number);", field, at_empty),
         ("d.kind!++;", field, at_empty),
+        ("(/* a */ d.kind /* b */)++;", field, at_empty),
         ("((d.kind)) = 3;", field, at_empty),
         ("(d.kind!) = 3;", field, at_empty),
         ("[(d.kind)] = [3];", field, at_empty),
@@ -600,6 +603,11 @@ fn a_write_through_a_cast_or_parentheses_is_a_write() -> Result<(), String> {
             "(e.n as number)++; if (e.n === 1) return 9;",
             edit,
             "expect(isBlank(undefined, { n: 0 })).toBe(9);",
+        ),
+        (
+            "(/* a */ e /* b */)++; if (e === 1) return 9;",
+            edit,
+            "expect(isBlank(undefined, 0)).toBe(9);",
         ),
         (
             "(e as any) = 5; if (e > 2) return 9;",
@@ -616,14 +624,18 @@ fn a_write_through_a_cast_or_parentheses_is_a_write() -> Result<(), String> {
         assert!(!reading.exposed, "{above} {check}: {reading:?}");
         assert_eq!(reading.repair, None, "{above} {check}");
     }
-    // Reads through the same spellings, and writes to anything else, keep the
-    // credit.
+    // Reads through the same spellings, and writes to anything no condition
+    // reads, keep the credit.
     for above in [
         "const kept = (d as any);",
         "(globalThis as any).last = (d);",
         "let count = 0; (count)++;",
+        "(e as any).seen = 1;",
+        "['a'].forEach((x) => (e[x] = 1));",
+        "Math.max(e.n++, 1);",
     ] {
-        let reading = read_after(above, "d?: any, e?: any", edit.0, edit.1, &[at_undefined])?;
+        let check = "expect(isBlank(undefined, { n: 0 })).toBe(2);";
+        let reading = read_after(above, "d?: any, e?: any", edit.0, edit.1, &[check])?;
         assert!(reading.exposed, "{above}: {reading:?}");
     }
     Ok(())

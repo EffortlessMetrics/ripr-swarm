@@ -700,9 +700,10 @@ A call witnesses the edit when all of these are read:
   one of the inputs. An argument left out is `undefined`, a default replaces
   `undefined`, a field an object literal does not have is `undefined`, and a
   cast (`undefined as any`) is looked through.
-- Nothing above the comparison writes that parameter. A write to any parameter
-  through parentheses, a cast or `!` (`(d as any) = 5`, `(d.kind)++`) withholds
-  credit wherever it stands in the function. For a field, nothing
+- Nothing above the comparison writes that parameter. A write through
+  parentheses, a cast or `!` (`(d as any) = 5`, `(d.kind)++`) withholds credit
+  wherever it stands in the function, for that parameter and for one that a
+  condition on the way or another clause of the line reads. For a field, nothing
   above it writes a field of the object or hands it on (`fill(o)`,
   `o.init()`, `const p = o`). A field another condition reads is held to the
   same rule.
@@ -721,6 +722,8 @@ another clause of the line is known to answer for it on both versions
 (`!value || value == null`). `null` and
 `undefined` are kept whatever the declared type, because the setting that keeps
 them out (`strictNullChecks`) is not read.
+A destructured parameter (`f({ d })`) is not read, so a test that passes the
+input through one still reads weak.
 The boundary is withheld, and the change reads weak, when no input is left, for
 a `.length`, for two values that both come from the call, and when another line
 of the file was also edited. A `typeof` comparison, a returned equality
