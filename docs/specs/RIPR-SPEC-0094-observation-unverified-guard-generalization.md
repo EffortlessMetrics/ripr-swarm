@@ -822,14 +822,14 @@ what `width` holds, so `assert_eq!(Shape::new(5, 2).grown().height, 2)` passes
 on both versions, although its input spells `Shape::new`. When every use of the
 owner's result in a comparison picks such a part, the names that comparison
 shares with the changed line confirm nothing. The parts are the fields of a
-struct literal, the elements of a tuple or tuple struct, and the arguments of
-an inherent or free function whose body is only such a value, followed through
-at most three constructors; plain setters (`self.height = height; self`) may
+struct literal, the elements of a tuple or tuple struct, and the arguments of an
+inherent or free function whose body is only such a value, followed through at
+most three constructors; plain setters (`self.height = height; self`) may
 follow. The value must be what the owner returns, bare or in `Ok(..)` or
 `Some(..)`. A part is picked by a field read, by a getter that uses `self` only
-through parts the change does not feed, or by `map` with a closure that does
-the same, also through one immutable `let`. In every related test, in its code
-and in what its macros are given, each use of the result must pick such a part,
+through parts the change does not feed, or by `map` with a closure that does the
+same, also through one immutable `let`. In every related test, in its code and
+in what its macros are given, each use of the result must pick such a part,
 store the whole in an immutable `let` or drop it. A write, another call, a
 closure, a destructuring `let` or the owner as a function value keeps the
 earlier reading: ripr may be unable to credit the check that does notice the
@@ -838,24 +838,29 @@ reason the owner must be a free function or an inherent method that nothing but
 the bodies of the related tests names, plain one-line `use` items aside. A
 mention in other code, in a comment or in a string (a doc example, a serde
 `default = ".."`) could let a test run it unseen, and so could a README taken in
-by `include_str!`, an `include!` or a module whose file is not read. The workspace
-may not mention `Drop`, `Deref` or a lazy static, the built type must be declared exactly once,
-and the changed line must be the only one of the owner that the diff changes.
-The changed text must be known neither to panic nor to act later. It may hold
-names, fields, literals, a comparison with a literal, `&&`, `||` and `!`, one
-sum or product with a number up to 16, `Some(..)` or another variant around
-these, and a few methods of standard types (`len`, `saturating_add`). The parts
-it feeds must be declared with numbers, `bool`, `char`, `String`, `str`,
-`Option` and `Vec` alone, since letting go of an `Arc` or a `Sender` shows
-elsewhere. A sum or product may overflow, so it also needs a workspace that names
-no 8- or 16-bit integer, no time type and no `Add` or `Mul`, and related tests
-with no attribute but `#[test]`. Those tests and every workspace function they
-reach, the owner included, may then work only with numbers written out in at most
-four digits: no constant, no cast, no arithmetic but the changed step and no call
-of a standard function that is not known to keep numbers small. Anything else keeps the earlier reading, because a test of any part sees a panic. A constructor with statements, a macro and a trait getter also keep the earlier
-reading. Known limits: a type whose own `PartialEq` leaves the changed field out
-still reads `exposed`, as does a test that names a local like the owner, and code
-that ripr does not index, such as a Git-ignored test file, is not seen. Proof:
+by `include_str!`, an `include!` or a module whose file is not read. The
+workspace may not mention `Drop`, `Deref` or a lazy static, the built type must
+be declared exactly once, and the changed line must be the only one of the owner
+that the diff changes. The changed text must be known neither to panic nor to
+act later. It may hold names, fields, literals, a comparison with a literal,
+`&&`, `||` and `!`, one sum or product with a number up to 16, `Some(..)` or
+another variant around these, and a few methods of standard types (`len`,
+`saturating_add`). The parts it feeds must be declared with numbers, `bool`,
+`char`, `String`, `str`, `Option` and `Vec` alone, since letting go of an `Arc`
+or a `Sender` shows elsewhere. A sum or product may overflow, so it also needs a
+workspace that names no 8- or 16-bit integer, no time type and no `Add` or
+`Mul`, and related tests with no attribute but `#[test]`. Those tests and every
+workspace function they reach, the owner included, may then work only with
+numbers written out in at most four digits: no constant, no cast, one small sum
+or product in the owner outside a loop and no other arithmetic, no function
+passed to `map` by name, and no call of a standard function beyond a short list
+that keeps numbers small. Anything else keeps the earlier reading, because a
+test of any part sees a panic. A constructor with statements, a macro and a
+trait getter also keep the earlier reading. Known limits: a type whose own
+`PartialEq` leaves the changed field out still reads `exposed`, as does a test
+that names a local like the owner, and code that ripr does not index, such as a
+Git-ignored test file, is not seen.
+Proof:
 `a_read_of_an_unchanged_part_does_not_confirm_the_change`,
 `a_read_of_the_changed_part_keeps_the_credit`,
 `a_result_the_test_carries_elsewhere_keeps_the_credit`,

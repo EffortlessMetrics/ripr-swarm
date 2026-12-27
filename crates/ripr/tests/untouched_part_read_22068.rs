@@ -573,6 +573,18 @@ fn a_changed_part_that_may_panic_or_write_keeps_the_credit() -> Result<(), Strin
                 ),
                 "assert_eq!(Shape::parse(\"2000000000\").grown().height, 2);",
             ),
+            // The type's own `from_str` does not vouch for that of a number.
+            (
+                format!(
+                    "{}\nimpl std::str::FromStr for Shape {{\n    type Err = String;\n    fn from_str(text: &str) -> Result<Self, String> {{\n        Err(text.to_string())\n    }}\n}}\n",
+                    shape(CONSTRUCTOR).replace("i64", "u32")
+                ),
+                "use std::str::FromStr;\n    let wide = u32::from_str(\"2000000000\").unwrap();\n    assert_eq!(Shape::new(wide, 2).grown().height, 2);",
+            ),
+            (
+                shape(CONSTRUCTOR).replace("i64", "u32"),
+                "let wide = Some(\"2000000000\").map(str::parse::<u32>).unwrap().unwrap();\n    assert_eq!(Shape::new(wide, 2).grown().height, 2);",
+            ),
             // The input is computed.
             (
                 shape(CONSTRUCTOR).replace("i64", "u32"),

@@ -70,8 +70,8 @@ const INERT_TYPES: [&str; 19] = [
     "isize", "str", "u128", "u16", "u32", "u64", "usize",
 ];
 
-/// The largest number a changed sum or product may hold. It is the only
-/// arithmetic on the way, so with inputs of four digits it stays within 32
+/// The largest number a sum or product may hold. It is the only arithmetic of
+/// the test and of all it runs, and stands in no loop, so with inputs of four digits it stays within 32
 /// bits.
 const MAX_STEP: u32 = 16;
 
@@ -96,12 +96,6 @@ const STEADY_CALLS: [&str; 18] = [
     "to_owned",
     "to_string",
     "unwrap",
-];
-
-/// Standard methods that make a large number out of small ones or of text. A
-/// workspace function of the same name does not vouch for them.
-const GROWING_METHODS: [&str; 11] = [
-    "count", "finish", "fold", "from", "hash", "into", "parse", "pow", "product", "shl", "sum",
 ];
 
 /// Functions read to see how large the numbers of a test may be.
@@ -308,10 +302,7 @@ impl<'a> ReturnedParts<'a> {
                 .attrs
                 .iter()
                 .any(|attribute| attribute.contains("export_name"))
-            || self.adds
-                && related
-                    .iter()
-                    .any(|test| may_have_large_input(self.index, self.owner, test))
+            || self.adds && related.iter().any(|test| self.may_have_large_input(test))
             || self.index.files().iter().any(|(path, file)| {
                 let read = related
                     .iter()
@@ -325,6 +316,103 @@ impl<'a> ReturnedParts<'a> {
                 let header = usize::from(*path == self.owner.file);
                 mentions(file.source.as_ref(), &self.owner.name) != read + header
             })
+    }
+
+    /// Whether the test, or a function it names, may work with a number that
+    /// is not written out in four digits or fewer. The owner may hold one sum
+    /// or product with a small number, and then no loop.
+    fn may_have_large_input(&self, test: &TestSummary) -> bool {
+        let named_by_test = words(test.body.as_str()).map(str::to_string).collect();
+        !test
+            .attrs
+            .iter()
+            .all(|attribute| attribute.trim() == "#[test]")
+            || !self.has_only_small_numbers(test.body.as_str(), 0)
+            || reached(self.index, named_by_test).is_none_or(|functions| {
+                !functions.iter().all(|function| {
+                    let steps = usize::from(function.id == self.owner.id);
+                    self.has_only_small_numbers(function.body.as_str(), steps)
+                })
+            })
+    }
+
+    /// Whether every number `function` works with is written out in four
+    /// digits or fewer, or given to it: no constant, no more sums and products
+    /// than `steps`, no cast, and only calls that [`Self::is_steady_call`]
+    /// knows.
+    fn has_only_small_numbers(&self, function: &str, steps: usize) -> bool {
+        let Some(roots) = parsed_function(function).and_then(|code| with_macro_arguments(&code))
+        else {
+            return false;
+        };
+        let nodes = || roots.iter().flat_map(|root| root.syntax().descendants());
+        let sums = nodes()
+            .filter_map(ast::BinExpr::cast)
+            .filter(|operation| matches!(operation.op_kind(), Some(ast::BinaryOp::ArithOp(_))))
+            .collect::<Vec<_>>();
+        sums.len() <= steps
+            && sums.iter().all(is_small_step)
+            && (sums.is_empty() || !nodes().any(|node| is_loop(&node)))
+            && nodes().all(|node| match node.kind() {
+                SyntaxKind::LITERAL => number_in(&node).is_none_or(|number| number < 10_000),
+                SyntaxKind::BIN_EXPR => ast::BinExpr::cast(node)
+                    .and_then(|operation| operation.op_kind())
+                    .is_some_and(|operator| {
+                        !matches!(operator, ast::BinaryOp::Assignment { op: Some(_) })
+                    }),
+                SyntaxKind::PREFIX_EXPR => ast::PrefixExpr::cast(node)
+                    .is_some_and(|prefix| prefix.op_kind() != Some(ast::UnaryOp::Not)),
+                SyntaxKind::CAST_EXPR => false,
+                SyntaxKind::NAME_REF => !names_constant(self.index, &node.text().to_string()),
+                SyntaxKind::METHOD_CALL_EXPR | SyntaxKind::CALL_EXPR => self.is_steady_call(&node),
+                _ => true,
+            })
+    }
+
+    /// Whether a call makes no number larger than those it is given: one of
+    /// [`STEADY_CALLS`], a variant, or a workspace function, whose own body is
+    /// read as well. A workspace function does not vouch for a standard one
+    /// of its name, so its type must be spelled or be the built one.
+    fn is_steady_call(&self, call: &SyntaxNode) -> bool {
+        if let Some(call) = ast::MethodCallExpr::cast(call.clone()) {
+            let Some(name) = call.name_ref().map(|name| name.text().to_string()) else {
+                return false;
+            };
+            // `map(str::parse)` runs a function no call shows.
+            let given_code = call.arg_list().is_some_and(|list| {
+                list.args()
+                    .all(|argument| matches!(argument, ast::Expr::ClosureExpr(_)))
+            });
+            return STEADY_CALLS.contains(&name.as_str()) && (name != "map" || given_code)
+                || name == self.owner.name
+                || self
+                    .type_name
+                    .as_deref()
+                    .is_some_and(|ty| associated(self.index, ty, &name).is_some())
+                    && !may_be_of_a_number(&name);
+        }
+        let Some(path) = ast::CallExpr::cast(call.clone()).and_then(|call| call_path(&call)) else {
+            return false;
+        };
+        let Some(name) = last_name(&path) else {
+            return false;
+        };
+        let spelled = path.syntax().text().to_string();
+        let qualifier = path.qualifier().and_then(|qualifier| last_name(&qualifier));
+        match qualifier.as_deref() {
+            _ if is_constant_name(&name) || spelled == "String::from" => true,
+            // The arguments of a macro stand in a call of `probe`.
+            None => {
+                spelled == "probe"
+                    || named(self.index, &name)
+                        .any(|function| function.impl_context == FunctionImplContext::Free)
+            }
+            Some("Self" | "Default") => true,
+            Some(ty) if is_constant_name(ty) => {
+                name == "default" || associated(self.index, ty, &name).is_some()
+            }
+            Some(_) => false,
+        }
     }
 
     fn reads_untouched(&self, test: &TestSummary, assertion: &OracleFact) -> Option<bool> {
@@ -663,6 +751,43 @@ fn declaring_file<'a>(index: &'a RustIndex, name: &str) -> Option<&'a PathBuf> {
     }
 }
 
+/// Whether numbers have methods like `name`, so that a call of it may be theirs.
+fn may_be_of_a_number(name: &str) -> bool {
+    [
+        "checked_",
+        "from_",
+        "overflowing_",
+        "rotate_",
+        "saturating_",
+        "swap_",
+        "to_",
+        "wrapping_",
+    ]
+    .iter()
+    .any(|family| name.starts_with(family))
+        || matches!(
+            name,
+            "abs" | "count" | "finish" | "fold" | "into" | "parse" | "pow" | "product" | "sum"
+        )
+}
+
+/// Whether `operation` adds or multiplies by a written number up to
+/// [`MAX_STEP`].
+fn is_small_step(operation: &ast::BinExpr) -> bool {
+    matches!(
+        operation.op_kind(),
+        Some(ast::BinaryOp::ArithOp(
+            ast::ArithOp::Add | ast::ArithOp::Mul
+        ))
+    ) && [operation.lhs(), operation.rhs()]
+        .iter()
+        .flatten()
+        .any(|side| {
+            matches!(side, ast::Expr::Literal(_))
+                && number_in(side.syntax()).is_some_and(|number| number <= MAX_STEP)
+        })
+}
+
 fn may_overflow(code: &str) -> bool {
     code.contains(['+', '*'])
 }
@@ -686,85 +811,11 @@ fn reached(index: &RustIndex, mut names: Vec<String>) -> Option<Vec<&FunctionSum
     Some(found)
 }
 
-/// Whether the test, or a function it names, may work with a number that is
-/// not written out in four digits or fewer. The owner may hold one sum or
-/// product, the changed one, which [`is_plain`] reads.
-fn may_have_large_input(index: &RustIndex, owner: &FunctionSummary, test: &TestSummary) -> bool {
-    let named_by_test = words(test.body.as_str()).map(str::to_string).collect();
-    !test
-        .attrs
-        .iter()
-        .all(|attribute| attribute.trim() == "#[test]")
-        || !has_only_small_numbers(index, test.body.as_str(), 0)
-        || reached(index, named_by_test).is_none_or(|functions| {
-            !functions.iter().all(|function| {
-                let steps = usize::from(function.id == owner.id);
-                has_only_small_numbers(index, function.body.as_str(), steps)
-            })
-        })
-}
-
-/// Whether every number `function` works with is written out in four digits or
-/// fewer, or given to it: no constant, no more sums and products than `steps`,
-/// no cast, and no call but of a workspace function or one of [`STEADY_CALLS`].
-fn has_only_small_numbers(index: &RustIndex, function: &str, steps: usize) -> bool {
-    let is_steady = |name: &str| {
-        is_constant_name(name)
-            || STEADY_CALLS.contains(&name)
-            || !GROWING_METHODS.contains(&name) && named(index, name).next().is_some()
-    };
-    parsed_function(function)
-        .and_then(|function| with_macro_arguments(&function))
-        .is_some_and(|roots| {
-            let mut left = steps;
-            // The arguments of a macro stand in a call of `probe`.
-            roots.iter().enumerate().all(|(position, root)| {
-                root.syntax().descendants().all(|node| match node.kind() {
-                    SyntaxKind::LITERAL => number_in(&node).is_none_or(|number| number < 10_000),
-                    SyntaxKind::BIN_EXPR => ast::BinExpr::cast(node)
-                        .and_then(|operation| operation.op_kind())
-                        .is_some_and(|operator| match operator {
-                            ast::BinaryOp::CmpOp(_)
-                            | ast::BinaryOp::LogicOp(_)
-                            | ast::BinaryOp::Assignment { op: None } => true,
-                            ast::BinaryOp::ArithOp(ast::ArithOp::Add | ast::ArithOp::Mul)
-                                if left > 0 =>
-                            {
-                                left -= 1;
-                                true
-                            }
-                            _ => false,
-                        }),
-                    SyntaxKind::PREFIX_EXPR => ast::PrefixExpr::cast(node)
-                        .is_some_and(|prefix| prefix.op_kind() != Some(ast::UnaryOp::Not)),
-                    SyntaxKind::CAST_EXPR => false,
-                    SyntaxKind::NAME_REF => !names_constant(index, &node.text().to_string()),
-                    SyntaxKind::METHOD_CALL_EXPR => ast::MethodCallExpr::cast(node)
-                        .and_then(|call| call.name_ref())
-                        .is_some_and(|name| is_steady(&name.text())),
-                    SyntaxKind::CALL_EXPR => ast::CallExpr::cast(node)
-                        .and_then(|call| call_path(&call))
-                        .is_some_and(|path| {
-                            path.syntax().text() == "String::from"
-                                // `Angle::parse` is read in its own body,
-                                // `u32::pow` is not.
-                                || last_name(&path).is_some_and(|name| {
-                                    let of_type = path
-                                        .qualifier()
-                                        .and_then(|qualifier| last_name(&qualifier))
-                                        .is_some_and(|ty| {
-                                            is_constant_name(&ty)
-                                                && named(index, &name).any(|function| {
-                                                    own_type_of(function).as_deref() == Some(&*ty)
-                                                })
-                                        });
-                                    is_steady(&name) || of_type || position > 0 && name == "probe"
-                                })
-                        }),
-                    _ => true,
-                })
-            })
-        })
+fn is_loop(node: &SyntaxNode) -> bool {
+    matches!(
+        node.kind(),
+        SyntaxKind::FOR_EXPR | SyntaxKind::WHILE_EXPR | SyntaxKind::LOOP_EXPR
+    )
 }
 
 /// The value of an integer literal, or the largest one when it is not plainly
@@ -877,15 +928,9 @@ fn reads_plainly(index: &RustIndex, code: &ast::Expr) -> bool {
         },
         ast::Expr::BinExpr(operation) => {
             let sides = [operation.lhs(), operation.rhs()];
-            let has_number = |limit: u32| {
-                sides.iter().flatten().any(|side| {
-                    matches!(side, ast::Expr::Literal(_))
-                        && number_in(side.syntax()).is_none_or(|number| number <= limit)
-                })
-            };
             let is_known = match operation.op_kind() {
                 Some(ast::BinaryOp::ArithOp(ast::ArithOp::Add | ast::ArithOp::Mul)) => {
-                    has_number(MAX_STEP)
+                    is_small_step(operation)
                         && !words(&operation.syntax().text().to_string())
                             .any(|word| names_constant(index, word))
                         && !PartReadWorkspace::of(index).has_small_numbers_or_operators
@@ -893,7 +938,10 @@ fn reads_plainly(index: &RustIndex, code: &ast::Expr) -> bool {
                 // Beside a literal a comparison is one of standard types,
                 // unless the workspace compares with them itself.
                 Some(ast::BinaryOp::CmpOp(_)) => {
-                    has_number(u32::MAX)
+                    sides
+                        .iter()
+                        .flatten()
+                        .any(|side| matches!(side, ast::Expr::Literal(_)))
                         && ["eq", "partial_cmp", "cmp"]
                             .iter()
                             .all(|method| named(index, method).next().is_none())
