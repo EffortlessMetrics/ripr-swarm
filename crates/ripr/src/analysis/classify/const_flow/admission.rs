@@ -176,7 +176,7 @@ pub(super) fn enclosing(item: &SyntaxNode) -> Vec<String> {
 }
 
 /// What `item` spells apart from comments, whitespace and inert attributes.
-fn tokens(item: &SyntaxNode) -> Vec<String> {
+pub(super) fn tokens(item: &SyntaxNode) -> Vec<String> {
     item.descendants_with_tokens()
         .filter_map(|element| element.into_token())
         .filter(|token| !token.kind().is_trivia())

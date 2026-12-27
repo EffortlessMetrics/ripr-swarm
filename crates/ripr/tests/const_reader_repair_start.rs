@@ -1178,6 +1178,12 @@ fn a_name_the_diff_points_at_the_reader_does_not_clear_the_constant() -> Result<
     for (old, new, import, cleared) in [
         (direct.to_string(), direct.to_string(), "fx::scale", true),
         ("pub use self::tw::scale;\n".to_string(), direct.to_string(), "fx::scale", false),
+        (
+            "macro_rules! bring {\n    ($m:ident) => {\n        pub use self::$m::scale;\n    };\n}\nbring!(tw);\n".to_string(),
+            direct.to_string(),
+            "fx::scale",
+            false,
+        ),
         ("pub use self::tw::*;\n".to_string(), direct.to_string(), "fx::scale", false),
         (
             format!("#[cfg(windows)]\n{direct}#[cfg(not(windows))]\npub use self::tw::scale;\n"),
@@ -1187,9 +1193,16 @@ fn a_name_the_diff_points_at_the_reader_does_not_clear_the_constant() -> Result<
         ),
         // Other names may come, go and move.
         (
-            format!("{direct}use std::fmt::*;\nmod a {{}}\n"),
+            format!("{direct}use std::fmt::*;\nuse self::tw::*;\nmod a {{}}\n"),
             "pub use self::rates::{FACTOR, scale};\nuse std::fmt::Debug;\n#[cfg(unix)]\nmod a {}\nmod b {}\n".to_string(),
             "fx::scale",
+            true,
+        ),
+        // A name that is new was in no test that compiled.
+        (
+            String::new(),
+            format!("{direct}pub mod prelude {{\n    pub use crate::rates::scale;\n}}\n"),
+            "fx::rates::scale",
             true,
         ),
         // The file behind a `mod`, which the test or a `use` goes through.
@@ -1225,6 +1238,68 @@ fn a_name_the_diff_points_at_the_reader_does_not_clear_the_constant() -> Result<
             check.contains("holds with FACTOR = 5 and fails with 3"),
             cleared,
             "{old} to {new}\n{check}"
+        );
+    }
+    Ok(())
+}
+
+/// #21255: the name the diff points elsewhere may stand in another file than
+/// the one the test spells, and a `pub(crate)` one leads every unit test.
+#[test]
+fn a_name_pointed_elsewhere_in_another_file_does_not_clear_the_constant() -> Result<(), String> {
+    let rates = |factor: u32| {
+        format!(
+            "pub const FACTOR: u32 = {factor};\n\npub fn scale(n: u32) -> u32 {{\n    n * FACTOR\n}}\n"
+        )
+    };
+    let twin = "pub static scale: fn(u32) -> u32 = |n| n * 5;\n";
+    let case = |import: &str| {
+        format!("use {import};\n\n#[test]\nfn scales() {{\n    assert_eq!(scale(2), 10);\n}}\n")
+    };
+    let unit = format!(
+        "pub mod api;\npub mod rates;\npub mod tw;\n\n#[cfg(test)]\nmod tests {{\n{}}}\n",
+        case("crate::api::scale")
+    );
+    let mount = |file: &str| format!("#[path = \"{file}\"]\npub mod r;\npub mod api;\n");
+    let through = "pub use crate::r::scale;\n";
+    let inside = |module: &str| format!("pub(crate) use crate::{module}::scale;\n");
+    let outside = case("fx::api::scale");
+    for (lib, api, test, cleared) in [
+        (
+            [&unit, &unit],
+            [&inside("rates"), &inside("rates")],
+            "",
+            true,
+        ),
+        ([&unit, &unit], [&inside("tw"), &inside("rates")], "", false),
+        (
+            [&mount("rates.rs"), &mount("rates.rs")],
+            [&through.to_string(), &through.to_string()],
+            outside.as_str(),
+            true,
+        ),
+        (
+            [&mount("tw.rs"), &mount("rates.rs")],
+            [&through.to_string(), &through.to_string()],
+            outside.as_str(),
+            false,
+        ),
+    ] {
+        let files = [
+            ("src/rates.rs", rates(3)),
+            ("src/tw.rs", twin.to_string()),
+            ("src/api.rs", api[0].clone()),
+        ];
+        let files = files.each_ref().map(|(name, text)| (*name, text.as_str()));
+        let repo = Repo::create_with_files(lib[0], lib[1], test, &files)?;
+        repo.write("src/rates.rs", &rates(5))?;
+        repo.write("src/api.rs", api[1])?;
+        repo.git(&["commit", "-qam", "rate"])?;
+        let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+        assert_eq!(
+            check.contains("holds with FACTOR = 5 and fails with 3"),
+            cleared,
+            "{lib:?} {api:?}\n{check}"
         );
     }
     Ok(())

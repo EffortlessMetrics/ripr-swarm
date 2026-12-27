@@ -3,7 +3,7 @@
 //! `pub use rates::scale;` beside the constant, an unedited reader answers a
 //! test that another function answered before, and the test may have passed.
 
-use super::admission::{enclosing, is_inert};
+use super::admission::{enclosing, is_inert, tokens};
 use crate::analysis::classify::call_identity::under_tests_dir;
 use crate::analysis::classify::related_tests::normalize_path;
 use crate::analysis::diff::{ChangedFile, reconstruct_old_source};
@@ -22,9 +22,31 @@ use std::sync::{Arc, OnceLock};
 /// One way a module gives a name: a declaration or one leaf of a `use`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Route {
+    /// The inline modules around it.
+    scope: Vec<String>,
     name: String,
-    /// What gives it, with its module and attributes.
-    from: String,
+    /// The attributes that may leave it out of a build or give it a body.
+    attributes: Vec<String>,
+    /// The keyword of the item, or the text of a macro call.
+    item: String,
+    /// The path a `use` reads.
+    path: String,
+}
+
+impl Route {
+    /// A `mod` whose file an attribute names.
+    fn is_mounted(&self) -> bool {
+        self.item == "mod" && self.attributes.iter().any(|text| text.contains("path"))
+    }
+
+    /// Whether this `use` goes through the module `name`.
+    fn passes_through(&self, name: &str) -> bool {
+        let mut segments: Vec<&str> = self.path.split("::").collect();
+        if self.name != GLOB {
+            segments.pop();
+        }
+        segments.iter().any(|segment| plain(segment) == name)
+    }
 }
 
 /// Who can reach a name through a route.
@@ -32,8 +54,10 @@ struct Route {
 enum Reach {
     /// `pub`, or renamed on the way, so a public item may lead through it.
     Anywhere,
-    /// The unit tests of the crate.
+    /// `pub(crate)` and the like: the unit tests of the crate.
     Crate,
+    /// Private: the unit tests in the module or below it.
+    Module,
 }
 
 #[derive(Clone, Debug)]
@@ -42,7 +66,8 @@ struct ChangedRoute {
     name: String,
     reach: Reach,
     /// Different things give the name before and after the diff, and a `use`
-    /// of the file passes through it.
+    /// may pass through it: one of the file does, or it is a `mod` with a
+    /// `path`.
     between: bool,
 }
 
@@ -102,8 +127,11 @@ impl ChangedRoutes {
         !changed.iter().any(|route| {
             let named = route.name == plain(&reader.name)
                 || (names.contains(&route.name) && route.reach == Reach::Anywhere);
-            let seen = route.reach == Reach::Anywhere
-                || (!integration && holds_module_of(&route.file, &test.file));
+            let seen = match route.reach {
+                Reach::Anywhere => true,
+                Reach::Crate => !integration,
+                Reach::Module => !integration && holds_module_of(&route.file, &test.file),
+            };
             route.name == GLOB && seen || named && seen || route.between
         })
     }
@@ -143,8 +171,12 @@ fn read(files: &[ChangedFile], index: &RustIndex) -> Option<Vec<ChangedRoute>> {
             continue;
         }
         let source = &index.files().get(&file.path)?.source;
-        let old = routes(&reconstruct_old_source(source, file)?)?;
-        let new = routes(source)?;
+        let is_root = matches!(
+            file.path.file_name().and_then(|name| name.to_str()),
+            Some("lib.rs" | "main.rs")
+        );
+        let old = routes(&reconstruct_old_source(source, file)?, is_root)?;
+        let new = routes(source, is_root)?;
         let names = |side: &BTreeSet<(Route, Reach)>, other: &BTreeSet<(Route, Reach)>| {
             side.iter()
                 .filter(|(route, _)| !other.iter().any(|(kept, _)| kept == route))
@@ -152,39 +184,53 @@ fn read(files: &[ChangedFile], index: &RustIndex) -> Option<Vec<ChangedRoute>> {
                 .collect::<Vec<_>>()
         };
         let (gone, come) = (names(&old, &new), names(&new, &old));
-        for (route, reach) in gone.iter().chain(&come) {
-            // A glob the diff adds gives way to what named the item before.
-            if route.name == GLOB && !gone.iter().any(|(lost, _)| lost == route) {
-                continue;
-            }
+        let gone_glob = |scope: &[String]| {
+            gone.iter()
+                .any(|(route, _)| route.name == GLOB && route.scope == scope)
+        };
+        let old_glob = |scope: &[String]| {
+            old.iter()
+                .any(|(route, _)| route.name == GLOB && route.item == "use" && route.scope == scope)
+        };
+        // A name led elsewhere before only if what gave it is gone, or if a
+        // glob gave it and the new route hides or replaces that glob, or a
+        // removed macro call did. A name that is merely new was in no test
+        // that compiled.
+        let moved = gone
+            .iter()
+            .filter(|(route, _)| route.name != GLOB)
+            .chain(come.iter().filter(|(route, _)| match route.name.as_str() {
+                GLOB => gone_glob(&route.scope),
+                _ => old_glob(&route.scope) || gone_glob(&route.scope),
+            }));
+        for (route, reach) in moved {
             changed.push(ChangedRoute {
                 file: file.path.clone(),
                 name: route.name.clone(),
                 reach: *reach,
                 between: *reach == Reach::Anywhere
-                    && [&gone, &come]
+                    && [&gone, &come].iter().all(|side| {
+                        side.iter().any(|(other, _)| {
+                            other.name == route.name && other.scope == route.scope
+                        })
+                    })
+                    && (gone
                         .iter()
-                        .all(|side| side.iter().any(|(other, _)| other.name == route.name))
-                    && old.iter().chain(&new).any(|(other, _)| {
-                        other
-                            .from
-                            .rsplit_once(" use ")
-                            .is_some_and(|(_, path)| passes_through(path, &route.name))
-                    }),
+                        .chain(&come)
+                        .any(|(other, _)| other.name == route.name && other.is_mounted())
+                        || old
+                            .iter()
+                            .chain(&new)
+                            .any(|(other, _)| other.passes_through(&route.name))),
             });
         }
     }
     Some(changed)
 }
 
-/// Whether the `use` of `path` goes through the module `name`.
-fn passes_through(path: &str, name: &str) -> bool {
-    let mut segments = path.split("::").map(plain);
-    segments.any(|segment| segment == name) && !path.ends_with(&format!("::{name}"))
-}
-
-/// The names each module of `source` gives outside test-only items.
-fn routes(source: &str) -> Option<BTreeSet<(Route, Reach)>> {
+/// The names each module of `source` gives outside test-only items. In the
+/// root file of a crate, `crate::m::f` is `m::f`.
+fn routes(source: &str, is_root: bool) -> Option<BTreeSet<(Route, Reach)>> {
     let parse = parse_clean_source_file_memoized(source)?;
     let root = parse.tree();
     let mut found = BTreeSet::new();
@@ -205,76 +251,69 @@ fn routes(source: &str) -> Option<BTreeSet<(Route, Reach)>> {
                     .collect::<Vec<_>>()
             })
             .collect();
-        if attributes_require_test(
+        let texts = |kept: &dyn Fn(&ast::Attr) -> bool| -> Vec<String> {
             attributes
                 .iter()
-                .map(|attr| attr.syntax().text().to_string()),
-        ) {
+                .filter(|attribute| kept(attribute))
+                .map(|attribute| attribute.syntax().text().to_string())
+                .collect()
+        };
+        if attributes_require_test(texts(&|_| true)) {
             continue;
         }
-        let place = format!(
-            "{:?} {:?}",
-            enclosing(node),
-            attributes
-                .iter()
-                .filter(|attribute| !is_inert(attribute) && !is_header(attribute))
-                .map(|attribute| attribute.syntax().text().to_string())
-                .collect::<Vec<_>>()
-        );
-        let mut give = |name: String, from: String, reach: Reach| {
-            let from = format!("{place} {from}");
-            found.insert((Route { name, from }, reach));
+        let scope = enclosing(node);
+        let attributes = texts(&|attribute| !is_inert(attribute) && !is_header(attribute));
+        let mut give = |name: String, item: &str, path: String, reach: Reach| {
+            let route = Route {
+                scope: scope.clone(),
+                name,
+                attributes: attributes.clone(),
+                item: item.to_string(),
+                path,
+            };
+            found.insert((route, reach));
+        };
+        let mut declare = |name: Option<ast::Name>, item: &str| {
+            if let Some(name) = name {
+                give(plain(name.text()), item, String::new(), Reach::Anywhere);
+            }
         };
         match &item {
+            ast::Item::Module(module) => declare(module.name(), "mod"),
+            ast::Item::Fn(function) => declare(function.name(), "fn"),
+            ast::Item::Const(constant) => declare(constant.name(), "const"),
+            ast::Item::Static(value) => declare(value.name(), "static"),
             ast::Item::Use(import) => {
-                let public = is_public(import);
+                let shown = match import.visibility() {
+                    Some(shown) if shown.syntax().text() == "pub" => Reach::Anywhere,
+                    Some(_) => Reach::Crate,
+                    None => Reach::Module,
+                };
                 for leaf in leaves(&import.use_tree()?, "")? {
-                    let reach = if public || leaf.renamed {
-                        Reach::Anywhere
-                    } else {
-                        Reach::Crate
+                    let path = match leaf.path.strip_prefix("crate::") {
+                        Some(path) if is_root && scope.is_empty() => path.to_string(),
+                        _ => leaf.path,
                     };
-                    give(leaf.name, format!("use {}", leaf.path), reach);
+                    let reach = if leaf.renamed { Reach::Anywhere } else { shown };
+                    give(leaf.name, "use", path, reach);
                 }
             }
-            // It may write any item it is handed the name of.
+            // It may write any item. `thread_local!` and `lazy_static!`
+            // declare only what they are handed the name of.
             ast::Item::MacroCall(call) => {
-                let text = call.syntax().text().to_string();
-                if call
-                    .path()
-                    .is_some_and(|path| path.syntax().text() == "include")
-                {
-                    give(GLOB.to_string(), text.clone(), Reach::Anywhere);
+                let words = tokens(call.syntax());
+                let text = words.join(" ");
+                let declares_by_name = words
+                    .iter()
+                    .take_while(|word| *word != "!")
+                    .last()
+                    .is_some_and(|name| matches!(name.as_str(), "thread_local" | "lazy_static"));
+                if !declares_by_name {
+                    give(GLOB.to_string(), &text, String::new(), Reach::Anywhere);
                 }
-                for name in text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_')) {
-                    give(plain(name), text.clone(), Reach::Anywhere);
+                for word in &words {
+                    give(plain(word), &text, String::new(), Reach::Anywhere);
                 }
-            }
-            ast::Item::Module(module) => {
-                give(
-                    plain(module.name()?.text()),
-                    "mod".to_string(),
-                    Reach::Anywhere,
-                );
-            }
-            ast::Item::Fn(function) => {
-                give(
-                    plain(function.name()?.text()),
-                    "fn".to_string(),
-                    Reach::Anywhere,
-                );
-            }
-            ast::Item::Const(constant) => {
-                if let Some(name) = constant.name() {
-                    give(plain(name.text()), "const".to_string(), Reach::Anywhere);
-                }
-            }
-            ast::Item::Static(value) => {
-                give(
-                    plain(value.name()?.text()),
-                    "static".to_string(),
-                    Reach::Anywhere,
-                );
             }
             _ => {}
         }
@@ -295,11 +334,6 @@ fn is_header(attribute: &ast::Attr) -> bool {
                 .any(|meta| matches!(meta, ast::Meta::CfgMeta(_))),
             _ => true,
         }
-}
-
-fn is_public(item: &impl HasVisibility) -> bool {
-    item.visibility()
-        .is_some_and(|visibility| visibility.syntax().text() == "pub")
 }
 
 struct Leaf {
@@ -367,7 +401,7 @@ mod tests {
     use super::*;
 
     fn names(source: &str) -> Vec<String> {
-        routes(source)
+        routes(source, true)
             .into_iter()
             .flatten()
             .map(|(route, _)| route.name)
@@ -387,7 +421,7 @@ mod tests {
     #[test]
     fn a_body_or_visibility_edit_changes_no_route() {
         let given = |source: &str| -> Vec<Route> {
-            routes(source)
+            routes(source, true)
                 .into_iter()
                 .flatten()
                 .map(|(route, _)| route)
