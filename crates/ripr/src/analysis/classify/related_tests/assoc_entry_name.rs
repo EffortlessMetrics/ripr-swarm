@@ -114,7 +114,8 @@ pub(in crate::analysis::classify) fn file_takes_type_from_workspace(
     if !binding.is_empty() {
         return binding
             .into_iter()
-            .all(|import| import.alias.is_none() && starts_here(import));
+            .all(|import| import.alias.is_none() && starts_here(import))
+            && (!PRELUDE_TYPES.contains(&ty) || every_module_sees_own_type(source, ty));
     }
     if PRELUDE_TYPES.contains(&ty) {
         return every_module_sees_own_type(source, ty);
@@ -156,10 +157,10 @@ fn declares_module_at_root(source: &str, name: &str) -> bool {
     })
 }
 
-/// Whether the prelude name `ty` means the file's own type wherever the file
+/// Whether the prelude name `ty` means the workspace's type wherever the file
 /// writes it. A module that neither declares nor imports it gets the standard
 /// type, and nothing in the text of the call shows the difference. So the file
-/// declares the type at its root, and each inline module that writes the name
+/// declares or imports the type at its root, and each inline module that writes the name
 /// has `use super::*;`.
 fn every_module_sees_own_type(source: &str, ty: &str) -> bool {
     use ra_ap_syntax::{
@@ -171,7 +172,15 @@ fn every_module_sees_own_type(source: &str, ty: &str) -> bool {
     };
     let file = parse.tree();
     let named = |name: Option<ast::Name>| name.is_some_and(|name| name.text() == ty);
-    let at_root = file
+    let imported = file
+        .items()
+        .filter_map(|item| match item {
+            ast::Item::Use(import) => import.use_tree(),
+            _ => None,
+        })
+        .filter(|tree| super::super::contains_as_whole_word(&tree.syntax().text().to_string(), ty))
+        .count();
+    let declared = file
         .items()
         .filter(|item| match item {
             ast::Item::Struct(item) => named(item.name()),
@@ -180,8 +189,8 @@ fn every_module_sees_own_type(source: &str, ty: &str) -> bool {
             _ => false,
         })
         .count();
-    at_root == 1
-        && super::super::owner_pin::source_type_declaration_count(source, ty) == 1
+    imported + declared == 1
+        && super::super::owner_pin::source_type_declaration_count(source, ty) == declared
         && file
             .syntax()
             .descendants()

@@ -19,11 +19,12 @@
 //!   it: `Self` inside an `impl` of that type, or the type's name;
 //! - for a method, every call of the name is a receiver call, and the reader
 //!   that types a test's receiver types one of them, in code the caller runs,
-//!   as the callee's type (`Self` stands for the caller's own type);
+//!   as the callee's type (`Self` stands for the caller's own type), and no
+//!   trait method can take the call first (`Iterator::count` by value);
 //! - no item inside the caller's body holds the name: a call in a nested `fn`
 //!   runs only when something calls that `fn`;
 //! - one call sits outside every `cfg` and outside every closure or `async`
-//!   block that a `let` stores, since such code may never run;
+//!   block that a `let` stores or the caller returns: it may never run;
 //! - where the type is named and not only `Self`, the caller's file takes that
 //!   name from the workspace, and no type parameter around the caller and no
 //!   item in its body has it.
@@ -38,7 +39,7 @@ use crate::analysis::classify::related_tests::{
 use crate::analysis::facts::{
     FunctionContainer, FunctionSourceRole, FunctionSummary, RustIndex, TestFact,
 };
-use ra_ap_syntax::{AstNode, SyntaxNode, SyntaxToken, ast};
+use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, SyntaxToken, ast};
 
 pub(super) fn typed_call_hop(
     caller: &FunctionSummary,
@@ -79,7 +80,8 @@ pub(super) fn typed_call_hop(
     let call_text = calls.peek()?.text.to_string();
     let in_own_impl = super::impl_self_type(caller).as_deref() == Some(ty.as_str());
     let names_type = if callee.item.has_self_param {
-        if !calls.all(|call| super::mentions_only_as_receiver_call(&call.text, callee_name))
+        if super::type_name::trait_method_may_take_the_call(&ty, callee_name, index)
+            || !calls.all(|call| super::mentions_only_as_receiver_call(&call.text, callee_name))
             || !inherent_receiver_call_resolves(
                 &caller_with_self_spelled_out(caller),
                 callee_name,
@@ -192,7 +194,7 @@ fn type_name_is_rebound_around(caller: &FunctionSummary, ty: &str, index: &RustI
 
 /// Whether the caller's body calls `name` in code that a run of the caller
 /// takes: outside every `cfg`, and outside every closure or `async` block that
-/// a `let` binds. A closure handed to a call counts as run. An item inside the
+/// a `let` binds or the caller hands back. A closure handed to a call counts as run. An item inside the
 /// body (a nested `fn`, an `impl`, a `const`) that holds the name answers
 /// `false`, and so does an unreadable caller.
 fn called_in_code_that_runs(caller: &FunctionSummary, name: &str, index: &RustIndex) -> bool {
@@ -228,8 +230,8 @@ fn called_in_code_that_runs(caller: &FunctionSummary, name: &str, index: &RustIn
 }
 
 /// Whether `node` is a closure or an `async` block that a `let` or an
-/// assignment stores, bare or in parentheses, a tuple, a block or a wrapper such
-/// as `Box::new(..)`, or an `if` that a `cfg!` decides.
+/// assignment stores or the caller returns, bare or in parentheses, a tuple, a
+/// struct, a block, a branch or a wrapper such as `Box::new(..)`, or an `if` that a `cfg!` decides.
 fn is_bound_and_not_run(node: &SyntaxNode) -> bool {
     if let Some(branch) = ast::IfExpr::cast(node.clone()) {
         let condition = branch.condition().map(|it| it.syntax().text().to_string());
@@ -251,8 +253,19 @@ fn is_bound_and_not_run(node: &SyntaxNode) -> bool {
                 | ast::Expr::RefExpr(_)
                 | ast::Expr::TupleExpr(_)
                 | ast::Expr::BlockExpr(_)
+                | ast::Expr::RecordExpr(_)
+                | ast::Expr::IfExpr(_)
+                | ast::Expr::MatchExpr(_)
         ),
-        None => ast::ArgList::can_cast(outer.kind()) || ast::StmtList::can_cast(outer.kind()),
+        None => [
+            SyntaxKind::ARG_LIST,
+            SyntaxKind::STMT_LIST,
+            SyntaxKind::RECORD_EXPR_FIELD,
+            SyntaxKind::RECORD_EXPR_FIELD_LIST,
+            SyntaxKind::MATCH_ARM,
+            SyntaxKind::MATCH_ARM_LIST,
+        ]
+        .contains(&outer.kind()),
     };
     waits
         && node
@@ -261,6 +274,8 @@ fn is_bound_and_not_run(node: &SyntaxNode) -> bool {
             .find(|outer| !stores(outer))
             .is_some_and(|holder| {
                 ast::LetStmt::can_cast(holder.kind())
+                    || ast::ReturnExpr::can_cast(holder.kind())
+                    || ast::Fn::can_cast(holder.kind())
                     || ast::BinExpr::cast(holder).is_some_and(|it| {
                         matches!(it.op_kind(), Some(ast::BinaryOp::Assignment { op: None }))
                     })

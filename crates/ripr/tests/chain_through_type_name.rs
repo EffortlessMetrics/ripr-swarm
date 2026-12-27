@@ -300,6 +300,9 @@ fn a_method_on_a_value_of_unread_type_is_not_reached() -> Result<(), String> {
         !one_file("elsewhere", format!("{elsewhere}{PARSED}"))?,
         "another crate's value"
     );
+    // `Iterator::count` takes the value before the type's own `&self` method.
+    let counted = "pub struct P(u32);\nimpl Iterator for P {\n    type Item = u32;\n    fn next(&mut self) -> Option<u32> {\n        None\n    }\n}\nimpl P {\n    pub fn total() -> usize {\n        let p = P(1);\n        p.count()\n    }\n    fn count(&self) -> usize {\n        let x = self.0 as usize;\n        x + 1\n    }\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn none() {\n        assert_eq!(P::total(), 0);\n    }\n}\n";
+    assert!(!one_file("iterator", counted.to_string())?, "iterator");
     let parameter = "pub struct Unit;\nimpl Unit {\n    pub fn inner(x: u32) -> u32 {\n        x + 1\n    }\n}\npub trait Other {\n    fn other() -> u32;\n}\npub fn outer<Unit: Other>() -> u32 {\n    Unit::inner(3)\n}\n";
     let tests = "#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn four() {\n        assert_eq!(outer::<Two>(), 4);\n        assert_eq!(outer(), 4);\n    }\n}\n";
     assert!(
@@ -321,6 +324,9 @@ fn a_prelude_name_outside_the_types_module_is_the_standard_type() -> Result<(), 
     let tests = "    #[test]\n    fn four() {\n        assert_eq!(String::with_capacity(3), 4);\n    }\n}\n";
     let seen = format!("#[cfg(test)]\nmod tests {{\n    use super::*;\n{tests}");
     assert!(one_file("at_root", format!("{INNER}{root}{seen}"))?);
+    let apart = "mod apart {\n    use crate::own::String;\n    fn _f(_: String) {}\n}\n";
+    let split = format!("{INNER}{own}{apart}{standard}");
+    assert!(!one_file("imported_elsewhere", split)?);
     Ok(())
 }
 
@@ -386,6 +392,20 @@ fn a_call_that_does_not_run_with_the_caller_is_not_followed() -> Result<(), Stri
     for (at, body) in bodies.iter().enumerate() {
         let seen = one_file(&format!("runs_{at}"), lib(body))?;
         assert_eq!(seen, at < 2, "{body}");
+    }
+    let sum = "-> u32 {\n        Self::inner(x);\n        x.max(1) + 1";
+    for (at, (tail, runs)) in [
+        ("move || Self::inner(x)", false),
+        ("return Box::new(move || Self::inner(x));", false),
+        ("(move || Self::inner(x))()", true),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let made = lib(bodies[0]).replace(sum, &format!("-> impl Sized {{\n        {tail}"));
+        assert!(made.contains(tail), "{tail}");
+        let made = made.replace("assert_eq!(Unit::outer(3), 4)", "drop(Unit::outer(3))");
+        assert_eq!(one_file(&format!("returned_{at}"), made)?, *runs, "{tail}");
     }
     Ok(())
 }
