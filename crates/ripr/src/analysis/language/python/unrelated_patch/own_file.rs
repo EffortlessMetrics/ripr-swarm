@@ -136,22 +136,52 @@ const VALUE_METHODS: &[&str] = &[
     "zfill",
 ];
 
-/// Visit every expression of `body`, the types its `except` clauses name
-/// included: the shared walk leaves those out, and `except BAD:` reads `BAD`.
+/// Visit every expression of `body` that running it can evaluate. The shared
+/// walk leaves out the types of `except` clauses, `case` guards, parameter
+/// annotations and lambda defaults.
 pub(super) fn every_expr(body: &[Stmt], visit: &mut impl FnMut(&Expr)) {
-    visit_exprs_in_statements(body, visit);
+    visit_exprs_in_statements(body, &mut |expr| with_defaults(expr, visit));
     visit_statements(body, &mut |stmt| {
-        let handlers = match stmt {
-            Stmt::Try(node) => &node.handlers,
-            Stmt::TryStar(node) => &node.handlers,
+        let left_out: Vec<&Expr> = match stmt {
+            Stmt::Try(node) => handler_types(&node.handlers).collect(),
+            Stmt::TryStar(node) => handler_types(&node.handlers).collect(),
+            Stmt::Match(node) => node
+                .cases
+                .iter()
+                .filter_map(|case| case.guard.as_deref())
+                .collect(),
+            Stmt::FunctionDef(node) => annotations(&node.args).collect(),
+            Stmt::AsyncFunctionDef(node) => annotations(&node.args).collect(),
             _ => return,
         };
-        for ast::ExceptHandler::ExceptHandler(handler) in handlers {
-            if let Some(kind) = &handler.type_ {
-                walk_expr(kind, visit);
-            }
+        for expr in left_out {
+            walk_expr(expr, &mut |expr| with_defaults(expr, visit));
         }
     });
+}
+
+fn with_defaults(expr: &Expr, visit: &mut dyn FnMut(&Expr)) {
+    visit(expr);
+    if let Expr::Lambda(node) = expr {
+        for default in defaults(&node.args) {
+            walk_expr(default, &mut |expr| with_defaults(expr, visit));
+        }
+    }
+}
+
+fn handler_types(handlers: &[ast::ExceptHandler]) -> impl Iterator<Item = &Expr> {
+    handlers
+        .iter()
+        .filter_map(|ast::ExceptHandler::ExceptHandler(handler)| handler.type_.as_deref())
+}
+
+/// The annotations of the named parameters; the shared walk reads the others.
+fn annotations(args: &ast::Arguments) -> impl Iterator<Item = &Expr> {
+    args.posonlyargs
+        .iter()
+        .chain(&args.args)
+        .chain(&args.kwonlyargs)
+        .filter_map(|arg| arg.def.annotation.as_deref())
 }
 
 /// Every name that `owner` and the functions it runs read, before and after

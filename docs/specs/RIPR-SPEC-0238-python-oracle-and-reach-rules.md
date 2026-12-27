@@ -2074,7 +2074,7 @@ mutant calibrates the rule; ripr reports only the static shape.
     comparison's operands are equal and every other comparison holds: the two
     versions then answer differently. Operands are bare names and numbers.
     A parameter rebound only by `n = int(n)` or `n = float(n)` keeps the
-    integer a call passes. This reading only adds credit to a changed `if`
+    integer a call passes, up to 2^53. This reading only adds credit to a changed `if`
     or `while` condition or to the test of an `a if test else b`. With no such call the line keeps the answer it had,
     and so does an `elif`, which an earlier branch may have decided, and any
     other edit of the condition (`or`, a moved number, two changed

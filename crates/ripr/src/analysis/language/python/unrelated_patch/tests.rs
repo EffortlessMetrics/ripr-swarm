@@ -115,6 +115,35 @@ fn patched(target: &str) -> String {
     ))
 }
 
+/// Python evaluates each of these while the test runs.
+#[test]
+fn a_patch_in_an_unusual_position_stays_limited() -> Result<(), String> {
+    let hidden = "monkeypatch.setattr(\"src.subject.rate_for\", lambda region: 0)";
+    let shapes = |code: &str| {
+        [
+            format!("match 1:\n        case 1 if {code} is None:\n            pass"),
+            format!("keep = lambda m={code}: m"),
+            format!("keep = lambda m=(lambda n={code}: n): m"),
+            format!("def keep(m: {code}):\n        return m"),
+            format!("async def keep(*, m: {code}):\n        return m"),
+            format!("try:\n        pass\n    except {code}:\n        pass"),
+        ]
+    };
+    let beside = |shape: &str| {
+        exempt(&with_patch(&format!(
+            "monkeypatch.setattr(\"os.getcwd\", lambda: \"/tmp\")\n    {shape}"
+        )))
+    };
+    for shape in shapes(hidden) {
+        assert!(!beside(&shape)?, "{shape}");
+    }
+    // The same shapes without a patch leave the test alone.
+    for shape in shapes("int(1)") {
+        assert!(beside(&shape)?, "{shape}");
+    }
+    Ok(())
+}
+
 /// `except BAD:` reads `BAD` and may call: a patched handler type decides
 /// which path answers.
 #[test]
