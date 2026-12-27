@@ -243,6 +243,9 @@ evaluates the test's assertion on each result.
     single declarations and attributes hold there too. The old initializer is
     read through the new reader, which no version had when both change
     (`n <= 12` to `n <= LIMIT` beside `LIMIT` 10 to 12);
+  - the diff removes or changes no macro of the crate called `assert`,
+    `assert_eq`, `assert_ne` or `format`, and no `#[macro_use]` module that may
+    have brought one: the test may have held by it;
   - the names the test reaches the reader by led to it before the diff too.
     Otherwise another function may have answered the test before
     (`pub use self::tw::scale;` to `pub use self::rates::scale;`). When a
@@ -261,7 +264,10 @@ evaluates the test's assertion on each result.
     rule cannot rule out, and when the old spelling of an import is one that the
     rule does not follow. A change in `Cargo.toml`, a `cfg` that a
     `cfg_attr` adds to a `mod`, a deleted file and the old
-    place of a renamed file are not seen;
+    place of a renamed file are not seen. Files that the run leaves out
+    (`--path`, `--exclude`, a `.gitattributes` mark) are read for this question
+    all the same. The answer is no beside a submodule or symlink change, a
+    Rust file shown as binary and a section the parser did not read;
   - each such call reaches that reader rather than another item of its name,
     under the RIPR-SPEC-0197 free-call rule. That rule does not follow a
     re-export spelled `pub use m::f` or a call through a module path

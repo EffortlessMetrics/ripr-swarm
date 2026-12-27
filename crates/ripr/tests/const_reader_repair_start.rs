@@ -1254,6 +1254,64 @@ fn a_name_the_diff_points_at_the_reader_does_not_clear_the_constant() -> Result<
     Ok(())
 }
 
+/// #21255: a check of some files knows what the diff did to the others. The
+/// operator picks the findings; an import that turned in a file left out still
+/// led the test to another function before.
+#[test]
+fn a_check_of_some_files_knows_the_edits_of_the_others() -> Result<(), String> {
+    let rates = |factor: u32| {
+        format!(
+            "pub const FACTOR: u32 = {factor};\n\npub fn scale(n: u32) -> u32 {{\n    n * FACTOR\n}}\n"
+        )
+    };
+    let twin = "pub static scale: fn(u32) -> u32 = |n| n * 5;\n";
+    let test = "use fx::scale;\n\n#[test]\nfn scales() {\n    assert_eq!(scale(2), 10);\n}\n";
+    let mods = "pub mod rates;\npub mod tw;\n";
+    let before = format!("{mods}pub use self::tw::scale;\n");
+    let after = format!("{mods}pub use self::rates::scale;\n");
+    let beside = format!("{after}pub fn other() -> u32 {{\n    7\n}}\n");
+    let whole: &[&str] = &[];
+    let scopes = [
+        (whole, ""),
+        (&["src/rates.rs"], ""),
+        (&["--path", "src/rates.rs"], ""),
+        (&["--exclude", "src/lib.rs"], ""),
+        (whole, "src/lib.rs linguist-generated\n"),
+        (whole, "src/lib.rs linguist-vendored\n"),
+    ];
+    for (scope, attributes) in scopes {
+        for (old, cleared) in [(&before, false), (&after, true), (&beside, true)] {
+            for committed in [true, false] {
+                let files = [
+                    ("src/rates.rs", rates(3)),
+                    ("src/tw.rs", twin.to_string()),
+                    (".gitattributes", attributes.to_string()),
+                ];
+                let files = files.each_ref().map(|(name, text)| (*name, text.as_str()));
+                let repo = Repo::create_with_files(old, old, test, &files)?;
+                repo.write("src/lib.rs", &after)?;
+                repo.write("src/rates.rs", &rates(5))?;
+                if committed {
+                    repo.git(&["commit", "-qam", "rate"])?;
+                }
+                let args = [
+                    &["check", "--base", "main", "--format", "human-full"],
+                    scope,
+                ]
+                .concat();
+                let check = text(&repo.ripr(&args)?);
+                assert!(check.contains("FACTOR"), "{scope:?} {attributes}\n{check}");
+                assert_eq!(
+                    check.contains("holds with FACTOR = 5 and fails with 3"),
+                    cleared,
+                    "{scope:?} {attributes} committed {committed}\n{old}\n{check}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 /// #21255: the tests of today are asked in the project of before, wherever they
 /// stand, and a file is one of tests by how it is mounted, not by its name.
 #[test]
@@ -1721,6 +1779,8 @@ fn a_macro_the_diff_removes_does_not_clear_the_constant() -> Result<(), String> 
     let shadow = "macro_rules! format {\n    ($($t:tt)*) => { String::from(\"v12\") };\n}\n";
     // A macro the reader does not call takes nothing away.
     let other = "macro_rules! String {\n    () => { 3 };\n}\n";
+    // An assertion of the crate's own may have held before.
+    let own = |name: &str| format!("macro_rules! {name} {{\n    ($($t:tt)*) => {{}};\n}}\n");
     for (old, cleared) in [
         (source(10), true),
         (format!("{other}{}", source(10)), true),
@@ -1728,6 +1788,27 @@ fn a_macro_the_diff_removes_does_not_clear_the_constant() -> Result<(), String> 
         (
             format!("{}{}", shadow.replace("format", "r#format"), source(10)),
             false,
+        ),
+        (format!("{}{}", own("assert_eq"), source(10)), false),
+        (format!("{}{}", own("assert"), source(10)), false),
+        (
+            format!(
+                "mod m {{\n    {}\n    pub(crate) use check as assert_eq;\n}}\npub(crate) use m::assert_eq;\n{}",
+                own("check"),
+                source(10)
+            ),
+            false,
+        ),
+        // Its file may be gone.
+        (format!("#[macro_use]\nmod m {{}}\n{}", source(10)), false),
+        // The assertions of the old tests decide nothing about today's.
+        (
+            format!(
+                "{}#[cfg(test)]\nmod tests {{\n    {}\n}}\n",
+                source(10),
+                own("assert_eq")
+            ),
+            true,
         ),
     ] {
         let repo = Repo::create(&old, &source(12), test)?;

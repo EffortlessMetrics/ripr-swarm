@@ -100,14 +100,16 @@ impl ChangedConsts {
     }
 
     /// Keep the diff of the project at `root`, for the question where a test's
-    /// names led before it. Only a changed constant asks it.
+    /// names led before it. Only a changed constant asks it. `files` gives
+    /// every file of the diff, not only those the run analyzes, or `None` when
+    /// they are not all known; then no test's names are taken to lead as before.
     pub(in crate::analysis) fn with_old_build(
         mut self,
         root: &std::path::Path,
-        files: &[ChangedFile],
+        files: impl FnOnce() -> Option<Vec<ChangedFile>>,
     ) -> Self {
         if !self.by_line.is_empty() {
-            self.before = old_build::OldBuild::new(root, files.to_vec());
+            self.before = old_build::OldBuild::new(root, files());
         }
         self
     }

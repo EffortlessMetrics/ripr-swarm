@@ -2,6 +2,7 @@ mod base_owner;
 mod copy_section;
 #[cfg(test)]
 mod differential_tests;
+mod every_section;
 #[cfg(test)]
 mod limitations_tests;
 mod load;
@@ -18,6 +19,7 @@ pub(crate) use copy_section::expand_copy_destinations;
 pub(crate) use source::{reconstruct_old_lines_with_origins, reconstruct_old_source};
 pub mod records;
 
+pub(crate) use every_section::every_changed_file;
 #[cfg(test)]
 pub(crate) use load::bare_repository_message;
 pub(crate) use load::editor_root_remedies;

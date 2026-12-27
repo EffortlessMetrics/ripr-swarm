@@ -28,11 +28,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-/// The diff's files, and the project they belong to as it was before them.
+/// The diff's files, `None` when they are not all known, and the project they belong to as it was before them.
 #[derive(Clone, Debug, Default)]
 pub(super) struct OldBuild {
     root: PathBuf,
-    files: Arc<Vec<ChangedFile>>,
+    files: Arc<Option<Vec<ChangedFile>>>,
     primed: Arc<OnceLock<Primed>>,
 }
 
@@ -53,7 +53,7 @@ struct Changed {
 }
 
 impl OldBuild {
-    pub(super) fn new(root: &Path, files: Vec<ChangedFile>) -> Self {
+    pub(super) fn new(root: &Path, files: Option<Vec<ChangedFile>>) -> Self {
         Self {
             root: root.to_path_buf(),
             files: Arc::new(files),
@@ -67,7 +67,10 @@ impl OldBuild {
     /// its worker could steal a sibling that waits for the same answer.
     pub(super) fn prime(&self, constants: &[String], index: &RustIndex) {
         self.primed.get_or_init(|| {
-            let Some(changed) = changed_names(&self.files, index) else {
+            let known = self.files.as_deref();
+            let Some((files, changed)) =
+                known.and_then(|files| Some((files, changed_names(files, index)?)))
+            else {
                 return Primed {
                     changed: Changed {
                         names: [ANY.to_string()].into(),
@@ -80,7 +83,7 @@ impl OldBuild {
                 || !changed.names.is_empty()
                     && !changed.names.is_disjoint(&names_around(constants, index));
             let index = wanted
-                .then(|| old_index(&self.root, &self.files, index))
+                .then(|| old_index(&self.root, files, index))
                 .flatten();
             Primed { changed, index }
         });
@@ -322,6 +325,10 @@ fn changed_names(files: &[ChangedFile], index: &RustIndex) -> Option<Changed> {
     let mut changed = Changed::default();
     for (path, before) in old_sources(files, index)? {
         let source = &index.files().get(&path)?.source;
+        // The assertion that holds today may have been another one.
+        if !std_macros_of(&before).is_subset(&std_macros_of(source)) {
+            return None;
+        }
         let (Some(old), Some(new)) = (routes(&before), routes(source)) else {
             // Outside `src` it is as good as a fixture.
             if path.components().any(|part| part.as_os_str() == "src") {
@@ -355,6 +362,46 @@ fn changed_names(files: &[ChangedFile], index: &RustIndex) -> Option<Changed> {
         }
     }
     Some(changed)
+}
+
+/// The macros and imports of `source`, outside its tests, with the name of a
+/// standard macro that decides whether an assertion holds. A `#[macro_use]`
+/// module may bring one, and its file may be gone, so it counts by its name.
+fn std_macros_of(source: &str) -> BTreeSet<String> {
+    let Some(parse) = parse_clean_source_file_memoized(source) else {
+        return BTreeSet::new();
+    };
+    let decides = |name: &ast::NameLike| {
+        matches!(
+            plain(name.syntax().text().to_string()).as_str(),
+            "assert" | "assert_eq" | "assert_ne" | "format"
+        )
+    };
+    let given = |node: SyntaxNode| {
+        if let Some(module) = ast::Module::cast(node.clone()) {
+            let brings = module
+                .attrs()
+                .any(|attribute| attribute.syntax().text().to_string().contains("macro_use"));
+            return brings.then(|| Some(format!("mod {}", module.name()?.text())))?;
+        }
+        let name = if let Some(rules) = ast::MacroRules::cast(node.clone()) {
+            ast::NameLike::Name(rules.name()?)
+        } else {
+            let tree = ast::UseTree::cast(node.clone())?;
+            match tree.rename() {
+                Some(rename) => ast::NameLike::Name(rename.name()?),
+                None => ast::NameLike::NameRef(tree.path()?.segment()?.name_ref()?),
+            }
+        };
+        decides(&name).then(|| tokens(&node).join(" "))
+    };
+    let root = parse.tree();
+    root.syntax()
+        .descendants()
+        .filter_map(|node| Some((given(node.clone())?, node)))
+        .filter(|(_, node)| !node.ancestors().any(|around| is_gated(&around)))
+        .map(|(item, _)| item)
+        .collect()
 }
 
 /// Whether `item` is a `use` of the standard library. A module of the
