@@ -1,0 +1,21 @@
+{
+  "id": "ts_callback_boundary_reached_control",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_callback_boundary_reached_control",
+  "vector": "an_input_on_a_changed_boundary_inside_a_callback_keeps_its_credit",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+# Registers the matched-field reading of a rejected error (#20319) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_rejected_error_fields.rs::a_match_that_lists_no_moved_field_earns_no_exact_credit",
+  "crates/ripr/tests/typescript_rejected_error_fields.rs::a_match_that_lists_the_moved_field_keeps_its_credit",
+]
+fixtures = [
+  "fixtures/typescript_rejects_match_object_other_field",
+  "fixtures/typescript_rejects_match_object_changed_field_control",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard.rs",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/match_object_keys.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_rejects_match_object_other_field",
+  "fixtures/typescript_rejects_match_object_changed_field_control",
+]

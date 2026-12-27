@@ -540,6 +540,9 @@ pub(crate) struct ErrorChangeFacts {
     /// Both sides throw and the text before the throw site is the same, so
     /// the change lies inside the thrown expression (#17576).
     throw_prefix_unchanged: bool,
+    /// The properties of the thrown error the edit can move; `None` when
+    /// ripr does not follow them (#20319).
+    moved_error_keys: Option<match_object_keys::MovedErrorKeys>,
 }
 
 impl ErrorChangeFacts {
@@ -664,6 +667,7 @@ impl ErrorChangeFacts {
                 calls_unknown_function_except(&format!("{{{masked}"), &[], true)
             }),
             other_throw_sites: None,
+            moved_error_keys: None,
         }
     }
 
@@ -816,6 +820,31 @@ impl ErrorChangeFacts {
             )
         });
         self
+    }
+
+    /// Reads which properties of the thrown error the edit can move, from
+    /// the owner's file after the change (#20319). Only a one-for-one line
+    /// replacement whose text before the throw is unchanged is read.
+    pub(crate) fn with_moved_error_keys(
+        mut self,
+        file: &Path,
+        old_line: Option<&str>,
+        new_line: &str,
+        read_source: impl FnOnce() -> Option<String>,
+    ) -> Self {
+        if self.throw_prefix_unchanged
+            && let Some(old_line) = old_line
+            && let Some(source) = read_source()
+        {
+            self.moved_error_keys =
+                match_object_keys::moved_error_keys(file, &source, old_line, new_line);
+        }
+        self
+    }
+
+    /// Whether an object payload is read by the properties the edit moves.
+    pub(crate) fn reads_moved_error_keys(&self) -> bool {
+        self.moved_error_keys.is_some()
     }
 
     /// Whether another throw or reject site of the owner may throw
@@ -1265,9 +1294,15 @@ pub(crate) fn error_payload_credits(
         // which a class-only change leaves the same on both versions (#17989).
         Kind::ThrowsObject | Kind::RejectsThrowObject => !facts.builtin_class_only,
         // `toMatchObject` reads `name` off the rejected error, so only an
-        // object that names it tells a class-only change apart (#17989).
+        // object that names it tells a class-only change apart (#17989). An
+        // edited argument is seen only through a property it reaches
+        // (#20319).
         Kind::RejectsMatchObject => {
-            !facts.builtin_class_only || object_has_top_level_key(&payload.expected, "name")
+            (!facts.builtin_class_only || object_has_top_level_key(&payload.expected, "name"))
+                && facts
+                    .moved_error_keys
+                    .as_ref()
+                    .is_none_or(|keys| keys.listed_in(&payload.expected))
         }
         Kind::AssertThrowsObject
         | Kind::AssertRejectsObject
@@ -1475,6 +1510,7 @@ pub(crate) fn test_error_payload_callback_mismatch_owner(
 }
 
 mod exact_message;
+mod match_object_keys;
 mod other_throw_sites;
 
 #[cfg(test)]

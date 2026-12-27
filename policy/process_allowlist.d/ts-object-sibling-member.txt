@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_object_sibling_member.rs|Command::new|1|typescript-preview|#20426: integration test runs the worktree-built ripr binary against isolated temporary TypeScript workspaces to compare assertions on unrelated members of a changed object with assertions the change can reach; no shell, network, or user-repository mutation.

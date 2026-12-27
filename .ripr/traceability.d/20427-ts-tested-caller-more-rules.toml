@@ -1,0 +1,9 @@
+# Registers the later rules' step back for a tested caller under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_tested_caller_more_rules.rs::a_projected_read_steps_back_for_a_tested_caller",
+  "crates/ripr/tests/typescript_tested_caller_more_rules.rs::an_input_that_hides_the_edit_steps_back_for_a_tested_caller",
+  "crates/ripr/tests/typescript_tested_caller_more_rules.rs::an_assertion_read_weak_steps_back_for_a_tested_caller",
+  "crates/ripr/tests/typescript_tested_caller_more_rules.rs::a_rejected_payload_steps_back_for_a_tested_caller",
+]
