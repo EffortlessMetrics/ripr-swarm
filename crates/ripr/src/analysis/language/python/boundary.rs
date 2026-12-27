@@ -178,6 +178,8 @@ pub(super) enum BoundaryActivation {
 pub(super) struct ObservedCalls {
     located: std::collections::BTreeSet<(std::path::PathBuf, usize, String)>,
     ambiguous: bool,
+    /// Every recorded call sees the edit away from the boundary (#20517).
+    pub(super) only_off_boundary: bool,
 }
 
 impl ObservedCalls {
@@ -1035,6 +1037,11 @@ fn boundary_evidence_from_test_calls(
                 && gaps
                 && !discarded_call::strong_assertion_reads(row, &owner.name, related_candidates))
         {
+            if below_guards {
+                // It still shows that the calls bind the operands.
+                left_values.extend(candidates(&left, row));
+                right_values.extend(candidates(&right, row));
+            }
             continue;
         }
         let left_candidates = candidates(&left, row);
@@ -1211,6 +1218,7 @@ fn boundary_evidence_from_test_calls(
             record_observed(row);
         }
     }
+    observed_calls.only_off_boundary = observed_off_boundary && !observed_new && !observed_old;
     let observed = observed_new || observed_old || observed_off_boundary;
     // Preserve distinct source files while collapsing exact duplicate facts
     // and ordering tied rows deterministically (#8389).

@@ -949,6 +949,27 @@ fn the_gap_message_is_true_of_the_calls_kept_from_the_comparison() -> Result<(),
         ),
         "{text}"
     );
+    // No assertion reads the one call that gets there, but it binds `value`,
+    // and a call away from the boundary is not said to be on it.
+    let source = "def pick(value, flag=True):\n    if value is None:\n        return None\n    if flag and value >= 5:\n        value = 0\n        return \"big\"\n    return \"small\"\n";
+    for (before, second) in [
+        ("    if flag and value > 5:", "assert pick(None) is None"),
+        (
+            "    if flag and value < 5:",
+            "assert pick(9, False) == \"small\"",
+        ),
+    ] {
+        let tests = format!("def test_pick():\n    assert pick(9)\n    {second}\n\n");
+        let found = finding(source, before, "    if flag and value >= 5:", &tests)?;
+        let text = found.to_string();
+        assert_eq!(class(&found), "weakly_exposed", "{before}");
+        assert!(text.contains("value == 5"), "{before}: {text}");
+        assert!(!text.contains("cannot bind"), "{before}: {text}");
+        assert!(
+            !text.contains("on the changed boundary"),
+            "{before}: {text}"
+        );
+    }
     // The same for a moved bound.
     let source = "def pick(value):\n    if value == 6:\n        return \"six\"\n    if value > 6:\n        value = 0\n        return \"big\"\n    return \"small\"\n";
     let found = finding(
