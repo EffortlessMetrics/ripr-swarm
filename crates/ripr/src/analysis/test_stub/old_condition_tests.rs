@@ -534,6 +534,22 @@ fn a_changed_constant_names_the_old_limit() -> Result<(), String> {
     assert_eq!(old("10", "v >= MAX", "MAX")?, was("v >= 10"));
     assert_eq!(old("limit()", "v >= MAX", "MAX")?, OldSide::Unknown);
     assert_eq!(old("10", "v >= MAX", "MIN")?, OldSide::Unknown);
+    // The function returns the constant too, or one made of it, so its old
+    // value decides more than the condition.
+    for (extra, result) in [("", "MAX"), ("const TWICE: i64 = MAX * 2;\n", "TWICE")] {
+        let capped = |max: &str| {
+            format!(
+                "const MAX: i64 = {max};\n{extra}pub fn owner(v: i64) -> i64 {{\n    if v >= MAX {{\n        return {result};\n    }}\n    v\n}}\n"
+            )
+        };
+        let side = side_in(
+            &diff("src/lib.rs", &capped("10"), &capped("11")),
+            Some(("MAX", "const MAX: i64 = 10;")),
+            &capped("11"),
+            "v >= MAX",
+        )?;
+        assert_eq!(side, OldSide::Unknown, "{result}");
+    }
     // The operator moved with the constant: `v > 10` is `v >= 11`.
     assert_eq!(old("10", "v > MAX", "MAX")?, OldSide::Unknown);
     assert_eq!(
@@ -544,6 +560,10 @@ fn a_changed_constant_names_the_old_limit() -> Result<(), String> {
     let imported = "pub fn owner(v: i64) -> bool {\n    v >= MAX\n}\n";
     let mut index = diff("src/lib.rs", &imported.replace(">=", ">"), imported);
     assert_eq!(side_in(&index, None, imported, "v >= MAX")?, was("v > MAX"));
+    let renamed = format!(
+        "use crate::limits::MAX as CAP;\n{}",
+        imported.replace("MAX", "CAP")
+    );
     // The changed line of that declaration does not name the constant.
     let root = std::env::temp_dir().join(format!("ripr-old-limit-{}", std::process::id()));
     let limits = root.join("src/limits.rs");
@@ -558,8 +578,17 @@ fn a_changed_constant_names_the_old_limit() -> Result<(), String> {
         diff: Some(&index),
     };
     let side = old_side(change, &seam(imported, "v >= MAX")?, imported);
+    let mut index = diff("src/lib.rs", &renamed.replace(">=", ">"), &renamed);
+    index.record("src/limits.rs".to_string(), [2]);
+    index.record_removed_lines("src/limits.rs".to_string(), [(2, "    10;".to_string())]);
+    let change = ConditionChange {
+        diff: Some(&index),
+        ..change
+    };
+    let alias = old_side(change, &seam(&renamed, "v >= CAP")?, &renamed);
     std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
     assert_eq!(side, OldSide::Unknown);
+    assert_eq!(alias, OldSide::Unknown);
     Ok(())
 }
 
@@ -780,7 +809,7 @@ fn an_input_that_another_operand_decides_or_reads_is_not_suggested() -> Result<(
             "",
         ),
         // It decides at the first value, and not at the next.
-        ("i64", "v > 20 && v != 20", "v > 20", "v > 10", "v = 11"),
+        ("i64", "v > 20 && v != 20", "v > 20", "v > 10", "v = 19"),
         // It leaves the value alone, or depends on an open input.
         ("i64", "v >= 11 && v > 5", "v >= 11", "v >= 10", "v = 10"),
         ("i64", "v >= 11 && a > v", "v >= 11", "v >= 10", "v = 10"),
@@ -796,5 +825,80 @@ fn an_input_that_another_operand_decides_or_reads_is_not_suggested() -> Result<(
             .as_deref(),
         Some("same_old_output")
     );
+    Ok(())
+}
+
+/// Each of these reads as impossible to tell apart, or as decided by the
+/// values tried, only when a type or a constant is taken for another.
+#[test]
+fn a_type_or_constant_out_of_sight_is_never_refused_as_the_same_condition() -> Result<(), String> {
+    let owner = |ty: &str, condition: &str| {
+        format!("pub fn owner(v: {ty}) -> bool {{\n    {condition}\n}}\n")
+    };
+    let undecided = [
+        // `Queue` may answer `is_empty` and `len` as it likes.
+        (
+            owner("&Queue", "v.is_empty()"),
+            "v.is_empty()",
+            "v.len() == 0",
+        ),
+        (
+            owner("&Queue", "v.len() < -1"),
+            "v.len() < -1",
+            "v.len() < 0",
+        ),
+        // Every value that differs is above `i128::MAX`.
+        (
+            owner("u128", "v > 170141183460469231731687303715884105727"),
+            "v > 170141183460469231731687303715884105727",
+            "false",
+        ),
+        (owner("i64", "v < v"), "v < v", "false"),
+        // Not the `CAP` that the function reads.
+        (
+            format!(
+                "use crate::limits::CAP;\nmod other {{\n    const CAP: u8 = u8::MAX;\n}}\n{}",
+                owner("u8", "v == CAP")
+            ),
+            "v == CAP",
+            "v >= CAP",
+        ),
+    ];
+    for (source, condition, was) in undecided {
+        let stub = stub(&source, condition, was)?;
+        assert!(
+            !stub.derived_inputs.contains(&"v = 99".to_string()),
+            "{condition}"
+        );
+    }
+    let same = [
+        (
+            owner("&str", "v.is_empty()"),
+            "v.is_empty()",
+            "v.len() == 0",
+        ),
+        (
+            owner("&'a [u8]", "v.len() < 1"),
+            "v.len() < 1",
+            "v.len() == 0",
+        ),
+        (
+            owner("&mut Vec<u8>", "v.iter().count() > 0"),
+            "v.iter().count() > 0",
+            "v.iter().count() != 0",
+        ),
+        (
+            format!("const CAP: u8 = u8::MAX;\n{}", owner("u8", "v == CAP")),
+            "v == CAP",
+            "v >= CAP",
+        ),
+    ];
+    for (source, condition, was) in same {
+        assert_eq!(
+            stub(&source, condition, was).err().as_deref(),
+            Some("same_condition"),
+            "{condition}"
+        );
+    }
     Ok(())
 }

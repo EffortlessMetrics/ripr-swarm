@@ -310,7 +310,8 @@ fn limited_journey_hidden_unique_route_is_not_rendered() {
         // #21814: the second spot's inputs depend on its old condition.
         was: std::iter::once(("fedcba9876543210".to_string(), "v < 9".to_string())).collect(),
     });
-    assert!(ambiguous.contains("--seam-id fedcba9876543210 --was 'v < 9'\n"));
+    let was = crate::agent::loop_commands::shell_arg("v < 9");
+    assert!(ambiguous.contains(&format!("--seam-id fedcba9876543210 --was {was}\n")));
     assert!(ambiguous.contains("--seam-id 0123456789abcdef\n"));
     assert!(ambiguous.contains("Choose a test-stub spot for finding:hidden-unique:"));
     assert!(ambiguous.contains("--seam-id 0123456789abcdef"));

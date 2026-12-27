@@ -28,7 +28,7 @@ use super::super::syntax::parse_clean_source_file;
 use super::length_inputs::{self, MAX_LENGTH, Side};
 use super::match_inputs::parse_integer;
 use super::{boundary_names_hold, is_integer_type, one_line};
-use ra_ap_syntax::ast::{self, HasArgList, HasGenericArgs, HasName};
+use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasGenericArgs};
 use ra_ap_syntax::{AstNode, TextSize};
 
 /// One way to tell the changed condition from the old one.
@@ -101,32 +101,90 @@ impl Old {
     }
 }
 
-/// `x.is_empty()` or its negation as a comparison of `x.len()` with zero. A
-/// file that defines either method may give them other meanings.
-fn length_of_empty(text: &str, source: &str) -> Option<ComparisonFact> {
+/// `x.is_empty()` or its negation as a comparison of `x.len()` with zero, for
+/// a parameter whose type is known to agree on the two.
+fn length_of_empty(
+    text: &str,
+    seam: &RepoSeam,
+    signature: &OwnerSignature,
+    source: &str,
+) -> Option<ComparisonFact> {
     let text = text.trim();
     let (text, op) = match text.strip_prefix('!') {
         Some(rest) => (rest, "!="),
         None => (text, "=="),
     };
-    let ast::Expr::MethodCallExpr(call) = parse_condition(text)? else {
+    let (receiver, method) = plain_call(&parse_condition(text)?)?;
+    let length = format!("{}.len()", receiver.syntax().text());
+    (method == "is_empty" && is_std_length(&length, seam, signature, source))
+        .then(|| single_comparison(&format!("{length} {op} 0")))
+        .flatten()
+}
+
+/// The receiver and the method of a call without arguments.
+fn plain_call(expr: &ast::Expr) -> Option<(ast::Expr, String)> {
+    let ast::Expr::MethodCallExpr(call) = expr else {
         return None;
     };
     let plain = call.generic_arg_list().is_none() && call.arg_list()?.args().next().is_none();
-    if !plain || call.name_ref()?.text() != "is_empty" {
-        return None;
+    plain.then(|| Some((call.receiver()?, call.name_ref()?.text().to_string())))?
+}
+
+/// Whether `text` is the length of a standard string or collection parameter,
+/// or of a standard view of one. Another type may give `len` any meaning.
+fn is_std_length(text: &str, seam: &RepoSeam, signature: &OwnerSignature, source: &str) -> bool {
+    const VIEWS: [&str; 8] = [
+        "as_bytes", "as_str", "bytes", "chars", "iter", "lines", "trim", "as_slice",
+    ];
+    const TYPES: [&str; 9] = [
+        "str",
+        "String",
+        "Vec",
+        "VecDeque",
+        "HashMap",
+        "BTreeMap",
+        "HashSet",
+        "BTreeSet",
+        "BinaryHeap",
+    ];
+    let Some((mut receiver, method)) = parse_condition(text).as_ref().and_then(plain_call) else {
+        return false;
+    };
+    if !matches!(method.as_str(), "len" | "count") {
+        return false;
     }
-    let own_meaning = parse_clean_source_file(source)?
-        .tree()
-        .syntax()
-        .descendants()
-        .filter_map(ast::Fn::cast)
-        .filter_map(|function| function.name())
-        .any(|name| name.text() == "is_empty" || name.text() == "len");
-    let receiver = call.receiver()?.syntax().text().to_string();
-    (!own_meaning)
-        .then(|| single_comparison(&format!("{receiver}.len() {op} 0")))
-        .flatten()
+    while let Some((inner, view)) = plain_call(&receiver) {
+        if !VIEWS.contains(&view.as_str()) {
+            return false;
+        }
+        receiver = inner;
+    }
+    let name = receiver.syntax().text().to_string();
+    signature
+        .params
+        .iter()
+        .filter(|param| param.name.as_deref() == Some(name.as_str()))
+        .any(|param| {
+            let ty = param.ty.trim().trim_start_matches('&').trim_start();
+            let ty = match ty.strip_prefix('\'') {
+                Some(rest) => rest.split_once(' ').map_or("", |(_, ty)| ty),
+                None => ty,
+            };
+            let ty = ty.trim_start().strip_prefix("mut ").unwrap_or(ty).trim();
+            let head = ty.split('<').next().unwrap_or(ty).trim();
+            let own_type = || {
+                parse_clean_source_file(source).is_none_or(|parse| {
+                    parse
+                        .tree()
+                        .syntax()
+                        .descendants()
+                        .filter_map(ast::Name::cast)
+                        .any(|declared| declared.text() == head)
+                })
+            };
+            ty.starts_with('[') || (TYPES.contains(&head) && !own_type())
+        })
+        && boundary_names_hold(source, seam.byte_offset(), &name, "0")
 }
 
 /// Whether `text` is one expression `--was` can hold: it parses on its own,
@@ -162,13 +220,17 @@ pub(super) fn compare(
     }
     let new = one_line(seam_condition(seam));
     let old = match Old::read(was) {
-        Old::Other => length_of_empty(was, source).map_or(Old::Other, Old::Compares),
+        Old::Other => {
+            length_of_empty(was, seam, signature, source).map_or(Old::Other, Old::Compares)
+        }
         old => old,
     };
     let Some(comparison) = single_comparison(seam.expression()) else {
         // The stub writes no value for a condition that is no comparison, but
         // it can still be another spelling of the old one.
-        if let (Some(empty), Old::Compares(before)) = (length_of_empty(&new, source), &old) {
+        if let (Some(empty), Old::Compares(before)) =
+            (length_of_empty(&new, seam, signature, source), &old)
+        {
             let (sides, before_sides) = sides(seam, signature, source, &empty, Some(before));
             let question = Question {
                 new: &new,
@@ -329,6 +391,8 @@ enum Operand {
         name: String,
         value: Option<i128>,
     },
+    /// The length of another standard string or collection, by its text.
+    Count(String),
     /// Anything else, by its text.
     Text(String),
 }
@@ -346,10 +410,7 @@ impl Operand {
         match self {
             Self::Param { range, .. } => *range,
             Self::Length { .. } => (0, MAX_LENGTH),
-            // The length of a collection, a slice or an iterator.
-            Self::Text(text) if text.ends_with(". len ( )") || text.ends_with(". count ( )") => {
-                (0, i128::MAX)
-            }
+            Self::Count(_) => (0, i128::MAX),
             _ => (i128::MIN, i128::MAX),
         }
     }
@@ -402,8 +463,9 @@ fn sides(
             },
             _ if named => Operand::Const {
                 name: text.to_string(),
-                value: type_bound(source, text),
+                value: type_bound(source, seam.byte_offset(), text),
             },
+            _ if is_std_length(text, seam, signature, source) => Operand::Count(squash(text)),
             _ => Operand::Text(squash(text)),
         }
     });
@@ -452,18 +514,36 @@ fn integers_near(seam: &RepoSeam, source: &str) -> Vec<i128> {
     numbers
 }
 
-/// The value of a constant this file declares as `u8::MAX` or another end of
-/// an integer type: there is no value past it to suggest.
-fn type_bound(source: &str, name: &str) -> Option<i128> {
+/// The value of a constant declared beside the function as `u8::MAX` or
+/// another end of an integer type: there is no value past it to suggest.
+fn type_bound(source: &str, offset: usize, name: &str) -> Option<i128> {
     let file = parse_clean_source_file(source)?.tree();
+    let offset = TextSize::try_from(offset).ok()?;
+    // Another item of that name, an import or a macro may be what is read.
     let mut named = file
         .syntax()
-        .descendants()
-        .filter_map(ast::Const::cast)
-        .filter(|item| item.name().is_some_and(|declared| declared.text() == name));
-    let (Some(item), None) = (named.next(), named.next()) else {
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| token.text() == name)
+        .filter_map(|token| token.parent())
+        .filter(|parent| !ast::NameRef::can_cast(parent.kind()) || in_use(parent));
+    let (Some(declared), None) = (named.next(), named.next()) else {
         return None;
     };
+    let item = declared.parent().and_then(ast::Const::cast)?;
+    let around = item.syntax().parent()?;
+    let owner = file
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|function| function.syntax().text_range().contains(offset))
+        .max_by_key(|function| function.syntax().text_range().start())?;
+    let module = owner.syntax().ancestors().skip(1).find(|node| {
+        ast::SourceFile::can_cast(node.kind()) || ast::ItemList::can_cast(node.kind())
+    })?;
+    if around != module || item.attrs().next().is_some() {
+        return None;
+    }
     let text = super::spaced_tokens(item.body()?.syntax());
     let (ty, end) = text.split_once(" :: ")?;
     let range = is_integer_type(ty).then(|| type_range(ty))?;
@@ -475,8 +555,14 @@ fn type_bound(source: &str, name: &str) -> Option<i128> {
     }
 }
 
+fn in_use(node: &ra_ap_syntax::SyntaxNode) -> bool {
+    node.ancestors()
+        .any(|parent| ast::Use::can_cast(parent.kind()))
+}
+
 /// The values of an integer type. `isize` and `usize` read as 64-bit, and the
-/// upper half of `u128` is out of reach, which only drops candidates.
+/// upper half of `u128` is out of reach, so finding
+/// no candidate proves nothing there.
 pub(super) fn type_range(ty: &str) -> (i128, i128) {
     match ty {
         "u8" => (0, u8::MAX.into()),
@@ -610,7 +696,7 @@ impl Question<'_> {
         let (low, high) = match &pair.left {
             // The type is out of sight, so only what lies between the two
             // limits is known to be a value of it.
-            Operand::Text(_) if pair.left.range().0 == i128::MIN => {
+            Operand::Text(_) => {
                 let old = old_limit.unwrap_or(limit);
                 (limit.min(old), limit.max(old))
             }
@@ -662,9 +748,22 @@ impl Question<'_> {
                 self.condition(format!("{} == {spelled}", pair.left_text)),
             )));
         }
+        // `u128` has values past the ones tried, and all of them read alike.
+        if points.is_empty()
+            && matches!(&pair.left, Operand::Param { range, .. } if *range == type_range("u128"))
+        {
+            let far = |op: Op| matches!(op, Op::Gt | Op::Ge | Op::Ne);
+            let old_far = match &self.old {
+                Truth::Always(value) => *value,
+                Truth::Compares { .. } => far(self.old_about(&pair.left)?.0),
+            };
+            if far(pair.op) != old_far {
+                return None;
+            }
+        }
         // So does a value past the limits, when it exists in that type.
         if points.is_empty()
-            && matches!(pair.left, Operand::Text(_))
+            && matches!(pair.left, Operand::Count(_) | Operand::Text(_))
             && [limit, old_limit.unwrap_or(limit)]
                 .into_iter()
                 .flat_map(|at| [at.checked_sub(1), at.checked_add(1)])
@@ -686,6 +785,10 @@ impl Question<'_> {
 
     /// `quantity OP other`, where `other` has no known value.
     fn against_operand(&self, pair: &Pair) -> Option<Vec<Option<Separation>>> {
+        // `v < v` has one input, not the two that follow.
+        if pair.left == pair.right {
+            return None;
+        }
         let old: Box<dyn Fn(i128, i128) -> bool> = match &self.old {
             Truth::Always(value) => {
                 let value = *value;

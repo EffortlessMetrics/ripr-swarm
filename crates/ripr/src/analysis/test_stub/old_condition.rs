@@ -88,9 +88,15 @@ fn read(change: ConditionChange<'_>, seam: &RepoSeam, source: &str) -> Option<Ol
     };
     let was = match change.constant {
         // Only the constant changed; the function reads as it did.
-        Some((name, declaration)) => edit
-            .without(None, None)
-            .then(|| with_old_constant(seam, name, declaration))??,
+        Some((name, declaration)) => {
+            // Read anywhere else, the constant changed more than the condition.
+            let elsewhere = edit.new.iter().any(|token| {
+                !target.text_range().contains_range(token.range)
+                    && identifiers(&token.text).any(|word| word == name)
+            });
+            (!elsewhere && edit.without(None, None))
+                .then(|| with_old_constant(seam, name, declaration))??
+        }
         None => match edit.replaced(&target, before.syntax()) {
             Some(was) => was,
             None => edit.added(&target)?.to_string(),
@@ -261,11 +267,22 @@ impl Constants<'_> {
             {
                 return false;
             }
-            queue.extend(
-                here.iter()
-                    .flat_map(|text| identifiers(text))
-                    .map(str::to_string),
-            );
+            // `use limits::CAP as MAX` reads what `CAP` stands for.
+            let aliases = self
+                .new
+                .imports(&name)
+                .filter(|text| text.contains(&format!(" as {name}")));
+            let read = here
+                .iter()
+                .chain(aliases)
+                .flat_map(|text| identifiers(text))
+                .map(str::to_string)
+                .collect::<Vec<_>>();
+            // Another constant made of the changed one changed with it.
+            if read.iter().any(|word| Some(word.as_str()) == reported) {
+                return false;
+            }
+            queue.extend(read);
             let constant = name.starts_with(|c: char| c.is_ascii_uppercase())
                 && !name.contains(|c: char| c.is_ascii_lowercase());
             if constant && here.is_empty() {

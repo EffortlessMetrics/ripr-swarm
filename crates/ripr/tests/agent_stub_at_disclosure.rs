@@ -526,7 +526,11 @@ fn check_and_its_stub_suggest_an_input_that_tells_old_from_new() -> Result<(), S
             returns("10 <= value"),
             returns("11 <= value"),
             "value = 10",
-            " --was '10 <= value'",
+            if cfg!(windows) {
+                " --was \"10 <= value\""
+            } else {
+                " --was '10 <= value'"
+            },
         ),
         (
             "operator",

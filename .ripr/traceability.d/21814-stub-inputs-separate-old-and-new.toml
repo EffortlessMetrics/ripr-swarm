@@ -6,6 +6,7 @@ code = [
   "crates/ripr/src/analysis/test_stub/old_condition.rs",
 ]
 tests = [
+  "crates/ripr/src/analysis/test_stub/old_condition_tests.rs::a_type_or_constant_out_of_sight_is_never_refused_as_the_same_condition",
   "crates/ripr/src/analysis/test_stub/old_condition_tests.rs::an_input_that_another_operand_decides_or_reads_is_not_suggested",
   "crates/ripr/src/analysis/test_stub/old_condition_tests.rs::a_written_input_separates_the_conditions_whenever_one_exists",
   "crates/ripr/src/analysis/test_stub/old_condition_tests.rs::a_moved_limit_or_added_guard_changes_the_suggested_input",

@@ -1921,7 +1921,7 @@ fn resolve_at(
         // would discard that answer and write a test for a different predicate.
         if resolution.outcome.is_ok()
             || (kind.is_some()
-                && seam_line == line
+                && (seam_line == line || contains_named_line(&candidate))
                 && resolution
                     .outcome
                     .as_ref()
