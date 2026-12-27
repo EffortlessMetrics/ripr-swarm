@@ -372,7 +372,7 @@ pub(super) fn pr_comments_summary(args: &[String]) -> Result<(), String> {
     if verdict.is_none()
         && !gate_mode.is_empty()
         && let Err(reason) =
-            crate::bounded_input::contained_report_file(&options.root, GATE_DECISION_JSON)
+            crate::atomic_file::contained_report_file(&options.root, GATE_DECISION_JSON)
     {
         eprintln!(
             "ripr: warning: {SUMMARY} did not read `{GATE_DECISION_JSON}`: {reason}. The comment carries no gate verdict; rerun `ripr gate evaluate` so it writes a regular file there."

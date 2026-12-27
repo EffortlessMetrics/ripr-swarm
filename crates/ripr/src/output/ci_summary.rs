@@ -253,7 +253,7 @@ impl ReportFiles {
 
     /// The contained regular file at `name`; a refused one is recorded.
     fn path(&self, name: &str) -> Option<PathBuf> {
-        crate::bounded_input::contained_report_file(&self.root, name).unwrap_or_else(|reason| {
+        crate::atomic_file::contained_report_file(&self.root, name).unwrap_or_else(|reason| {
             self.refused.borrow_mut().insert(name.to_string(), reason);
             None
         })
@@ -269,19 +269,17 @@ impl ReportFiles {
 
     /// The contained directory at `name`; a refused one is recorded.
     fn directory(&self, name: &str) -> Option<PathBuf> {
-        crate::bounded_input::contained_report_directory(&self.root, name).unwrap_or_else(
-            |reason| {
-                self.refused.borrow_mut().insert(name.to_string(), reason);
-                None
-            },
-        )
+        crate::atomic_file::contained_report_directory(&self.root, name).unwrap_or_else(|reason| {
+            self.refused.borrow_mut().insert(name.to_string(), reason);
+            None
+        })
     }
 
     /// Whether anything sits at `name`, readable or not. A refused link counts;
     /// a file seen only through a directory outside the root does not.
     fn occupied(&self, name: &str) -> bool {
         let leaf = self.root.join(name).symlink_metadata();
-        match crate::bounded_input::contained_report_file(&self.root, name) {
+        match crate::atomic_file::contained_report_file(&self.root, name) {
             Ok(_) => leaf.is_ok(),
             Err(reason) => {
                 self.refused.borrow_mut().insert(name.to_string(), reason);

@@ -780,16 +780,17 @@ fn ensure_creatable_parent(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Refuse a target whose parent directory resolves outside `root`: a
-/// committed `.github` or `.cursor` link would otherwise create the file at
-/// the link's destination (#17514). A link that stays inside the root keeps
-/// working, and a link at the file itself is left to each target's own rule.
+/// Refuse a target whose existing parent directory resolves outside `root`.
+/// The workflow and agent configuration directories are repository content: a
+/// link checked in there would make init write a workflow, or merge a server entry into an
+/// agent configuration, somewhere else. The target itself is not judged, since
+/// the write replaces a link at that name instead of following it.
 fn ensure_parent_inside_root(root: &Path, path: &Path) -> Result<(), String> {
     match path.parent() {
-        Some(parent) => {
-            crate::atomic_file::ensure_path_within_root(root, parent, "ripr init files")
+        Some(parent) if !parent.as_os_str().is_empty() && parent != root => {
+            crate::atomic_file::ensure_path_within_root(root, parent, "ripr init output")
         }
-        None => Ok(()),
+        _ => Ok(()),
     }
 }
 

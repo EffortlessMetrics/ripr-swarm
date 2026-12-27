@@ -55,7 +55,7 @@ impl GateVerdict {
     /// verdict.
     pub(crate) fn for_run(root: &Path, gate_mode: &str) -> Option<Self> {
         Self::from_mode(gate_mode).or_else(|| {
-            crate::bounded_input::contained_report_file(root, GATE_DECISION_JSON)
+            crate::atomic_file::contained_report_file(root, GATE_DECISION_JSON)
                 .ok()
                 .flatten()
                 .and_then(|path| crate::bounded_input::read_repository_file_bytes(path).ok())
