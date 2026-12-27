@@ -129,20 +129,24 @@ fn realign(changed: &ChangedFile, index: &RustIndex) -> Option<ChangedFile> {
         // its own function is written anew below: a helper pulled out above
         // `scaled` (#17366), a second `store` for another target, or a `store`
         // of another type or module. A test `tests::scaled` is no `V::scaled`.
-        let old_place = place(old_function);
-        let same_function = if place(function) == old_place {
-            let there = |other: &&FunctionFact| place(other) == old_place;
-            facts.functions.iter().filter(there).count()
-                <= old_functions.iter().flatten().filter(there).count()
-        } else {
-            owner(old_function) == owner(function)
-                && facts
+        let same_container = |other: &FunctionFact| {
+            owner(other) == owner(old_function)
+                && other.item.container == old_function.item.container
+        };
+        let namesake =
+            |other: &&FunctionFact| other.name == old_function.name && same_container(other);
+        let same_function = same_container(function)
+            && if function.name == old_function.name {
+                facts.functions.iter().filter(namesake).count()
+                    <= old_functions.iter().flatten().filter(namesake).count()
+            } else {
+                facts
                     .functions
                     .iter()
                     .all(|other| other.name != old_function.name)
-                && old_above >= old_function.start_line
-                && new_above >= function.start_line
-        };
+                    && old_above >= old_function.start_line
+                    && new_above >= function.start_line
+            };
         let count = old_function.end_line - first.old + 1;
         let Some(new_start) = (function.end_line + 1).checked_sub(count) else {
             continue;
@@ -198,20 +202,15 @@ fn realign(changed: &ChangedFile, index: &RustIndex) -> Option<ChangedFile> {
     (realigned.added_lines.len() == changed.added_lines.len()).then_some(realigned)
 }
 
-/// The file, modules, `impl` and name of a function, without the ordinal that
-/// tells same-named functions of one place apart.
-fn place(function: &FunctionFact) -> &str {
-    let id = function.id.0.as_str();
-    match id.rsplit_once('#') {
-        Some((place, ordinal)) if ordinal.bytes().all(|byte| byte.is_ascii_digit()) => place,
-        _ => id,
-    }
-}
-
-/// The part of [`place`] in front of the name.
+/// The file, modules and `impl` a function stands in: its id without the name
+/// and the ordinal that tells same-named functions apart.
 fn owner(function: &FunctionFact) -> &str {
-    let place = place(function);
-    place.strip_suffix(function.name.as_str()).unwrap_or(place)
+    let id = function.id.0.as_str();
+    let id = match id.rsplit_once('#') {
+        Some((id, ordinal)) if ordinal.bytes().all(|byte| byte.is_ascii_digit()) => id,
+        _ => id,
+    };
+    id.strip_suffix(function.name.as_str()).unwrap_or(id)
 }
 
 /// The diff of a CRLF file spells the carriage return that `str::lines`

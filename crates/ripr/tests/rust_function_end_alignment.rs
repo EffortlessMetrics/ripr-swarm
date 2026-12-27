@@ -450,6 +450,9 @@ fn a_function_emptied_below_a_namesake_elsewhere_is_still_reported() -> Result<(
             .replace("impl B {", "#[cfg(test)]\nmod tests {")
             .replace("    fn", "    #[test]\n    fn");
         assert_reports(&before, &format!("{types}{test}{empty}"), 12)?;
+        let of_trait = |text: &str| text.replace("impl ", "pub trait T");
+        let after = of_trait(&format!("{types}{other}{empty}"));
+        assert_reports(&of_trait(&before), &after, 10)?;
     }
     Ok(())
 }
