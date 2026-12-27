@@ -13,6 +13,8 @@ tests = [
   "crates/ripr/src/analysis/language/python/helper_inline_shape_tests.rs::a_value_computed_from_a_result_keeps_its_binding",
   "crates/ripr/src/analysis/language/python/helper_inline_shape_tests.rs::a_value_that_may_raise_in_a_with_block_keeps_its_place",
   "crates/ripr/src/analysis/language/python/helper_inline_shape_tests.rs::an_unrelated_class_or_comprehension_leaves_the_helper_readable",
+  "crates/ripr/src/analysis/language/python/helper_inline_shape_tests.rs::an_assert_that_computes_from_a_result_keeps_the_binding",
+  "crates/ripr/src/analysis/language/python/helper_inline_shape_tests.rs::what_surrounds_a_call_is_read_before_it_is_replaced",
 ]
 fixtures = [
   "fixtures/python_assertion_helper_saved_result_exposed",

@@ -7,8 +7,8 @@
 //! binds a name once (`out = total(size)`), asserts, or calls something as a
 //! statement.
 //!
-//! A name bound for the next assert or call alone is folded into it, so it
-//! reads `assert total(0) == False`; a name read more than once is kept as its
+//! A name bound to one call, which the next assert takes as it is, is folded
+//! into it, so it reads `assert total(0) == False`; a name read more than once is kept as its
 //! own statement, when the test does not spell it.
 //!
 //! An argument takes the place of its parameter only when that runs the same
@@ -38,9 +38,10 @@ pub(super) struct Helpers {
     by_scope: BTreeMap<HelperScope, Helper>,
     /// Names the module imports or defines as a class.
     fixed_roots: BTreeSet<String>,
-    /// Names some function declares `global`: a call may bind them again.
+    /// Names some function declares `global` or `nonlocal`: a call may bind
+    /// them again.
     global: BTreeSet<String>,
-    /// Names bound somewhere in the module.
+    /// Names bound in the module's own scope.
     assigned: BTreeSet<String>,
 }
 
@@ -62,7 +63,8 @@ pub(super) struct Place<'a> {
     pub(super) source: &'a str,
     /// Names the test binds.
     pub(super) bound: &'a BTreeSet<String>,
-    /// Whether a `with` or `try` around the call may handle what it raises.
+    /// Whether a `with`, `try` or decorator around the call may handle what it
+    /// raises.
     pub(super) guarded: bool,
 }
 
@@ -76,11 +78,13 @@ struct Parameter {
 enum Piece {
     Text(String),
     /// A parameter read; `first` when the helper runs nothing before it.
-    /// `message` when only a failed assert reads it.
+    /// `message` when only a failed assert reads it, and `direct` when an
+    /// assert or an assertion call takes it as it is.
     Parameter {
         index: usize,
         first: bool,
         message: bool,
+        direct: bool,
     },
     Local(String),
 }
@@ -89,6 +93,21 @@ pub(super) fn collect_helpers(source: &str, body: &[Stmt]) -> Helpers {
     let mut fixed_roots = BTreeSet::new();
     let mut candidates: Vec<(HelperScope, &ast::StmtFunctionDef)> = Vec::new();
     let mut classes: BTreeMap<&str, usize> = BTreeMap::new();
+    // Classes that decide how their attributes are found.
+    let mut finders: BTreeSet<&str> = BTreeSet::new();
+    for stmt in body {
+        if let Stmt::ClassDef(class) = stmt {
+            *classes.entry(class.name.as_str()).or_default() += 1;
+            let (start, end) = span(class);
+            let text = source.get(start..end).unwrap_or_default();
+            if ["__dict__", "__getattribute__", "vars("]
+                .iter()
+                .any(|finder| text.contains(finder))
+            {
+                finders.insert(class.name.as_str());
+            }
+        }
+    }
     for stmt in body {
         match stmt {
             Stmt::Import(import) => {
@@ -102,13 +121,15 @@ pub(super) fn collect_helpers(source: &str, body: &[Stmt]) -> Helpers {
             }
             Stmt::ClassDef(class) => {
                 fixed_roots.insert(class.name.to_string());
-                *classes.entry(class.name.as_str()).or_default() += 1;
-                // A class that decides how its attributes are found may give
-                // `self` another method.
-                let (start, end) = span(class);
-                let text = source.get(start..end).unwrap_or_default();
-                if text.contains("__dict__")
-                    || text.contains("__getattribute__")
+                // Such a class, here or as a base, may give `self` another
+                // method.
+                let inherits = class.bases.iter().any(|base| {
+                    any_expr(base, |part| {
+                        matches!(part, Expr::Name(name) if classes.contains_key(name.id.as_str()))
+                    })
+                });
+                if finders.contains(class.name.as_str())
+                    || (inherits && !finders.is_empty())
                     || !class.decorator_list.iter().all(is_pytest_mark)
                 {
                     continue;
@@ -159,7 +180,21 @@ pub(super) fn collect_helpers(source: &str, body: &[Stmt]) -> Helpers {
     let mut assigned = BTreeSet::new();
     if !by_scope.is_empty() {
         collect_global_declarations(body, &mut global);
-        assigned = super::names_bound_by(body).unwrap_or_default();
+        visit_statements(body, &mut |stmt| {
+            if let Stmt::Nonlocal(outer) = stmt {
+                global.extend(outer.names.iter().map(ToString::to_string));
+            }
+        });
+        assigned.extend(known);
+        for stmt in body {
+            if !matches!(
+                stmt,
+                Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_)
+            ) {
+                let names = super::names_bound_by(std::slice::from_ref(stmt));
+                assigned.extend(names.unwrap_or_default());
+            }
+        }
     }
     Helpers {
         by_scope,
@@ -179,6 +214,15 @@ fn is_pytest_mark(decorator: &Expr) -> bool {
         if matches!(&*mark.value, Expr::Attribute(marks)
             if marks.attr.as_str() == "mark"
                 && matches!(&*marks.value, Expr::Name(root) if root.id.as_str() == "pytest")))
+}
+
+/// A `pytest.mark` that does not expect the test to fail.
+pub(super) fn is_plain_mark(decorator: &Expr) -> bool {
+    is_pytest_mark(decorator)
+        && !any_expr(
+            decorator,
+            |inner| matches!(inner, Expr::Attribute(mark) if mark.attr.as_str() == "xfail"),
+        )
 }
 
 fn is_docstring(stmt: &Stmt) -> bool {
@@ -528,13 +572,13 @@ impl Reader<'_> {
                 let id = name.id.as_str();
                 if let Some(index) = self.parameter(id) {
                     let first = runs_first(expr, at.0);
-                    let message = false;
                     uses.push((
                         at,
                         Piece::Parameter {
                             index,
                             first,
-                            message,
+                            message: false,
+                            direct: takes_directly(expr, at),
                         },
                     ));
                 } else if self.locals.contains(id) {
@@ -598,8 +642,9 @@ impl Reader<'_> {
 
     /// Whether `name` is read once in the helper, by the statement at `next`
     /// and before anything else that statement runs: then its value can stand
-    /// in its place. Only one that asserts or runs takes a value in: a chain of
-    /// bindings stays spelled out, as its reader knows it.
+    /// in its place. The statement must assert on the value as it is:
+    /// `assert str(out)[0] == want` can hide a change of `out`, and is read as
+    /// such only with the binding kept.
     fn folds(&self, name: &str, reads: &[Read], next: usize) -> bool {
         let mentions = |read: &Read| {
             read.pieces
@@ -609,10 +654,11 @@ impl Reader<'_> {
         };
         reads.iter().map(mentions).sum::<usize>() == 1
             && reads.get(next).is_some_and(|next| {
-                next.binds.is_none()
+                next.asserts
                     && any_expr(next.expr, |inner| {
                         matches!(inner, Expr::Name(local) if local.id.as_str() == name)
                             && runs_first(next.expr, span(inner).0)
+                            && takes_directly(next.expr, span(inner))
                     })
             })
     }
@@ -625,15 +671,43 @@ fn folded(pieces: Vec<Piece>, name: &str, value: &[Piece]) -> Vec<Piece> {
     for piece in pieces {
         match piece {
             Piece::Local(local) if local == name => placed.extend(value.iter().cloned()),
-            Piece::Parameter { index, message, .. } => placed.push(Piece::Parameter {
+            Piece::Parameter {
+                index,
+                message,
+                direct,
+                ..
+            } => placed.push(Piece::Parameter {
                 index,
                 first: false,
                 message,
+                direct,
             }),
             other => placed.push(other),
         }
     }
     placed
+}
+
+/// Whether an assert on `expr`, or `expr` as an assertion call, takes the name
+/// at `at` as it is: whole, negated, compared once or as an argument.
+fn takes_directly(expr: &Expr, at: (usize, usize)) -> bool {
+    let is = |part: &Expr| matches!(part, Expr::Name(_)) && span(part) == at;
+    match expr {
+        Expr::UnaryOp(unary) => matches!(unary.op, ast::UnaryOp::Not) && is(&unary.operand),
+        Expr::Compare(compare) => match compare.comparators.as_slice() {
+            [other] => is(&compare.left) || is(other),
+            _ => false,
+        },
+        Expr::Call(call) => {
+            let callee = match &*call.func {
+                Expr::Name(name) => name.id.as_str(),
+                Expr::Attribute(attribute) => attribute.attr.as_str(),
+                _ => return false,
+            };
+            callee.starts_with("assert") && call.args.iter().any(is)
+        }
+        _ => is(expr),
+    }
 }
 
 /// Whether evaluating `expr` always reaches the name at byte `at`, with
@@ -689,24 +763,40 @@ enum Argument {
     Once(String),
     /// Exactly once, before anything the helper runs.
     First(String),
+    /// Like `First`, and only where an assert takes it as it is: what a call
+    /// gives may be the changed value, and a helper that computes from it can
+    /// hide the change.
+    Result(String),
+}
+
+/// One read of a parameter, as `Piece::Parameter` tells it.
+struct Use {
+    first: bool,
+    message: bool,
+    direct: bool,
 }
 
 impl Argument {
     fn text(&self) -> &str {
         match self {
-            Self::Literal(text) | Self::Steady(text) | Self::Once(text) | Self::First(text) => text,
+            Self::Literal(text)
+            | Self::Steady(text)
+            | Self::Once(text)
+            | Self::First(text)
+            | Self::Result(text) => text,
         }
     }
 
-    /// Whether it can stand at `uses`: for each read of its parameter, whether
-    /// the helper runs nothing before it, and whether a failed assert alone
-    /// reads it.
-    fn fits(&self, uses: &[(bool, bool)]) -> bool {
+    /// Whether it can stand at `uses`, the reads of its parameter.
+    fn fits(&self, uses: &[Use]) -> bool {
         match self {
             Self::Literal(_) => true,
-            Self::Steady(_) => uses.iter().any(|(_, message)| !message),
-            Self::Once(_) => matches!(uses, [(_, false)]),
-            Self::First(_) => matches!(uses, [(true, false)]),
+            Self::Steady(_) => uses.iter().any(|read| !read.message),
+            Self::Once(_) => matches!(uses, [read] if !read.message),
+            Self::First(_) => matches!(uses, [read] if read.first && !read.message),
+            Self::Result(_) => {
+                matches!(uses, [read] if read.first && read.direct && !read.message)
+            }
         }
     }
 }
@@ -741,15 +831,20 @@ impl Helpers {
             return None;
         }
         let arguments = self.arguments(helper, call, place)?;
-        let mut uses: Vec<Vec<(bool, bool)>> = vec![Vec::new(); arguments.len()];
+        let mut uses: Vec<Vec<Use>> = arguments.iter().map(|_| Vec::new()).collect();
         for piece in helper.statements.iter().flatten() {
             if let Piece::Parameter {
                 index,
                 first,
                 message,
+                direct,
             } = piece
             {
-                uses.get_mut(*index)?.push((*first, *message));
+                uses.get_mut(*index)?.push(Use {
+                    first: *first,
+                    message: *message,
+                    direct: *direct,
+                });
             }
         }
         if !arguments
@@ -828,7 +923,7 @@ impl Helpers {
         // reads may not have.
         let running = given
             .iter()
-            .filter(|argument| matches!(argument, Some(Argument::First(_))))
+            .filter(|argument| matches!(argument, Some(Argument::First(_) | Argument::Result(_))))
             .count();
         if running > 1 {
             return None;
@@ -874,8 +969,10 @@ impl Helpers {
             _ => false,
         };
         let mut runs = false;
+        let mut calls = false;
         let unread = any_expr(expr, |inner| {
             runs |= changes(inner);
+            calls |= matches!(inner, Expr::Call(call) if !self.is_capitalized(&call.func, place));
             !matches!(
                 inner,
                 Expr::Name(_)
@@ -893,7 +990,9 @@ impl Helpers {
         if unread || matches!(expr, Expr::UnaryOp(_)) {
             return None;
         }
-        Some(if runs {
+        Some(if calls {
+            Argument::Result(text)
+        } else if runs {
             Argument::First(text)
         } else if matches!(expr, Expr::Name(_) | Expr::Attribute(_)) {
             Argument::Steady(text)

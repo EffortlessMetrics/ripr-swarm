@@ -447,3 +447,91 @@ fn an_unrelated_class_or_comprehension_leaves_the_helper_readable() -> Result<()
         ),
     ])
 }
+
+/// The assert, or the binding, computes from the result: as written, with the
+/// binding kept, it does not show a change of the result.
+#[test]
+fn an_assert_that_computes_from_a_result_keeps_the_binding() -> Result<(), String> {
+    let test = "def test_total():\n    verify(0, 1)\n";
+    for read in [
+        "str(out)[0]",
+        "[out, 3][1]",
+        "{5: 6}[out]",
+        "(5 if out else 6)",
+        "out // 100",
+        "out.size",
+        "len(out)",
+    ] {
+        let source = module(
+            &format!("def verify(size, want):\n    out = total(size)\n    assert {read} == want\n"),
+            test,
+        );
+        assert_eq!(
+            body_after(&source)?,
+            format!("out = total(0); assert {read} == 1"),
+            "{source}"
+        );
+    }
+    check(&[
+        (
+            "def verify(got, want):\n    out = got.bit_length()\n    assert out == want\n",
+            "def test_total():\n    verify(total(0), 10)\n",
+            "verify(total(0), 10)",
+        ),
+        (
+            "def verify(got, want):\n    total(1)\n    assert got == want\n",
+            "def test_total():\n    verify(total(0), 10)\n",
+            "verify(total(0), 10)",
+        ),
+        (
+            "def verify(got, size):\n    assert got == total(size)\n",
+            "def test_total():\n    verify(total(0), 10)\n",
+            "assert total(0) == total(10)",
+        ),
+        (
+            "def verify(size):\n    out = total(size)\n    assert not out\n",
+            "def test_total():\n    verify(0)\n",
+            "assert not total(0)",
+        ),
+    ])
+}
+
+/// What a base class, another function or a marker does around a call.
+#[test]
+fn what_surrounds_a_call_is_read_before_it_is_replaced() -> Result<(), String> {
+    let method = "    def verify(self, size):\n        assert total(size)\n\n    def test_total(self):\n        self.verify(0)\n";
+    for finder in [
+        "    def __getattribute__(self, name):\n        return noop\n",
+        "    def setup_method(self):\n        self.__dict__.update(MORE)\n",
+        "    def setup_method(self):\n        vars(self).update(MORE)\n",
+    ] {
+        let source = module(
+            &format!("class Base:\n{finder}\n"),
+            &format!("class TestTotal(Base):\n{method}"),
+        );
+        assert_eq!(body_after(&source)?, "self.verify(0)", "{source}");
+    }
+    let helper = "def verify(size, extra):\n    assert total(size) == False\n    assert extra\n";
+    check(&[
+        (
+            &format!("{helper}\n\ndef test_other():\n    key = 1\n    assert key\n"),
+            "def test_total():\n    with raises(NameError):\n        verify(0, key)\n",
+            "with raises(NameError):|verify(0, key)",
+        ),
+        (
+            &format!("KEY = 1\n\n\n{helper}"),
+            "def test_total():\n    with self.subTest():\n        verify(0, KEY)\n",
+            "with self.subTest():|assert total(0) == False; assert KEY",
+        ),
+        (
+            helper,
+            "@pytest.mark.xfail(raises=ValueError)\ndef test_total():\n    verify(0, Item(-1))\n",
+            "verify(0, Item(-1))",
+        ),
+        (
+            "def verify(step, size):\n    step()\n    assert total(size)\n",
+            "def test_total():\n    size = 0\n    def step():\n        nonlocal size\n        size = 1\n    verify(step, size)\n",
+            "size = 0|def step():|nonlocal size|size = 1|verify(step, size)",
+        ),
+    ])
+}

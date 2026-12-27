@@ -3111,40 +3111,41 @@ spellings run the same code. All of these must hold; otherwise the call reads as
 before:
 
 - the helper is an undecorated, synchronous `def` of the module, or a method of
-  the test's class called on the test's own `self`, with no `*args` or `**kwargs` and only
-  literal defaults. Its class is the only one of its name and has no decorator
-  but `pytest.mark`, and does not spell `__dict__` or `__getattribute__`; a base
-  class in another file that replaces its methods is not seen. The file
-  defines the name once, and mentions it otherwise only in direct calls,
-  comments and docstrings;
+  the test's class called on the test's own `self`, with no `*args` or
+  `**kwargs` and only literal defaults. Its class is the only one of its name
+  and has no decorator but `pytest.mark`, and neither it nor a base of this file
+  spells `__dict__`, `__getattribute__` or `vars(`; a base class in another file
+  that replaces its methods is not seen. The file defines the name once, and
+  mentions it otherwise only in direct calls, comments and docstrings;
 - the helper's body, after an optional docstring, only binds plain names, each
   once and none a parameter, asserts, or calls something as a statement, with at
   least one assertion or call of another helper. It holds no `lambda`,
   comprehension, f-string, walrus, `await` or `yield`; an assert message that is
-  not a plain name or literal is left out. A name bound to one plain
-  call and read once, first, by the assert or call that follows is replaced by
-  that call (`assert total(0) == False`). A computed value, such as
-  `total(size) // 10`, is not: it can hide a change of the result. Another name stays its own statement, for one
+  not a plain name or literal is left out. A name bound to one plain call is
+  replaced by that call (`assert total(0) == False`) when the next statement
+  alone reads it, once and first, and asserts on it as it is: whole, after
+  `not`, in one comparison or as an argument of an assertion. A computed value
+  or assert, such as `total(size) // 10` or `str(out)[0]`, keeps the binding: it
+  can hide a change of the result. Another name stays its own statement, for one
   call per test, only when neither the test spells that name nor a helper of the
   file reads it from the module;
 - the file does not use `globals(`, `exec(`, `eval(`, a star import or
-  `__getattr__`, or a `setattr` whose target name is not a
-  string;
+  `__getattr__`, or a `setattr` whose target name is not a string;
 - the call is a whole statement of a `test*` function or method, nested blocks
   included. A call of several lines is alone on them but for a comment. The test
-  holds no `match` and
-  binds no name that the helper reads from the module;
+  holds no `match` and binds no name that the helper reads from the module;
 - each argument stands where it means the same. A literal can stand anywhere.
   Any other argument can raise, so the helper must read its parameter, and not
-  only in an assert message: a plain
-  name (that no function declares `global`) or a capitalized attribute of an
-  imported or module-level class or module (`Color.RED`) any number of times; a
-  list, tuple, dict, set or new object of such a capitalized class once; any
-  other call or attribute, or a dict with `**`, at most one per call, once and
-  before the helper runs anything. Inside a `with` or `try` block, which may
-  handle the error, that last rule also holds for every call and attribute, a
-  name bound nowhere in the file, and a dict key or set element that is not a
-  literal.
+  only in an assert message: a plain name (that no function declares `global` or
+  `nonlocal`) or a capitalized attribute of an imported or module-level class or
+  module (`Color.RED`), taken not to change, any number of times; a list, tuple,
+  dict, set or new object of such a capitalized class once; any other call or
+  attribute, or a dict with `**`, at most one per call, once and before the
+  helper runs anything. The result of a call must also be asserted on as it is.
+  Inside a `with` or `try` block, or under a decorator other than a plain
+  `pytest.mark`, which may handle the error, that last rule also holds for every
+  call and attribute, a name bound neither in the test nor in the module, and a
+  dict key or set element that is not a literal.
 
 A helper that calls nothing but builtins and assertions, such as
 `assert obj.writes == want`, takes literal arguments only: `helper_assertions`

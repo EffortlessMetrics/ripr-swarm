@@ -231,7 +231,8 @@ fn inline_test(
             bound: &bound,
             guarded: guarded
                 .iter()
-                .any(|(from, to)| *from <= start && end <= *to),
+                .any(|(from, to)| *from <= start && end <= *to)
+                || !decorators.iter().all(helpers::is_plain_mark),
         };
         let Some(mut text) = helpers.statements(helper, call, &place) else {
             return;
