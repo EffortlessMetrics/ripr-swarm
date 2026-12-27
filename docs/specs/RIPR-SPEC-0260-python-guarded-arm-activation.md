@@ -467,8 +467,8 @@ under an alias is read through the alias.
 
 Any other caller is not read and leaves the reading in place, as before this
 rule: a caller that replaces or transforms its input (`return to_int("y")`,
-`to_int(s.lower())`), one with its own guard, one in another module (ungraded
-reach), or one reached through further hops. Its test's input says nothing
+`to_int(s.lower())`), one with its own guard, or one reached through further
+hops. Its test's input says nothing
 certain about the owner's input, and refusing the reading for it credited
 changed arms no observed input enters (review of #19443). The cost is advice
 that can ask for an input such a caller test already supplies, a missed
@@ -488,6 +488,17 @@ rows alone place no input on the boundary, it is read again with the pure
 forwarder tests added: a forwarded call on the boundary (`check(10)` for a
 changed `x > 10` in `big`, where `check(x)` returns `big(x)`) withdraws the
 reading, and a forwarded call off the boundary leaves it in place.
+
+A pure forwarder may also stand in another project file (#21491): `from core
+import big` and `def check(x): return big(x)`. Its whole body, a docstring
+aside, hands every parameter on under the owner's parameter names, the import
+is the only binding of the name in that file, and each function is the one
+definition of its name in its file. The test must import the forwarder by
+`from` and bind that name nowhere else. Its call is not read when its own body
+or decorators patch or store into a module, or when a fixture or setup hook
+read around it does; a stand-in that an imported helper or a base class
+installs is not seen, as for a forwarder in the owner's file. A caller in another module that does
+more than forward stays ungraded reach.
 
 ## Literal match alternative edits (#15691)
 
