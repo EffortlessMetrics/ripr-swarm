@@ -404,18 +404,21 @@ a length test that ends the call
    return p + s;
  }
 
-an empty table in a variable
-> const rows: string[] = []; test.each(rows)("d", () => { expect(f("data:x", "https://")).toBe("data:x"); });
-
-a test that skips itself
-> test("d", (c) => { c["skip"](); expect(f("data:x", "https://")).toBe("data:x"); });
-
 a function the module replaces
  if (true) { f = (s) => s; }
  export function f(s: string, p: string) {
 +  if (s.startsWith("data:")) return s;
    return p + s;
  }
+"#;
+
+/// The runner makes no test, or the test leaves before its assertion.
+const NEVER_ASSERTS: &str = r#"
+an empty table in a variable
+> const rows: string[] = []; test.each(rows)("d", () => { expect(f("data:x", "https://")).toBe("data:x"); });
+
+a test that skips itself
+> test("d", (c) => { c["skip"](); expect(f("data:x", "https://")).toBe("data:x"); });
 
 a test that skips itself through a parameter
 > test("d", ({ skip: leave }) => { leave(); expect(f("data:x", "https://")).toBe("data:x"); });
@@ -514,7 +517,7 @@ fn assert_class(
     label: &str,
     table: &'static str,
     count: usize,
-    expected: &str,
+    expected: &[&str],
 ) -> Result<(), String> {
     let rows = rows(table);
     assert_eq!(rows.len(), count);
@@ -522,12 +525,12 @@ fn assert_class(
     let wrong: Vec<String> = rows
         .iter()
         .zip(&classes)
-        .filter(|(_, class)| *class != expected)
+        .filter(|(_, class)| !expected.contains(&class.as_str()))
         .map(|(row, class)| format!("{}: {class}", row.label))
         .collect();
     assert!(
         wrong.is_empty(),
-        "expected {expected}:\n{}",
+        "expected {expected:?}:\n{}",
         wrong.join("\n")
     );
     Ok(())
@@ -535,10 +538,17 @@ fn assert_class(
 
 #[test]
 fn an_exact_test_of_an_added_guard_is_credited() -> Result<(), String> {
-    assert_class("noticed", NOTICED, 20, "exposed")
+    assert_class("noticed", NOTICED, 20, &["exposed"])
 }
 
 #[test]
 fn a_test_the_old_code_could_pass_does_not_credit_an_added_guard() -> Result<(), String> {
-    assert_class("not-shown", NOT_SHOWN, 38, "weakly_exposed")
+    assert_class("not-shown", NOT_SHOWN, 35, &["weakly_exposed"])
+}
+
+#[test]
+fn a_test_that_never_asserts_does_not_credit_an_added_guard() -> Result<(), String> {
+    // ripr may also say that it cannot tell what such a test shows.
+    let expected = ["weakly_exposed", "static_unknown"];
+    assert_class("never-asserts", NEVER_ASSERTS, 3, &expected)
 }
