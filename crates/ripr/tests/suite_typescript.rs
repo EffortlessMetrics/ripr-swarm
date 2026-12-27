@@ -24,6 +24,8 @@ mod javascript_strict_value_witnesses;
 mod typescript_added_alternative;
 #[path = "typescript_added_fallback.rs"]
 mod typescript_added_fallback;
+#[path = "typescript_added_guard.rs"]
+mod typescript_added_guard;
 #[path = "typescript_added_term_early_exit.rs"]
 mod typescript_added_term_early_exit;
 #[path = "typescript_alias_scan_nesting_budget.rs"]

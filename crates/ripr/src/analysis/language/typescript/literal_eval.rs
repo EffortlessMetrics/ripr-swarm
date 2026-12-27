@@ -32,7 +32,7 @@ use super::*;
 use oxc_ast::ast::{BinaryOperator, LogicalOperator, UnaryOperator};
 
 #[derive(Clone, Debug, PartialEq)]
-enum Val {
+pub(super) enum Val {
     Num(f64),
     Str(String),
     Bool(bool),
@@ -46,7 +46,7 @@ fn is_array(value: &Val) -> bool {
     matches!(value, Val::Arr(_))
 }
 
-type Env = Vec<(String, Val)>;
+pub(super) type Env = Vec<(String, Val)>;
 
 /// `Some(true)` when the old and new `return` expressions evaluate to the
 /// same value for the literal `arguments` bound to `params` AND are not
@@ -838,7 +838,7 @@ fn parse_expression<'a>(
 
 const MAX_DEPTH: usize = 32;
 
-fn evaluate(expression: &Expression<'_>, env: &Env, depth: usize) -> Option<Val> {
+pub(super) fn evaluate(expression: &Expression<'_>, env: &Env, depth: usize) -> Option<Val> {
     if depth > MAX_DEPTH {
         return None;
     }
