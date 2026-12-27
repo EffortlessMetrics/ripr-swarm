@@ -3,9 +3,14 @@
 //! declaration that calls it (`export const g = (n) => f(n) + 1`), callers of
 //! callers included.
 
-use std::borrow::Cow;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
+
+use super::super::super::related_tests::{
+    ImporterAliasMap, caller_text_memoized, importer_alias_map,
+};
 
 use super::{
     Path, PathBuf, TsAliasMap, TypeScriptOwner, first_word, identifier_offsets,
@@ -53,14 +58,20 @@ struct Gain {
 /// One source text and what this reader asks of it, each worked out once.
 struct Text<'a> {
     raw: &'a str,
-    loads: Vec<Load<'a>>,
+    known: Rc<TextFacts>,
+}
+
+/// What a text says whichever function is asked about. One run keeps it: a
+/// large diff asks every file again for each function it changes.
+pub(crate) struct TextFacts {
+    loads: Vec<Load>,
     code: OnceCell<String>,
     words: OnceCell<HashSet<String>>,
 }
 
 /// A line that names a path or a package.
-struct Load<'a> {
-    stems: BTreeSet<Cow<'a, str>>,
+struct Load {
+    stems: BTreeSet<String>,
     /// The local names of the default export or the whole module, `default`
     /// where it has none.
     whole: Vec<String>,
@@ -70,7 +81,7 @@ struct Load<'a> {
     passes_as: Option<String>,
 }
 
-impl Load<'_> {
+impl Load {
     fn is_of(&self, stems: &[String]) -> bool {
         stems.iter().any(|stem| self.stems.contains(stem.as_str()))
     }
@@ -78,6 +89,20 @@ impl Load<'_> {
 
 impl<'a> Text<'a> {
     fn new(path: &Path, raw: &'a str, packages: &LocalPackages<'_>) -> Self {
+        let mut hasher = DefaultHasher::new();
+        raw.hash(&mut hasher);
+        let key = (packages.digest(), path.to_path_buf(), hasher.finish());
+        let known = caller_text_memoized(&key, || {
+            Rc::new(TextFacts {
+                loads: Self::read_loads(path, raw, packages),
+                code: OnceCell::new(),
+                words: OnceCell::new(),
+            })
+        });
+        Self { raw, known }
+    }
+
+    fn read_loads(path: &Path, raw: &str, packages: &LocalPackages<'_>) -> Vec<Load> {
         let mut loads = Vec::new();
         // Where the statement of the line may have begun: `import h, {`.
         let mut open: Option<&str> = None;
@@ -91,7 +116,7 @@ impl<'a> Text<'a> {
                 open = Some(start);
             }
             let mut stems = loaded_stems(line);
-            stems.extend(packages.loaded_by(path, line).map(Cow::Owned));
+            stems.extend(packages.loaded_by(path, line));
             if !stems.is_empty() {
                 let head = if binds || start.starts_with('}') || above.ends_with('=') {
                     open
@@ -102,31 +127,27 @@ impl<'a> Text<'a> {
             }
             above = line.trim_end();
         }
-        Self {
-            raw,
-            loads,
-            code: OnceCell::new(),
-            words: OnceCell::new(),
-        }
+        loads
     }
 
     fn code(&self) -> &str {
-        self.code
+        self.known
+            .code
             .get_or_init(|| ts_mask_literals_and_comments(self.raw))
     }
 
     /// The identifiers of the code, and the words that are a whole string:
     /// `m["f"]`.
     fn words(&self) -> &HashSet<String> {
-        self.words.get_or_init(|| {
+        self.known.words.get_or_init(|| {
             let code = identifiers(self.code()).map(String::from);
             code.chain(quoted_words(self.raw).map(String::from))
                 .collect()
         })
     }
 
-    fn loads_of<'t>(&'t self, stems: &'t [String]) -> impl Iterator<Item = &'t Load<'a>> {
-        self.loads.iter().filter(|load| load.is_of(stems))
+    fn loads_of<'t>(&'t self, stems: &'t [String]) -> impl Iterator<Item = &'t Load> {
+        self.known.loads.iter().filter(|load| load.is_of(stems))
     }
 
     /// The local names under which it uses the default export, or the whole
@@ -137,7 +158,7 @@ impl<'a> Text<'a> {
             .loads_of(stems)
             .flat_map(|load| load.whole.iter().cloned())
             .collect();
-        if self.words().contains("default") {
+        if !identifier_offsets(self.code(), "default").is_empty() {
             names.push("default".to_string());
             names.extend(renamed(self.code(), "default"));
         }
@@ -146,7 +167,7 @@ impl<'a> Text<'a> {
 }
 
 /// `head` is the first line of the statement, when it binds or exports.
-fn read_load<'a>(stems: BTreeSet<Cow<'a, str>>, head: Option<&str>) -> Load<'a> {
+fn read_load(stems: BTreeSet<String>, head: Option<&str>) -> Load {
     let mut load = Load {
         stems,
         whole: Vec::new(),
@@ -207,7 +228,7 @@ impl<'a> HandedOn<'a> {
         loaders.sort_unstable_by_key(|(path, _)| *path);
         let mut takers: HashMap<&str, Vec<usize>> = HashMap::new();
         for (at, (_, text)) in loaders.iter().enumerate() {
-            for stem in text.loads.iter().flat_map(|load| &load.stems) {
+            for stem in text.known.loads.iter().flat_map(|load| &load.stems) {
                 takers.entry(stem).or_default().push(at);
             }
         }
@@ -268,6 +289,8 @@ impl<'a> HandedOn<'a> {
                 }
                 file.unread |= unread;
                 if !gain.names.is_empty() {
+                    let passed = whole.iter().filter(|name| is_passed_on(text.code(), name));
+                    taken.extend(passed.cloned());
                     taken.extend(
                         text.loads_of(&stems)
                             .filter_map(|load| load.passes_as.clone()),
@@ -305,10 +328,11 @@ impl<'a> HandedOn<'a> {
     pub(super) fn given_to(&self, path: &Path, text: &str) -> Given {
         let text = Text::new(path, text, &self.packages);
         let loaded: BTreeSet<usize> = text
+            .known
             .loads
             .iter()
             .flat_map(|load| &load.stems)
-            .filter_map(|stem| self.by_stem.get(stem.as_ref()))
+            .filter_map(|stem| self.by_stem.get(stem))
             .flatten()
             .copied()
             .collect();
@@ -424,6 +448,21 @@ impl HandedFile {
     }
 }
 
+/// The name of a whole module stands on its own somewhere past its import:
+/// `export { math }`, `run(math)`.
+fn is_passed_on(code: &str, module: &str) -> bool {
+    identifier_offsets(code, module).into_iter().any(|at| {
+        let before = code.get(..at).unwrap_or_default().trim_end();
+        let after = code.get(at + module.len()..).unwrap_or_default();
+        let after = after.trim_start();
+        let binds = ["import", " as", "const", "let", "var", "typeof", "."];
+        (before.ends_with("...") || !binds.iter().any(|word| before.ends_with(word)))
+            && !["from ", ".", "?.", "["]
+                .iter()
+                .any(|next| after.starts_with(next))
+    })
+}
+
 /// Every use of `name` in the code is the key of an object: `{ f: 1 }`.
 fn is_only_a_key(text: &Text<'_>, name: &str) -> bool {
     let code = text.code();
@@ -502,18 +541,17 @@ fn declaration_around(code: &str, at: usize) -> Around {
     let mut by_default = false;
     loop {
         let Some(word) = first_word(words) else {
-            return if by_default || !head.starts_with("export") {
-                if by_default {
-                    Around::Declared {
-                        names: Vec::new(),
-                        by_default,
-                    }
-                } else {
-                    Around::Unnamed
-                }
-            } else {
-                // `export { f }`, `export * from`.
+            if by_default {
+                return Around::Declared {
+                    names: Vec::new(),
+                    by_default,
+                };
+            }
+            // `export { f }`, `export * from`.
+            return if head.starts_with("export") {
                 Around::Nothing
+            } else {
+                Around::Unnamed
             };
         };
         let rest = words.trim_start().get(word.len()..).unwrap_or_default();
@@ -635,14 +673,21 @@ fn quoted_words(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
+/// The aliases that apply, and the name they are asked for.
+type KnownName = (Option<(u64, u64)>, String);
+
 /// The packages of this workspace, and the path aliases of its configuration.
 struct LocalPackages<'a> {
     alias_map: Option<&'a TsAliasMap>,
     /// Most files load the same few packages.
-    known: RefCell<HashMap<String, Option<String>>>,
+    known: RefCell<HashMap<KnownName, Option<String>>>,
 }
 
 impl LocalPackages<'_> {
+    fn digest(&self) -> Option<(u64, u64)> {
+        self.alias_map.map(TsAliasMap::cache_digest)
+    }
+
     /// The files and directories of this workspace that `line` of `file`
     /// loads by the name of a package or an alias.
     fn loaded_by(&self, file: &Path, line: &str) -> impl Iterator<Item = String> {
@@ -662,30 +707,38 @@ impl LocalPackages<'_> {
     }
 
     fn resolve(&self, alias_map: &TsAliasMap, file: &Path, name: &str) -> Option<String> {
-        if name.starts_with('#') && !alias_map.paths_key_matches(name) {
+        // The nearest configuration that has aliases decides them.
+        let nearest = importer_alias_map(alias_map, alias_map.root(), file);
+        let aliases = match &nearest {
+            ImporterAliasMap::Root => Some(alias_map),
+            ImporterAliasMap::Nested(nested) => Some(nested.as_ref()),
+            ImporterAliasMap::NestedUnavailable(_) => None,
+        };
+        if name.starts_with('#') && !aliases.is_some_and(|map| map.paths_key_matches(name)) {
             // The package of the importer decides.
             let target = alias_map.resolve_subpath_import(file, name);
             return Some(target.map_or("/".to_string(), |target| normalized_path(&target)));
         }
-        if let Some(known) = self.known.borrow().get(name) {
+        let key = (aliases.map(TsAliasMap::cache_digest), name.to_string());
+        if let Some(known) = self.known.borrow().get(&key) {
             return known.clone();
         }
-        let target = alias_map.resolve(name).map(|file| normalized_path(&file));
+        let target = aliases
+            .and_then(|map| map.resolve(name))
+            .map(|file| normalized_path(&file));
         // A package whose entry is a build may hand on any of its files.
         let target = target.or_else(|| {
             let directory = alias_map.workspace_package_dir_for(name)?;
             Some(format!("{}/", normalized_path(directory)))
         });
-        self.known
-            .borrow_mut()
-            .insert(name.to_string(), target.clone());
+        self.known.borrow_mut().insert(key, target.clone());
         target
     }
 }
 
 /// The last part of every path that `text` quotes, with and without what
-/// follows each dot. A type import runs nothing.
-fn loaded_stems(text: &str) -> BTreeSet<Cow<'_, str>> {
+/// follows each dot. A bare word is no path. A type import runs nothing.
+fn loaded_stems(text: &str) -> BTreeSet<String> {
     let mut stems = BTreeSet::new();
     for line in text.lines() {
         let trimmed = line.trim_start();
@@ -696,20 +749,23 @@ fn loaded_stems(text: &str) -> BTreeSet<Cow<'_, str>> {
             continue;
         }
         let mut start = None;
+        let mut in_path = false;
         for (at, found) in line.match_indices(['\'', '"', '`', '/']) {
             if let Some(part) = start.and_then(|start| line.get(start..at))
                 && found.starts_with(QUOTES)
                 && !part.is_empty()
+                && (in_path || part.starts_with('.'))
             {
-                stems.insert(Cow::Borrowed(part));
+                stems.insert(part.to_string());
                 stems.extend(
                     part.match_indices('.')
                         .filter_map(|(dot, _)| part.get(..dot))
                         .filter(|stem| !stem.is_empty())
-                        .map(Cow::Borrowed),
+                        .map(String::from),
                 );
             }
             start = Some(at + 1);
+            in_path = found == "/";
         }
     }
     stems

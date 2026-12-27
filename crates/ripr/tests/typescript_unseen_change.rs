@@ -549,6 +549,39 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
             )],
         ),
         (
+            "a module of callers exported under its import name",
+            &FACTOR,
+            "import { f } from \"./m\";\nimport { math } from \"./api\";\n",
+            "it(\"b\", () => { expect(math.g(3)).toBe(7); });\n",
+            vec![
+                (
+                    "src/g.ts",
+                    "import { f } from \"./m\";\nexport function g(n: number) { return f(n) + 1; }\n",
+                ),
+                (
+                    "src/api.ts",
+                    "import * as math from \"./g\";\nexport { math };\n",
+                ),
+            ],
+        ),
+        (
+            "an alias of the nearest configuration",
+            &FACTOR,
+            "import { f } from \"./m\";\nimport { g } from \"@lib\";\n",
+            "it(\"b\", () => { expect(g(3)).toBe(7); });\n",
+            vec![
+                (
+                    "src/tsconfig.json",
+                    "{\"compilerOptions\":{\"paths\":{\"@lib\":[\"./inner/index.ts\"]}}}",
+                ),
+                ("src/inner/index.ts", "export * from \"./g\";\n"),
+                (
+                    "src/inner/g.ts",
+                    "import { f } from \"../m\";\nexport function g(n: number) { return f(n) + 1; }\n",
+                ),
+            ],
+        ),
+        (
             "a class that is handed the module",
             &FACTOR,
             "import { f } from \"./m\";\nimport h, {\n  other,\n} from \"./g\";\n",
@@ -712,6 +745,24 @@ fn a_caller_no_test_runs_is_no_reason_to_keep_credit() -> Result<(), String> {
                 (
                     "src/r.test.ts",
                     "import { expect, it } from \"vitest\";\nimport { other } from \"./m\";\n// unlike 'f', this one is constant\nit(\"r\", () => { const s = { f: 1 }; expect(s).toEqual({ f: other }); });\n",
+                ),
+            ],
+        ),
+        (
+            "a string that spells the name of the caller's file",
+            "",
+            vec![
+                (
+                    "src/user.ts",
+                    "import { f } from \"./m\";\nexport function save(n: number) { return f(n); }\n",
+                ),
+                (
+                    "src/db.ts",
+                    "export const db = { save: (role: string) => role };\n",
+                ),
+                (
+                    "src/r.test.ts",
+                    "import { expect, it } from \"vitest\";\nimport { db } from \"./db\";\nit(\"r\", () => { const role = \"user\"; expect(db.save(role)).toBe(\"user\"); });\n",
                 ),
             ],
         ),

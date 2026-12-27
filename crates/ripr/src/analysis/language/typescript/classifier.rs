@@ -16,6 +16,7 @@ use super::*;
 use changed_constant::{
     TsChangedConstant, array_argument_pins_length, typescript_changed_constant,
 };
+pub(super) use owner_mentions::CallerText;
 
 mod nullish_param_guard;
 

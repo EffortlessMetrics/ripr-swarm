@@ -14,6 +14,7 @@ use super::{
 };
 
 mod callers;
+pub(in super::super) use callers::TextFacts as CallerText;
 
 /// Calls that take the owner as a title and run nothing with it.
 const TITLE_CALLS: [&str; 3] = ["describe", "suite", "context"];
