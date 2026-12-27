@@ -17278,14 +17278,13 @@ pub(crate) fn ts_unexercised_default_discriminator(
     let body = masked_owner_body(source)?;
     // An earlier guard (`if (options.max === undefined) return 0;`) can take
     // the omitted case before it reaches the fallback.
-    let leaves_earlier = ts_mask_literals_and_comments(source)
-        .lines()
-        .take(line.saturating_sub(owner.source_start_line()))
-        .any(|line| {
-            ["return", "throw"]
-                .iter()
-                .any(|exit| !identifier_offsets(line, exit).is_empty())
-        });
+    let masked = ts_mask_literals_and_comments(source);
+    let line_index = line.saturating_sub(owner.source_start_line());
+    let leaves_earlier = masked.lines().take(line_index).any(|line| {
+        ["return", "throw"]
+            .iter()
+            .any(|exit| !identifier_offsets(line, exit).is_empty())
+    });
     // A bare use can hand the object to an alias that writes the property.
     let escapes = identifier_offsets(&body, &change.subject)
         .into_iter()
@@ -17295,6 +17294,8 @@ pub(crate) fn ts_unexercised_default_discriminator(
         });
     if escapes
         || leaves_earlier
+        // An enclosing condition can keep the omitted case from the fallback.
+        || !super::omitted_default_flow::is_owner_body_statement(&masked, line_index)
         || change.input("{}") != ChainInput::Differs
         || !ts_nullish_operand_unreached(change, owner, candidates, alias_map, workspace_root)
     {

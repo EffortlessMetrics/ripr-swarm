@@ -509,6 +509,55 @@ fn changed_default_names_nothing_behind_an_earlier_exit() -> Result<(), String> 
     Ok(())
 }
 
+// CodeRabbit on 89530ed3e2: a call that omits the option skips the condition
+// that holds the changed fallback.
+#[test]
+fn changed_default_names_nothing_inside_a_condition() -> Result<(), String> {
+    let head = "export function slugify(text: string, options: Opts = {}): string {";
+    let arrow = "export const slugify = (text: string, options: Opts = {}): string => {";
+    let guard = "if (options.lowercase !== undefined)";
+    let tail = "  return text;\n}\n";
+    for (label, open, close, named) in [
+        ("cond-block", format!("{head} {guard} {{"), "}", 0),
+        ("cond-arrow", format!("{arrow} {guard} {{"), "}", 0),
+        ("cond-braceless", format!("{head} {guard}"), "", 0),
+        (
+            "cond-else",
+            format!("{head} if (!options.lowercase) text; else"),
+            "",
+            0,
+        ),
+        ("cond-loop", format!("{head} for (const c of text)"), "", 0),
+        (
+            "cond-case",
+            format!("{head} switch (options.lowercase) {{ case true:"),
+            "}",
+            0,
+        ),
+        (
+            "cond-callback",
+            format!("{head} const f = () => {{"),
+            "};",
+            0,
+        ),
+        ("own-statement", head.to_string(), "", 1),
+        ("own-arrow", arrow.to_string(), "", 1),
+        (
+            "own-after-block",
+            format!("{head} {guard} {{ log(); }}"),
+            "",
+            1,
+        ),
+        ("own-after-call", format!("{head} log(text)"), "", 1),
+    ] {
+        let owner = format!("{open}\n{SLUG_LINE}\n{close}\n{tail}");
+        let body = "expect(slugify(\"a\", { lowercase: true })).toBe(\"a\");";
+        let finding = slug_finding(label, &owner, SLUG_LINE, body)?;
+        assert_eq!(omission_facts(&finding).len(), named, "{label}");
+    }
+    Ok(())
+}
+
 #[test]
 fn changed_default_reader_is_closed() {
     let params = vec!["options".to_string()];

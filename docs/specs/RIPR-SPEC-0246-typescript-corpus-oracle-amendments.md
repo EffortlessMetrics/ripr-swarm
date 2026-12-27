@@ -358,7 +358,10 @@ that escapes or can be mutated, a property inherited from Object.prototype,
 or equal old and new literal values with different spellings cannot establish
 this guidance. Neither can an owner with a `return` or `throw` above the changed
 line, such as `if (options.max === undefined) return 0;`: that exit can take
-the omitted case before it reaches the fallback.
+the omitted case before it reaches the fallback. The changed line must also be
+a statement of the owner's own body: inside a condition, loop, `switch` or
+callback, such as `if (options.max !== undefined) { return options.max ?? 20; }`,
+the omitted case may never run it.
 
 **Rule 6. A `catch` arm no related test can reach needs a throwing call.**
 (Added 2026-10-22, #9437.) When the changed line is located exactly in the
