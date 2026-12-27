@@ -2,9 +2,9 @@
 //!
 //! `*.test-d.ts` / `*.spec-d.ts` must be classified as tests so an edit there
 //! does not emit a false `no_static_path` finding. Exact stem suffixes only:
-//! a production name like `foo.test-data.ts` stays a production owner. The same
-//! holds for a type-test directory (`test-d/`) and for an `errors.ts` that
-//! `check-dts` reads (`// THROWS`).
+//! a production name like `foo.test-data.ts` stays a production owner. An edit
+//! below a type-test directory (`test-d/`) or in an `errors.ts` that
+//! `check-dts` reads (`// THROWS`) emits none either, unless a file imports it.
 //!
 //! Inline temp repo; no fixture goldens. A build without `lang-typescript`
 //! cannot observe this adapter path.
