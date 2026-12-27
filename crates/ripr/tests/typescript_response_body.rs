@@ -305,6 +305,7 @@ fn a_body_read_through_an_index_file_keeps_the_reading() -> Result<(), String> {
         "const api = await import('../src/index.js');",
         "import * as api from 'demo';",
         "import * as api from '@app';",
+        "import * as api from '@/';",
         "import * as\n  api from '../src/index';",
     ] {
         let (class, missing) = reading_beside(

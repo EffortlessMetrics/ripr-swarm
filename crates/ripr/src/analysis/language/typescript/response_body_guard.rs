@@ -510,7 +510,9 @@ fn takes_the_whole_module(source: &str, module: &ExportingModule) -> bool {
         let specifier = rest[open + 1..].split(quote).next().unwrap_or_default();
         // `#api`, `$lib` or `@app`: a configured alias, which can be any
         // module. No published package has such a name without a slash.
-        if specifier.starts_with(['#', '$', '@', '~']) && !specifier.contains('/') {
+        if specifier.starts_with(['#', '$', '@', '~'])
+            && !specifier.trim_end_matches('/').contains('/')
+        {
             return true;
         }
         // `@acme/api` or one of its subpaths, whose files only the package's

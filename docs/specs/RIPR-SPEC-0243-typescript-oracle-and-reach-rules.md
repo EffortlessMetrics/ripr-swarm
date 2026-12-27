@@ -4345,8 +4345,8 @@ body. All of this must be read:
 1. the changed line is in the first argument of `new Response(body, init)` or
    `Response.json(body, init)`, returned by the owner itself, and nothing else
    in the owner differs. Other owners in the file may change too, as long as
-   every edit in the file replaces a line of code in place; an added or a
-   removed line, and an edited comment or blank line, keep the reading;
+   every edit in the file replaces a line in place; an added or a removed line,
+   and a comment or blank line edited on its own, keep the reading;
 2. `init` is absent or an object literal without a spread or a computed key,
    and its `status` is absent or a number from 200 to 599 other than 204, 205
    and 304, which refuse a body;
