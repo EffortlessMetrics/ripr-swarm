@@ -75,6 +75,8 @@ fn without_skipped_tests(source: &str) -> Cow<'_, str> {
                 .iter()
                 .any(|word| before.ends_with(word))
                 || after.starts_with('=') && !after.starts_with("==")
+                // `import { xit } from "./helpers"`: `it` is imported as a rule.
+                || call == runner && !after.starts_with('(')
         });
         if is_its_own {
             continue;
@@ -235,7 +237,8 @@ pub(super) fn another_test_may_run_owner(
 }
 
 /// Whether the test `body`, from its `it(` on, calls nothing but `owner` and
-/// assertions, and hands no value to a name from outside it.
+/// assertions, and does nothing with what `owner` returns: it drops the value,
+/// gives it to a name that is read nowhere, or asks for it in an `if`.
 pub(super) fn calls_only_the_owner(body: &str, owner: &str) -> bool {
     let code = ts_mask_keeping_byte_offsets(body);
     // A tagged template is a call, and so is `new Check`.
@@ -248,7 +251,34 @@ pub(super) fn calls_only_the_owner(body: &str, owner: &str) -> bool {
                 .iter()
                 .any(|keyword| statement.trim_start().starts_with(keyword))
     });
+    let is_dropped = |at: usize| {
+        let (Some(before), Some(after)) = (code.get(..at), code.get(at + owner.len()..)) else {
+            return false;
+        };
+        let before = before.trim_end();
+        let before = before.strip_suffix("await").unwrap_or(before).trim_end();
+        if !after.starts_with('(') {
+            return false;
+        }
+        if let Some(condition) = before.strip_suffix('(') {
+            // `if (f(3) !== 6) {`
+            return callers::last_word(condition.trim_end()) == "if"
+                && after_brackets(after)
+                    .is_some_and(|rest| rest.trim_start().starts_with(['=', '!', '<', '>', ')']));
+        }
+        if let Some(target) = before.strip_suffix('=') {
+            let name = callers::last_word(target.trim_end());
+            return !name.is_empty() && identifier_offsets(&code, name).len() == 1;
+        }
+        ends_its_expression(after)
+            && (before.ends_with(['{', '}', ';'])
+                || before.ends_with(')')
+                    && code
+                        .get(before.len()..at)
+                        .is_some_and(|gap| gap.contains('\n')))
+    };
     !assigns_outside
+        && identifier_offsets(&code, owner).into_iter().all(is_dropped)
         && code.match_indices('(').skip(1).all(|(at, _)| {
             let before = code.get(..at).unwrap_or_default().trim_end();
             let word = callers::last_word(before);
@@ -259,8 +289,8 @@ pub(super) fn calls_only_the_owner(body: &str, owner: &str) -> bool {
                     receiver.ends_with(')')
                         || matches!(callers::last_word(receiver), "to" | "be" | "not" | "assert")
                 }
-                None if word.is_empty() => !before.ends_with(['>', ')', ']']),
-                None => word == owner || matches!(word, "async" | "if" | "expect"),
+                None if word.is_empty() => !before.ends_with(['>', ')', ']', '!']),
+                None => word == owner || matches!(word, "async" | "function" | "if" | "expect"),
             }
         })
 }

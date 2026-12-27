@@ -657,6 +657,22 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
             ],
         ),
         (
+            "a word for skipping that a helper gives",
+            &FACTOR,
+            "import { f } from \"./m\";\n",
+            "",
+            vec![
+                (
+                    "src/g.ts",
+                    "import { f } from \"./m\";\nexport function g(n: number) { return f(n) + 1; }\n",
+                ),
+                (
+                    "src/g.test.ts",
+                    "import { expect } from \"vitest\";\nimport { xit } from \"./helpers\";\nimport { g } from \"./g\";\nxit(\"b\", () => { expect(g(3)).toBe(7); });\n",
+                ),
+            ],
+        ),
+        (
             "a test beside a skipped one",
             &FACTOR,
             "import { f } from \"./m\";\n",
@@ -1368,13 +1384,22 @@ fn an_assertion_that_always_passes_is_no_reason_to_keep_credit() -> Result<(), S
             "exposed",
         ),
         ("last = f(3);\n  expect(1).toBe(1);", "exposed"),
+        (
+            "const label = f(3);\n  expect(1).toBe(1);",
+            "weakly_exposed",
+        ),
+        ("f(3).then(check);\n  expect(1).toBe(1);", "exposed"),
+        ("assert.isAbove(f(3), 5);\n  expect(1).toBe(1);", "exposed"),
+        ("check!(f(3));\n  expect(1).toBe(1);", "exposed"),
     ] {
         let rest = format!(
             "let last = 0;\nit(\"b\", () => {{\n  {body}\n}});\nafterEach(() => {{ check(last); }});\n"
         );
-        let found = class(&rest)?;
-        if found != expected {
-            return Err(format!("{body}: {found}"));
+        for rest in [rest.replace("() => {\n", "function () {\n"), rest] {
+            let found = class(&rest)?;
+            if found != expected {
+                return Err(format!("{rest}: {found}"));
+            }
         }
     }
     Ok(())
