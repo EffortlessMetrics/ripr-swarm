@@ -12014,13 +12014,16 @@ fn classify_resolved_owner_once(
         )
         .with_unseen_write(old_line_text, line_text, owner)
     } else {
-        super::push_argument_guard::PushArgumentFacts::default().with_single_value(
-            &probe_shape.family,
-            old_line_text,
-            line_text,
-            owner,
-        )
-    };
+        super::push_argument_guard::PushArgumentFacts::default()
+    }
+    .with_single_value(
+        &probe_shape.family,
+        line,
+        old_line_text,
+        line_text,
+        owner,
+        workspace_root,
+    );
     let push_raw_eligible =
         ts_push_raw_eligible(related_candidates, &push_facts, &probe_shape.family);
     let (strongest_strength, strongest_kind) = strongest_family_matching_oracle(

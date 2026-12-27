@@ -1305,18 +1305,26 @@ call keeps its plain truthiness reading, `smoke_only` / smoke.
   failure message. A boolean projection (`t.true(x > 0)`, rule 9b), a
   comparison (`t.true(x === 1)`), values joined by `&&`, `||`, `??` or `?:`, a
   spread argument, and tape's `t.true`, which is an alias of `t.ok`, keep
-  the reading they had. Such a check is withheld from a changed assignment on
-  the way to the outcome, and from a changed `return` whose old and new
-  expression give the tested literal input the same value
+  the reading they had. Such a check is withheld from a changed assignment or
+  side effect on the way to the outcome (`expect(spy.calledOnce).to.be.true`
+  passes for every argument of the changed call). On a changed `return` it is
+  credited only when the old and new expression certainly give the tested
+  literal input different values and one of them is the checked one: the
+  return is the owner's first statement, or the result of a one-line arrow, and
+  the test observes the whole result of the call, directly or through a local.
+  An earlier `return`, a value the evaluator does not know or a member of the
+  result leaves the check withheld, as before #21212
   (`one_value_check.rs`). Pinned by
   `crates/ripr/tests/typescript_single_value_check.rs`.
 - A value written to an argument (#21457): the changed side-effect line is one
   call of `set`, `add`, `push` or `unshift` on a parameter, with arguments that
-  run no code on both sides. The test makes that argument as a plain `Map`,
+  run no code and read the same members on both sides (`u.address.city` can throw
+  where `u.address?.city` did not, and then every check sees it). The test makes that argument as a plain `Map`,
   `Set` or array from literals and hands it only to the owner, and the owner
   otherwise only adds to it, each time as a statement of its own. The new value
   then stays in the container, so these exact checks are withheld: one that
-  names neither the container, the owner nor a local built from them; its
+  names neither the container, the owner, another import from the owner's
+  module (it may call the owner) nor a local built from them; its
   `.size` or `.length` when the change adds as many values under the same key;
   one `get` or `has` call with a literal key that a `set` writes neither before
   nor after the change; and, for `push`, an element inside the literal the test

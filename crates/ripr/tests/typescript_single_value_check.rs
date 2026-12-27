@@ -28,7 +28,7 @@ fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String>
     std::fs::write(&path, contents).map_err(|error| format!("write {}: {error}", path.display()))
 }
 
-/// The class of the finding on the statement `new` of `seen`, which was `old`
+/// The class of the finding on the last line `new` of `seen`, which was `old`
 /// before, beside a test that runs `check` under `imports`.
 fn class_after(old: &str, new: &str, imports: &str, check: &str) -> Result<String, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -53,11 +53,14 @@ fn class_after(old: &str, new: &str, imports: &str, check: &str) -> Result<Strin
             "{imports}\nimport {{ seen }} from '../src/seen';\n\ntest('sees it', (t: any) => {{\n  {check}\n}});\n"
         ),
     )?;
+    let line = 1 + new.lines().count();
     write_file(
         root,
         "change.diff",
         &format!(
-            "diff --git a/src/seen.ts b/src/seen.ts\n--- a/src/seen.ts\n+++ b/src/seen.ts\n@@ -1,3 +1,3 @@\n export function seen(value: any) {{\n-  {old}\n+  {new}\n }}\n"
+            "diff --git a/src/seen.ts b/src/seen.ts\n--- a/src/seen.ts\n+++ b/src/seen.ts\n@@ -{line} +{line} @@\n-  {}\n+  {}\n",
+            old.lines().last().unwrap_or_default().trim(),
+            new.lines().last().unwrap_or_default().trim(),
         ),
     )?;
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
@@ -81,7 +84,7 @@ fn class_after(old: &str, new: &str, imports: &str, check: &str) -> Result<Strin
         .and_then(|findings| {
             findings
                 .iter()
-                .find(|finding| finding["probe"]["line"].as_u64() == Some(2))
+                .find(|finding| finding["probe"]["line"].as_u64() == Some(line as u64))
         })
         .and_then(|finding| {
             let class = finding["classification"].as_str()?;
@@ -218,5 +221,83 @@ fn a_check_for_one_value_says_little_about_other_lines() -> Result<(), String> {
         Ok(())
     } else {
         Err(wrong.join("\n"))
+    }
+}
+
+/// The old and the new code both pass these, or ripr cannot tell (#21501).
+#[test]
+fn a_check_for_one_value_is_no_witness_without_a_known_difference() -> Result<(), String> {
+    const SPY: &str =
+        "import { assert, expect } from 'chai';\nimport { test } from 'mocha';\nimport sinon from 'sinon';";
+    let mut wrong = Vec::new();
+    for (old, new, imports, check) in [
+        (
+            "value('old');",
+            "value('NEW');",
+            SPY,
+            "const spy = sinon.spy(); seen(spy); expect(spy.calledOnce).to.be.true;",
+        ),
+        (
+            "value.save(1);",
+            "value.save(2);",
+            SPY,
+            "const repo = { save: sinon.stub() }; seen(repo); assert.isTrue(repo.save.called);",
+        ),
+        (
+            "value.set('a', 1);",
+            "value.set('a', 2);",
+            CHAI,
+            "const m = new Map(); seen(m); expect(m.has('a')).to.be.true;",
+        ),
+        (
+            "value.on.set('a', 1);",
+            "value.on.set('a', 2);",
+            VITEST,
+            "const m = { on: new Map() }; seen(m); expect(m.on.get('b')).toBeUndefined();",
+        ),
+        (
+            "if (value === '') return null;\n  return value.toLowerCase();",
+            "if (value === '') return null;\n  return value.toUpperCase();",
+            CHAI,
+            "assert.isNull(seen(''));",
+        ),
+        (
+            "if (value === '') return null;\n  return value.toLowerCase();",
+            "if (value === '') return null;\n  return value.toUpperCase();",
+            VITEST,
+            "expect(seen('')).toBeNull();",
+        ),
+        (
+            "return value?.a.b ?? null;",
+            "return value?.a?.b ?? null;",
+            VITEST,
+            "expect(seen(null)).toBeNull();",
+        ),
+    ] {
+        let class = class_after(old, new, imports, check)?;
+        if class != "weakly_exposed" {
+            wrong.push(format!("`{new}` beside `{check}` reads {class}"));
+        }
+    }
+    if wrong.is_empty() {
+        Ok(())
+    } else {
+        Err(wrong.join("\n"))
+    }
+}
+
+/// A result held in a local first is the same check.
+#[test]
+fn a_check_for_one_value_reads_a_local_result() -> Result<(), String> {
+    let class = class_after(
+        "return 0;",
+        "return null;",
+        VITEST,
+        "const result = seen(1); expect(result).toBeNull();",
+    )?;
+    if class == "exposed" {
+        Ok(())
+    } else {
+        Err(format!("reads {class}"))
     }
 }
