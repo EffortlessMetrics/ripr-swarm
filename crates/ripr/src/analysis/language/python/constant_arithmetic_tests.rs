@@ -146,6 +146,43 @@ fn a_helper_read_into_its_tests_hides_no_input() -> Result<(), String> {
 }
 
 #[test]
+fn a_helper_another_test_file_may_call_keeps_the_credit() -> Result<(), String> {
+    let first = "from src.lib import months\n\n\ndef verify(days, want):\n    assert months(days) == want\n\n\ndef test_months():\n    verify(31, 1)\n";
+    let new_source = MONTHS.replace("30.5", "30.4");
+    let owners = extract_owners(Path::new("src/lib.py"), &new_source);
+    let rows = [
+        ("from tests.test_lib import verify", ExposureClass::Exposed),
+        ("from .test_lib import verify", ExposureClass::Exposed),
+        ("from tests import test_lib", ExposureClass::Exposed),
+        ("import tests.test_lib as lib", ExposureClass::Exposed),
+        ("from test_lib import verify", ExposureClass::Exposed),
+        ("from tests.util import verify", ExposureClass::Exposed),
+        (
+            "from shared.checks import verify",
+            ExposureClass::WeaklyExposed,
+        ),
+        ("import json", ExposureClass::WeaklyExposed),
+    ];
+    for (import, want) in rows {
+        let second = format!("{import}\n\n\ndef test_other():\n    verify(137, 5)\n");
+        let mut tests = extract_tests(Path::new("tests/test_lib.py"), first);
+        tests.extend(extract_tests(Path::new("tests/test_more.py"), &second));
+        let finding = classify_change_with_source(
+            Path::new("src/lib.py"),
+            2,
+            "    return round(days / 30.4)",
+            Some("    return round(days / 30.5)"),
+            &owners,
+            &tests,
+            Some(&new_source),
+        )
+        .ok_or("the change should classify")?;
+        assert_eq!(finding.class, want, "{import}");
+    }
+    Ok(())
+}
+
+#[test]
 fn an_assigned_value_both_versions_compute_alike_is_not_exposed() -> Result<(), String> {
     let finding = classify_edit(
         "def months(days):\n    n = round(days / 30.5)\n    return n\n",

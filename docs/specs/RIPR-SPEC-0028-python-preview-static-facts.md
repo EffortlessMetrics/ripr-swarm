@@ -3314,10 +3314,12 @@ by one when the boundary and removed-term rules look for what observes a call: a
 strong assertion beside a bare `total(0)` or `assertIsNotNone(total(0))` observes
 its own call only.
 
-Some rules need every input the tests pass, and stand down when code outside the
-test functions names the changed function (#16973). A helper whose every call
-was replaced is not such code: its calls are read in the tests (#22204). A
-helper that some code of the file still calls, or that nothing called, is.
+The arithmetic rule needs every input the tests pass, and stands down when code
+outside the test functions names the changed function (#16973). A helper whose
+every call was replaced is not such code: its calls are read in the tests
+(#22204). It still is when some code of the file calls it, when nothing in the
+file did, or when another test file may call it: that file imports this one, a
+bare sibling module, or a module of a `test*` folder this one is in.
 
 A helper in another file (#9419), a helper with control flow, and a helper that
 returns a value (related through #15350) are not inlined.

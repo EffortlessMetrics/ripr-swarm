@@ -244,49 +244,59 @@ pub(super) fn collect_helpers(source: &str, body: &[Stmt]) -> Helpers {
 
 /// Which of `helpers`, the called helpers of the file as written, the file with
 /// its calls replaced spells in the `def` alone. A call in the body of such a
-/// helper does not count: nothing runs it.
+/// helper does not count: nothing in the file runs it.
 pub(super) fn no_longer_called(
     helpers: &Helpers,
     inlined: &str,
     body: &[Stmt],
 ) -> BTreeSet<String> {
-    let mentions = Mentions::read(inlined, body, &helpers.by_scope);
-    let mut bodies: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-    let mut function = |stmt: &Stmt| {
-        if let Stmt::FunctionDef(function) = stmt
-            && let Some(first) = function.body.first()
-        {
-            let whole = span(function);
-            bodies.insert(function.name.to_string(), (span(first).0, whole.1));
-        }
-    };
+    // Every function of the file or of a class of it, in source order.
+    let mut bodies: Vec<((usize, usize), &str)> = Vec::new();
     for stmt in body {
-        match stmt {
-            Stmt::ClassDef(class) => class.body.iter().for_each(&mut function),
-            _ => function(stmt),
+        let functions = match stmt {
+            Stmt::ClassDef(class) => class.body.as_slice(),
+            _ => std::slice::from_ref(stmt),
+        };
+        for function in functions {
+            if let Stmt::FunctionDef(function) = function
+                && let Some(first) = function.body.first()
+            {
+                bodies.push(((span(first).0, span(function).1), function.name.as_str()));
+            }
         }
     }
+    let within = |at: usize| {
+        let after = bodies.partition_point(|((start, _), _)| *start <= at);
+        let ((_, end), name) = bodies.get(after.checked_sub(1)?)?;
+        (at < *end).then_some(*name)
+    };
+    // The functions that spell each helper, once per mention; `None` is code
+    // outside them, which the helper's own `def` line is.
+    let mentions = Mentions::read(inlined, body, &helpers.by_scope);
+    let mut callers: BTreeMap<&str, Vec<Option<&str>>> = mentions
+        .0
+        .iter()
+        .filter(|(name, _)| helpers.called.contains(*name))
+        .map(|(name, places)| {
+            let callers = places.iter().map(|at| within(*at)).collect();
+            (name.as_str(), callers)
+        })
+        .collect();
     let mut unused: BTreeSet<String> = BTreeSet::new();
     // A helper called by a helper is unused once its caller is.
     loop {
-        let found: Vec<String> = mentions
-            .0
-            .iter()
-            .filter(|(name, places)| {
-                let live = places.iter().filter(|at| {
-                    !unused
-                        .iter()
-                        .filter_map(|name| bodies.get(name.as_str()))
-                        .any(|(start, end)| (start..end).contains(at))
-                });
-                !unused.contains(*name) && helpers.called.contains(*name) && live.count() == 1
-            })
-            .map(|(name, _)| name.clone())
-            .collect();
-        if found.is_empty() {
+        let before = unused.len();
+        callers.retain(|name, callers| {
+            callers.retain(|caller| caller.is_none_or(|caller| !unused.contains(caller)));
+            let called = callers.len() > 1;
+            if !called {
+                unused.insert((*name).to_string());
+            }
+            called
+        });
+        if unused.len() == before {
             return unused;
         }
-        unused.extend(found);
     }
 }
 

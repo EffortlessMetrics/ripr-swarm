@@ -70,8 +70,8 @@ pub(super) fn inline_outside(
 }
 
 /// The helpers of `written` that nothing in `inlined` calls any more: every call
-/// was replaced by what the helper runs, so its body holds no input of its own
-/// (#22204).
+/// was replaced by what the helper runs, so for this file the body holds no
+/// input of its own (#22204). Another file may still call one.
 pub(super) fn helpers_read_whole(
     (written, written_body): (&str, &[Stmt]),
     (inlined, inlined_body): (&str, &[Stmt]),

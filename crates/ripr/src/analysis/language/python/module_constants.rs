@@ -906,6 +906,11 @@ pub(super) struct PythonTestRebinding {
     /// by every test of the module.
     #[serde(default)]
     pub(super) outside_test_names: Option<Arc<Vec<String>>>,
+    /// The same without the bodies of helpers whose every call in this file
+    /// was written into its tests (`helper_inline`, #22204). `None` when there
+    /// is no such helper. Another file may still call one.
+    #[serde(default)]
+    pub(super) names_outside_read_helpers: Option<Arc<Vec<String>>>,
     /// The module's own instance globals (`SUBJECT = Target()`), bound once
     /// and never rebound (#18811). Shared by every test of the module.
     #[serde(default)]
@@ -1034,6 +1039,7 @@ pub(super) fn python_test_rebinding(
         module_approx_bands: Arc::default(),
         foreign_attributes: Arc::default(),
         outside_test_names: None,
+        names_outside_read_helpers: None,
         module_instances: Arc::default(),
         module_subclasses: Arc::default(),
         helper_names: Arc::default(),

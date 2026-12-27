@@ -775,7 +775,7 @@ fn extract_source_facts_with(
             test.constant_rebinding.helper_reach_inlined = !test.constant_rebinding.implicit_reach;
         }
         super::admission::mark_helper_reach(source, &module.body, &mut rewritten.tests);
-        // A helper read whole into its tests spells their calls again.
+        // The body of a helper read whole into its tests spells their calls again.
         let read = super::helper_inline::helpers_read_whole(
             (source, &module.body),
             (&inlined, &inlined_module.body),
@@ -788,7 +788,7 @@ fn extract_source_facts_with(
             )
             .map(std::sync::Arc::new);
             for test in &mut rewritten.tests {
-                test.constant_rebinding.outside_test_names = names.clone();
+                test.constant_rebinding.names_outside_read_helpers = names.clone();
             }
         }
         rewritten.assigned_attributes = snapshot.assigned_attributes;

@@ -233,6 +233,8 @@ struct RebindingModuleLists {
     module_approx_bands: Arc<Vec<PythonModuleConstant>>,
     helper_names: Arc<Vec<String>>,
     outside_test_names: Option<Arc<Vec<String>>>,
+    #[serde(default)]
+    names_outside_read_helpers: Option<Arc<Vec<String>>>,
     rewritten_names: Arc<Vec<String>>,
 }
 
@@ -345,6 +347,9 @@ impl StoredFacts {
                 module_approx_bands: std::mem::take(&mut rebinding.module_approx_bands),
                 helper_names: std::mem::take(&mut rebinding.helper_names),
                 outside_test_names: std::mem::take(&mut rebinding.outside_test_names),
+                names_outside_read_helpers: std::mem::take(
+                    &mut rebinding.names_outside_read_helpers,
+                ),
                 rewritten_names: std::mem::take(&mut rebinding.rewritten_names),
             }
         }));
@@ -457,6 +462,7 @@ impl StoredFacts {
                 module_approx_bands,
                 helper_names,
                 outside_test_names,
+                names_outside_read_helpers,
                 rewritten_names,
             } = lists;
             rebinding.module_names = module_names;
@@ -469,6 +475,7 @@ impl StoredFacts {
             rebinding.module_approx_bands = module_approx_bands;
             rebinding.helper_names = helper_names;
             rebinding.outside_test_names = outside_test_names;
+            rebinding.names_outside_read_helpers = names_outside_read_helpers;
             rebinding.rewritten_names = rewritten_names;
             test.value_helpers = value_helpers;
             test.imports = imports;

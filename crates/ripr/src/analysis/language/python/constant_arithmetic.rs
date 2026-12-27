@@ -404,10 +404,13 @@ pub(super) fn owner_paths_enumerated(
     // `EXPECTED = months(137)`, a `setUp` storing `self.big = months(137)`,
     // a class attribute or a helper. A file whose code there names the owner
     // or any of the run's functions keeps the other rules' verdict.
-    let outside_clear = |test: &PythonTest| {
-        test.constant_rebinding
-            .outside_test_names
+    let outside_clear = |test: &PythonTest, read: bool| {
+        let bindings = &test.constant_rebinding;
+        bindings
+            .names_outside_read_helpers
             .as_deref()
+            .filter(|_| read)
+            .or(bindings.outside_test_names.as_deref())
             .is_some_and(|names| {
                 !names.iter().any(|name| {
                     name == &owner.name || owners.iter().any(|other| &other.name == name)
@@ -426,9 +429,9 @@ pub(super) fn owner_paths_enumerated(
     // (`owner_module_callees`): `from src.lib import months as m` gives `m`,
     // `import src.lib` gives `src.lib.months`. Those imports are accepted,
     // and the body scan holds every bare alias to the owner's own rule.
-    let imports_closed = |test: &PythonTest, callees: &[String]| {
+    let imports_closed = |test: &PythonTest, callees: &[String], read: bool| {
         test.bare_sibling_modules.is_empty()
-            && !runs_unread_code(test)
+            && !runs_unread_code(test, read)
             && test.imports.iter().all(|import| {
                 let from_import = !import.source_module.is_empty();
                 let module = if from_import {
@@ -456,12 +459,18 @@ pub(super) fn owner_paths_enumerated(
     };
     // A method owner's rows read `obj.<owner>(...)` on any receiver; a
     // function's rows read only the spellings `owner_module_callees` gives.
+    let read_whole = std::cell::RefCell::new(std::collections::BTreeMap::new());
     let plain = |test: &PythonTest| {
         let callees = owner_module_callees(test, owner);
-        imports_closed(test, &callees)
+        // One answer for each file; the scan reads every test of the run.
+        let read = *read_whole
+            .borrow_mut()
+            .entry(test.file.clone())
+            .or_insert_with(|| reads_its_helpers_whole(test, all_tests));
+        imports_closed(test, &callees, read)
             && test.fixture_defs.is_empty()
             && test.value_helpers.is_empty()
-            && outside_clear(test)
+            && outside_clear(test, read)
             && body_calls_enumerated(&test.body_text, &owner.name, &callees, method)
     };
     let related_plain = related_candidates.iter().all(|candidate| {
@@ -518,10 +527,39 @@ fn calls_an_unknown_name_of_the_package(
 }
 
 /// Whether code outside the test function may reach the owner. A helper whose
-/// calls the test now holds as statements is read there (#22204).
-fn runs_unread_code(test: &PythonTest) -> bool {
+/// calls the test now holds as statements is `read` there (#22204).
+fn runs_unread_code(test: &PythonTest, read: bool) -> bool {
     let bindings = &test.constant_rebinding;
-    bindings.setup_reach || (bindings.implicit_reach && !bindings.helper_reach_inlined)
+    bindings.setup_reach || (bindings.implicit_reach && !(read && bindings.helper_reach_inlined))
+}
+
+/// Whether the test's file wrote every call of a helper into its tests and no
+/// other test file may call that helper with an input of its own: none imports
+/// this file, or a module beside it that may hand the helper on.
+fn reads_its_helpers_whole(test: &PythonTest, all_tests: &[PythonTest]) -> bool {
+    if test.constant_rebinding.names_outside_read_helpers.is_none() {
+        return false;
+    }
+    let stem = test.file.file_stem().and_then(|stem| stem.to_str());
+    let folders: Vec<&str> = test
+        .file
+        .parent()
+        .into_iter()
+        .flat_map(|folder| folder.components())
+        .filter_map(|part| part.as_os_str().to_str())
+        .filter(|part| part.starts_with("test"))
+        .collect();
+    !all_tests.iter().any(|other| {
+        other.file != test.file
+            && (!other.bare_sibling_modules.is_empty()
+                || other.imports.iter().any(|import| {
+                    import
+                        .source_module
+                        .split('.')
+                        .chain(import.imported.split('.'))
+                        .any(|part| Some(part) == stem || folders.contains(&part))
+                }))
+    })
 }
 
 /// Every name a test file spells outside its test functions and import
