@@ -40,7 +40,7 @@ enum Place {
 struct Flow<'a> {
     source: &'a str,
     /// The function's own names: a method called on one of them changes it.
-    own: &'a [String],
+    own: &'a BTreeSet<String>,
     changed: BTreeSet<Place>,
     /// Changed on a path that has left the function. Only an attribute of it
     /// can still show, or what a `finally` reads.
@@ -91,7 +91,12 @@ fn binds_a_constant(stmt: &Stmt) -> bool {
 }
 
 /// Runs `body`, then `after`.
-pub(super) fn shown(source: &str, own: &[String], body: &[Stmt], after: &[After<'_>]) -> Shown {
+pub(super) fn shown(
+    source: &str,
+    own: &BTreeSet<String>,
+    body: &[Stmt],
+    after: &[After<'_>],
+) -> Shown {
     let mut flow = Flow {
         source,
         own,
@@ -231,6 +236,19 @@ impl Reads {
             }
         }
     }
+}
+
+/// The names `body` binds, those of nested scopes included.
+pub(super) fn stored_names(body: &[Stmt]) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    visit_exprs_in_statements(body, &mut |expr| {
+        if let Expr::Name(name) = expr
+            && matches!(name.ctx, ExprContext::Store)
+        {
+            names.insert(name.id.to_string());
+        }
+    });
+    names
 }
 
 fn argument_names(arguments: &ast::Arguments) -> Vec<String> {
@@ -430,7 +448,7 @@ impl Flow<'_> {
         let of_class = matches!(name.id.as_str(), "self" | "cls")
             && matches!(method.value.as_ref(), Expr::Name(_));
         if !of_class
-            && self.own.iter().any(|own| own == name.id.as_str())
+            && self.own.contains(name.id.as_str())
             && (changed
                 || call.args.iter().any(|value| self.reads_expr(value))
                 || call
@@ -566,6 +584,7 @@ impl Flow<'_> {
                 // where it is called for a result.
                 Stmt::FunctionDef(function) => {
                     let mut inner = self.clone();
+                    inner.left.clear();
                     let bound = argument_names(&function.args);
                     inner.changed.retain(|place| match place {
                         Place::Name(name) => !bound.contains(name),
@@ -575,7 +594,11 @@ impl Flow<'_> {
                     inner.rest(&function.body);
                     inner.changed.extend(inner.left);
                     // The names it binds are its own.
-                    let outer = |place: &Place| !matches!(place, Place::Name(_));
+                    let own = stored_names(&function.body);
+                    let outer = |place: &Place| match place {
+                        Place::Name(name) => !bound.contains(name) && !own.contains(name),
+                        _ => true,
+                    };
                     if inner.result || inner.changed.difference(&before).any(outer) {
                         self.changed.insert(Place::Name(function.name.to_string()));
                     }
