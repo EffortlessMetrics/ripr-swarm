@@ -199,12 +199,10 @@ fn payload_is_wildcard_only(payload: &str) -> bool {
                     let field = field.trim();
                     field.is_empty()
                         || field == ".."
-                        || field
-                            .split_once(':')
-                            .is_some_and(|(_, value)| {
-                                let value = value.trim();
-                                value == "_" || value == ".."
-                            })
+                        || field.split_once(':').is_some_and(|(_, value)| {
+                            let value = value.trim();
+                            value == "_" || value == ".."
+                        })
                 })
         }
         _ => false,

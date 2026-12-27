@@ -2537,7 +2537,11 @@ fn a_payload_change_needs_the_whole_value_owner_pin() -> Result<(), String> {
     let variant_oracles = |body: &str| {
         test_with_assertions(
             "syntax_variant_only",
-            vec![oracle(body, OracleKind::ExactErrorVariant, OracleStrength::Strong)],
+            vec![oracle(
+                body,
+                OracleKind::ExactErrorVariant,
+                OracleStrength::Strong,
+            )],
         )
     };
     let ok_or_before = "let v = i.checked_sub(5).ok_or(ParseError::Syntax(i + 1))?;";

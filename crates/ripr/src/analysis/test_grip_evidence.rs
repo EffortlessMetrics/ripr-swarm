@@ -7979,8 +7979,8 @@ fn tuple_variant_payload_oracle_matches_seam(seam: &RepoSeam, oracle_text: &str)
 
 fn error_variant_payload_matches(construction: &str, oracle_text: &str) -> bool {
     use super::classify::{
-        assertion_ignores_error_variant_payload, changed_error_variant,
-        error_constructor_payloads, variant_carries_payload,
+        assertion_ignores_error_variant_payload, changed_error_variant, error_constructor_payloads,
+        variant_carries_payload,
     };
 
     if let Some(variant_path) = changed_error_variant(construction)
