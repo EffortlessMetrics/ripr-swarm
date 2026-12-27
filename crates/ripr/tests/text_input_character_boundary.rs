@@ -83,6 +83,8 @@ fn asks_for_boundary(finding: &Finding) -> bool {
 
 const DIGITS: &str = "pub fn digits(input: &str) -> usize {\n    let mut count = 0;\n    for digit in input.bytes() {\n        if digit < b'0' || digit >= b'9' {\n            break;\n        }\n        count += 1;\n    }\n    count\n}\n";
 
+const CURSOR: &str = "pub fn lead(s: &str) -> usize {\n    let buffer = s.as_bytes();\n    let mut i = 0;\n    while let Some(c) = buffer.get(i).copied() {\n        if c >= b'9' {\n            break;\n        }\n        i += 1;\n    }\n    i\n}\n";
+
 #[test]
 fn a_text_holding_the_changed_character_is_not_a_missing_input() -> Result<(), String> {
     let year = "pub fn has_year(s: &str) -> bool {\n    let b = s.as_bytes();\n    if b[4] == b'-' {\n        return true;\n    }\n    false\n}\n";
@@ -100,6 +102,21 @@ fn a_text_holding_the_changed_character_is_not_a_missing_input() -> Result<(), S
             "b[4] == b'-'",
             "        assert!(has_year(\"1970-01\"));",
             "`\"1970-01\"`",
+        ),
+        // A cursor over the text, and an iterator the body advances itself.
+        (
+            CURSOR,
+            "c > b'9'",
+            "c >= b'9'",
+            "        assert_eq!(lead(\"192a\"), 3);",
+            "`\"192a\"`",
+        ),
+        (
+            "pub fn quoted(s: &str) -> bool {\n    let mut chars = s.chars();\n    loop {\n        let Some(c) = chars.next() else { return false };\n        if c == '\"' {\n            return true;\n        }\n    }\n}\n",
+            "c != '\"'",
+            "c == '\"'",
+            "        assert!(quoted(\"a\\\"b\"));",
+            "`\"a\\\"b\"`",
         ),
     ] {
         let finding = finding(owner, old, new, tests)?;
@@ -158,6 +175,20 @@ fn other_inputs_keep_their_reading() -> Result<(), String> {
             "digit >= '9'",
             "        for (count, text) in [\n            (190, \"190\"),\n            (12, \"12\"),\n        ] {\n            assert_eq!(spell(count), text);\n        }",
         ),
+        // The text holds the character, but not where the comparison reads.
+        (
+            "pub fn first(s: &str) -> usize {\n    let b = s.as_bytes();\n    if b[0] >= b'9' {\n        return 0;\n    }\n    s.len()\n}\n",
+            "b[0] > b'9'",
+            "b[0] >= b'9'",
+            "        assert_eq!(first(\"a9\"), 0);",
+        ),
+        // The character stands only in a comment beside the argument.
+        (
+            DIGITS,
+            "digit > b'9'",
+            "digit >= b'9'",
+            "        assert_eq!(digits(\"12a\" /* was \"192a\" */), 2);",
+        ),
     ] {
         let finding = finding(owner, old, new, tests)?;
         assert!(
@@ -171,5 +202,23 @@ fn other_inputs_keep_their_reading() -> Result<(), String> {
             finding.missing
         );
     }
+    Ok(())
+}
+
+/// A test that checks nothing needs an assertion first, so the finding keeps
+/// saying that.
+#[test]
+fn a_test_that_checks_nothing_keeps_its_own_gap() -> Result<(), String> {
+    let finding = finding(
+        DIGITS,
+        "digit > b'9'",
+        "digit >= b'9'",
+        "        digits(\"192a\");",
+    )?;
+    assert!(
+        !finding.ripr.infect.summary.contains(HELD),
+        "{}",
+        finding.ripr.infect.summary
+    );
     Ok(())
 }

@@ -9,20 +9,24 @@
 //! stop earlier, nor report the boundary input as missing, since an agent
 //! would add a test that is already there. This reading only names that
 //! uncertainty. It never raises a finding.
+//!
+//! It speaks only when the compared operand is traced back to the text
+//! parameter ([`origin`]). A character of another parameter, or one at a
+//! fixed place where the text holds something else, keeps the gap.
+
+mod origin;
 
 use super::activation::{
     ActivationWithBoundaryInput, comparison_operands, condition_without_layout,
-    function_parameters, has_observed_boundary_equality, owner_input_values,
-    returned_comparison_view,
+    has_observed_boundary_equality, returned_comparison_view,
 };
 use super::context::ProbeContext;
 use super::infection::boolean_conditions;
 use super::owner_value_sink::parse_expression;
-use crate::analysis::extract::extract_literals;
-use crate::analysis::language::mask_rust_comments_and_strings;
-use crate::analysis::rust_index::FunctionSummary;
-use crate::analysis::syntax::parse_clean_source_file;
-use crate::domain::{DiscriminatorShape, ProbeFamily, ValueContext};
+use crate::analysis::language::mask_rust_comments;
+use crate::domain::{DiscriminatorShape, OracleStrength, ProbeFamily, ValueContext};
+use crate::value_origins::LocatedValueFact;
+use origin::{Position, text_origin};
 use ra_ap_syntax::{
     AstNode,
     ast::{self, HasArgList},
@@ -39,77 +43,19 @@ pub(in crate::analysis) fn refine_text_boundary(
     context: &ProbeContext<'_>,
     gathered: &mut ActivationWithBoundaryInput,
 ) {
-    let probe = context.boundary_probe();
-    let is_missing_boundary = |shape: DiscriminatorShape| shape == DiscriminatorShape::Boundary;
-    let names_missing_input = gathered
-        .activation
-        .missing_discriminators
-        .iter()
-        .any(|fact| is_missing_boundary(fact.shape));
-    let (expression, before) = match probe.family {
-        ProbeFamily::Predicate => (probe.expression.clone(), probe.before.clone()),
-        // A returned comparison shares the predicate's gap. Without one its
-        // own readings may credit the returned value, so they stand.
-        ProbeFamily::ReturnValue if names_missing_input => match returned_comparison_view(probe) {
-            Some(view) => (view.expression, view.before),
-            None => return,
-        },
-        _ => return,
-    };
-    let Some(owner) = context.owner_fn else {
-        return;
-    };
     if gathered.literal_length_boundary.is_some()
         || gathered.slice_counter_boundary.is_some()
         || has_observed_boundary_equality(&gathered.activation)
     {
         return;
     }
-    let Some(boundaries) = changed_characters(&expression, before.as_deref()) else {
+    let Some(reason) = held_boundary(context, gathered) else {
         return;
     };
-    let Some(characters) = boundary_characters(&boundaries) else {
-        return;
-    };
-    // Only a value an owner call passes to a named parameter. A table row is
-    // also listed as an input, but its cells include the expected results.
-    let parameters = function_parameters(owner);
-    let arguments = gathered
-        .activation
-        .observed_values
-        .iter()
-        .filter(|fact| fact.context == ValueContext::FunctionArgument)
-        .filter_map(|fact| fact.value.split_once(" = "))
-        .filter(|(name, _)| parameters.iter().any(|parameter| parameter == name))
-        .map(|(_, value)| value)
-        .collect::<Vec<_>>();
-    let Some(text) = text_holding_every(&characters, &arguments) else {
-        return;
-    };
-    // Checked last: these parse or scan the owner and every input.
-    if owner_input_values(&gathered.activation)
-        .iter()
-        .flat_map(|input| extract_literals(input))
-        .any(|literal| literal.ends_with('\''))
-        || reads_receiver(&expression)
-        || takes_a_character(owner)
-    {
-        return;
-    }
-    let quoted = if text.chars().count() <= QUOTED_TEXT_LIMIT && !text.contains('\n') {
-        format!(" (`{text}`)")
-    } else {
-        String::new()
-    };
-    let reason = format!(
-        "{TEXT_HOLDS_BOUNDARY}the changed boundary [{}] to `{}`{quoted}, and ripr does not follow which characters of a text reach the comparison",
-        boundaries.join(", "),
-        owner.name
-    );
     gathered
         .activation
         .missing_discriminators
-        .retain(|fact| !is_missing_boundary(fact.shape));
+        .retain(|fact| fact.shape != DiscriminatorShape::Boundary);
     // A reason already named (an operand ripr cannot read, a guard that
     // decides) stays first: it says more about the condition.
     gathered.unresolved_boundary = Some(match gathered.unresolved_boundary.take() {
@@ -118,10 +64,98 @@ pub(in crate::analysis) fn refine_text_boundary(
     });
 }
 
-/// The character literals the changed comparisons compare with. `None` when a
-/// changed condition is not a comparison with one, such as a bound on a count
-/// beside it or a flag: an input at that condition is another question.
-fn changed_characters(expression: &str, before: Option<&str>) -> Option<Vec<String>> {
+fn held_boundary(
+    context: &ProbeContext<'_>,
+    gathered: &ActivationWithBoundaryInput,
+) -> Option<String> {
+    let probe = context.boundary_probe();
+    let owner = context.owner_fn?;
+    let (expression, before) = match probe.family {
+        ProbeFamily::Predicate => (probe.expression.clone(), probe.before.clone()),
+        // A returned comparison shares the predicate's gap. Without one its
+        // own readings may credit the returned value, so they stand.
+        ProbeFamily::ReturnValue
+            if gathered
+                .activation
+                .missing_discriminators
+                .iter()
+                .any(|fact| fact.shape == DiscriminatorShape::Boundary) =>
+        {
+            let view = returned_comparison_view(probe)?;
+            (view.expression, view.before)
+        }
+        _ => return None,
+    };
+    let characters = changed_characters(&expression, before.as_deref())?;
+    let mut parameter = None;
+    let mut wanted = Vec::new();
+    for (operand, literal) in &characters {
+        let (source, position) = text_origin(owner, operand)?;
+        if parameter.get_or_insert_with(|| source.clone()) != &source {
+            return None;
+        }
+        wanted.push((position, character(literal)?));
+    }
+    let parameter = parameter?;
+    let text = gathered
+        .activation
+        .observed_values
+        .iter()
+        .filter(|fact| fact.context == ValueContext::FunctionArgument)
+        .filter(|fact| {
+            context
+                .related_tests
+                .iter()
+                .any(|(test, _)| checks_result(test, fact))
+        })
+        .filter_map(|fact| {
+            let (name, value) = fact.value.split_once(" = ")?;
+            (name == parameter).then_some((fact, value))
+        })
+        .find_map(|(fact, value)| {
+            let text = holding_text(&wanted, value)?;
+            // The value reader also sees a literal in a comment beside the
+            // argument; the call does not pass that one.
+            mask_rust_comments(&fact.text)
+                .contains(&text)
+                .then_some(text)
+        })?;
+    let quoted = if text.chars().count() <= QUOTED_TEXT_LIMIT && !text.contains('\n') {
+        format!(" (`{text}`)")
+    } else {
+        String::new()
+    };
+    let mut boundaries = characters
+        .into_iter()
+        .map(|(_, literal)| literal)
+        .collect::<Vec<_>>();
+    boundaries.sort();
+    boundaries.dedup();
+    Some(format!(
+        "{TEXT_HOLDS_BOUNDARY}the changed boundary [{}] to `{}`{quoted}, and ripr does not follow which characters of a text reach the comparison",
+        boundaries.join(", "),
+        owner.name
+    ))
+}
+
+/// Whether `fact` lies in `test` and that test checks something. A test with
+/// no real assertion has a clearer gap: the assertion.
+fn checks_result(test: &crate::analysis::rust_index::TestSummary, fact: &LocatedValueFact) -> bool {
+    fact.file.as_ref() == Some(&test.file)
+        && (test.start_line..=test.end_line).contains(&fact.line)
+        && test.assertions.iter().any(|assertion| {
+            !matches!(
+                assertion.strength,
+                OracleStrength::Smoke | OracleStrength::None
+            )
+        })
+}
+
+/// The operand and the character literal of each changed comparison. `None`
+/// when a changed condition is not a comparison with one, such as a bound on
+/// a count beside it or a flag: an input at that condition is another
+/// question.
+fn changed_characters(expression: &str, before: Option<&str>) -> Option<Vec<(String, String)>> {
     let new = boolean_conditions(expression);
     let old = before.map(boolean_conditions).unwrap_or_default();
     let changed = if new.len() == old.len() {
@@ -133,72 +167,95 @@ fn changed_characters(expression: &str, before: Option<&str>) -> Option<Vec<Stri
     } else {
         new
     };
-    let mut characters = changed
+    changed
         .into_iter()
         .map(|condition| {
             let (left, right) = comparison_operands(condition)?;
-            [right, left].into_iter().find_map(|operand| {
-                let operand = operand.trim_matches(['(', ')', '*', '&', ' ']);
-                let literals = extract_literals(operand);
-                (operand.ends_with('\'') && literals == [operand]).then(|| operand.to_string())
-            })
-        })
-        .collect::<Option<Vec<_>>>()?;
-    characters.sort();
-    characters.dedup();
-    Some(characters)
-}
-
-enum Character {
-    Char(char),
-    Byte(u8),
-}
-
-/// The values of the changed boundaries.
-fn boundary_characters(boundaries: &[String]) -> Option<Vec<Character>> {
-    if boundaries.is_empty() {
-        return None;
-    }
-    boundaries
-        .iter()
-        .map(|literal| {
-            let ast::Expr::Literal(literal) = parse_expression(literal)? else {
-                return None;
-            };
-            match literal.kind() {
-                ast::LiteralKind::Char(ch) => ch.value().ok().map(Character::Char),
-                ast::LiteralKind::Byte(byte) => byte.value().ok().map(Character::Byte),
+            let (left, right) = (bare_operand(&left), bare_operand(&right));
+            match (character(left), character(right)) {
+                (None, Some(_)) => Some((left.to_string(), right.to_string())),
+                (Some(_), None) => Some((right.to_string(), left.to_string())),
                 _ => None,
             }
         })
         .collect()
 }
 
-/// The first input that is one text literal holding every boundary, as it is
-/// written in the test.
-fn text_holding_every(boundaries: &[Character], inputs: &[&str]) -> Option<String> {
-    inputs
-        .iter()
-        .filter(|input| input.contains('"'))
-        .find_map(|input| {
-            let literal = text_literal(parse_expression(input)?)?;
-            let bytes = match literal.kind() {
-                ast::LiteralKind::String(text) => text.value().ok()?.into_owned().into_bytes(),
-                ast::LiteralKind::ByteString(text) => text.value().ok()?.into_owned(),
-                _ => return None,
-            };
-            let text = std::str::from_utf8(&bytes).ok();
-            boundaries
-                .iter()
-                .all(|boundary| match boundary {
-                    Character::Byte(byte) => bytes.contains(byte),
-                    Character::Char(ch) => match text {
-                        Some(text) => text.contains(*ch),
-                        None => u8::try_from(*ch).is_ok_and(|byte| bytes.contains(&byte)),
-                    },
-                })
-                .then(|| literal.syntax().text().to_string())
-        })
+/// `operand` without the borrow or dereference around it, and without a
+/// parenthesis the cut into conditions left open.
+fn bare_operand(operand: &str) -> &str {
+    let mut operand = operand.trim_start_matches(['*', '&', ' ']).trim_end();
+    loop {
+        let opened = operand.matches('(').count();
+        let closed = operand.matches(')').count();
+        operand = match (opened, closed) {
+            (opened, closed) if opened > closed && operand.starts_with('(') => &operand[1..],
+            (opened, closed) if closed > opened && operand.ends_with(')') => {
+                &operand[..operand.len() - 1]
+            }
+            _ => return operand.trim(),
+        };
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Character {
+    Char(char),
+    Byte(u8),
+}
+
+fn character(literal: &str) -> Option<Character> {
+    if !literal.ends_with('\'') {
+        return None;
+    }
+    let ast::Expr::Literal(literal) = parse_expression(literal)? else {
+        return None;
+    };
+    match literal.kind() {
+        ast::LiteralKind::Char(ch) => ch.value().ok().map(Character::Char),
+        ast::LiteralKind::Byte(byte) => byte.value().ok().map(Character::Byte),
+        _ => None,
+    }
+}
+
+/// `argument` as it is written in the test, when it is one text literal that
+/// holds every wanted character at a place the comparison can read.
+fn holding_text(wanted: &[(Position, Character)], argument: &str) -> Option<String> {
+    if !argument.contains('"') {
+        return None;
+    }
+    let literal = text_literal(parse_expression(argument)?)?;
+    let bytes = match literal.kind() {
+        ast::LiteralKind::String(text) => text.value().ok()?.into_owned().into_bytes(),
+        ast::LiteralKind::ByteString(text) => text.value().ok()?.into_owned(),
+        _ => return None,
+    };
+    let held = |position: Position, character: Character| {
+        let byte = match character {
+            Character::Byte(byte) => Some(byte),
+            Character::Char(ch) => u8::try_from(ch).ok().filter(u8::is_ascii),
+        };
+        match (character, std::str::from_utf8(&bytes)) {
+            (Character::Char(ch), Ok(text)) => match position {
+                Position::Any => text.contains(ch),
+                Position::Char(at) => text.chars().nth(at) == Some(ch),
+                Position::Last => text.ends_with(ch),
+                Position::Byte(at) => byte.is_some() && bytes.get(at).copied() == byte,
+            },
+            _ => match position {
+                Position::Any => byte.is_some_and(|byte| bytes.contains(&byte)),
+                Position::Last => byte.is_some() && bytes.last().copied() == byte,
+                Position::Byte(at) | Position::Char(at) => {
+                    byte.is_some() && bytes.get(at).copied() == byte
+                }
+            },
+        }
+    };
+    (!wanted.is_empty()
+        && wanted
+            .iter()
+            .all(|(position, character)| held(*position, *character)))
+    .then(|| literal.syntax().text().to_string())
 }
 
 /// The text literal `expr` passes unchanged: written in place, borrowed, or
@@ -225,46 +282,6 @@ fn text_literal(expr: ast::Expr) -> Option<ast::Literal> {
         }
         _ => None,
     }
-}
-
-/// Whether the comparison reads the receiver (`c == self.separator`): that
-/// value comes from the object, not from the text argument.
-fn reads_receiver(expression: &str) -> bool {
-    mask_rust_comments_and_strings(expression)
-        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
-        .any(|word| word == "self")
-}
-
-/// Whether the owner takes a character or byte of its own. The comparison
-/// may read that parameter, and then a text beside it says nothing about the
-/// boundary. An owner whose signature does not parse counts as taking one.
-fn takes_a_character(owner: &FunctionSummary) -> bool {
-    let Some(parameters) = parse_clean_source_file(owner.body.as_str())
-        .and_then(|parse| parse.tree().syntax().descendants().find_map(ast::Fn::cast))
-        .and_then(|function| function.param_list())
-    else {
-        return true;
-    };
-    parameters.params().any(|parameter| {
-        let Some(ty) = parameter.ty() else {
-            return true;
-        };
-        // `&[u8]`, `[u8; 4]` and `Vec<u8>` are texts here; `u8`, `&char`
-        // and `Option<char>` are one character.
-        let ty: String = ty
-            .syntax()
-            .text()
-            .to_string()
-            .chars()
-            .filter(|ch| !ch.is_whitespace())
-            .collect();
-        let ty = ty.trim_start_matches(['&', '(']).trim_start_matches("mut");
-        let ty = ty
-            .strip_prefix("Option<")
-            .and_then(|inner| inner.strip_suffix('>'))
-            .unwrap_or(ty);
-        matches!(ty, "u8" | "char" | "Self")
-    })
 }
 
 #[cfg(test)]

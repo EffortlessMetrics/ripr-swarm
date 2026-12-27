@@ -821,21 +821,27 @@ owner's inputs. A `mut`, shadowed, string, or computed binding is not an
 exact input value.
 
 A changed comparison with a character (`digit > b'9'` to `digit >= b'9'`) often
-reads one character of a text parameter. When a direct owner call passes a named
-parameter a text literal that holds every changed character (`digits("192a")`),
-RIPR reports `infection unknown`, names the text, and says that it does not
-follow which characters reach the comparison (#5305). It then reports neither
-"no detected boundary input" nor a missing value for that comparison, because
-the test may already pass it. The text never earns `infection yes`: the loop may
-stop before the character. The reading does not apply, and the boundary stays
-missing, when:
+reads one character of a text parameter. RIPR traces the compared operand back
+through the owner's body to a `&str`, `&[u8]`, `String` or `Vec<u8>` parameter.
+When a related test with a real assertion passes that parameter a text literal
+that holds every changed character where the comparison can read it
+(`digits("192a")`), RIPR reports `infection unknown`, names the text, and says
+that it does not follow which characters reach the comparison (#5305). It then
+reports neither "no detected boundary input" nor a missing value for that
+comparison, because the test may already pass it, so a finding that read as a
+gap for that reason alone reads `infection_unknown`. The text never earns
+`infection yes`: the loop may stop before the character. The reading does not
+apply, and the finding stays as it was, when:
 
+- the operand reaches the comparison another way: from another parameter, a
+  field, a helper call, `len()`, `map`, or arithmetic;
+- the comparison reads one fixed place (`b[0]`, `chars().next()`) and the text
+  holds something else there;
 - the call changes the text first (`"192a".replace('9', "8")`), or the text is
-  only a table cell, a message or an expected value;
-- the owner takes a `u8` or `char` parameter, or a related test passes it a
-  character literal, since the comparison may read that value;
-- the comparison reads `self`, or another changed condition compares with
-  something other than a character.
+  only a table cell, a comment, a message or an expected value;
+- the test makes no assertion beyond running the code, since that is the
+  clearer gap;
+- another changed condition compares with something other than a character.
 
 Every readable direct free-owner call contributes its own input row, including
 repeated or nested calls on one source line (#13373). The source line shared by

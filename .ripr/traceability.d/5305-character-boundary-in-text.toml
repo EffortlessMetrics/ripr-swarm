@@ -4,11 +4,15 @@
 [[extend]]
 id = "RIPR-SPEC-0001"
 tests = [
-  "crates/ripr/src/analysis/classify/text_boundary/tests.rs::a_text_holds_a_boundary_only_when_it_holds_every_changed_one",
+  "crates/ripr/src/analysis/classify/text_boundary/tests.rs::a_text_holds_a_boundary_only_where_the_comparison_reads",
   "crates/ripr/src/analysis/classify/text_boundary/tests.rs::only_the_changed_comparisons_name_a_character_boundary",
+  "crates/ripr/src/analysis/classify/text_boundary/tests.rs::a_compared_operand_is_traced_to_the_text_it_reads",
+  "crates/ripr/src/analysis/classify/text_boundary/tests.rs::an_operand_from_elsewhere_has_no_text_origin",
   "crates/ripr/tests/text_input_character_boundary.rs::a_text_holding_the_changed_character_is_not_a_missing_input",
   "crates/ripr/tests/text_input_character_boundary.rs::other_inputs_keep_their_reading",
+  "crates/ripr/tests/text_input_character_boundary.rs::a_test_that_checks_nothing_keeps_its_own_gap",
 ]
 code = [
   "crates/ripr/src/analysis/classify/text_boundary.rs",
+  "crates/ripr/src/analysis/classify/text_boundary/origin.rs",
 ]
