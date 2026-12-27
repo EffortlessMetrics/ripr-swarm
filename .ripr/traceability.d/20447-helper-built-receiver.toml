@@ -10,6 +10,9 @@ tests = [
   "crates/ripr/tests/factory_receiver_method_pin.rs::a_helper_names_its_type_through_reexports",
   "crates/ripr/tests/factory_receiver_method_pin.rs::a_helper_whose_type_name_may_be_taken_is_not_credited",
   "crates/ripr/tests/factory_receiver_method_pin.rs::a_helper_that_returns_a_namesake_of_the_type_is_not_credited",
+  "crates/ripr/tests/factory_receiver_method_pin.rs::a_constructor_unwrapped_in_the_assertion_pins_the_method",
+  "crates/ripr/tests/factory_receiver_method_pin.rs::a_crate_name_another_item_may_supply_is_not_credited",
+  "crates/ripr/tests/factory_receiver_method_pin.rs::an_unwrapped_call_that_builds_another_type_is_not_credited",
 ]
 code = [
   "crates/ripr/src/analysis/classify/owner_pin/factory_receiver.rs",

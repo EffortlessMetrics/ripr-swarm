@@ -1066,7 +1066,22 @@ wrong credits.
      in the workspace refuses (#7160).
      An inline receiver `T::f(..).name(..)` is typed exactly as
      `let recv = T::f(..);` would be, so `Stack::new(1).depth()` pins
-     `Stack::depth` under the same constructor-signature rules.
+     `Stack::depth` under the same constructor-signature rules. One
+     `.unwrap()` or `.expect(..)` may follow the constructor (#20447):
+     `Version::parse("1.0.0").unwrap().is_prerelease()` is typed as
+     `let v = Version::parse("1.0.0").unwrap();` is, unless the receiver
+     itself spells the method's name.
+     `krate::Version::parse(..)`, inline or in a `let`, names the type through
+     its library when `krate` is the library's name, its root shows the
+     workspace's one declaration of the type to everyone, and nothing nearer
+     can be `krate`. An expression, unlike an import, finds an item or glob of
+     its own module before the crates it links. So the test's body holds no
+     import of `krate`, glob, module or macro call that spells `use`, and the
+     test's module holds no item, import or macro call that may supply
+     `krate`, nor a glob import of a module that may, followed for at most
+     three steps. A `mod util;` that several test files mount is read from
+     its default path; one with a `#[path]` is not. `::krate::Version::parse(..)`
+     and documentation tests keep the earlier reading.
      A bare call of a function that declares the type it returns types its
      receiver too (#20447): `fn version(text: &str) -> Version { .. }` makes
      `version("1.0.0").is_prerelease()` and `let v = version("1.0.0");

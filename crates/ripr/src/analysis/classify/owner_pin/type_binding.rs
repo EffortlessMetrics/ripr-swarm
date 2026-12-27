@@ -181,6 +181,53 @@ pub(super) fn declaration_bound_in_scope(
     walk.visibility_in(walk.from, HOPS).is_some()
 }
 
+/// Whether the path `krate::Type`, spelled in a body of `test`, means the
+/// declaration through the library named `krate`.
+///
+/// An expression looks the crate's name up in the test's module before the
+/// crates it links, so an import, an item, or a glob that may supply another
+/// `krate` refuses.
+pub(super) fn crate_path_names_type(
+    declaration: &Declaration,
+    krate: &str,
+    test: &TestSummary,
+    index: &RustIndex,
+    syntax: &OwnerPinSyntax,
+) -> bool {
+    let read = || {
+        if index.doctest_source(test).is_some() || !krate.is_ascii() {
+            return None;
+        }
+        let around = syntax.item_nesting(index, &test.file, &test.name, test.start_line)?;
+        let from = Place {
+            file: &test.file,
+            modules: &around.modules,
+        };
+        let walk = NameWalk {
+            declaration,
+            from,
+            index,
+            syntax,
+        };
+        let context = ScopeContext {
+            file: from.file,
+            source: index.files().get(from.file)?.data().source.as_ref(),
+            stack: from.modules,
+        };
+        if !walk.body_leaves_alone(krate, test) || walk.may_supply(from, krate, HOPS) {
+            return None;
+        }
+        let (file, modules) = walk.used_module(krate, &[], context)?;
+        let library = Place {
+            file: &file,
+            modules: &modules,
+        };
+        let seen = walk.visibility_in(library, HOPS)?;
+        (seen == Visible::Everywhere).then_some(())
+    };
+    read().is_some()
+}
+
 /// Whether a bare call `name(..)` in `test` means `function`, by the names in
 /// scope alone; the test's own bindings are the caller's to rule out.
 pub(super) fn call_names_function(
@@ -335,6 +382,98 @@ impl NameWalk<'_> {
             }
         });
         (!head_bound).then(|| Some(import.clone()))
+    }
+
+    /// Whether nothing in the test's own body may bind the module name `name`:
+    /// no glob import, no module or crate item, no import of it, and no macro
+    /// that takes the place of an item.
+    fn body_leaves_alone(self, name: &str, test: &TestSummary) -> bool {
+        let Some(items) = self.module_items(self.from) else {
+            return false;
+        };
+        let mut named = items.iter().filter_map(|item| match item {
+            ast::Item::Fn(item) => item
+                .name()
+                .is_some_and(|it| strip_raw(it.text()) == strip_raw(&test.name))
+                .then_some(item),
+            _ => None,
+        });
+        let (Some(body), None) = (named.next().and_then(|item| item.body()), named.next()) else {
+            return false;
+        };
+        !body.syntax().descendants().any(|node| {
+            if let Some(item) = ast::Use::cast(node.clone()) {
+                let paths = flattened_use_paths(&node.text().to_string());
+                let (bindings, globs) = partition_name_uses(&paths, name);
+                return !bindings.is_empty()
+                    || !globs.is_empty()
+                    || may_be_rewritten(&item)
+                    || import_is_unread(&ast::Item::Use(item));
+            }
+            ast::Module::can_cast(node.kind())
+                || ast::ExternCrate::can_cast(node.kind())
+                || (ast::MacroCall::can_cast(node.kind())
+                    && contains_as_whole_word(
+                        &mask_comments_and_strings(&node.text().to_string()),
+                        "use",
+                    ))
+        })
+    }
+
+    /// Whether the module `place` may hold a module or crate named `name`: by an
+    /// item, an import, a macro, or a glob import of a module that may.
+    fn may_supply(self, place: Place<'_>, name: &str, hops: usize) -> bool {
+        let supplies = || {
+            let hops = hops.checked_sub(1)?;
+            let items = self.module_items(place)?;
+            let named =
+                |item: Option<ast::Name>| item.is_some_and(|it| strip_raw(it.text()) == name);
+            let direct = items.iter().any(|item| match item {
+                ast::Item::MacroCall(_) => true,
+                ast::Item::ExternCrate(item) => {
+                    contains_as_whole_word(&item.syntax().text().to_string(), name)
+                }
+                ast::Item::Module(item) => named(item.name()) || may_be_rewritten(item),
+                ast::Item::Struct(item) => named(item.name()),
+                ast::Item::Enum(item) => named(item.name()),
+                ast::Item::Union(item) => named(item.name()),
+                ast::Item::Trait(item) => named(item.name()),
+                ast::Item::TypeAlias(item) => named(item.name()),
+                ast::Item::Use(_) => import_is_unread(item) || import_may_be_rewritten(item),
+                _ => false,
+            });
+            let scopes = self.syntax.file_scopes(self.index, place.file)?;
+            let scope = scopes.scope_with_stack(place.modules)?;
+            let (bindings, globs) = partition_name_uses(&scope.uses, name);
+            let context = ScopeContext {
+                file: place.file,
+                source: self.index.files().get(place.file)?.data().source.as_ref(),
+                stack: place.modules,
+            };
+            let by_glob = || {
+                globs.iter().any(|glob| {
+                    let read = || {
+                        let (first, middle) = split_glob_prefix(&glob.path)?;
+                        let in_crate = matches!(first, "crate" | "self" | "super")
+                            || self.child_module(place, first, hops)?.is_some();
+                        if in_crate {
+                            self.declared_module(first, &middle, context, hops)
+                        } else {
+                            self.used_module(first, &middle, context)
+                        }
+                    };
+                    read().is_none_or(|(file, modules)| {
+                        let target = Place {
+                            file: &file,
+                            modules: &modules,
+                        };
+                        self.may_supply(target, name, hops)
+                    })
+                })
+            };
+            Some(direct || !bindings.is_empty() || by_glob())
+        };
+        supplies().unwrap_or(true)
     }
 
     /// How far the name reaches through its one import `import`, before that
@@ -623,7 +762,10 @@ impl NameWalk<'_> {
                 return None;
             }
             let key = (parent.file.to_path_buf(), segment.to_string());
-            let file = self.syntax.mod_children(self.index).get(&key)?.clone()?;
+            let file = match self.syntax.mod_children(self.index).get(&key) {
+                Some(file) => file.clone()?,
+                None => self.shared_test_module(parent.file, module, segment)?,
+            };
             if may_be_rewritten(module) {
                 return None;
             }
@@ -661,6 +803,34 @@ impl NameWalk<'_> {
             modules: &modules,
         };
         self.child_module(target, segment, hops)?.map(Some)
+    }
+
+    /// The file that `mod segment;` at the top of the crate root `root` mounts.
+    /// The table keeps one parent for each file, and test files share a
+    /// `tests/util/mod.rs`. A `#[path]` is not read.
+    fn shared_test_module(
+        self,
+        root: &Path,
+        module: &ast::Module,
+        segment: &str,
+    ) -> Option<PathBuf> {
+        let moved = module
+            .attrs()
+            .any(|attr| contains_as_whole_word(&attr.syntax().text().to_string(), "path"));
+        if moved || composed_root(root, self.index) != root {
+            return None;
+        }
+        let directory = root.parent()?;
+        let mut files = [
+            directory.join(format!("{segment}.rs")),
+            directory.join(segment).join("mod.rs"),
+        ]
+        .into_iter()
+        .filter(|file| self.index.files().get(file).is_some());
+        let (Some(file), None) = (files.next(), files.next()) else {
+            return None;
+        };
+        Some(file)
     }
 
     /// Whether `file` is above the spelling module: compiled whenever it is.

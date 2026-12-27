@@ -26,7 +26,8 @@
 //!   `Duration` from `use std::time::*`) types nothing.
 
 use super::type_binding::{
-    Declaration, call_names_function, declaration_bound_in_scope, workspace_type_declaration,
+    Declaration, call_names_function, crate_path_names_type, declaration_bound_in_scope,
+    workspace_type_declaration,
 };
 use super::{
     ReceiverType, binds_outside_let, bound_by_macro, contains_as_whole_word,
@@ -58,6 +59,8 @@ pub(super) struct FactoryMemo {
     returns: BTreeMap<(PathBuf, usize, String), Option<String>>,
     /// The workspace's one declaration of a type name.
     declarations: BTreeMap<String, Option<Arc<Declaration>>>,
+    /// By the test's file and first line: whether `krate::Type` is that type.
+    paths: BTreeMap<(PathBuf, usize, String), bool>,
     /// Whether a type name means that declaration in a module of a file.
     bound: BTreeMap<(PathBuf, Vec<String>, String), bool>,
 }
@@ -257,19 +260,59 @@ fn names_the_declaration(name: &str, file: &Path, modules: Vec<String>, index: &
     if let Some(known) = memo.borrow().bound.get(&key) {
         return *known;
     }
-    let known = memo.borrow().declarations.get(name).cloned();
-    let declaration = known.unwrap_or_else(|| {
-        let found = workspace_type_declaration(name, index).map(Arc::new);
-        memo.borrow_mut()
-            .declarations
-            .insert(name.to_string(), found.clone());
-        found
-    });
-    let bound = declaration.is_some_and(|declaration| {
+    let bound = known_declaration(name, index).is_some_and(|declaration| {
         declaration_bound_in_scope(&declaration, file, &key.1, index, syntax)
     });
     memo.borrow_mut().bound.insert(key, bound);
     bound
+}
+
+fn known_declaration(name: &str, index: &RustIndex) -> Option<Arc<Declaration>> {
+    let memo = &index.call_identity_memos.receiver_pin_syntax.factory_memo;
+    if let Some(known) = memo.borrow().declarations.get(name) {
+        return known.clone();
+    }
+    let found = workspace_type_declaration(name, index).map(Arc::new);
+    memo.borrow_mut()
+        .declarations
+        .insert(name.to_string(), found.clone());
+    found
+}
+
+/// Whether `krate::type_name`, spelled in the body of `test`, is the
+/// workspace's one type of that name through its library.
+pub(in crate::analysis::classify) fn test_path_names_type(
+    krate: &str,
+    type_name: &str,
+    test: &TestSummary,
+    index: &RustIndex,
+) -> bool {
+    let syntax = &index.call_identity_memos.receiver_pin_syntax;
+    let memo = &syntax.factory_memo;
+    let key = (
+        test.file.clone(),
+        test.start_line,
+        format!("{krate}::{type_name}"),
+    );
+    if let Some(known) = memo.borrow().paths.get(&key) {
+        return *known;
+    }
+    let named = known_declaration(type_name, index)
+        .is_some_and(|declaration| crate_path_names_type(&declaration, krate, test, index, syntax));
+    memo.borrow_mut().paths.insert(key, named);
+    named
+}
+
+/// `(krate, rest)` of a constructor call spelled `krate::Type::..`.
+pub(super) fn crate_qualified_constructor(call: &str) -> Option<(&str, &str)> {
+    let (krate, rest) = call.split_once("::")?;
+    let lower =
+        |name: &str| name.starts_with(|first: char| first.is_ascii_lowercase() || first == '_');
+    (is_plain_identifier(krate)
+        && lower(krate)
+        && !matches!(krate, "crate" | "self" | "super")
+        && rest.starts_with(|first: char| first.is_ascii_uppercase()))
+    .then_some((krate, rest))
 }
 
 /// Whether an attribute's text is one the compiler resolves to nothing. Any
