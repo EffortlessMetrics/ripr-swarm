@@ -92,11 +92,21 @@ impl Repo {
     }
 
     fn ripr(&self, args: &[&str]) -> Result<String, String> {
-        let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
-            .current_dir(&self.0)
-            .args(args)
-            .output()
-            .map_err(|e| e.to_string())?;
+        self.run_ripr(args, false)
+    }
+
+    /// Like [`Self::ripr`], with the cache trace on standard error.
+    fn ripr_traced(&self, args: &[&str]) -> Result<String, String> {
+        self.run_ripr(args, true)
+    }
+
+    fn run_ripr(&self, args: &[&str], traced: bool) -> Result<String, String> {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ripr"));
+        command.current_dir(&self.0).args(args);
+        if traced {
+            command.env("RIPR_REPO_EXPOSURE_LATENCY_TRACE", "1");
+        }
+        let output = command.output().map_err(|e| e.to_string())?;
         Ok(format!(
             "{}\n{}",
             String::from_utf8_lossy(&output.stdout),
@@ -234,6 +244,118 @@ fn plain_integration_test_keeps_the_start() -> Result<(), String> {
     let repo = Repo::create_with(ADDED, TESTS, &[("tests/t.rs", INTEGRATION)])?;
     let repair = repo.run_printed_repair(&repo.check()?)?;
     assert!(repair.contains("Repair prepared for seam"), "{repair}");
+    Ok(())
+}
+
+/// #20863: discovery skips some paths that a `mod` still mounts. A caller
+/// there is compiled code, so the function is not unreferenced. The skipped
+/// files are read from disk as text, whatever mounts them.
+#[test]
+fn caller_in_a_mounted_file_discovery_skips_keeps_the_refusal() -> Result<(), String> {
+    const OTHER: &str = "pub fn label(v: &crate::V) -> &'static str {\n    if v.is_prerelease() { \"pre\" } else { \"rel\" }\n}\n";
+    for (module, file) in [
+        ("pub mod generated;", "src/generated.rs"),
+        ("pub mod fixtures;", "src/fixtures/mod.rs"),
+        (
+            "pub mod outer {\n    pub mod generated;\n}",
+            "src/outer/generated.rs",
+        ),
+        (
+            "#[path = \"generated.rs\"]\npub mod made;",
+            "src/generated.rs",
+        ),
+    ] {
+        let repo = Repo::create_with(ADDED, &format!("\n{module}\n{TESTS}"), &[(file, OTHER)])?;
+        let check = repo.check()?;
+        assert!(check.contains("Static exposure:"), "{module}: {check}");
+        assert!(
+            !check.contains("unreferenced in workspace"),
+            "{module}: {check}"
+        );
+        assert!(!offers_repair_start(&check), "{module}: {check}");
+    }
+    Ok(())
+}
+
+/// Modules with no caller in them do not withhold the start: a plain one,
+/// one inside an inline module, and one in a file discovery skips.
+#[test]
+fn modules_without_a_caller_keep_the_start() -> Result<(), String> {
+    const PLAIN: &str = "pub fn unrelated() -> u8 {\n    7\n}\n";
+    for (module, file, text) in [
+        ("pub mod other;", "src/other.rs", PLAIN),
+        (
+            "pub mod outer {\n    pub mod inner;\n}",
+            "src/outer/inner.rs",
+            PLAIN,
+        ),
+        // A skipped file that does not name the function withholds nothing.
+        ("pub mod generated;", "src/generated.rs", PLAIN),
+    ] {
+        let repo = Repo::create_with(ADDED, &format!("\n{module}\n{TESTS}"), &[(file, text)])?;
+        let check = repo.check()?;
+        assert!(
+            check.contains("unreferenced in workspace"),
+            "{module}: {check}"
+        );
+        assert!(offers_repair_start(&check), "{module}: {check}");
+    }
+    Ok(())
+}
+
+/// A repo-wide report stores what it read, and no cache key covers a file that
+/// discovery skips. A caller added there afterwards still withdraws the start,
+/// as one in an indexed file does.
+#[test]
+fn stored_result_does_not_outlive_a_caller_added_to_a_skipped_file() -> Result<(), String> {
+    const PLAIN: &str = "pub fn unrelated() -> u8 {\n    7\n}\n";
+    const CALLS: &str = "pub fn label(v: &crate::V) -> bool {\n    v.is_prerelease()\n}\n";
+    const REPORT: [&str; 5] = ["check", "--mode", "ready", "--format", "repo-exposure-json"];
+    // The claim about `is_prerelease`; `label` below has no caller either.
+    const CLAIM: &str =
+        "\"value\": \"!self.pre.is_empty()\", \"reason\": \"nothing in the workspace calls";
+    const HIT: &str = "phase=total status=cache_hit";
+    for name in ["generated", "other"] {
+        let file = format!("src/{name}.rs");
+        let module = format!("\npub mod {name};\n{TESTS}");
+        let repo = Repo::create_with(ADDED, &module, &[(&file, PLAIN)])?;
+        let check = repo.check()?;
+        for run in ["first", "stored"] {
+            let report = repo.ripr_traced(&REPORT)?;
+            assert!(report.contains(CLAIM), "{file}, {run}: {report}");
+            // The second run must be served from the store, or the test
+            // proves nothing. A build from an uncommitted tree stores under
+            // a per-process identity and fails here: commit first.
+            assert_eq!(
+                report.contains(HIT),
+                run == "stored",
+                "{file}, {run}: {report}"
+            );
+        }
+        let repair = repo.run_printed_repair(&check)?;
+        assert!(repair.contains("Repair prepared"), "{file}: {repair}");
+
+        // A second name for the defining file is no caller. The new file
+        // listing is computed once, and that result is then served: a
+        // re-read that took the link for a caller would compute every time.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("lib.rs", repo.0.join("src/alias.rs"))
+                .map_err(|e| e.to_string())?;
+            repo.ripr_traced(&REPORT)?;
+            let report = repo.ripr_traced(&REPORT)?;
+            assert!(report.contains(CLAIM), "{file}, alias: {report}");
+            assert!(report.contains(HIT), "{file}, alias: {report}");
+            std::fs::remove_file(repo.0.join("src/alias.rs")).map_err(|e| e.to_string())?;
+        }
+
+        repo.write(&file, CALLS)?;
+        repo.git(&["commit", "-q", "--no-gpg-sign", "--amend", "-am", "caller"])?;
+        let report = repo.ripr(&REPORT)?;
+        assert!(!report.contains(CLAIM), "{file}: {report}");
+        let repair = repo.run_printed_repair(&check)?;
+        assert!(!repair.contains("Repair prepared"), "{file}: {repair}");
+    }
     Ok(())
 }
 
