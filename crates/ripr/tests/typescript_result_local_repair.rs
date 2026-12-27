@@ -228,6 +228,9 @@ fn a_test_without_room_for_a_second_check_gets_no_repair() -> Result<(), String>
         // The reader rewrites the helper's calls, so the check has no offset.
         "function check(v, want) { expect(v).toBe(want); }\nit('h', () => { check(1, 1); });\nit('a', () => { const r = area(2, 3); return expect(r).toBe(1); });",
         "it.each([[2, 1]])('a %s', (w, e) => { return expect(area(w, 3)).toBe(e); });",
+        "it.each([[2, 1]])('a %s', (w, e) => {\n  return expect(\n    area(w, 3),\n  ).toBe(e);\n});",
+        "function suite(n) {\n  it(n, () => {\n    const r = area(2, 3);\n    return expect(r).toBe(1);\n  });\n}\nsuite('a');",
+        "function suite(n) {\n  beforeEach(() => { expect.assertions(1); });\n  it(n, () => {\n    const r = area(2, 3);\n    expect(r).toBe(1);\n  });\n}\nsuite('a');",
         "function count() { expect.assertions(1); }\nbeforeEach(count);\nit('a', () => { expect(area(2, 3)).toBe(1); });",
         "beforeEach(() => { expect.assertions(1); });\nit('a', () => { expect(area(2, 3)).toBe(1); });",
     ] {

@@ -7,13 +7,13 @@
 //! behind the local. [`second_checks`] states when a line added after the
 //! assertion cannot help: it is returned, or the test counts its assertions.
 
-use super::classifier::{observed_local_initializer, ts_mask_literals_and_comments};
+use super::classifier::observed_local_initializer;
 use super::parse::parse_on_worker;
 use super::{TypeScriptAssertion, TypeScriptOwner, TypeScriptTest, source_type_for};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     ArrowFunctionExpression, BindingIdentifier, BindingPattern, CallExpression, Expression,
-    Function, IdentifierReference, ReturnStatement, VariableDeclarator,
+    Function, IdentifierReference, Program, ReturnStatement, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -176,61 +176,51 @@ pub(super) fn second_checks(
         let source = sources.and_then(|files| files.get(path));
         let hooks = source
             .is_some_and(|source| source.contains("beforeEach") && source.contains("assertions"));
-        let mut open = Vec::new();
+        let mut placed = Vec::new();
+        let mut unplaced = Vec::new();
         for index in indexes {
             let (test, assertion) = checks[index];
-            let body = &test.body_text;
-            let at = assertion.observed_start;
-            // The body may come from a function of another place in the file.
-            if at.is_none()
-                && body.contains("assertions")
-                && ts_mask_literals_and_comments(body).contains("expect.assertions(")
-            {
-                found.push((index, "counted"));
-            } else if hooks
-                || ["return", "assertions", "plan"]
-                    .iter()
-                    .any(|w| body.contains(w))
-            {
-                open.push((index, at, test.evidence_line(assertion)));
+            let counts = ["return", "assertions", "plan"]
+                .iter()
+                .any(|word| test.body_text.contains(word));
+            match assertion.observed_start {
+                Some(at) if hooks || counts => placed.push((index, at)),
+                Some(_) => {}
+                // A table row, and a check in or behind text that the test
+                // reader rewrote, know their line in the test only.
+                None => {
+                    let reason = counts.then(|| reason_in_body(test, assertion)).flatten();
+                    match reason {
+                        Some(reason) => found.push((index, reason)),
+                        None if hooks => unplaced.push(index),
+                        None => {}
+                    }
+                }
             }
         }
         // One parse of the file answers for all of its tests.
         if let Some(source) = source
-            && !open.is_empty()
+            && !(placed.is_empty() && unplaced.is_empty())
         {
             let read = parse_on_worker(path, source, move |file, source, allocator| {
                 let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
                 let mut counts = Counts::default();
                 counts.visit_program(&parsed.program);
-                let reason = |at: u32| {
-                    let mut place = Place {
-                        at,
-                        returned: false,
-                        root: None,
-                    };
-                    place.visit_program(&parsed.program);
-                    counts.reason(&place)
-                };
-                open.into_iter()
-                    .filter_map(|(index, at, line)| {
-                        // A table row, and a check behind text that the test
-                        // reader rewrote, know only their line.
-                        let reason = match at {
-                            Some(at) => reason(at),
-                            None => {
-                                let start = line_start(source, line)?;
-                                let end = line_start(source, line + 1).unwrap_or(source.len());
-                                counts
-                                    .checked
-                                    .iter()
-                                    .filter(|at| (start..end).contains(&(**at as usize)))
-                                    .find_map(|at| reason(*at))
-                            }
-                        };
-                        Some((index, reason?))
+                let mut read: Vec<_> = placed
+                    .into_iter()
+                    .filter_map(|(index, at)| {
+                        Some((index, counts.reason(&Place::read(&parsed.program, at))?))
                     })
-                    .collect::<Vec<_>>()
+                    .collect();
+                // Without a place, any counting hook of the file may be meant.
+                if counts
+                    .hooks
+                    .iter()
+                    .any(|(_, hook)| counts.hook_counts(hook))
+                {
+                    read.extend(unplaced.into_iter().map(|index| (index, "hook_counted")));
+                }
+                read
             });
             found.extend(read.unwrap_or_default());
         }
@@ -238,12 +228,31 @@ pub(super) fn second_checks(
     found
 }
 
-/// Where the one-based `line` starts.
-fn line_start(source: &str, line: usize) -> Option<usize> {
-    match line.checked_sub(2) {
-        Some(breaks) => source.match_indices('\n').nth(breaks).map(|(at, _)| at + 1),
-        None => Some(0),
-    }
+/// [`second_checks`] for a check that is known by its line, read from the text
+/// of its test. Every call that opens its arguments on that line is asked.
+fn reason_in_body(test: &TypeScriptTest, assertion: &TypeScriptAssertion) -> Option<&'static str> {
+    let line = assertion.line.checked_sub(test.line)?;
+    parse_on_worker(&test.file, &test.body_text, move |file, body, allocator| {
+        let start = match line.checked_sub(1) {
+            Some(breaks) => body.match_indices('\n').nth(breaks)?.0 + 1,
+            None => 0,
+        };
+        let end = body[start..]
+            .find('\n')
+            .map_or(body.len(), |length| start + length);
+        let parsed = Parser::new(allocator, body, source_type_for(file)).parse();
+        let mut counts = Counts {
+            functions: vec![Span::new(0, u32::try_from(body.len()).ok()?)],
+            ..Counts::default()
+        };
+        counts.visit_program(&parsed.program);
+        counts
+            .calls
+            .iter()
+            .filter(|(call, argument)| (*call as usize) < end && (*argument as usize) >= start)
+            .find_map(|(_, at)| counts.reason(&Place::read(&parsed.program, *at)))
+    })
+    .ok()?
 }
 
 /// The calls of one file that state a number of assertions.
@@ -258,8 +267,8 @@ struct Counts<'a> {
     /// What a `beforeEach` runs, with the function around the hook.
     hooks: Vec<(Option<Span>, Hook<'a>)>,
     named: Vec<(&'a str, Span)>,
-    /// Where the first argument of each call starts.
-    checked: Vec<u32>,
+    /// Where each call and its first argument start.
+    calls: Vec<(u32, u32)>,
 }
 
 enum Hook<'a> {
@@ -281,17 +290,20 @@ impl<'a> Counts<'a> {
         {
             return Some("counted");
         }
-        let counts = |hook: &Hook<'_>| match hook {
+        self.hooks
+            .iter()
+            .any(|(scope, hook)| scope.as_ref().is_none_or(around) && self.hook_counts(hook))
+            .then_some("hook_counted")
+    }
+
+    fn hook_counts(&self, hook: &Hook<'_>) -> bool {
+        match hook {
             Hook::Inline(span) => self.expected.contains(span),
             Hook::Named(name) => self
                 .named
                 .iter()
                 .any(|(other, span)| other == name && self.expected.contains(span)),
-        };
-        self.hooks
-            .iter()
-            .any(|(scope, hook)| scope.as_ref().is_none_or(around) && counts(hook))
-            .then_some("hook_counted")
+        }
     }
 }
 
@@ -323,8 +335,8 @@ impl<'a> Visit<'a> for Counts<'a> {
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         let first = call.arguments.first();
-        self.checked
-            .extend(first.map(|argument| argument.span().start));
+        self.calls
+            .extend(first.map(|argument| (call.span.start, argument.span().start)));
         let callee = call.callee.get_inner_expression();
         if last_name(callee) == Some("beforeEach") {
             let hook =
@@ -375,7 +387,17 @@ struct Place<'a> {
     root: Option<&'a str>,
 }
 
-impl Place<'_> {
+impl<'a> Place<'a> {
+    fn read(program: &Program<'a>, at: u32) -> Self {
+        let mut place = Self {
+            at,
+            returned: false,
+            root: None,
+        };
+        place.visit_program(program);
+        place
+    }
+
     fn is_in(&self, span: Span) -> bool {
         span.start <= self.at && self.at < span.end
     }
