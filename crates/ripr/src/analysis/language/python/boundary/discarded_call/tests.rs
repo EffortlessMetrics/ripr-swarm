@@ -65,6 +65,11 @@ fn statements_joined_on_one_line_read_as_on_their_own_lines() -> Result<(), Stri
             "        self.assertEqual([], cache.expire(1, 3)); self.assertIsNotNone(cache.expire(3, 3))\n",
             ExposureClass::WeaklyExposed,
         ),
+        // One assertion spelled inside the other statement.
+        (
+            "        assert cache.expire(1, 3) == []; assert cache.expire(1, 3) == [] or cache.expire(3, 3)\n",
+            ExposureClass::WeaklyExposed,
+        ),
         (
             "        x = cache.expire(3, 3); y = cache.expire(1, 3); self.assertEqual([], y)\n",
             ExposureClass::WeaklyExposed,

@@ -114,7 +114,7 @@ pub(in crate::analysis::language::python) fn makes_assertion(
 ) -> bool {
     let bare = |text: &str| text.trim_matches(['(', ')', ' ']).to_string();
     let text = bare(&assertion.text);
-    !text.is_empty() && bare(statement).contains(&text)
+    !text.is_empty() && bare(statement) == text
 }
 
 /// Where the line starts in the test's body, and its text.

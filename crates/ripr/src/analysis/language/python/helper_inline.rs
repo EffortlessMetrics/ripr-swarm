@@ -502,10 +502,18 @@ fn is_plain_line(line: &str) -> bool {
     let Ok(Mod::Module(module)) = parse_module_result(Path::new("<call-line>"), line.trim()) else {
         return false;
     };
-    module
-        .body
-        .iter()
-        .all(|stmt| blocks_of(stmt).is_empty() && !matches!(stmt, Stmt::FunctionDef(_)))
+    module.body.iter().all(|stmt| {
+        matches!(
+            stmt,
+            Stmt::Expr(_)
+                | Stmt::Assert(_)
+                | Stmt::Assign(_)
+                | Stmt::AnnAssign(_)
+                | Stmt::AugAssign(_)
+                | Stmt::Pass(_)
+                | Stmt::Return(_)
+        )
+    })
 }
 
 fn statement_owns_its_lines(source: &str, start: usize, end: usize) -> bool {

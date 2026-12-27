@@ -661,5 +661,16 @@ fn several_statements_need_a_line_of_plain_statements() -> Result<(), String> {
             "def test_total():\n    verify(5); run(\n        1)\n",
             "verify(5); run(|1)",
         ),
-    ])
+    ])?;
+    for def in ["def", "async def"] {
+        let source = module(TWICE, &format!("{def} test_total(): verify(5)\n"));
+        let tests = extract_tests(Path::new("tests/test_core.py"), &source);
+        assert!(
+            tests
+                .iter()
+                .any(|test| test.body_text.trim_end().ends_with("verify(5)")),
+            "{source}"
+        );
+    }
+    Ok(())
 }
