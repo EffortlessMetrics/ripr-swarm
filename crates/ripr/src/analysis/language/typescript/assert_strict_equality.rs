@@ -103,6 +103,7 @@ pub(crate) fn strict_equality_truthiness_assertion(
         expected_object_const: None,
         loose_literal_pin: false,
         // `===` is the comparison `assert.strictEqual` makes.
+        settles_subject: false,
         compares_reference_identity: true,
     })
 }

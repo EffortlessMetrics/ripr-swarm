@@ -259,9 +259,9 @@ fn normalized(text: &str) -> String {
 
 /// Parser-backed read of one test body for [`overridden_fields_read`]: tree
 /// and a line index built once per matching body text per worker thread.
-struct TestBodySyntax {
-    tree: SourceFile,
-    lines: LineIndex,
+pub(super) struct TestBodySyntax {
+    pub(super) tree: SourceFile,
+    pub(super) lines: LineIndex,
 }
 
 /// Stable test identity within one index; body bytes are checked separately.
@@ -334,7 +334,7 @@ fn parse_test_body_syntax(body: &str) -> Option<Rc<TestBodySyntax>> {
     })
 }
 
-fn cached_test_body_syntax(test: &TestSummary) -> Option<Rc<TestBodySyntax>> {
+pub(super) fn cached_test_body_syntax(test: &TestSummary) -> Option<Rc<TestBodySyntax>> {
     let identity = TestBodyIdentity {
         file: test.file.clone(),
         start_line: test.start_line,

@@ -358,6 +358,49 @@ counterexample `rust_unused_trait_effect_oracle`, and their independent
 honesty-corpus invariant. Native removal experiments are separate runtime
 evidence rather than a static mutation claim.
 
+#### An equality that never sees the write (#20707, #20713)
+
+A brace anywhere in an equality, also inside a string, gives it the
+whole-object kind, and that kind alone confirms an effect. So
+`assert_eq!(s.name(), "{buf}")`, a `Display` rendering that prints another
+field, and `assert_eq!("Other(3)", format!("{:?}", o))` of an unrelated object
+read as noticing `self.log.push(value)`. The kind stays; the credit is
+withheld when both compared values are read whole and the changed write
+reaches neither.
+
+A value is read whole when every step to it is followed back to literals:
+
+- the statements of the test before the assertion, in order: a binding, an
+  assignment, `clear()`, `truncate(0)`, a call that runs the owner on the
+  object, and a call that is lent the value (`run(&mut bag, &mut out)`), whose
+  body has to be straight-line code that gives that argument nothing but
+  literals and does not name it in the changed statement;
+- a function, method or constant of the workspace whose body is one
+  expression, a struct literal, a declared field, and std methods of numbers,
+  strings and vectors;
+- a `format!` whose shown values are plain, a derived `Debug`, or a
+  `Display` that is one such `write!` and is not the owner.
+
+For `self.<field>.<mutator>(args)` the written state is that one field, under
+the gates of Part D: the declared std type of the field, no user `Drop`, no
+argument that uses receiver state or may write elsewhere
+(`push(std::mem::take(pending))`), and an owner that reads the field nowhere
+else. Another field of the object, and a method that returns a constant or
+another field, are then known not to show the write.
+
+Everything else keeps the Part C reading, because an unread step may carry the
+write: a method behind `Deref`, an index, an iterator the owner advanced, a
+loop, a `format!` in a method or `Display` that shows the written field, a
+buffer lent to the owner, a value of a type the reader cannot name. The rule
+only withholds credit, and does nothing where the kind is not whole-object.
+
+Proof: `a_brace_in_a_string_is_not_a_whole_object_comparison`,
+`the_whole_receiver_still_observes_the_write`,
+`a_rendering_of_the_written_text_observes_the_write`,
+`a_rendered_buffer_is_credited_however_it_is_built_or_shown` and
+`a_written_field_read_through_another_reader_keeps_its_credit` in
+`crates/ripr/tests/unobserved_change.rs`.
+
 ## Part D: a whole-object effect observer must be able to carry the effect
 
 Part C lets any whole-object equality confirm an effect-family probe. That is
@@ -919,6 +962,29 @@ and the `rust_float_neither_version_pin_not_credited` fixture,
 `checkout-tax-self-computed-expected` and `ledger-sku-variant-unsafe`
 verdict-corpus rows.
 
+### One owner value on both sides (#20712)
+
+`assert_eq!(Size::mib(4).scaled(1_000_000), Size::mib(4).as_mb())` writes no
+expected value: both sides are the same reading of one value the changed owner
+built, so a wrong value reaches both and they stay equal. The assertion is
+weak and unconfirmed when each side starts from the same call of the owner
+with the same arguments, the owner is an associated function without a
+receiver that returns its own type, and the rest of the two chains is the same
+code: fields, and one method of the type whose body is one expression, written
+out with its arguments (`scaled(1_000_000)` and `as_mb()` both read
+`self.0 / 1_000_000`).
+
+Two readings that differ keep their credit, because they can tell a wrong
+value apart: `Deg::new(370).norm()` against `Deg::new(370)`,
+`Size::kib(3).ceil()` against `.floor()`, `Pair::even(4).left()` against
+`.right()`. So do different arguments, an operator beside the chain, a value
+written on one side, and a chain with a step that is not read.
+
+Proof: `one_owner_value_on_both_sides_pins_nothing`,
+`two_different_readings_of_one_owner_value_pin_it` and
+`a_written_value_or_a_second_field_still_pins_the_owner` in
+`crates/ripr/tests/unobserved_change.rs`.
+
 ## File-backed snapshot with no committed expected file (#12189)
 
 A file-backed `insta` assertion compares a value with a committed `.snap`
@@ -980,6 +1046,12 @@ assertion's compared operands (never its message arguments) and answers:
 - `Absent`: no operand names a call of the owner, directly or through a name
   the test body binds exactly once with a plain `let`. Nothing changes; the
   rule has nothing to say about a test that reaches the owner another way.
+  When several `let`s bind the name, the one read is the last immutable plain
+  `let` before the assertion in the innermost block around it, so a `let` in
+  a sibling block, a closure or a macro argument is not the binding
+  (#20189). A pattern, `mut` or loop binding there gives no answer.
+  A field of a record or tuple literal, written at the read or held by such a
+  local (`let p = (over(10), 7);` then `p.0`), reads the part it selects.
 - `Reaches`: the call's value reaches a compared operand. Nothing changes.
 - `Masked`: an operand names the call and no listed shape carries its value.
   The assertion's strength relative to this probe is capped at weak, its row
@@ -1040,15 +1112,30 @@ The names are matched by spelling and withhold only: a test's own
 one-argument `spawn` helper reads as a container too. Known limits: `.ok()`
 is not a payload-keeping method, so
 `assert_eq!(tokio::spawn(over(10)).await.ok(), Some(true))` reads
-`weakly_exposed`; a bare `iter(..)` or `once(..)`, a two-argument wrapper
+`weakly_exposed`; a bare `iter(..)` or `once(..)` and a two-argument wrapper
 such as `timeout(d, over(10))` (already `Masked` as a multi-argument call)
-and a future combinator whose closure ignores the output
-(`over(10).map(|_| 7)`) keep their existing readings. Proof:
+keep their existing readings. Proof:
 `crates/ripr/tests/predicate_async_wrapper_masked.rs` through
 `check_workspace`, the unit tests beside the reader, and
 `fixtures/rust_predicate_async_wrapper_masked_spawn_is_ok`,
 `fixtures/rust_predicate_async_wrapper_masked_stream_count` and the control
 `fixtures/rust_predicate_async_wrapper_observed_spawn_unwrap`.
+
+A test's own one-argument helper is read from its body (#20329). When the body
+is one expression, the parameter itself or `Some`, `Ok`, `Err`, an array or
+`vec!` around it (the parameter may be awaited), the call hands back that
+container: `wrap(over(10)).is_ok()` is `Masked`, and `wrap(over(10)).unwrap()`
+and `wrap(over(10)) == Ok(false)` reach. The helper has to be the only `fn` of
+its name in the test's file, under the import rules of the ignored-argument
+helper above. Any other body keeps the forwarding reading, since a helper may
+choose the variant from the value (`if v { Some(v) } else { None }`).
+
+An awaited `future.map(|_| ..)` or `.then(|_| ..)` drops the output, so it is
+`Masked` unless the closure's body reads the owner again. Without the `.await`
+the call may be `Option::map`, which keeps the variant. Proof:
+`crates/ripr/tests/wrapping_helper_20329.rs`,
+`fixtures/rust_wrapping_helper_shape_read` and the control
+`fixtures/rust_wrapping_helper_value_read`.
 
 Everything else that names the call is `Masked`, including either side of
 `||`, a branch or arm body, a closure, an argument of a call with two or more
@@ -1136,6 +1223,55 @@ Proof: `crates/ripr/tests/return_value_discarded_owner_value.rs` through
 `fixtures/return_value_discarded_shared_field_name` (must stay
 `weakly_exposed`) and `fixtures/return_value_bound_shared_field_name_control`
 (must stay `exposed`).
+
+### A setter's parameter named like its field (#21911)
+
+A changed line that writes a field of `self`
+(`self.name = name.trim().to_string();`) shares the word `name` with every
+assertion that spells it. In a test that calls the owner itself, such a token
+match confirms observation only when the assertion may read the written field
+where it runs. The test's statements are followed in order. A local may hold
+the field after
+
+- a call of the owner on it, or with it as a `&mut` argument;
+- a store that takes from such a call or from another such local, as in the
+  rule above, or a `write!` of one into a text;
+- a call of the owner on a local that borrows from it mutably (`o` of
+  `let o = v.last_mut().unwrap();`, `for o in &mut v` or
+  `if let Some(o) = x.as_mut()`), or on a value that holds such a borrow
+  (`Editor::new(&mut x)`);
+- a call that takes such a local together with a `&mut` argument, which it may
+  fill (`x.save(&mut out)`).
+
+Such a local may hold the value itself, one that contains it, or a part of it.
+So a member read of one is known to miss the write only for a field that the
+owner's own struct declares beside the written one: `x.size` misses it, while
+`app.opts.name` and `inner.name` may read it.
+
+It no longer may after a plain statement of the same block binds the name
+again (`let x = Opts::default();`) or writes the local or the field anew
+(`x = ..;`, `x.name = ..;`). A branch, a loop and a closure only add. So these
+read `weakly_exposed`: a read before the call, a read of a value the owner did
+not write, of a copy taken before the call, of a value written again, of
+another field only, of a local or a message that spells the parameter's name,
+and a value compared with a clone of itself.
+
+Kept as before, because the write may still be seen: a read through a getter,
+the whole value, a call written inside the assertion, and a function of the
+workspace that leads to the owner. A test that shares values (`Rc`, `RefCell`,
+a lock, a static, `unsafe`) or uses a macro of its own keeps its reading, and
+so does an assertion that is not one macro call on its line, or a test that
+names the owner as a value (`let f = Opts::named;`) or through anything but its
+type (`<Opts>::named(..)`), or that hands such a local to a call whose effect the
+locals do not show (`sender.send(x)`, `x.save(&path)`, `x.save();`).
+
+The rule only withdraws credit. Not judged here: a test whose input gives the
+same field under both versions (`x.named("a")` above), a second call that
+overwrites the first, and a setter whose parameter has another name than the
+field, which has no token match to begin with.
+
+Proof: `crates/ripr/tests/setter_field_read_21911.rs` through
+`check_workspace`.
 
 ### A struct update that sets the changed field (#18807)
 

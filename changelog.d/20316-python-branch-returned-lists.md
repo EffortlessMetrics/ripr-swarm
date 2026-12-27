@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a changed condition that only chooses between returned list literals of one length no longer reads `exposed` through a read those lists share. With `return ["gold", n]` under `if n > 5:` and `return ["base", n]` after it, `assert len(tier(5)) == 2` and `assert tier(5)[1] == 5` pass whichever list comes back and now read `weakly_exposed`; `tier(5)[0] == "base"` and a whole-list comparison keep `exposed`. The function body may hold only `if`/`elif`/`else` blocks and `return [...]` statements; anything else keeps the previous reading (#20316).

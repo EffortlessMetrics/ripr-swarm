@@ -881,6 +881,49 @@ fn superseded_merge_group_is_not_reported_as_hosted_product_failure() -> Result<
         "{report}"
     );
 
+    // #20606: a failed step of the PR evidence job is a product failure too; a
+    // job of another name is not a proof lane.
+    for (name, kind) in [
+        (
+            "Ripr Rust Small on GitHub Hosted / PR evidence",
+            "product_or_lane_failure",
+        ),
+        ("Ripr Rust Small / PR evidence notes", "guard_only"),
+    ] {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&queue_guard_jobs(&lanes)).map_err(|error| error.to_string())?;
+        let jobs = value["jobs"].as_array_mut().ok_or("jobs array")?;
+        jobs.push(serde_json::json!({
+            "name": name,
+            "conclusion": "failure",
+            "steps": [{
+                "name": "PR evidence",
+                "conclusion": "failure",
+                "completed_at": "2026-12-06T00:16:30Z",
+            }],
+        }));
+        let total = jobs.len();
+        value["total_count"] = serde_json::json!(total);
+        let frame = value.to_string();
+        let (success, report) = run_result(
+            &workflow()?,
+            "merge_group",
+            "refs/heads/gh-readonly-queue/main/pr-10-aaaa",
+            "success",
+            "admitted",
+            &[
+                ("GITHUB_RESULT", "failure"),
+                ("GITHUB_TESTS_RESULT", "failure"),
+                ("MOCK_JOBS", frame.as_str()),
+            ],
+        )?;
+        assert!(!success, "{report}");
+        assert!(
+            report.contains(&format!("- queue supersession: `superseded:3:3060:{kind}`")),
+            "{name}: {report}"
+        );
+    }
+
     for malformed in [
         "{}",
         r#"{"total_count":2,"jobs":[]}"#,
@@ -1240,37 +1283,43 @@ fn refused_eligibility_names_the_stage_that_refused() -> Result<(), String> {
             "the refused stage must be named: {stage}\n{report}"
         );
     }
-    // A re-run (attempt 2) of a request minted at attempt 1 is explained, not
-    // just refused, and the first attempt gets no such hint.
-    let (success, report) = run_result(
-        &source,
-        "pull_request",
-        "refs/pull/10/merge",
-        "success",
-        "admitted",
-        &[("GITHUB_RUN_ATTEMPT", "2")],
-    )?;
-    assert!(!success, "a re-run must still refuse");
-    assert!(
-        report.contains("this is attempt 2 but the admitted request was minted by attempt 1")
-            && report.contains("re-add merge-ready"),
-        "{report}"
-    );
-    // A queued commit cannot be re-qualified by a label, so the merge-group
-    // recovery text must not send the operator there.
-    let (success, report) = run_result(
-        &source,
-        "merge_group",
-        "queue",
-        "success",
-        "admitted",
-        &[("GITHUB_RUN_ATTEMPT", "2")],
-    )?;
-    assert!(!success, "a merge-group re-run must still refuse");
-    assert!(
-        report.contains("Re-queue the pull request") && !report.contains("re-add merge-ready"),
-        "{report}"
-    );
+    // A partial retry can inherit admission from any earlier attempt.
+    // A label cannot qualify a queue group, so recovery depends on the event.
+    for (event, reference, attempt, request) in [
+        ("pull_request", "refs/pull/10/merge", "2", "100-1"),
+        ("merge_group", "queue", "2", "100-1"),
+        ("merge_group", "queue", "3", "100-2"),
+        ("merge_group", "queue", "3", "101-3"),
+    ] {
+        let (success, report) = run_result(
+            &source,
+            event,
+            reference,
+            "success",
+            "admitted",
+            &[
+                ("GITHUB_RUN_ATTEMPT", attempt),
+                ("EXPECTED_REQUEST", request),
+            ],
+        )?;
+        assert!(!success, "a mismatched request must still refuse");
+        assert!(
+            report.contains("eligibility recheck refused at stage admission_binding")
+                && report.contains(&format!("does not match run 100 attempt {attempt}."))
+                && !report.contains("minted by attempt"),
+            "{report}"
+        );
+        assert_eq!(
+            report.contains("Re-queue the pull request"),
+            event == "merge_group",
+            "{report}"
+        );
+        assert_eq!(
+            report.contains("re-add merge-ready"),
+            event == "pull_request",
+            "{report}"
+        );
+    }
     let (success, report) = run_result(
         &source,
         "pull_request",
@@ -1281,7 +1330,7 @@ fn refused_eligibility_names_the_stage_that_refused() -> Result<(), String> {
     )?;
     assert!(success, "a live request is unchanged");
     assert!(!report.contains("eligibility recheck refused"));
-    assert!(!report.contains("minted by attempt 1"));
+    assert!(!report.contains("Admission does not match"));
     Ok(())
 }
 

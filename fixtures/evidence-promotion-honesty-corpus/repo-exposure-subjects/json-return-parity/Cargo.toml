@@ -1,0 +1,10 @@
+[package]
+name = "json-return-parity"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dev-dependencies]
+insta = { version = "=1.49.0", features = ["json"] }

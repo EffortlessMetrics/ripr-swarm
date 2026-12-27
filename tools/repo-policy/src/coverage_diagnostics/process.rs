@@ -8,10 +8,16 @@ use std::time::{Duration, Instant};
 
 use super::Result;
 
+/// Nextest gives each test its own process, as the required shards do. Under
+/// `cargo test` the library tests share one process, and state one test holds
+/// changed the cache key another test read (#16128, run 51684177480).
 pub(super) const CARGO_ARGS: &[&str] = &[
     "llvm-cov",
+    "nextest",
     "--workspace",
     "--all-features",
+    "--profile",
+    "ci",
     "--lcov",
     "--output-path",
     "lcov.info",

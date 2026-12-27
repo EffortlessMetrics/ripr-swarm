@@ -94,7 +94,7 @@ the five root-bearing fields named above.
 
 - Two Unix tests render the actual brief JSON with a nonempty seam selection
   and literal expected command strings. They separately pin the `next`
-  inspect and verify commands and the `next` snapshot commands, including preparation,
+  inspect and verify commands and the `next` snapshot commands, including
   redirect targets, and workflow artifact filenames.
 
 ## Test Mapping
@@ -114,7 +114,7 @@ Rendered on a Unix host with root `/tmp/team\repo` (excerpt):
 ```json
 {
   "next": {
-    "before_snapshot_command": "mkdir -p '/tmp/team\\repo/target/ripr/workflow' && ripr check --root '/tmp/team\\repo' --mode draft --format repo-exposure-json > '/tmp/team\\repo/target/ripr/workflow/before.repo-exposure.json'",
+    "before_snapshot_command": "ripr check --root '/tmp/team\\repo' --mode draft --format repo-exposure-json > '/tmp/team\\repo/target/ripr/workflow/before.repo-exposure.json'",
     "verify_after_edit": "ripr agent verify --root '/tmp/team\\repo' --before target/ripr/workflow/before.repo-exposure.json --after target/ripr/workflow/after.repo-exposure.json --json"
   }
 }

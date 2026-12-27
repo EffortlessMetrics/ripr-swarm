@@ -1,0 +1,22 @@
+{
+  "id": "typescript_vitest_awaited_async_owner_control",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_vitest_awaited_async_owner_control",
+  "vector": "awaited_async_owner_result_keeps_exact_value_credit",
+  "control": "must_stay_exposed",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

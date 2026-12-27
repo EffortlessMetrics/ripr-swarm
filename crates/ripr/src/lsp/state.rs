@@ -524,6 +524,9 @@ impl AnalysisFailureKind {
 pub(super) struct AnalysisFailure {
     pub(super) kind: AnalysisFailureKind,
     pub(super) message: String,
+    /// One bounded step that can work in this repository, from its Git facts
+    /// (#21109); `None` when they name none.
+    pub(super) next_step: Option<String>,
 }
 
 /// Startup-window and lifecycle state of the server-originated
