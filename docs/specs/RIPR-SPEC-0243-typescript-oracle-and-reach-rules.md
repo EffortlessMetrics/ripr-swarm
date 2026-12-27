@@ -717,16 +717,26 @@ helper deep inside. The entry is a script file named `index`, `main` or `mod`,
 or one that only tests import; a re-export is no further module. A test
 file does not count when it mocks a module on the way or spies on a name on
 the way, and a module that writes `module.exports` twice exports nothing here.
-A test that cannot run or judge the function does not count either: one under
-`skip` or `todo`; one that asserts nothing in its own body, unless it uses a
-helper that may assert (one of its file, of a package or of other test code)
-or takes a parameter; and one that only looks at a function on the way, as in
-`expect(persist).toBeDefined()`, `persist.length` or
-`expectTypeOf(persist(1))`. `expect(persist).toThrow()` calls it and counts.
-When a step on the way stands only in a `throw`, or is a function that does
-nothing but throw, the test that uses the caller has to look for an error
-(`toThrow`, `rejects`, a `catch`) or use a helper of its file: a check of a
-returned value does not notice what an error says.
+These tests do not count either, in the spellings listed here:
+
+- one that never runs: `skip` or `todo` in its call or its suite's, `xit` and
+  the like, the option `{ skip: true }`, or a body that starts with `t.skip()`;
+- one that asserts nothing. A name with `expect`, `assert`, `should`, `check`
+  or `verify` in it, a `throw`, a parameter of the test, a value other than a
+  literal bound around the test, and a helper of its file, of a package or of
+  a module that throws or asserts itself all count as an assertion;
+- one that only looks at a function on the way: `expect(persist).toBeDefined()`,
+  `expect(api.persist).toBeTypeOf("function")`, `expect(persist).to.exist`,
+  `assert.ok(persist)`, `persist.length` or `expectTypeOf(persist(1))`.
+  `expect(persist).toThrow()` calls it and counts;
+- one that checks no error, when a step on the way stands only in a `throw` or
+  is a function that does nothing but throw, and no later step catches it.
+  `toThrow`, `rejects`, a `catch` and the helpers above look for an error.
+
+Code around the tests, such as a hook or a suite, counts. A test that a sibling
+`it.only` excludes, `it.skipIf(true)` and a renamed `it.skip` still count,
+although they do not run. So does a caller that never reaches the function,
+because the walk reads no conditions.
 `const { a } = require("./m")` takes the member `a` of the object the module
 assigns to `module.exports`; a named import of an ES module takes no member of
 its default export.

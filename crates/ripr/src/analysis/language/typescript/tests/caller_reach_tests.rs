@@ -343,6 +343,7 @@ fn a_test_that_never_calls_the_caller_keeps_the_gap() -> Result<(), String> {
             "const run = (n: number) => { expect(persist(n)).toBe(2); };\nit(\"a\", () => { run(1); });",
             &unknown,
         ),
+        ("looks-own-helper-asserts-nothing", "const run = (n: number) => { persist(n); };\nit(\"a\", () => { run(1); });", &gap),
         (
             "looks-suite-helper",
             "describe(\"s\", () => { const same = (n: number, m: number) => { expect(n).toBe(m); };\n it(\"a\", () => { same(persist(1), 2); }); });",
@@ -353,6 +354,22 @@ fn a_test_that_never_calls_the_caller_keeps_the_gap() -> Result<(), String> {
             "it(\"a\", (t) => { t.is(persist(1), 2); });",
             &unknown,
         ),
+        ("looks-throws-itself", "it(\"a\", () => { if (persist(1) !== 2) throw new Error(\"bad\"); });", &unknown),
+        ("looks-literal", "const ONE = 1;
+it(\"a\", () => { persist(ONE); });", &gap),
+        ("looks-suite-literal", "describe(\"s\", () => { const one = 1; it(\"a\", () => { persist(one); }); });", &gap),
+        ("looks-specify", "specify(\"a\", () => { persist(1); });", &gap),
+        ("looks-specify-asserts", "specify(\"a\", () => { expect(persist(1)).toBe(2); });", &unknown),
+        ("looks-skip-option", "it(\"a\", { skip: true }, () => { expect(persist(1)).toBe(2); });", &gap),
+        ("looks-skip-context", "it(\"a\", (t) => { t.skip(); expect(persist(1)).toBe(2); });", &gap),
+        ("looks-skip-context-if", "it(\"a\", (t) => { t.skip(process.env.CI); expect(persist(1)).toBe(2); });", &unknown),
+        ("looks-xspecify", "xspecify(\"a\", () => { expect(persist(1)).toBe(2); });", &gap),
+        ("looks-namespace", "import * as api from \"../src/persist\";
+it(\"a\", () => { expect(api.persist).toBeDefined(); expect(typeof api.persist).toBe(\"function\"); });", &gap),
+        ("looks-namespace-called", "import * as api from \"../src/persist\";
+it(\"a\", () => { expect(api.persist).toBeDefined(); expect(api.persist(1)).toBe(2); });", &unknown),
+        ("looks-soft", "it(\"a\", () => { expect.soft(persist, \"exported\").toBeDefined(); expect(!!persist).toBe(true); });", &gap),
+        ("looks-chai", "it(\"a\", () => { expect(persist).to.exist; expect(persist).to.be.a(\"function\"); });", &gap),
         (
             "looks-length",
             "it(\"a\", () => { expect(persist.length).toBe(1); });",
@@ -397,6 +414,8 @@ fn a_test_that_never_calls_the_caller_keeps_the_gap() -> Result<(), String> {
     )
 }
 
+const CAUGHT: &str = "import { width } from \"./width\";\nconst refuse = (n: number) => { throw new RangeError(String([n].map(width)[0])); };\nexport const persist = (n: number) => {\n  try {\n    return refuse(n);\n  } catch (e: any) {\n    return e.message;\n  }\n};\n";
+
 /// As in ufo's `toASCII`: what only a `throw` reads is noticed by a test that
 /// looks for an error, not by one that checks a value.
 #[test]
@@ -428,6 +447,25 @@ fn code_that_only_throws_takes_a_test_that_looks_for_an_error() -> Result<(), St
             "throw-caught",
             inline,
             "try { persist(10); } catch (e) { expect(String(e)).toBe(\"11\"); }",
+            &unknown,
+        ),
+        // The caller hands the error on as a value.
+        (
+            "throw-caught-by-caller",
+            CAUGHT,
+            "expect(persist(10)).toBe(\"11\");",
+            &unknown,
+        ),
+        (
+            "throw-named-body",
+            inline,
+            "expect(1).toBe(1); });\nfunction body() { expect(() => persist(10)).toThrow(\"11\"); }\nit(\"b\", body);\nit(\"c\", () => { expect(2).toBe(2);",
+            &unknown,
+        ),
+        (
+            "throw-hook",
+            inline,
+            "expect(got.message).toBe(\"11\"); });\nlet got: any;\nbeforeEach(() => { try { persist(10); } catch (e) { got = e; } });\nit(\"b\", () => { expect(1).toBe(1);",
             &unknown,
         ),
         (
