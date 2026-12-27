@@ -1,1 +1,5 @@
+crates/ripr/src/output/json/terse.rs|`{name}` holds the code `{text}`, which has no text in `{LEGEND_KEY}`
+crates/ripr/src/output/json/terse.rs|failed to measure terse indexed row: {err}
 crates/ripr/src/output/json/terse.rs|failed to render terse JSON: {err}
+crates/ripr/src/output/json/terse.rs|table_row is not an index
+crates/ripr/src/output/json/terse.rs|{} row is not an object or table index
