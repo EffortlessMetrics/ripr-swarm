@@ -266,6 +266,7 @@ fn a_fresh_call_of_the_changed_function_is_credited() -> Result<(), String> {
     for body in [
         "  await waitFor(() => expect(run(150)).toBe(130));",
         "  await waitFor(async () => {\n    expect(await run(150)).toBe(130);\n  });",
+        "  await waitFor(async () => {\n    expect((await run(150)) as number).toBe(130);\n  });",
     ] {
         let finding = finding_for(
             "export function run(amount: number) {\n",

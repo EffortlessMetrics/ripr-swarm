@@ -106,12 +106,15 @@ impl WaitForBindings {
 
     fn is_fresh_call(&self, observed: &str) -> bool {
         let allocator = Allocator::default();
-        let Ok(expression) =
-            Parser::new(&allocator, observed, SourceType::tsx()).parse_expression()
-        else {
+        // Read as a module, whose top level admits the callback's `await`.
+        let parsed = Parser::new(&allocator, observed, SourceType::tsx()).parse();
+        let [Statement::ExpressionStatement(statement)] = parsed.program.body.as_slice() else {
             return false;
         };
-        let mut current = expression.get_inner_expression();
+        if parsed.panicked || !parsed.errors.is_empty() {
+            return false;
+        }
+        let mut current = statement.expression.get_inner_expression();
         loop {
             current = match current {
                 Expression::AwaitExpression(awaited) => awaited.argument.get_inner_expression(),
