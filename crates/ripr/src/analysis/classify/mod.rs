@@ -315,6 +315,7 @@ pub(in crate::analysis) use propagation_witness::{
 pub(in crate::analysis) use reach::file_is_a_program_entry;
 #[cfg(test)]
 pub(in crate::analysis) use reach::take_external_docs_parse_count;
+pub(in crate::analysis) use reach::unchained_language_dispatch_caller;
 pub(in crate::analysis) use reach::{
     ProximityMacros, UnseenReachNames, chain_language_dispatch_caller, includes_external_docs_with,
     invokes_opaque_macro, is_proximity_only, is_trait_impl_method,
