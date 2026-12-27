@@ -112,11 +112,11 @@ fn finding(old: &str, new: &str, text: &str, test: &str) -> Result<Value, String
         .ok_or_else(|| format!("no finding on line {line}"))
 }
 
-const OLD: &str = "class K:\n    def __init__(self, cap=0):\n        self.cap = cap\n        self.log = []\n\n    def size(self):\n        return self.cap + 1\n\n\nclass Other:\n    def count(self):\n        return 2\n";
-const NEW: &str = "class K:\n    def __init__(self, cap=0):\n        self.cap = cap\n        self.log = []\n\n    def size(self):\n        return self.cap + 2\n\n\nclass Other:\n    def count(self):\n        return 2\n";
+const OLD: &str = "class Kit:\n    def __init__(self, cap=0):\n        self.cap = cap\n        self.log = []\n\n    def size(self):\n        return self.cap + 1\n\n\nclass Other:\n    def count(self):\n        return 2\n";
+const NEW: &str = "class Kit:\n    def __init__(self, cap=0):\n        self.cap = cap\n        self.log = []\n\n    def size(self):\n        return self.cap + 2\n\n\nclass Other:\n    def count(self):\n        return 2\n";
 
 fn class_of(test: &str) -> Result<String, String> {
-    module_class(&format!("from size import K, Other\n\n\n{test}"))
+    module_class(&format!("from size import Kit, Other\n\n\n{test}"))
 }
 
 /// The class of the changed line under a whole test module.
@@ -130,14 +130,14 @@ fn module_class(module: &str) -> Result<String, String> {
 fn an_expected_value_from_the_same_method_is_not_credited() -> Result<(), String> {
     for test in [
         // A local saved from the same call on the same instance.
-        "def test_size():\n    k = K()\n    expected = k.size()\n    assert k.size() == expected\n",
+        "def test_size():\n    k = Kit()\n    expected = k.size()\n    assert k.size() == expected\n",
         // The other instance, and a receiver constructed inline.
-        "def test_size():\n    k = K()\n    j = K()\n    expected = j.size()\n    assert k.size() == expected\n",
-        "def test_size():\n    k = K()\n    assert k.size() == K().size()\n",
-        "def test_size():\n    expected = K().size()\n    assert K().size() == expected\n",
+        "def test_size():\n    k = Kit()\n    j = Kit()\n    expected = j.size()\n    assert k.size() == expected\n",
+        "def test_size():\n    k = Kit()\n    assert k.size() == Kit().size()\n",
+        "def test_size():\n    expected = Kit().size()\n    assert Kit().size() == expected\n",
         // Through the module, and with a string argument.
-        "import size\n\n\ndef test_size():\n    k = size.K()\n    expected = k.size()\n    assert size.K().size() == expected\n",
-        "def test_size():\n    k = K(cap=int('0'))\n    expected = k.size()\n    assert k.size() == expected\n",
+        "import size\n\n\ndef test_size():\n    k = size.Kit()\n    expected = k.size()\n    assert size.Kit().size() == expected\n",
+        "def test_size():\n    k = Kit(cap=int('0'))\n    expected = k.size()\n    assert k.size() == expected\n",
     ] {
         let class = class_of(test)?;
         if class != "weakly_exposed" {
@@ -151,26 +151,26 @@ fn an_expected_value_from_the_same_method_is_not_credited() -> Result<(), String
 #[test]
 fn an_independent_expected_value_keeps_credit() -> Result<(), String> {
     for test in [
-        "def test_size():\n    k = K()\n    assert k.size() == 2\n",
+        "def test_size():\n    k = Kit()\n    assert k.size() == 2\n",
         // Another class's method, and a local of another type.
-        "def test_size():\n    k = K()\n    expected = Other().count()\n    assert k.size() == expected\n",
-        "def test_size():\n    k = K()\n    o = Other()\n    expected = o.count()\n    assert k.size() == expected\n",
+        "def test_size():\n    k = Kit()\n    expected = Other().count()\n    assert k.size() == expected\n",
+        "def test_size():\n    k = Kit()\n    o = Other()\n    expected = o.count()\n    assert k.size() == expected\n",
         // An attribute between the constructor and the method.
-        "def test_size():\n    expected = K().log.count(1) + 2\n    assert K().size() == expected\n",
+        "def test_size():\n    expected = Kit().log.count(1) + 2\n    assert Kit().size() == expected\n",
         // A receiver that a parameter, not the module constant, supplies.
-        "class Fake:\n    def size(self):\n        return 2\n\n\nk = K()\n\n\n@pytest.mark.parametrize('k', [Fake()])\ndef test_size(k):\n    expected = k.size()\n    assert K().size() == expected\n",
+        "class Fake:\n    def size(self):\n        return 2\n\n\nk = Kit()\n\n\n@pytest.mark.parametrize('k', [Fake()])\ndef test_size(k):\n    expected = k.size()\n    assert Kit().size() == expected\n",
         // An independent reference of the same method name.
-        "import statistics as size_ref\n\n\ndef test_size():\n    assert K().size() == size_ref.size(2)\n",
-        "class Ref:\n    def size(self):\n        return 2\n\n\nREF = Ref()\n\n\ndef test_size():\n    k = K()\n    assert k.size() == REF.size()\n",
+        "import statistics as size_ref\n\n\ndef test_size():\n    assert Kit().size() == size_ref.size(2)\n",
+        "class Ref:\n    def size(self):\n        return 2\n\n\nREF = Ref()\n\n\ndef test_size():\n    k = Kit()\n    assert k.size() == REF.size()\n",
         // A before-and-after comparison around a mutation of the receiver.
-        "def test_size():\n    k = K()\n    before = k.size()\n    k.cap = 5\n    assert k.size() == before + 5\n",
+        "def test_size():\n    k = Kit()\n    before = k.size()\n    k.cap = 5\n    assert k.size() == before + 5\n",
         // The receiver name bound again by a loop, an import or a walrus.
-        "def test_size():\n    k = K()\n    for k in [Other()]:\n        pass\n    expected = k.count()\n    assert K().size() == expected\n",
+        "def test_size():\n    k = Kit()\n    for k in [Other()]:\n        pass\n    expected = k.count()\n    assert Kit().size() == expected\n",
         // A receiver with a second binding that is no construction.
-        "def test_size():\n    k = K()\n    k = Other()\n    expected = k.count()\n    assert K().size() == expected\n",
+        "def test_size():\n    k = Kit()\n    k = Other()\n    expected = k.count()\n    assert Kit().size() == expected\n",
         // A receiver the test does not build from the class itself.
-        "def test_size():\n    k = K()\n    box = {\"size\": lambda: 2}\n    expected = box[\"size\"]()\n    assert k.size() == expected\n",
-        "def test_size():\n    k = K()\n    words = [\"a\", \"b\"]\n    expected = len(words)\n    assert k.size() == expected\n",
+        "def test_size():\n    k = Kit()\n    box = {\"size\": lambda: 2}\n    expected = box[\"size\"]()\n    assert k.size() == expected\n",
+        "def test_size():\n    k = Kit()\n    words = [\"a\", \"b\"]\n    expected = len(words)\n    assert k.size() == expected\n",
     ] {
         let class = class_of(test)?;
         if class != "exposed" {
@@ -182,8 +182,8 @@ fn an_independent_expected_value_keeps_credit() -> Result<(), String> {
     // A reference model: a class of the same name that the test file
     // defines, at module level or inside the test.
     for module in [
-        "import size\n\n\nclass K:\n    def size(self):\n        return 2\n\n\ndef test_size():\n    expected = K().size()\n    assert size.K().size() == expected\n",
-        "import size as m\n\n\ndef test_size():\n    class K:\n        def size(self):\n            return 2\n\n    ref = K()\n    expected = ref.size()\n    assert m.K().size() == expected\n",
+        "import size\n\n\nclass Kit:\n    def size(self):\n        return 2\n\n\ndef test_size():\n    expected = Kit().size()\n    assert size.Kit().size() == expected\n",
+        "import size as m\n\n\ndef test_size():\n    class Kit:\n        def size(self):\n            return 2\n\n    ref = Kit()\n    expected = ref.size()\n    assert m.Kit().size() == expected\n",
     ] {
         let class = module_class(module)?;
         if class != "exposed" {
