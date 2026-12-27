@@ -1,7 +1,7 @@
 use super::*;
 
 #[path = "../common/published_schema.rs"]
-mod published_schema;
+pub(super) mod published_schema;
 
 /// #7873: artifact navigation must preserve CLI precedence even when the
 /// explicit winner equals the built-in default. Replaying the printed argv

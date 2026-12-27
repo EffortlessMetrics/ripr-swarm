@@ -1,0 +1,8 @@
+diff --git a/src/scale.py b/src/scale.py
+--- a/src/scale.py
++++ b/src/scale.py
+@@ -1,2 +1,4 @@
+ def scale(count):
++    if count < 0:
++        return 0
+     return count * 2
