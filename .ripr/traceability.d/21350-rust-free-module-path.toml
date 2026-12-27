@@ -13,4 +13,7 @@ tests = [
   "crates/ripr/tests/free_module_path_reach.rs::an_attribute_or_derive_that_may_write_the_name_stays_undecided",
   "crates/ripr/tests/free_module_path_reach.rs::a_name_the_diff_gives_to_another_function_stays_undecided",
   "crates/ripr/tests/free_module_path_reach.rs::an_edit_that_leaves_the_name_alone_keeps_the_credit",
+  "crates/ripr/tests/free_module_path_reach.rs::a_file_moved_onto_the_way_stays_undecided",
+  "crates/ripr/tests/free_module_path_reach.rs::a_binarys_own_reexport_is_read_in_the_old_file",
+  "crates/ripr/tests/free_module_path_reach.rs::an_import_without_a_space_stays_undecided",
 ]

@@ -11,7 +11,8 @@
 //! files have it: it is the new test that runs against either version.
 
 use super::free_module_path::{direct_items, is_other_builtin_attribute};
-use super::{FreeOwnerBinding, OwnerPinSyntax, composed_root, flattened_use_paths, strip_raw};
+use super::{FreeOwnerBinding, OwnerPinSyntax, composed_root, strip_raw};
+use crate::analysis::classify::call_identity::under_tests_dir;
 use crate::analysis::classify::related_tests::normalize_path;
 use crate::analysis::diff::{ChangedFile, reconstruct_old_source};
 use crate::analysis::facts::inert_attribute::{attribute_is_inert_builtin, builtin_derive_only};
@@ -19,7 +20,7 @@ use crate::analysis::rust_index::{RustIndex, TestSummary};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::{
     AstNode, SyntaxNode, ast,
-    ast::{HasAttrs, HasVisibility},
+    ast::{HasAttrs, HasName, HasVisibility},
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -34,12 +35,16 @@ pub(in crate::analysis) struct EditedFiles {
     /// another file.
     manifest_moves_names: bool,
     by_path: Arc<BTreeMap<String, ChangedFile>>,
+    /// Files the diff moves here from somewhere that is not the same module's
+    /// other file name. What stood at their module path before is not known.
+    moved_in: Arc<BTreeSet<String>>,
 }
 
 impl EditedFiles {
     pub(in crate::analysis) fn from_changed_files<'a>(
         files: impl IntoIterator<Item = &'a ChangedFile>,
         complete: bool,
+        renames: &[(PathBuf, PathBuf)],
     ) -> Self {
         let mut manifest_moves_names = false;
         let mut by_path = BTreeMap::new();
@@ -58,22 +63,55 @@ impl EditedFiles {
             complete,
             manifest_moves_names,
             by_path: Arc::new(by_path),
+            moved_in: Arc::new(
+                renames
+                    .iter()
+                    .filter(|(old, new)| module_path(old) != module_path(new))
+                    .map(|(_, new)| normalize_path(new))
+                    .collect(),
+            ),
         }
     }
 }
 
-/// A manifest the diff adds moves no name that was there before.
+/// `rates.rs` and `rates/mod.rs` are two names for the file of one module.
+fn module_path(file: &Path) -> PathBuf {
+    if file.file_name().is_some_and(|name| name == "mod.rs") {
+        file.parent().unwrap_or(file).to_path_buf()
+    } else {
+        file.with_extension("")
+    }
+}
+
+/// Whether the edit sets or drops a key that names a crate or its root, or
+/// changes a table's header over keys that stay. A manifest the diff adds
+/// moves no name that was there before.
 fn manifest_edit_moves_names(file: &ChangedFile) -> bool {
-    file.added_lines.iter().all(|line| line.line != 1)
-        && file
-            .added_lines
-            .iter()
-            .chain(&file.removed_lines)
-            .any(|line| {
-                ["path", "package", "name", "edition", "[lib"]
-                    .iter()
-                    .any(|word| line.text.contains(word))
-            })
+    let added = file.removed_lines.is_empty() && file.added_lines.iter().any(|line| line.line == 1);
+    let header = |text: &str| text.trim_start().starts_with('[');
+    !added
+        && (file.removed_lines.iter().any(|line| header(&line.text))
+            || file
+                .added_lines
+                .iter()
+                .chain(&file.removed_lines)
+                .any(|line| {
+                    line.text.trim_start().starts_with("[lib")
+                        || ["path", "package", "name", "edition"]
+                            .iter()
+                            .any(|key| sets_key(&line.text, key))
+                }))
+}
+
+/// Whether `line` holds `key =`, bare, quoted or as the end of a dotted key.
+fn sets_key(line: &str, key: &str) -> bool {
+    line.match_indices(key).any(|(at, _)| {
+        !line[..at].ends_with(|ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '-'))
+            && line[at + key.len()..]
+                .trim_start_matches(['"', '\''])
+                .trim_start()
+                .starts_with('=')
+    })
 }
 
 /// The modules a followed walk looked a name up in, and those names. A walk
@@ -117,19 +155,21 @@ impl FreeOwnerBinding<'_> {
         if !edited.complete || edited.manifest_moves_names {
             return false;
         }
-        if edited.by_path.is_empty() {
-            return true;
-        }
         let Some(FollowedRoute { modules, names }) = self.lookups(index, syntax) else {
             return false;
         };
-        let owner_root = composed_root(self.owner_file, index);
         let test_root = composed_root(&test.file, index);
         modules.iter().all(|(file, stack)| {
-            if test_root != owner_root && composed_root(file, index) == test_root {
+            // A module of an integration test. A binary's own modules are not:
+            // its unit tests stand beside what they test.
+            if under_tests_dir(file) && composed_root(file, index) == test_root {
                 return true;
             }
-            let Some(changed) = edited.by_path.get(&normalize_path(file)) else {
+            let path = normalize_path(file);
+            if edited.moved_in.contains(&path) {
+                return false;
+            }
+            let Some(changed) = edited.by_path.get(&path) else {
                 return true;
             };
             let key = (file.clone(), stack.clone(), names.clone());
@@ -209,17 +249,24 @@ fn name_sources(source: &str, stack: &[String], names: &BTreeSet<String>) -> Opt
         };
         match item {
             ast::Item::Use(import) => {
-                for path in flattened_use_paths(&import.syntax().text().to_string()) {
-                    let glob = path.path.ends_with('*');
-                    let named = path.path.strip_suffix("::self").unwrap_or(&path.path);
-                    let bound = path
-                        .alias
+                for leaf in import
+                    .syntax()
+                    .descendants()
+                    .filter_map(ast::UseTree::cast)
+                    .filter(|tree| tree.use_tree_list().is_none())
+                {
+                    let path = leaf_path(&leaf);
+                    let glob = leaf.star_token().is_some();
+                    let bound = match leaf.rename() {
+                        Some(rename) => rename.name().map(|name| name.text().to_string()),
+                        None => path.iter().rfind(|part| *part != "self").cloned(),
+                    };
+                    let named = bound
                         .as_deref()
-                        .or_else(|| named.rsplit("::").next())
-                        .map(strip_raw);
-                    if glob || bound.is_none_or(|bound| names.contains(bound)) {
+                        .is_none_or(|bound| names.contains(strip_raw(bound)));
+                    if glob || named {
                         globs |= glob;
-                        found.push(header(format!("use {named} as {bound:?}")));
+                        found.push(header(format!("use {path:?} {glob} as {bound:?}")));
                     }
                 }
             }
@@ -273,6 +320,29 @@ fn name_sources(source: &str, stack: &[String], names: &BTreeSet<String>) -> Opt
     );
     found.sort();
     Some(found)
+}
+
+/// The whole path of one imported name, each brace group's prefix included.
+/// A leading `::` is an empty first part.
+fn leaf_path(leaf: &ast::UseTree) -> Vec<String> {
+    let mut groups: Vec<ast::Path> = leaf
+        .syntax()
+        .ancestors()
+        .filter_map(ast::UseTree::cast)
+        .filter_map(|tree| tree.path())
+        .collect();
+    groups.reverse();
+    groups
+        .iter()
+        .flat_map(|path| {
+            let text = spelled(path.syntax());
+            let parts: Vec<String> = text
+                .split("::")
+                .map(|part| strip_raw(part.trim()).to_string())
+                .collect();
+            parts
+        })
+        .collect()
 }
 
 /// The tokens of `node` apart from comments and whitespace.

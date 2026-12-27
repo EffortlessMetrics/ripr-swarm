@@ -1767,6 +1767,7 @@ fn run_pipeline_for_diff_text_with_language_config(
     let renamed_file_count = parsed_diff.renamed_file_count;
     let pure_rename_file_count = parsed_diff.pure_rename_file_count;
     let pure_rename_paths = parsed_diff.pure_rename_paths;
+    let renames = parsed_diff.renames;
     // #4959: raw line-1 BOM evidence, for the eol-only churn discrimination.
     let raw_line1_bom_paths = parsed_diff.raw_line1_bom_paths;
     // Truncated-stream evidence (#4375): file sections that parsed a textual
@@ -1786,17 +1787,22 @@ fn run_pipeline_for_diff_text_with_language_config(
     // the parser set aside is not in `changed_files`, so the adapter cannot
     // tell that file was edited; a credit that reads an unseen file as
     // unchanged must refuse. Any limitation or non-text section also clears it.
-    let every_edit_is_seen = limitations.is_empty()
-        && binary_paths.is_empty()
+    let every_text_edit_is_seen = limitations.is_empty()
         && submodule_file_count == 0
         && symlink_file_count == 0
         && truncated_file_sections == 0
         && out_of_scope.count == 0
         && own_artifact_files.is_empty();
-    let diff_coverage = match (every_edit_is_seen, deleted_file_count) {
-        (true, 0) => DiffCoverage::Whole,
-        (true, _) => DiffCoverage::AllButDeletions,
-        (false, _) => DiffCoverage::Partial,
+    let diff_coverage = DiffCoverage {
+        whole: every_text_edit_is_seen && binary_paths.is_empty() && deleted_file_count == 0,
+        // #21350: a deleted file is on no path in the new sources, and an
+        // image holds no name.
+        every_source_edit: every_text_edit_is_seen
+            && !binary_paths.iter().any(|path| {
+                path.extension()
+                    .is_none_or(|extension| extension == "rs" || extension == "toml")
+            }),
+        renames,
     };
     let analysis_changed_files = changed_files
         .iter()
@@ -1842,7 +1848,7 @@ fn run_pipeline_for_diff_text_with_language_config(
                 oracle_policy,
                 &analysis_changed_files,
                 single_file_patch,
-                diff_coverage,
+                &diff_coverage,
                 languages,
                 rust_config,
                 language_config,

@@ -701,17 +701,19 @@ fn a_name_the_diff_gives_to_another_function_stays_undecided() -> Result<(), Str
         confirm(case, false, read)?;
     }
     // The manifest named another root file, which handed out the twin.
-    let old_root = format!("{CARGO_TOML}[lib]\npath = \"src/old.rs\"\n");
-    let read = reading_after_edit(
-        &[
-            ("Cargo.toml", &old_root),
-            ("src/old.rs", "mod tw;\npub use tw::scale;\n"),
-            ("src/lib.rs", "mod rates;\npub use rates::scale;\n"),
-        ],
-        &[("Cargo.toml", CARGO_TOML)],
-        "fx::scale(2)",
-    )?;
-    confirm("the crate's root file", false, read)?;
+    let old_root = format!("# fx\n{CARGO_TOML}[lib]\npath = \"src/old.rs\"\n");
+    for new_root in [format!("# fx\n{CARGO_TOML}"), CARGO_TOML.to_string()] {
+        let read = reading_after_edit(
+            &[
+                ("Cargo.toml", &old_root),
+                ("src/old.rs", "mod tw;\npub use tw::scale;\n"),
+                ("src/lib.rs", "mod rates;\npub use rates::scale;\n"),
+            ],
+            &[("Cargo.toml", &new_root)],
+            "fx::scale(2)",
+        )?;
+        confirm("the crate's root file", false, read)?;
+    }
     // The re-export stands in a file of its own.
     let lib = "mod rates;\nmod tw;\npub mod api;\n";
     let api = |module: &str| format!("pub use crate::{module}::scale;\n");
@@ -724,6 +726,94 @@ fn a_name_the_diff_gives_to_another_function_stays_undecided() -> Result<(), Str
     };
     confirm("a re-export in another file", false, read("tw")?)?;
     confirm("the same re-export, unedited", true, read("rates")?)
+}
+
+/// The reading when the diff also moves `from` to `to`, with the lines
+/// `extra` added.
+fn reading_after_move(
+    before: &[(&str, &str)],
+    gone: &str,
+    (from, to): (&str, &str),
+    extra: &str,
+    call: &str,
+) -> Result<bool, String> {
+    let test = test_file("", call);
+    let mut files = vec![("tests/t.rs", test.as_str())];
+    files.extend_from_slice(before);
+    let repo = Repo::create(&files)?;
+    if !gone.is_empty() {
+        repo.git(&["rm", "-q", gone])?;
+    }
+    if let Some(folder) = repo.0.join(to).parent() {
+        std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+    }
+    repo.git(&["mv", from, to])?;
+    let text = std::fs::read_to_string(repo.0.join(to)).map_err(|e| e.to_string())?;
+    let text = text.replace("FACTOR: u32 = 3", "FACTOR: u32 = 5");
+    repo.write(to, &format!("{text}{extra}"))?;
+    repo.git(&["add", "-A"])?;
+    repo.exposed()
+}
+
+#[test]
+fn a_file_moved_onto_the_way_stays_undecided() -> Result<(), String> {
+    // `spare.rs` belongs to no module until it takes the place of `api.rs`.
+    let hop = [
+        ("src/lib.rs", "mod rates;\nmod tw;\npub mod api;\n"),
+        ("src/tw.rs", TWIN),
+        ("src/api.rs", "pub use crate::tw::*;\n"),
+        (
+            "src/spare.rs",
+            "// The rates.\n// All of them.\npub use crate::rates::*;\n",
+        ),
+    ];
+    for (case, extra) in [
+        ("a moved file", ""),
+        ("a moved and edited file", "// End.\n"),
+    ] {
+        let read = reading_after_move(
+            &hop,
+            "src/api.rs",
+            ("src/spare.rs", "src/api/mod.rs"),
+            extra,
+            "fx::api::scale(2)",
+        )?;
+        confirm(case, false, read)?;
+    }
+    // The other file name of the same module.
+    let lib = [("src/lib.rs", "mod rates;\npub use rates::scale;\n")];
+    let moved = ("src/rates.rs", "src/rates/mod.rs");
+    let read = reading_after_move(&lib, "", moved, "", "fx::scale(2)")?;
+    confirm("the module's own file moved", true, read)
+}
+
+#[test]
+fn a_binarys_own_reexport_is_read_in_the_old_file() -> Result<(), String> {
+    let main = |module: &str| {
+        format!(
+            "mod api {{ pub use fx::{module}; }}\nfn main() {{}}\n#[cfg(test)]\nmod tests {{\n    use super::api::rates;\n    #[test]\n    fn scales() {{ assert_eq!(rates::scale(2), 10); }}\n}}\n"
+        )
+    };
+    let lib = format!("pub mod rates;\npub mod tw {{ pub mod rates {{ {TWIN} }} }}\n");
+    for (before, wanted) in [("tw::rates", false), ("rates", true)] {
+        let old = main(before);
+        let repo = Repo::create(&[("src/lib.rs", &lib), ("src/main.rs", &old)])?;
+        repo.write("src/main.rs", &main("rates"))?;
+        confirm(before, wanted, repo.exposed()?)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn an_import_without_a_space_stays_undecided() -> Result<(), String> {
+    // The import readers miss `use{..}`, and it takes the name from the glob.
+    let lib = "mod rates;\nmod tw;\npub use rates::*;\npub use{tw::scale};\n";
+    let twin = [("src/tw.rs", TWIN)];
+    let read = reading(lib, "", "fx::scale(2)", &twin)?;
+    confirm("in the library", false, read)?;
+    let lib = "mod rates;\npub mod tw;\npub use rates::*;\n";
+    let read = reading(lib, "use fx::*;\nuse{fx::tw::scale};", "scale(2)", &twin)?;
+    confirm("in the test's file", false, read)
 }
 
 #[test]
@@ -771,6 +861,14 @@ fn an_edit_that_leaves_the_name_alone_keeps_the_credit() -> Result<(), String> {
         )?;
         confirm(case, true, read)?;
     }
+    // An image and a manifest's description are on no path.
+    let described = format!("{CARGO_TOML}description = \"Names a path.\"\n");
+    let read = reading_after_edit(
+        &[("src/lib.rs", &named), ("logo.png", "\0old")],
+        &[("logo.png", "\0new"), ("Cargo.toml", &described)],
+        "fx::scale(2)",
+    )?;
+    confirm("an image and a description", true, read)?;
     // The test is new too: it is the new test that runs on both versions.
     let lib = named.as_str();
     let after = test_file("use fx::scale;", "scale(2)");

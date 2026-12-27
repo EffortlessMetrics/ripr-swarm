@@ -965,12 +965,18 @@ wrong credits.
      included, comments and layout apart. Every glob import,
      `extern crate` and `extern` block there counts, and beside a glob also
      every item-level macro call and every attribute or derive that may be
-     a macro. The test's own crate is read as the new files have it when it
-     is not the owner's crate, since the new test is what runs against
-     either version. When part of the diff was not read, or when it edits
-     a line of an existing `Cargo.toml` that spells `path`, `package`,
-     `name`, `edition` or `[lib`, the reading is not taken. A deleted file
-     does not count as an unread part: a file on the way still exists.
+     a macro. The modules of an integration test are read as the new files
+     have them, since the new test is what runs against either version. A
+     file on the way that the diff moved there gives no answer, unless it
+     moved between `rates.rs` and `rates/mod.rs`. When part of the diff was
+     not read, or when it sets or drops a `path`, `package`, `name` or
+     `edition` key, removes a table header or edits a `[lib]` header in an
+     existing `Cargo.toml`, the reading is not taken. A deleted file does
+     not count as an unread part, since a file on the way still exists, and
+     neither does a binary file with an extension other than `.rs` or
+     `.toml`. An import written without a space after `use`
+     (`use{tw::scale};`) in the test's file or in a file on the way is not
+     read by the rules above, so there the reading is not taken either.
      Pinned by `crates/ripr/tests/free_module_path_reach.rs`.
    - A method call `recv.name(..)` names only a function with a `self`
      receiver in an `impl` or `trait` block. `recv` must be a plain local

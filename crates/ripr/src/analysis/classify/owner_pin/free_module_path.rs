@@ -50,6 +50,17 @@ fn starts_plainly(source: &str) -> bool {
     !start.starts_with("#!") || start.starts_with("#![")
 }
 
+/// Whether each import has a space after `use`. The import readers here miss
+/// `use{tw::scale};` and `use::tw::scale;`.
+fn imports_are_spaced(source: &str) -> bool {
+    let masked = mask_comments_and_strings(source);
+    whole_word_offsets(&masked, "use").into_iter().all(|at| {
+        // `impl Trait + use<'a>` is no import.
+        masked[at + "use".len()..].starts_with(|ch: char| ch.is_ascii_whitespace() || ch == '<')
+            || masked[..at].ends_with("r#")
+    })
+}
+
 /// Whether `node` carries an attribute named with a raw identifier.
 /// `#[r#cfg(..)]` is `cfg`, and the shared cfg reading does not see it.
 fn has_raw_attribute(node: &impl ast::HasAttrs) -> bool {
@@ -428,10 +439,10 @@ impl FreeOwnerBinding<'_> {
         syntax: &OwnerPinSyntax,
     ) -> bool {
         let plain_start = |file: &Path| {
-            index
-                .files()
-                .get(file)
-                .is_some_and(|facts| starts_plainly(&facts.data().source))
+            index.files().get(file).is_some_and(|facts| {
+                let source: &str = &facts.data().source;
+                starts_plainly(source) && imports_are_spaced(source)
+            })
         };
         let plain_attributes = |file: &Path| {
             // `#[r#cfg(..)]` is `cfg`, and the shared cfg reading does not
@@ -491,6 +502,7 @@ impl FreeOwnerBinding<'_> {
         };
         let source: &str = &facts.data().source;
         if !starts_plainly(source)
+            || !imports_are_spaced(source)
             || syntax.file_cfg_gated(index, file)
             || mask_comments_and_strings(source).contains("r#cfg")
             || self.attribute_may_write_in_module(file, stack, false, index, syntax)
