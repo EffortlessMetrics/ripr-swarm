@@ -394,6 +394,8 @@ mod types;
 mod vitest_context;
 mod workspace_packages;
 
+mod vitest_reexport;
+
 // Re-export all submodule items unconditionally so that every sibling
 // submodule's `use super::*;` resolves, and so that `tests.rs` which
 // uses `use super::*;` can access all items.
@@ -910,6 +912,8 @@ impl TypeScriptAdapter {
         let mut all_owners: Vec<TypeScriptOwner> = Vec::new();
         let mut all_tests: Vec<TypeScriptTest> = Vec::new();
         let mut node_test_lines = std::collections::HashMap::new();
+        let workspace_vitest = WorkspaceVitest::discover(&options.root);
+        let mut vitest_lines = std::collections::HashMap::new();
         // Test files whose source names `node:test` (#20823).
         let mut files_naming_node_test = std::collections::HashSet::new();
         let mut parse_limits: Vec<TypeScriptParseLimit> = Vec::new();
@@ -945,6 +949,7 @@ impl TypeScriptAdapter {
             workspace_read_budget,
         );
         let source_cache = workspace_read.sources;
+        let consumed_sources = workspace_read.consumed;
         // #17556: a file named like a test (`src/scripts/test.js`) that a
         // readable Jest config excludes is production code, so its edits are
         // probed.
@@ -1434,6 +1439,12 @@ impl TypeScriptAdapter {
                 let registrations = node_test_registration_lines(relative, source, &tests);
                 if !registrations.is_empty() {
                     node_test_lines.insert(relative.clone(), registrations);
+                }
+                if workspace_vitest.is_some() {
+                    let lines = direct_vitest_lines(source, &tests);
+                    if !lines.is_empty() {
+                        vitest_lines.insert(relative.clone(), lines);
+                    }
                 }
                 all_tests.extend(tests);
             } else {
@@ -2262,7 +2273,21 @@ impl TypeScriptAdapter {
                         VerifyRoute::TestPackage => test_package.clone(),
                         VerifyRoute::NoRoute => None,
                     };
-                    let verify_discovery = verify_discovery.as_ref();
+                    // #17529: the root can collect a workspace member's own
+                    // tests. Never override a sibling refusal or nested route.
+                    let workspace_route = workspace_vitest.as_ref().and_then(|workspace| {
+                        let (file, line) = best_test.as_ref()?;
+                        let local = test_package.as_ref()?;
+                        if local.package_root != pkg_discovery.package_root {
+                            return None;
+                        }
+                        workspace.route(local, file, &options.root, || {
+                            vitest_lines
+                                .get(file)
+                                .is_some_and(|lines| lines.contains(line))
+                        })
+                    });
+                    let verify_discovery = workspace_route.or(verify_discovery.as_ref());
                     match verify_discovery {
                         Some(discovery) => finding.evidence.extend(discovery.evidence_lines()),
                         // No package names a runnable route: the related test's
@@ -2881,7 +2906,7 @@ impl TypeScriptAdapter {
             skipped_files,
             limitations,
             rust_diagnostic_origins: Default::default(),
-            rust_consumed_sources: Default::default(),
+            rust_consumed_sources: consumed_sources,
             preview_fact_cache: fact_cache_stats,
             owner_opt_outs: Vec::new(),
         })

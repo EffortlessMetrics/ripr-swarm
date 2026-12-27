@@ -2061,7 +2061,12 @@ impl ClassifiedProbeEvidence {
         // returns the same `Err(E::V)`, so the pin passes on both versions.
         // Where the gates hold, the earlier reading stays.
         let early_err_pin_required = context.owner_fn.is_some_and(|owner| {
-            crate::analysis::classify::early_err_may_share_its_value(context.probe, owner)
+            crate::analysis::classify::early_err_may_share_its_value(
+                context.probe,
+                owner,
+                context.index,
+                context.owner_file_changed_lines.as_deref(),
+            )
         });
         let map_callback_pin_required = context.whole_function_arm.is_some()
             || rests_on_both_versions

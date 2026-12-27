@@ -1650,6 +1650,37 @@ factory call, a rebound local, an annotated or `with ... as` binding) are not
 judged by this rule. When the remaining owner calls
 place no input at the changed boundary, the finding is `weakly_exposed`.
 
+A method owner's comparison that reads a field through `self`
+(`self.balance >= amount`) takes the field's value from the test's build of
+the receiver when the constructor decides it (#21435). The owner is a plain
+method of a top-level class whose `__init__` stores the parameter unchanged,
+as the constructor rows (#17850) read it; no other method stores the field or
+lets `self` escape, no function or class nested in a method or in `__init__`
+stores it, the class scope does not bind the name, no statement of
+the module assigns, augments or deletes an attribute reached through the
+class name (`Account.__init__ = _init`, `Account.balance = property(..)`),
+hands the class on as a value (`A = Account`, `patch(Account)`) or binds its
+name again (`Account = Low`), and the module names no `setattr`, `__dict__` or
+`vars(`. The test runs under
+no fixture, hook, conftest or module code that substitutes an imported name
+(`fixture_substitution`), and its file writes no dunder or same-named
+attribute. A conftest that changes the class under another name
+(`c = p.Account`, then `c.__init__ = _init`) is not seen. The test imports the class from
+the owner's module, builds it exactly once with arguments the constructor
+rows read whole, and calls the method only on that object: inline
+(`Account(100).can_withdraw(100)`) or through one local bound once to the
+build and used for nothing else. A test with a nested function, lambda or
+class, a receiver from a fixture or setup hook, a second build, or a test
+that writes the field or hands the object on lends no field value, and the
+call keeps the earlier reading. So does a comparison the call may not reach:
+one in an `and`/`or` chain, a comprehension or a lambda, or on one line of a
+longer statement, one inside a loop, `try` or `with`, one the method holds twice, and one under or after an
+`if` that the call's own arguments do not decide the needed way. When the edit
+does more than move the boundary of one comparison (`self.balance == amount`
+to `self.limit == amount`, `>` to `<`, another operand), equal operands can
+give both versions the same result. The call then gets the field values only
+when they read the old and the new comparison and give two different results.
+
 A boundary input that a test passes as a plain name resolves like a literal
 when the name is bound once in the test body, by a top-level single-target
 assignment of a literal before the call (#10707). The test is parsed; the name
@@ -1980,6 +2011,33 @@ is counted and named with changed test files. `benchmark_dir` defaults to
 configuration that does not parse, and a directory that is the configuration's
 own or leaves it stay production code.
 
+A changed file under an `examples` folder is example code (#21428), with no
+probe and counted and named the same way, when all of these hold:
+
+- the folder sits beside a `pyproject.toml`, `setup.py` or `setup.cfg` and has
+  no `__init__.py`;
+- no test file, `conftest.py` or `def test` lies in it, and no link from
+  outside leads into it;
+- no Python file outside the folder, and no doctest in it, imports the changed
+  module, itself or through another example. An import counts at any place in a
+  line, under the folder's name or under any tail of the module's path below
+  the folder (`app`, `shop.app`, or the package `shop`, for
+  `examples/x/src/shop/app.py`). A relative import that finds its module
+  outside the folder does not count;
+- no Python file outside names the folder on a line with `sys.path`,
+  `PYTHONPATH` or `addsitedir` or in a string that opens with a file or module
+  of it (`"examples/app.py"`, `"examples.app"`), and no test file or `conftest.py` names it as a
+  path or pattern, a dotted module name (also one built from parts), a whole
+  string or in a shell command;
+- no setting names it in the `pytest.toml`, `.pytest.toml`, `pytest.ini`,
+  `.pytest.ini`, `tox.ini`, `pyproject.toml` or `setup.cfg` of a folder above
+  it or above a test file, nor does the `setup.py` ship it. Linter settings,
+  exclusions, dependency sets and descriptions do not count. A
+  `--doctest-glob` setting counts, whatever it names;
+- the run read every Python source it discovered.
+
+If any of them fails, the file stays production code.
+
 When the adapter cannot classify, it emits one of the `static_limit_kind`
 values defined in RIPR-SPEC-0026:
 
@@ -2209,7 +2267,8 @@ Otherwise the finding is `weakly_exposed` and names a separating value: the
 old or the new constant when one separates, else the midpoint (`score > 70`
 -> `score >= 71` differs only strictly between them). Literals of more than
 15 digits, and operands that are not plain decimal literals, keep the
-equality rule. When every relevant strong call can be placed and
+equality rule. A strict comparison in an arm the change inserts is the other
+exception (#21929, below). When every relevant strong call can be placed and
 none witnesses the boundary, the boundary is named as the missing discriminator
 (`amount == threshold`, with the observed
 operand values in its reason). A resolved boundary witness remains valid even
@@ -2341,6 +2400,67 @@ the call's literal is the compared value (#15287). An operand the owner
 rebinds in any other way still keeps the limitation, unless the tests also
 pass unread inputs as above, which fail closed.
 
+An `if` or `elif` the change inserts with its whole body, whose one comparison
+is `<` or `>`, is not witnessed at its boundary (#21929): with
+`if v < 0: return 0` inserted, `v == 0` runs the code it ran before. The arm is
+inserted whole when all of this holds:
+
+- the header is one line that holds only the condition, and it and every body
+  line are added without an old counterpart (a removed comment is none), in a
+  function that was there before;
+- no line of a following `elif` or `else` was added, or the rest of the chain
+  is all new and has no `else`;
+- the change removed no code where the arm stands, other than a line that
+  became another code line and that picks nothing by comparing (no `<`, `>`,
+  conditional expression, `min`, `max` or `abs`);
+- in that function, no removed line is repeated in the body, and no removed
+  `<` or `>` comparison over a name of the condition is gone.
+
+The comparison is the whole condition or an operand of its `and` / `or`. There
+`exposed` needs a strong call for which all of this holds:
+
+- the whole condition is true;
+- every condition decided before the header lets the call through. A check that
+  only raises (`if not isinstance(v, int): raise ...`, `assert`) is passed by a
+  call in a test that expects no exception. In a test that expects one, a
+  statement above the header that may raise leaves the call unread, unless
+  `match=` names text that the inserted body has and the rest of the function
+  lacks;
+- the result shows the body. The body returns, raises or yields, or it
+  changes a name, attribute or constant-key item that a later `return`, `raise`,
+  condition or loop reads, directly or through what is computed from it. A value
+  that is only printed or logged, or bound again before it is read, does not
+  show. A branch or handler that reads it counts whether or not the call takes
+  it. A handler starts from what held before any statement of the `try` body
+  that may fail, so not from before a constant it binds first. A `finally` that
+  changes an object already returned or an exception passes through on the way
+  to an outer handler is not followed, nor is what a nested function changes
+  through `nonlocal` or when it is called for no result. A `raise` in a `try`
+  body may pass its handlers. An `assert` that holds shows nothing, so an
+  added one shows only to a call in a block whose `match=` names its message, and
+  a later one that reads the value does not show. A `with` body is taken to finish. A
+  body that leaves an attribute changed (`self.total = 0`) shows in a test that
+  asserts on the call's result and, from the call on, on that attribute
+  (`assert cart.total == 0`);
+- the new and the old result are not computed to be equal. They are computed
+  when the body is one `return` or one assignment and a `return` stands right
+  below the arm, for numbers and strings. Two `return`s spelled alike are
+  equal, and so are `return []` and a `return items` that was passed no item. Results that are not computed (`return sum(items)`, a later
+  `if` that returns the same) are taken to differ, so a guard that repeats what
+  the old code did in such a way still earns `exposed`.
+
+Otherwise the finding is `weakly_exposed` and names the nearest integer past
+the bound for which the whole condition holds, that gets to the arm and is not
+computed to return the old value (`v == -1`), or the condition itself when
+neither operand is a number (`a < b`), when a part of it is not read, or when a
+call whose result is asserted already passes that value. An arm whose body the result does not show (a
+log line, a nested `if` that may do nothing), or a call that is not read, names
+no input. These keep the equality rule: an inclusive comparison (`v <= 0`), a
+comparison under `not`, a condition over several lines, a guard wrapped around
+old code, a guard in a loop, `except`, `finally` or `match` body, an
+`async def` owner, and an operand the owner rebinds above the guard or a call
+that passes no argument for it.
+
 A rebinding that no read call can run does not count (#18203): when every
 store of the operand in the parsed owner sits in the body of a top-level `if`
 with no `else` or `elif` whose test is one comparison of another parameter
@@ -2385,7 +2505,9 @@ yields is not read. On a changed line,
 whose old condition must have the same shape over the same name, a call is a
 witness when the two comparisons give its length different results. An added
 condition needs the length at the bound, unless an earlier arm takes it, and one
-that enters the new arm: the bound alone may never run it. The first length still
+that enters the new arm: the bound alone may never run it. A strict one inserted
+with its whole body, whose result shows that body, needs only an entering
+length whose new and old result are not computed to be equal (#21929). The first length still
 missing is named (`len(items) == 5`) unless a strong call passes an input the
 reader cannot see, or code outside the tests names the owner. Any other shape
 keeps the existing reading.
@@ -2795,7 +2917,12 @@ can show:
   workspace module has the imported name, no other file writes to the
   decorator, and nothing else in the owner's file binds the owner's name (a
   later import, assignment, loop target or `global`). Any other form keeps
-  the limit.
+  the limit. Two of these forms keep it as well (#21932): an attribute the
+  decorator sets is named in another workspace file, or in its own file beside
+  `setattr`, `wraps`, `__init_subclass__`, `__getattribute__` or `__new__`, so
+  other code may wrap the marked function; and a decorator that stores the function in a
+  `list`, `dict` or `set`, unless a related test's selected assertion is
+  strong, because `run("price", 3)` tests the function and names no call of it.
 - a changed line of an `@overload` stub yields no finding
   (`overload_stub.rs`, #21265), like a line under `if TYPE_CHECKING:`
   (#14156). `overload` is imported once from `typing` or

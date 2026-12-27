@@ -281,7 +281,7 @@ fn classify_with_owner(
     let (mut resolved_chain, private_rule_fired) = match owner_fn {
         Some(owner) => {
             let (chain, fired) = super::classify::resolve_chain_noting_private_rule(
-                &owner.name,
+                owner,
                 index,
                 workspace_complete,
             );
@@ -310,7 +310,7 @@ fn classify_with_owner(
         && let Some(owner) = owner_fn
     {
         resolved_chain = Some(super::classify::resolve_chain_without_private_rule(
-            &owner.name,
+            owner,
             index,
             workspace_complete,
         ));
