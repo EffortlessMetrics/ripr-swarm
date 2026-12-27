@@ -341,6 +341,9 @@ pub(super) struct OwnerReturns {
     /// The lines whose return stands in the block of a `try` with a `catch` or
     /// a `finally`: when its expression throws, the owner may still return.
     pub(super) guarded: Vec<usize>,
+    /// Those of them whose `catch` does more than return a scalar literal, so
+    /// a test may see that the expression threw.
+    pub(super) traced: Vec<usize>,
 }
 
 /// Every return statement at the owner's own function level. `None` when the
@@ -366,6 +369,7 @@ pub(super) fn owner_returns(file: &Path, source: &str) -> Option<OwnerReturns> {
                 undefined_catches: Vec::new(),
                 guarded_blocks: Vec::new(),
                 guarded: Vec::new(),
+                traced: Vec::new(),
             };
             oxc_ast_visit::Visit::visit_program(&mut collector, &parsed.program);
             if collector.refused || collector.owners != 1 {
@@ -380,6 +384,7 @@ pub(super) fn owner_returns(file: &Path, source: &str) -> Option<OwnerReturns> {
                     .collect(),
                 binds_undefined: collector.binds_undefined,
                 guarded: collector.guarded.into_iter().map(line_in_source).collect(),
+                traced: collector.traced.into_iter().map(line_in_source).collect(),
             })
         })
         .ok()
@@ -411,16 +416,32 @@ struct ReturnCollector<'t> {
     /// the global (#15306 residual).
     undefined_catches: Vec<(u32, u32)>,
     /// Spans of the block of each `try`; the grammar gives every one a `catch`
-    /// or a `finally`.
-    guarded_blocks: Vec<(u32, u32)>,
+    /// or a `finally`. The flag tells that its `catch` may leave a trace.
+    guarded_blocks: Vec<(u32, u32, bool)>,
     /// Lines of the returns inside one of them.
     guarded: Vec<usize>,
+    /// Lines of the returns inside one whose `catch` may leave a trace.
+    traced: Vec<usize>,
 }
 
 impl ReturnCollector<'_> {
     fn line_of(&self, offset: u32) -> usize {
         self.newlines
             .partition_point(|&newline| newline < offset as usize)
+    }
+
+    /// Whether a `catch` body is one `return` of a scalar literal. An empty one
+    /// goes on to the code after the `try`, which only a throw may reach.
+    fn only_returns_a_literal(&self, body: &[oxc_ast::ast::Statement<'_>]) -> bool {
+        let [oxc_ast::ast::Statement::ReturnStatement(statement)] = body else {
+            return false;
+        };
+        statement.argument.as_ref().is_none_or(|argument| {
+            let span = argument.span();
+            self.text
+                .get(span.start as usize..span.end as usize)
+                .is_some_and(|text| scalar_constant(text).is_some())
+        })
     }
 
     /// Whether a declaration or parameter in scope binds the name `undefined`.
@@ -537,8 +558,15 @@ impl<'a> oxc_ast_visit::Visit<'a> for ReturnCollector<'_> {
             self.note_binding(kind, self.depth == 0);
         }
         if let AstKind::TryStatement(statement) = kind {
-            self.guarded_blocks
-                .push((statement.block.span.start, statement.block.span.end));
+            let traced = statement
+                .handler
+                .as_ref()
+                .is_some_and(|catch| !self.only_returns_a_literal(&catch.body.body));
+            self.guarded_blocks.push((
+                statement.block.span.start,
+                statement.block.span.end,
+                traced,
+            ));
         }
         let refused = match kind {
             AstKind::Function(function) => function.generator || function.body.is_none(),
@@ -567,12 +595,13 @@ impl<'a> oxc_ast_visit::Visit<'a> for ReturnCollector<'_> {
             return;
         }
         let line = self.line_of(it.span.start);
-        if self
-            .guarded_blocks
-            .iter()
-            .any(|&(start, end)| start <= it.span.start && it.span.end <= end)
-        {
-            self.guarded.push(line);
+        for &(start, end, traced) in &self.guarded_blocks {
+            if start <= it.span.start && it.span.end <= end {
+                self.guarded.push(line);
+                if traced {
+                    self.traced.push(line);
+                }
+            }
         }
         // A return spanning several lines is not a one-line literal arm.
         let value = match &it.argument {

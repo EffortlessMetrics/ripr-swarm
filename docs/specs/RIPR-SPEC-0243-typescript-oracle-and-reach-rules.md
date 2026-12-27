@@ -6176,7 +6176,9 @@ keys); do not take the next number.
   be `true` or `false` itself (a called function must return nothing else),
   and a clause the old result does not settle refuses. So does a return inside
   the block of a `try`: the old condition may have thrown for a tested input,
-  and the `catch` returned the expected boolean (#21989). An edit that settles
+  and the `catch` returned the expected boolean (#21989). A return changed to a
+  literal refuses there only where the `catch` does more than return a literal,
+  since a test may check what it did. An edit that settles
   both results, or only reorders or regroups the clauses, changes nothing and
   keeps its reading, and so does a line any other rule already speaks about.
   So does an edit whose two results are already worked out at a checked input

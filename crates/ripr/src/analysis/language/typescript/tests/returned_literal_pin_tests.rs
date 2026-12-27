@@ -1360,6 +1360,32 @@ fn a_changed_clause_whose_throw_the_owner_may_catch_is_refused() {
     )));
 }
 
+/// A literal gives the value the `catch` returned for a throw, but a `catch`
+/// that does more may leave a trace that the test checks (#21989).
+#[test]
+fn a_literal_whose_old_throw_may_leave_a_trace_is_refused() {
+    let old = "    return protocol.includes('s') && protocol.length > 0;";
+    let new = "    return true;";
+    let pinned = |catch: &str| {
+        let source = format!(
+            "export function isScript(protocol: any) {{\n  try {{\n{new}\n  }} {catch}\n  return false;\n}}\n"
+        );
+        returned_literal_pin(&owner(&source), 6, new, Some(old)).is_some()
+    };
+    assert!(pinned("catch { return true; }"));
+    assert!(pinned("catch {\n    return true;\n  } finally { log(); }"));
+    assert!(pinned("finally { log(); }"));
+    for trace in [
+        "catch { errors.push('bad'); return true; }",
+        "catch (e) { protocol.failed = e; return true; }",
+        "catch { return record(true); }",
+        // The code after the `try` runs only for a throw.
+        "catch {}",
+    ] {
+        assert!(!pinned(trace), "{trace}");
+    }
+}
+
 /// Two test files that import one name from a shared index: the second one
 /// parses only itself (#21989).
 #[test]

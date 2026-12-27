@@ -145,8 +145,9 @@ fn only_return_on(
     let found = owner_returns(&owner.file, source)?;
     // The old condition may have thrown for a tested input, and the owner's
     // `catch` returned the expected boolean (#21989). A literal returns the
-    // expected value there too.
-    if value.is_none() && found.guarded.contains(&changed) {
+    // expected value there too, but a `catch` that does more than return one
+    // may leave a trace that the test checks.
+    if found.traced.contains(&changed) || (value.is_none() && found.guarded.contains(&changed)) {
         return None;
     }
     let mut on_line = found.returns.iter().filter(|(at, _)| *at == changed);
