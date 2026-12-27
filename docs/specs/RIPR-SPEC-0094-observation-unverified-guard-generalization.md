@@ -845,21 +845,21 @@ that the diff changes. The changed text must be known neither to panic nor to
 act later. It may hold names, fields, literals, a comparison with a literal,
 `&&`, `||` and `!`, one sum or product with a number up to 16, `Some(..)` or
 another variant around these, and a few methods of standard types (`len`,
-`saturating_add`). The parts it feeds must be declared with numbers, `bool`,
-`char`, `String`, `str`, `Option` and `Vec` alone, since letting go of an `Arc`
-or a `Sender` shows elsewhere. A sum or product may overflow, so it also needs a
-workspace that names no 8- or 16-bit integer, no time type and no `Add` or
-`Mul`, and related tests with no attribute but `#[test]`. Those tests and every
-workspace function they reach, the owner included, may then work only with
-numbers written out in at most four digits: no constant, no cast, one small sum
-or product in the owner outside a loop and no other arithmetic, no function
-passed to `map` by name, and no call of a standard function beyond a short list
-that keeps numbers small. Anything else keeps the earlier reading, because a
-test of any part sees a panic. A constructor with statements, a macro and a
-trait getter also keep the earlier reading. Known limits: a type whose own
-`PartialEq` leaves the changed field out still reads `exposed`, as does a test
-that names a local like the owner, and code that ripr does not index, such as a
-Git-ignored test file, is not seen.
+`saturating_add`). The parts it feeds, and the parameters it passes through,
+must be declared with numbers, `bool`, `char`, `String`, `str`, `Option` and
+`Vec` alone, since letting go of an `Arc` or a `Sender` shows elsewhere. A sum
+or product may overflow, so it also needs a workspace that names no 8- or 16-bit
+integer, no time type and no `Add` or `Mul`, declares no `index`, `neg` or
+`next`, and related tests with no attribute but `#[test]`. Those tests and every
+workspace function they call, at any depth and the owner included, may then work
+only with numbers written out in at most four digits: no constant, no cast, no
+arithmetic but the changed step, no function used as a value, and no call of a
+standard function beyond a short list that keeps numbers small. Anything else
+keeps the earlier reading, because a test of any part sees a panic. A
+constructor with statements, a macro and a trait getter also keep the earlier
+reading. Known limits: a type whose own `PartialEq` leaves the changed field out
+still reads `exposed`, as does a test that names a local like the owner, and
+code that ripr does not index, such as a Git-ignored test file, is not seen.
 Proof:
 `a_read_of_an_unchanged_part_does_not_confirm_the_change`,
 `a_read_of_the_changed_part_keeps_the_credit`,
@@ -868,6 +868,7 @@ Proof:
 `an_owner_that_anything_else_runs_keeps_the_credit`,
 `a_mention_or_a_drop_that_may_show_the_change_keeps_the_credit`,
 `a_shared_value_the_change_lets_go_keeps_the_credit`,
+`a_part_fed_through_a_type_keeps_the_credit`,
 `a_finding_on_a_comment_line_is_read_without_a_crash` and
 `a_changed_part_that_may_panic_or_write_keeps_the_credit`.
 

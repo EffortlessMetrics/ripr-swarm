@@ -494,6 +494,61 @@ fn releases() {
     Ok(())
 }
 
+/// `C::CODE` reads the changed argument through its type, not its name.
+#[test]
+fn a_part_fed_through_a_type_keeps_the_credit() -> Result<(), String> {
+    let lib = "pub trait Currency {
+    const CODE: &'static str;
+}
+
+pub struct Usd;
+pub struct Eur;
+
+impl Currency for Usd {
+    const CODE: &'static str = \"USD\";
+}
+
+impl Currency for Eur {
+    const CODE: &'static str = \"EUR\";
+}
+
+pub struct Price {
+    pub cents: i64,
+    pub code: &'static str,
+}
+
+impl Price {
+    pub fn new<C: Currency>(cents: i64, _currency: C) -> Self {
+        Self { cents, code: C::CODE }
+    }
+}
+
+pub fn list_price(cents: i64) -> Price {
+    Price::new(cents, Usd)
+}
+";
+    let suite = "use demo::*;
+
+#[test]
+fn lists() {
+    assert_eq!(list_price(300).code, Price::new(1, Usd).code);
+}
+";
+    let found = findings(
+        lib,
+        Some(("tests/prices.rs", suite)),
+        "new(cents, Eur",
+        "new(cents, Usd",
+    )?;
+    if found
+        .iter()
+        .all(|finding| finding.class != ExposureClass::Exposed)
+    {
+        return Err(format!("the test compares the changed code: {found:?}"));
+    }
+    Ok(())
+}
+
 /// A deleted line leaves its finding on a line that may hold only a comment.
 #[test]
 fn a_finding_on_a_comment_line_is_read_without_a_crash() -> Result<(), String> {
@@ -584,6 +639,19 @@ fn a_changed_part_that_may_panic_or_write_keeps_the_credit() -> Result<(), Strin
             (
                 shape(CONSTRUCTOR).replace("i64", "u32"),
                 "let wide = Some(\"2000000000\").map(str::parse::<u32>).unwrap().unwrap();\n    assert_eq!(Shape::new(wide, 2).grown().height, 2);",
+            ),
+            // The type's own `map` takes that function as well.
+            (
+                format!(
+                    "{}\nimpl Shape {{\n    pub fn map(self, change: fn(u32) -> u32) -> Shape {{\n        Shape::new(change(self.width), self.height)\n    }}\n}}\n",
+                    shape(CONSTRUCTOR).replace("i64", "u32")
+                ),
+                "let wide = Some(\"2000000000\").map(str::parse::<u32>).unwrap().unwrap();\n    assert_eq!(Shape::new(wide, 2).grown().height, 2);",
+            ),
+            // A loop repeats an earlier step.
+            (
+                shape("let mut wide = self.width;\n        for _ in 0..9 {\n            wide = wide * 10;\n        }\n        Shape::new(wide * 2, self.height)").replace("i64", "u32"),
+                "assert_eq!(Shape::new(1, 2).grown().height, 2);",
             ),
             // The input is computed.
             (

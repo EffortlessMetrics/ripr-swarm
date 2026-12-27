@@ -70,9 +70,9 @@ const INERT_TYPES: [&str; 19] = [
     "isize", "str", "u128", "u16", "u32", "u64", "usize",
 ];
 
-/// The largest number a sum or product may hold. It is the only arithmetic of
-/// the test and of all it runs, and stands in no loop, so with inputs of four digits it stays within 32
-/// bits.
+/// The largest number a changed sum or product may hold. It is the only
+/// arithmetic of the test and of all it runs, so with inputs of four digits
+/// it stays within 32 bits.
 const MAX_STEP: u32 = 16;
 
 /// Calls of the standard library that make no number larger than what a test
@@ -206,6 +206,8 @@ pub(in crate::analysis) struct ReturnedParts<'a> {
     /// For each test seen, the locals that hold the owner's result, or `None`
     /// when the test takes more from it than untouched parts.
     tests: RefCell<HashMap<(PathBuf, usize), Option<Rc<BTreeSet<String>>>>>,
+    /// The changed line, as a range of the owner's text.
+    line: TextRange,
     /// Whether the changed value may be a sum or product, which overflows on
     /// large inputs.
     adds: bool,
@@ -257,7 +259,10 @@ impl<'a> ReturnedParts<'a> {
                     .iter()
                     .any(|function| may_overflow(function.body.as_str()))
             });
-        fed_by_change.values().any(|fed| !fed).then_some(Self {
+        let feeds_some_part_only =
+            fed_by_change.values().any(|fed| !fed) && fed_by_change.values().any(|fed| *fed);
+        feeds_some_part_only.then_some(Self {
+            line,
             adds,
             index,
             owner,
@@ -319,71 +324,110 @@ impl<'a> ReturnedParts<'a> {
     }
 
     /// Whether the test, or a function it names, may work with a number that
-    /// is not written out in four digits or fewer. The owner may hold one sum
-    /// or product with a small number, and then no loop.
+    /// is not written out in four digits or fewer. The changed line may hold
+    /// one sum or product.
     fn may_have_large_input(&self, test: &TestSummary) -> bool {
         let named_by_test = words(test.body.as_str()).map(str::to_string).collect();
         !test
             .attrs
             .iter()
             .all(|attribute| attribute.trim() == "#[test]")
-            || !self.has_only_small_numbers(test.body.as_str(), 0)
+            // `for`, `sizes[0]` and `-size` run these without their names.
+            || ["index", "neg", "next"]
+                .iter()
+                .any(|method| named(self.index, method).next().is_some())
+            || !self.has_only_small_numbers(test.body.as_str(), None)
             || reached(self.index, named_by_test).is_none_or(|functions| {
                 !functions.iter().all(|function| {
-                    let steps = usize::from(function.id == self.owner.id);
-                    self.has_only_small_numbers(function.body.as_str(), steps)
+                    let step = (function.id == self.owner.id).then_some(self.line);
+                    self.has_only_small_numbers(function.body.as_str(), step)
                 })
             })
     }
 
     /// Whether every number `function` works with is written out in four
-    /// digits or fewer, or given to it: no constant, no more sums and products
-    /// than `steps`, no cast, and only calls that [`Self::is_steady_call`]
-    /// knows.
-    fn has_only_small_numbers(&self, function: &str, steps: usize) -> bool {
+    /// digits or fewer, or given to it: no constant, no cast, no sum or product
+    /// but one small one inside `step`, no function as a value, and only calls
+    /// that [`Self::is_steady_call`] knows.
+    fn has_only_small_numbers(&self, function: &str, step: Option<TextRange>) -> bool {
         let Some(roots) = parsed_function(function).and_then(|code| with_macro_arguments(&code))
         else {
             return false;
         };
-        let nodes = || roots.iter().flat_map(|root| root.syntax().descendants());
-        let sums = nodes()
+        // A local hides a function of its name.
+        let bound = roots
+            .iter()
+            .flat_map(|root| root.syntax().descendants())
+            .filter_map(ast::IdentPat::cast)
+            .filter_map(|pattern| Some(pattern.name()?.text().to_string()))
+            .collect::<BTreeSet<_>>();
+        let sums = roots
+            .iter()
+            .flat_map(|root| root.syntax().descendants())
             .filter_map(ast::BinExpr::cast)
             .filter(|operation| matches!(operation.op_kind(), Some(ast::BinaryOp::ArithOp(_))))
-            .collect::<Vec<_>>();
-        sums.len() <= steps
-            && sums.iter().all(is_small_step)
-            && (sums.is_empty() || !nodes().any(|node| is_loop(&node)))
-            && nodes().all(|node| match node.kind() {
-                SyntaxKind::LITERAL => number_in(&node).is_none_or(|number| number < 10_000),
-                SyntaxKind::BIN_EXPR => ast::BinExpr::cast(node)
-                    .and_then(|operation| operation.op_kind())
-                    .is_some_and(|operator| {
-                        !matches!(operator, ast::BinaryOp::Assignment { op: Some(_) })
+            .count();
+        sums <= 1
+            && roots.iter().enumerate().all(|(position, root)| {
+                // The arguments of a macro stand in a text of their own.
+                let step = step.filter(|_| position == 0);
+                root.syntax().descendants().all(|node| match node.kind() {
+                    SyntaxKind::LITERAL => number_in(&node).is_none_or(|number| number < 10_000),
+                    SyntaxKind::BIN_EXPR => ast::BinExpr::cast(node).is_some_and(|operation| {
+                        match operation.op_kind() {
+                            Some(ast::BinaryOp::ArithOp(_)) => {
+                                is_small_step(&operation)
+                                    && step.is_some_and(|step| {
+                                        step.contains_range(operation.syntax().text_range())
+                                    })
+                            }
+                            Some(ast::BinaryOp::Assignment { op }) => op.is_none(),
+                            operator => operator.is_some(),
+                        }
                     }),
-                SyntaxKind::PREFIX_EXPR => ast::PrefixExpr::cast(node)
-                    .is_some_and(|prefix| prefix.op_kind() != Some(ast::UnaryOp::Not)),
-                SyntaxKind::CAST_EXPR => false,
-                SyntaxKind::NAME_REF => !names_constant(self.index, &node.text().to_string()),
-                SyntaxKind::METHOD_CALL_EXPR | SyntaxKind::CALL_EXPR => self.is_steady_call(&node),
-                _ => true,
+                    SyntaxKind::PREFIX_EXPR => ast::PrefixExpr::cast(node)
+                        .is_some_and(|prefix| prefix.op_kind() != Some(ast::UnaryOp::Not)),
+                    SyntaxKind::CAST_EXPR => false,
+                    SyntaxKind::NAME_REF => !names_constant(self.index, &node.text().to_string()),
+                    SyntaxKind::PATH_EXPR => !self.is_function_value(&node, &bound),
+                    SyntaxKind::METHOD_CALL_EXPR | SyntaxKind::CALL_EXPR => {
+                        self.is_steady_call(&node)
+                    }
+                    _ => true,
+                })
+            })
+    }
+
+    /// Whether the path `node` names a function without calling it, as in
+    /// `map(str::parse)`: no call shows what runs then.
+    fn is_function_value(&self, node: &SyntaxNode, bound: &BTreeSet<String>) -> bool {
+        let is_called = node
+            .parent()
+            .and_then(ast::CallExpr::cast)
+            .and_then(|call| call.expr())
+            .is_some_and(|called| called.syntax() == node);
+        let Some(path) = ast::PathExpr::cast(node.clone()).and_then(|path| path.path()) else {
+            return true;
+        };
+        !is_called
+            && last_name(&path).is_some_and(|name| {
+                !is_constant_name(&name)
+                    && (path.qualifier().is_some()
+                        || !bound.contains(&name) && named(self.index, &name).next().is_some())
             })
     }
 
     /// Whether a call makes no number larger than those it is given: one of
     /// [`STEADY_CALLS`], a variant, or a workspace function, whose own body is
     /// read as well. A workspace function does not vouch for a standard one
-    /// of its name, so its type must be spelled or be the built one.
+    /// of its name, so its type must be spelled, or be the built one and the
+    /// name not one that numbers use.
     fn is_steady_call(&self, call: &SyntaxNode) -> bool {
         if let Some(call) = ast::MethodCallExpr::cast(call.clone()) {
             let Some(name) = call.name_ref().map(|name| name.text().to_string()) else {
                 return false;
             };
-            // `map(str::parse)` runs a function no call shows.
-            let given_code = call.arg_list().is_some_and(|list| {
-                list.args()
-                    .all(|argument| matches!(argument, ast::Expr::ClosureExpr(_)))
-            });
-            return STEADY_CALLS.contains(&name.as_str()) && (name != "map" || given_code)
+            return STEADY_CALLS.contains(&name.as_str())
                 || name == self.owner.name
                 || self
                     .type_name
@@ -811,22 +855,15 @@ fn reached(index: &RustIndex, mut names: Vec<String>) -> Option<Vec<&FunctionSum
     Some(found)
 }
 
-fn is_loop(node: &SyntaxNode) -> bool {
-    matches!(
-        node.kind(),
-        SyntaxKind::FOR_EXPR | SyntaxKind::WHILE_EXPR | SyntaxKind::LOOP_EXPR
-    )
-}
-
 /// The value of an integer literal, or the largest one when it is not plainly
-/// decimal. `None` for any other literal.
+/// decimal or is made of bytes, which overflow early. `None` for any other
+/// literal.
 fn number_in(literal: &SyntaxNode) -> Option<u32> {
     let token = literal.first_token()?;
-    if !matches!(
-        token.kind(),
-        SyntaxKind::INT_NUMBER | SyntaxKind::FLOAT_NUMBER
-    ) {
-        return None;
+    match token.kind() {
+        SyntaxKind::INT_NUMBER | SyntaxKind::FLOAT_NUMBER => {}
+        SyntaxKind::BYTE | SyntaxKind::BYTE_STRING => return Some(u32::MAX),
+        _ => return None,
     }
     let text = token.text().replace('_', "");
     let digits = text
@@ -837,6 +874,25 @@ fn number_in(literal: &SyntaxNode) -> Option<u32> {
     Some(number.parse().ok().filter(|_| is_plain).unwrap_or(u32::MAX))
 }
 
+/// Whether `ty` is made of [`INERT_TYPES`] alone. Such a type also says nothing
+/// itself, unlike the `C` of `C::CODE`.
+fn is_inert(ty: Option<ast::Type>) -> bool {
+    ty.is_some_and(|ty| {
+        ty.syntax().descendants().all(|node| match node.kind() {
+            SyntaxKind::PATH => ast::Path::cast(node)
+                .filter(|path| path.qualifier().is_none())
+                .and_then(|path| last_name(&path))
+                .is_some_and(|name| INERT_TYPES.contains(&name.as_str())),
+            SyntaxKind::DYN_TRAIT_TYPE
+            | SyntaxKind::IMPL_TRAIT_TYPE
+            | SyntaxKind::FN_PTR_TYPE
+            | SyntaxKind::PTR_TYPE
+            | SyntaxKind::MACRO_TYPE => false,
+            _ => true,
+        })
+    })
+}
+
 /// Whether the parts the change feeds are declared with [`INERT_TYPES`]: a
 /// shared or guarding value (`Arc`, `Sender`) shows a test when it is let go.
 fn fed_parts_are_inert(
@@ -845,22 +901,6 @@ fn fed_parts_are_inert(
     fed: &BTreeMap<String, bool>,
     owner: &ast::Fn,
 ) -> bool {
-    let is_inert = |ty: Option<ast::Type>| {
-        ty.is_some_and(|ty| {
-            ty.syntax().descendants().all(|node| match node.kind() {
-                SyntaxKind::PATH => ast::Path::cast(node)
-                    .filter(|path| path.qualifier().is_none())
-                    .and_then(|path| last_name(&path))
-                    .is_some_and(|name| INERT_TYPES.contains(&name.as_str())),
-                SyntaxKind::DYN_TRAIT_TYPE
-                | SyntaxKind::IMPL_TRAIT_TYPE
-                | SyntaxKind::FN_PTR_TYPE
-                | SyntaxKind::PTR_TYPE
-                | SyntaxKind::MACRO_TYPE => false,
-                _ => true,
-            })
-        })
-    };
     let Some(type_name) = type_name else {
         // A tuple stands in the signature.
         return is_inert(owner.ret_type().and_then(|returned| returned.ty()));
@@ -1334,6 +1374,14 @@ fn feed(
         }
         built = wrapper.arg_list()?.args().next()?;
     }
+    // `C::CODE` in the body reads a changed `_currency: C` without its name.
+    if list
+        .params()
+        .enumerate()
+        .any(|(position, given)| changed.contains(&position.to_string()) && !is_inert(given.ty()))
+    {
+        return None;
+    }
     let changed_parameters = parameters
         .iter()
         .enumerate()
@@ -1412,6 +1460,13 @@ fn apply_setter(
     }
     let parameters = simple_parameters(&list)?;
     if parameters.len() != given.len() {
+        return None;
+    }
+    if list
+        .params()
+        .zip(given)
+        .any(|(parameter, changed)| *changed && !is_inert(parameter.ty()))
+    {
         return None;
     }
     let body = function.body()?.stmt_list()?;
