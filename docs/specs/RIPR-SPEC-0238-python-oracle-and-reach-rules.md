@@ -1883,7 +1883,9 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    every call that may run a function of the file counts as doing so (a bare
    name it does not import, or a method it defines or an attribute it sets
    with a plain assignment). Not read: a helper of the file that another function runs
-   (`pool.submit(helper, Stats)`, `self.addCleanup(helper, Stats)`), a method
+   (`pool.submit(helper, Stats)`, `self.addCleanup(helper, Stats)`,
+   `list(map(helper, [Stats]))`), a parameter default or decorator argument of
+   a fixture or helper that nothing names (`def _x(v=install(Stats))`), a method
    the test class inherits from another file (`self.swap(Stats)`), a fixture
    or helper of the file that only another file names (a `conftest.py` fixture
    that asks for the fixture this file overrides, `usefixtures` in
@@ -1894,7 +1896,9 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    file kept in a variable (`kit = Kit(); kit.install(Stats)`), a class that
    reaches the call through a helper object or an expression
    (`install(type(Stats(1)))`), a fixture of a `conftest.py` that replaces the method through a local alias, and what
-   another test's body or decorators leave behind. Other fixture replacements are decided
+   another test's body or decorators leave behind. The credit for a field the
+   changed line stores (`stats.record(3); assert stats.total == 4`) does not
+   use this reading (#22236). Other fixture replacements are decided
    by the fixture rules. A test body that cannot
    be parsed withholds; an owner that cannot be parsed withholds when the
    changed line's own text is a field store (credit removed only). A store

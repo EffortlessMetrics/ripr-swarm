@@ -118,6 +118,7 @@ fn code_that_replaces_the_method_before_the_test_withholds() -> Result<(), Strin
         format!("mock.patch.object(Stats, NAME, fake).start()\n\n{TEST}"),
         // A helper of the file kept as an attribute.
         in_class("    prepare = staticmethod(lambda each: install(each))\n\n    def setup_method(self):\n        self.prepare(Stats)\n"),
+        format!("def hand(each):\n    install(each)\n\ndef setup_module():\n    class Kit:\n        if True:\n            go = staticmethod(hand)\n\n    Kit.go(Stats)\n\n{TEST}"),
         // Writes on an object that is not the method's own.
         format!("class Kit:\n    def put(self, other, name):\n        super(Stats, other).__setattr__(name, fake)\n\n{TEST}"),
         in_class("    def setup_method(self):\n        vars(self.stats).update(self.fakes)\n"),

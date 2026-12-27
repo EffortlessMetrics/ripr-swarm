@@ -127,6 +127,7 @@ impl Outside<'_> {
             }
             Stmt::ClassDef(class) => {
                 self.defined.insert(class.name.to_string());
+                self.read_class_attributes(&class.body);
             }
             // `self.prepare = helper`.
             Stmt::Assign(assign) => {
@@ -169,6 +170,22 @@ impl Outside<'_> {
         }
     }
 
+    /// `prepare = staticmethod(helper)` in a class body, under an `if` too.
+    fn read_class_attributes(&mut self, body: &[Stmt]) {
+        for stmt in body {
+            if let Stmt::Assign(assign) = stmt {
+                for target in &assign.targets {
+                    if let Expr::Name(name) = target {
+                        self.defined.insert(name.id.to_string());
+                    }
+                }
+            }
+            for suite in super::compound_suites(stmt).into_iter().flatten() {
+                self.read_class_attributes(suite);
+            }
+        }
+    }
+
     fn read_suite(&mut self, suite: &[Stmt], class: &str) {
         let qualified = |name: &str| {
             if class.is_empty() {
@@ -178,16 +195,6 @@ impl Outside<'_> {
             }
         };
         for stmt in suite {
-            // `prepare = staticmethod(helper)` in a class body.
-            if let Stmt::Assign(assign) = stmt
-                && !class.is_empty()
-            {
-                for target in &assign.targets {
-                    if let Expr::Name(name) = target {
-                        self.defined.insert(name.id.to_string());
-                    }
-                }
-            }
             match stmt {
                 Stmt::FunctionDef(function) => self.read_function(
                     stmt,
