@@ -1,0 +1,8 @@
+diff --git a/src/lib.py b/src/lib.py
+--- a/src/lib.py
++++ b/src/lib.py
+@@ -5,3 +5,3 @@ def pretty_size(size: int) -> str:
+         return f"{round(size / 1024, 2)} KB"
+     else:
+-        return f"{round(size / 1024 / 1024, 2)} MB"
++        return f"{round(size / 1024 / 1024, 0)} MB"

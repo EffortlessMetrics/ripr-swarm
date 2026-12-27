@@ -46,7 +46,7 @@ suite('Show Output Warning Action', () => {
         start: async () => undefined,
         stop: async () => undefined
       }),
-      createFileSystemWatcher: () => ({} as unknown as vscode.FileSystemWatcher),
+      createFileSystemWatcher: () => ({ dispose: () => undefined } as unknown as vscode.FileSystemWatcher),
       readFile: async () => undefined,
       runRipr: async () => '',
       writeClipboard: async () => {
@@ -109,7 +109,7 @@ suite('Show Output Warning Action', () => {
         },
         stop: async () => undefined
       }),
-      createFileSystemWatcher: () => ({} as unknown as vscode.FileSystemWatcher),
+      createFileSystemWatcher: () => ({ dispose: () => undefined } as unknown as vscode.FileSystemWatcher),
       readFile: async () => undefined,
       runRipr: async () => '',
       writeClipboard: async () => undefined,

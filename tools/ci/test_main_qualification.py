@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -725,7 +726,7 @@ class HostedStackTests(unittest.TestCase):
         self.assertEqual("green", observation["verdict"], observation)
         self.assertEqual(self.digest, observation["hosted_group_digest"])
 
-    def test_actual_admission_drives_hosted_producer_for_three_independent_heads(self):
+    def admission_fixture(self):
         # Only the network facts are stubbed. Git fetches real pull refs and
         # production admission independently recomputes each successive tree.
         gh = self.root / "gh"
@@ -752,6 +753,18 @@ print(json.dumps(value))
                    REPOSITORY=REPO, PR_NUMBER="", PR_HEAD_SHA="", PR_LABELS="", GITHUB_OUTPUT=str(path),
                    GROUP_HEAD_REF=self.facts[RUN_PATH]["head_branch"], GROUP_BASE_SHA=self.freeze["trunk"],
                    GROUP_HEAD_SHA=self.group, FIXTURE_MEMBERS=json.dumps(self.freeze["members"]))
+        return env, path
+
+    def test_actual_admission_drives_hosted_producer_for_three_independent_heads(self):
+        env, path = self.admission_fixture()
+        start = self.root / "clock"
+        before = int(time.monotonic())
+        clock = self.run_step("routed-rust.yml", "Start native admission clock", dict(env, GITHUB_OUTPUT=str(start)))
+        self.assertEqual(0, clock.returncode, clock.stderr)
+        name, deadline = start.read_text().strip().split("=")
+        self.assertEqual("deadline", name)
+        self.assertIn(int(deadline), range(before + 480, int(time.monotonic()) + 481))
+        env["QUEUE_RESOLUTION_DEADLINE"] = deadline
         admitted = self.run_step("routed-rust.yml", "Resolve queued PR", env)
         self.assertEqual(0, admitted.returncode, admitted.stderr)
         outputs = dict(line.split("=", 1) for line in path.read_text().splitlines())
@@ -760,6 +773,69 @@ print(json.dumps(value))
         self.assertEqual(0, produced.returncode, produced.stderr)
         self.assertEqual("digest=" + self.digest, (self.root / "out").read_text().splitlines()[-1])
         self.assertEqual("green", self.observe()["verdict"])
+
+    def test_resolution_refuses_missing_invalid_future_and_spent_deadlines(self):
+        env, path = self.admission_fixture()
+        for value in ("", "0", "1+2", str(int(time.monotonic()) + 900), str(int(time.monotonic()) - 1)):
+            with self.subTest(value=value):
+                result = self.run_step("routed-rust.yml", "Resolve queued PR", dict(env, QUEUE_RESOLUTION_DEADLINE=value))
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn("queue resolution deadline", result.stderr)
+                self.assertFalse(path.exists())
+
+    def test_three_real_heads_cannot_reset_the_shared_deadline(self):
+        env, path = self.admission_fixture()
+        # Advance the same clock after each real pull-ref transfer. Each 130s
+        # operation fits a fresh 300s allowance. Together they cannot fit.
+        clock = self.root / "now"
+        start = int(time.monotonic())
+        clock.write_text(str(start))
+        for tool, script in {
+            "python3": """if [ "$1" = -I ] && [ "$2" = -c ] && [[ "$3" == *time.monotonic* ]]; then
+  cat "$CLOCK_FILE"
+  exit 0
+fi
+exec "$ORIGINAL_PYTHON" "$@"
+""",
+            "git": """if [ "$1" = fetch ] && [[ "$*" == *refs/pull/* ]]; then
+  echo "$(( $(cat "$CLOCK_FILE") + 130 ))" > "$CLOCK_FILE"
+fi
+exec "$ORIGINAL_GIT" "$@"
+""",
+        }.items():
+            shim = self.root / tool
+            shim.write_text("#!/bin/bash\n" + script)
+            shim.chmod(0o700)
+        env.update(CLOCK_FILE=str(clock), ORIGINAL_PYTHON=sys.executable,
+                   ORIGINAL_GIT=subprocess.check_output(["bash", "-c", "type -P git"], text=True).strip(),
+                   QUEUE_RESOLUTION_DEADLINE=str(start + 300))
+        result = self.run_step("routed-rust.yml", "Resolve queued PR", env)
+        self.assertEqual(str(start + 390), clock.read_text().strip(), result.stderr)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("queue resolution deadline", result.stderr)
+        self.assertFalse(path.exists())
+
+    @unittest.skipUnless(sys.platform == "linux", "The native Ubuntu resolver uses procps sessions")
+    def test_resolution_stops_a_stalled_transfer_in_another_process_group(self):
+        env, path = self.admission_fixture()
+        # A transfer with its own timeout lives outside the shell's process
+        # group. It must receive TERM even while the shell is waiting on it.
+        marker = self.root / "terminated"
+        (self.root / "gh").write_text("""#!/usr/bin/env python3
+import os, signal, sys, time
+from pathlib import Path
+os.setpgrp()
+def stopped(*_):
+    Path(os.environ["MARKER"]).touch()
+    sys.exit(1)
+signal.signal(signal.SIGTERM, stopped)
+time.sleep(8)
+""")
+        env.update(MARKER=str(marker), QUEUE_RESOLUTION_DEADLINE=str(int(time.monotonic()) + 2))
+        result = self.run_step("routed-rust.yml", "Resolve queued PR", env)
+        self.assertEqual(124, result.returncode, result.stderr)
+        self.assertTrue(marker.exists(), result.stderr)
+        self.assertFalse(path.exists())
 
     def test_cli_requires_an_unambiguous_freeze_for_stack_observation(self):
         path, output = self.root / "freeze.json", self.root / "observer.json"

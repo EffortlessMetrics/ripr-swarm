@@ -473,6 +473,32 @@ fn deeply_nested_predicates_fail_closed_instead_of_overflowing() {
 }
 
 #[test]
+fn chained_not_predicates_classify_in_linear_work() {
+    // Each `not` used to classify its operand twice, so the work doubled per
+    // level: 34 levels ran for minutes and this depth would never return.
+    let chained = format!("#[cfg({}unix{})]", "not(".repeat(60), ")".repeat(60));
+    assert_eq!(
+        super::classify_attribute(&chained),
+        CfgTestRequirement::IndependentOfTest,
+        "a readable chain inside the nesting bound keeps its reading"
+    );
+    for (text, expected) in [
+        ("#[cfg(not(test))]", CfgTestRequirement::IndependentOfTest),
+        (
+            "#[cfg(not(not(test)))]",
+            CfgTestRequirement::IndependentOfTest,
+        ),
+        ("#[cfg(not(bogus(unix)))]", CfgTestRequirement::Unknown),
+        ("#[cfg(not())]", CfgTestRequirement::Unknown),
+        ("#[cfg(not(test,))]", CfgTestRequirement::Unknown),
+        ("#[cfg(not(test, unix))]", CfgTestRequirement::Unknown),
+        ("#[cfg(not(,test))]", CfgTestRequirement::Unknown),
+    ] {
+        assert_eq!(super::classify_attribute(text), expected, "{text}");
+    }
+}
+
+#[test]
 fn split_handles_leading_whitespace_and_trailing_non_ascii() {
     let text = "   #[ cfg(test) ] mod m {";
     assert_eq!(
@@ -847,5 +873,38 @@ fn a_cfg_attr_ancestor_cannot_gate_an_item_only_when_it_introduces_inert_attribu
         "#![cfg_attr(feature = \"x\", crate_name = \"other\")]",
     ] {
         assert!(!cfg_attr_cannot_gate_item(spelling), "{spelling}");
+    }
+}
+
+/// #20309: the files a `cfg_attr` path can load, read for a caller that asks
+/// which files may be compiled.
+#[test]
+fn conditional_path_literals_name_every_file_a_build_may_load() {
+    for (attribute, expected) in [
+        (
+            r#"#[cfg_attr(windows, path = "windows.rs")]"#,
+            Some(vec!["windows.rs"]),
+        ),
+        (
+            r##"#[cfg_attr(all(unix, not(docsrs)), r#path = r"sys/unix.rs")]"##,
+            Some(vec!["sys/unix.rs"]),
+        ),
+        (
+            r#"#[cfg_attr(unix, cfg_attr(docsrs, path = "docs.rs"), path = "unix.rs")]"#,
+            Some(vec!["docs.rs", "unix.rs"]),
+        ),
+        (r#"#[cfg_attr(any(), path = "never.rs")]"#, Some(vec![])),
+        (
+            r#"#[cfg_attr(unix, path = concat!("orphan", ".rs"))]"#,
+            None,
+        ),
+        (r#"#[cfg_attr(unix, path)]"#, None),
+        (r#"#[cfg_attr(feature = 'a', path = "a.rs")]"#, None),
+    ] {
+        assert_eq!(
+            super::conditional_path_literals(attribute),
+            expected.map(|names| names.into_iter().map(String::from).collect::<Vec<_>>()),
+            "{attribute}"
+        );
     }
 }

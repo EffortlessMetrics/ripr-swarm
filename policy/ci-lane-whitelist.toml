@@ -460,8 +460,8 @@ description = "crates.io publish dry-run proof."
 [[lane]]
 id = "vsix-package"
 posture = "on_demand_release"
-workflow = ".github/workflows/publish-extension.yml"
-jobs = ["package"]
+workflow = ".github/workflows/release-vsix.yml"
+jobs = ["build-vsix"]
 commands = ["cargo xtask release-bind-server-descriptor", "npm run package", "cargo xtask vscode-verify-vsix"]
 estimated_lem = 12
 artifact_families = ["release-readiness"]
@@ -471,11 +471,11 @@ description = "VSIX package artifact proof."
 id = "extension-marketplace-publish"
 posture = "on_demand_release"
 workflow = ".github/workflows/publish-extension.yml"
-jobs = ["verify-server-assets", "publish-vs-marketplace", "publish-open-vsx", "attach-release-asset"]
-commands = ["vsce publish", "ovsx publish", "gh release upload"]
+jobs = ["admit-dispatch", "verify-server-assets", "package", "publish-vs-marketplace", "publish-open-vsx"]
+commands = ["vsce publish", "ovsx publish"]
 estimated_lem = 20
 artifact_families = ["release-readiness"]
-description = "Marketplace and release-asset publish proof."
+description = "Marketplace publish proof for the VSIX already on the GitHub Release."
 
 [[lane]]
 id = "server-archive"
