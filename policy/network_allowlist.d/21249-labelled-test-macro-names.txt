@@ -1,0 +1,2 @@
+crates/ripr/src/analysis/syntax/local_test_macros/argument_matcher.rs|axum|1|rust-analysis|Names the axum project in a comment on the macro shape its tests use; opens no connection.
+crates/ripr/tests/macro_generated_tests.rs|axum|1|rust-analysis|Names the axum project in a comment on the macro shape its tests use; opens no connection.

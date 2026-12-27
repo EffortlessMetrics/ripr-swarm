@@ -54,6 +54,7 @@ pub(super) mod closure_adaptor;
 mod converting_exit;
 pub(in crate::analysis::classify) mod deref_receiver;
 pub(super) mod dyn_box;
+pub(in crate::analysis::classify) mod entered_exit;
 mod exit_record_types;
 mod expected_binding;
 mod fallback_receiver;
@@ -6501,6 +6502,11 @@ enum ReturnPathGate {
         /// diff's own old line must match.
         old_line: String,
     },
+    /// #21380: the changed line is one exit of an owner with text parameters
+    /// or a text return, which [`entered_exit::EnteredExit`] runs on both
+    /// versions. The pinned call must pass literal arguments on which they
+    /// return different values, and the pinned value must be one of the two.
+    EnteredExit(entered_exit::EnteredExit),
 }
 
 /// The owner-side facts [`ReturnPathGate::WholeValueField`] checks a test's
@@ -7258,6 +7264,19 @@ impl OwnerReturnPin {
         self
     }
 
+    /// #21380: this pin, admitting only a call on whose literal arguments the
+    /// owner's two versions return different values.
+    pub(in crate::analysis) fn running_both_versions(
+        mut self,
+        owner: &FunctionSummary,
+        probe: &Probe,
+        index: &RustIndex,
+    ) -> Option<Self> {
+        self.path =
+            ReturnPathGate::EnteredExit(entered_exit::EnteredExit::establish(owner, probe, index)?);
+        Some(self)
+    }
+
     /// #14387: bind a guard-return pin to the diff's real old owner. The
     /// ordinary case accepts the rebuilt old line; #17440 also rebuilds a
     /// one-line tail `if` when its condition changed beside the arm. Every
@@ -7268,6 +7287,11 @@ impl OwnerReturnPin {
         owner: &FunctionSummary,
         probe_line: usize,
     ) -> Option<Self> {
+        // #21380: the two versions run in full, so the diff must change the
+        // owner on this line alone.
+        if let ReturnPathGate::EnteredExit(change) = &self.path {
+            return change.is_the_sole_change(sole_change).then_some(self);
+        }
         let ReturnPathGate::ClosedGuardReturn { change, old_line } = &mut self.path else {
             return Some(self);
         };
@@ -7666,6 +7690,10 @@ impl OwnerReturnPin {
                                         if !guard_owner_established(change, owner, index)
                                 )
                             })
+                        })
+                        .or_else(|| {
+                            entered_exit::EnteredExit::establish(owner, probe, index)
+                                .map(ReturnPathGate::EnteredExit)
                         })?
                 }
             }
@@ -9013,7 +9041,8 @@ impl OwnerReturnPin {
             &self.path,
             ReturnPathGate::ClosedGuardReturn { change, .. }
                 if change.reads_strings() || change.reads_int_guards()
-        ) {
+        ) || matches!(&self.path, ReturnPathGate::EnteredExit(_))
+        {
             return false;
         }
         self.admits_spelled(
@@ -10085,6 +10114,23 @@ impl OwnerReturnPin {
                             .is_some_and(|(before, after)| reading.separates(before, after)),
                         None => closed.pin_discriminates(&self.name, &call, expected),
                     }))
+        {
+            return false;
+        }
+        // #21380: the same for an exit both versions were run to.
+        if let ReturnPathGate::EnteredExit(change) = &self.path
+            && !(helper.is_none()
+                && substituted.is_none()
+                && !unwrapped
+                && !renders
+                && !indexes
+                && !tuple_projected
+                && tolerance_reading.is_none()
+                && matches!(self.call, PinCall::Bare)
+                && call_text
+                    .map(str::to_string)
+                    .or_else(|| owner_call_in(&assertion.text, &self.name, false))
+                    .is_some_and(|call| change.pin_discriminates(&self.name, &call, expected)))
         {
             return false;
         }
@@ -12062,7 +12108,7 @@ impl ReturnPathGate {
             Self::WholeValueField(gate) => gate.admits(expected),
             // Read per call in `admits_candidate`, where the call's literal
             // arguments are known.
-            Self::ClosedGuardReturn { .. } => true,
+            Self::ClosedGuardReturn { .. } | Self::EnteredExit(_) => true,
         }
     }
 }
@@ -20207,21 +20253,27 @@ pub(in crate::analysis) fn owner_file_keeps_integer_names(
     owner: &FunctionSummary,
     index: &RustIndex,
 ) -> bool {
-    index.files().get(&owner.file).is_some_and(|facts| {
-        let masked = mask_comments_and_strings(&facts.source);
-        let foreign_glob = whole_word_offsets(&masked, "use")
-            .into_iter()
-            .any(|offset| {
-                let rest = &masked[offset..];
-                let end = rest.find(';').unwrap_or(rest.len());
-                let item: String = rest[..end].split_whitespace().collect();
-                item.contains('*') && item != "usesuper::*"
-            });
-        !foreign_glob
-            && !INTEGER_TYPES
-                .iter()
-                .any(|name| source_binds_type_name(&facts.source, name))
-    })
+    index
+        .files()
+        .get(&owner.file)
+        .is_some_and(|facts| source_keeps_integer_names(&facts.source))
+}
+
+/// [`owner_file_keeps_integer_names`] for one file's source.
+fn source_keeps_integer_names(source: &str) -> bool {
+    let masked = mask_comments_and_strings(source);
+    let foreign_glob = whole_word_offsets(&masked, "use")
+        .into_iter()
+        .any(|offset| {
+            let rest = &masked[offset..];
+            let end = rest.find(';').unwrap_or(rest.len());
+            let item: String = rest[..end].split_whitespace().collect();
+            item.contains('*') && item != "usesuper::*"
+        });
+    !foreign_glob
+        && !INTEGER_TYPES
+            .iter()
+            .any(|name| source_binds_type_name(source, name))
 }
 
 /// Whether the expected operand of `assertion` in `test` reaches the owner
