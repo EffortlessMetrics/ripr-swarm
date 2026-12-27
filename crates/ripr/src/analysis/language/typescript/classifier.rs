@@ -4498,6 +4498,11 @@ fn ts_added_fallback_change(
     new_line: &str,
     owner: &TypeScriptOwner,
 ) -> Option<TsInputClassChange> {
+    // #20455: `if (!freezeShallow(obj) || !deep) return obj` dropping `|| !deep`
+    // is a boolean disjunct, not a value fallback such as `kv[1] || ''`.
+    if ts_dropped_boolean_operand(old_line, new_line).is_some() {
+        return None;
+    }
     // An arrow owner's text starts at the arrow, so its first line up to the
     // first `=>` is the owner's own arrow head.
     let owner_arrow_head = owner.source_text.as_deref().and_then(|source| {
@@ -13305,6 +13310,10 @@ fn classify_resolved_owner_once(
                 "The body of `{}` refers to its own name. A recursive call can reach the changed comparison with a different input, so the test's written arguments do not establish a missing boundary case.",
                 owner.name
             )
+        } else if let Some(old) = old_line_text
+            && let Some(dropped) = ts_dropped_boolean_operand(old, line_text)
+        {
+            dropped.limitation(&owner.name)
         } else if boundary_witnessed {
             ts_observation_guard_limitation(
                 &probe_shape,
@@ -18235,6 +18244,19 @@ fn ts_return_change_witnessed(
     old_line_text: &str,
     differs: impl Fn(&str, &str, &[String]) -> bool,
 ) -> bool {
+    if super::returned_value_witness::ts_dropped_disjunct_argument_state_observer_index(
+        context.line,
+        context.line_text,
+        old_line_text,
+        context.single_line_replacement,
+        context.owner,
+        context.candidates,
+        context.workspace_root,
+    )
+    .is_some()
+    {
+        return true;
+    }
     let owner = context.owner;
     let Some((old_expression, new_expression)) =
         ts_changed_whole_return_expressions(context, old_line_text)

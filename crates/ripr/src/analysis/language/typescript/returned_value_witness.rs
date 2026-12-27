@@ -272,7 +272,19 @@ pub(crate) fn ts_changed_return_observer_index(
         alias_map,
         workspace_root,
     )
-    .1
+    .1.or_else(|| {
+        old_line_text.and_then(|old| {
+            ts_dropped_disjunct_argument_state_observer_index(
+                line,
+                line_text,
+                old,
+                single_line_replacement,
+                owner,
+                candidates,
+                workspace_root,
+            )
+        })
+    })
 }
 
 /// Whether the changed `return` is the owner's first statement: only
@@ -636,4 +648,154 @@ pub(crate) fn ts_unmatched_offset_pin(
 // Leading zeros may use legacy octal semantics, so refuse them.
 fn unsigned_integer(text: &str) -> Option<i64> {
     boundary_input::integer_literal(text).filter(|value| u32::try_from(*value).is_ok())
+}
+
+/// #20455: a dropped `|| !param` on an early-return `if` where the killing
+/// test calls the owner with `param` at `false` (explicitly or by default)
+/// and asserts `Object.isFrozen` on a nested property of another argument.
+pub(crate) fn ts_dropped_disjunct_argument_state_observer_index(
+    line: usize,
+    line_text: &str,
+    old_line_text: &str,
+    single_line_replacement: bool,
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    workspace_root: Option<&Path>,
+) -> Option<usize> {
+    let dropped = ts_dropped_boolean_operand(old_line_text, line_text)?;
+    if dropped.operator != "||" {
+        return None;
+    }
+    let param = dropped
+        .operand
+        .strip_prefix('!')
+        .filter(|name| owner.params.iter().any(|param| param == *name))?;
+    if !single_line_replacement
+        || !matches!(
+            owner.owner_kind,
+            OwnerKind::Function | OwnerKind::ArrowFunction
+        )
+        || typescript_if_condition(old_line_text).is_none()
+        || typescript_if_condition(line_text).is_none()
+        || !changed_return_is_first_statement(line, owner, workspace_root)
+        || !changed_return_runs_unconditionally(line, owner, workspace_root)
+    {
+        return None;
+    }
+    let param_index = owner.params.iter().position(|name| name == param)?;
+    let default_false = owner_param_defaults_false(owner, param, workspace_root);
+    for (index, candidate) in candidates.iter().enumerate() {
+        if !candidate.relation.uses_oracle()
+            || local_identifier_declared_in_test_body(&candidate.test.body_text, &owner.name)
+        {
+            continue;
+        }
+        if candidate.test.assertions.iter().any(|assertion| {
+            assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
+                && matches!(assertion.oracle_kind, OracleKind::ExactValue)
+                && strict_primitive_equality(assertion)
+                && assertion
+                    .expected_value_or_variant
+                    .as_deref()
+                    .is_some_and(|expected| expected.trim() == "false")
+                && object_is_frozen_member(assertion.observed_expression.as_deref())
+                    .is_some_and(|(root, _)| {
+                        test_calls_owner_with_param_false(
+                            &candidate.test.body_text,
+                            &owner.name,
+                            param_index,
+                            default_false,
+                            root,
+                        )
+                    })
+        }) {
+            return Some(index);
+        }
+    }
+    None
+}
+
+fn owner_param_defaults_false(
+    owner: &TypeScriptOwner,
+    param: &str,
+    workspace_root: Option<&Path>,
+) -> bool {
+    let source = owner.source_text.clone().or_else(|| {
+        super::classifier::owner_source_lines(owner, workspace_root)?
+            .into_iter()
+            .next()
+    });
+    let Some(source) = source else {
+        return false;
+    };
+    let masked = ts_mask_literals_and_comments(&source);
+    let Some(open) = masked.find('(') else {
+        return false;
+    };
+    let mut depth = 1usize;
+    let mut close = None;
+    for (at, ch) in masked[open..].char_indices().skip(1) {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = Some(open + at);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(close) = close else {
+        return false;
+    };
+    let list = &source.as_str()[open + 1..close];
+    list.split(',')
+        .any(|part| part.trim().starts_with(param) && part.contains("= false"))
+}
+
+fn object_is_frozen_member(observed: Option<&str>) -> Option<(&str, &str)> {
+    let observed = observed?.trim();
+    let inner = observed
+        .strip_prefix("Object.isFrozen(")?
+        .trim()
+        .strip_suffix(')')?
+        .trim();
+    let (root, field) = inner.split_once('.')?;
+    let root = root.trim();
+    let field = field.trim().trim_matches(['"', '\'']);
+    (!root.is_empty() && !field.is_empty()).then_some((root, field))
+}
+
+fn test_calls_owner_with_param_false(
+    body: &str,
+    owner: &str,
+    param_index: usize,
+    default_false: bool,
+    argument_root: &str,
+) -> bool {
+    let masked = ts_mask_literals_and_comments(body);
+    for (at, _) in masked.match_indices(&format!("{owner}(")) {
+        let rest = body[at + owner.len()..].trim_start();
+        if !rest.starts_with('(') {
+            continue;
+        }
+        let Some(arguments) = super::classifier::balanced_call_arguments(&rest[1..]) else {
+            continue;
+        };
+        let arguments = super::classifier::positional_prefix(arguments);
+        let param_false = match arguments.get(param_index) {
+            None => default_false,
+            Some(argument) => argument.trim() == "false",
+        };
+        let passes_object = arguments.iter().any(|argument| {
+            argument.trim().starts_with('{') || argument.trim() == argument_root
+        }) || body.contains(&format!("const {argument_root}"))
+            || body.contains(&format!("let {argument_root}"));
+        if param_false && passes_object {
+            return true;
+        }
+    }
+    false
 }
