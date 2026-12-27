@@ -1888,6 +1888,8 @@ impl TypeScriptAdapter {
                 .filter(|facts| facts.parse_error.is_none())?;
                 Some((source.lines().collect::<Vec<_>>(), facts))
             });
+            // #12459: both versions of the file, rebuilt at most once.
+            let mut changed_module = None;
             // #14097: the wrapped signature of a new owner, read once per
             // changed file. A header line whose removed counterpart looks
             // like it is a changed signature, so it does not count as added
@@ -1920,8 +1922,6 @@ impl TypeScriptAdapter {
                     )
                 })
                 .unwrap_or_default();
-            // #12459: both versions of the file, rebuilt at most once.
-            let mut changed_module = None;
             for added in &changed.added_lines {
                 if inside_private_member_boundary(&private_boundaries, added.line) {
                     continue;
