@@ -48,11 +48,13 @@ impl TempRepo {
     /// A crate whose library gains `is_prerelease`, with `library_tests`
     /// appended to the library and `files` beside it.
     fn create(library_tests: &str, files: &[(&str, &str)]) -> Result<Self, String> {
-        Self::create_named(&|text| text.to_string(), library_tests, files)
+        Self::create_named("src/lib.rs", &|text| text.to_string(), library_tests, files)
     }
 
-    /// [`Self::create`] with the library's own text passed through `rename`.
+    /// [`Self::create`] with the text of the type at `path`, passed through
+    /// `rename`.
     fn create_named(
+        path: &str,
         rename: &dyn Fn(&str) -> String,
         library_tests: &str,
         files: &[(&str, &str)],
@@ -69,10 +71,10 @@ impl TempRepo {
         let old = before.lines().count() + 1;
         let new = old + added.lines().count();
         let patch = format!(
-            "diff --git a/src/lib.rs b/src/lib.rs\nindex 1111111..2222222 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,{old} +1,{new} @@\n{context}{added_lines} }}\n"
+            "diff --git a/{path} b/{path}\nindex 1111111..2222222 100644\n--- a/{path}\n+++ b/{path}\n@@ -1,{old} +1,{new} @@\n{context}{added_lines} }}\n"
         );
-        let write = |path: &str, text: &str| {
-            let path = root.join(path);
+        let write = |file: &str, text: &str| {
+            let path = root.join(file);
             path.parent()
                 .map_or(Ok(()), std::fs::create_dir_all)
                 .and_then(|()| std::fs::write(path, text))
@@ -82,9 +84,9 @@ impl TempRepo {
             "Cargo.toml",
             "[package]\nname = \"factory_receiver\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
         )?;
-        write("src/lib.rs", &format!("{before}{added}}}\n{library_tests}"))?;
-        for (path, text) in files {
-            write(path, text)?;
+        write(path, &format!("{before}{added}}}\n{library_tests}"))?;
+        for (file, text) in files {
+            write(file, text)?;
         }
         write("diff.patch", &patch)?;
         Ok(Self { root })
@@ -296,6 +298,127 @@ fn a_test_module_helper_another_binding_may_replace_is_not_credited() -> Result<
     Ok(())
 }
 
+/// The type lives in a child module, and the helper beside the library's tests
+/// sees it through the re-exports of the library root.
+#[test]
+fn a_helper_names_its_type_through_reexports() -> Result<(), String> {
+    for root in [
+        "mod version;\npub use version::Version;\n",
+        "mod version;\nuse version::Version;\n",
+        "pub mod version;\npub use self::version::*;\n",
+        "mod version;\npub mod prelude {\n    pub use crate::version::Version;\n}\npub use prelude::*;\n",
+    ] {
+        let library = format!(
+            "{root}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n{HELPER}\n    #[test]\n    fn reads_the_answer() {{\n    {PINS}\n    }}\n}}\n"
+        );
+        let repo = TempRepo::create_named(
+            "src/version.rs",
+            &|text| text.to_string(),
+            "",
+            &[("src/lib.rs", &library)],
+        )?;
+        assert_eq!(repo.class()?, ExposureClass::Exposed, "{root}");
+    }
+    Ok(())
+}
+
+/// Another build, an included file or a macro may give the name to the
+/// standard library's type in the helper's module.
+#[test]
+fn a_helper_whose_type_name_may_be_taken_is_not_credited() -> Result<(), String> {
+    const TEST: &str = "use factory_receiver::h::built;\n\n#[test]\nfn reads_the_answer() {\n    assert_eq!(built().is_zero(), true);\n}\n";
+    let as_duration = |text: &str| {
+        text.replace("Version", "Duration")
+            .replace("is_prerelease", "is_zero")
+    };
+    let gated = |text: &str| {
+        as_duration(text)
+            .replace(
+                "pub struct Duration",
+                "#[cfg(feature = \"own\")]\npub struct Duration",
+            )
+            .replace("impl Duration", "#[cfg(feature = \"own\")]\nimpl Duration")
+            .replace(
+                "pub fn version_of",
+                "#[cfg(feature = \"own\")]\npub fn version_of",
+            )
+    };
+    let module = |uses: &str| {
+        format!("{uses}\npub fn built() -> Duration {{\n    Duration::from_secs(0)\n}}\n")
+    };
+    let run = |rename: &dyn Fn(&str) -> String, root: &str, helper: &str| {
+        let library = format!("{root}\npub mod h;\n");
+        TempRepo::create_named(
+            "src/clock.rs",
+            rename,
+            "",
+            &[
+                ("src/lib.rs", &library),
+                ("src/h.rs", helper),
+                ("src/inc.rs", "use std::time::Duration;\n"),
+                ("tests/answer.rs", TEST),
+            ],
+        )?
+        .class()
+    };
+    let import = "use crate::clock::*;\n";
+    // The control: the same layout with nothing in the way.
+    assert_eq!(
+        run(&as_duration, "pub mod clock;", &module(import))?,
+        ExposureClass::Exposed
+    );
+    let plain: &dyn Fn(&str) -> String = &as_duration;
+    for (rename, root, uses) in [
+        // The glob is compiled out.
+        (
+            plain,
+            "pub mod clock;",
+            "#[cfg(feature = \"own\")]\nuse crate::clock::*;\n#[cfg(not(feature = \"own\"))]\nuse std::time::*;\n",
+        ),
+        // The declaration is.
+        (
+            &gated,
+            "pub mod clock;",
+            "#[allow(unused_imports)]\nuse crate::clock::*;\nuse std::time::*;\n",
+        ),
+        // An explicit import beats the glob from inside a file or a macro.
+        (
+            plain,
+            "pub mod clock;",
+            "use crate::clock::*;\ninclude!(\"inc.rs\");\n",
+        ),
+        (
+            plain,
+            "macro_rules! imports {\n    () => {\n        use std::time::Duration;\n    };\n}\npub mod clock;",
+            "use crate::clock::*;\nimports!();\n",
+        ),
+    ] {
+        assert_ne!(
+            run(rename, root, &module(uses))?,
+            ExposureClass::Exposed,
+            "{root}\n{uses}"
+        );
+    }
+    // The declaring module is compiled out, and a twin stands in for it.
+    let in_module = |text: &str| {
+        let text = as_duration(text);
+        if text.starts_with("#[derive") {
+            format!("#[cfg(feature = \"own\")]\npub mod clock {{\n{text}")
+        } else {
+            text
+        }
+    };
+    let twin = "}\n#[cfg(not(feature = \"own\"))]\npub mod clock {\n    pub use std::time::Duration;\n}\npub mod h;\n";
+    let repo = TempRepo::create_named(
+        "src/lib.rs",
+        &in_module,
+        twin,
+        &[("src/h.rs", &module(import)), ("tests/answer.rs", TEST)],
+    )?;
+    assert_ne!(repo.class()?, ExposureClass::Exposed);
+    Ok(())
+}
+
 /// The library declares a type whose name the standard library also has, and
 /// the helper's file names the standard one.
 #[test]
@@ -319,6 +442,7 @@ fn a_helper_that_returns_a_namesake_of_the_type_is_not_credited() -> Result<(), 
             "mod util;\n\nuse util::built;\n\n#[test]\nfn reads_the_answer() {{\n    let _ = factory_receiver::version_of(\"\").{asserted};\n    assert_eq!(built().{asserted}, true);\n}}\n"
         );
         TempRepo::create_named(
+            "src/lib.rs",
             rename,
             library,
             &[("tests/util/mod.rs", util), ("tests/answer.rs", &test)],

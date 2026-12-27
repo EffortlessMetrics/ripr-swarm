@@ -956,20 +956,27 @@ wrong credits.
      v.is_prerelease()` read as `let v: Version = version("1.0.0");` does.
      Only the type is read; the value the function builds stays unknown. The
      bare name must reach one indexed function: a function of the test's file
-     by the same-file helper identity, any other by the bare-call rules of
-     this spec, or a visible top-level function of a sibling file module of
-     the integration-test crate (`mod util;`) that the test file's lone glob
-     (`use util::*;`) or its one import of the name (`use util::version;`)
-     binds, with no binding of the name in the test's body. The function is
-     free, has a body, is not `async`, and carries only attributes the
-     compiler resolves to nothing (`track_caller`, `inline`, `allow`, ..).
-     Its declared return type is one plain name, not one of its type
-     parameters, that leads from the function's own module to the
-     workspace's one declaration of a type of that name: declared in that
-     module, or bound by the module's one unconditional import of the name,
-     or by a glob import that can see it (`use super::*`, or a `pub` item).
-     An import or glob may pass one re-export (`pub use version::Version;`)
-     and no more. A name no declaration or import is seen to bind types
+     by the same-file helper identity; the workspace's only free function of
+     that name by the bare-call rules of this spec; or a visible top-level
+     function of a sibling file module of the integration-test crate
+     (`mod util;`) that the test file's lone glob (`use util::*;`) or its one
+     import of the name (`use util::version;`) binds, with no binding of the
+     name in the test's body. The function is free, has a body, is not
+     `async`, and carries only attributes the compiler resolves to nothing
+     (`track_caller`, `inline`, `allow`, ..). Its declared return type is one
+     plain name, not one of its type parameters, that leads from the
+     function's own module to the workspace's one declaration of a type of
+     that name, which no `cfg` may drop. A module reaches the declaration by
+     holding it; by its one import of the name, unaliased and without a
+     `cfg`, of a module that reaches it; or, with no import of the name, by a
+     glob import without a `cfg` of a module that reaches it, when the glob
+     can see it (a `pub` item, a `pub(crate)` item within the crate, or any
+     item through `use super::*`). At most three such steps are followed
+     (`use super::*;` over `pub use version::Version;` is two). A module
+     declared twice, or behind a `cfg` the function does not share, is not
+     followed, and a glob gives way to an item of its module that takes the
+     name, to an `include!`, and to a macro call when a workspace macro
+     spells the name. A name no declaration or import is seen to bind types
      nothing: `String` of the prelude and `Duration` of `use std::time::*`
      are not a workspace `String` or `Duration`. A `Result` or
      `Option` return, a reference, a qualified or generic return type, and a

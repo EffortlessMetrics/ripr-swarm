@@ -24,7 +24,9 @@
 //!   no declaration or import is seen to bind (`String` from the prelude,
 //!   `Duration` from `use std::time::*`) types nothing.
 
-use super::type_binding::{declaration_bound_in_scope, workspace_type_declaration};
+use super::type_binding::{
+    TypeDeclaration, declaration_bound_in_scope, workspace_type_declaration,
+};
 use super::{
     ReceiverType, binds_outside_let, bound_by_macro, contains_as_whole_word,
     free_call_reaches_definition, is_plain_identifier, matching_close,
@@ -42,7 +44,8 @@ use ra_ap_syntax::{
     ast::{self, HasAttrs},
 };
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Answers kept for the run: they are asked per assertion and per changed
 /// line, and are pure functions of the index.
@@ -52,6 +55,10 @@ pub(super) struct FactoryMemo {
     calls: BTreeMap<(PathBuf, usize, String), Option<String>>,
     /// By the function's file, first line and name.
     returns: BTreeMap<(PathBuf, usize, String), Option<String>>,
+    /// The workspace's one declaration of a type name.
+    declarations: BTreeMap<String, Option<Arc<TypeDeclaration>>>,
+    /// Whether a type name means that declaration in a module of a file.
+    bound: BTreeMap<(PathBuf, Vec<String>, String), bool>,
 }
 
 /// The type of `initializer` when it is one bare call of a free function that
@@ -196,13 +203,36 @@ fn declared_workspace_type(function: &FunctionSummary, index: &RustIndex) -> Opt
     }
     // A type parameter of that name is not the workspace type.
     declared_return_type(function, index, &returned)?;
-    let declaration = workspace_type_declaration(&returned, index)?;
-    let syntax = &index.call_identity_memos.receiver_pin_syntax;
-    let modules = syntax
+    let modules = index
+        .call_identity_memos
+        .receiver_pin_syntax
         .item_nesting(index, &function.file, &function.name, function.start_line)?
         .modules;
-    declaration_bound_in_scope(&declaration, &function.file, &modules, index, syntax)
-        .then_some(returned)
+    names_the_declaration(&returned, &function.file, modules, index).then_some(returned)
+}
+
+/// Whether the type `name`, spelled in the module `modules` of `file`, means
+/// the workspace's one declaration of it.
+fn names_the_declaration(name: &str, file: &Path, modules: Vec<String>, index: &RustIndex) -> bool {
+    let syntax = &index.call_identity_memos.receiver_pin_syntax;
+    let memo = &syntax.factory_memo;
+    let key = (file.to_path_buf(), modules, name.to_string());
+    if let Some(known) = memo.borrow().bound.get(&key) {
+        return *known;
+    }
+    let known = memo.borrow().declarations.get(name).cloned();
+    let declaration = known.unwrap_or_else(|| {
+        let found = workspace_type_declaration(name, index).map(Arc::new);
+        memo.borrow_mut()
+            .declarations
+            .insert(name.to_string(), found.clone());
+        found
+    });
+    let bound = declaration.is_some_and(|declaration| {
+        declaration_bound_in_scope(&declaration, file, &key.1, index, syntax)
+    });
+    memo.borrow_mut().bound.insert(key, bound);
+    bound
 }
 
 /// Whether an attribute's text is one the compiler resolves to nothing. Any

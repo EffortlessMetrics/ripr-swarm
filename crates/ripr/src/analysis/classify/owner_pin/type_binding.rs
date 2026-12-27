@@ -7,24 +7,28 @@
 //! the opposite question: is the name seen to lead to the declaration?
 //!
 //! The declaration is the only `struct`, `enum`, `union` or `type` of its name
-//! in the workspace, a direct item of a module. From the module that spells
-//! the name, it is reached by:
+//! in the workspace, a direct item of a module, with no `cfg` on it. The module
+//! that spells the name reaches it by:
 //!
 //! - being that module;
-//! - the module's one import of the name, unaliased and unconditional, whose
-//!   path resolves to the declaring module, or to a module whose own one such
-//!   import does (`pub use version::Version;` in the library root);
-//! - with no import of the name, a glob import that resolves the same way, when
-//!   the glob can see the item: it is `pub`, `pub(crate)` within one crate, or
-//!   the glob is of an enclosing module (`use super::*`).
+//! - its one import of the name, unaliased and unconditional, whose path
+//!   resolves to a module that reaches it;
+//! - with no import of the name, an unconditional glob import of a module that
+//!   reaches it, when the glob can see the item there: it is `pub`,
+//!   `pub(crate)` within one crate, or the glob is of an enclosing module
+//!   (`use super::*`).
 //!
-//! Anything else refuses: a second re-export hop, a glob of a glob, a
-//! conditional import, an item or macro of the module that may take the name
-//! first. A type an attribute or a dependency's macro emits stays unseen.
+//! So a chain of re-exports is followed step by step, at most [`HOPS`] of them.
+//! Anything else refuses: a module declared twice or behind a `cfg` the
+//! function does not share, and, for a glob, whatever may take the name first
+//! (an item of the module, an `include!`, a macro whose text spells the name).
+//! A type or import that an attribute or a dependency's macro emits stays
+//! unseen.
 
 use super::{
-    FreeOwnerBinding, OwnerPinSyntax, ScopeContext, contains_as_whole_word, partition_name_uses,
-    split_binding_use, split_glob_prefix, strip_raw, workspace_type_name_count,
+    FreeOwnerBinding, OwnerPinSyntax, ScopeContext, contains_as_whole_word, has_cfg_that_may_drop,
+    partition_name_uses, split_binding_use, split_glob_prefix, strip_raw,
+    workspace_type_name_count,
 };
 use crate::analysis::classify::reveal::{UsePath, flattened_use_paths};
 use crate::analysis::extract::mask_comments_and_strings;
@@ -35,7 +39,13 @@ use ra_ap_syntax::{
 };
 use std::path::{Path, PathBuf};
 
+/// How many modules a name is followed through after the one that spells it.
+/// `use super::*;` in a test module, `pub use prelude::*;` above it and
+/// `pub use crate::version::Version;` in the prelude are three.
+const HOPS: usize = 3;
+
 /// The one declaration of a type name in the workspace.
+#[derive(Debug)]
 pub(super) struct TypeDeclaration {
     name: String,
     file: PathBuf,
@@ -44,13 +54,13 @@ pub(super) struct TypeDeclaration {
 }
 
 /// How far an item's visibility reaches.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Visible {
-    Everywhere,
-    Crate,
     /// Private, `pub(super)`, `pub(self)` or `pub(in ..)`: only an enclosing
     /// module's glob is known to see it.
     Nearby,
+    Crate,
+    Everywhere,
 }
 
 impl Visible {
@@ -70,7 +80,8 @@ impl Visible {
 }
 
 /// The workspace's only declaration of a type named `name`, when it is a
-/// `struct`, `enum` or `union` that is a direct item of a module.
+/// `struct`, `enum` or `union` that is a direct item of a module and that no
+/// `cfg` may drop.
 pub(super) fn workspace_type_declaration(name: &str, index: &RustIndex) -> Option<TypeDeclaration> {
     if workspace_type_name_count(name, index) != 1 {
         return None;
@@ -81,13 +92,27 @@ pub(super) fn workspace_type_declaration(name: &str, index: &RustIndex) -> Optio
         }
         let tree = index.source_syntax.get(index, file)?.tree()?;
         tree.syntax().descendants().find_map(|node| {
-            let (declared, visibility) = match ast::Item::cast(node.clone())? {
-                ast::Item::Struct(item) => (item.name(), Visible::of(&item)),
-                ast::Item::Enum(item) => (item.name(), Visible::of(&item)),
-                ast::Item::Union(item) => (item.name(), Visible::of(&item)),
+            let (declared, visibility, conditional) = match ast::Item::cast(node.clone())? {
+                ast::Item::Struct(item) => (
+                    item.name(),
+                    Visible::of(&item),
+                    has_cfg_that_may_drop(&item),
+                ),
+                ast::Item::Enum(item) => (
+                    item.name(),
+                    Visible::of(&item),
+                    has_cfg_that_may_drop(&item),
+                ),
+                ast::Item::Union(item) => (
+                    item.name(),
+                    Visible::of(&item),
+                    has_cfg_that_may_drop(&item),
+                ),
                 _ => return None,
             };
-            (strip_raw(declared?.text()) == name).then_some(())?;
+            if strip_raw(declared?.text()) != name || conditional {
+                return None;
+            }
             Some(TypeDeclaration {
                 name: name.to_string(),
                 file: file.clone(),
@@ -124,179 +149,235 @@ pub(super) fn declaration_bound_in_scope(
     index: &RustIndex,
     syntax: &OwnerPinSyntax,
 ) -> bool {
-    let name = declaration.name.as_str();
-    let Some(scopes) = syntax.file_scopes(index, file) else {
-        return false;
+    let walk = NameWalk {
+        declaration,
+        from: Place { file, modules },
+        index,
+        syntax,
     };
-    let mut here = scopes.scopes.iter().filter(|scope| scope.stack == modules);
-    let (Some(scope), None) = (here.next(), here.next()) else {
-        return false;
-    };
-    let (bindings, globs) = partition_name_uses(&scope.uses, name);
-    if declaration.is_module(file, modules) {
-        // An import of the name beside its declaration is a `cfg` twin.
-        return bindings.is_empty();
-    }
-    if !partition_name_uses(&scope.conditional_uses, name)
-        .0
-        .is_empty()
-    {
-        return false;
-    }
-    let Some(source) = index
-        .files()
-        .get(file)
-        .map(|facts| facts.data().source.as_ref())
-    else {
-        return false;
-    };
-    let context = ScopeContext {
-        file,
-        source,
-        stack: modules,
-    };
-    match bindings.as_slice() {
-        [import] => import_leads_to(declaration, import, context, index, syntax),
-        [] => {
-            !module_item_may_take(name, context, index)
-                && !scope
-                    .macro_args
-                    .iter()
-                    .map(|(_, text)| text)
-                    .chain(&scope.macro_defs)
-                    .any(|text| contains_as_whole_word(&mask_comments_and_strings(text), name))
-                && globs
-                    .iter()
-                    .any(|glob| glob_leads_to(declaration, glob, context, index, syntax))
+    walk.visibility_in(walk.from, HOPS).is_some()
+}
+
+/// A module: its file and the inline modules around it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Place<'a> {
+    file: &'a Path,
+    modules: &'a [String],
+}
+
+/// One reading of the declaration's name, from the module that spells it.
+#[derive(Clone, Copy)]
+struct NameWalk<'a> {
+    declaration: &'a TypeDeclaration,
+    from: Place<'a>,
+    index: &'a RustIndex,
+    syntax: &'a OwnerPinSyntax,
+}
+
+impl NameWalk<'_> {
+    /// How far the name reaches from the module `place`, when it means the
+    /// declaration there.
+    fn visibility_in(self, place: Place<'_>, hops: usize) -> Option<Visible> {
+        let name = self.declaration.name.as_str();
+        let items = self.module_items(place)?;
+        let scopes = self.syntax.file_scopes(self.index, place.file)?;
+        let scope = scopes.scope_with_stack(place.modules)?;
+        let (bindings, globs) = partition_name_uses(&scope.uses, name);
+        if self.declaration.file == place.file && self.declaration.modules == place.modules {
+            // An import of the name beside its declaration is a `cfg` twin.
+            return bindings.is_empty().then_some(self.declaration.visibility);
         }
-        _ => false,
-    }
-}
-
-impl TypeDeclaration {
-    fn is_module(&self, file: &Path, modules: &[String]) -> bool {
-        self.file == file && self.modules == modules
-    }
-}
-
-/// The module a `use` path's leading segments name, by the shared path walk
-/// rooted in the declaration's crate.
-fn use_module(
-    declaration: &TypeDeclaration,
-    first: &str,
-    middle: &[&str],
-    context: ScopeContext<'_>,
-    index: &RustIndex,
-    syntax: &OwnerPinSyntax,
-) -> Option<(PathBuf, Vec<String>)> {
-    FreeOwnerBinding {
-        doctest: false,
-        name: &declaration.name,
-        owner_file: &declaration.file,
-        owner_start_line: 0,
-    }
-    .resolve_use_prefix(first, middle, context, index, syntax, 0)
-}
-
-fn import_leads_to(
-    declaration: &TypeDeclaration,
-    import: &UsePath,
-    context: ScopeContext<'_>,
-    index: &RustIndex,
-    syntax: &OwnerPinSyntax,
-) -> bool {
-    if import.alias.is_some() {
-        return false;
-    }
-    let Some((first, middle)) = split_binding_use(import, &declaration.name) else {
-        return false;
-    };
-    use_module(declaration, first, &middle, context, index, syntax).is_some_and(
-        |(file, modules)| {
-            declaration.is_module(&file, &modules)
-                || reexport_of(declaration, &file, &modules, index, syntax).is_some()
-        },
-    )
-}
-
-fn glob_leads_to(
-    declaration: &TypeDeclaration,
-    glob: &UsePath,
-    context: ScopeContext<'_>,
-    index: &RustIndex,
-    syntax: &OwnerPinSyntax,
-) -> bool {
-    let Some((first, middle)) = split_glob_prefix(&glob.path) else {
-        return false;
-    };
-    let Some((file, modules)) = use_module(declaration, first, &middle, context, index, syntax)
-    else {
-        return false;
-    };
-    let visible = if declaration.is_module(&file, &modules) {
-        declaration.visibility
-    } else {
-        match reexport_of(declaration, &file, &modules, index, syntax) {
-            Some(visibility) => visibility,
-            None => return false,
+        let hops = hops.checked_sub(1)?;
+        let (conditional, conditional_globs) = partition_name_uses(&scope.conditional_uses, name);
+        if !conditional.is_empty() {
+            return None;
         }
-    };
-    let enclosing = first == "super" && middle.iter().all(|segment| *segment == "super");
-    let same_crate = matches!(first, "crate" | "self" | "super");
-    enclosing || visible == Visible::Everywhere || (same_crate && visible == Visible::Crate)
-}
-
-/// The visibility of the module's one import of the declaration's name, when
-/// it is unconditional, unaliased and resolves to the declaring module itself.
-fn reexport_of(
-    declaration: &TypeDeclaration,
-    file: &Path,
-    modules: &[String],
-    index: &RustIndex,
-    syntax: &OwnerPinSyntax,
-) -> Option<Visible> {
-    let name = declaration.name.as_str();
-    let scopes = syntax.file_scopes(index, file)?;
-    let mut here = scopes.scopes.iter().filter(|scope| scope.stack == modules);
-    let (Some(scope), None) = (here.next(), here.next()) else {
-        return None;
-    };
-    let (bindings, _) = partition_name_uses(&scope.uses, name);
-    let [import] = bindings.as_slice() else {
-        return None;
-    };
-    if import.alias.is_some()
-        || !partition_name_uses(&scope.conditional_uses, name)
-            .0
-            .is_empty()
-    {
-        return None;
-    }
-    let source = index.files().get(file)?.data().source.as_ref();
-    let context = ScopeContext {
-        file,
-        source,
-        stack: modules,
-    };
-    let (first, middle) = split_binding_use(import, name)?;
-    let (target, stack) = use_module(declaration, first, &middle, context, index, syntax)
-        .or_else(|| child_module(first, &middle, context, index, syntax))?;
-    if !declaration.is_module(&target, &stack) {
-        return None;
-    }
-    module_items(file, modules, index)?
-        .into_iter()
-        .find_map(|item| match item {
-            ast::Item::Use(item) => {
-                let imports = flattened_use_paths(&item.syntax().text().to_string());
-                (!partition_name_uses(&imports, name).0.is_empty()).then(|| Visible::of(&item))
+        let source = self.index.files().get(place.file)?.data().source.as_ref();
+        let context = ScopeContext {
+            file: place.file,
+            source,
+            stack: place.modules,
+        };
+        match bindings.as_slice() {
+            [import] => {
+                if import.alias.is_some() {
+                    return None;
+                }
+                let (first, middle) = split_binding_use(import, name)?;
+                let (file, modules) = self.used_module(first, &middle, context)?;
+                self.visibility_in(
+                    Place {
+                        file: &file,
+                        modules: &modules,
+                    },
+                    hops,
+                )?;
+                import_visibility(&items, |uses| !partition_name_uses(uses, name).0.is_empty())
+            }
+            [] => {
+                if items.iter().any(|item| self.item_may_take_name(item)) {
+                    return None;
+                }
+                globs
+                    .into_iter()
+                    .filter(|glob| conditional_globs.iter().all(|it| it.path != glob.path))
+                    .find_map(|glob| self.visibility_through(glob, &items, context, hops))
             }
             _ => None,
+        }
+    }
+
+    /// How far the name reaches from a module that holds the glob import
+    /// `glob`, when that import supplies the declaration.
+    fn visibility_through(
+        self,
+        glob: &UsePath,
+        items: &[ast::Item],
+        context: ScopeContext<'_>,
+        hops: usize,
+    ) -> Option<Visible> {
+        let (first, middle) = split_glob_prefix(&glob.path)?;
+        let (file, modules) = self.used_module(first, &middle, context)?;
+        let there = self.visibility_in(
+            Place {
+                file: &file,
+                modules: &modules,
+            },
+            hops,
+        )?;
+        let enclosing = first == "super" && middle.iter().all(|segment| *segment == "super");
+        let same_crate = matches!(first, "crate" | "self" | "super")
+            || child_module(first, &middle, context, self.index, self.syntax).is_some();
+        let seen =
+            enclosing || there == Visible::Everywhere || (same_crate && there == Visible::Crate);
+        if !seen {
+            return None;
+        }
+        let import = import_visibility(items, |uses| uses.iter().any(|it| it.path == glob.path))?;
+        Some(import.min(there))
+    }
+
+    /// The module a `use` path's leading segments name: by the shared path walk
+    /// rooted in the declaration's crate, or from a child module of the
+    /// importing one (`use version::Version;` beside `mod version;`).
+    fn used_module(
+        self,
+        first: &str,
+        middle: &[&str],
+        context: ScopeContext<'_>,
+    ) -> Option<(PathBuf, Vec<String>)> {
+        FreeOwnerBinding {
+            doctest: false,
+            name: &self.declaration.name,
+            owner_file: &self.declaration.file,
+            owner_start_line: 0,
+        }
+        .resolve_use_prefix(first, middle, context, self.index, self.syntax, 0)
+        .or_else(|| child_module(first, middle, context, self.index, self.syntax))
+    }
+
+    /// The direct items of the module `place`, or `None` when that path may
+    /// name another module in some build: an inline module declared twice, or
+    /// one behind a `cfg` that does not also hold the spelling module.
+    fn module_items(self, place: Place<'_>) -> Option<Vec<ast::Item>> {
+        let same_file = place.file == self.from.file;
+        // A file above the spelling module is compiled in whenever it is.
+        let above = || {
+            self.index
+                .execution_context(self.from.file)
+                .is_some_and(|context| context.edges.iter().any(|it| it.parent == place.file))
+        };
+        if !same_file && !above() && self.syntax.file_cfg_gated(self.index, place.file) {
+            return None;
+        }
+        let tree = self
+            .index
+            .source_syntax
+            .get(self.index, place.file)?
+            .tree()?;
+        let mut items: Vec<ast::Item> = tree.items().collect();
+        for (depth, name) in place.modules.iter().enumerate() {
+            let mut named = items.into_iter().filter_map(|item| match item {
+                ast::Item::Module(item) => item
+                    .name()
+                    .is_some_and(|it| strip_raw(it.text()) == *name)
+                    .then_some(item),
+                _ => None,
+            });
+            let (Some(module), None) = (named.next(), named.next()) else {
+                return None;
+            };
+            let shared = same_file && self.from.modules.starts_with(&place.modules[..=depth]);
+            if !shared && has_cfg_that_may_drop(&module) {
+                return None;
+            }
+            items = module.item_list()?.items().collect();
+        }
+        Some(items)
+    }
+
+    /// Whether an item of a module may take the name from a glob import beside
+    /// it. A type would be a second declaration, which the workspace count
+    /// refused.
+    fn item_may_take_name(self, item: &ast::Item) -> bool {
+        let name = self.declaration.name.as_str();
+        let spells = |text: &str| contains_as_whole_word(&mask_comments_and_strings(text), name);
+        let named = |item: Option<ast::Name>| item.is_some_and(|it| strip_raw(it.text()) == name);
+        match item {
+            ast::Item::Trait(item) => named(item.name()),
+            ast::Item::Module(item) => named(item.name()),
+            ast::Item::ExternCrate(item) => spells(&item.syntax().text().to_string()),
+            ast::Item::MacroCall(call) => {
+                let includes = call
+                    .path()
+                    .and_then(|path| path.segment()?.name_ref())
+                    .is_none_or(|callee| strip_raw(&callee.text().to_string()) == "include");
+                includes
+                    || spells(&call.syntax().text().to_string())
+                    || self.a_workspace_macro_spells_name()
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether any macro the workspace defines spells the name: an invocation
+    /// of it may import another type under that name, and a macro may call
+    /// another one.
+    fn a_workspace_macro_spells_name(self) -> bool {
+        let name = self.declaration.name.as_str();
+        self.index.files().iter().any(|(file, facts)| {
+            let source = &facts.data().source;
+            if !source.contains(name) || !source.contains("macro") {
+                return false;
+            }
+            self.index
+                .source_syntax
+                .get(self.index, file)
+                .and_then(|syntax| syntax.tree())
+                .is_none_or(|tree| {
+                    tree.syntax().descendants().any(|node| {
+                        (ast::MacroRules::can_cast(node.kind())
+                            || ast::MacroDef::can_cast(node.kind()))
+                            && contains_as_whole_word(
+                                &mask_comments_and_strings(&node.text().to_string()),
+                                name,
+                            )
+                    })
+                })
         })
+    }
 }
 
-/// `use version::Version;` beside `mod version;`: a path that starts at a
-/// child module of the importing one.
+/// The visibility of the first `use` item whose imports `wanted` accepts.
+fn import_visibility(items: &[ast::Item], wanted: impl Fn(&[UsePath]) -> bool) -> Option<Visible> {
+    items.iter().find_map(|item| match item {
+        ast::Item::Use(item) => wanted(&flattened_use_paths(&item.syntax().text().to_string()))
+            .then(|| Visible::of(item)),
+        _ => None,
+    })
+}
+
+/// The module a path names that starts at a child module of the importing one.
 fn child_module(
     first: &str,
     middle: &[&str],
@@ -309,39 +390,4 @@ fn child_module(
         place = FreeOwnerBinding::local_module_child(&place.0, &place.1, segment, index, syntax)?;
     }
     Some(place)
-}
-
-/// Whether a direct item of the module that declares no type may still hold
-/// the name in the type namespace (`trait`, `mod`, `extern crate`). A type
-/// would be a second declaration, which the workspace count refused.
-fn module_item_may_take(name: &str, context: ScopeContext<'_>, index: &RustIndex) -> bool {
-    module_items(context.file, context.stack, index).is_none_or(|items| {
-        items.into_iter().any(|item| match item {
-            ast::Item::Trait(item) => item.name().is_some_and(|it| strip_raw(it.text()) == name),
-            ast::Item::Module(item) => item.name().is_some_and(|it| strip_raw(it.text()) == name),
-            ast::Item::ExternCrate(item) => {
-                contains_as_whole_word(&item.syntax().text().to_string(), name)
-            }
-            _ => false,
-        })
-    })
-}
-
-/// The direct items of the inline module `modules` of `file`.
-fn module_items(file: &Path, modules: &[String], index: &RustIndex) -> Option<Vec<ast::Item>> {
-    let tree = index.source_syntax.get(index, file)?.tree()?;
-    let mut items: Vec<ast::Item> = tree.items().collect();
-    for module in modules {
-        items = items.into_iter().find_map(|item| match item {
-            ast::Item::Module(item)
-                if item
-                    .name()
-                    .is_some_and(|it| strip_raw(it.text()) == *module) =>
-            {
-                item.item_list().map(|list| list.items().collect())
-            }
-            _ => None,
-        })?;
-    }
-    Some(items)
 }
