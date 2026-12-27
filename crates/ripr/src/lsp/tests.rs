@@ -1229,6 +1229,7 @@ fn backend_code_lens_handler_delegates_to_lens_helper() -> Result<(), String> {
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
     };
@@ -12144,6 +12145,7 @@ async fn did_open_matching_disk_bytes_with_stale_committed_snapshot_keeps_refres
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
     };
@@ -18101,6 +18103,7 @@ fn sample_analysis_snapshot(
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
     }
@@ -22790,6 +22793,49 @@ fn execute_command_collect_repair_packet_incomplete_gap_returns_sentinel() -> Re
     })
 }
 
+/// The packet names `receipt_command` as the command to run, so it is judged
+/// itself; a safe `receipt_command_or_path` beside it does not vouch for it.
+#[test]
+fn execute_command_collect_repair_packet_refuses_an_unsafe_receipt_command() -> Result<(), String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| format!("failed to start test runtime: {err}"))?;
+    runtime.block_on(async {
+        for (receipt, refused) in [
+            ("ripr agent receipt --root . --json", false),
+            ("ripr agent receipt --root . --json; id", true),
+            ("ripr agent receipt --root . --json\u{1b}[2K", true),
+            ("make receipt", true),
+        ] {
+            let root = unique_lsp_test_root("repair-packet-unsafe-receipt")?;
+            let mut report = complete_actionable_gaps_report();
+            report["packets"][0]["receipt_command"] = serde_json::json!(receipt);
+            write_actionable_gaps_report(root.path(), &report)?;
+            let (service, _socket) =
+                LspService::new(|client| Backend::new(client, root.path().to_path_buf()));
+            let backend = service.inner();
+            seed_successful_snapshot(backend)?;
+            let packet = backend
+                .execute_command(ExecuteCommandParams {
+                    command: COLLECT_REPAIR_PACKET_COMMAND.to_string(),
+                    arguments: vec![],
+                    work_done_progress_params: Default::default(),
+                })
+                .await
+                .map_err(|err| format!("execute_command failed: {err}"))?
+                .ok_or_else(|| "expected a packet or a sentinel".to_string())?;
+            assert_eq!(
+                packet["status"] == "not_actionable_or_incomplete",
+                refused,
+                "{receipt:?}: {packet}"
+            );
+            assert_eq!(packet.get("receipt_command").is_none(), refused, "{packet}");
+        }
+        Ok(())
+    })
+}
+
 /// A present `gap_id` that is not a string must be rejected, not silently
 /// dropped: dropping it answered a request for one gap with the top
 /// gap's packet, a wrong actionable signal. The fixture holds a complete top
@@ -26141,6 +26187,7 @@ fn quarantine_workspace_diagnostics(
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
     };
@@ -27184,6 +27231,7 @@ fn partition_workspace_diagnostics(
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
     };
@@ -27550,6 +27598,7 @@ fn disabled_language_workspace_diagnostics(
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter,
+        untracked_routed_paths: Vec::new(),
         language_view: Some(not_selected_language_view("python")),
         rust_diagnostic_origins: Default::default(),
     };
@@ -27963,6 +28012,7 @@ async fn workspace_status_uncompiled_perl_recovery_does_not_claim_enablement() -
                 nested_packages: Vec::new(),
             },
         ]),
+        untracked_routed_paths: Vec::new(),
         language_view: Some(not_selected_language_view("perl")),
         rust_diagnostic_origins: Default::default(),
     };
@@ -37835,7 +37885,7 @@ fn empty_scope_disclosure_names_the_default_base_for_an_empty_diff() -> Result<(
         )
     };
     let disclose = |outcome: &AnalysisOutcome, requested: Option<&str>| {
-        super::backend::empty_scope_disclosure(Some(outcome), requested, false)
+        super::backend::empty_scope_disclosure(Some(outcome), requested, false, &[])
             .ok_or_else(|| format!("disclosure expected for {outcome:?}"))
     };
 
@@ -37976,6 +38026,7 @@ fn clean_tree_serves_a_passive_empty_scope_marker_and_a_tree_with_rows_does_not(
         clean.snapshot.analysis_outcome.as_ref(),
         clean.snapshot.base.as_deref(),
         false,
+        &[],
     )
     .ok_or("empty-scope disclosure expected")?;
     if marker.source.as_deref() != Some("ripr")

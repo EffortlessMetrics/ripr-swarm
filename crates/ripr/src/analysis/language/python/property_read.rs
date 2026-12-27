@@ -128,6 +128,16 @@ impl ConstructorParameter {
     pub(super) fn name(&self) -> &str {
         &self.name
     }
+
+    /// The argument `call` passes for this parameter, when it spells one.
+    pub(super) fn argument<'a>(&self, call: &'a ast::ExprCall) -> Option<&'a Expr> {
+        call.args.get(self.index).or_else(|| {
+            call.keywords
+                .iter()
+                .find(|keyword| keyword.arg.as_deref() == Some(self.name.as_str()))
+                .map(|keyword| &keyword.value)
+        })
+    }
 }
 
 impl ConstructionInput {
@@ -237,11 +247,22 @@ pub(super) fn constructor_parameter(
     source: &str,
     attr: &str,
 ) -> Option<ConstructorParameter> {
+    class_constructor_parameter(owner, source, &owner.class_path, attr)
+}
+
+/// [`constructor_parameter`] for `class_name`, a top-level class of the
+/// owner's module.
+pub(super) fn class_constructor_parameter(
+    owner: &PythonOwner,
+    source: &str,
+    class_name: &str,
+    attr: &str,
+) -> Option<ConstructorParameter> {
     let Ok(Mod::Module(module)) = parse_module_result(&owner.file, source) else {
         return None;
     };
     let class = module.body.iter().find_map(|stmt| match stmt {
-        Stmt::ClassDef(class) if class.name.as_str() == owner.class_path => Some(class),
+        Stmt::ClassDef(class) if class.name.as_str() == class_name => Some(class),
         _ => None,
     })?;
     let mut stores = 0usize;

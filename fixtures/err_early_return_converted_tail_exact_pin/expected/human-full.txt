@@ -1,0 +1,86 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/err_early_return_converted_tail_exact_pin/input
+
+Summary: 3 changed behavior(s) checked: 3 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 3 of 3 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 3 changed line(s), 2 candidate line(s), 3 changed behavior(s) checked, 3 finding(s)
+
+Shared evidence and guidance
+  E1 [findings 1, 2, 3]: reach yes: Related tests appear to reach parse_amount: a_leading_minus_is_refused_at_zero
+  E2 [findings 1, 2, 3]: observation yes: A related test observes a value or effect near the changed behavior
+  E3 [findings 1, 2, 3]: discriminator yes: Strong oracle found: exact error variant assertion
+  E4 [findings 1, 2, 3]: local flow reaches error variant: Result::Err(AmountError::Negative) (line 9)
+  E5 [findings 1, 2, 3]: related test tests/amount.rs:4 a_leading_minus_is_refused_at_zero uses strong exact error variant oracle: assert_eq!(parse_amount("-1"), Err(AmountError::Negative(0)));
+  E6 [findings 1, 2, 3]: source assertion argument value 0 at line 5
+  E7 [findings 1, 2, 3]: source enum variant value AmountError::Negative at line 5
+  E8 [findings 1, 2, 3]: source function argument value text = "-1" at line 5
+  E9 [findings 2, 3]: infection yes: Reachable tests can plausibly activate this changed behavior
+  E10 [findings 2, 3]: propagation yes: Complete propagation witness reaches error variant: Result::Err(AmountError::Negative)
+
+Finding 1: INFO ./src/lib.rs:8
+  id: probe:src_lib.rs:predicate:e99cf1f0
+Changed
+  after:  text.starts_with('-')
+Change type
+  a condition or comparison changed
+  family: predicate
+  delta:  control (changes which code path runs)
+  owner:  src/lib.rs::parse_amount
+  gap id (for scripts): gap:rust:src/lib.rs:parse_amount:predicate_boundary:predicate:text.starts_with_lit2d
+Static exposure
+  exposed (info, confidence 1.00)
+Evidence
+  shared evidence: E1
+  - infection yes: A related test asserts the error this added guard returns, so its input makes the guard true
+  - propagation yes: Changed behavior appears to influence error variant: Result::Err(AmountError::Negative)
+  shared evidence: E2, E3, E4, E5, E6, E7, E8
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/err_early_return_converted_tail_exact_pin/input --diff <cwd>/fixtures/err_early_return_converted_tail_exact_pin/diff.patch --mode fast probe:src_lib.rs:predicate:e99cf1f0
+  ripr context --root <cwd>/fixtures/err_early_return_converted_tail_exact_pin/input --diff <cwd>/fixtures/err_early_return_converted_tail_exact_pin/diff.patch --mode fast --at probe:src_lib.rs:predicate:e99cf1f0
+
+Finding 2: INFO ./src/lib.rs:9
+  id: probe:src_lib.rs:error_path:7a992e1d
+Changed
+  after:  return Err(AmountError::Negative(0))
+Change type
+  error handling changed
+  family: error_path
+  delta:  value (changes a computed value)
+  owner:  src/lib.rs::parse_amount
+  gap id (for scripts): gap:rust:src/lib.rs:parse_amount:error_variant:error_path:err_amounterror_negative_0
+Static exposure
+  exposed (info, confidence 1.00)
+Evidence
+  shared evidence: E1, E9, E10, E2, E3, E4, E5, E6, E7, E8
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/err_early_return_converted_tail_exact_pin/input --diff <cwd>/fixtures/err_early_return_converted_tail_exact_pin/diff.patch --mode fast probe:src_lib.rs:error_path:7a992e1d
+  ripr context --root <cwd>/fixtures/err_early_return_converted_tail_exact_pin/input --diff <cwd>/fixtures/err_early_return_converted_tail_exact_pin/diff.patch --mode fast --at probe:src_lib.rs:error_path:7a992e1d
+
+Finding 3: INFO ./src/lib.rs:9
+  id: probe:src_lib.rs:return_value:396422e4
+Changed
+  after:  return Err(AmountError::Negative(0))
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  src/lib.rs::parse_amount
+  gap id (for scripts): gap:rust:src/lib.rs:parse_amount:return_value:return_value:err_amounterror_negative_0
+Static exposure
+  exposed (info, confidence 1.00)
+Evidence
+  shared evidence: E1, E9, E10, E2, E3, E4, E5, E6, E7, E8
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/err_early_return_converted_tail_exact_pin/input --diff <cwd>/fixtures/err_early_return_converted_tail_exact_pin/diff.patch --mode fast probe:src_lib.rs:return_value:396422e4
+  ripr context --root <cwd>/fixtures/err_early_return_converted_tail_exact_pin/input --diff <cwd>/fixtures/err_early_return_converted_tail_exact_pin/diff.patch --mode fast --at probe:src_lib.rs:return_value:396422e4

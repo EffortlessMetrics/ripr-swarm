@@ -21,7 +21,9 @@
 //!
 //! The reading is parse-everything-or-refuse. A form this module cannot
 //! evaluate (an unterminated quote, a character class, a computed
-//! `collect_ignore`, a collection hook, an unreadable or unparsable file,
+//! `collect_ignore`, a collection hook other than a plain
+//! `def pytest_collect_file`, which only adds collectors and is inert here
+//! (#20293), an unreadable or unparsable file,
 //! `-o`/`-c`/`--rootdir` in `addopts`) marks the whole directory scope
 //! `unevaluated`, which withholds credit. Credit is never kept by default when
 //! configuration exists in a shape that is not understood.
@@ -129,6 +131,13 @@ pub(super) fn apply_collection_config(
             found.retain(|(_, rules)| !rules.is_empty());
             found
         });
+        if test.constant_rebinding.builtin_monkeypatch
+            && chain
+                .iter()
+                .any(|(_, rules)| rules.configs.iter().any(|config| config.configures_plugins))
+        {
+            test.constant_rebinding.builtin_monkeypatch = false;
+        }
         // `--runxfail` runs a condition-free `xfail` row as an ordinary case,
         // so the cases that leave it out are not the input set: keep the
         // table unread (#17845 review).
@@ -577,7 +586,10 @@ impl DirRules {
     }
 
     fn may_run_xfail(&self) -> bool {
-        self.configs.iter().any(IniRules::may_run_xfail)
+        self.conftest
+            .as_ref()
+            .is_some_and(|rules| rules.mentions_runxfail)
+            || self.configs.iter().any(IniRules::may_run_xfail)
     }
 
     fn file_exclusion(&self, relative: &str) -> Option<&'static str> {
@@ -604,6 +616,9 @@ struct ConftestRules {
     item_filter: Option<ItemFilter>,
     ignore: Vec<String>,
     ignore_glob: Vec<String>,
+    // A hook can set config.option.runxfail. This affects the rows a
+    // parametrized test runs, independently of file collection (#19032).
+    mentions_runxfail: bool,
     unevaluated: bool,
 }
 
@@ -612,9 +627,13 @@ struct ConftestRules {
 const COLLECTION_NAMES: &[&str] = &[
     "collect_ignore",
     "pytest_ignore_collect",
-    "pytest_collect_file",
+    COLLECT_FILE_HOOK,
     "pytest_pycollect_makeitem",
 ];
+
+/// The one collection hook read as inert in its plain form
+/// ([`additive_collect_file_hook`]).
+const COLLECT_FILE_HOOK: &str = "pytest_collect_file";
 
 impl ConftestRules {
     fn unevaluated() -> Self {
@@ -625,11 +644,17 @@ impl ConftestRules {
     }
 
     fn is_inert(&self) -> bool {
-        !self.unevaluated && self.ignore.is_empty() && self.ignore_glob.is_empty()
+        !self.mentions_runxfail
+            && !self.unevaluated
+            && self.ignore.is_empty()
+            && self.ignore_glob.is_empty()
     }
 
     fn parse(source: &str) -> Self {
-        let mut rules = Self::default();
+        let mut rules = Self {
+            mentions_runxfail: source.contains("runxfail"),
+            ..Self::default()
+        };
         if !source.contains(collection_item_filter::HOOK)
             && !COLLECTION_NAMES.iter().any(|name| source.contains(name))
         {
@@ -665,7 +690,7 @@ impl ConftestRules {
             }
             return;
         }
-        if self.evaluate(stmt, branch) {
+        if self.evaluate(stmt, branch) || additive_collect_file_hook(stmt, source) {
             return;
         }
         if mentions_collection_name(source, range_with_decorators(stmt)) {
@@ -777,6 +802,30 @@ fn range_with_decorators(stmt: &Stmt) -> rustpython_parser::text_size::TextRange
         .min()
         .unwrap_or_else(|| range.start());
     rustpython_parser::text_size::TextRange::new(start, range.end())
+}
+
+/// A plain `def pytest_collect_file(...)` (#20293). The hook is not
+/// `firstresult`: pytest calls every implementation and collects every
+/// collector returned, pytest's own Python-module collector included, so an
+/// implementation can add items (a custom file type) and cannot keep pytest
+/// from collecting a test module. A decorated implementation is not read,
+/// because a hook wrapper sees and may replace the combined result; nor is
+/// one whose body names another collection switch.
+fn additive_collect_file_hook(stmt: &Stmt, source: &str) -> bool {
+    let Stmt::FunctionDef(node) = stmt else {
+        return false;
+    };
+    if node.name.as_str() != COLLECT_FILE_HOOK || !node.decorator_list.is_empty() {
+        return false;
+    }
+    let text = source
+        .get(usize::from(node.range.start())..usize::from(node.range.end()))
+        .unwrap_or(source);
+    COLLECTION_NAMES
+        .iter()
+        .map(|name| text.matches(name).count())
+        .sum::<usize>()
+        == 1
 }
 
 fn mentions_collection_name(source: &str, range: rustpython_parser::text_size::TextRange) -> bool {
@@ -1174,6 +1223,8 @@ struct IniRules {
     /// `addopts` contains `--runxfail`: an `xfail` mark is ignored and the
     /// test reports like any other (#17845 review).
     runxfail: bool,
+    /// The fixture registry can be changed by a configured pytest plugin.
+    configures_plugins: bool,
 }
 
 impl IniRules {
@@ -1232,6 +1283,10 @@ impl IniRules {
                 "python_functions" => &mut rules.python_functions,
                 "testpaths" => &mut rules.testpaths,
                 "norecursedirs" => &mut rules.norecursedirs,
+                "required_plugins" => {
+                    rules.configures_plugins = true;
+                    continue;
+                }
                 "addopts" => {
                     match words {
                         Some(words) => rules.scan_addopts(&words),
@@ -1286,6 +1341,7 @@ impl IniRules {
     }
 
     fn scan_addopts(&mut self, words: &[String]) {
+        self.configures_plugins |= words.iter().any(|word| word.starts_with("-p"));
         let mut index = 0;
         while index < words.len() {
             let word = &words[index];

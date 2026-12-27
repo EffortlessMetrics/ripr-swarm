@@ -92,8 +92,19 @@ surfaces are:
 - `expected/human.txt`, when present
 
 `cargo xtask goldens bless <name> --reason "..."` is the only command that
-updates expected output. It requires an explicit reason and appends
-`expected/CHANGELOG.md`. For wording changes to default human output, see the
+updates expected output. It requires an explicit reason and records it in a
+new file under `expected/bless-log/`, one file per bless. The file name is a
+digest of the reason and the blessed bytes, so two pull requests that re-bless
+the same fixture add two different files and do not conflict on the log. Do
+not edit `expected/CHANGELOG.md`: where a fixture has one, it is the frozen
+log of blesses made before this layout (#20594). When a merge of `main`
+conflicts in a legacy `expected/CHANGELOG.md`, restore `main`'s copy of that
+file and of the blessed outputs (`check.json`, `human.txt` and, where the
+fixture has them, `human-full.txt`, `sarif.json` and `github.txt`) with
+`git checkout origin/main -- <those files>`, then re-run the bless. A bless
+whose goldens already match writes no entry, so taking `main`'s side of the
+log alone would leave the change with no recorded reason. Leave the fixture's
+other files under `expected/` as your branch has them. For wording changes to default human output, see the
 bless path in [`docs/USER_TEXT_GLOSSARY.md`](../docs/USER_TEXT_GLOSSARY.md).
 
 The current fixture baseline covers:
