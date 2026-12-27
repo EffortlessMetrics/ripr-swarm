@@ -110,12 +110,62 @@ fn unmerged_and_special_entries_read_as_they_do_alone() -> Result<(), String> {
         .collect();
     assert_eq!(together(root, &head, &files), Some(alone));
 
-    // A directory answers for its children, so the group is read path by path.
+    // A directory answers for its children, so the group is not read together.
     let with_directory = ["src/pricing.rs", "src"].map(str::to_string);
     assert_eq!(together(root, &head, &with_directory), None);
     let read = super::read(root, &head, &with_directory);
     assert!(read[0].is_some());
     assert_eq!(read[1], None);
+    Ok(())
+}
+
+/// A file replaced by a directory: one listed path is inside another.
+#[test]
+fn a_path_inside_another_listed_path_reads_as_it_does_alone() -> Result<(), String> {
+    let fixture = git_fixture("all-path-copies-nested")?;
+    let root = &fixture.root;
+    write_fixture_file(&fixture, "src/shape", "file\n")?;
+    git_ok(root, &["add", "-A"])?;
+    git_ok(root, &["commit", "-qm", "file"])?;
+    std::fs::remove_file(root.join("src/shape")).map_err(|err| err.to_string())?;
+    write_fixture_file(&fixture, "src/shape/child", "child\n")?;
+    git_ok(root, &["add", "-A"])?;
+    std::fs::remove_dir_all(root.join("src/shape")).map_err(|err| err.to_string())?;
+    let head = head(root)?;
+
+    let paths = ["src/pricing.rs", "src/shape", "src/shape/child"].map(str::to_string);
+    let alone: Vec<_> = paths
+        .iter()
+        .map(|path| path_copies(root, &head, path, true))
+        .collect();
+    assert_eq!(super::read(root, &head, &paths), alone);
+    Ok(())
+}
+
+/// `status.showStash` prints a header before the first path's record.
+#[test]
+fn a_shown_stash_does_not_hide_a_path_record() -> Result<(), String> {
+    let fixture = git_fixture("all-path-copies-stash")?;
+    let root = &fixture.root;
+    write_fixture_file(&fixture, "src/pricing.rs", "stashed\n")?;
+    git_ok(root, &["stash", "-q"])?;
+    git_ok(root, &["config", "status.showStash", "true"])?;
+    write_fixture_file(&fixture, "src/pricing.rs", "edited\n")?;
+    let head = head(root)?;
+
+    let paths = ["src/pricing.rs", "tests/pricing.rs"].map(str::to_string);
+    let alone: Vec<_> = paths
+        .iter()
+        .map(|path| path_copies(root, &head, path, true))
+        .collect();
+    for copies in &alone {
+        assert_eq!(
+            copies.as_ref().and_then(|copies| copies.commit_hazard()),
+            None
+        );
+    }
+    assert!(alone.iter().all(Option::is_some));
+    assert_eq!(together(root, &head, &paths), Some(alone));
     Ok(())
 }
 

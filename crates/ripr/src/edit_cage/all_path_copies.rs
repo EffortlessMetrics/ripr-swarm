@@ -16,21 +16,26 @@ use std::path::Path;
 /// 32,767 UTF-16 units.
 const PATH_BYTES_PER_COMMAND: usize = 16 * 1024;
 
-/// [`path_copies`] with its entry facts for each of `paths`, in order. A group
-/// whose answer cannot be matched to its paths is read path by path, so the
-/// result never depends on which way it was read.
+/// [`path_copies`] with its entry facts for each of `paths`, in order.
 pub(super) fn read(root: &Path, head: &str, paths: &[String]) -> Vec<Option<PathCopies>> {
     groups(paths)
         .into_iter()
-        .flat_map(|group| {
-            together(root, head, group).unwrap_or_else(|| {
-                group
-                    .iter()
-                    .map(|path| path_copies(root, head, path, true))
-                    .collect()
-            })
-        })
+        .flat_map(|group| read_group(root, head, group))
         .collect()
+}
+
+/// A group whose answer cannot be matched to its paths is halved until the
+/// path at fault is read alone, so one such path does not slow the others.
+fn read_group(root: &Path, head: &str, paths: &[String]) -> Vec<Option<PathCopies>> {
+    if let [path] = paths {
+        return vec![path_copies(root, head, path, true)];
+    }
+    together(root, head, paths).unwrap_or_else(|| {
+        let (left, right) = paths.split_at(paths.len() / 2);
+        let mut copies = read_group(root, head, left);
+        copies.extend(read_group(root, head, right));
+        copies
+    })
 }
 
 /// `paths` cut into runs that fit one command line each.
@@ -54,9 +59,19 @@ fn groups(paths: &[String]) -> Vec<&[String]> {
 
 /// Every path of one group from one run of each Git command. `None` when a
 /// command fails or answers about anything other than exactly these paths (a
-/// directory's children, an unknown record).
+/// directory's children, an unknown record), or when one path is a directory
+/// of another: asked about both, `ls-tree` leaves the directory out.
 fn together(root: &Path, head: &str, paths: &[String]) -> Option<Vec<Option<PathCopies>>> {
     let asked: BTreeSet<&str> = paths.iter().map(String::as_str).collect();
+    if asked.iter().any(|path| {
+        Path::new(path)
+            .ancestors()
+            .skip(1)
+            .filter_map(Path::to_str)
+            .any(|directory| asked.contains(directory))
+    }) {
+        return None;
+    }
     let run = |command: &[&str]| {
         let args: Vec<&str> = command
             .iter()
@@ -78,6 +93,7 @@ fn together(root: &Path, head: &str, paths: &[String]) -> Option<Vec<Option<Path
         "status",
         "--porcelain=v2",
         "-z",
+        "--no-show-stash",
         "--no-renames",
         "--untracked-files=all",
         "--ignored=no",

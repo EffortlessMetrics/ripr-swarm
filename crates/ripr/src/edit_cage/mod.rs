@@ -1168,6 +1168,8 @@ fn entry_facts(
             "status",
             "--porcelain=v2",
             "-z",
+            // A `status.showStash` header would read as the path's record.
+            "--no-show-stash",
             "--untracked-files=all",
             "--ignored=no",
             "--",
