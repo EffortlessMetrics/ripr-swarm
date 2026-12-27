@@ -1074,7 +1074,9 @@ impl StaticBoundary {
     /// numbers, so `9007199254740993` is `9007199254740992`.
     fn runs_as(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Int(left), Self::Int(right)) => *left as f64 == *right as f64,
+            (Self::Int(left), Self::Int(right)) => {
+                (*left as f64).to_bits() == (*right as f64).to_bits()
+            }
             _ => self == other,
         }
     }

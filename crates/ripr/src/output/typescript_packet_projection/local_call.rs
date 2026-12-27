@@ -253,9 +253,7 @@ fn code_of(expression: &str) -> String {
 /// the `10` of `area(10)` may belong to another parameter than `qty` in
 /// `qty == 10`.
 fn meets_missing_check(facts: &BoundaryFacts<'_>, call: &str) -> bool {
-    let Some(call) =
-        parse_static_call_expression(call).filter(|call| call_positions_are_stable(call))
-    else {
+    let Some(call) = parse_static_call_expression(call).filter(call_positions_are_stable) else {
         return false;
     };
     if let Some((index, values)) = typescript_boundary_keyword_fact(facts.finding) {

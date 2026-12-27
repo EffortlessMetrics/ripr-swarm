@@ -14,8 +14,8 @@ use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     ArrowFunctionExpression, AssignmentExpression, AssignmentTarget,
     AssignmentTargetPropertyIdentifier, BindingIdentifier, BindingPattern, CallExpression,
-    Expression, Function, IdentifierReference, Program, ReturnStatement, SimpleAssignmentTarget,
-    UnaryExpression, VariableDeclarator,
+    ChainElement, Expression, Function, IdentifierReference, Program, ReturnStatement,
+    SimpleAssignmentTarget, UnaryExpression, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -129,9 +129,15 @@ fn any_may_change(
                 if let Expression::Identifier(id) = expression {
                     self.write(id.name.as_str(), at);
                 }
-                object = expression
-                    .as_member_expression()
-                    .map(|member| member.object());
+                object = match expression {
+                    Expression::ChainExpression(chain) => match &chain.expression {
+                        ChainElement::TSNonNullExpression(typed) => Some(&typed.expression),
+                        element => element.as_member_expression().map(|member| member.object()),
+                    },
+                    _ => expression
+                        .as_member_expression()
+                        .map(|member| member.object()),
+                };
             }
         }
     }
@@ -172,13 +178,7 @@ fn any_may_change(
         // `delete row.h` and `delete row?.h`.
         fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
             if unary.operator == UnaryOperator::Delete {
-                let mut target = unary.argument.get_inner_expression();
-                if let Expression::ChainExpression(chain) = target
-                    && let Some(member) = chain.expression.as_member_expression()
-                {
-                    target = member.object();
-                }
-                self.write_to(target, unary.span.start);
+                self.write_to(&unary.argument, unary.span.start);
             }
             walk::walk_unary_expression(self, unary);
         }
