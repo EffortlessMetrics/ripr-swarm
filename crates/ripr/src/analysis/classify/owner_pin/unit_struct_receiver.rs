@@ -45,9 +45,16 @@ pub(super) fn names_only_the_unit_struct(
     {
         return false;
     }
+    let body_uses = flattened_use_paths(&test.body);
+    let (body_bindings, body_globs) = partition_name_uses(&body_uses, name);
+    if !body_bindings.is_empty() || !body_globs.is_empty() {
+        return false;
+    }
     let masked_test = mask_comments_and_strings(test_source);
     let module_text = scopes.text_without_child_modules(scope, &masked_test);
-    if enum_variant_name_is_rebound(&module_text, name) {
+    if !module_scope_declares_unit_struct(name, module_text.as_str())
+        && enum_variant_name_is_rebound(&module_text, name)
+    {
         return false;
     }
     let Some(site) = declaring_site(name, scope, &test.file, test_source, &scopes, index, syntax)
@@ -88,17 +95,11 @@ fn declaring_site(
     let super_named_binding = bindings.iter().find(|binding| {
         binding.alias.is_none() && compact(&binding.path) == format!("super::{name}")
     });
-    if let Some(binding) = super_named_binding {
+    if super_named_binding.is_some() {
         if bindings.len() > 1 || !globs.is_empty() {
             return None;
         }
-        let parent = parent_stack(&scope.stack)?;
-        return scopes
-            .scope_with_stack(&parent)
-            .map(|parent_scope| DeclaringSite {
-                file: test_file.to_path_buf(),
-                stack: parent_scope.stack.clone(),
-            });
+        return parent_declaring_site(test_file, scope, scopes, index, syntax);
     }
     if let [binding] = bindings.as_slice() {
         if !globs.is_empty() || binding.alias.is_some() {
@@ -117,19 +118,34 @@ fn declaring_site(
     if !bindings.is_empty() {
         return None;
     }
-    let parent = parent_stack(&scope.stack)?;
     let super_glob = globs
         .iter()
         .any(|glob| glob.alias.is_none() && compact(&glob.path) == "super::*");
     if !super_glob {
         return None;
     }
-    scopes
-        .scope_with_stack(&parent)
-        .map(|parent_scope| DeclaringSite {
-            file: test_file.to_path_buf(),
-            stack: parent_scope.stack.clone(),
-        })
+    parent_declaring_site(test_file, scope, scopes, index, syntax)
+}
+
+fn parent_declaring_site(
+    test_file: &Path,
+    scope: &ModuleScope,
+    scopes: &FileScopes,
+    index: &RustIndex,
+    syntax: &OwnerPinSyntax,
+) -> Option<DeclaringSite> {
+    if let Some(parent) = parent_stack(&scope.stack) {
+        return scopes
+            .scope_with_stack(&parent)
+            .map(|parent_scope| DeclaringSite {
+                file: test_file.to_path_buf(),
+                stack: parent_scope.stack.clone(),
+            });
+    }
+    let mut file = test_file.to_path_buf();
+    let mut stack = scope.stack.clone();
+    climb_one_level(index, syntax, &mut file, &mut stack)?;
+    Some(DeclaringSite { file, stack })
 }
 
 fn parent_stack(stack: &[String]) -> Option<Vec<String>> {
@@ -177,7 +193,7 @@ fn resolve_crate_import_site(
     let mut candidates = Vec::new();
     for root in library_roots_for_segment(test_file, first, index) {
         if let Some((file, stack)) =
-            resolve_import_prefix(&root, first, &middle, context, index, syntax)
+            resolve_import_prefix(&root, first, &middle, context, index, syntax, 0)
         {
             candidates.push(DeclaringSite { file, stack });
         }
@@ -252,25 +268,28 @@ fn resolve_import_prefix(
     scope: ScopeContext<'_>,
     index: &RustIndex,
     syntax: &OwnerPinSyntax,
+    depth: u32,
 ) -> Option<(PathBuf, Vec<String>)> {
     match first {
         "self" | "super" => {
             let (file, stack, rest) =
                 pop_super_across_files(index, syntax, scope.file, scope.stack, first, segments)?;
-            walk_module_segments(index, syntax, &file, &stack, &rest)
+            walk_module_segments(index, syntax, &file, &stack, &rest, depth)
         }
         "crate" => {
             if composed_root(scope.file, index) != *library_root {
                 return None;
             }
-            walk_module_segments(index, syntax, library_root, &[], segments)
+            walk_module_segments(index, syntax, library_root, &[], segments, depth)
         }
         _ if segment_names_library(scope.file, first, library_root, index) => {
-            walk_module_segments(index, syntax, library_root, &[], segments)
+            walk_module_segments(index, syntax, library_root, &[], segments, depth)
         }
         _ => None,
     }
 }
+
+const MODULE_WALK_DEPTH_LIMIT: u32 = 32;
 
 fn walk_module_segments(
     index: &RustIndex,
@@ -278,7 +297,11 @@ fn walk_module_segments(
     file: &Path,
     stack: &[String],
     segments: &[&str],
+    depth: u32,
 ) -> Option<(PathBuf, Vec<String>)> {
+    if depth > MODULE_WALK_DEPTH_LIMIT {
+        return None;
+    }
     let mut file = file.to_path_buf();
     let mut stack = stack.to_vec();
     for segment in segments {
@@ -302,7 +325,7 @@ fn walk_module_segments(
             stack: &stack,
         };
         let (next_file, next_stack) =
-            follow_one_module_reexport(segment, parent_scope, index, syntax)?;
+            follow_one_module_reexport(segment, parent_scope, index, syntax, depth + 1)?;
         file = next_file;
         stack = next_stack;
     }
@@ -314,7 +337,11 @@ fn follow_one_module_reexport(
     parent_scope: ScopeContext<'_>,
     index: &RustIndex,
     syntax: &OwnerPinSyntax,
+    depth: u32,
 ) -> Option<(PathBuf, Vec<String>)> {
+    if depth > MODULE_WALK_DEPTH_LIMIT {
+        return None;
+    }
     let scopes = syntax.file_scopes(index, parent_scope.file)?;
     let module = scopes.scope_with_stack(parent_scope.stack)?;
     let reexports: Vec<&UsePath> = module
@@ -351,14 +378,23 @@ fn follow_one_module_reexport(
             },
             index,
             syntax,
+            depth,
         );
     }
     if let Some((file, stack)) =
         local_module_child(parent_scope.file, parent_scope.stack, first, index, syntax)
     {
-        return walk_module_segments(index, syntax, &file, &stack, rest);
+        return walk_module_segments(index, syntax, &file, &stack, rest, depth);
     }
-    resolve_import_prefix(&library_root, first, rest, parent_scope, index, syntax)
+    resolve_import_prefix(
+        &library_root,
+        first,
+        rest,
+        parent_scope,
+        index,
+        syntax,
+        depth,
+    )
 }
 
 fn local_module_child(

@@ -23175,7 +23175,6 @@ impl OwnerPinSyntax {
             .get_or_init(|| deref_receiver::deref_workspace(index, self))
             .as_ref()
     }
-
 }
 
 /// Whether the bare name `name` in `test` evaluates to a unit struct `name`

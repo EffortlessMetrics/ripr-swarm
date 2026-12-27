@@ -1,7 +1,7 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::classify::owner_pin"))]
 
 use super::*;
-use crate::analysis::facts::compose_fixture_source_roles;
+use crate::analysis::facts::{SourceRoleProvenance, compose_fixture_source_roles};
 use crate::analysis::rust_index::summarize_file;
 use std::path::{Path, PathBuf};
 
@@ -116,4 +116,66 @@ fn refusal_cases_stay_closed() {
     let tests = "use demo::Request;\n#[test]\nfn calls() { assert_eq!(Request.provide(1), 8); }\n";
     let index = summarize_index(&[(LIB, tuple_lib), (TESTS, tests)], "demo");
     assert_ne!(admits(&index, "Request", TESTS), Some(true), "tuple_struct");
+}
+
+#[test]
+fn same_module_unit_struct_without_import_still_resolves() {
+    let lib = "pub struct Unit;\nimpl Unit { pub fn tick(&self) -> u32 { 1 } }\n#[test]\nfn calls() { assert_eq!(Unit.tick(), 1); }\n";
+    let index = summarize_index(&[(LIB, lib)], "demo");
+    assert_eq!(admits(&index, "Unit", LIB), Some(true));
+}
+
+#[test]
+fn out_of_line_test_module_super_import_resolves_parent_unit_struct() {
+    for import in ["use super::*;", "use super::Unit;"] {
+        let lib = format!(
+            "pub struct Unit;\nimpl Unit {{ pub fn tick(&self) -> u32 {{ 1 }} }}\n\n#[cfg(test)]\nmod tests;\n"
+        );
+        let tests = format!("{import}\n\n#[test]\nfn calls() {{ assert_eq!(Unit.tick(), 1); }}\n");
+        let index = index_with_provenance(
+            &[(LIB, &lib), ("src/tests.rs", &tests)],
+            &[(
+                "src/tests.rs",
+                SourceRoleProvenance {
+                    edges: vec![module_edge(LIB, "src/tests.rs", "tests", 6, true)],
+                    earliest_unresolved_reason: None,
+                    ..Default::default()
+                },
+            )],
+        );
+        assert_eq!(
+            admits(&index, "Unit", "src/tests.rs"),
+            Some(true),
+            "{import}"
+        );
+    }
+}
+
+#[test]
+fn body_use_of_the_name_refuses_module_level_binding() {
+    let lib = "pub struct Request;\nimpl Request { pub fn tick(&self) -> u32 { 1 } }\npub mod fixtures {\n    pub struct Request;\n    impl Request { pub fn tick(&self) -> u32 { 7 } }\n}\n";
+    let tests = "use demo::Request;\n#[test]\nfn calls() { use demo::fixtures::Request; assert_eq!(Request.tick(), 7); }\n";
+    let index = summarize_index(&[(LIB, lib), (TESTS, tests)], "demo");
+    assert_ne!(admits(&index, "Request", TESTS), Some(true));
+}
+
+#[test]
+fn mutually_exclusive_reexport_cycle_does_not_overflow() {
+    let lib = "\
+pub mod a {\n\
+    #[cfg(unix)]\n\
+    pub use crate::b::api;\n\
+    #[cfg(not(unix))]\n\
+    pub mod api { pub struct Request; impl Request { pub fn tick(&self) -> u32 { 1 } } }\n\
+}\n\
+pub mod b {\n\
+    #[cfg(not(unix))]\n\
+    pub use crate::a::api;\n\
+    #[cfg(unix)]\n\
+    pub mod api { pub struct Request; impl Request { pub fn tick(&self) -> u32 { 1 } } }\n\
+}\n";
+    let tests =
+        "use demo::a::api::Request;\n#[test]\nfn calls() { assert_eq!(Request.tick(), 1); }\n";
+    let index = summarize_index(&[(LIB, lib), (TESTS, tests)], "demo");
+    let _ = admits(&index, "Request", TESTS);
 }

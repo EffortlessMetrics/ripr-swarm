@@ -673,7 +673,11 @@ fn unstable_is_partitioned_custom_default_is_admitted() {
     );
 }
 
-fn unit_struct_for_lib_test(index: &RustIndex, name: &str, syntax: &OwnerPinSyntax) -> Option<bool> {
+fn unit_struct_for_lib_test(
+    index: &RustIndex,
+    name: &str,
+    syntax: &OwnerPinSyntax,
+) -> Option<bool> {
     let test = index
         .tests()
         .iter()
