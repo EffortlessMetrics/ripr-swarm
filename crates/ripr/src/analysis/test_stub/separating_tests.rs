@@ -638,3 +638,27 @@ fn only_the_same_condition_is_refused_as_the_same() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn an_input_that_cannot_separate_the_whole_condition_is_not_written() -> Result<(), String> {
+    // A local holds the length that the other operand reads.
+    let local = "fn owner(s: &str) -> bool {\n    let n = s.len();\n    s.len() >= 5 && n > 3\n}\n";
+    let local = stub(local, "s.len() >= 5", "s.len() >= 3")?;
+    assert!(local.derived_inputs.is_empty(), "{}", local.text);
+    // An existing test's `false` would make both versions false.
+    let copied = |enabled: bool| {
+        let source = format!(
+            "pub fn owner(v: i64, enabled: bool) -> bool {{\n    let other = false;\n    if v >= 11 && enabled {{ true }} else {{ other }}\n}}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn it() {{\n        assert_eq!(owner(0, {enabled}), false);\n    }}\n}}\n"
+        );
+        stub(&source, "v >= 11", "v >= 10").map(|stub| stub.text)
+    };
+    assert!(copied(true)?.contains("enabled: bool = true;"));
+    assert!(copied(false)?.contains("enabled: bool = todo!("));
+    // The old code panics on an empty string.
+    let panics = "pub fn owner(s: &str) -> usize {\n    if s.len() == 0 {\n        return 0;\n    }\n    (s.len() - 1) + 1\n}\n";
+    stub(panics, "s.len() == 0", "false")?;
+    let hex = "pub fn owner(v: u8) -> bool {\n    v >= 0x10\n}\n";
+    let hex = stub(hex, "v >= 0x10", "v >= 0x11")?;
+    assert_eq!(hex.derived_inputs, ["v = 16"]);
+    Ok(())
+}

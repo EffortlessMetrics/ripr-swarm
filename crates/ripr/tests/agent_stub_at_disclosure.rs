@@ -740,3 +740,20 @@ fn a_stated_old_condition_moves_the_suggested_input() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn a_bare_location_keeps_the_refusal_of_its_own_condition() -> Result<(), String> {
+    let source = "pub fn owner(x: i64) -> i64 {\n    if x >= 10 {\n        return 1;\n    }\n    if x < 100 {\n        return 2;\n    }\n    3\n}\n";
+    let scratch = Scratch::create("bare", source)?;
+    // Line 8 is a return value, and the stub for it says that `--was` is unused.
+    for (at, said) in [(2, "same_condition"), (8, "this gap is not a condition")] {
+        let mut command = ripr_command();
+        command.args(["agent", "stub", "--was", "x > 9", "--root"]);
+        command.arg(&scratch.0).arg(format!("--at=src/lib.rs:{at}"));
+        let output = command.output();
+        let output = output.map_err(|error| format!("spawn ripr agent stub: {error}"))?;
+        let text = String::from_utf8_lossy(&output.stderr);
+        assert!(text.contains(said), "{at}: {text}");
+    }
+    Ok(())
+}

@@ -486,7 +486,7 @@ fn old_condition_note(resolution: &TestStubResolution, was: Option<&str>) -> Opt
         );
     }
     (was.is_some() && stub.replaced_condition.is_none())
-        .then(|| "note: --was did not change this stub: either its input already tells the two conditions apart, or it writes no input for this condition".to_string())
+        .then(|| "note: --was did not change this stub: its input already tells the two conditions apart, it writes no input for this condition, or this gap is not a condition".to_string())
 }
 
 fn render(document: &serde_json::Value) -> Result<String, CommandError> {

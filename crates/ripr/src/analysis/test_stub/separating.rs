@@ -443,10 +443,6 @@ impl Operand {
             _ => (i128::MIN, i128::MAX),
         }
     }
-
-    fn writable(&self) -> bool {
-        matches!(self, Self::Param { .. } | Self::Length { .. })
-    }
 }
 
 type Sides = (Operand, Operand);
@@ -751,7 +747,8 @@ impl Question<'_> {
                 continue;
             }
             seen.push(value);
-            if value == limit {
+            // The boundary the stub already writes, when it can spell it.
+            if value == limit && !pair.right_text.contains(['x', 'o', 'b']) {
                 points.push(None);
                 continue;
             }
@@ -824,15 +821,7 @@ impl Question<'_> {
                 Some((op, other)) if *other == pair.right => {
                     Box::new(move |left, right| op.holds(left, right))
                 }
-                Some((op, other)) => {
-                    let number = other.number().filter(|_| pair.right.writable())?;
-                    return self.two_inputs(pair, number, |left, _| op.holds(left, number));
-                }
-                None => {
-                    let (op, other) = self.old_about(&pair.right)?;
-                    let number = other.number()?;
-                    return self.two_inputs(pair, number, |_, right| op.holds(right, number));
-                }
+                _ => return None,
             },
         };
         let mut points = Vec::new();
@@ -877,55 +866,6 @@ impl Question<'_> {
             )));
         }
         Some(points)
-    }
-
-    /// Two integer parameters compared with each other, where the old
-    /// condition compared one of them with `number`.
-    fn two_inputs(
-        &self,
-        pair: &Pair,
-        number: i128,
-        old: impl Fn(i128, i128) -> bool,
-    ) -> Option<Vec<Option<Separation>>> {
-        let (
-            Operand::Param { name, range },
-            Operand::Param {
-                name: other,
-                range: same,
-            },
-        ) = (&pair.left, &pair.right)
-        else {
-            return None;
-        };
-        if range != same {
-            return None;
-        }
-        // The pair the stub writes today comes first and keeps its text.
-        if pair.op.holds(100, 100) != old(100, 100) {
-            return Some(vec![None]);
-        }
-        let around = (-2..=2)
-            .filter_map(|step| number.checked_add(step))
-            .filter(|value| (range.0..=range.1).contains(value))
-            .collect::<Vec<_>>();
-        let points = around
-            .iter()
-            .flat_map(|left| around.iter().map(move |right| (*left, *right)))
-            .filter(|(left, right)| pair.op.holds(*left, *right) != old(*left, *right))
-            .map(|(left, right)| {
-                Some(self.separation(
-                    vec![
-                        (name.clone(), left.to_string()),
-                        (other.clone(), right.to_string()),
-                    ],
-                    self.condition(format!(
-                        "{} == {left} and {} == {right}",
-                        pair.left_text, pair.right_text
-                    )),
-                ))
-            })
-            .collect::<Vec<_>>();
-        (!points.is_empty()).then_some(points)
     }
 
     fn condition(&self, code: String) -> Condition {

@@ -1792,7 +1792,7 @@ fn resolve_at(
         // input cannot distinguish the operators. A different line's stub
         // would discard that answer and write a test for a different predicate.
         if resolution.outcome.is_ok()
-            || (kind.is_some()
+            || ((kind.is_some() || was.is_some())
                 && (seam_line == line || (was.is_some() && contains_named_line(&candidate)))
                 && resolution
                     .outcome

@@ -1196,7 +1196,13 @@ fn stub_body(
             scope,
         )
     })
-    .flatten();
+    .flatten()
+    // A copied argument must not decide the condition for both versions.
+    .filter(|reused| {
+        let written = [boundary.as_slice(), &reused.values].concat();
+        matches!(inputs, SeamInputs::Boundary { replaces: false })
+            || siblings(seam, signature, source, &written) == Siblings::Leave
+    });
     let input_setup = reused.as_ref().map(|reused| {
         let values = reused
             .values
