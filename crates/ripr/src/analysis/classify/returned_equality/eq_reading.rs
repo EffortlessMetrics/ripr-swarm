@@ -133,7 +133,7 @@ impl HandwrittenEq {
                     !ty.syntax()
                         .descendants()
                         .filter_map(ast::NameRef::cast)
-                        .any(|part| has_handwritten_eq(&part.text().to_string()))
+                        .any(|part| has_handwritten_eq(part.text()))
                 })
                 .map(|(name, _)| name.clone())
                 .collect(),

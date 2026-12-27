@@ -64,7 +64,7 @@ pub(super) fn condition_selects_variant(
                 |other| other != variant,
             )
     });
-    decides.then(|| LocalTextFact { line, text: first })
+    decides.then_some(LocalTextFact { line, text: first })
 }
 
 /// The changed line when it is one `Enum::Variant` the owner returns: its
