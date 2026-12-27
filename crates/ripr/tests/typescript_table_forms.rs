@@ -135,6 +135,7 @@ fn a_tagged_table_is_read_row_by_row() -> Result<(), String> {
         &reordered,
         &whole_row,
         "it.each`\n\tn | want\n\t${{at}}\t| ${true}\n`('$n', ({ n, want }) => { expect(free(n)).toBe(want); });",
+        "it.each `\n  n\n  ${{at}}\n`('$n', ({ n }) => { expect(free(n)).toBe(true); });",
         "it.each`\n  n\n  ${{at}}\n`('$n', ({ n }) => { expect(free(n)).toBe(true); });",
         "describe.each`\n  n     | want\n  ${{at}} | ${true}\n`('$n', ({ n, want }) => {\n  it('reads', () => { expect(free(n)).toBe(want); });\n});",
     ])
@@ -147,6 +148,9 @@ fn a_describe_each_table_is_read_row_by_row() -> Result<(), String> {
         "describe.each([\n  { n: 49, want: false },\n  { n: {at}, want: true },\n])('$n', ({ n, want }) => {\n  it('reads', () => {\n    expect(free(n)).toBe(want);\n  });\n});",
         "describe.each([{ n: {at}, want: true }])('$n', (row) => {\n  it('reads', () => { expect(free(row.n)).toBe(row.want); });\n});",
         "describe.each([{at}])('%d', (n) => {\n  describe('inner', () => {\n    it('reads', () => { expect(free(n)).toBe(true); });\n  });\n});",
+        "describe\n  .each([{at}])('%d', (n) => {\n    it('reads', () => { expect(free(n)).toBe(true); });\n  });",
+        // A URL is no comment.
+        "describe.each([['https://a.test/*', {at}]])('%s', (url, n) => {\n  it('reads', () => { expect(free(n)).toBe(true); });\n});",
         // Other statements stay while they name no row value.
         "describe.each([[{at}, true]])('%d', (n, want) => {\n  const log: string[] = [];\n  beforeEach(() => { log.length = 0; });\n  it.skip('later', () => { expect(same(n)).toBe(2); });\n  it('other', () => { expect(same(n)).toBe(n); });\n  it('reads', () => { expect(free(n)).toBe(want); });\n});",
     ])?;
@@ -154,6 +158,20 @@ fn a_describe_each_table_is_read_row_by_row() -> Result<(), String> {
     let plain = "describe.each([[1]])('%d', (n) => {\n  it('reads', () => { expect(free(50)).toBe(true); });\n});";
     assert_eq!(class_of(plain)?, "exposed");
     Ok(())
+}
+
+#[test]
+fn a_table_inside_a_rewritten_suite_is_read_too() -> Result<(), String> {
+    let row = "({ n }) => { expect(free(n)).toBe(true); }";
+    assert_row_decides(&[
+        &format!(
+            "describe.each`\n  k\n  ${{1}}\n`('$k', ({{ k }}) => {{\n  it.each`\n    n\n    ${{{{at}}}}\n  `('$n', {row});\n}});"
+        ),
+        &format!(
+            "describe.each([[1]])('%d', (k) => {{\n  it('other', () => {{ expect(same(k)).toBe(1); }});\n  it.each`\n    n\n    ${{{{at}}}}\n  `('$n', {row});\n}});"
+        ),
+        "describe.each([[1]])('%d', (k) => {\n  it('other', () => { expect(same(k)).toBe(1); });\n  describe.each([{at}])('%d', (n) => {\n    it('reads', () => { expect(free(n)).toBe(true); });\n  });\n});",
+    ])
 }
 
 #[test]
@@ -232,6 +250,7 @@ fn a_suite_that_may_change_a_row_keeps_no_credit() -> Result<(), String> {
         "describe.each([{ n: 50, want: false }])('$n', (row) => {\n  it('writes', () => { row.n = 3; });\n  it('reads', () => { expect(free(row.n)).toBe(row.want); });\n});",
         "describe.each([{ n: 50, want: false }])('$n', (row) => {\n  it('writes', () => { row.valueOf().n = 3; });\n  it('reads', () => { expect(free(row.n)).toBe(row.want); });\n});",
         "describe.each([{ n: 50, want: false }])('$n', (row) => {\n  it('writes', () => { (row.valueOf)().n = 3; });\n  it('reads', () => { expect(free(row.n)).toBe(row.want); });\n});",
+        "describe.each([{ n: 50, want: false }])('$n', function (row) {\n  beforeEach(() => { arguments[0].n = 3; });\n  it('reads', () => { expect(free(row.n)).toBe(row.want); });\n});",
         "describe.each([{ n: 50, want: false }])('$n', (row) => {\n  it('hands on', () => { same(row).n = 3; });\n  it('reads', () => { expect(free(row.n)).toBe(row.want); });\n});",
     ] {
         assert_eq!(class_of(tests)?, "weakly_exposed", "{tests}");

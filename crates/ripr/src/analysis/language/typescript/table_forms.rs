@@ -87,9 +87,9 @@ impl Rewritten {
     }
 }
 
-/// Whether the file may hold one of the two forms.
+/// Whether the file may hold one of the two forms, however it is spaced.
 pub(crate) fn may_hold_table_form(source: &str) -> bool {
-    source.contains("describe.each") || source.contains(".each`") || source.contains(">`")
+    source.contains("each") && (source.contains('`') || source.contains("describe"))
 }
 
 /// The source with every readable tagged table in array form.
@@ -126,6 +126,11 @@ fn rewrite(
     let mut forms = Forms {
         source,
         other_runners: imports.0,
+        comments: program
+            .comments
+            .iter()
+            .map(|comment| comment.span)
+            .collect(),
         edits: Vec::new(),
     };
     let mut calls = Calls {
@@ -142,7 +147,7 @@ fn rewrite(
     let mut at = 0;
     let mut step = Vec::with_capacity(edits.len());
     for (range, text) in edits {
-        // Two forms that overlap (a table inside a table) are not read.
+        // Edits that overlap are not read.
         out.push_str(source.get(at..range.start)?);
         out.push_str(&text);
         at = range.end;
@@ -177,9 +182,11 @@ impl<'a, F: Fn(&mut Forms<'_>, &CallExpression<'_>)> Visit<'a> for Calls<'_, '_,
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         let before = self.forms.edits.len();
         (self.read)(self.forms, call);
-        // A rewritten call is read whole; nothing inside it is edited again.
         if self.forms.edits.len() == before {
             walk::walk_call_expression(self, call);
+        } else {
+            // The table is replaced. The callback can hold another one.
+            self.visit_arguments(&call.arguments);
         }
     }
 }
@@ -187,6 +194,7 @@ impl<'a, F: Fn(&mut Forms<'_>, &CallExpression<'_>)> Visit<'a> for Calls<'_, '_,
 struct Forms<'s> {
     source: &'s str,
     other_runners: Vec<String>,
+    comments: Vec<Span>,
     edits: Vec<Edit>,
 }
 
@@ -199,10 +207,14 @@ impl Forms<'_> {
     /// a line break belongs to.
     fn one_line(&self, span: Span) -> Option<String> {
         let text = self.text(span)?;
-        if text.len() > MAX_TABLE_BYTES || text.contains("//") || text.contains("/*") {
+        let holds_comment = self
+            .comments
+            .iter()
+            .any(|comment| comment.start < span.end && span.start < comment.end);
+        if text.len() > MAX_TABLE_BYTES || holds_comment {
             return None;
         }
-        if text.contains('\n') && text.contains('`') {
+        if text.contains('\n') && (text.contains('`') || text.contains("\\\n")) {
             return None;
         }
         Some(text.lines().map(str::trim).collect::<Vec<_>>().join(" "))
@@ -342,6 +354,16 @@ impl Forms<'_> {
                 names.iter().any(|known| known == name)
             })
         {
+            return None;
+        }
+        // `arguments[0]` is the first row value under another name.
+        let own_arguments = ["arguments".to_string()];
+        let mut arguments = Named {
+            names: &own_arguments,
+            found: false,
+        };
+        arguments.visit_argument(callback);
+        if arguments.found {
             return None;
         }
         let mut declared = DeclaredAgain {

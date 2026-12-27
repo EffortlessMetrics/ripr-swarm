@@ -206,7 +206,7 @@ Test discovery:
     `describe`) name a row value. Another statement of the suite may stay when
     it names none or is a skipped test. When a hook, a `const`, a helper or a
     test with its own parameter names one, when the suite writes a row value or
-    declares its name again, or when it hands a row object on, the rows are not
+    declares its name again, uses `arguments`, or hands a row object on, the rows are not
     read: one test could then change what another reads, or a name could mean
     something other than the row.
 - `test(...)`, `it(...)`, and `describe(...)` registered inside a `for`,

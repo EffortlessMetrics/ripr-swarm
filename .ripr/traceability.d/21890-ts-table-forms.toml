@@ -4,9 +4,10 @@ code = ["crates/ripr/src/analysis/language/typescript/table_forms.rs"]
 tests = [
   "crates/ripr/tests/typescript_table_forms.rs::a_tagged_table_is_read_row_by_row",
   "crates/ripr/tests/typescript_table_forms.rs::a_describe_each_table_is_read_row_by_row",
+  "crates/ripr/tests/typescript_table_forms.rs::a_table_inside_a_rewritten_suite_is_read_too",
   "crates/ripr/tests/typescript_table_forms.rs::a_local_with_the_name_of_a_row_value_is_read_as_the_local",
   "crates/ripr/tests/typescript_table_forms.rs::a_rewritten_table_moves_no_line",
-  "crates/ripr/src/analysis/language/typescript/table_forms.rs::an_offset_is_led_back_through_both_steps",
+  "crates/ripr/src/analysis/language/typescript/table_forms/tests.rs::an_offset_is_led_back_through_both_steps",
   "crates/ripr/tests/typescript_table_forms.rs::an_assertion_behind_a_table_keeps_its_place",
   "crates/ripr/tests/typescript_table_forms.rs::a_suite_that_may_change_a_row_keeps_no_credit",
   "crates/ripr/tests/typescript_table_forms.rs::a_table_that_runs_no_test_earns_nothing",
