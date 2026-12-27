@@ -3746,9 +3746,7 @@ pub(crate) fn ts_returned_expression_unexercised(
             // literal always passes, so it neither discriminates the change
             // nor makes it undecidable. A test that can fail some other way
             // (an assertion count, a `throw`) may rely on it and keeps it.
-            if is_same_literal_equality(assertion, observed)
-                && !can_fail_apart_from_assertions(&candidate.test.body_text)
-            {
+            if always_passes(candidate.test, assertion, observed) {
                 continue;
             }
             // A partial read may hide another call that returns -0.
@@ -7313,6 +7311,13 @@ fn is_literal_matcher_chain(text: &str, body_constants: &[String]) -> bool {
         }
     }
     true
+}
+
+/// `true` when `assertion` compares a literal with itself in a test that has
+/// no other way to fail.
+fn always_passes(test: &TypeScriptTest, assertion: &TypeScriptAssertion, observed: &str) -> bool {
+    is_same_literal_equality(assertion, observed)
+        && !can_fail_apart_from_assertions(&test.body_text)
 }
 
 /// `true` for an assertion that always passes: an equality matcher with the

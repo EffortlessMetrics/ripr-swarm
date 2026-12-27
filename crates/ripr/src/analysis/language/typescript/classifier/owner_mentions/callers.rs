@@ -1024,7 +1024,7 @@ impl LocalPackages<'_> {
 }
 
 /// The identifier that `text` ends in, empty when it ends in something else.
-fn last_word(text: &str) -> &str {
+pub(super) fn last_word(text: &str) -> &str {
     let start = text
         .char_indices()
         .rfind(|(_, c)| !(c.is_alphanumeric() || matches!(c, '_' | '$')))

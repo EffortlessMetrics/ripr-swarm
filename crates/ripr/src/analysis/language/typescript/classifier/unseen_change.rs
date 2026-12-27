@@ -7,10 +7,10 @@
 
 use super::{
     OracleKind, OracleStrength, OwnerKind, Path, PathBuf, TsAliasMap, TypeScriptOwner,
-    TypeScriptRelatedCandidate,
+    TypeScriptRelatedCandidate, TypeScriptTest,
     owner_mentions::{
-        Read, another_test_may_run_owner, expected_moves_with_owner, identifier_offsets,
-        other_names_of_owner, owner_call_left_unread,
+        Read, another_test_may_run_owner, calls_only_the_owner, expected_moves_with_owner,
+        identifier_offsets, other_names_of_owner, owner_call_left_unread,
     },
     ts_mask_literals_and_comments, ts_owner_call_names, unshadowed_owner_namespace_receivers,
 };
@@ -181,6 +181,29 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     ))
 }
 
+/// Where `text` first stands in `source` on 1-based `line` or below.
+fn offset_from_line(source: &str, text: &str, line: usize) -> Option<usize> {
+    let above: usize = source
+        .split_inclusive('\n')
+        .take(line.checked_sub(1)?)
+        .map(str::len)
+        .sum();
+    Some(above + source.get(above..)?.find(text)?)
+}
+
+/// Whether every assertion of `test` compares a literal with itself, nothing
+/// else in it can fail, and it calls nothing but the owner beside them.
+fn checks_nothing(test: &TypeScriptTest, owner: &str) -> bool {
+    !test.assertions.is_empty()
+        && test.assertions.iter().all(|assertion| {
+            assertion
+                .observed_expression
+                .as_deref()
+                .is_some_and(|observed| super::always_passes(test, assertion, observed))
+        })
+        && calls_only_the_owner(&test.body_text, owner)
+}
+
 /// Whether a test may run the owner outside the assertions of `candidates`.
 /// A reading that judged those assertions alone then has no answer.
 pub(super) fn ts_another_use_may_notice(
@@ -202,6 +225,18 @@ pub(super) fn ts_another_use_may_notice(
         match judged.iter_mut().find(|(path, _)| *path == test.file) {
             Some((_, all)) => all.extend(reads),
             None => judged.push((&test.file, reads.collect())),
+        }
+        // `f(0); expect("a").toBe("a")` passes whatever `f` returns.
+        if checks_nothing(test, &owner.name)
+            && let Some(source) = sources.get(&test.file)
+            && let Some((_, all)) = judged.iter_mut().find(|(path, _)| *path == test.file)
+            && let Some(start) = offset_from_line(source, &test.body_text, test.line)
+        {
+            all.push(Read {
+                text: &test.body_text,
+                start: Some(start),
+                line: test.line,
+            });
         }
     }
     another_test_may_run_owner(owner, &judged, sources, alias_map)

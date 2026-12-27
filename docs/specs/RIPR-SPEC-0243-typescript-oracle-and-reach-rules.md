@@ -4582,7 +4582,9 @@ that function on the inputs that the related assertions write. The finding reads
   source file loads by `require`). A relative path names the one file it leads to, also where others
   share its name. What stands in `it.skip(..)`,
   `describe.skip(..)`, `xit(..)` and the like never runs and does not count,
-  unless the file gives such a word a meaning of its own. Rule 18 asks this last question too, except beside a tested
+  unless the file gives such a word a meaning of its own. For rule 18, neither does a
+  test that runs the owner beside assertions that always pass
+  (`expect("a").toBe("a")`, #21629) and calls nothing else. Rule 18 asks this last question too, except beside a tested
   caller, where it reads `static_unknown` (Tested callers, #21048);
 - some input near a tested one gives different values on the two versions.
   Where the changed line reads a missing value (`a ?? 7`), the call without

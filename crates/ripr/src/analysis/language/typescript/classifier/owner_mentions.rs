@@ -234,6 +234,37 @@ pub(super) fn another_test_may_run_owner(
     })
 }
 
+/// Whether the test `body`, from its `it(` on, calls nothing but `owner` and
+/// assertions, and hands no value to a name from outside it.
+pub(super) fn calls_only_the_owner(body: &str, owner: &str) -> bool {
+    let code = ts_mask_keeping_byte_offsets(body);
+    // A tagged template is a call, and so is `new Check`.
+    if body.contains('`') || !identifier_offsets(&code, "new").is_empty() {
+        return false;
+    }
+    let assigns_outside = code.split([';', '\n', '{', '}']).any(|statement| {
+        plain_assignment(statement).is_some()
+            && !["const ", "let ", "var "]
+                .iter()
+                .any(|keyword| statement.trim_start().starts_with(keyword))
+    });
+    !assigns_outside
+        && code.match_indices('(').skip(1).all(|(at, _)| {
+            let before = code.get(..at).unwrap_or_default().trim_end();
+            let word = callers::last_word(before);
+            let head = before.strip_suffix(word).unwrap_or(before);
+            match head.strip_suffix('.') {
+                // `expect(1).toBe(..)`, `expect(1).to.equal(..)`, `assert.is(..)`.
+                Some(receiver) => {
+                    receiver.ends_with(')')
+                        || matches!(callers::last_word(receiver), "to" | "be" | "not" | "assert")
+                }
+                None if word.is_empty() => !before.ends_with(['>', ')', ']']),
+                None => word == owner || matches!(word, "async" | "if" | "expect"),
+            }
+        })
+}
+
 /// `source` holds `names` in its imports alone. Only a file whose skipped tests
 /// were taken out is asked: any other file that loads a name uses it.
 fn only_imports(source: &str, names: &BTreeSet<String>) -> bool {

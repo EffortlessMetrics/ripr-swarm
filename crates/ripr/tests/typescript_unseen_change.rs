@@ -1345,6 +1345,41 @@ fn a_skipped_check_is_no_reason_to_keep_credit() -> Result<(), String> {
     assert_class(&cases, "weakly_exposed")
 }
 
+/// #21629 beside #22003: a test whose assertions always pass checks nothing
+/// that it runs, unless it hands the value to something else.
+#[test]
+fn an_assertion_that_always_passes_is_no_reason_to_keep_credit() -> Result<(), String> {
+    let class = |rest: &str| {
+        class_of(
+            &BLOCK,
+            &file(&format!(
+                "import {{ f }} from \"./m\";\nit(\"a\", () => {{ expect(f(0)).toBe(0); }});\n{rest}"
+            )),
+        )
+    };
+    for (body, expected) in [
+        ("f(3);\n  expect(\"é\").toBe(\"é\");", "weakly_exposed"),
+        (
+            "if (f(3) !== 6) {\n    expect(1).toBe(1);\n  }",
+            "weakly_exposed",
+        ),
+        (
+            "const r = f(3);\n  check(r);\n  expect(1).toBe(1);",
+            "exposed",
+        ),
+        ("last = f(3);\n  expect(1).toBe(1);", "exposed"),
+    ] {
+        let rest = format!(
+            "let last = 0;\nit(\"b\", () => {{\n  {body}\n}});\nafterEach(() => {{ check(last); }});\n"
+        );
+        let found = class(&rest)?;
+        if found != expected {
+            return Err(format!("{body}: {found}"));
+        }
+    }
+    Ok(())
+}
+
 /// #22003 for a method: the instance runs it, so the uses of the instance
 /// decide, not the class that made it.
 #[test]
