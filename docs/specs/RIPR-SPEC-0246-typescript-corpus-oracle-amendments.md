@@ -753,9 +753,11 @@ not a member of anything else, which may throw) and all of this holds:
 - no other test file loads the owner's module or code that names the owner,
   through any chain of imports, or loads a `.vue` or `.svelte` file or a computed
   path. An import that does not resolve (`@/help`, `src/help`, `@app/help`) is
-  followed to every module whose path ends that way. When there is none, one
-  spelled `@/`, `~` or `#` keeps the ladder result and any other is taken for a
-  package, so a bare alias to a renamed package is not seen;
+  followed to every module whose path ends that way. When there is none, the
+  ladder result stands unless the import is an asset, a Node built-in, a test
+  library, or a package that a `package.json` above the importer declares. In a
+  project that names `nuxt` or `auto-import` in its manifest, Nuxt or Vite
+  config, using a name that a module exports counts as importing that module;
 - the owner's file holds no in-source tests (`import.meta.vitest`).
 
 A returned function shows the ref unless all it does with it is `=` to

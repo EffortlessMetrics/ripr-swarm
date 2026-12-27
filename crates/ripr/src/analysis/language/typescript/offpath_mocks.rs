@@ -34,8 +34,6 @@
 //! (`require.context`) has edges the text cannot name, so a walk that reads
 //! one answers unknown and the mock is kept.
 
-use super::classifier::ts_references_identifier;
-use super::discovery::is_test_file;
 use super::paths::{is_relative_specifier, normalized_path};
 use super::related_tests::{
     normalized_module_path, normalized_relative_import_module, specifier_mocks_module,
@@ -43,9 +41,12 @@ use super::related_tests::{
 use super::static_limit::{mock_names_import_module, unresolved_specifier_tail_matches};
 use super::tests_extract::UNRESOLVED_MOCK_SPECIFIER;
 use super::tsconfig::TsAliasMap;
-use super::types::{TypeScriptOwner, TypeScriptRelatedCandidate, TypeScriptTest};
+use super::types::{TypeScriptOwner, TypeScriptRelatedCandidate};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+
+mod other_tests;
+pub(crate) use other_tests::{loads_modules_dynamically, module_loaded_by_other_tests};
 
 /// Most modules one import-closure walk reads before it stops and keeps the
 /// mock.
@@ -187,94 +188,6 @@ pub(crate) fn add_inherited_owner_mocks(
     }
 }
 
-/// Whether a test file other than `read_files` loads the owner's module, or
-/// code that names the owner: through a helper, a component, or a mount of its
-/// own (#21299). Its assertions may see an edit the files in `read_files` do
-/// not.
-///
-/// An import that does not resolve (`@/help`, `src/help`, `@app/help`) is
-/// followed to every module whose path ends that way. When there is none, one
-/// spelled like an alias (`@/`, `~`, `#`) counts and any other is a package.
-/// An unresolved import also counts when its last segment is the owner module's
-/// name. A single-file
-/// component (`.vue`, `.svelte`) is not read, so a test that loads one counts,
-/// and so does a test that loads a module by a computed path.
-pub(crate) fn module_loaded_by_other_tests(
-    (owner_module, owner_name): (&str, &str),
-    all_tests: &[TypeScriptTest],
-    read_files: &HashSet<&Path>,
-    inputs: &ModuleGraphInputs<'_>,
-) -> bool {
-    let graph = ModuleGraph::new(inputs);
-    // A test file ripr lists no test of (`test.skipIf(..)` alone) runs too.
-    let mut seen: HashSet<String> = inputs
-        .workspace_files
-        .iter()
-        .map(PathBuf::as_path)
-        .filter(|file| is_test_file(file))
-        .chain(all_tests.iter().map(|test| test.file.as_path()))
-        .filter(|file| !read_files.contains(file))
-        .map(normalized_module_path)
-        .collect();
-    let mut queue: Vec<String> = seen.iter().cloned().collect();
-    while let Some(module) = queue.pop() {
-        let Some(file) = graph.files.get(&module) else {
-            continue;
-        };
-        let Some(source) = graph.sources.get(&normalized_path(file)) else {
-            continue;
-        };
-        if has_computed_module_load(source) || ts_references_identifier(source, owner_name) {
-            return true;
-        }
-        for specifier in import_specifiers(source) {
-            let path = specifier.split(['?', '#']).next().unwrap_or_default();
-            if path.ends_with(".vue") || path.ends_with(".svelte") {
-                return true;
-            }
-            match graph.resolve(file, &specifier) {
-                Edge::Module(next) if next == owner_module => return true,
-                Edge::Module(next) => {
-                    if seen.insert(next.clone()) {
-                        queue.push(next);
-                    }
-                }
-                Edge::Opaque(text) if unresolved_specifier_tail_matches(&text, owner_module) => {
-                    return true;
-                }
-                Edge::Opaque(text) => {
-                    let named = graph.modules_ending(&text);
-                    if named.is_empty() && alias_like(&text) || named.contains(&owner_module) {
-                        return true;
-                    }
-                    for next in named {
-                        if seen.insert(next.to_string()) {
-                            queue.push(next.to_string());
-                        }
-                    }
-                }
-                Edge::Outside => {}
-            }
-        }
-    }
-    false
-}
-
-/// Whether a test file loads a module other than by a static import, so its
-/// import list does not show all the code its tests run.
-pub(crate) fn loads_modules_dynamically(source: &str) -> bool {
-    has_computed_module_load(source)
-        || ["import", "require", "importActual", "importMock"]
-            .iter()
-            .any(|call| {
-                source.match_indices(call).any(|(at, _)| {
-                    source[at + call.len()..]
-                        .trim_start()
-                        .starts_with(['(', '<'])
-                })
-            })
-}
-
 /// `true` only when `mock`, declared in `test_file`, is shown to name a
 /// workspace module off the owner's path or a marker package.
 fn mock_is_off_owner_path(
@@ -396,33 +309,6 @@ impl<'a> ModuleGraph<'a> {
         }
     }
 
-    /// The workspace modules an unresolved import may name: those whose path
-    /// ends with it (`src/help`), or with what follows its first segment
-    /// (`@/help`, `@app/help`).
-    fn modules_ending(&self, specifier: &str) -> Vec<&str> {
-        let ends: Vec<String> = [
-            Some(specifier),
-            specifier.split_once('/').map(|(_, rest)| rest),
-        ]
-        .into_iter()
-        .flatten()
-        .filter(|end| !end.is_empty())
-        .map(|end| normalized_module_path(Path::new(end)))
-        .collect();
-        self.files
-            .keys()
-            .map(String::as_str)
-            .filter(|module| {
-                let module = module.strip_suffix("/index").unwrap_or(module);
-                ends.iter().any(|end| {
-                    module
-                        .strip_suffix(end.as_str())
-                        .is_some_and(|head| head.is_empty() || head.ends_with('/'))
-                })
-            })
-            .collect()
-    }
-
     /// Whether `specifier` names a [`MARKER_PACKAGES`] package. A project that
     /// maps the name to a file of its own can export values from it.
     fn is_marker_package(&self, importer: &Path, specifier: &str) -> bool {
@@ -531,6 +417,23 @@ fn alias_like(specifier: &str) -> bool {
         || specifier.starts_with('/')
 }
 
+/// Whether the literal that opens at `start` follows `from`, `import` or
+/// `require`.
+fn is_loaded_at(source: &str, start: usize) -> bool {
+    let before = source[..start].trim_end();
+    let before = before.strip_suffix('(').map_or(before, str::trim_end);
+    ["from", "import", "require", "require.resolve"]
+        .iter()
+        .any(|keyword| {
+            before.strip_suffix(keyword).is_some_and(|head| {
+                !head
+                    .chars()
+                    .next_back()
+                    .is_some_and(|ch| ch.is_alphanumeric() || ch == '_' || ch == '$')
+            })
+        })
+}
+
 /// Every candidate module specifier in `source` (see the module docs).
 ///
 /// Each quote character starts a candidate literal that runs to the same
@@ -562,21 +465,7 @@ fn import_specifiers(source: &str) -> Vec<String> {
         {
             continue;
         }
-        let keyword_led = || {
-            let before = source[..start].trim_end();
-            let before = before.strip_suffix('(').map_or(before, str::trim_end);
-            ["from", "import", "require", "require.resolve"]
-                .iter()
-                .any(|keyword| {
-                    before.strip_suffix(keyword).is_some_and(|head| {
-                        !head
-                            .chars()
-                            .next_back()
-                            .is_some_and(|ch| ch.is_alphanumeric() || ch == '_' || ch == '$')
-                    })
-                })
-        };
-        if (literal.starts_with('.') || literal.starts_with('/') || keyword_led())
+        if (literal.starts_with('.') || literal.starts_with('/') || is_loaded_at(source, start))
             && !out.iter().any(|seen| seen == literal)
         {
             out.push(literal.to_string());

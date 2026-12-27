@@ -588,6 +588,7 @@ fn a_test_that_reaches_the_owner_through_other_code_keeps_the_credit() -> Result
     };
     let helper = "import { useCount } from '../src/m'\nexport const bumped = () => {\n  const state = useCount([])\n  state.bump()\n  return state.count.value\n}\n";
     let helper_in_src = "import { useCount } from './m'\nexport const bumped = () => {\n  const state = useCount([])\n  state.bump()\n  return state.count.value\n}\n";
+    let helper_in_folder = "import { useCount } from '../m'\nexport const bumped = () => {\n  const state = useCount([])\n  state.bump()\n  return state.count.value\n}\n";
     let other = |import: &str, body: &str| {
         format!(
             "import {{ expect, test }} from 'vitest'\n{import}\n\ntest('other', () => {{\n  {body}\n}})\n"
@@ -613,9 +614,19 @@ fn a_test_that_reaches_the_owner_through_other_code_keeps_the_credit() -> Result
         "import { bumped } from '@app/help'",
         "expect(bumped()).toBe(2)",
     );
+    let through_folder = other(
+        "import { bumped } from '@helpers'",
+        "expect(bumped()).toBe(2)",
+    );
+    let bare_panel = other(
+        "import Panel from '../src/Panel'",
+        "expect(Panel).toBeDefined()",
+    );
+    let auto = "import { expect, test } from 'vitest'\n\ntest('other', () => {\n  expect(bumped()).toBe(2)\n})\n";
+    let auto_config = "import AutoImport from 'unplugin-auto-import/vite'\nexport default { plugins: [AutoImport({ dirs: ['src'] })] }\n";
     let package = other(
-        "import { merge } from 'lodash-es/merge'",
-        "expect(merge).toBeDefined()",
+        "import { h } from 'vue/dist/vue'\nimport { join } from 'node:path'",
+        "expect([h, join]).toHaveLength(2)",
     );
     let skipped = "import { expect, test } from 'vitest'\nimport { useCount } from '../src/m'\n\ntest.skipIf(process.platform === 'win32')('later', () => {\n  const { bump, count } = useCount([])\n  bump()\n  expect(count.value).toBe(2)\n})\n";
     let unrelated = other("import { one } from '../src/one'", "expect(one).toBe(1)");
@@ -647,6 +658,28 @@ fn a_test_that_reaches_the_owner_through_other_code_keeps_the_credit() -> Result
             vec![
                 ("src/help.ts", helper_in_src),
                 ("test/n.test.ts", &through_app),
+            ],
+            "\"exposed\"",
+        ),
+        (
+            "a folder behind an alias",
+            vec![
+                ("src/helpers/index.ts", helper_in_folder),
+                ("test/n.test.ts", &through_folder),
+            ],
+            "\"exposed\"",
+        ),
+        (
+            "a component file without its extension",
+            vec![("test/n.test.ts", bare_panel.as_str())],
+            "\"exposed\"",
+        ),
+        (
+            "a helper the project imports by itself",
+            vec![
+                ("vite.config.ts", auto_config),
+                ("src/help.ts", helper_in_src),
+                ("test/n.test.ts", auto),
             ],
             "\"exposed\"",
         ),
