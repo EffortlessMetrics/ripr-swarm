@@ -839,13 +839,15 @@ apply, and the finding stays as it was, when:
   (`b.reverse()`, `b[0] = x`, a macro that names it);
 - the comparison reads one fixed place (`b[0]`, `chars().next()`) and the text
   holds something else there, or RIPR cannot tell which place it reads
-  (`b[k]`, a slice such as `s[1..]`, `skip`, `take`). A cursor
-  that a loop moves on (`rest = &rest[1..]`) reads every place;
+  (`b[k]`, `rest[0]` on a cursor, a slice such as `s[1..]`, `skip`, `take`).
+  A cursor that a loop moves on (`rest = &rest[1..]`) and `first()` or another
+  loop reads may stand at every place;
 - the call changes the text first (`"192a".replace('9', "8")`), or the text is
   only a table cell, a comment, a message or an expected value;
 - no assertion checks that call, or the test is `#[ignore]`d, since that is
   the clearer gap;
-- a condition was removed, or another changed condition compares with something other than a character.
+- a condition was removed, or another changed condition compares with something
+  other than a character.
 
 Every readable direct free-owner call contributes its own input row, including
 repeated or nested calls on one source line (#13373). The source line shared by
