@@ -234,6 +234,33 @@ that ineligibility and remains the sole packet-readiness authority.
   factory, second throw site, or a test that reaches the owner only through
   an exported wrapper gets no packet. Such a packet also carries a stop condition
   for a test that reaches a different `throw`.
+
+  A third exception adds a class to a test that already checks the message
+  (#22006). `toThrow('<text>')` passes whatever class is thrown, so a change
+  from `new RangeError(m)` to `new TypeError(m)` leaves it green. The target is
+  `toThrow(<Class>)` on that test's own call, when the analyzer emits
+  `typescript_error_class_pin: <Class>`. It does so only when all of these hold:
+  - the change swaps one built-in error class for another, neither inherits
+    from the other, and the message stays the same;
+  - no other line of the owner changed, so the call runs the same `throw` on
+    both sides, and the direct-call rule above holds;
+  - every related error assertion is a bare `toThrow()` or a `toThrow('<text>')`,
+    at least one is the latter, and each of those makes a call that certainly
+    runs the changed `throw`;
+  - neither file binds a name that hides the built-in class.
+
+  Whether a call runs the `throw` is worked out, not guessed from the text,
+  because a helper, a wrapper or a stub can fail with the same message. The
+  observed expression is one plain call of the owner, whose arguments are
+  literals, names or functions. The owner is a function of its module. Its
+  first statements are guards (`if`) that ripr can decide on those literals:
+  comparisons, `typeof`, `!`, `&&`, `||`, `??`, `.length` of text or an array,
+  `Number.isInteger`, `isFinite`, `isNaN` and `Array.isArray`. Any other
+  statement or value before the `throw` refuses. So does an error whose message
+  calls something or turns an object or an unread argument into text.
+
+  The packet keeps the message check: a stop condition asks for a second
+  assertion, not a replacement.
 - **G-D. Oracle-eligible, token-aware relation.**
   `has_oracle_eligible_relation == true` — the related test is linked by
   owner-call / import-aware / receiver-aware evidence, not heuristic-only.
@@ -728,6 +755,7 @@ output: repair_packet_ready: false
 - `crates/ripr/src/output/typescript_packet_projection/tests.rs::canonical_gap_id_normalizes_backslashes`
 - `crates/ripr/src/output/typescript_packet_projection/tests.rs::projected_receipt_command_is_canonical_receipt_write`
 - `crates/ripr/src/output/typescript_packet_projection/tests.rs::must_not_change_includes_preview_clause_via_shared_function`
+- `crates/ripr/tests/typescript_throw_class_repair.rs` — the added error class, followed to a closed gap
 
 The eight fixtures serve as behavioral integration tests:
 

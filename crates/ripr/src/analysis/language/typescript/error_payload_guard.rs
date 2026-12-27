@@ -703,6 +703,15 @@ impl ErrorChangeFacts {
         Some(message)
     }
 
+    /// The new class, when the change swaps one built-in error class for a
+    /// sibling of it and nothing else (#22006): naming it tells the two sides
+    /// apart.
+    pub(crate) fn swapped_builtin_class(&self) -> Option<&str> {
+        self.new_builtin_class
+            .as_deref()
+            .filter(|class| self.builtin_class_only && self.builtin_sibling_swap_pinned(class))
+    }
+
     /// The two sides construct different built-in sibling error classes
     /// (neither inherits from the other), and `pinned` names one of them. A
     /// chai class check uses `instanceof`, so only such a swap is certain to

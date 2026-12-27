@@ -4904,7 +4904,17 @@ fn repair_callable_evidence(
                         "default" => owner.exported_as_default && !owner.commonjs_whole_function,
                         _ => false,
                     })
-                && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+                && (import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+                    // The package's index file hands on the owner's own name.
+                    || import.imported.as_deref() == Some(owner.name.as_str())
+                        && reexport_index.resolve_to_owner(
+                            test,
+                            &import.source,
+                            &owner.name,
+                            owner,
+                            alias_map,
+                            workspace_root,
+                        ))
         })
         .collect();
     let erased: std::collections::BTreeSet<_> = test

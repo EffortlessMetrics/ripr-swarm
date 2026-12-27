@@ -1,0 +1,438 @@
+//! A TypeScript edit that swaps the class of a `throw`, where the tests check
+//! only its message, starts a repair that adds the class to one of them
+//! (#22006). Each closing case follows the printed repair to a closed gap.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+#[path = "common/mod.rs"]
+mod common;
+
+use common::fixture_git::fixture_git_ok;
+
+struct TempRoot(PathBuf);
+
+impl Drop for TempRoot {
+    fn drop(&mut self) {
+        if let Ok(()) = fs::remove_dir_all(&self.0) {}
+    }
+}
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+const OLD: &str = "throw new RangeError(\"width is below zero\");";
+const NEW: &str = "throw new TypeError(\"width is below zero\");";
+const PACKAGE: &str = "{\"name\":\"p\",\"type\":\"module\",\"scripts\":{\"test\":\"vitest run\"},\"devDependencies\":{\"vitest\":\"^3.0.0\"}}";
+/// One test that checks the value, and one that checks the message.
+const TESTS: &str = "import { expect, test } from \"vitest\";\nimport { area } from \"../src\";\n\ntest(\"area\", () => {\n  expect(area(2, 3)).toBe(6);\n});\n\ntest(\"below zero\", () => {\n  expect(() => area(-1, 2)).toThrow(\"width is below zero\");\n});\n";
+const SHAPE: &str = "expect(() => area(-1, 2)).toThrow(TypeError)";
+
+/// `area` with one guard clause that runs `statement`.
+fn guarded(statement: &str) -> String {
+    format!(
+        "export function area(w: number, h: number): number {{\n  if (w < 0) {{\n    {statement}\n  }}\n  return w * h;\n}}\n"
+    )
+}
+
+struct Case<'a> {
+    base: String,
+    head: String,
+    tests: String,
+    /// Files both commits hold; one named here replaces the default.
+    extra: &'a [(&'a str, &'a str)],
+}
+
+impl Default for Case<'_> {
+    fn default() -> Self {
+        Self {
+            base: guarded(OLD),
+            head: guarded(NEW),
+            tests: TESTS.to_string(),
+            extra: &[],
+        }
+    }
+}
+
+fn write(root: &Path, relative: &str, text: &str) -> Result<(), String> {
+    let path = root.join(relative);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
+    }
+    fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn repository(case: &Case<'_>) -> Result<TempRoot, String> {
+    let root = std::env::temp_dir().join(format!(
+        "ripr-ts-throw-class-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&root).map_err(|error| format!("{}: {error}", root.display()))?;
+    let guard = TempRoot(root);
+    let root = guard.0.as_path();
+    write(root, "package.json", PACKAGE)?;
+    write(root, ".gitignore", "node_modules/\ntarget/\n")?;
+    write(root, "src/index.ts", "export * from \"./area\";\n")?;
+    write(root, "src/area.ts", &case.base)?;
+    write(root, "test/area.test.ts", &case.tests)?;
+    for (path, text) in case.extra {
+        write(root, path, text)?;
+    }
+    fixture_git_ok(root, &["init", "-q", "-b", "main"])?;
+    fixture_git_ok(root, &["config", "user.name", "RIPR test"])?;
+    fixture_git_ok(root, &["config", "user.email", "ripr@example.invalid"])?;
+    fixture_git_ok(root, &["add", "."])?;
+    fixture_git_ok(root, &["commit", "-q", "-m", "base"])?;
+    write(root, "src/area.ts", &case.head)?;
+    fixture_git_ok(root, &["commit", "-q", "-am", "change"])?;
+    Ok(guard)
+}
+
+fn ripr(root: &Path, args: &[&str]) -> Result<Output, String> {
+    Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .args(args)
+        .current_dir(root)
+        .output()
+        .map_err(|error| format!("ripr {args:?}: {error}"))
+}
+
+fn text(output: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+/// The gap ID of the start `ripr check` prints, and its whole output.
+fn printed_start(root: &Path) -> Result<(Option<String>, String), String> {
+    let human = text(&ripr(root, &["check", "--root", ".", "--base", "HEAD~1"])?);
+    if !human.contains("src/area.ts") {
+        return Err(format!("the change got no finding:\n{human}"));
+    }
+    let gap = human
+        .split_once("ripr agent repair --gap-id ")
+        .and_then(|(_, rest)| rest.split_whitespace().next())
+        .map(str::to_string);
+    Ok((gap, human))
+}
+
+fn closes(label: &str, case: &Case<'_>) -> Result<(), String> {
+    closes_with(label, case, SHAPE)
+}
+
+fn closes_with(label: &str, case: &Case<'_>, shape: &str) -> Result<(), String> {
+    let guard = repository(case)?;
+    let root = guard.0.as_path();
+    let (gap, human) = printed_start(root)?;
+    let gap = gap.ok_or_else(|| format!("{label}: no repair is offered:\n{human}"))?;
+    if !human.contains(shape) {
+        return Err(format!("{label}: the check is not named:\n{human}"));
+    }
+    let start = ripr(
+        root,
+        &[
+            "agent", "repair", "--root", ".", "--base", "HEAD~1", "--gap-id", &gap, "--phase",
+            "before",
+        ],
+    )?;
+    if !start.status.success() || !text(&start).contains(shape) {
+        return Err(format!("{label}: the start fails:\n{}", text(&start)));
+    }
+    let message = "toThrow(\"width is below zero\");\n";
+    let tests = case
+        .tests
+        .replace(message, &format!("{message}  {shape};\n"));
+    write(root, "test/area.test.ts", &tests)?;
+    fixture_git_ok(root, &["commit", "-q", "-am", "test"])?;
+    let done = text(&ripr(root, &["continue", "--root", "."])?);
+    if !done.contains("closed: weakly_exposed -> exposed") {
+        return Err(format!("{label}: the gap stays open:\n{done}"));
+    }
+    Ok(())
+}
+
+fn refuses(label: &str, case: &Case<'_>) -> Result<(), String> {
+    let guard = repository(case)?;
+    let root = guard.0.as_path();
+    // Another finding of the diff may take the printed start.
+    let json = text(&ripr(
+        root,
+        &[
+            "check", "--root", ".", "--base", "HEAD~1", "--format", "json",
+        ],
+    )?);
+    if json.contains("typescript_error_class_pin") {
+        return Err(format!("{label}: the class is pinned:\n{json}"));
+    }
+    match printed_start(root)? {
+        (None, _) => Ok(()),
+        (Some(gap), human) => Err(format!("{label}: {gap} is offered:\n{human}")),
+    }
+}
+
+#[test]
+fn a_swapped_class_closes_in_the_test_that_checks_the_message() -> Result<(), String> {
+    closes("through the index file", &Case::default())?;
+    closes(
+        "imported directly",
+        &Case {
+            tests: TESTS.replace("\"../src\"", "\"../src/area\""),
+            ..Case::default()
+        },
+    )?;
+    closes(
+        "a message over two lines with a value in it",
+        &Case {
+            base: guarded("throw new RangeError(\n      `width is below zero: ${w}`,\n    );"),
+            head: guarded("throw new TypeError(\n      `width is below zero: ${w}`,\n    );"),
+            ..Case::default()
+        },
+    )?;
+    // The call and the test it goes into belong together: `tall` is local.
+    closes_with(
+        "a call with a local of its test",
+        &Case {
+            tests: TESTS.replace(
+                "  expect(() => area(-1, 2))",
+                "  const tall = 2;\n  expect(() => area(-1, tall))",
+            ),
+            ..Case::default()
+        },
+        "expect(() => area(-1, tall)).toThrow(TypeError)",
+    )?;
+    // The call decides, not the text: `area(-1, 2)` stops at the first guard.
+    closes(
+        "a later throw has the same text",
+        &Case {
+            base: with_second_throw(OLD),
+            head: with_second_throw(NEW),
+            ..Case::default()
+        },
+    )?;
+    // This file loads `area`, not the other way round.
+    closes(
+        "a caller throws the same text",
+        &Case {
+            extra: &[(
+                "src/plan.ts",
+                "import { area } from \"./area\";\n\nexport function plan(w: number) {\n  if (w < 0) {\n    throw new RangeError(\"width is below zero\");\n  }\n  return area(w, 1);\n}\n",
+            )],
+            ..Case::default()
+        },
+    )
+}
+
+/// `area` with a second guard, on the height, that throws the same text.
+fn with_second_throw(statement: &str) -> String {
+    guarded(statement).replace(
+        "  return",
+        "  if (h < 0) {\n    throw new Error(\"width is below zero\");\n  }\n  return",
+    )
+}
+
+/// `area` with an earlier guard, `condition`, that throws the new class.
+fn with_low_guard(condition: &str, statement: &str) -> String {
+    guarded(statement).replacen(
+        "  if (w",
+        &format!(
+            "  if ({condition}) {{\n    throw new TypeError(\"width is below zero\");\n  }}\n  if (w"
+        ),
+        1,
+    )
+}
+
+/// The call may fail with the message before or without the changed `throw`,
+/// so a class named beside it need not hold on the new code.
+#[test]
+fn no_start_when_the_call_may_not_run_the_changed_throw() -> Result<(), String> {
+    const CALL: &str = "area(-1, 2)).toThrow(\"width is below zero\")";
+    let helped = |statement: &str| {
+        format!(
+            "import {{ check }} from \"./check\";\n\n{}",
+            guarded(statement).replace("  if (w", "  check(w);\n  if (w")
+        )
+    };
+    let caught = |statement: &str| {
+        guarded(statement)
+            .replace("  if (w", "  try {\n  if (w")
+            .replace(
+                "  return",
+                "  } catch (error) {\n    throw error;\n  }\n  return",
+            )
+    };
+    let wrapped = |statement: &str| {
+        format!(
+            "import {{ named }} from \"./check\";\n\n{}",
+            guarded(statement)
+                .replace("  if (w", "  return named(() => {\n  if (w")
+                .replace("h;\n}", "h;\n  });\n}")
+        )
+    };
+    // `NaN` passes the guard; the helper then says the same in other words.
+    let finite = |statement: &str| {
+        format!(
+            "function finite(name: string, v: number) {{\n  if (!Number.isFinite(v)) throw new RangeError(`${{name}} is below zero`);\n}}\n\n{}",
+            guarded(statement).replace("  return", "  finite(\"width\", w);\n  return")
+        )
+    };
+    let read = |statement: &str| {
+        guarded(statement)
+            .replace("w: number", "read: () => number")
+            .replace("  if (w", "  const w = read();\n  if (w")
+    };
+    let check = "export function check(w: number) {\n  if (w < 0) {\n    throw new RangeError(\"width is below zero\");\n  }\n  return w;\n}\n\nexport function named<T>(run: () => T): T {\n  try {\n    return run();\n  } catch (error) {\n    throw new Error(`area: ${(error as Error).message}`);\n  }\n}\n";
+    let once = TESTS
+        .replace("expect, test", "expect, test, vi")
+        .replace("area(2, 3)", "area(() => 2, 3)")
+        .replace(
+            "  expect(() => area(-1,",
+            "  const read = vi.fn().mockReturnValueOnce(-1);\n  expect(() => area(read,",
+        );
+    for (label, base, head, tests) in [
+        (
+            "the call runs the other throw",
+            with_second_throw(OLD),
+            with_second_throw(NEW),
+            TESTS.replace(CALL, &CALL.replace("-1, 2", "2, -1")),
+        ),
+        (
+            "a helper checks first",
+            helped(OLD),
+            helped(NEW),
+            TESTS.to_string(),
+        ),
+        (
+            "a catch around the throw",
+            caught(OLD),
+            caught(NEW),
+            TESTS.to_string(),
+        ),
+        (
+            "a wrapper rewrites the error",
+            wrapped(OLD),
+            wrapped(NEW),
+            TESTS.to_string(),
+        ),
+        (
+            "a later helper says the same",
+            finite(OLD),
+            finite(NEW),
+            TESTS.replace(CALL, &CALL.replace("-1", "NaN")),
+        ),
+        ("a stub answers once", read(OLD), read(NEW), once),
+        (
+            "an argument throws",
+            guarded(OLD),
+            guarded(NEW),
+            TESTS
+                .replace("\n\n", "\nimport { check } from \"../src/check\";\n\n")
+                .replace(CALL, &CALL.replace("-1", "check(-1)")),
+        ),
+        (
+            "the test has a class of that name",
+            guarded(OLD),
+            guarded(NEW),
+            format!("{TESTS}\nclass TypeError extends Error {{}}\n"),
+        ),
+    ] {
+        refuses(
+            label,
+            &Case {
+                base,
+                head,
+                tests,
+                extra: &[("src/check.ts", check)],
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// The named class would pass on both versions, or the tests check it already.
+#[test]
+fn no_start_when_the_class_does_not_tell_the_versions_apart() -> Result<(), String> {
+    let bad = |statement: &str| {
+        format!(
+            "export class Bad extends RangeError {{}}\n\n{}",
+            guarded(statement)
+        )
+    };
+    for (label, base, head) in [
+        (
+            "the new class is the parent of the old one",
+            guarded(OLD),
+            guarded("throw new Error(\"width is below zero\");"),
+        ),
+        (
+            "a project class",
+            bad(OLD),
+            bad("throw new Bad(\"width is below zero\");"),
+        ),
+        (
+            "an earlier guard gave the new class to this call",
+            with_low_guard("w <= -1", OLD),
+            with_low_guard("w < -1", NEW),
+        ),
+        (
+            "the condition changed too",
+            guarded(OLD),
+            guarded(NEW).replace("w < 0", "w <= 0"),
+        ),
+    ] {
+        refuses(
+            label,
+            &Case {
+                base,
+                head,
+                ..Case::default()
+            },
+        )?;
+    }
+    refuses(
+        "a test checks the class",
+        &Case {
+            tests: format!("{TESTS}\ntest(\"class\", () => {{\n  {SHAPE};\n}});\n"),
+            ..Case::default()
+        },
+    )
+}
+
+/// The index file hands on another function of the same name.
+#[test]
+fn no_start_when_the_index_file_gives_another_function() -> Result<(), String> {
+    let other = guarded(OLD);
+    let wrapped = "import { area as inner } from \"./area\";\n\nexport const area = (w: number, h: number) => {\n  if (w < 0) {\n    throw new RangeError(\"width is below zero\");\n  }\n  return inner(w, h);\n};\n";
+    for (label, extra) in [
+        (
+            "another file",
+            &[
+                ("src/index.ts", "export { area } from \"./other\";\n"),
+                ("src/other.ts", other.as_str()),
+            ][..],
+        ),
+        ("a wrapper", &[("src/index.ts", wrapped)][..]),
+    ] {
+        refuses(
+            label,
+            &Case {
+                extra,
+                ..Case::default()
+            },
+        )?;
+    }
+    refuses(
+        "a mocked module",
+        &Case {
+            tests: TESTS
+                .replace("expect, test", "expect, test, vi")
+                .replace(
+                    "\n\ntest(\"area\"",
+                    "\n\nvi.mock(\"../src/area\", () => ({\n  area: () => {\n    throw new RangeError(\"width is below zero\");\n  },\n}));\n\ntest(\"area\"",
+                ),
+            ..Case::default()
+        },
+    )
+}
