@@ -42,6 +42,7 @@ mod whole_body_match;
 
 pub(in crate::analysis) use error_guard_pin::VariantSites;
 pub(in crate::analysis) use value_contradiction::fold_integer_payload;
+pub(in crate::analysis) use value_contradiction::with_let_bound_values;
 
 use boolean_boundary_pin::BooleanBoundaryPin;
 pub(in crate::analysis) use both_diff_versions::test_fails_on_both_diff_versions;

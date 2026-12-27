@@ -125,6 +125,12 @@ fn a_boundary_row_another_operand_decides_does_not_grip_the_seam() -> Result<(),
                 "price >= 100",
                 "assert_eq!(app::cut(100, false), 1);",
             ),
+            // A guard bound to its literal reads as the literal (#20206).
+            (
+                "flag || price >= 100",
+                "price >= 100",
+                "let f = true;\n    assert_eq!(app::cut(100, f), 1);",
+            ),
         ],
         "activation_unknown",
     )
@@ -175,11 +181,11 @@ fn a_condition_the_rule_cannot_read_keeps_its_seam_reading() -> Result<(), Strin
                 "price >= 100",
                 "assert_eq!(app::cut(100, true), 1);",
             ),
-            // A guard the call does not spell as a literal.
+            // A guard that is neither a literal nor bound to one.
             (
                 "flag || price >= 100",
                 "price >= 100",
-                "let f = true;\n    assert_eq!(app::cut(100, f), 1);",
+                "let f = 2 > 1;\n    assert_eq!(app::cut(100, f), 1);",
             ),
         ],
         "strongly_gripped",
