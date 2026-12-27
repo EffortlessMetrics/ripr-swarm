@@ -950,7 +950,7 @@ fn string_of(length: i128, pattern: &str) -> String {
 /// `text` on one line. Text that is on one already keeps a literal's spaces.
 fn shown(text: &str) -> String {
     let text = text.trim();
-    if text.contains('\n') {
+    if text.contains(['\n', '\r']) {
         one_line(text)
     } else {
         text.to_string()
