@@ -1382,7 +1382,7 @@ fn pilot_human_output_labels_seams_exploratory_not_ranked_by_mutant_yield() {
     assert!(!json.contains("mutant yield"), "{json}");
     let weak_at = json.find("src/pricing.rs").unwrap_or(usize::MAX);
     let ungripped_at = json.find("src/other.rs").unwrap_or(usize::MAX);
-    assert!(weak_at < ungripped_at, "{json}");
+    assert!(ungripped_at < weak_at, "{json}");
     let md_weak_at = md.find("src/pricing.rs").unwrap_or(usize::MAX);
     let md_ungripped_at = md.rfind("src/other.rs").unwrap_or(usize::MAX);
     assert!(
