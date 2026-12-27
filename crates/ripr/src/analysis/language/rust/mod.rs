@@ -4454,12 +4454,22 @@ impl RustAdapter {
                     let _run_memo = crate::analysis::syntax::run_memo::enter();
                     // The other scans above run when a probe first asks. This
                     // one does not, and answers no until it has run.
-                    if !seeded_probes.is_empty() && cancellation::checkpoint().is_ok() {
-                        related_test_candidate_index
-                            .changed_consts()
-                            .prime_old_build(&index);
+                    let primed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        if !seeded_probes.is_empty() && cancellation::checkpoint().is_ok() {
+                            related_test_candidate_index
+                                .changed_consts()
+                                .prime_old_build(&index);
+                        }
+                    }));
+                    if primed.is_err() {
+                        // As in the pool: every probe depends on this scan.
+                        seeded_probes
+                            .iter()
+                            .map(|_| ClassifiedProbe::Panicked)
+                            .collect()
+                    } else {
+                        seeded_probes.iter().map(classify_one).collect()
                     }
-                    seeded_probes.iter().map(classify_one).collect()
                 }
             }
         };
