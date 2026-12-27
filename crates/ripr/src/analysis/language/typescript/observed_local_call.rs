@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 /// are left out. Anything else, such as `area(2, 3) + 1`, is `None`. So is any
 /// local of a test that waits through a matcher (`expect(p).resolves`): the
 /// local is then a promise, which `toBe` never equals. So is a call that reads
-/// a name the test binds twice or assigns to.
+/// a name the test binds twice or writes to after it.
 pub(super) fn observed_local_call(
     test: &TypeScriptTest,
     assertion: &TypeScriptAssertion,
@@ -44,7 +44,8 @@ pub(super) fn observed_local_call(
     {
         return None;
     }
-    let initializer = observed_local_initializer(test, assertion)?.text;
+    let local = observed_local_initializer(test, assertion)?;
+    let initializer = local.text;
     // `parse_expression` rejects a top-level `await`.
     let wrapped = format!("async () => ({initializer}\n)");
     let mut names = aliases.to_vec();
@@ -81,7 +82,7 @@ pub(super) fn observed_local_call(
         Some((format!("{wait}{callee}({arguments})"), read.0))
     })
     .ok()??;
-    (!any_may_change(test, names)).then_some(call)
+    (!any_may_change(test, names, local.name_start)).then_some(call)
 }
 
 #[derive(Default)]
@@ -93,34 +94,68 @@ impl<'a> Visit<'a> for ReadNames {
     }
 }
 
-/// Whether the test binds one of `names` more than once or assigns to it, so
-/// that a call copied to the assertion may read another value there.
-fn any_may_change(test: &TypeScriptTest, names: HashSet<String>) -> bool {
-    struct Bindings {
+/// Whether the test binds one of `names` more than once, or writes to it or to
+/// a member of it after `call_at`, so that a call copied to the assertion may
+/// read another value there. A write in a function may run at any time.
+fn any_may_change(test: &TypeScriptTest, names: HashSet<String>, call_at: usize) -> bool {
+    struct Writes {
         names: HashSet<String>,
+        call_at: usize,
+        /// How many functions around the node do not hold the call.
+        elsewhere: usize,
         seen: HashSet<String>,
         may_change: bool,
     }
-    impl<'a> Visit<'a> for Bindings {
+    impl Writes {
+        fn holds_the_call(&self, span: Span) -> bool {
+            (span.start as usize..span.end as usize).contains(&self.call_at)
+        }
+
+        fn write(&mut self, name: &str, at: u32) {
+            self.may_change |=
+                self.names.contains(name) && (self.elsewhere > 0 || at as usize > self.call_at);
+        }
+    }
+    impl<'a> Visit<'a> for Writes {
         fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
             if self.names.contains(id.name.as_str()) {
                 self.may_change |= !self.seen.insert(id.name.to_string());
             }
         }
 
-        // `h = 4`, `h++`, `[h] = [4]` and `for (h of rows)`.
+        fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+            let elsewhere = usize::from(!self.holds_the_call(function.span));
+            self.elsewhere += elsewhere;
+            walk::walk_function(self, function, flags);
+            self.elsewhere -= elsewhere;
+        }
+
+        fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+            let elsewhere = usize::from(!self.holds_the_call(arrow.span));
+            self.elsewhere += elsewhere;
+            walk::walk_arrow_function_expression(self, arrow);
+            self.elsewhere -= elsewhere;
+        }
+
+        // `h = 4`, `h! = 4`, `row.h++`, `[h] = [4]` and `for (h of rows)`.
         fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
-            let name = match target {
-                SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => Some(id.name.as_str()),
-                // `h! = 4`; a member (`row.h = 4`) is another value.
-                _ => target
-                    .get_expression()
-                    .and_then(|typed| match typed.get_inner_expression() {
-                        Expression::Identifier(id) => Some(id.name.as_str()),
-                        _ => None,
-                    }),
-            };
-            self.may_change |= name.is_some_and(|name| self.names.contains(name));
+            let at = target.span().start;
+            if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = target {
+                self.write(id.name.as_str(), at);
+            } else {
+                let mut object = match target.as_member_expression() {
+                    Some(member) => Some(member.object()),
+                    None => target.get_expression(),
+                };
+                while let Some(expression) = object.map(Expression::get_inner_expression) {
+                    if let Expression::Identifier(id) = expression {
+                        self.write(id.name.as_str(), at);
+                    }
+                    object = expression
+                        .as_member_expression()
+                        .map(|member| member.object());
+                }
+            }
             walk::walk_simple_assignment_target(self, target);
         }
 
@@ -129,7 +164,7 @@ fn any_may_change(test: &TypeScriptTest, names: HashSet<String>) -> bool {
             &mut self,
             target: &AssignmentTargetPropertyIdentifier<'a>,
         ) {
-            self.may_change |= self.names.contains(target.binding.name.as_str());
+            self.write(target.binding.name.as_str(), target.span.start);
             walk::walk_assignment_target_property_identifier(self, target);
         }
     }
@@ -138,13 +173,15 @@ fn any_may_change(test: &TypeScriptTest, names: HashSet<String>) -> bool {
     }
     parse_on_worker(&test.file, &test.body_text, move |file, body, allocator| {
         let parsed = Parser::new(allocator, body, source_type_for(file)).parse();
-        let mut bindings = Bindings {
+        let mut writes = Writes {
             names,
+            call_at,
+            elsewhere: 0,
             seen: HashSet::new(),
             may_change: false,
         };
-        bindings.visit_program(&parsed.program);
-        parsed.panicked || bindings.may_change
+        writes.visit_program(&parsed.program);
+        parsed.panicked || writes.may_change
     })
     .unwrap_or(true)
 }

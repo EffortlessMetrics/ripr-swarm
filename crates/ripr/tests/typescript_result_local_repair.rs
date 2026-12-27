@@ -331,19 +331,29 @@ fn the_repair_fits_the_test_it_targets() -> Result<(), String> {
     ] {
         assert_eq!(area(test)?, None, "{test}");
     }
-    assert_eq!(
-        area(
-            "it('a', () => { let x = 3; const r = area(2, x); const o: any = { y: x }; o.x = 9; expect(r).toBe(1); });"
-        )?,
-        Some("expect(area(10, x)).toBe(expected)".to_string())
-    );
+    for test in [
+        "it('a', () => { const o = { h: 3 }; const r = area(2, o.h); o.h = 4; expect(r).toBe(1); });",
+        "it('a', () => { let x = 3; const f = () => { x = 4; }; const r = area(2, x); f(); expect(r).toBe(1); });",
+    ] {
+        assert_eq!(area(test)?, None, "{test}");
+    }
+    for test in [
+        "it('a', () => { let x = 3; const r = area(2, x); const o: any = { y: x }; o.x = 9; expect(r).toBe(1); });",
+        "it('a', () => { let x: number; x = 3; const r = area(2, x); expect(r).toBe(1); });",
+    ] {
+        assert_eq!(
+            area(test)?,
+            Some("expect(area(10, x)).toBe(expected)".to_string()),
+            "{test}"
+        );
+    }
     Ok(())
 }
 
-/// A comma that separates no arguments would put the boundary value in the
-/// wrong place, as in `area(/a, 10, 2)`.
+/// A split at such a comma would put the boundary value in the wrong place, as
+/// in `area(/a, 10, 2)`.
 #[test]
-fn a_comma_inside_an_argument_does_not_move_the_boundary() -> Result<(), String> {
+fn a_comma_inside_an_argument_separates_nothing() -> Result<(), String> {
     let shape = |arguments: &str, local: bool| {
         let check = if local {
             format!("const r = area({arguments}); expect(r).toBe(1);")
@@ -358,36 +368,37 @@ fn a_comma_inside_an_argument_does_not_move_the_boundary() -> Result<(), String>
         )
     };
     for local in [true, false] {
-        for first in ["/a,b/", "m as Map<A, B>", "new Map<A, B>()", "`${`p,q`}`"] {
-            assert_eq!(
-                shape(&format!("{first}, 2"), local)?,
-                None,
-                "{first} {local}"
-            );
-        }
-        assert_eq!(shape("1, 2, /a,b/", local)?, None, "{local}");
         for first in [
+            "/a,b/",
+            "/[(,]/",
+            "typeof /a,b/",
+            "m as Map<A, B>",
+            "new Map<A, B>()",
+            "`${`p,q`}`",
+            "`${f({}) + `p,q`}`",
             "'a/b,<c'",
             "{ url: '/a,b' }",
-            "`p,q`",
             "`/users/${id}`",
             "30 / 3",
             "1 < 2",
-            "/ab/",
-            "new Set<A>()",
-            "(n) => n / 3",
         ] {
             assert_eq!(
-                shape(&format!("{first}, 2"), local)?,
-                Some(format!("expect(area({first}, 10)).toBe(expected)")),
+                shape(&format!("{first}, 2, 3 > 1"), local)?,
+                Some(format!("expect(area({first}, 10, 3 > 1)).toBe(expected)")),
                 "{first} {local}"
             );
         }
-        assert_eq!(
-            shape("1, 2, new Map<A, B>()", local)?,
-            Some("expect(area(1, 10, new Map<A, B>())).toBe(expected)".to_string()),
-            "{local}"
-        );
+        for (arguments, wanted) in [
+            ("1, 2, /a,b/", "1, 10, /a,b/"),
+            ("1, x as Extract<number, 3>", "1, 10"),
+            ("1, new Map<A, B>().size", "1, 10"),
+        ] {
+            assert_eq!(
+                shape(arguments, local)?,
+                Some(format!("expect(area({wanted})).toBe(expected)")),
+                "{arguments} {local}"
+            );
+        }
     }
     Ok(())
 }

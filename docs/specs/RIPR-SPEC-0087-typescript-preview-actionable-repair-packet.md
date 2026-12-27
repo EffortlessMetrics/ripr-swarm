@@ -269,18 +269,16 @@ that ineligibility and remains the sole packet-readiness authority.
   one the shape would repeat, so `!ser("c")`, `ser("c") === false`, `ser("c")!`
   and `ser("c") as T` are judged by `ser("c")`. Not decided: `undefined`, which a
   default may replace, an argument that is left out, any other spelling of a
-  value (`NaN`, `1.0`, a template, `[1]`), an argument behind one that is no plain literal and holds
-  `/`, `<` or a backtick (its commas may hide the position), a call with type
+  value (`NaN`, `1.0`, a template, `[1]`), a call with type
   arguments, and an edit of the operator.
   A plain-identifier boundary (`amount == threshold`, #4759) is judged only
   through `typescript_boundary_parameters` evidence naming both sides: the
   observed integer-literal arguments at those positions decide hit or miss,
   and a missed equality boundary is derived by giving the receiver the
   boundary's argument (`discount(50, 100)` becomes `discount(100, 100)`).
-  No call is derived from one with a spread or an escape. A comma that may
-  separate no arguments, in a regular expression, a comment, a template inside a
-  template or type arguments before the boundary's argument (`area(/a,b/, 2)`),
-  fails the packet closed.
+  The TypeScript parser says where each argument of the observed call starts and
+  ends (`area(/a,b/, 2)` has two). No call is derived from one with a spread or
+  an escape.
   Without that evidence, or without literal arguments at both positions, the
   packet fails closed with the boundary placeholder.
   A dotted member-path boundary (`pricingConfig.discountThreshold`,
@@ -310,7 +308,8 @@ that ineligibility and remains the sole packet-readiness authority.
   literals and no `await`; `expect(r)` itself is never asked of another test.
   Otherwise the packet fails closed with the boundary placeholder. So
   it does where the local holds anything but one whole owner call, where the test
-  binds a name of that call twice or assigns to it, and where the
+  binds a name of that call twice or writes to it (or to a member of it) after the
+  call, and where the
   test waits through `.resolves` or `.rejects`.
 
 - **G-H. Refused strong effect observer (#7514).** For `SideEffect` and

@@ -26,6 +26,41 @@ pub(crate) fn nested_owner_call(
         .map(|expression| parsed_nested_owner_callee(&expression, &identity))
 }
 
+/// The text of each argument when `observed` is one whole call, `Some(None)`
+/// when it is another expression, and `None` when it does not parse. A comma in
+/// a regular expression, a template or type arguments separates nothing.
+pub(crate) fn whole_call_arguments(observed: &str) -> Option<Option<Vec<String>>> {
+    use oxc_ast::ast::Expression;
+    use oxc_span::GetSpan;
+
+    // `parse_expression` rejects a top-level `await`.
+    let wrapped = format!("async () => ({observed}\n)");
+    [SourceType::ts(), SourceType::tsx()]
+        .into_iter()
+        .find_map(|source_type| {
+            let allocator = Allocator::default();
+            let parsed = Parser::new(&allocator, &wrapped, source_type)
+                .parse_expression()
+                .ok()?;
+            let Expression::ArrowFunctionExpression(arrow) = &parsed else {
+                return None;
+            };
+            if parsed.span().end as usize != wrapped.len() {
+                return None;
+            }
+            let call = match arrow.get_expression()?.without_parentheses() {
+                Expression::CallExpression(call) if !call.optional => call,
+                _ => return Some(None),
+            };
+            Some(Some(
+                call.arguments
+                    .iter()
+                    .map(|argument| argument.span().source_text(&wrapped).to_string())
+                    .collect(),
+            ))
+        })
+}
+
 fn parsed_nested_owner_callee(
     observed: &oxc_ast::ast::Expression<'_>,
     identity: &NestedOwnerIdentity<'_>,

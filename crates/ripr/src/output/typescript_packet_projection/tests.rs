@@ -2340,7 +2340,9 @@ fn an_argument_that_misses_a_keyword_boundary_gets_no_complete_packet() -> Resul
         ("login()", "null", fact(0, "null"), false),
         ("login(...['a'])", "null", fact(0, "null"), false),
         ("login(...names, 'a')", "null", fact(1, "null"), false),
-        // A comma inside an earlier argument moves the positions.
+        // A comma inside an earlier argument moves no position.
+        ("login(/a,b/, 'tag', 'c')", "null", fact(2, "null"), true),
+        ("login(/a,b/, 'z', 'c')", "null", fact(1, "null"), false),
         ("login(/a,b/, 'tag', 'z')", "null", fact(2, "null"), false),
         (
             "login(m as Map<A, B>, 'a', 'z')",

@@ -751,18 +751,6 @@ pub(crate) fn typescript_target_assertion_shape_with_boundary_facts(
             value: fact.value,
         };
     }
-    // The observed call may miss the boundary, and no call can be derived.
-    if matches!(reach, BoundaryReach::Undecided)
-        && let Some(fact) = boundary_input
-        && hides_a_comma(&call, fact.index)
-    {
-        return TargetAssertionShape::UnboundOperand {
-            shape: placeholder_shape(),
-            observed_call: observed.to_string(),
-            discriminator: discriminator.to_string(),
-            operand: fact.parameter.clone(),
-        };
-    }
     match reach {
         BoundaryReach::Hits | BoundaryReach::Undecided => observed_shape,
         BoundaryReach::Misses => TargetAssertionShape::Unreachable {
@@ -831,7 +819,14 @@ struct StaticCall {
 fn parse_static_call_expression(expr: &str) -> Option<StaticCall> {
     let expr = expr.trim();
     let open = expr.find('(')?;
-    // Quote- and escape-aware scan for the first `(`'s matching close; the
+    #[cfg(feature = "lang-typescript")]
+    if let Some(arguments) = crate::analysis::language::whole_call_arguments(expr) {
+        return Some(StaticCall {
+            callee: static_callee(&expr[..open])?,
+            args: arguments?,
+        });
+    }
+    // Without the parser, or for text that it does not read. Quote- and escape-aware scan for the first `(`'s matching close; the
     // expression only counts as one static call when that close is the final
     // character (rejects compounds like `login('a') + login('b')` and
     // `login('ab')('c')`).
@@ -867,25 +862,25 @@ fn parse_static_call_expression(expr: &str) -> Option<StaticCall> {
     if close != expr.len() - 1 {
         return None;
     }
-    let callee = expr[..open].trim();
-    let mut callee_chars = callee.chars();
-    let first_ok = callee_chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '$');
-    if !first_ok || !callee_chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '$'))
-    {
-        return None;
-    }
+    let callee = static_callee(&expr[..open])?;
     let inner = &expr[open + 1..close];
     let args = if inner.trim().is_empty() {
         Vec::new()
     } else {
         split_top_level_args(inner)
     };
-    Some(StaticCall {
-        callee: callee.to_string(),
-        args,
-    })
+    Some(StaticCall { callee, args })
+}
+
+/// `name` or `object.name`.
+fn static_callee(text: &str) -> Option<String> {
+    let callee = text.trim();
+    let mut chars = callee.chars();
+    let first_ok = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '$');
+    (first_ok && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '$')))
+        .then(|| callee.to_string())
 }
 
 /// The first argument of a non-owner call that is itself one direct owner
@@ -1364,14 +1359,6 @@ fn argument_equals_none(call: &StaticCall, index: usize, values: [&str; 2]) -> b
     {
         return false;
     }
-    // A comma in a regular expression (`/a,b/`), in type arguments
-    // (`x as Map<a, b>`) or in a nested template splits one argument in two,
-    // so behind such text the position is unknown.
-    if call.args.iter().take(index).any(|argument| {
-        argument.contains(['/', '<', '`']) && parse_static_literal(argument.trim()).is_none()
-    }) {
-        return false;
-    }
     let Some(argument) = call.args.get(index).map(|argument| argument.trim()) else {
         return false;
     };
@@ -1469,10 +1456,7 @@ fn derived_boundary_call(
         }
         StaticBoundary::Str(_) | StaticBoundary::Parameter(_) => false,
     };
-    if !operand_matches
-        || fact.index >= call.args.len()
-        || !call_positions_are_stable(call, fact.index)
-    {
+    if !operand_matches || fact.index >= call.args.len() || !call_positions_are_stable(call) {
         return None;
     }
     let args: Vec<String> = call
@@ -1490,68 +1474,14 @@ fn derived_boundary_call(
     Some(format!("{}({})", call.callee, args.join(", ")))
 }
 
-/// Whether the argument at `index` is the one the call passes there. A spread
-/// argument shifts every later position; refuse to bind. An escape anywhere in
-/// the arguments, or a comma that separates none, makes the split uncertain, and
-/// a rebuilt call copies the other arguments verbatim, so refuse that too.
-fn call_positions_are_stable(call: &StaticCall, index: usize) -> bool {
-    !hides_a_comma(call, index)
-        && !call
-            .args
-            .iter()
-            .any(|argument| argument.trim_start().starts_with("...") || argument.contains('\\'))
-}
-
-/// Whether [`split_top_level_args`] may have split one argument of `call` in
-/// two: at a comma in a regular expression or a comment (`/a,b/`), in a template
-/// inside a template, or, before `index`, in type arguments (`m as Map<A, B>`).
-/// Each needs the character that ends it in a later piece.
-fn hides_a_comma(call: &StaticCall, index: usize) -> bool {
-    call.args.iter().enumerate().any(|(at, argument)| {
-        let later = |end: char| {
-            call.args[at + 1..]
-                .iter()
-                .any(|piece| piece.replace("=>", "").contains(end))
-        };
-        let opened = opened_text(argument);
-        opened.contains(&'/') && later('/')
-            || opened.contains(&'`') && later('`')
-            || at < index && opened.contains(&'<') && later('>')
-    })
-}
-
-/// What `argument` opens outside of its plain quotes, of `/` where no division
-/// can stand, `<`, and a backtick inside the code of a template.
-fn opened_text(argument: &str) -> Vec<char> {
-    let mut opened = Vec::new();
-    let mut quote = None;
-    let mut in_code = false;
-    let mut before = ' ';
-    let mut chars = argument.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match quote {
-            Some('`') if before == '$' && ch == '{' => in_code = true,
-            Some('`') if in_code && ch == '}' => in_code = false,
-            Some('`') if in_code && ch == '`' => opened.push('`'),
-            Some(open) if ch == open => quote = None,
-            Some(_) => {}
-            None => match ch {
-                '/' if matches!(chars.peek(), Some('/' | '*'))
-                    || !(before.is_alphanumeric()
-                        || matches!(before, '_' | '$' | ')' | ']' | '\'' | '"' | '`')) =>
-                {
-                    opened.push('/');
-                }
-                '<' => opened.push('<'),
-                '\'' | '"' | '`' => quote = Some(ch),
-                _ => {}
-            },
-        }
-        if quote.is_some() || !ch.is_whitespace() {
-            before = ch;
-        }
-    }
-    opened
+/// A spread argument shifts every later position; refuse to bind. An escape
+/// anywhere in the arguments makes the split uncertain, and a rebuilt call
+/// copies the other arguments verbatim, so refuse that too.
+fn call_positions_are_stable(call: &StaticCall) -> bool {
+    !call
+        .args
+        .iter()
+        .any(|argument| argument.trim_start().starts_with("...") || argument.contains('\\'))
 }
 
 /// The receiver's argument position and the integer-literal arguments bound
@@ -1566,13 +1496,10 @@ fn parameter_argument_values(
     let StaticBoundary::Parameter(boundary) = &comparison.boundary else {
         return None;
     };
-    if comparison.receiver_is_length {
+    if comparison.receiver_is_length || !call_positions_are_stable(call) {
         return None;
     }
     let (receiver_index, boundary_index) = fact?.positions_for(&comparison.receiver, boundary)?;
-    if !call_positions_are_stable(call, receiver_index.max(boundary_index)) {
-        return None;
-    }
     let receiver = parse_integer_literal(call.args.get(receiver_index)?.trim())?;
     let boundary = parse_integer_literal(call.args.get(boundary_index)?.trim())?;
     Some((receiver_index, receiver, boundary))

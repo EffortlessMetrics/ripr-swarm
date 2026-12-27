@@ -253,22 +253,23 @@ fn code_of(expression: &str) -> String {
 /// the `10` of `area(10)` may belong to another parameter than `qty` in
 /// `qty == 10`.
 fn meets_missing_check(facts: &BoundaryFacts<'_>, call: &str) -> bool {
-    let Some(call) = parse_static_call_expression(call) else {
+    let Some(call) =
+        parse_static_call_expression(call).filter(|call| call_positions_are_stable(call))
+    else {
         return false;
     };
     if let Some((index, values)) = typescript_boundary_keyword_fact(facts.finding) {
-        return call_positions_are_stable(&call, index)
-            && call.args.get(index).is_some_and(|argument| {
-                let argument = argument.trim();
-                let literal = parse_static_literal(argument);
-                values.iter().any(|value| {
-                    argument == *value
-                        || literal
-                            .as_ref()
-                            .zip(parse_static_literal(value))
-                            .is_some_and(|(literal, value)| literal.runs_as(&value))
-                })
-            });
+        return call.args.get(index).is_some_and(|argument| {
+            let argument = argument.trim();
+            let literal = parse_static_literal(argument);
+            values.iter().any(|value| {
+                argument == *value
+                    || literal
+                        .as_ref()
+                        .zip(parse_static_literal(value))
+                        .is_some_and(|(literal, value)| literal.runs_as(&value))
+            })
+        });
     }
     let Some(comparison) = parse_static_comparison(facts.discriminator, facts.parameters) else {
         return false;
@@ -283,7 +284,6 @@ fn meets_missing_check(facts: &BoundaryFacts<'_>, call: &str) -> bool {
         !comparison.receiver_is_length
             && comparison.op == StaticComparisonOp::Equal
             && comparison.receiver == fact.parameter
-            && call_positions_are_stable(&call, fact.index)
             && call
                 .args
                 .get(fact.index)
