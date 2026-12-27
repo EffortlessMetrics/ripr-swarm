@@ -937,7 +937,7 @@ pub(super) const NON_CAPTURING_FIXTURES: [&str; 6] = [
 /// Whether `test` may put its own function in place of `print`: it names
 /// `demo.print` or `"builtins.print"` without calling it, or hands the name
 /// `"print"` to something that sets an attribute or an item.
-fn replaces_print(test: &PythonTest) -> bool {
+pub(super) fn replaces_print(test: &PythonTest) -> bool {
     let texts = || {
         std::iter::once(&test.body_text)
             .chain(&test.decorators)

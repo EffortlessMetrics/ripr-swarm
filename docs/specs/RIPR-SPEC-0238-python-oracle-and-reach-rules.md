@@ -1569,7 +1569,11 @@ code around the test. A `print(...)` that runs on every call of an owner that
 makes no other call keeps no credit through such an unknown name alone:
 something has to show a capture. That is a capture spelled in the test or a
 same-file helper, an unknown name from a test helper, `conftest.py` or test
-file that spells one, or an unknown `with` object the test checks. A free-function owner's identity, delta-token and
+file that spells one, or a `with` object the test checks whose maker ripr
+cannot find in the workspace; a maker it can find is judged by the output words
+of its file and of the test helpers that file imports. A `capsys` or `capfd` the
+test never reads (`capsys.readouterr()` as a statement of its own) shows none.
+A free-function owner's identity, delta-token and
 effect-channel credit need module identity. An empty owner or changed-sink token
 set does not itself establish observation. All owners, including `<module>` and
 one-letter free functions, require an assertion that satisfies a credit branch

@@ -105,7 +105,8 @@ pub(super) fn no_test_reads_output(
         if !runs_owner {
             return true;
         }
-        if reads_by_name && (strict || names_owner || spells_capture(test)) {
+        let captures_by_name = strict || names_owner || spells_capture(test);
+        if reads_by_name && captures_by_name && (strict || !drops_capture(test)) {
             return names_owner;
         }
         let definitions = definitions.get_or_insert_with(|| Definitions::of(source));
@@ -221,8 +222,16 @@ pub(super) fn mark_output_reads(
     // The changed modules one file names, read once per file.
     let mut named_by_file: HashMap<&Path, HashSet<&str>> = HashMap::new();
     type Reads = (Arc<Vec<PathBuf>>, Arc<Vec<PathBuf>>);
+    let mut quiet_by_file: HashMap<PathBuf, Arc<Vec<String>>> = HashMap::new();
     let mut by_test_file: HashMap<PathBuf, Reads> = HashMap::new();
     for test in tests {
+        // Only a `with` object asks for these names.
+        if test.body_text.contains("with ") {
+            let quiet = quiet_by_file
+                .entry(test.file.clone())
+                .or_insert_with(|| Arc::new(quiet_imports(test, sources, &by_word)));
+            test.constant_rebinding.quiet_imports = Arc::clone(quiet);
+        }
         let (reads, helpers) = by_test_file.entry(test.file.clone()).or_insert_with(|| {
             let Some((file, source)) = sources.get_key_value(&test.file) else {
                 return Reads::default();
@@ -304,6 +313,70 @@ pub(super) fn mark_output_reads(
     }
 }
 
+/// The names `test`'s file imports from a workspace file that defines them and
+/// captures no output, itself or through the test helpers it imports. Every
+/// file the import may mean has to agree.
+fn quiet_imports(
+    test: &PythonTest,
+    sources: &HashMap<PathBuf, String>,
+    by_word: &HashMap<&str, Vec<&Path>>,
+) -> Vec<String> {
+    let named = |module: &str| {
+        by_word
+            .get(module.rsplit('.').next().unwrap_or_default())
+            .map_or(&[][..], Vec::as_slice)
+    };
+    let is_quiet = |file: &Path| {
+        let beside = file.parent();
+        let mut seen = HashSet::from([file]);
+        let mut open = vec![file];
+        while let Some(file) = open.pop() {
+            let Some(source) = sources.get(file) else {
+                return false;
+            };
+            if captures_output(source) {
+                return false;
+            }
+            for word in imported_words(source) {
+                for other in by_word.get(word).into_iter().flatten() {
+                    if (super::is_test_file(other) || other.parent() == beside)
+                        && seen.insert(other)
+                    {
+                        open.push(other);
+                    }
+                }
+            }
+        }
+        true
+    };
+    let defines = |file: &Path, name: &str| {
+        sources.get(file).is_some_and(|source| {
+            source.lines().any(|line| {
+                ["def ", "async def ", "class "].iter().any(|keyword| {
+                    line.strip_prefix(keyword)
+                        .is_some_and(|rest| words(rest).next() == Some(name))
+                })
+            })
+        })
+    };
+    test.imports
+        .iter()
+        .filter(|import| {
+            let mut files: Vec<&Path> = named(&import.source_module)
+                .iter()
+                .copied()
+                .filter(|file| defines(file, &import.imported))
+                .collect();
+            if files.is_empty() {
+                // `import tests.helpers` or `from tests import helpers`.
+                files.extend(named(&import.imported));
+            }
+            !files.is_empty() && files.into_iter().all(is_quiet)
+        })
+        .filter_map(|import| import.alias.split('.').next().map(ToString::to_string))
+        .collect()
+}
+
 fn words(text: &str) -> impl Iterator<Item = &str> {
     text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
         .filter(|word| !word.is_empty())
@@ -361,6 +434,59 @@ fn is_owner_module(import: &PythonImport, owner: &PythonOwner, test: &PythonTest
     owner_import_modules_for(owner, &test.file).contains(&module)
 }
 
+/// The pytest fixtures that hand captured output to the test asking for them.
+const CAPTURE_FIXTURES: [&str; 4] = ["capsys", "capsysbinary", "capfd", "capfdbinary"];
+
+/// Whether the test captures output only through a pytest fixture and never
+/// looks at what it caught: `capsys` stays unused, or a plain
+/// `capsys.readouterr()` drops the text.
+fn drops_capture(test: &PythonTest) -> bool {
+    let asked: Vec<&str> = test
+        .fixtures
+        .iter()
+        .map(String::as_str)
+        .filter(|fixture| CAPTURE_FIXTURES.contains(fixture))
+        .collect();
+    if asked.is_empty()
+        || super::effect_alignment::replaces_print(test)
+        || test.doctest_example
+        || test
+            .replacing_helpers
+            .iter()
+            .any(|text| captures_output(text))
+        || test.decorators.iter().any(|name| captures_output(name))
+    {
+        return false;
+    }
+    let mut code = super::sink_alignment::blank_quoted_strings(&test.body_text);
+    for word in CAPTURE_FIXTURES.iter().rev().chain(&["readouterr"]) {
+        code = code.replace(word, "");
+    }
+    if captures_output(&code) {
+        return false;
+    }
+    let Some((_, body)) = parse_test_function_scope(&test.body_text) else {
+        return false;
+    };
+    let mut dropped: Vec<TextRange> = Vec::new();
+    visit_statements(&body, &mut |statement| {
+        if let Stmt::Expr(statement) = statement
+            && let Expr::Call(call) = statement.value.as_ref()
+            && let Expr::Attribute(method) = call.func.as_ref()
+            && method.attr.as_str() == "readouterr"
+        {
+            dropped.push(method.value.range());
+        }
+    });
+    let mut read = false;
+    visit_exprs_in_statements(&body, &mut |expr| {
+        if let Expr::Name(name) = expr {
+            read |= asked.contains(&name.id.as_str()) && !dropped.contains(&name.range());
+        }
+    });
+    !read
+}
+
 /// What a body names that may capture output.
 struct Unknown {
     names: Vec<String>,
@@ -416,9 +542,11 @@ impl Reader<'_> {
     fn shows_capture(&self) -> bool {
         let test = self.test;
         let texts = || std::iter::once(&test.body_text).chain(&test.replacing_helpers);
-        texts().any(|text| captures_output(text))
+        let drops = drops_capture(test);
+        !drops && texts().any(|text| captures_output(text))
             || test.fixtures.iter().any(|fixture| {
                 !NON_CAPTURING_FIXTURES.contains(&fixture.as_str())
+                    && !(drops && CAPTURE_FIXTURES.contains(&fixture.as_str()))
                     && !test.takes_parametrize_value(fixture)
                     && (self.helper_captures("conftest") || self.comes_from_a_capture(fixture))
             })
@@ -429,10 +557,30 @@ impl Reader<'_> {
             || texts().any(|text| {
                 parse_test_function_scope(text).is_some_and(|(arguments, body)| {
                     let names = self.unknown_names(arguments, &body).names;
-                    names.iter().any(|name| self.comes_from_a_capture(name))
-                        || reads_unknown_context(&body, &names, &self.owner.name)
+                    if names.iter().any(|name| self.comes_from_a_capture(name)) {
+                        return true;
+                    }
+                    let unread: Vec<String> = names
+                        .into_iter()
+                        .filter(|name| !self.file_is_read(name))
+                        .collect();
+                    reads_unknown_context(&body, &unread, &self.owner.name)
                 })
             })
+    }
+
+    /// Whether the workspace file that defines an unknown name is read, so
+    /// that its own words say whether it captures output
+    /// ([`Self::comes_from_a_capture`]).
+    fn file_is_read(&self, name: &str) -> bool {
+        let rebinding = &self.test.constant_rebinding;
+        rebinding.quiet_imports.iter().any(|quiet| quiet == name)
+            || self
+                .test
+                .module_classes
+                .iter()
+                .any(|class| class.name == name)
+                && rebinding.capturing_helpers.is_empty()
     }
 
     /// Whether the file that gives the test an unknown name captures output:
@@ -632,7 +780,8 @@ impl Reader<'_> {
 /// Whether the body checks an object of a `with` statement whose maker is one
 /// of the `unknown` names (`with Tape() as tape:` and `tape.text == ...`), or
 /// a local (`with tape:`). An object only handed to the owner's own call is an
-/// input, not a capture.
+/// input, not a capture. A maker whose own file is read and captures nothing
+/// (`with conn() as c:`) is not among the `unknown` names.
 fn reads_unknown_context(body: &[Stmt], unknown: &[String], owner: &str) -> bool {
     let mut objects: HashSet<String> = HashSet::new();
     visit_statements(body, &mut |statement| {

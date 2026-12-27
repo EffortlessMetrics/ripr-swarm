@@ -126,7 +126,7 @@ fn a_call_that_is_not_quiet_reaches_every_caller() {
         .map(|i| format!("def g{i}(n):\n    return g{}(n)\n\n\n", i + 1))
         .collect();
     let source = format!(
-        "{chain}def g2000(n):\n    return foreign(n)\n\n\ndef a(n):\n    return b(n)\n\n\ndef b(n):\n    return a(n) + g7(n)\n\n\nclass C(D):\n    pass\n\n\nclass D:\n    def m(self):\n        return b(1)\n\n\ndef even(n):\n    return n == 0 or odd(n - 1)\n\n\ndef odd(n):\n    return n != 0 and even(n - 1)\n\n\ndef twice(n):\n    return n\n\n\ndef twice(n):\n    return g1(n)\n"
+        "{chain}def g2000(n):\n    return foreign(n)\n\n\ndef a(n):\n    return b(n)\n\n\ndef b(n):\n    return a(n) + g7(n)\n\n\nclass Outer(Deep):\n    pass\n\n\nclass Deep:\n    def m(self):\n        return b(1)\n\n\ndef even(n):\n    return n == 0 or odd(n - 1)\n\n\ndef odd(n):\n    return n != 0 and even(n - 1)\n\n\ndef twice(n):\n    return n\n\n\ndef twice(n):\n    return g1(n)\n"
     );
     let mut quiet: Vec<String> = Definitions::of(&source).quiet.into_iter().collect();
     quiet.sort();

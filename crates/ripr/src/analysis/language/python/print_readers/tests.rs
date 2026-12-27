@@ -118,7 +118,10 @@ fn a_test_that_may_capture_output_is_a_reader() -> Result<(), String> {
 
 #[test]
 fn an_unknown_name_alone_does_not_read_a_print_that_always_runs() -> Result<(), String> {
-    let value = ("tests/helpers.py", "def value():\n    return [1]\n");
+    let value = (
+        "tests/helpers.py",
+        "import contextlib\n\n\ndef value():\n    return [1]\n\n\nclass Conn:\n    def one(self):\n        return 1\n\n\n@contextlib.contextmanager\ndef conn():\n    yield Conn()\n",
+    );
     for (case, source) in [
         (
             "an input from a helper file",
@@ -141,6 +144,26 @@ fn an_unknown_name_alone_does_not_read_a_print_that_always_runs() -> Result<(), 
             "import pytest\nfrom app.tool import main\n\n\n@pytest.fixture\ndef names():\n    return [1]\n\n\ndef test_a(names):\n    assert main(names) == 1\n",
         ),
         (
+            "a checked context of a helper file that captures nothing",
+            "from app.tool import check\nfrom tests.helpers import conn\n\n\ndef test_a():\n    with conn() as db:\n        assert check([db.one()]) == 1\n        assert db.one() == 1\n",
+        ),
+        (
+            "the same through the module",
+            "from app.tool import check\nfrom tests import helpers\n\n\ndef test_a():\n    with helpers.conn() as db:\n        assert check([db.one()]) == 1\n        assert db.one() == 1\n",
+        ),
+        (
+            "a checked context of the test file",
+            "from app.tool import check\n\n\nclass Conn:\n    def __enter__(self):\n        return self\n\n    def __exit__(self, *rest):\n        pass\n\n    def one(self):\n        return 1\n\n\ndef test_a():\n    with Conn() as db:\n        assert check([db.one()]) == 1\n        assert db.one() == 1\n",
+        ),
+        (
+            "a second test that drops what capsys caught",
+            "from app.tool import check, main\n\n\ndef test_a():\n    assert check([1]) == 1\n\n\ndef test_b(capsys):\n    assert main([1]) == 1\n    capsys.readouterr()\n",
+        ),
+        (
+            "a second test that never uses capsys",
+            "from app.tool import check, main\n\n\ndef test_a():\n    assert check([1]) == 1\n\n\ndef test_b(capsys):\n    assert main([1]) == 1\n",
+        ),
+        (
             "an unknown context that only makes the input",
             "from app.tool import check\nfrom db import session\n\n\ndef test_a():\n    with session() as rows:\n        got = check(rows.all())\n    assert got == 1\n",
         ),
@@ -157,6 +180,10 @@ fn a_shown_capture_reads_a_print_that_always_runs() -> Result<(), String> {
         "tests/helpers.py",
         "import contextlib\nimport io\n\n\nclass Tape:\n    def start(self):\n        self.out = io.StringIO()\n        self.block = contextlib.redirect_stdout(self.out)\n        self.block.__enter__()\n",
     );
+    let again = (
+        "tests/again.py",
+        "import contextlib\n\nfrom tests.helpers import Tape\n\n\n@contextlib.contextmanager\ndef taped():\n    tape = Tape()\n    tape.start()\n    yield tape\n",
+    );
     for (case, rest) in [
         (
             "an unknown context whose text is checked",
@@ -171,12 +198,24 @@ fn a_shown_capture_reads_a_print_that_always_runs() -> Result<(), String> {
             "from tests.helpers import Tape\n\n\ndef test_b():\n    tape = Tape()\n    tape.start()\n    check([1])\n    assert tape.stop() == \"hello\\n\"\n",
         ),
         (
+            "a context of a file that imports the capture",
+            "from tests.again import taped\n\n\ndef test_b():\n    with taped() as tape:\n        check([1])\n    assert tape.text == \"hello\\n\"\n",
+        ),
+        (
+            "capsys text kept in a local",
+            "def test_b(capsys):\n    from app.tool import main\n    main([1])\n    said = capsys.readouterr()\n    assert said.out == \"hello\\n\"\n",
+        ),
+        (
+            "capsys handed on",
+            "def test_b(capsys):\n    from app.tool import main\n    main([1])\n    expect(capsys, \"hello\\n\")\n",
+        ),
+        (
             "an object of the test file that captures",
             "import io\nimport sys\n\n\nclass Tape:\n    def start(self):\n        sys.stdout = self.out = io.StringIO()\n\n\ndef test_b():\n    tape = Tape()\n    tape.start()\n    check([1])\n    assert tape.stop() == \"hello\\n\"\n",
         ),
     ] {
         assert!(
-            !unread_when(&format!("{said}{rest}"), &[helper], false)?,
+            !unread_when(&format!("{said}{rest}"), &[helper, again], false)?,
             "{case}"
         );
     }
