@@ -839,21 +839,22 @@ fn parse_operand(text: &str, parameters: &[String]) -> Option<Operand> {
     })
 }
 
-/// [`parse_operand`], and one comparison in parentheses after any number of
-/// `!`: `!(x > 100)` is that comparison negated.
+/// [`parse_operand`], and one comparison in any number of parentheses, each
+/// after any number of `!`: `!(x > 100)` is that comparison negated.
 fn parse_grouped_operand(text: &str, parameters: &[String]) -> Option<Operand> {
-    if let Some(plain) = parse_operand(text, parameters) {
-        return Some(plain);
-    }
     let mut text = text.trim();
     let mut negations = 0;
-    while let Some(rest) = text.strip_prefix('!') {
-        negations += 1;
-        text = rest.trim_start();
+    loop {
+        if let Some(mut plain) = parse_operand(text, parameters) {
+            plain.negations += negations;
+            return Some(plain);
+        }
+        while let Some(rest) = text.strip_prefix('!') {
+            negations += 1;
+            text = rest.trim_start();
+        }
+        text = text.strip_prefix('(')?.strip_suffix(')')?.trim();
     }
-    let mut inner = parse_operand(text.strip_prefix('(')?.strip_suffix(')')?, parameters)?;
-    inner.negations += negations;
-    Some(inner)
 }
 
 fn parse_atom(text: &str, parameters: &[String]) -> Option<Atom> {

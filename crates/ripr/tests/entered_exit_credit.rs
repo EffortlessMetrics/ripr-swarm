@@ -224,6 +224,18 @@ pub fn own(x: i64, s: &str) -> String {
         "assert_eq!(own(100, false), false);",
         false,
     ),
+    row(
+        "grouped_twice",
+        GROUPED_TWICE,
+        "assert_eq!(own(100, true), true);",
+        true,
+    ),
+    row(
+        "grouped_twice_masked",
+        GROUPED_TWICE,
+        "assert_eq!(own(100, false), false);",
+        false,
+    ),
     // `(x) > 100` is not read as `x > 100`: the rest of the condition hides
     // the change from the boundary call.
     row(
@@ -248,6 +260,11 @@ pub fn own(x: i64, s: &str) -> String {
 
 const GROUPED: &str = "pub fn own(x: i64, flag: bool) -> bool {
     (x [[>|>=]] 100) && flag
+}
+";
+
+const GROUPED_TWICE: &str = "pub fn own(x: i64, flag: bool) -> bool {
+    ((x [[>|>=]] 100)) && flag
 }
 ";
 

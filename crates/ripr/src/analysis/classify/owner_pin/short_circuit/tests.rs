@@ -615,7 +615,12 @@ fn whitespace_inside_a_raw_string_with_an_inner_quote_is_content() {
 #[test]
 fn a_grouped_comparison_is_read_by_the_grouped_reader_alone() -> Result<(), String> {
     let run = |x: &str, flag: &str| [x, flag].map(|value| Some(value.to_string())).to_vec();
-    for (tail, at_100) in [("(x >= 100) && flag", true), ("!(x >= 100) && flag", false)] {
+    for (tail, at_100) in [
+        ("(x >= 100) && flag", true),
+        ("!(x >= 100) && flag", false),
+        ("((x >= 100)) && flag", true),
+        ("!(!(x >= 100)) && flag", true),
+    ] {
         let owner = format!("fn own(x: i64, flag: bool) -> bool {{\n    {tail}\n}}");
         assert_eq!(ShortCircuitTail::parse(&owner, tail), None, "{tail}");
         let chain = ShortCircuitTail::parse_grouped(&owner, tail).ok_or(tail)?;
@@ -629,7 +634,7 @@ fn a_grouped_comparison_is_read_by_the_grouped_reader_alone() -> Result<(), Stri
         );
     }
     for tail in [
-        "((x >= 100)) && flag",
+        "((x >= 100) && flag",
         "(x >= 100 && flag",
         "(f(x) > 1) && flag",
     ] {
