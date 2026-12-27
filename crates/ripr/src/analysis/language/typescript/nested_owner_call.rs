@@ -48,7 +48,11 @@ pub(crate) fn whole_call(observed: &str) -> Option<Option<(String, Vec<String>)>
             if parsed.span().end as usize != wrapped.len() {
                 return None;
             }
-            let call = match arrow.get_expression()?.without_parentheses() {
+            // Only the parentheses of `wrapped` are left out.
+            let Expression::ParenthesizedExpression(whole) = arrow.get_expression()? else {
+                return None;
+            };
+            let call = match &whole.expression {
                 Expression::CallExpression(call)
                     if !call.optional && call.type_arguments.is_none() =>
                 {
