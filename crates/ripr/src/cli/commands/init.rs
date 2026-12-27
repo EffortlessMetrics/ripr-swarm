@@ -195,7 +195,7 @@ fn detected_preview_language_warning(root: &Path, plan: &[InitTarget]) -> Option
             && matches!(target.action, InitAction::Create | InitAction::Overwrite)
     });
     if !writes_generated_config
-        || !crate::config::detect_python_project(root)
+        || !crate::config::init_detects_python(root)
         || crate::domain::LanguageId::Python.is_available()
     {
         return None;

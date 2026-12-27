@@ -177,7 +177,9 @@ The default `enabled` value is `["rust"]`. Preview adapters do not run
 when absent from explicit `enabled`. When no `enabled` list is configured
 (no `ripr.toml`, or a `ripr.toml` that tunes only other settings), a
 language-specific project detector may add a preview adapter for a recognized
-project root. Python project detection is the first such exception;
+project root. Python project detection is the first such exception; it also
+selects Python at a Python monorepo root, where no other language claims the
+root and the packages sit below it (RIPR-SPEC-0082, #20828);
 TypeScript project detection follows it, selecting the TypeScript adapter
 from a root project marker in `TYPESCRIPT_PROJECT_MARKERS`
 (`crates/ripr-contract/src/config/typescript.rs`), or from detectable
