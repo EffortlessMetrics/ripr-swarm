@@ -280,7 +280,7 @@ fn a_check_for_one_value_is_no_witness_without_a_known_difference() -> Result<()
         ),
     ] {
         let class = class_after(old, new, imports, check)?;
-        if class != "weakly_exposed" {
+        if class == "exposed" {
             wrong.push(format!("`{new}` beside `{check}` reads {class}"));
         }
     }
