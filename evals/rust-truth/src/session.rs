@@ -87,6 +87,8 @@ struct Change {
     lines: BTreeSet<(String, usize)>,
     /// Changed files of packages that were not selected.
     outside: BTreeSet<String>,
+    /// Shipped files that the change deletes. No version brings them back.
+    deleted: Vec<String>,
     sha256: String,
 }
 
@@ -356,7 +358,7 @@ impl<'a> Session<'a> {
 
     fn doctests(&self) -> Result<Finished, String> {
         proc::run(
-            &mut self.cargo_test(&["--doc"]),
+            &mut self.cargo_test(&["--doc", "--no-fail-fast"]),
             &self.scratch,
             self.options.build_limit,
         )
@@ -548,6 +550,13 @@ impl<'a> Session<'a> {
         let range = [base.as_str(), head.as_str(), "--", "*.rs"];
         let zero = self.git(&[&common[..], &["-U0"], &range[..]].concat())?;
         let full = self.git(&[&common[..], &range[..]].concat())?;
+        let gone = ["--name-only", "--diff-filter=D"];
+        let deleted = self.git(&[&common[..], &gone, &range[..]].concat())?;
+        let deleted: Vec<String> = deleted
+            .lines()
+            .filter(|file| !variant::is_support_path(file))
+            .map(str::to_string)
+            .collect();
         let mut variants = Vec::new();
         let mut refused = Vec::new();
         let mut sources: BTreeMap<String, String> = BTreeMap::new();
@@ -625,6 +634,7 @@ impl<'a> Session<'a> {
             refused,
             lines,
             outside,
+            deleted,
             sha256: product::sha256(full.as_bytes()),
         })
     }
@@ -632,15 +642,19 @@ impl<'a> Session<'a> {
     /// Whether anything in the project's Rust code looks like starting another
     /// program. Only then can a program end before it writes its coverage.
     fn tests_start_programs(&self) -> Result<bool, String> {
+        let signs =
+            r"Command\b|CARGO_BIN_EXE|cargo_bin|assert_cmd|snapbox|trycmd|escargot|xshell|duct::";
+        self.mentions(signs, &["*.rs"])
+    }
+
+    /// Whether a file of the project holds a match.
+    fn mentions(&self, pattern: &str, files: &[&str]) -> Result<bool, String> {
         let mut search = Command::new("git");
-        search.arg("-C").arg(&self.root).args([
-            "grep",
-            "--quiet",
-            "--extended-regexp",
-            r"Command\b|CARGO_BIN_EXE|cargo_bin|assert_cmd|snapbox|trycmd|escargot|xshell|duct::",
-            "--",
-            "*.rs",
-        ]);
+        search
+            .arg("-C")
+            .arg(&self.root)
+            .args(["grep", "--quiet", "--extended-regexp", "-e", pattern, "--"])
+            .args(files);
         let done = proc::run(&mut search, &self.scratch, Duration::from_secs(60))?;
         match done.status.and_then(|status| status.code()) {
             Some(0) => Ok(true),
@@ -804,8 +818,12 @@ impl<'a> Session<'a> {
     /// Lines of `asked` that a documentation test may run. Coverage cannot
     /// see those tests, so each statement gets an alarm and they run once
     /// more. A block of lines without any alarm stays open, and so does every
-    /// line of a file in which an alarm went off or did not compile.
+    /// line of a file in which an alarm went off or did not compile. An example
+    /// that expects a panic passes when it meets an alarm, so then all stay open.
     fn run_by_doctests(&self, asked: &Lines, doc: &BTreeSet<String>) -> Result<Lines, String> {
+        if self.mentions("(```|~~~).*should_panic", &["*.rs", "*.md"])? {
+            return Ok(asked.clone());
+        }
         let files: BTreeSet<&String> = asked.iter().map(|(file, _)| file).collect();
         let mut open = Lines::new();
         for file in files {
@@ -848,6 +866,7 @@ impl<'a> Session<'a> {
             refused,
             lines: changed_lines,
             outside,
+            deleted,
             sha256: diff_sha,
         } = self.variants()?;
         if !self.root.join("Cargo.lock").exists() {
@@ -875,9 +894,6 @@ impl<'a> Session<'a> {
         let baseline_started = Instant::now();
         let (listed, stable, unstable, slowest) = self.baseline(&products)?;
         let roster: usize = stable.values().flatten().map(BTreeSet::len).sum();
-        if roster == 0 {
-            return Err("no test passes on the head version; nothing could notice".to_string());
-        }
         let mut doc_roster = BTreeSet::new();
         if options.doctests {
             let (first, second) = (self.doc_results()?, self.doc_results()?);
@@ -890,6 +906,9 @@ impl<'a> Session<'a> {
                     .filter(|name| passed(&first, name) && passed(&second, name))
                     .cloned(),
             );
+        }
+        if roster == 0 && doc_roster.is_empty() {
+            return Err("no test passes on the head version; nothing could notice".to_string());
         }
         self.reset()?;
         let baseline_ms = baseline_started.elapsed().as_millis();
@@ -974,15 +993,18 @@ impl<'a> Session<'a> {
                     row["verdict"] = json!(UNUSED);
                 }
             }
-            if let Some(noticed) = &judged.noticed
-                && !self.passes_on_head(noticed, &products, judged.program_changed, limit)?
-            {
-                row["verdict"] = json!("inconclusive");
-                row["noticed_by"] = json!([]);
-                row["detail"] = json!(
-                    "the test that failed fails on the head version too, after it had passed"
-                );
+            if let Some(noticed) = &judged.noticed {
+                let passes =
+                    self.passes_on_head(noticed, &products, judged.program_changed, limit)?;
+                // Even a test that passes may leave files behind.
                 self.reset()?;
+                if !passes {
+                    row["verdict"] = json!("inconclusive");
+                    row["noticed_by"] = json!([]);
+                    row["detail"] = json!(
+                        "the test that failed fails on the head version too, after it had passed"
+                    );
+                }
             }
             if variant.kind == Kind::Body && row["verdict"] == "unviable" {
                 *hopeless.entry(body).or_default() += 1;
@@ -1101,6 +1123,7 @@ impl<'a> Session<'a> {
             "coverage": coverage,
             "changed_lines": changed_lines.len(),
             "changed_files_outside_selection": outside,
+            "deleted_files": deleted,
             "lines_not_run": lines,
             "refused_mutants": refused,
             "variants": rows,

@@ -22,7 +22,7 @@ receipts and run nothing:
 | --- | --- |
 | `score --receipt R --check C` | Which findings in `ripr check --json` output are actionable, misleading, unresolved, repeats, or about removed code? |
 | `cards --receipt R` | Which one or two gaps are confirmed, where, and which test is nearest? |
-| `run ... --overlay DIR`, then `repair --before R1 --after R2` | Does a new test close a confirmed gap, with no old test lost? |
+| `run ... --overlay DIR`, then `repair --before R1 --after R2` | Does a new or stronger test close a confirmed gap, with nothing lost? |
 
 ## Which wrong versions
 
@@ -74,8 +74,12 @@ possible mistake. `missed` can be a harmless version; a person still decides.
 - The head version is rebuilt at the end. If its programs are not
   byte-identical to the first build, `score` refuses the receipt.
 - The checkout you name is cloned, never edited. All writes go to `--out`.
-- `repair` needs a test that fails, and every test that passed before by name. Old code that merely stops compiling against
-  a new test closes nothing, since an empty test can do that.
+- `repair` needs a test that fails, new or stronger than before, and every test
+  that passed before by name. Old code that merely stops compiling against a new
+  test closes nothing, since an empty test can do that. It accepts nothing while
+  a version that was noticed before has not run again, so compare runs with the
+  same `--only`, or none.
+- `score` refuses check output about other commits than the receipt's.
 
 A receipt records the commits, tree, `Cargo.lock`, compiler, cargo-mutants
 version, package and feature selection, relevant environment, program digests,

@@ -1013,3 +1013,87 @@ fn a_project_whose_tests_never_run_is_refused() -> Outcome<()> {
     }
     Ok(())
 }
+
+/// The confirmation that a test passes on the head version writes a file. The
+/// next version must not see it, whichever comes first. `a` runs before `b`, so on a clean tree it
+/// never finds the file.
+#[test]
+fn a_file_left_by_a_confirmation_does_not_reach_the_next_version() -> Outcome<()> {
+    let case = Case {
+        name: "left",
+        manifest: NO_DOCTESTS,
+        same: &[
+            (
+                "tests/a.rs",
+                "#[test]\nfn a() { shop::g(); shop::e(); assert!(!std::path::Path::new(\"left\").exists()); }\n",
+            ),
+            (
+                "tests/b.rs",
+                "#[test]\nfn b() { assert_eq!(shop::f(), 2); std::fs::write(\"left\", \"\").unwrap(); }\n",
+            ),
+        ],
+        file: "src/lib.rs",
+        old: "pub fn e() -> u32 {\n    1\n}\npub fn f() -> u32 {\n    1\n}\npub fn g() -> u32 {\n    1\n}\n",
+        new: "pub fn e() -> u32 {\n    2\n}\npub fn f() -> u32 {\n    2\n}\npub fn g() -> u32 {\n    2\n}\n",
+        mutants: &[],
+    };
+    let (receipt, _) = case.shop()?.measure("first", &[])?;
+    assert_eq!(row(&receipt, 2)?["verdict"], "missed", "{receipt:#}");
+    assert_eq!(row(&receipt, 5)?["verdict"], "caught", "{receipt:#}");
+    assert_eq!(row(&receipt, 8)?["verdict"], "missed", "{receipt:#}");
+    Ok(())
+}
+
+/// Documentation tests may be the only ones, a failing one must not hide those
+/// of the next package, and an example that expects a panic also passes when it
+/// meets an alarm.
+#[test]
+#[ignore = "needs the llvm-tools component"]
+fn documentation_tests_stand_on_their_own() -> Outcome<()> {
+    let case = Case {
+        name: "docs",
+        manifest: "[workspace]\nmembers = [\"a_red\"]\n[dependencies]\na_red = { path = \"a_red\" }\n",
+        same: &[
+            (
+                "a_red/Cargo.toml",
+                "[package]\nname = \"a_red\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            (
+                "a_red/src/lib.rs",
+                "/// ```\n/// panic!();\n/// ```\npub fn red() {}\n",
+            ),
+        ],
+        file: "src/lib.rs",
+        old: "/// ```\n/// assert_eq!(shop::f(), 2);\n/// ```\npub fn f() -> u32 {\n    1\n}\n\
+              /// ```should_panic\n/// shop::g(0);\n/// ```\npub fn g(x: u32) {\n    let y = x + 1;\n    assert!(y > 9);\n}\n",
+        new: "/// ```\n/// assert_eq!(shop::f(), 2);\n/// ```\npub fn f() -> u32 {\n    2\n}\n\
+              /// ```should_panic\n/// shop::g(0);\n/// ```\npub fn g(x: u32) {\n    let y = x + 2;\n    assert!(y > 9);\n}\n",
+        mutants: &[],
+    };
+    let (receipt, said) = case.shop()?.measure(
+        "first",
+        &["--coverage", "--package", "a_red", "--package", "shop"],
+    )?;
+    assert_eq!(receipt["tests"]["stable"], 0, "{receipt:#}");
+    assert_eq!(row(&receipt, 5)?["verdict"], "caught", "{receipt:#}");
+    assert!(!said.contains("no test runs"), "{said}");
+    Ok(())
+}
+
+#[test]
+fn deleted_files_are_named() -> Outcome<()> {
+    let shop = Shop::new("deleted")?;
+    let repo = shop.0.join("repo");
+    write(&repo.join("src/bin/old.rs"), "fn main() {}\n")?;
+    shop.commit()?;
+    std::fs::remove_file(repo.join("src/bin/old.rs")).map_err(|e| e.to_string())?;
+    let source = std::fs::read_to_string(repo.join("src/lib.rs")).map_err(|e| e.to_string())?;
+    write(&repo.join("src/lib.rs"), &source.replace("x + 2", "x + 3"))?;
+    shop.commit()?;
+    let (receipt, _) = shop.measure("first", &[])?;
+    assert_eq!(
+        receipt["deleted_files"],
+        serde_json::json!(["src/bin/old.rs"])
+    );
+    Ok(())
+}

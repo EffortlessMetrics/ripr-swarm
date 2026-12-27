@@ -144,8 +144,33 @@ pub fn usable(receipt: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// Lines of two different versions must not be matched. `None` when the check
+/// output does not name the commits it is about.
+fn same_versions(receipt: &Value, check: &Value) -> Result<Option<bool>, String> {
+    if check.pointer("/head/source") != Some(&json!("commit")) {
+        return Ok(None);
+    }
+    let pairs = [
+        ("head", check.pointer("/head/commit")),
+        ("base", check.get("base_commit")),
+    ];
+    for (side, named) in pairs {
+        let Some(named) = named.and_then(Value::as_str) else {
+            return Ok(None);
+        };
+        let ours = text(&receipt["subject"], side);
+        if named != ours {
+            return Err(format!(
+                "the check output is about {side} {named}, the receipt about {ours}"
+            ));
+        }
+    }
+    Ok(Some(true))
+}
+
 pub fn score(receipt: &Value, check: &Value) -> Result<Value, String> {
     usable(receipt)?;
+    let same = same_versions(receipt, check)?;
     let variants = receipt["variants"]
         .as_array()
         .ok_or("receipt has no variants")?;
@@ -207,6 +232,8 @@ pub fn score(receipt: &Value, check: &Value) -> Result<Value, String> {
     Ok(json!({
         "schema": "rust-truth-score/1",
         "subject": receipt["subject"],
+        // Null: the check output names no commit to compare with.
+        "same_versions": same,
         "findings": rows.len(), "repeats": repeats, "outcomes": counts,
         "first_claimed_gap": first_gap, "variants": verdicts, "rows": rows,
     }))
@@ -314,7 +341,14 @@ fn undone_note(receipt: &Value) -> Option<String> {
         .map(|v| text(v, "name"))
         .collect();
     let what = if whole.iter().any(|v| passes(&v)) || (hunks.len() == 1 && !undone.is_empty()) {
-        "The whole change can be undone and every test still passes.".to_string()
+        let some = |key: &str| receipt[key].as_array().is_some_and(|all| !all.is_empty());
+        if some("deleted_files") || some("changed_files_outside_selection") {
+            // A deleted file does not come back, and other packages stay.
+            "The change can be undone in the files tried here and every test still passes."
+        } else {
+            "The whole change can be undone and every test still passes."
+        }
+        .to_string()
     } else {
         let places: Vec<&str> = undone
             .iter()
@@ -519,6 +553,16 @@ pub fn verify_repair(before: &Value, after: &Value) -> Result<Value, String> {
             lost.push(row);
         }
     }
+    // A filter or the time budget may leave out what a test noticed before.
+    let not_rerun: Vec<&str> = was
+        .iter()
+        .filter(|(_, before)| is_noticed(text(before, "verdict")))
+        .filter(|(id, _)| {
+            now.get(*id)
+                .is_none_or(|after| text(after, "verdict") == "not_run_budget")
+        })
+        .map(|(_, before)| text(before, "name"))
+        .collect();
     Ok(json!({
         "schema": "rust-truth-repair/1",
         "new_tests_not_counted": after["tests"]["unstable_or_failing_at_head"]
@@ -535,7 +579,8 @@ pub fn verify_repair(before: &Value, after: &Value) -> Result<Value, String> {
         // Running a line is not noticing a mistake on it, so this alone
         // accepts nothing.
         "newly_run": newly_run,
-        "accepted": !closed.is_empty() && lost.is_empty() && after["restored"] == true,
+        "noticed_before_but_not_rerun": not_rerun,
+        "accepted": !closed.is_empty() && lost.is_empty() && not_rerun.is_empty() && after["restored"] == true,
     }))
 }
 
@@ -632,6 +677,16 @@ mod tests {
         assert_eq!(verify_repair(&before, &after)?["accepted"], true);
         after["variants"][1]["verdict"] = json!("missed");
         assert_eq!(verify_repair(&before, &after)?["accepted"], false);
+        // Not run again, for want of time or because of a filter: not accepted.
+        after["variants"][1]["verdict"] = json!("not_run_budget");
+        assert_eq!(verify_repair(&before, &after)?["accepted"], false);
+        after["variants"].as_array_mut().ok_or("no list")?.pop();
+        let filtered = verify_repair(&before, &after)?;
+        assert_eq!(filtered["accepted"], false);
+        assert_eq!(
+            filtered["noticed_before_but_not_rerun"],
+            json!(["src/a.rs:2:1: replace < with <= in f"])
+        );
         Ok(())
     }
 
@@ -694,10 +749,35 @@ mod tests {
         let said = render(&cards(&receipt, 2), &receipt);
         assert!(said.contains("caught: 1. Missed: none"), "{said}");
         assert!(said.contains("The whole change can be undone"), "{said}");
+        for key in ["deleted_files", "changed_files_outside_selection"] {
+            let mut part = receipt.clone();
+            part[key] = json!(["src/bin/old.rs"]);
+            let said = render(&cards(&part, 2), &part);
+            assert!(said.contains("undone in the files tried here"), "{said}");
+        }
         receipt["variants"][2]["verdict"] = json!("tests_do_not_build");
         let said = render(&cards(&receipt, 2), &receipt);
         assert!(!said.contains("undone"), "{said}");
         assert!(said.contains("caught: 1. Missed: none"), "{said}");
+    }
+
+    #[test]
+    fn check_output_about_other_commits_is_refused() -> Result<(), String> {
+        let mut receipt = receipt(vec![variant("expression_mutant", 1, 1, "missed")]);
+        receipt["subject"] = json!({"head": "h", "base": "b"});
+        let check = |head: &str, base: &str, source: &str| {
+            json!({"findings": [], "base_commit": base,
+                "head": {"source": source, "commit": head}})
+        };
+        assert_eq!(
+            score(&receipt, &check("h", "b", "commit"))?["same_versions"],
+            true
+        );
+        assert!(score(&receipt, &check("other", "b", "commit")).is_err());
+        assert!(score(&receipt, &check("h", "other", "commit")).is_err());
+        let loose = score(&receipt, &check("h", "b", "working_tree"))?;
+        assert_eq!(loose["same_versions"], Value::Null);
+        Ok(())
     }
 
     #[test]
