@@ -1161,6 +1161,12 @@ fn a_keyword_boundary_names_the_argument_it_reads() {
             "value == null",
         ),
         ("  if (value === 3) {", "  if (value === 4) {", "value == 4"),
+        // The edit is in a longer name, beside an unchanged keyword clause.
+        (
+            "  if (value === true || value === null_code) {",
+            "  if (value === true || value === true_code) {",
+            "value == true",
+        ),
     ] {
         assert_eq!(
             fact("  const user = find(first);", old, line, missing),

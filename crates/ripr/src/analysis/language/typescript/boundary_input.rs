@@ -368,6 +368,10 @@ fn replaced_operand<'o>(
     let operators = ["===", "!=="];
     new.match_indices(keyword).find_map(|(at, _)| {
         let (before, after) = (&new[..at], &new[at + keyword.len()..]);
+        // `true` in `true_value` is no keyword.
+        if before.ends_with(is_name_char) || after.starts_with(is_name_char) {
+            return None;
+        }
         let replaced = old.strip_prefix(before)?.strip_suffix(after)?;
         let whole = |text: &str| {
             text.strip_suffix(parameter)
