@@ -1,9 +1,18 @@
-# Registers the receiver rebound by another target form (#17878) under RIPR-SPEC-0238.
+# Registers the receiver rebound by another target form (#17878, #20533) under RIPR-SPEC-0238.
 [[extend]]
 id = "RIPR-SPEC-0238"
 tests = [
   "crates/ripr/tests/python_receiver_rebound_targets.rs::a_receiver_rebound_by_another_target_form_is_not_bound_once",
   "crates/ripr/tests/python_receiver_rebound_targets.rs::a_receiver_named_only_in_values_keeps_its_one_binding",
+  "crates/ripr/tests/python_receiver_rebound_targets.rs::a_receiver_rebuilt_from_the_same_class_stays_bound",
+  "crates/ripr/tests/python_receiver_rebound_targets.rs::a_receiver_rebuilt_elsewhere_or_from_another_value_stays_weak",
+  "crates/ripr/tests/python_receiver_rebound_targets.rs::state_read_from_a_rebuilt_receiver_is_not_the_calls_effect",
+  "crates/ripr/tests/python_receiver_rebound_targets.rs::an_effect_the_result_cannot_read_stays_weak_behind_a_rebuilt_receiver",
+  "crates/ripr/tests/python_receiver_rebound_targets.rs::an_unread_field_store_stays_weak_behind_a_rebuilt_receiver",
+  "crates/ripr/tests/python_receiver_rebound_targets.rs::a_rebuild_after_the_call_is_not_a_read_of_its_argument",
+  "crates/ripr/tests/python_receiver_rebound_targets.rs::a_store_into_an_unread_argument_stays_weak_behind_a_rebuilt_receiver",
+  "crates/ripr/tests/python_receiver_rebound_targets.rs::a_read_of_the_argument_after_the_call_keeps_credit",
+  "crates/ripr/tests/python_receiver_rebound_targets.rs::an_unread_container_append_stays_weak_however_the_receiver_is_rebuilt",
 ]
 fixtures = [
   "fixtures/python_receiver_rebound_by_tuple_target",
