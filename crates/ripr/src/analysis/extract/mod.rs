@@ -12,6 +12,7 @@ mod text;
 pub(in crate::analysis) use calls::path_value_map::{
     IteratorChain, integer_element, parse_iterator_chain,
 };
+pub(crate) use calls::stringify_ranges;
 pub(crate) use calls::{
     MAX_CALL_FACTS_PER_LINE, attribute_ranges, call_name_bounds_before_paren, extract_call_facts,
     has_saturated_line, line_at_call_budget, local_fn_pointer_call,
@@ -29,8 +30,8 @@ pub(crate) use oracles::{
     BoolLocals, LazyDecls, OracleClassification, OracleTextShape, PlaceholderScope,
     assertion_compared_operands, assertion_compares_only_literals, assertion_oracle_text,
     assertion_reads_placeholder, classify_assertion, classify_assertion_with,
-    equality_assertion_arguments, err_return_guard_oracles, err_return_guard_twin,
-    extract_assertions, extract_assertions_in, extract_line_scanned_oracles,
+    complete_macro_arguments, equality_assertion_arguments, err_return_guard_oracles,
+    err_return_guard_twin, extract_assertions, extract_assertions_in, extract_line_scanned_oracles,
     guarded_result_match_scan_with_shadow_authority, has_oracle_text_shape,
     is_exact_membership_any_assertion, is_inequality_assertion,
     is_inline_unwrap_err_error_assertion, is_unwrap_err_bound_error_assertion,

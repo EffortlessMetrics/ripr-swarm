@@ -31,9 +31,15 @@ fn assert_quarantine_marker(
         ));
     }
     let marker = &items[0];
-    if marker["severity"] != 3 {
+    // A divergence that a save resolves stays out of a Problems list; a state
+    // the user has to repair does not.
+    let severity = match reason {
+        "buffer_diverges_from_analyzed_saved_content" | "saved_content_not_yet_analyzed" => 4,
+        _ => 3,
+    };
+    if marker["severity"] != severity {
         return Err(format!(
-            "marker must be Information (3), got {}",
+            "{reason}: marker severity must be {severity}, got {}",
             marker["severity"]
         ));
     }

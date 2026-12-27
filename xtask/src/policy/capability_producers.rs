@@ -238,7 +238,7 @@ fn read_inventory(root: &Path) -> Result<Inventory, String> {
 }
 
 /// A directory holding only `tests.rs` is a module's out-of-line test file
-/// (`analysis/language/router.rs` + `router/tests.rs`, #15193), not an adapter.
+/// (`<module>.rs` + `<module>/tests.rs`, #15193), not an adapter.
 fn is_owner_test_dir(dir: &Path) -> Result<bool, String> {
     let entries =
         std::fs::read_dir(dir).map_err(|err| format!("failed to read {}: {err}", dir.display()))?;

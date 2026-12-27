@@ -13,6 +13,9 @@
 //! setitem/delattr, a patch decorator, an unread owner).
 
 mod own_file;
+mod store_reach;
+
+pub(super) use store_reach::StoreReach;
 
 use super::module_constants::visit_exprs_in_statements;
 use super::related_tests::is_python_identifier_char;

@@ -99,7 +99,9 @@ Additive optional fields:
   `rust_transitive_reach_unresolved`,
   `rust_integration_public_api_path_unresolved`,
   `rust_macro_reach_unresolved`,
-  `python_transitive_reach_unresolved`).
+  `python_transitive_reach_unresolved`). The complete wire vocabulary is in
+  [Output Schema](../OUTPUT_SCHEMA.md#enums). [RIPR-SPEC-0414](RIPR-SPEC-0414-go-preview-static-facts.md#limitation-vocabulary)
+  defines the Go stop conditions and their boundaries with shared kinds.
 - `confidence_basis` (list of `{code, summary}`) and `confidence_why_capped`
   (one line): why a preview finding's per-class constant `confidence` is
   capped (#10700). Omitted when empty, which is always the case for Rust.
@@ -177,7 +179,9 @@ The default `enabled` value is `["rust"]`. Preview adapters do not run
 when absent from explicit `enabled`. When no `enabled` list is configured
 (no `ripr.toml`, or a `ripr.toml` that tunes only other settings), a
 language-specific project detector may add a preview adapter for a recognized
-project root. Python project detection is the first such exception;
+project root. Python project detection is the first such exception; it also
+selects Python at a Python monorepo root, where no other language claims the
+root and the packages sit below it (RIPR-SPEC-0082, #20828);
 TypeScript project detection follows it, selecting the TypeScript adapter
 from a root project marker in `TYPESCRIPT_PROJECT_MARKERS`
 (`crates/ripr-contract/src/config/typescript.rs`), or from detectable

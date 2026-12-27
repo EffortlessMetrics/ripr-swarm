@@ -1,0 +1,2 @@
+crates/ripr/tests/function_local_above_production.rs|Command::new|1|function-local-above-production|#21498: runs the built ripr binary's `agent stub --json` over a temp one-file crate to read the seam id and grip class of a function above or below its test module; writes nothing outside the temp folder; no network or credential operation.
+crates/ripr/tests/function_local_above_production.rs|use std::process::Command|1|function-local-above-production|#21498: imports Command only for the bounded binary invocation described above.

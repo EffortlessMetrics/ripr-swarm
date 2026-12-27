@@ -1471,7 +1471,7 @@ fn grouped_hidden_row(
     if members.len() < 2 || (first_line == last_line && kinds.len() == 1) {
         return None;
     }
-    let lines = grouped_line_text(members.iter().map(|f| f.probe.location.line));
+    let lines = grouped_line_text(members.iter().flat_map(|f| finding_lines(f)));
     let currentness = if label_currentness {
         format!(", {}", hidden_bullet_currentness(first))
     } else {
@@ -1627,6 +1627,55 @@ fn hand_written_test_step(finding: &Finding, stub_refusal: &str, no_route: bool)
     if stub_refusal == TestStubRefusal::SameBoundaryOutput.reason() {
         return format!("{SAME_BOUNDARY_OUTPUT_GUIDANCE}\n");
     }
+    let shape = hand_written_test_shape(finding, stub_refusal);
+    let (lead, add_then_rerun) = if reach_confirmed(finding) {
+        (
+            "Write this test by hand",
+            "add the test, then rerun `ripr check`",
+        )
+    } else {
+        (UNCONFIRMED_REACH_LEAD, "if you add one, rerun `ripr check`")
+    };
+    if no_route {
+        format!(
+            "{lead}: {shape}. ripr has no repair route for this kind of change yet, so there is no command to run; {add_then_rerun}.\n"
+        )
+    } else {
+        // The repair advisory above names its own next step; do not claim
+        // that no route exists beside it.
+        format!("{lead}: {shape}; then rerun `ripr check`.\n")
+    }
+}
+
+/// The lead of a hand-written step when no test is confirmed to reach the
+/// change.
+/// #2379: the existing tests often already catch it (real mutation runs
+/// caught most such changes), so the step checks them first and makes the new
+/// test conditional, matching the Next step printed above it. The no-route
+/// close stays conditional too: someone who finds a suitable existing test is
+/// not told to add another.
+const UNCONFIRMED_REACH_LEAD: &str = "Check the existing tests first: ripr could not confirm that any test reaches this change, and tests often reach it through calls ripr does not trace. If none checks it, write this test by hand";
+
+/// The `advice=` text of `explain --format agent` for a Rust gap that names no
+/// value to assert: the test default `check` output tells a person to write
+/// by hand. `None` wherever that output offers no test-writing step either.
+/// Explain resolves no stub, so the step is the one for the changed line's
+/// kind.
+pub(super) fn hand_written_test_advice(finding: &Finding) -> Option<String> {
+    if !offers_test_stub(finding) || !finding.activation.missing_discriminators.is_empty() {
+        return None;
+    }
+    let lead = if reach_confirmed(finding) {
+        "Write this test by hand"
+    } else {
+        UNCONFIRMED_REACH_LEAD
+    };
+    Some(format!("{lead}: {}", hand_written_test_shape(finding, "")))
+}
+
+/// What the hand-written test calls and asserts, from the stub refusal when
+/// one names a narrower shape and from the changed line's kind otherwise.
+fn hand_written_test_shape(finding: &Finding, stub_refusal: &str) -> String {
     let formatter_step: String;
     let shape: &str = match finding.probe.family {
         // The changed field sits in a value the owner does not return
@@ -1705,32 +1754,7 @@ fn hand_written_test_step(finding: &Finding, stub_refusal: &str, no_route: bool)
             "call the function with an input that reaches the changed line and assert the exact value it returns"
         }
     };
-    // #2379: when no test is confirmed to reach the change, the existing
-    // tests often already catch it (real mutation runs caught most such
-    // changes), so the step checks them first and makes the new test
-    // conditional, matching the Next step printed above it.
-    // The no-route close must stay conditional too: someone who finds a
-    // suitable existing test is not told to add another.
-    let (lead, add_then_rerun) = if reach_confirmed(finding) {
-        (
-            "Write this test by hand",
-            "add the test, then rerun `ripr check`",
-        )
-    } else {
-        (
-            "Check the existing tests first: ripr could not confirm that any test reaches this change, and tests often reach it through calls ripr does not trace. If none checks it, write this test by hand",
-            "if you add one, rerun `ripr check`",
-        )
-    };
-    if no_route {
-        format!(
-            "{lead}: {shape}. ripr has no repair route for this kind of change yet, so there is no command to run; {add_then_rerun}.\n"
-        )
-    } else {
-        // The repair advisory above names its own next step; do not claim
-        // that no route exists beside it.
-        format!("{lead}: {shape}; then rerun `ripr check`.\n")
-    }
+    shape.to_string()
 }
 
 /// Reach is `yes` and not callee-only: the same guard the SARIF message and
@@ -2295,14 +2319,35 @@ fn no_selection_mix(omitted: &[&Finding]) -> NoSelectionMix {
     }
 }
 
+/// Python's grouped diff probe carries the exact, wholly added source
+/// span. Name its continuation lines even when it moves into Hidden.
+fn finding_lines(finding: &Finding) -> std::ops::RangeInclusive<usize> {
+    let start = finding.probe.location.line;
+    let extra = if crate::output::flow_sink_line::wrapped_python_preview(finding).is_some() {
+        finding.probe.expression.lines().count().saturating_sub(1)
+    } else {
+        0
+    };
+    start..=start.saturating_add(extra)
+}
+
+pub(super) fn finding_line_text(finding: &Finding) -> String {
+    let lines = finding_lines(finding);
+    if lines.start() == lines.end() {
+        lines.start().to_string()
+    } else {
+        format!("{}-{}", lines.start(), lines.end())
+    }
+}
+
 /// #17421: the line part of a single `Hidden:` row. A finding on a removed
 /// line names its old-file line the way the `Removed code` rows do
 /// (#15335), because the head anchor points at code that was never removed;
-/// every other finding keeps `:line`.
+/// every other finding names its candidate line or statement span.
 fn hidden_row_line_text(finding: &Finding) -> String {
     match finding.base_line {
         Some(old) => format!(" (old line {old})"),
-        None => format!(":{}", finding.probe.location.line),
+        None => format!(":{}", finding_line_text(finding)),
     }
 }
 
@@ -3148,6 +3193,11 @@ fn triage_rank<'a>(
     } else {
         class_rank
     };
+    // #20297: inside one class, a finding with a next step comes first.
+    // `LIMIT = 5` above a changed function led it by line number alone,
+    // although no test can call the constant and ripr had nothing to suggest
+    // for it. The repair tier above keeps the plain class rank.
+    let class_rank = 2 * class_rank + u8::from(finding.recommended_next_step.is_none());
     let role_rank = file_role_rank(finding, root, context);
     // #9346 (same-behavior): an unknown production probe shadowed by a
     // decisive production verdict covering the same changed behavior

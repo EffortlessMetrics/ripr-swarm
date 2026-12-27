@@ -1,0 +1,12 @@
+diff --git a/src/lib.py b/src/lib.py
+--- a/src/lib.py
++++ b/src/lib.py
+@@ -11,7 +11,7 @@
+     if writer is not None:
+ 
+         def dump(self, count):
+-            return "a" * count
++            return "c" * count
+ 
+     else:
+ 

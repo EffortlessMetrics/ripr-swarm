@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_unawaited_async_owner.rs|Command::new|1|typescript-preview|#21887: integration test runs the worktree-built ripr binary against isolated temp TypeScript and JavaScript workspaces to prove a literal compared with an async owner's promise earns no credit and the suggested shape awaits the call; no shell, network, or user-repository mutation.

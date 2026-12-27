@@ -1,0 +1,319 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/rust_ignored_test_variant_field_matches/input",
+  "summary": {"changed_rust_files":1,"probes":3,"findings":3,"exposed":0,"weakly_exposed":0,"reachable_unrevealed":3,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:a16b053ef82e9ab892a9a23931defeb77d7901584fd49e6f470affcf1517ae2a","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":3,"finding_count":3},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_lib.rs:error_path:6352f2e1",
+      "canonical_gap_id": "gap:rust:src/lib.rs:parse_num:error_variant:error_path:err_parseerror_baddigit_pos_i",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:parse_num:error_variant:error_path:err_parseerror_baddigit_pos_i",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "parse_num",
+        "behavior_kind": "error_variant",
+        "probe_kind": "error_path",
+        "normalized_discriminator": "err_parseerror_baddigit_pos_i"
+
+      },
+      "classification": "reachable_unrevealed",
+      "severity": "warning",
+      "confidence": 0.79,
+      "probe": {
+        "id": "probe:src_lib.rs:error_path:6352f2e1",
+        "family": "error_path",
+        "delta": "value",
+        "file": "./src/lib.rs",
+        "line": 9,
+        "expression": "return Err(ParseError::BadDigit { pos: i })"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach parse_num: bad_digit_reports_position"},
+        "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
+        "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches error variant: Result::Err(ParseError::BadDigit)"},
+        "observe": {"state":"no","confidence":"medium","summary":"No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)"},
+        "discriminate": {"state":"no","confidence":"medium","summary":"No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"observe","state":"no","confidence":"medium"},
+        {"stage":"discriminate","state":"no","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach parse_num: bad_digit_reports_position", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches error variant: Result::Err(ParseError::BadDigit)", "observation no: No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "discriminator no: No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)", "local flow reaches error variant: Result::Err(ParseError::BadDigit) (line 9)", "related test src/lib.rs:21 bad_digit_reports_position uses no oracle", "source enum variant value ParseError::BadDigit at line 22", "source function argument value s = \"x1\" at line 23"],
+      "flow_sinks": [
+        {"kind":"error_variant","text":"Result::Err(ParseError::BadDigit)","line":9}
+      ],
+      "evidence": ["Complete propagation witness reaches error variant: Result::Err(ParseError::BadDigit)", "No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)", "No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach parse_num: bad_digit_reports_position", "assertion not credited: `assert!` in bad_digit_reports_position at src/lib.rs:22: the test carries `#[ignore = \"slow\"]`, which may change whether or how it runs"],
+      "missing": ["No exact error variant discriminator was detected", "No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)"],
+      "assertion_texts": {
+        "22": "assert!(matches!(\n            parse_num(\"x1\"),\n            Err(ParseError::BadDigit { pos: 0 })\n        ));",
+        "23": "parse_num(\"x1\"),"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 22,
+            "value": "ParseError::BadDigit",
+            "context": "enum_variant"
+          },
+          {
+            "line": 23,
+            "value": "s = \"x1\"",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 22,
+          "value": "ParseError::BadDigit",
+          "context": "enum_variant"
+        },
+        {
+          "line": 23,
+          "value": "s = \"x1\"",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "bad_digit_reports_position",
+          "file": "src/lib.rs",
+          "line": 21,
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "assertion_inert",
+          "why": "assertion inert: this test's assertion has a shape that can keep it from running as a standard check here"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
+      "recommended_next_step": "ripr did not credit the `assert!` in bad_digit_reports_position at src/lib.rs:22; the \"not credited\" note says why. That shape can keep the assertion from checking the change, so this is not a static limit: make the check run on every default test run, as the standard `assert!`, in a test expected to pass.",
+      "suggested_next_action": "ripr did not credit the `assert!` in bad_digit_reports_position at src/lib.rs:22; the \"not credited\" note says why. That shape can keep the assertion from checking the change, so this is not a static limit: make the check run on every default test run, as the standard `assert!`, in a test expected to pass.",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    },
+    {
+      "id": "probe:src_lib.rs:field_construction:2095f7c1",
+      "canonical_gap_id": "gap:rust:src/lib.rs:parse_num:field_construction:field_construction:pos_i",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:parse_num:field_construction:field_construction:pos_i",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "parse_num",
+        "behavior_kind": "field_construction",
+        "probe_kind": "field_construction",
+        "normalized_discriminator": "pos_i"
+
+      },
+      "classification": "reachable_unrevealed",
+      "severity": "warning",
+      "confidence": 0.79,
+      "probe": {
+        "id": "probe:src_lib.rs:field_construction:2095f7c1",
+        "family": "field_construction",
+        "delta": "value",
+        "file": "./src/lib.rs",
+        "line": 9,
+        "expression": "pos: i"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach parse_num: bad_digit_reports_position"},
+        "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
+        "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches constructed field: pos: i"},
+        "observe": {"state":"no","confidence":"medium","summary":"No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)"},
+        "discriminate": {"state":"no","confidence":"medium","summary":"No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"observe","state":"no","confidence":"medium"},
+        {"stage":"discriminate","state":"no","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach parse_num: bad_digit_reports_position", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches constructed field: pos: i", "observation no: No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "discriminator no: No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)", "local flow reaches constructed field: pos: i (line 9)", "related test src/lib.rs:21 bad_digit_reports_position uses no oracle", "source enum variant value ParseError::BadDigit at line 22", "source function argument value s = \"x1\" at line 23"],
+      "flow_sinks": [
+        {"kind":"struct_field","text":"pos: i","line":9}
+      ],
+      "evidence": ["Complete propagation witness reaches constructed field: pos: i", "No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)", "No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach parse_num: bad_digit_reports_position", "assertion not credited: `assert!` in bad_digit_reports_position at src/lib.rs:22: the test carries `#[ignore = \"slow\"]`, which may change whether or how it runs"],
+      "missing": ["No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "No strong discriminator was detected"],
+      "assertion_texts": {
+        "22": "assert!(matches!(\n            parse_num(\"x1\"),\n            Err(ParseError::BadDigit { pos: 0 })\n        ));",
+        "23": "parse_num(\"x1\"),"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 22,
+            "value": "ParseError::BadDigit",
+            "context": "enum_variant"
+          },
+          {
+            "line": 23,
+            "value": "s = \"x1\"",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 22,
+          "value": "ParseError::BadDigit",
+          "context": "enum_variant"
+        },
+        {
+          "line": 23,
+          "value": "s = \"x1\"",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "bad_digit_reports_position",
+          "file": "src/lib.rs",
+          "line": 21,
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "assertion_inert",
+          "why": "assertion inert: this test's assertion has a shape that can keep it from running as a standard check here"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
+      "recommended_next_step": "ripr did not credit the `assert!` in bad_digit_reports_position at src/lib.rs:22; the \"not credited\" note says why. That shape can keep the assertion from checking the change, so this is not a static limit: make the check run on every default test run, as the standard `assert!`, in a test expected to pass.",
+      "suggested_next_action": "ripr did not credit the `assert!` in bad_digit_reports_position at src/lib.rs:22; the \"not credited\" note says why. That shape can keep the assertion from checking the change, so this is not a static limit: make the check run on every default test run, as the standard `assert!`, in a test expected to pass.",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    },
+    {
+      "id": "probe:src_lib.rs:return_value:87105dd4",
+      "canonical_gap_id": "gap:rust:src/lib.rs:parse_num:return_value:return_value:err_parseerror_baddigit_pos_i",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:parse_num:return_value:return_value:err_parseerror_baddigit_pos_i",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "parse_num",
+        "behavior_kind": "return_value",
+        "probe_kind": "return_value",
+        "normalized_discriminator": "err_parseerror_baddigit_pos_i"
+
+      },
+      "classification": "reachable_unrevealed",
+      "severity": "warning",
+      "confidence": 0.79,
+      "probe": {
+        "id": "probe:src_lib.rs:return_value:87105dd4",
+        "family": "return_value",
+        "delta": "value",
+        "file": "./src/lib.rs",
+        "line": 9,
+        "expression": "return Err(ParseError::BadDigit { pos: i })"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach parse_num: bad_digit_reports_position"},
+        "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
+        "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches error variant: Result::Err(ParseError::BadDigit)"},
+        "observe": {"state":"no","confidence":"medium","summary":"No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)"},
+        "discriminate": {"state":"no","confidence":"medium","summary":"No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"observe","state":"no","confidence":"medium"},
+        {"stage":"discriminate","state":"no","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach parse_num: bad_digit_reports_position", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches error variant: Result::Err(ParseError::BadDigit)", "observation no: No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "discriminator no: No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)", "local flow reaches error variant: Result::Err(ParseError::BadDigit) (line 9)", "related test src/lib.rs:21 bad_digit_reports_position uses no oracle", "source enum variant value ParseError::BadDigit at line 22", "source function argument value s = \"x1\" at line 23"],
+      "flow_sinks": [
+        {"kind":"error_variant","text":"Result::Err(ParseError::BadDigit)","line":9}
+      ],
+      "evidence": ["Complete propagation witness reaches error variant: Result::Err(ParseError::BadDigit)", "No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)", "No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach parse_num: bad_digit_reports_position", "assertion not credited: `assert!` in bad_digit_reports_position at src/lib.rs:22: the test carries `#[ignore = \"slow\"]`, which may change whether or how it runs"],
+      "missing": ["No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "No strong discriminator was detected"],
+      "assertion_texts": {
+        "22": "assert!(matches!(\n            parse_num(\"x1\"),\n            Err(ParseError::BadDigit { pos: 0 })\n        ));",
+        "23": "parse_num(\"x1\"),"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 22,
+            "value": "ParseError::BadDigit",
+            "context": "enum_variant"
+          },
+          {
+            "line": 23,
+            "value": "s = \"x1\"",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 22,
+          "value": "ParseError::BadDigit",
+          "context": "enum_variant"
+        },
+        {
+          "line": 23,
+          "value": "s = \"x1\"",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "bad_digit_reports_position",
+          "file": "src/lib.rs",
+          "line": 21,
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "assertion_inert",
+          "why": "assertion inert: this test's assertion has a shape that can keep it from running as a standard check here"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
+      "recommended_next_step": "ripr did not credit the `assert!` in bad_digit_reports_position at src/lib.rs:22; the \"not credited\" note says why. That shape can keep the assertion from checking the change, so this is not a static limit: make the check run on every default test run, as the standard `assert!`, in a test expected to pass.",
+      "suggested_next_action": "ripr did not credit the `assert!` in bad_digit_reports_position at src/lib.rs:22; the \"not credited\" note says why. That shape can keep the assertion from checking the change, so this is not a static limit: make the check run on every default test run, as the standard `assert!`, in a test expected to pass.",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    }
+  ]
+}
