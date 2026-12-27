@@ -723,17 +723,14 @@ impl Context<'_> {
                 .filter_map(|param| param.name.as_deref())
                 .any(|name| !written(name) && mentions(expr.syntax(), name))
         });
-        let reads = |node: &_| self.inputs.iter().any(|(name, _, _)| mentions(node, name));
-        // `let n = s.len();` reads the input too, or may through another `let`.
-        let through_local = self.owner.is_some_and(|(owner, _)| {
-            let locals = || owner.syntax().descendants().filter_map(ast::LetStmt::cast);
-            locals().any(|local| reads(local.syntax()))
-                && locals()
-                    .filter_map(|local| local.pat())
-                    .flat_map(|pat| pat.syntax().descendants().filter_map(ast::Name::cast))
-                    .any(|name| mentions(expr.syntax(), name.text()))
-        });
-        let reads = reads(expr.syntax()) || through_local;
+        let mut names = self.inputs.iter().map(|(name, _, _)| name.as_str());
+        // A local may hold an input: `let n = s.len();`.
+        let body = self.owner.and_then(|(owner, _)| owner.body());
+        let reads = names.any(|name| mentions(expr.syntax(), name))
+            || body.is_some_and(|body| {
+                let mut locals = body.syntax().descendants().filter_map(ast::Name::cast);
+                locals.any(|local| mentions(expr.syntax(), local.text()))
+            });
         if reads && !open {
             Siblings::Unread
         } else {

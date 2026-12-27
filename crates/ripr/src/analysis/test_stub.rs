@@ -1177,6 +1177,8 @@ fn stub_body(
         .collect();
     let reused = (seam.kind() == SeamKind::PredicateBoundary
         && !boundary.is_empty()
+        // A copied argument can make both versions return the same.
+        && matches!(inputs, SeamInputs::Boundary { replaces: false })
         && matches!(path_scope, PathScope::ChildModule))
     .then(|| {
         let open: Vec<String> = bindings
@@ -1196,13 +1198,7 @@ fn stub_body(
             scope,
         )
     })
-    .flatten()
-    // A copied argument must not decide the condition for both versions.
-    .filter(|reused| {
-        let written = [boundary.as_slice(), &reused.values].concat();
-        matches!(inputs, SeamInputs::Boundary { replaces: false })
-            || siblings(seam, signature, source, &written) == Siblings::Leave
-    });
+    .flatten();
     let input_setup = reused.as_ref().map(|reused| {
         let values = reused
             .values

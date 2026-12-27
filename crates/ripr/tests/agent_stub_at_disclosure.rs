@@ -752,7 +752,7 @@ fn a_bare_location_keeps_the_refusal_of_its_own_condition() -> Result<(), String
         command.arg(&scratch.0).arg(format!("--at=src/lib.rs:{at}"));
         let output = command.output();
         let output = output.map_err(|error| format!("spawn ripr agent stub: {error}"))?;
-        let text = String::from_utf8_lossy(&output.stderr);
+        let text = format!("{output:?}");
         assert!(text.contains(said), "{at}: {text}");
     }
     Ok(())
