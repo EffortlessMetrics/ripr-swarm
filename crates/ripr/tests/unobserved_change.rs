@@ -349,8 +349,8 @@ pub fn run(out: &mut String, log: &mut String) {
     Ok(())
 }
 
-/// The write reaches the compared value by a way beside the owner call: the
-/// wrapper prints the field, another method copies it, or the workspace's own
+/// The write reaches the compared value by a second step: the owner prints the
+/// field into a buffer it was lent, another method copies it, or the workspace's own
 /// `take` is the owner.
 #[test]
 fn a_write_that_travels_on_keeps_its_observer() -> Result<(), String> {
@@ -366,9 +366,15 @@ impl Bag {
     pub fn len(&self) -> usize { self.log.len() }
     pub fn sync(&mut self) { self.n = self.log.len(); }
 }
-pub fn run(bag: &mut Bag, out: &mut String) {
-    bag.update();
-    out.push_str(&bag.len().to_string());
+";
+    const TALLY: &str = "\
+#[derive(Default)]
+pub struct Bag { log: Vec<u32> }
+impl Bag {
+    pub fn tally(&mut self, out: &mut String) {
+«||        self.log.push(1);
+»        out.push_str(&self.log.len().to_string());
+    }
 }
 ";
     const TAKE: &str = "\
@@ -381,8 +387,15 @@ pub fn take(out: &mut String) {
         ProbeFamily::CallDeletion,
         ExposureClass::Exposed,
         &[
-            "let mut b = Bag::default();\n        let mut s = String::new();\n        run(&mut b, &mut s);\n        assert_eq!(format!(\"{}\", s), \"1\");",
             "let mut b = Bag::default();\n        b.update();\n        b.sync();\n        assert_eq!(Item { v: b.n }, Item { v: 1 });",
+        ],
+    )?;
+    assert_rows(
+        TALLY,
+        ProbeFamily::CallDeletion,
+        ExposureClass::Exposed,
+        &[
+            "let mut b = Bag::default();\n        let mut s = String::new();\n        b.tally(&mut s);\n        assert_eq!(format!(\"{}\", s), \"1\");",
         ],
     )?;
     assert_rows(
