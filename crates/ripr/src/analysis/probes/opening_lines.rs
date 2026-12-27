@@ -320,7 +320,7 @@ impl<'a> Source<'a> {
         let function = item.syntax().ancestors().find_map(ast::Fn::cast)?;
         let arms = item.match_arm_list()?;
         let name = function.name()?;
-        let was_there = self.old_functions.contains(unraw(&name.text()))
+        let was_there = self.old_functions.contains(unraw(name.text()))
             || self
                 .old_text
                 .contains(&without_whitespace(&arms.syntax().text().to_string()));
