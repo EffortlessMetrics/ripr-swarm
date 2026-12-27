@@ -541,9 +541,7 @@ fn hoisted_mock_name(id: &BindingPattern<'_>, body: &Expression<'_>) -> Option<S
                         if property.computed {
                             return None;
                         }
-                        let Some(key) = property.key.static_name() else {
-                            return None;
-                        };
+                        let key = property.key.static_name()?;
                         if seen_keys.iter().any(|seen| seen == &key) {
                             return None;
                         }
@@ -563,15 +561,16 @@ fn hoisted_mock_name(id: &BindingPattern<'_>, body: &Expression<'_>) -> Option<S
                 if property.computed {
                     return None;
                 }
-                let BindingPattern::BindingIdentifier(local) = &property.value else {
+                if property.key.static_name().as_deref() != Some(key.as_str()) {
                     continue;
-                };
-                if property.key.static_name().as_deref() == Some(key.as_str()) {
-                    if bound.is_some() {
-                        return None;
-                    }
-                    bound = Some(local.name.to_string());
                 }
+                let BindingPattern::BindingIdentifier(local) = &property.value else {
+                    return None;
+                };
+                if bound.is_some() {
+                    return None;
+                }
+                bound = Some(local.name.to_string());
             }
             bound
         }

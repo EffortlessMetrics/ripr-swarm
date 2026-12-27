@@ -37,3 +37,9 @@ fn let_mock_not_registered() {
     let source = "let m = vi.fn();";
     assert!(file_mocks(source).is_empty());
 }
+
+#[test]
+fn hoisted_destructure_default_pattern_ignored() {
+    let source = "const { m: alias = fallback, m } = vi.hoisted(() => ({ m: vi.fn() }));";
+    assert!(file_mocks(source).is_empty());
+}

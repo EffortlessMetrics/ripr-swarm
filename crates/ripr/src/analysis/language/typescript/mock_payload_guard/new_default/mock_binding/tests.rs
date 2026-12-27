@@ -74,7 +74,6 @@ fn hoisted_non_fn_refused() {
 }
 
 #[test]
-#[test]
 fn hoisted_conditional_return_refused() {
     let source = "const { m } = vi.hoisted(() => { if (true) return { m: vi.fn() }; return { m: vi.fn() }; });";
     assert!(!is_file_mock_binding(
