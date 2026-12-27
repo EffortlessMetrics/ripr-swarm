@@ -43,6 +43,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 mod imported_patch;
+
 mod spelled_names;
 
 /// A module-scope name bound once to a scalar literal and never rebound.
