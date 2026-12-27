@@ -602,24 +602,36 @@ fn python_exception_test_is_named_by_the_call_in_its_block() -> Result<(), Strin
         // Other code of the block, or another guard, raises.
         (
             format!("{block}total(3); raise ValueError(\"too big\")"),
-            "test_good",
+            "test_zero",
         ),
         (
             "with pytest.raises(ValueError, match=\"no name\"):\n        total(3, \"\")".to_owned(),
-            "test_good",
+            "test_zero",
+        ),
+        // Another context manager may raise before the block runs, and a
+        // regex may accept another message.
+        (
+            "with pytest.raises(ValueError, match=\"too big\"), limit_scope(3):\n        total(3)"
+                .to_owned(),
+            "test_zero",
+        ),
+        (
+            "with pytest.raises(ValueError, match=\"too big.\"):\n        total(3)".to_owned(),
+            "test_zero",
         ),
     ] {
+        // Sorted after `test_total`, so it leads only when that one is unnamed.
         let scratch = Scratch::create()?;
         scratch.write(
             "src/shop.py",
-            "def total(limit, name=\"a\"):\n    if not name:\n        raise ValueError(\"no name\")\n    if limit > 2:\n        raise ValueError(\"too big\")\n    return limit\n",
+            "def total(limit, name=\"a\"):\n    if not name:\n        raise ValueError(\"no name\")\n    if limit > 2:\n        raise ValueError(\"too big.\")\n    return limit\n",
         )?;
         scratch.write(
             "change.diff",
-            "diff --git a/src/shop.py b/src/shop.py\n--- a/src/shop.py\n+++ b/src/shop.py\n@@ -3,0 +4,2 @@\n+    if limit > 2:\n+        raise ValueError(\"too big\")\n",
+            "diff --git a/src/shop.py b/src/shop.py\n--- a/src/shop.py\n+++ b/src/shop.py\n@@ -3,0 +4,2 @@\n+    if limit > 2:\n+        raise ValueError(\"too big.\")\n",
         )?;
-        let good = if expected == "test_good" {
-            format!("\ndef test_good():\n    {block}total(3)\n")
+        let good = if expected == "test_zero" {
+            format!("\ndef test_zero():\n    {block}total(3)\n")
         } else {
             String::new()
         };
@@ -678,6 +690,44 @@ fn python_second_assertion_must_call_the_owner_class() -> Result<(), String> {
             finding.headline_related_test().map(|row| row.name.as_str()),
             Some("test_good"),
             "{setup}"
+        );
+    }
+    Ok(())
+}
+
+/// #22157: a function of the same name from another module does not name its
+/// test, while an alias or a star import of the owner does.
+#[cfg(feature = "lang-python")]
+#[test]
+fn python_second_assertion_must_call_the_owner_module() -> Result<(), String> {
+    let alias = "from src.score import eligible as real\n";
+    for (imports, call, expected) in [
+        (
+            format!("{alias}from src.other import eligible\n"),
+            "eligible",
+            "test_good",
+        ),
+        (alias.to_owned(), "real", "test_a"),
+        (
+            "from src.score import *\nfrom src.score import eligible as real\n".to_owned(),
+            "eligible",
+            "test_a",
+        ),
+    ] {
+        let mut other = format!(
+            "{imports}\ndef test_a():\n    assert {call}(20) == True\n    assert real(20) == True\n    assert {call}(10) == True\n"
+        );
+        if expected == "test_good" {
+            other.push_str(
+                "\ndef test_good():\n    assert real(20) == True\n    assert real(10) == True\n",
+            );
+        }
+        let far = "def test_far():\n    assert eligible(30) == True\n";
+        let finding = python_boundary_finding(far, Some(&other))?;
+        assert_eq!(
+            finding.headline_related_test().map(|row| row.name.as_str()),
+            Some(expected),
+            "{other}"
         );
     }
     Ok(())

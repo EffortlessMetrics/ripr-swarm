@@ -450,7 +450,7 @@ impl<'a> Arm<'a> {
     /// Whether the call gets to the header.
     fn reached(&self, owner: &PythonOwner, row: &CallRow, calls: &Calls<'_>) -> Option<bool> {
         let raising = expects_an_exception(row, calls.related);
-        if raising && self.may_raise_first() && !self.raise_is_pinned(row, calls.related) {
+        if raising && self.may_raise_first() && !self.raise_is_pinned(row, calls.related, false) {
             return None;
         }
         let mut read = Some(true);
@@ -476,8 +476,15 @@ impl<'a> Arm<'a> {
     }
 
     /// Whether the test expects the message the inserted body raises, and no
-    /// other code of the function spells it.
-    fn raise_is_pinned(&self, row: &CallRow, related: &[PythonRelatedCandidate<'_>]) -> bool {
+    /// other code of the function spells it. `match=` is a regex, so with
+    /// `plain` the message has to be free of regex syntax: `too.big` also
+    /// accepts `too big`.
+    fn raise_is_pinned(
+        &self,
+        row: &CallRow,
+        related: &[PythonRelatedCandidate<'_>],
+        plain: bool,
+    ) -> bool {
         let within = |start: usize, end: usize| self.source.get(start..end).unwrap_or_default();
         let header = start_of(self.found.test.as_ref());
         let above = within(start_of(self.function), header);
@@ -495,6 +502,7 @@ impl<'a> Arm<'a> {
                 })
                 .any(|(message, _)| {
                     !message.is_empty()
+                        && !(plain && message.contains(|ch| r"\.^$*+?{}[]|()".contains(ch)))
                         && body.contains(message)
                         && ![above, below].iter().any(|text| text.contains(message))
                 })
@@ -543,7 +551,7 @@ impl<'a> Arm<'a> {
     /// Whether the test that makes the call can see the body run. An added
     /// assertion shows only to a test that expects its message.
     fn shows(&self, shown: &Shown, row: &CallRow, related: &[PythonRelatedCandidate<'_>]) -> bool {
-        shown.to(row, related) || (shown.asserts && self.raise_is_pinned(row, related))
+        shown.to(row, related) || (shown.asserts && self.raise_is_pinned(row, related, false))
     }
 
     /// What the caller can see of a run of the body.
@@ -1020,7 +1028,7 @@ pub(super) fn evidence(
         } else {
             observed = true;
             record_observed(row);
-            if arm.raise_is_pinned(row, calls.related) {
+            if arm.raise_is_pinned(row, calls.related, true) {
                 pinned_raises.insert((row.file.clone(), row.line));
             }
             observed_values.push(ValueFact {

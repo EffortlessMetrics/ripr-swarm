@@ -240,15 +240,17 @@ impl PythonBoundaryEvidence {
             if *file != test.file || *line < test.line {
                 return false;
             }
-            // An exception can come from any code its block runs, so the
-            // block has to make only the call, and its message has to be the
+            // An exception can come from any code its block runs, or from
+            // entering another context manager of the header, so the block
+            // has to make only the call under `raises` alone, and its message has to be the
             // inserted arm's own (#22157).
             if let Some(body) = assertion
                 .exception_body_end
                 .and_then(|end| assertion.gate_text.get(..end))
                 .and_then(|text| text.strip_prefix(assertion.text.as_str()))
             {
-                return *line == assertion.line + assertion.text.lines().count()
+                return assertion.exception_with_items == Some(1)
+                    && *line == assertion.line + assertion.text.lines().count()
                     && observer::only_calls(body, &names)
                     && self
                         .observed_calls
