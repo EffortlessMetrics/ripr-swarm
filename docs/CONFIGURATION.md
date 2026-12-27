@@ -182,7 +182,7 @@ A test keeps this table, the schema, and the parser's accepted keys identical.
 | `lsp.diagnostic_profile` | one of `actionable`, `full` | Editor diagnostic profile. |
 | `reports.max_related_tests` | integer, at least 1 | Default related-test cap for context packets. |
 | `suppressions.path` | string | Repository-relative, slash-separated suppressions file. |
-| `languages.enabled` | array of `rust`, `typescript`, `javascript`, `python`, `perl` | Enabled languages. |
+| `languages.enabled` | array of `rust`, `typescript`, `javascript`, `python`, `perl`, `go` | Enabled languages. `perl` and `go` need a build with their feature. |
 | `languages.rust.generated_file_patterns` | array of string | Additive generated-source globs. |
 | `languages.rust.handwritten_files` | array of string | Exact paths exempt from generated-name conventions. |
 | `languages.python.handwritten_files` | array of string | Exact handwritten paths. |

@@ -328,10 +328,17 @@ fn minimal_and_individual_builds_require_exact_producer_presence() -> Result<(),
         ("lang-typescript", vec!["rust", "typescript", "javascript"]),
         ("lang-python", vec!["rust", "python"]),
         ("lang-perl", vec!["rust", "perl"]),
+        ("lang-go", vec!["rust", "go"]),
     ];
     assert_eq!(
         inv.lang_features,
-        set(&["lang-rust", "lang-typescript", "lang-python", "lang-perl"]),
+        set(&[
+            "lang-rust",
+            "lang-typescript",
+            "lang-python",
+            "lang-perl",
+            "lang-go"
+        ]),
         "new language features need an explicit presence/absence control"
     );
     for (feature, compiled) in cases {

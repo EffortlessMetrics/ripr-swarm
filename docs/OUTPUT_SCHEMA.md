@@ -4115,7 +4115,8 @@ JSON fields:
   `<module>` as the owner segment.
 - `language` is the per-finding source language reported by the language
   adapter that produced it (see [RIPR-SPEC-0026](specs/RIPR-SPEC-0026-language-adapter-contract.md)).
-  Values are `rust`, `typescript`, `javascript`, `python`, or `perl`. Omitted
+  Values are `rust`, `typescript`, `javascript`, `python`, `perl`, or, in builds
+  with `lang-go`, `go`. Omitted
   when no adapter populated it. Rust findings always carry `language: "rust"`;
   preview adapters set the preview-language value when configured.
 - `language_status` is the per-finding adapter status. Values are `stable`
@@ -23416,7 +23417,8 @@ commit-less build has no source digest, `process:<pid>:<nanos>` replaces
 `src:<digest>` so persisted entries are not reused across processes.
 Every form ends with
 `+languages:rust=<bit>,typescript=<bit>,python=<bit>,perl=<bit>`, in that order,
-where each bit is exactly `0` or `1`. These are the analyzer's compiled Cargo
+where each bit is exactly `0` or `1`. A build with `lang-go` adds `,go=1` at the
+end; other builds name no `go`. These are the analyzer's compiled Cargo
 features; `cfg_features_hash` separately identifies the analyzed workspace's
 feature configuration. Different source or language-feature identities report
 `input_changed:analyzer_version` against each other's receipts, even when the

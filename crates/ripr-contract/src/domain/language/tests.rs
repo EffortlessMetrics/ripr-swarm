@@ -510,6 +510,7 @@ fn display_names_use_product_casing_and_round_trip_wire_strings() {
             ("javascript", "JavaScript"),
             ("python", "Python"),
             ("perl", "Perl"),
+            ("go", "Go"),
         ]
     );
     for language in LanguageId::ALL {
@@ -574,15 +575,20 @@ fn every_language_wire_token_round_trips_and_others_are_unknown() {
 }
 
 #[test]
-fn only_perl_has_an_enable_prerequisite_and_it_names_the_fact_packet() {
+fn perl_and_go_name_what_else_they_need() {
     assert_eq!(
         LanguageId::Perl.enable_prerequisite(),
         Some(format!(
             "Perl also needs a fact packet: pass --perl-facts <packet.json>, or configure [perl].producer with a compatible Perl fact exporter (`{PERL_FACT_EXPORTER}`, not yet published)"
         ))
     );
+    let go = LanguageId::Go.enable_prerequisite().unwrap_or_default();
+    assert!(
+        go.contains("Go toolchain") && go.contains("never downloads modules"),
+        "{go}"
+    );
     for language in LanguageId::ALL {
-        if language != LanguageId::Perl {
+        if !matches!(language, LanguageId::Perl | LanguageId::Go) {
             assert_eq!(language.enable_prerequisite(), None, "{language:?}");
         }
     }

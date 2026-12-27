@@ -38,7 +38,7 @@ fn json_registry_carries_the_documented_fields() {
         "{doc}"
     );
     let languages = doc["languages"].as_array().cloned().unwrap_or_default();
-    for wire in ["rust", "typescript", "javascript", "python", "perl"] {
+    for wire in LANGUAGES {
         assert!(
             languages.iter().any(|entry| entry["language"] == wire),
             "missing language {wire}"
@@ -146,7 +146,7 @@ fn markdown_is_the_generated_support_tiers_block_and_matches_the_doc() {
 mod published_schema;
 
 const CAPABILITIES_SCHEMA: &str = "schemas/ripr/capabilities.schema.json";
-const LANGUAGES: [&str; 5] = ["rust", "typescript", "javascript", "python", "perl"];
+const LANGUAGES: [&str; 6] = ["rust", "typescript", "javascript", "python", "perl", "go"];
 
 fn conforms(document: &serde_json::Value, schema: &serde_json::Value) -> Result<(), String> {
     published_schema::check(document, schema, schema, "capabilities")
@@ -179,7 +179,7 @@ fn capabilities_json_conforms_to_the_published_schema() -> Result<(), String> {
         narrowed_cells += narrowed["cells"].as_array().map_or(0, Vec::len);
     }
     // The projections partition the table, so the loop above validated every
-    // cell a second time rather than five empty arrays.
+    // cell a second time rather than empty arrays.
     let whole_cells = whole["cells"].as_array().map_or(0, Vec::len);
     assert!(whole_cells > 0, "{whole}");
     assert_eq!(narrowed_cells, whole_cells);
