@@ -68,6 +68,7 @@ pub(super) mod returned_closure;
 mod scalar_exits;
 mod shared_macro_scan;
 pub(super) mod short_circuit;
+mod single_exit_unwrap;
 mod tuple_receiver;
 mod type_name_counts;
 mod unseen_member;
@@ -6846,6 +6847,58 @@ impl OwnerReturnPin {
             .is_some_and(|change| change.refuses_call_in_test(call, test_body))
     }
 
+    /// #20378: whether the owner's two versions are not shown to differ at the
+    /// value a `const` or `static` receiver holds. `receiver` is the item
+    /// itself or a local the test binds to it; any other receiver answers
+    /// `false`. An owner whose two versions are not both known hides the
+    /// change, because nothing says what it does at the item's value.
+    fn item_receiver_hides_change(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        receiver: &str,
+        type_name: &str,
+        call_text: Option<&str>,
+        index: &RustIndex,
+    ) -> bool {
+        let Some(mut item) =
+            super::related_tests::item_receiver::item_receiver(index, test, receiver)
+                .or_else(|| local_item_receiver(index, test, receiver))
+        else {
+            return false;
+        };
+        let Some(change) = self.pointer_return_change.as_ref() else {
+            return true;
+        };
+        // `let mut e = NAME;` may hold another value by the time of the call.
+        if contains_as_whole_word(&mask_comments_and_strings(&test.body), "mut") {
+            item.initializer = None;
+        }
+        let constructors = index
+            .functions()
+            .iter()
+            .find(|function| {
+                function.name == self.name
+                    && function.start_line == self.owner_start_line
+                    && function.file == self.owner_file
+            })
+            .zip(index.files().get(&self.owner_file))
+            .and_then(|(owner, facts)| {
+                crate::analysis::test_grip_evidence::ReceiverConstructors::beside_owner(
+                    &facts.source,
+                    owner,
+                )
+            });
+        let call = call_text.unwrap_or(assertion.text.as_str());
+        !change.separates_at_item_receiver(
+            call,
+            &self.name,
+            type_name,
+            item.initializer.as_deref(),
+            constructors.as_ref(),
+        )
+    }
+
     /// #19662: a pin admitted only because the comparison reads module
     /// integer consts is kept for a direct, `let`-bound or `assert!` call
     /// just where that comparison evaluates the call and the two versions
@@ -8874,11 +8927,7 @@ impl OwnerReturnPin {
         // (another owner of the same name, a scope or identity gate) leaves
         // the helper's later eager calls to try: an unrelated earlier call
         // must not hide the genuine pin.
-        let mut probe = HelperCallProbe {
-            spelling,
-            skip: 0,
-            selected: Cell::new(false),
-        };
+        let mut probe = HelperCallProbe::new(spelling);
         loop {
             if self.admits_candidate(test, assertion, index, imports_foreign, syntax, &probe) {
                 return true;
@@ -8889,6 +8938,24 @@ impl OwnerReturnPin {
             probe.skip += 1;
             probe.selected.set(false);
         }
+    }
+
+    /// #7894: whether `assertion` compares this owner's own result with a
+    /// whole value whose changed field the owner provably does not compute
+    /// for the call's literal arguments. Such a test fails on the code as it
+    /// stands, so naming the field gives it no credit either. A shape the
+    /// field check cannot read answers `false`.
+    pub(in crate::analysis) fn pins_uncomputed_field(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        index: &RustIndex,
+        imports_foreign: ForeignImport<'_>,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
+        let probe = HelperCallProbe::new("assert_eq");
+        !self.admits_candidate(test, assertion, index, imports_foreign, syntax, &probe)
+            && probe.uncomputed_field.get()
     }
 
     fn admits_candidate(
@@ -9021,6 +9088,14 @@ impl OwnerReturnPin {
                     });
                 (!owner_binds_exit_names).then_some(*head)
             }
+            // A one-exit owner returning the standard `Option` / `Result`.
+            ReturnPathGate::Any => single_exit_unwrap::wrapper(
+                &self.owner_file,
+                self.owner_start_line,
+                &self.name,
+                &assertion.text,
+                index,
+            ),
             _ => None,
         };
         let unwrap_read: fn(&str) -> Option<&str> =
@@ -9030,6 +9105,10 @@ impl OwnerReturnPin {
                 unwrapped_call
             };
         let mut unwrapped = false;
+        // #7894: the owner call a direct `owner(..).expect("..")` operand
+        // unwraps. Like a bound call's text, only the whole-value field check
+        // reads it, so it can withhold credit but never grant it.
+        let mut unwrapped_call_read: Option<String> = None;
         // RIPR-SPEC-0197 check-helper argument pins: a borrowed helper
         // assertion that compares two of the helper's own parameters reads
         // as comparing the arguments the test's eager call passes.
@@ -9391,13 +9470,18 @@ impl OwnerReturnPin {
                     Some((expected, call))
                 });
             let unwrapped_direct = unwrap_wrapper.and_then(|_| {
+                // #20377: beside a one-exit owner the unwrapped pin is its
+                // wrapped twin, so the call text is kept and every per-call
+                // check the twin passes through reads this pin too.
+                let keeps_call_text = matches!(self.path, ReturnPathGate::Any);
                 let shape = |at: usize| {
-                    unwrap_read(operands[at])
-                        .and_then(|call| self.awaited_call_shape(poll_context, call, &self.name))
+                    let inner = unwrap_read(operands[at])?;
+                    let call = self.awaited_call_shape(poll_context, inner, &self.name)?;
+                    Some((call, keeps_call_text.then_some(inner)))
                 };
                 match (shape(0), shape(1)) {
-                    (Some(call), None) => Some((call, operands[1], None)),
-                    (None, Some(call)) => Some((call, operands[0], None)),
+                    (Some((call, text)), None) => Some((call, operands[1], text)),
+                    (None, Some((call, text))) => Some((call, operands[0], text)),
                     _ => None,
                 }
             });
@@ -9420,6 +9504,11 @@ impl OwnerReturnPin {
                         return false;
                     };
                     unwrapped = true;
+                    unwrapped_call_read = operands
+                        .iter()
+                        .find(|operand| **operand != pair.1)
+                        .and_then(|operand| unwrap_read(operand))
+                        .map(|read| read.to_string());
                     pair
                 }
                 // #19142: `helper(owner(..))` through one same-file integer
@@ -9936,6 +10025,7 @@ impl OwnerReturnPin {
             && let Some(closed) = &gate.closed
             && let Some(call) = call_text
                 .map(str::to_string)
+                .or(unwrapped_call_read)
                 .or_else(|| owner_call_in(&assertion.text, &self.name, unwrapped))
             && let Some(pinned) = gate.pinned_field_text(expected)
             // An awaited call evaluates like its bare call, as in the
@@ -9964,6 +10054,7 @@ impl OwnerReturnPin {
                     expected,
                 ))
         {
+            probe.uncomputed_field.set(true);
             return false;
         }
         // #8097: an expected operand read from a file the test itself may
@@ -10423,6 +10514,14 @@ impl OwnerReturnPin {
                             if self.deref_wrapper(index).as_deref() == Some(name.as_str()))
                 };
                 if !receivers.contains(&receiver_type) && !deref_wrapped() {
+                    return false;
+                }
+                if let CallShape::Method(receiver) | CallShape::Constructed(receiver) = call
+                    && let ReceiverType::Named(type_name) = &receiver_type
+                    && self.item_receiver_hides_change(
+                        test, assertion, receiver, type_name, call_text, index,
+                    )
+                {
                     return false;
                 }
                 let shadowed_by_std = match &receiver_type {
@@ -11301,10 +11400,38 @@ impl FreeOwnerBinding<'_> {
                 self.resolve_module_path(index, syntax, scope, &root, &[], segments, reexport_hops)
             }
             _ => {
-                if !self.krate_root_names_owner_crate(first, scope.file, scope.source, index) {
-                    return None;
-                }
                 let root = composed_root(self.owner_file, index);
+                if !self.krate_root_names_owner_crate(first, scope.file, scope.source, index) {
+                    // #21161: `mod enc; use enc::f;` names the child module,
+                    // as `self::enc::f` does. In the 2015 edition a bare path
+                    // starts at the crate root, so a second module of the name
+                    // there leaves the path unsettled. `::enc::f` is a crate.
+                    if flattened_use_paths(scope.source).iter().any(|import| {
+                        import.path.strip_prefix("::").is_some_and(|path| {
+                            path.split("::").next().map(strip_raw) == Some(first)
+                        })
+                    }) {
+                        return None;
+                    }
+                    let (file, stack) =
+                        Self::local_module_child(scope.file, scope.stack, first, index, syntax)?;
+                    let scope_root = composed_root(scope.file, index);
+                    if (scope.file != scope_root || !scope.stack.is_empty())
+                        && Self::local_module_child(&scope_root, &[], first, index, syntax)
+                            .is_some()
+                    {
+                        return None;
+                    }
+                    return self.resolve_module_path(
+                        index,
+                        syntax,
+                        scope,
+                        &file,
+                        &stack,
+                        segments,
+                        reexport_hops,
+                    );
+                }
                 self.resolve_module_path(index, syntax, scope, &root, &[], segments, reexport_hops)
             }
         }
@@ -12173,7 +12300,9 @@ fn owner_call_shape<'a>(operand: &'a str, name: &str) -> Option<CallShape<'a>> {
         }
         let constructed = if is_plain_identifier(receiver) {
             false
-        } else if inline_method_receiver(receiver) {
+        } else if inline_method_receiver(receiver)
+            || super::related_tests::item_receiver::is_anchored_item_path(receiver)
+        {
             true
         } else {
             return None;
@@ -15343,7 +15472,7 @@ pub(in crate::analysis::classify) fn projected_collection_has_value_equality(
     let scope = OwnerScope::new(&owner.name, owner.start_line, &owner.file);
     if !matches!(
         named_or_slice(constructor, test, Some(source), index,
-            &|_, name| file_imports_foreign_callee_name(source, name, &index.package_names), scope),
+            &|_, name| super::reveal::indexed_file_imports_foreign_callee_name(&test.file, source, name, &index.package_names), scope),
         Some(ReceiverType::Named(name)) if name == constructor
     ) {
         return false;
@@ -18986,6 +19115,28 @@ fn test_receiver_type(
     bound
 }
 
+/// #20378: the item a test's `let receiver = PATH;` binds. When the test binds
+/// the name more than once, the call may run on any of those values, so the
+/// item keeps its type and loses its value.
+fn local_item_receiver(
+    index: &RustIndex,
+    test: &TestSummary,
+    receiver: &str,
+) -> Option<super::related_tests::item_receiver::ItemReceiver> {
+    let bindings = receiver_let_bindings(test, receiver)?;
+    let mut item = bindings.iter().find_map(|binding| {
+        super::related_tests::item_receiver::item_receiver(
+            index,
+            test,
+            binding.trim().strip_prefix('=')?.trim(),
+        )
+    })?;
+    if bindings.len() > 1 {
+        item.initializer = None;
+    }
+    Some(item)
+}
+
 /// #6578: the declared type of a test parameter `[mut] receiver: T` that
 /// nothing in the body rebinds. rstest fills an unmarked parameter from the
 /// same-named `#[fixture]`, and its annotation types the receiver the way
@@ -22163,6 +22314,19 @@ fn binding_type(
     if is_byte_slice_expression(initializer) {
         return Some(ReceiverType::ByteSlice);
     }
+    // #20378: a `const` or `static` item is typed by its declaration, as a
+    // `let receiver: T = NAME;` annotation would type it.
+    if let Some(item) = super::related_tests::item_receiver::item_receiver(index, test, initializer)
+    {
+        return named_or_slice(
+            &item.type_name,
+            test,
+            test_source,
+            index,
+            imports_foreign,
+            owner,
+        );
+    }
     let (initializer, unwrapped) = strip_unwrap(initializer);
     if !unwrapped
         && !initializer.is_empty()
@@ -23099,7 +23263,12 @@ pub(in crate::analysis) fn test_receiver_named_type(
         .map(|facts| facts.data().source.as_ref());
     let imports_foreign = |_: &Path, name: &str| {
         test_source.is_none_or(|source| {
-            super::reveal::file_imports_foreign_callee_name(source, name, &index.package_names)
+            super::reveal::indexed_file_imports_foreign_callee_name(
+                &test.file,
+                source,
+                name,
+                &index.package_names,
+            )
         })
     };
     let syntax = OwnerPinSyntax::default();
@@ -23180,7 +23349,12 @@ pub(in crate::analysis) fn helper_receiver_named_type(
         .map(|facts| facts.data().source.as_ref());
     let imports_foreign = |_: &Path, name: &str| {
         source.is_none_or(|source| {
-            super::reveal::file_imports_foreign_callee_name(source, name, &index.package_names)
+            super::reveal::indexed_file_imports_foreign_callee_name(
+                &helper.file,
+                source,
+                name,
+                &index.package_names,
+            )
         })
     };
     match named_or_slice(bare, helper, source, index, &imports_foreign, owner)? {
@@ -24619,6 +24793,20 @@ struct HelperCallProbe {
     spelling: &'static str,
     skip: usize,
     selected: Cell<bool>,
+    /// Set when the attempt was refused because the owner provably does not
+    /// compute the pinned field value (#7894).
+    uncomputed_field: Cell<bool>,
+}
+
+impl HelperCallProbe {
+    fn new(spelling: &'static str) -> Self {
+        Self {
+            spelling,
+            skip: 0,
+            selected: Cell::new(false),
+            uncomputed_field: Cell::new(false),
+        }
+    }
 }
 
 /// #17305: whether every byte that differs between `old` and `new` (one
