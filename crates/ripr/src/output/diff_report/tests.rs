@@ -732,6 +732,13 @@ fn a_repeated_seam_advice_points_at_the_seam_that_printed_it() -> Result<(), Str
     no_step.evidence = vec!["nothing to do here".to_string()];
     let mut no_step_again = no_step.clone();
     no_step_again.seam_id = "probe:six".to_string();
+    // A shared action without evidence does not claim shared evidence.
+    let mut no_evidence = first.clone();
+    no_evidence.seam_id = "probe:seven".to_string();
+    no_evidence.recommended_next_step = Some("Check the call.".to_string());
+    no_evidence.evidence = Vec::new();
+    let mut no_evidence_again = no_evidence.clone();
+    no_evidence_again.seam_id = "probe:eight".to_string();
     report.changed_seams = vec![
         first,
         same,
@@ -739,6 +746,8 @@ fn a_repeated_seam_advice_points_at_the_seam_that_printed_it() -> Result<(), Str
         other_step,
         no_step,
         no_step_again,
+        no_evidence,
+        no_evidence_again,
     ];
 
     let human = render_diff_report_human(&report);
@@ -754,6 +763,10 @@ fn a_repeated_seam_advice_points_at_the_seam_that_printed_it() -> Result<(), Str
             .matches("    next action and evidence: same as probe:one above\n")
             .count(),
         1,
+        "{human}"
+    );
+    assert!(
+        human.contains("    next action: same as probe:seven above\n"),
         "{human}"
     );
     assert!(

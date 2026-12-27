@@ -6805,6 +6805,112 @@ fn status_and_continue_do_not_offer_a_start_for_a_stale_seam_id() -> Result<(), 
     Ok(())
 }
 
+/// #20589: `continue` leaves its reasons to `ripr repair` only where that
+/// command lists them. Below the Git top-level `ripr repair` refuses first
+/// (#15488), so `continue` keeps them and does not send the reader there.
+#[test]
+fn continue_keeps_the_reasons_where_repair_refuses_the_root() -> Result<(), String> {
+    let fixture = Fixture::dir("facade-continue-subdir")?;
+    let outer = &fixture.root;
+    let root = outer.join("crate");
+    for dir in ["src", "tests"] {
+        std::fs::create_dir_all(root.join(dir)).map_err(|e| e.to_string())?;
+    }
+    for (path, text) in [
+        ("Cargo.toml", FIXTURE_CARGO_TOML.to_string()),
+        ("src/lib.rs", FIXTURE_LIB.to_string()),
+        (
+            "tests/pricing.rs",
+            format!("{FIXTURE_WEAK_TEST}{FIXTURE_BOUNDARY_TEST}"),
+        ),
+    ] {
+        std::fs::write(root.join(path), text).map_err(|e| e.to_string())?;
+    }
+    init_repo(outer)?;
+    run_git(outer, &["add", "crate"])?;
+    git_commit(outer, "nested crate")?;
+
+    let root_arg = root.to_string_lossy().into_owned();
+    let repair = stderr_text(&run_ripr(&root, &["repair", "--root", &root_arg])?);
+    assert!(
+        repair.contains("is not the exact Git top-level") && !repair.contains("Why:"),
+        "precondition: repair refuses this root before it lists reasons:\n{repair}"
+    );
+    let cont = stderr_text(&run_ripr(&root, &["continue", "--root", &root_arg])?);
+    assert!(
+        cont.contains("starts nothing right now: ripr found ")
+            && cont.contains("Why:")
+            && !cont.contains("lists the reasons")
+            && !cont.contains("run `ripr repair "),
+        "continue sent the reader to a command that refuses:\n{cont}"
+    );
+    assert_eq!(cont.matches(" not narrowed to ").count(), 1, "{cont}");
+    Ok(())
+}
+
+/// #20589: with a readable change, `continue` scopes its count to the changed
+/// lines and names plain `ripr repair`, with no note about an unread change.
+#[test]
+fn continue_on_a_checked_change_names_the_command_that_lists_the_reasons() -> Result<(), String> {
+    let fixture = Fixture::boundary("facade-continue-scoped")?;
+    let root = &fixture.root;
+    std::fs::write(
+        root.join("tests/pricing.rs"),
+        format!("{FIXTURE_WEAK_TEST}{FIXTURE_BOUNDARY_TEST}"),
+    )
+    .map_err(|e| e.to_string())?;
+    std::fs::write(
+        root.join("src/lib.rs"),
+        FIXTURE_LIB.replace(">= discount_threshold", "> discount_threshold"),
+    )
+    .map_err(|e| e.to_string())?;
+    run_git(
+        root,
+        &[
+            "-c",
+            "user.name=RIPR test",
+            "-c",
+            "user.email=ripr@example.invalid",
+            "commit",
+            "-qa",
+            "-m",
+            "base",
+        ],
+    )?;
+    run_git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"])?;
+    std::fs::write(root.join("src/lib.rs"), FIXTURE_LIB).map_err(|e| e.to_string())?;
+    run_git(
+        root,
+        &[
+            "-c",
+            "user.name=RIPR test",
+            "-c",
+            "user.email=ripr@example.invalid",
+            "commit",
+            "-qa",
+            "-m",
+            "change",
+        ],
+    )?;
+
+    let root_arg = root.to_string_lossy().into_owned();
+    let cont = stderr_text(&run_ripr(root, &["continue", "--root", &root_arg])?);
+    assert!(
+        cont.contains("none is ready for an automatic repair on your changed lines. ")
+            && cont.contains("` lists the reasons")
+            && !cont.contains("--base <ref>")
+            && !cont.contains("not narrowed to")
+            && !cont.contains("Why:"),
+        "{cont}"
+    );
+    let repair = stderr_text(&run_ripr(root, &["repair", "--root", &root_arg])?);
+    assert!(
+        repair.contains("Why:"),
+        "the named command must list the reasons:\n{repair}"
+    );
+    Ok(())
+}
+
 /// #8766: the start `ripr pilot` recorded for its top seam is repeated by
 /// `ripr status` only while the repair gate still admits that seam. After
 /// the exact boundary assertion lands, `ripr repair <seam>` refuses (the seam

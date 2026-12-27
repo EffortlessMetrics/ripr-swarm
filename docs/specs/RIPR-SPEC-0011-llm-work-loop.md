@@ -1492,6 +1492,16 @@ own limitation guidance stands and no repair advisory is added. The brief owns
 the decision; the gate only words it. Whether such a gap should start a repair
 is not decided here.
 
+## Amendment (#20589): a bare continue leaves the reasons to repair
+
+With no attempt to continue and no eligible spot, `ripr continue` prints the
+count and the next step, and names the `ripr repair` command that lists the
+reasons instead of repeating the list. It keeps the reasons where they are the
+only answer: when the code under the root has no spot at all, and under a
+subdirectory root, where `ripr repair` refuses before it lists anything
+(#15488). When no change was readable it still says so once. Bare
+`ripr repair`, eligibility and the refusal codes are unchanged.
+
 ## Test Mapping
 
 - `crates/ripr/tests/check_repair_agree.rs::no_assertion_gap_is_not_offered_a_start_the_before_phase_refuses` (#14084)

@@ -457,9 +457,12 @@ fn render_diff_report_human_unescaped(report: &DiffReport) -> String {
                     .iter()
                     .find(|(_, step, seen)| *step == next_step && *seen == evidence)
             {
-                out.push_str(&format!(
-                    "    next action and evidence: same as {first} above\n"
-                ));
+                let shared = if evidence.is_some() {
+                    "next action and evidence"
+                } else {
+                    "next action"
+                };
+                out.push_str(&format!("    {shared}: same as {first} above\n"));
                 continue;
             }
             if let Some(next_step) = next_step {

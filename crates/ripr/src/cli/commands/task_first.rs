@@ -1118,14 +1118,18 @@ fn start_with_repair_clause(root: &std::path::Path, root_arg: &str) -> String {
             total_seams,
             change,
             mut reasons,
-            ..
+            mut reasons_total,
         } => {
             // #20589: `continue` answers one question, so it leaves the list of
             // reasons to `ripr repair`. With no spots at all, the reasons are
-            // the answer and stay.
+            // the answer and stay. They also stay under a subdirectory root,
+            // where `ripr repair` refuses before it lists anything (#15488).
             let listed = !reasons.is_empty();
-            if total_seams > 0 {
+            if total_seams > 0
+                && crate::edit_cage::subdirectory_attempt_root_refusal(root).is_none()
+            {
                 reasons.clear();
+                reasons_total = 0;
             }
             let message = no_eligible_seam_message(
                 root,
@@ -1134,7 +1138,7 @@ fn start_with_repair_clause(root: &std::path::Path, root_arg: &str) -> String {
                 total_seams,
                 resolved.zero_seam_check,
                 &reasons,
-                reasons.len(),
+                reasons_total,
             );
             let mut text = format!("`ripr repair` starts nothing right now: {message}");
             if listed && reasons.is_empty() {
