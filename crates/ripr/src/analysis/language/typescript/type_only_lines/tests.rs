@@ -1,3 +1,5 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
+
 use super::super::deleted_lines_tests::analyze;
 use super::{Side, TypeOnlyLines};
 use crate::analysis::diff::{ChangedFile, ChangedLine};
