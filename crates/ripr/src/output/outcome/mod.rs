@@ -736,7 +736,7 @@ fn static_seam_record_from_check_finding(finding: &Value) -> Option<StaticSeamRe
     let (oracle_kind, oracle_strength) = strongest_related_oracle(finding);
     let evidence_path = check_output_ripr_stages(finding);
     let related_tests_total = related_tests_total(None, finding);
-    let observed_values = observed_value_strings(finding);
+    let (observed_values, observed_values_decoded) = check_output_observed_values(finding);
     let missing_discriminators = missing_discriminator_strings(finding);
     // A well-formed empty array is recorded (and satisfiable); a missing key
     // or a malformed value is unrecorded, never `[]` promoted to satisfied.
@@ -753,7 +753,8 @@ fn static_seam_record_from_check_finding(finding: &Value) -> Option<StaticSeamRe
         oracle_kind,
         oracle_strength,
         observed_values,
-        observed_values_complete: finding.get("observed_values_total").is_none(),
+        observed_values_complete: observed_values_decoded
+            && finding.get("observed_values_total").is_none(),
         missing_discriminators,
         missing_discriminators_present,
         contradicted_related_tests: contradicted_related_tests(finding),
@@ -1384,6 +1385,29 @@ fn observed_value_strings(seam: &Value) -> Vec<String> {
             .collect::<Vec<_>>(),
         None => Vec::new(),
     }
+}
+
+/// Check output only defines integer rows as terse table indexes. A valid
+/// terse input has already been restored before this parser runs, so any
+/// integer still present is not evidence of that value; drop it and mark the
+/// list incomplete rather than inventing a value-level delta.
+fn check_output_observed_values(seam: &Value) -> (Vec<String>, bool) {
+    let Some(items) = seam.get("observed_values").and_then(Value::as_array) else {
+        return (Vec::new(), true);
+    };
+    let mut decoded = true;
+    let values = items
+        .iter()
+        .filter_map(|item| {
+            if item.as_u64().is_some() {
+                decoded = false;
+                return None;
+            }
+            json_scalar_as_string(item)
+                .or_else(|| item.get("value").and_then(json_scalar_as_string))
+        })
+        .collect::<Vec<_>>();
+    (values, decoded)
 }
 
 fn missing_discriminator_strings(seam: &Value) -> Vec<String> {
