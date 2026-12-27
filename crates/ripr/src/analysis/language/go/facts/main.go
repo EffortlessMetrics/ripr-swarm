@@ -16,6 +16,7 @@ import (
 	"go/types"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"time"
@@ -30,8 +31,8 @@ const (
 	tokGEQ = token.GEQ
 )
 
-// debug adds diagnostics on standard error for people working on this program.
-var debug = os.Getenv("RIPR_GO_FACTS_DEBUG") != ""
+// verbose adds diagnostics on standard error for people working on this program.
+var verbose = os.Getenv("RIPR_GO_FACTS_DEBUG") != ""
 
 const schema = "ripr-go-facts-v1"
 
@@ -149,6 +150,7 @@ func run(req request) (*packet, error) {
 		req.BudgetMS = 60000
 	}
 	start := time.Now()
+	debug.SetMemoryLimit(heapLimit * 3 / 4)
 	deadline := start.Add(time.Duration(req.BudgetMS) * time.Millisecond)
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
@@ -280,6 +282,7 @@ const (
 	stepLimit  = 400000   // for one test
 	totalSteps = 12000000 // for all tests of one request
 	lostSteps  = 2000000  // once no gap can be claimed any more
+	heapLimit  = 2 << 30  // bytes; past it a walk gives up instead of the machine
 )
 
 // walk evaluates one test, with one site optionally replaced by its previous
@@ -325,7 +328,7 @@ func (w *walker) walk(t *fn, old *site) *interp {
 		}
 	}()
 	in.globals, in.log = nil, nil // only what was seen is needed from here on
-	if debug && old == nil {
+	if verbose && old == nil {
 		if in.failed {
 			fmt.Fprintf(os.Stderr, "FAILAT %s %v\n", t.decl.Name.Name, in.failAt)
 		}
@@ -540,7 +543,7 @@ func (w *walker) verdict(s *site, tests []*fn, runs map[*fn]*interp, taken map[s
 	}
 	if s.old != nil {
 		c.Old = clip(oneLine(text(token.NewFileSet(), s.old)))
-		if debug {
+		if verbose {
 			c.OldSource = text(token.NewFileSet(), s.old)
 		}
 	}
@@ -550,7 +553,7 @@ func (w *walker) verdict(s *site, tests []*fn, runs map[*fn]*interp, taken map[s
 			xs = append(xs, oneLine(text(token.NewFileSet(), x)))
 		}
 		c.Old = clip("return " + strings.Join(xs, ", "))
-		if debug {
+		if verbose {
 			c.OldSource = "return " + strings.Join(xs, ", ")
 		}
 	}
@@ -606,7 +609,7 @@ func (w *walker) verdict(s *site, tests []*fn, runs map[*fn]*interp, taken map[s
 			continue
 		}
 		if w.lossOf(in, s, taken) != "" {
-			if debug {
+			if verbose {
 				fmt.Fprintf(os.Stderr, "LOSES %s %s: %s\n", c.Owner, t.decl.Name.Name, w.lossOf(in, s, taken))
 			}
 			unsure = append(unsure, "called_from_code_not_read")
@@ -673,7 +676,7 @@ func (w *walker) verdict(s *site, tests []*fn, runs map[*fn]*interp, taken map[s
 		// had before, so its effect says nothing.
 		unsure = append(unsure, "change_not_evaluated")
 	}
-	if debug {
+	if verbose {
 		fmt.Fprintf(os.Stderr, "SITE %s:%d reached=%v differs=%v observed=%v %v\n", c.File, c.Line, reached, differs, observed, unsure)
 	}
 	switch {

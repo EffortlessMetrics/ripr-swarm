@@ -76,7 +76,12 @@ impl Helper {
             .0
             .join(format!("ripr-go-facts{}", std::env::consts::EXE_SUFFIX));
         let mut command = go_command(&go);
+        // The helper runs here, whatever workspace or target the user's shell
+        // selects for their own code.
         command
+            .env("GOWORK", "off")
+            .env_remove("GOOS")
+            .env_remove("GOARCH")
             .args(["build", "-trimpath", "-ldflags=-s -w", "-o"])
             .arg(&program)
             .arg(".")

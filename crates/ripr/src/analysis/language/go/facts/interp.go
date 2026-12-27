@@ -12,6 +12,7 @@ import (
 	"go/token"
 	"go/types"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -147,6 +148,10 @@ func (in *interp) tick() {
 		in.clock = in.steps + 1024
 		if time.Now().After(in.deadline) {
 			in.abort("time budget")
+		}
+		var m runtime.MemStats
+		if runtime.ReadMemStats(&m); m.HeapAlloc > heapLimit {
+			in.abort("memory budget")
 		}
 	}
 }
@@ -520,7 +525,7 @@ func (in *interp) cond(x ast.Expr, e *env, then func()) (val, bool) {
 	}
 	if _, ok := v.asBool(); !ok {
 		in.unsure(x, "undecided")
-	} else if debug {
+	} else if verbose {
 		p := in.g.p.fset.Position(x.Pos())
 		in.trail = append(in.trail, filepath.Base(p.Filename)+":"+strconv.Itoa(p.Line)+"="+v.show())
 		if len(in.trail) > 14 {
