@@ -39,6 +39,11 @@ impl Place {
     pub(super) fn always_runs(&self, file: &Path, allocator: &Allocator) -> bool {
         let read = |_: &Program<'_>, registration: &CallExpression<'_>, source: &str| {
             let body = callback(registration, source)?;
+            // `c.skip()`, `({ skip }) => skip()`, `const leave = c.skip`.
+            let code = ts_mask_literals_and_comments(source);
+            if words(&code).any(|word| word == "skip") {
+                return None;
+            }
             Some(
                 (self.from_table || has_a_case(registration))
                     && self.runs_in(&body.statements, source),
@@ -109,6 +114,10 @@ impl Place {
     }
 }
 
+fn words(code: &str) -> impl Iterator<Item = &str> {
+    code.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+}
+
 /// Whether the registration surely makes a test: `test.each(rows)` makes none
 /// when `rows` is empty.
 fn has_a_case(registration: &CallExpression<'_>) -> bool {
@@ -140,10 +149,7 @@ fn callback<'b, 'a>(
         ]
         .contains(&word)
     };
-    if callee
-        .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
-        .any(turned_off)
-    {
+    if words(&callee).any(turned_off) {
         return None;
     }
     let mut body = None;

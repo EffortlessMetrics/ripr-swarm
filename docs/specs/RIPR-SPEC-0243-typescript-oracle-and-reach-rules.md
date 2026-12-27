@@ -4486,7 +4486,8 @@ rejected alternative. Any can be reversed later without touching the rest.
     assertion at each call site: the call must be its own statement ending in
     `;`, every argument a bare name or non-negative integer, every use of a
     parameter a plain argument or member base, and every mention of the helper
-    such a call; a helper free name declared more than once refuses. The
+    such a call; a helper free name bound more than once in the
+    file (declared, imported, destructured or a parameter) refuses. The
     renamed assertion then passes every ordinary gate (binding, oracle kind,
     pinned expected side, field-update rules). Rejected: helpers with more than
     one statement, defaults, async or generator helpers, aliases and exports,
@@ -6347,7 +6348,7 @@ keys); do not take the next number.
 
 - #12459 (added guard):
   `crates/ripr/tests/typescript_added_guard.rs` runs `ripr check` on 20
-  credited guards and 39 withheld ones, one owner and one test each. The
+  credited guards and 40 withheld ones, one owner and one test each. The
   withheld rows are tests that pass on both versions, fail on both, would pass
   with the guard deleted, or state no exact value;
   `fixtures/typescript_added_string_guard_pinned` and

@@ -621,6 +621,14 @@ const NOT_SHOWN: &[Row] = &[
  }"#,
         DATA,
     ),
+    (
+        "a test that skips itself through a parameter",
+        r#" export function f(s: string, p: string) {
++  if (s.startsWith("data:")) return s;
+   return p + s;
+ }"#,
+        r#"test("d", ({ skip: leave }) => { leave(); expect(f("data:x", "https://")).toBe("data:x"); });"#,
+    ),
 ];
 
 fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String> {

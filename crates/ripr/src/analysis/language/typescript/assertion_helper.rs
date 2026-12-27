@@ -12,7 +12,9 @@
 
 use super::suite_factory::code_bytes;
 use super::tests_extract::{identifier_occurrences, word_occurrences};
-use oxc_ast::ast::{Expression, Function, Statement};
+use oxc_ast::ast::{BindingIdentifier, Expression, Function, Statement};
+use oxc_ast_visit::Visit;
+use std::collections::BTreeMap;
 
 /// Calls replaced per file.
 const MAX_REPLACEMENTS: usize = 16;
@@ -32,6 +34,7 @@ pub(crate) fn expand_assertion_helpers(program: &[Statement<'_>], source: &str) 
         return None;
     }
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    let mut bindings = Bindings::default();
     for stmt in program {
         let Statement::FunctionDeclaration(function) = stmt else {
             continue;
@@ -42,9 +45,14 @@ pub(crate) fn expand_assertion_helpers(program: &[Statement<'_>], source: &str) 
         let mentions: Vec<usize> = word_occurrences(source, &helper.name)
             .filter(|at| !helper.declaration.contains(at))
             .collect();
+        if bindings.0.is_empty() {
+            for stmt in program {
+                bindings.visit_statement(stmt);
+            }
+        }
         let replacements: Vec<(usize, usize, String)> = mentions
             .iter()
-            .filter_map(|at| replacement(&helper, source, *at))
+            .filter_map(|at| replacement(&helper, source, *at, &bindings))
             .collect();
         // Every mention is a call this module replaces: no alias, export or
         // call from another position.
@@ -115,7 +123,12 @@ fn helper_of<'a>(function: &Function<'_>, source: &'a str) -> Option<Helper<'a>>
 }
 
 /// `(start, end, text)` replacing the call at `at` with the renamed assertion.
-fn replacement(helper: &Helper<'_>, source: &str, at: usize) -> Option<(usize, usize, String)> {
+fn replacement(
+    helper: &Helper<'_>,
+    source: &str,
+    at: usize,
+    bindings: &Bindings,
+) -> Option<(usize, usize, String)> {
     let before = source[..at].trim_end();
     if !(before.is_empty() || before.ends_with([';', '{', '}'])) {
         return None;
@@ -142,10 +155,10 @@ fn replacement(helper: &Helper<'_>, source: &str, at: usize) -> Option<(usize, u
     let body = helper.body;
     let code = code_bytes(body)?;
     // The renamed assertion runs at the call site, so a free name (a module
-    // constant) must not be declared a second time where a local could shadow it.
+    // constant) must not be bound a second time where a local could shadow it.
     if free_identifiers(body, &helper.params)
         .iter()
-        .any(|name| declaration_count(source, name) > 1)
+        .any(|name| bindings.0.get(name).is_some_and(|times| *times > 1))
     {
         return None;
     }
@@ -218,21 +231,15 @@ fn free_identifiers(body: &str, params: &[String]) -> Vec<String> {
     names
 }
 
-/// How many `const`/`let`/`var`/`function`/`class` declarations of `name` the
-/// source holds.
-fn declaration_count(source: &str, name: &str) -> usize {
-    word_occurrences(source, name)
-        .filter(|at| {
-            let before = source[..*at].trim_end();
-            ["const", "let", "var", "function", "class"]
-                .iter()
-                .any(|keyword| {
-                    before.strip_suffix(keyword).is_some_and(|rest| {
-                        !rest.ends_with(|c: char| c == '_' || c == '$' || c.is_ascii_alphanumeric())
-                    })
-                })
-        })
-        .count()
+/// How often the file binds each name: by a declaration, an import, a
+/// parameter or a destructuring pattern.
+#[derive(Default)]
+struct Bindings(BTreeMap<String, usize>);
+
+impl<'a> Visit<'a> for Bindings {
+    fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
+        *self.0.entry(id.name.to_string()).or_default() += 1;
+    }
 }
 
 #[cfg(test)]
