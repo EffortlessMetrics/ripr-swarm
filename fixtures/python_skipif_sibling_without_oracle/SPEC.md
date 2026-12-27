@@ -12,16 +12,16 @@ Spec: RIPR-SPEC-0238
 
 ## Then
 
-The finding keeps the reading of the active tests (`weakly_exposed`), with no `test_activation_unresolved` limit. If the skipped test ran, it would be one more helper link with no oracle, so whether it runs cannot change the reading (#17646, #21212 cause 9: starlette `compile_path`).
+The finding keeps the reading of the active tests, with no `test_activation_unresolved` limit. That reading is `static_unknown` since #21313: both tests reach `compile_path` only through a caller, so ripr cannot tell whether they notice the change. If the skipped test ran, it would be one more helper link with no oracle, so whether it runs cannot change the reading (#17646, #21212 cause 9: starlette `compile_path`).
 
 The expected static class per finding (machine-checked against
 `expected/check.json` by `check-fixture-contracts`, #12928):
 
 ```expected-classes
-probe:src_lib.py:python_preview:1fe25b3e -> weakly_exposed
+probe:src_lib.py:python_preview:1fe25b3e -> static_unknown
 ```
 
 ## Must Not
 
-- Read `static_unknown` because of a controlled test that could not lend an oracle even if it ran.
+- Name `test_activation_unresolved` because of a controlled test that could not lend an oracle even if it ran.
 - Read `exposed`: no test observes the changed value.
