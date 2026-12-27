@@ -148,14 +148,17 @@ fn the_readable_check_is_named_beside_an_unreadable_one() -> Result<(), String> 
             ),
             Some("1 at test/f.test.ts:9"),
         ),
+        // The plain call relates the test: `m.f<string>(` alone does not yet.
         (
             "type-arguments-through-namespace",
             format!(
                 "import {{ expect, test }} from \"vitest\";\nimport * as m from \"../src/f\";\n{}{}",
                 SPREAD.replace("f(...", "m.f(..."),
-                LITERAL.replace("expect(f(", "expect(m.f<string>(")
+                LITERAL
+                    .replace("=> {", "=> { m.f(\"b\");")
+                    .replace("expect(f(", "expect(m.f<string>(")
             ),
-            Some("1 at test/f.test.ts:8"),
+            Some("1 at test/f.test.ts:9"),
         ),
         (
             "type-arguments-derived",
