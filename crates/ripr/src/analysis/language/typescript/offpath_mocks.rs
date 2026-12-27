@@ -192,9 +192,11 @@ pub(crate) fn add_inherited_owner_mocks(
 /// own (#21299). Its assertions may see an edit the files in `read_files` do
 /// not.
 ///
-/// An alias no tsconfig maps (`@/help`) is followed to every module whose path
-/// ends that way, and counts when there is none. Another unresolved import
-/// counts when its last segment is the owner module's name. A single-file
+/// An import that does not resolve (`@/help`, `src/help`, `@app/help`) is
+/// followed to every module whose path ends that way. When there is none, one
+/// spelled like an alias (`@/`, `~`, `#`) counts and any other is a package.
+/// An unresolved import also counts when its last segment is the owner module's
+/// name. A single-file
 /// component (`.vue`, `.svelte`) is not read, so a test that loads one counts,
 /// and so does a test that loads a module by a computed path.
 pub(crate) fn module_loaded_by_other_tests(
@@ -240,9 +242,9 @@ pub(crate) fn module_loaded_by_other_tests(
                 Edge::Opaque(text) if unresolved_specifier_tail_matches(&text, owner_module) => {
                     return true;
                 }
-                Edge::Opaque(text) if alias_like(&text) => {
+                Edge::Opaque(text) => {
                     let named = graph.modules_ending(&text);
-                    if named.is_empty() || named.contains(&owner_module) {
+                    if named.is_empty() && alias_like(&text) || named.contains(&owner_module) {
                         return true;
                     }
                     for next in named {
@@ -251,7 +253,7 @@ pub(crate) fn module_loaded_by_other_tests(
                         }
                     }
                 }
-                Edge::Outside | Edge::Opaque(_) => {}
+                Edge::Outside => {}
             }
         }
     }
@@ -394,24 +396,29 @@ impl<'a> ModuleGraph<'a> {
         }
     }
 
-    /// The workspace modules an unmapped alias (`@/help`, `~/lib`) may name:
-    /// those whose path ends with what follows the alias.
+    /// The workspace modules an unresolved import may name: those whose path
+    /// ends with it (`src/help`), or with what follows its first segment
+    /// (`@/help`, `@app/help`).
     fn modules_ending(&self, specifier: &str) -> Vec<&str> {
-        let Some((_, rest)) = specifier
-            .split_once('/')
-            .filter(|(_, rest)| !rest.is_empty())
-        else {
-            return Vec::new();
-        };
-        let rest = normalized_module_path(Path::new(rest));
+        let ends: Vec<String> = [
+            Some(specifier),
+            specifier.split_once('/').map(|(_, rest)| rest),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|end| !end.is_empty())
+        .map(|end| normalized_module_path(Path::new(end)))
+        .collect();
         self.files
             .keys()
             .map(String::as_str)
             .filter(|module| {
                 let module = module.strip_suffix("/index").unwrap_or(module);
-                module
-                    .strip_suffix(rest.as_str())
-                    .is_some_and(|head| head.is_empty() || head.ends_with('/'))
+                ends.iter().any(|end| {
+                    module
+                        .strip_suffix(end.as_str())
+                        .is_some_and(|head| head.is_empty() || head.ends_with('/'))
+                })
             })
             .collect()
     }

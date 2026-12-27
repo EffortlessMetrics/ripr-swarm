@@ -752,8 +752,10 @@ not a member of anything else, which may throw) and all of this holds:
   no module while they run, and mock no Vue module;
 - no other test file loads the owner's module or code that names the owner,
   through any chain of imports, or loads a `.vue` or `.svelte` file or a computed
-  path. An alias no tsconfig maps (`@/help`) is followed to every module whose
-  path ends that way, and keeps the ladder result when there is none;
+  path. An import that does not resolve (`@/help`, `src/help`, `@app/help`) is
+  followed to every module whose path ends that way. When there is none, one
+  spelled `@/`, `~` or `#` keeps the ladder result and any other is taken for a
+  package, so a bare alias to a renamed package is not seen;
 - the owner's file holds no in-source tests (`import.meta.vitest`).
 
 A returned function shows the ref unless all it does with it is `=` to

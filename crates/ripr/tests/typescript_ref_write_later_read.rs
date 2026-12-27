@@ -601,9 +601,21 @@ fn a_test_that_reaches_the_owner_through_other_code_keeps_the_credit() -> Result
         "import Panel from '../src/Panel.vue'",
         "expect(Panel).toBeDefined()",
     );
-    let aliased = other(
+    let through_at = other(
         "import { bumped } from '@/help'",
         "expect(bumped()).toBe(2)",
+    );
+    let through_src = other(
+        "import { bumped } from 'src/help'",
+        "expect(bumped()).toBe(2)",
+    );
+    let through_app = other(
+        "import { bumped } from '@app/help'",
+        "expect(bumped()).toBe(2)",
+    );
+    let package = other(
+        "import { merge } from 'lodash-es/merge'",
+        "expect(merge).toBeDefined()",
     );
     let skipped = "import { expect, test } from 'vitest'\nimport { useCount } from '../src/m'\n\ntest.skipIf(process.platform === 'win32')('later', () => {\n  const { bump, count } = useCount([])\n  bump()\n  expect(count.value).toBe(2)\n})\n";
     let unrelated = other("import { one } from '../src/one'", "expect(one).toBe(1)");
@@ -615,9 +627,33 @@ fn a_test_that_reaches_the_owner_through_other_code_keeps_the_credit() -> Result
             "\"exposed\"",
         ),
         (
-            "a helper behind an alias no tsconfig maps",
-            vec![("src/help.ts", helper_in_src), ("test/n.test.ts", &aliased)],
+            "a helper imported as `@/help`",
+            vec![
+                ("src/help.ts", helper_in_src),
+                ("test/n.test.ts", &through_at),
+            ],
             "\"exposed\"",
+        ),
+        (
+            "a helper imported as `src/help`",
+            vec![
+                ("src/help.ts", helper_in_src),
+                ("test/n.test.ts", &through_src),
+            ],
+            "\"exposed\"",
+        ),
+        (
+            "a helper imported as `@app/help`",
+            vec![
+                ("src/help.ts", helper_in_src),
+                ("test/n.test.ts", &through_app),
+            ],
+            "\"exposed\"",
+        ),
+        (
+            "a test of a package",
+            vec![("src/help.ts", helper_in_src), ("test/n.test.ts", &package)],
+            "\"weakly_exposed\"",
         ),
         (
             "a file whose only test ripr does not list",
