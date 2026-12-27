@@ -299,10 +299,11 @@ fn only_a_line_that_is_the_whole_condition_is_read() -> Result<(), String> {
         ),
         // What is around the ternary drops the difference.
         (
-            "def words(value):\n    return min(\n        CHECK,\n        3,\n    )\n".to_owned(),
+            "def words(value):\n    return min(\n        CHECK,\n        \"3\",\n    )\n"
+                .to_owned(),
             (
-                "5 if 0 <= value < 10 else 9",
-                "5 if 0 <= value <= 10 else 9",
+                "'5' if 0 <= value < 10 else '9'",
+                "'5' if 0 <= value <= 10 else '9'",
             ),
             "10",
             "3",
@@ -328,8 +329,7 @@ fn only_a_line_that_is_the_whole_condition_is_read() -> Result<(), String> {
             "exposed",
         ),
     ] {
-        let test =
-            format!("def test_words():\n    assert str(demo.words({call})) == \"{result}\"\n");
+        let test = format!("def test_words():\n    assert demo.words({call}) == \"{result}\"\n");
         assert_reads(&module, edit, &[&test], class, "")?;
     }
     Ok(())
