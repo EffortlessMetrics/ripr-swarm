@@ -20,6 +20,7 @@ fn runs_from(source: &str, call: &str, test: &str) -> bool {
         source,
         line,
         class: "TypeError",
+        old_class: "RangeError",
     }
     .runs_in(call, Path::new("test/area.test.ts"), test)
 }

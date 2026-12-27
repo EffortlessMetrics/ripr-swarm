@@ -2091,6 +2091,11 @@ impl TypeScriptAdapter {
                                     .take(2)
                                     .count()
                                     == 1;
+                            context.removed_lines_keep_names =
+                                throw_reach::removed_lines_keep_names(
+                                    &owner.name,
+                                    &changed.removed_lines,
+                                );
                             context.named_object_sites = named_object_calls::sites_for(
                                 &named_object_sites,
                                 owner,

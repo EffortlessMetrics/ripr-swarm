@@ -42,6 +42,10 @@ struct Case<'a> {
     tests: String,
     /// Files both commits hold; one named here replaces the default.
     extra: &'a [(&'a str, &'a str)],
+    /// Files the second commit writes as well.
+    head_extra: &'a [(&'a str, &'a str)],
+    /// The folder of the package, empty or ending in `/`.
+    package: &'a str,
 }
 
 impl Default for Case<'_> {
@@ -51,6 +55,8 @@ impl Default for Case<'_> {
             head: guarded(NEW),
             tests: TESTS.to_string(),
             extra: &[],
+            head_extra: &[],
+            package: "",
         }
     }
 }
@@ -72,11 +78,12 @@ fn repository(case: &Case<'_>) -> Result<TempRoot, String> {
     fs::create_dir_all(&root).map_err(|error| format!("{}: {error}", root.display()))?;
     let guard = TempRoot(root);
     let root = guard.0.as_path();
-    write(root, "package.json", PACKAGE)?;
+    let at = |path: &str| format!("{}{path}", case.package);
     write(root, ".gitignore", "node_modules/\ntarget/\n")?;
-    write(root, "src/index.ts", "export * from \"./area\";\n")?;
-    write(root, "src/area.ts", &case.base)?;
-    write(root, "test/area.test.ts", &case.tests)?;
+    write(root, &at("package.json"), PACKAGE)?;
+    write(root, &at("src/index.ts"), "export * from \"./area\";\n")?;
+    write(root, &at("src/area.ts"), &case.base)?;
+    write(root, &at("test/area.test.ts"), &case.tests)?;
     for (path, text) in case.extra {
         write(root, path, text)?;
     }
@@ -85,7 +92,10 @@ fn repository(case: &Case<'_>) -> Result<TempRoot, String> {
     fixture_git_ok(root, &["config", "user.email", "ripr@example.invalid"])?;
     fixture_git_ok(root, &["add", "."])?;
     fixture_git_ok(root, &["commit", "-q", "-m", "base"])?;
-    write(root, "src/area.ts", &case.head)?;
+    write(root, &at("src/area.ts"), &case.head)?;
+    for (path, text) in case.head_extra {
+        write(root, path, text)?;
+    }
     fixture_git_ok(root, &["commit", "-q", "-am", "change"])?;
     Ok(guard)
 }
@@ -119,6 +129,30 @@ fn printed_start(root: &Path) -> Result<(Option<String>, String), String> {
     Ok((gap, human))
 }
 
+/// The file of the test to edit, and the verify command, of the one packet.
+fn packet(root: &Path) -> Result<(String, String), String> {
+    let output = ripr(
+        root,
+        &[
+            "check", "--root", ".", "--base", "HEAD~1", "--format", "json",
+        ],
+    )?;
+    let json: serde_json::Value =
+        serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
+    let packet = json["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|finding| &finding["typescript_repair_packet"])
+        .find(|packet| packet.is_object())
+        .ok_or_else(|| format!("no packet:\n{json:#}"))?;
+    let field = |name: &str| packet[name].as_str().map(str::to_string);
+    field("target_test")
+        .and_then(|test| Some(test.split_once("::")?.0.to_string()))
+        .zip(field("verify_command"))
+        .ok_or_else(|| format!("no target or command:\n{packet:#}"))
+}
+
 fn closes(label: &str, case: &Case<'_>) -> Result<(), String> {
     closes_with(label, case, SHAPE)
 }
@@ -141,11 +175,16 @@ fn closes_with(label: &str, case: &Case<'_>, shape: &str) -> Result<(), String> 
     if !start.status.success() || !text(&start).contains(shape) {
         return Err(format!("{label}: the start fails:\n{}", text(&start)));
     }
+    let target = format!("{}test/area.test.ts", case.package);
+    let (file, command) = packet(root)?;
+    if file != target || !command.ends_with(" vitest run test/area.test.ts") {
+        return Err(format!("{label}: edits {file}, runs {command}"));
+    }
     let message = "toThrow(\"width is below zero\");\n";
     let tests = case
         .tests
         .replace(message, &format!("{message}  {shape};\n"));
-    write(root, "test/area.test.ts", &tests)?;
+    write(root, &target, &tests)?;
     fixture_git_ok(root, &["commit", "-q", "-am", "test"])?;
     let done = text(&ripr(root, &["continue", "--root", "."])?);
     if !done.contains("closed: weakly_exposed -> exposed") {
@@ -345,6 +384,7 @@ fn no_start_when_the_call_may_not_run_the_changed_throw() -> Result<(), String> 
                 head,
                 tests,
                 extra: &[("src/check.ts", check)],
+                ..Case::default()
             },
         )?;
     }
@@ -435,4 +475,143 @@ fn no_start_when_the_index_file_gives_another_function() -> Result<(), String> {
             ..Case::default()
         },
     )
+}
+
+/// Two files check the message: the repair edits one of them, and its command
+/// has to run that one.
+#[test]
+fn the_command_runs_the_file_that_the_repair_edits() -> Result<(), String> {
+    let tests = TESTS.replace("area(-1, 2)", "area(-3, 9)");
+    let guard = repository(&Case {
+        extra: &[("test/z.test.ts", tests.as_str())],
+        ..Case::default()
+    })?;
+    let (file, command) = packet(&guard.0)?;
+    if !command.ends_with(&format!(" vitest run {file}")) {
+        return Err(format!("edits {file}, runs {command}"));
+    }
+    closes(
+        "a package of a monorepo",
+        &Case {
+            package: "packages/a/",
+            ..Case::default()
+        },
+    )
+}
+
+/// An `async` owner, and the test that waits for its rejection.
+fn waiting(check: &str) -> Case<'static> {
+    let owner = |statement: &str| {
+        guarded(statement)
+            .replace("export function", "export async function")
+            .replace("): number", "): Promise<number>")
+    };
+    Case {
+        base: owner(OLD),
+        head: owner(NEW),
+        tests: TESTS
+            .replace(
+                "() => {\n  expect(area(2, 3))",
+                "async () => {\n  expect(await area(2, 3))",
+            )
+            .replace(
+                "() => {\n  expect(() => area(-1, 2)).toThrow(\"width is below zero\");",
+                check,
+            ),
+        ..Case::default()
+    }
+}
+
+#[test]
+fn a_second_check_has_to_fit_into_the_test() -> Result<(), String> {
+    closes_with(
+        "an awaited rejection",
+        &waiting(
+            "async () => {\n  await expect(area(-1, 2)).rejects.toThrow(\"width is below zero\");",
+        ),
+        "await expect(area(-1, 2)).rejects.toThrow(TypeError)",
+    )?;
+    refuses(
+        "a returned rejection",
+        &waiting("() => {\n  return expect(area(-1, 2)).rejects.toThrow(\"width is below zero\");"),
+    )?;
+    refuses(
+        "a counted rejection",
+        &waiting(
+            "async () => {\n  expect.assertions(1);\n  await expect(area(-1, 2)).rejects.toThrow(\"width is below zero\");",
+        ),
+    )?;
+    refuses(
+        "a counted throw",
+        &Case {
+            tests: TESTS.replace("  expect(() =>", "  expect.assertions(1);\n  expect(() =>"),
+            ..Case::default()
+        },
+    )
+}
+
+/// What the tests called, or what the old class was, changed as well.
+#[test]
+fn no_start_when_a_name_meant_something_else_before() -> Result<(), String> {
+    let errors = "export class RangeError extends TypeError {}\nexport class Other {}\n";
+    let importing = |name: &str, statement: &str| {
+        format!(
+            "import {{ {name} }} from \"./errors\";\n\n{}",
+            guarded(statement)
+        )
+    };
+    let exporting = |statement: &str, name: &str| {
+        format!(
+            "{}\nfunction strict(w: number, h: number): number {{\n  if (w < 0) {{\n    throw new TypeError(\"width is below zero\");\n  }}\n  return w * h;\n}}\n\nexport {{ {name} }};\n",
+            guarded(statement).replace("export ", "")
+        )
+    };
+    let shadowed = |statement: &str| {
+        format!(
+            "class RangeError extends TypeError {{}}\n\n{}",
+            guarded(statement)
+        )
+    };
+    let legacy = guarded(NEW);
+    for (label, case) in [
+        (
+            "the old class is a project class",
+            Case {
+                base: shadowed(OLD),
+                head: shadowed(NEW),
+                ..Case::default()
+            },
+        ),
+        (
+            "the old class was imported",
+            Case {
+                base: importing("RangeError", OLD),
+                head: importing("Other", NEW),
+                extra: &[("src/errors.ts", errors)],
+                ..Case::default()
+            },
+        ),
+        (
+            "the file exported another function under the name",
+            Case {
+                base: exporting(OLD, "strict as area"),
+                head: exporting(NEW, "area"),
+                ..Case::default()
+            },
+        ),
+        (
+            "the index file handed on another function",
+            Case {
+                extra: &[
+                    ("src/index.ts", "export * from \"./legacy\";\n"),
+                    ("src/legacy.ts", legacy.as_str()),
+                ],
+                head_extra: &[("src/index.ts", "export * from \"./area\";\n")],
+                ..Case::default()
+            },
+        ),
+    ] {
+        refuses(label, &case)?;
+    }
+    Ok(())
 }

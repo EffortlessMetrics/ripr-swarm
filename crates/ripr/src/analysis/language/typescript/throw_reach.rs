@@ -8,7 +8,10 @@
 //! guard conditions runs before the `throw`, so neither a stub, nor a helper,
 //! nor what an earlier call left behind can change the answer.
 
+use super::error_payload_guard::SIBLING_CLASSES;
 use super::source_type_for;
+use super::types::{TypeScriptAssertion, TypeScriptErrorPayloadKind};
+use crate::analysis::diff::ChangedLine;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     Argument, ArrayExpressionElement, BinaryOperator, BindingIdentifier, Declaration,
@@ -20,7 +23,7 @@ use oxc_ast_visit::Visit;
 use oxc_parser::Parser;
 use oxc_span::SourceType;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// What is known about a value.
 #[derive(Clone, Debug, PartialEq)]
@@ -65,13 +68,14 @@ impl Value {
 }
 
 /// The changed `throw` of `owner`: it starts on `line` (from 1) of `source`
-/// and constructs `class`.
+/// and constructs `class`, where it constructed `old_class` before.
 pub(super) struct ChangedThrow<'a> {
     pub(super) owner: &'a str,
     pub(super) file: &'a Path,
     pub(super) source: &'a str,
     pub(super) line: usize,
     pub(super) class: &'a str,
+    pub(super) old_class: &'a str,
 }
 
 impl ChangedThrow<'_> {
@@ -94,7 +98,7 @@ impl ChangedThrow<'_> {
             || !parsed.errors.is_empty()
             || program_binds(
                 &parsed.program,
-                &[self.class, "Number", "Array", "undefined"],
+                &[self.class, self.old_class, "Number", "Array", "undefined"],
             )
         {
             return None;
@@ -112,6 +116,74 @@ impl ChangedThrow<'_> {
             .is_plain_error(&thrown.argument, self.class)
             .then_some(line)
     }
+}
+
+/// Whether another assertion can stand beside `check` in its test.
+/// `expect.assertions(n)` counts them, so one more turns the test red. A
+/// rejection check must be awaited where it stands: a returned one ends the
+/// test, and its callback need not be `async`.
+pub(super) fn takes_a_second_check(check: &TypeScriptAssertion, test_source: &str) -> bool {
+    if test_source.contains("expect.assertions") {
+        return false;
+    }
+    let rejects = check
+        .error_payload
+        .as_ref()
+        .is_some_and(|payload| payload.kind == TypeScriptErrorPayloadKind::RejectsThrowLiteral);
+    !rejects
+        || check
+            .observed_start
+            .and_then(|start| test_source.get(..usize::try_from(start).ok()?))
+            .and_then(|before| before.trim_end().strip_suffix('('))
+            .and_then(|before| before.trim_end().strip_suffix("expect"))
+            .and_then(|before| before.trim_end().strip_suffix("await"))
+            .is_some_and(|before| !before.ends_with(is_name_char))
+}
+
+fn is_name_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '$')
+}
+
+/// Whether no removed line of the owner's file suggests that the owner's name
+/// or a built-in error class meant something else before the change
+/// (`import { RangeError } from ...`, `export { strict as area }`): each such
+/// name is only called or constructed there.
+pub(super) fn removed_lines_keep_names(owner: &str, removed: &[ChangedLine]) -> bool {
+    removed.iter().all(|line| {
+        let text = line.text.trim();
+        ["*", "//", "/*"]
+            .iter()
+            .any(|start| text.starts_with(start))
+            || std::iter::once(owner)
+                .chain(SIBLING_CLASSES)
+                .all(|name| only_called(text, name))
+    })
+}
+
+/// Whether each `name` in `text` is a call, `name(...)`, and no declaration.
+fn only_called(text: &str, name: &str) -> bool {
+    text.match_indices(name).all(|(at, _)| {
+        let (before, after) = (&text[..at], &text[at + name.len()..]);
+        let part_of_another = before.ends_with(is_name_char) || after.starts_with(is_name_char);
+        part_of_another
+            || (after.trim_start().starts_with('(') && !before.trim_end().ends_with("function"))
+    })
+}
+
+/// Whether the change also edits a module that may hand on `owner`: the tests
+/// may have reached another function of that name before.
+pub(super) fn re_export_changed(
+    owner: &str,
+    owner_file: &Path,
+    changed: &[PathBuf],
+    sources: &HashMap<PathBuf, String>,
+) -> bool {
+    changed.iter().any(|path| {
+        path != owner_file
+            && sources.get(path).is_some_and(|source| {
+                source.contains("export *") || (source.contains("export") && source.contains(owner))
+            })
+    })
 }
 
 /// The arguments of the one `owner(...)` call that `observed` makes, alone or
@@ -291,8 +363,19 @@ fn parameter_values<'b>(
     }
     if let Some(rest) = params.rest.as_deref() {
         let name = rest.rest.argument.get_binding_identifier()?.name.as_str();
-        let count = arguments.len().saturating_sub(params.items.len());
-        values.insert(name, Value::Array(count));
+        let given = arguments.get(params.items.len()..).unwrap_or_default();
+        // As for an array literal: an object may bring its own `toString`.
+        let plain = !given
+            .iter()
+            .any(|value| matches!(value, Value::Object | Value::Unknown));
+        values.insert(
+            name,
+            if plain {
+                Value::Array(given.len())
+            } else {
+                Value::Unknown
+            },
+        );
     }
     Some(values)
 }

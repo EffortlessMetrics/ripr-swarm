@@ -738,9 +738,9 @@ differs from the strength-only pick the finding adds
 `typescript_assertion_selection: other_behavior_assertion_passed_over
 (<test>)`, and `typescript_gap_record_for` emits no repair packet for it.
 One case is excepted (#22006): the finding carries
-`typescript_error_class_pin` (RIPR-SPEC-0087 G-C), every line reads
-`no_error_path_relevant_assertion`, and the verify command names the target
-row's file. The passed-over tests then check only a returned value, and the
+`typescript_error_class_pin` (RIPR-SPEC-0087 G-C) and every line reads
+`no_error_path_relevant_assertion`. With that fact, the target row and the
+verify command both follow `typescript_oracle_evidence_ref`. The passed-over tests then check only a returned value, and the
 target row is the one that already checks the changed `throw`.
 
 ### Owner-path disposition (TypeScript)

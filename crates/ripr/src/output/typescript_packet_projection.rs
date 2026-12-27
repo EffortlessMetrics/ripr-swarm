@@ -1571,7 +1571,11 @@ fn swapped_class_target(
 ) -> Option<String> {
     let class = single_evidence_value(finding, "typescript_error_class_pin: ")?;
     let discriminator = &finding.activation.missing_discriminators.first()?.value;
-    (related_test.oracle_kind == OracleKind::ExactErrorVariant
+    let reference = single_evidence_value(finding, "typescript_oracle_evidence_ref: ")?;
+    let named = proof_row(finding, reference)?;
+    (named.file == related_test.file
+        && named.line == related_test.line
+        && related_test.oracle_kind == OracleKind::ExactErrorVariant
         && thrown_error_variant(discriminator).as_deref() == Some(class))
     .then(|| class.to_string())
 }
@@ -1689,8 +1693,7 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
     // card becomes agent-packet eligible because of family selection.
     // A test that checks only what the function returns is no such choice when
     // another one already checks the changed `throw` (#22006): the rows that
-    // check no error never rank first, and the verify command must name the
-    // file of the row chosen below.
+    // check no error are never chosen below.
     let selection_moved = has_moved_assertion_selection(finding);
     if selection_moved
         && (single_evidence_value(finding, "typescript_error_class_pin: ").is_none()
@@ -1721,12 +1724,6 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
     // read from it.
     let related_test =
         crate::output::related_test_miss::typescript_script_preview_related_test(finding)?;
-    // The added class goes into the test whose call it repeats: the call may
-    // use that test's own names (#22006).
-    let related_test = single_evidence_value(finding, "typescript_oracle_evidence_ref: ")
-        .and_then(|reference| proof_row(finding, reference))
-        .filter(|row| swapped_class_target(finding, row).is_some())
-        .unwrap_or(related_test);
     let test_file = related_test.file.display().to_string().replace('\\', "/");
     if test_file.is_empty() {
         return None;
@@ -1781,7 +1778,7 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
 
     // Build verify command from evidence (§3.1 — existing producer).
     let verify_command = evidence_value(finding, "typescript_verify_command: ")?;
-    if verify_command.is_empty() || selection_moved && !verify_command.contains(&test_file) {
+    if verify_command.is_empty() {
         return None;
     }
 

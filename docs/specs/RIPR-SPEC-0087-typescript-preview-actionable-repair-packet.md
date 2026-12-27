@@ -247,7 +247,14 @@ that ineligibility and remains the sole packet-readiness authority.
   - every related error assertion is a bare `toThrow()` or a `toThrow('<text>')`,
     at least one is the latter, and each of those makes a call that certainly
     runs the changed `throw`;
-  - neither file binds a name that hides the built-in class.
+  - neither file binds a name that hides either built-in class, and no removed
+    line of the owner's file, nor a changed module that may hand on the owner,
+    suggests that the owner's name or a class meant something else before;
+  - a second assertion fits into each of those tests: its file has no
+    `expect.assertions`, and a rejection check is awaited where it stands.
+
+  A guard on the same line as its `throw` (`if (w < 0) throw new TypeError(m)`)
+  is read as a changed condition, not as a changed error, and does not start.
 
   Whether a call runs the `throw` is worked out, not guessed from the text,
   because a helper, a wrapper or a stub can fail with the same message. The
