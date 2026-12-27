@@ -460,7 +460,7 @@ fn a_test_that_reaches_the_owner_through_other_code_keeps_the_credit() -> Result
                 "import preset from 'acme-vitest-preset'\nexport default { ...preset }\n".to_string()
             }
             Some("vite.config.ts") => {
-                "import AutoImport from 'unplugin-auto-import/vite'\nexport default { resolve: { alias: { '@app/kit': '/src/help.ts', dep: '/src/help.ts' } }, plugins: [AutoImport({ imports: [{ from: './src/help', imports: [['tally', 'bumped']] }] })] }\n"
+                "import AutoImport from 'unplugin-auto-import/vite'\nexport default { resolve: { alias: { '@app/kit': '/src/help.ts', dep: '/src/help.ts' } }, plugins: [AutoImport({ imports: [{ from: './src/help', imports: [['bumped', 'tally']] }] })] }\n"
                     .to_string()
             }
             Some("vitest.config.ts") => {
@@ -471,7 +471,7 @@ fn a_test_that_reaches_the_owner_through_other_code_keeps_the_credit() -> Result
                 "const files = ['./src/start.ts'];\nexport default { test: { setupFiles: files } }\n".to_string()
             }
             Some("index.ts") if path.contains("acme-vitest-preset") => {
-                "export default { plugins: [] }\nimports: [{ from: './src/help', imports: [['presetTally', 'bumped']] }]\n"
+                "export default { plugins: [] }\nimports: [{ from: './src/help', imports: [['bumped', 'presetTally']] }]\n"
                     .to_string()
             }
             Some("register.ts") => {
