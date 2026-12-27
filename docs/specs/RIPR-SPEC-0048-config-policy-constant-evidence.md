@@ -284,6 +284,8 @@ evaluates the test's assertion on each result.
   constant in a way not evaluated is left out too.
 - A test's direct check of the constant (`assert_eq!(LIMIT, 10)`) counts when
   deciding which initializer the test passes with, but is not evidence itself.
+  One that does arithmetic on the constant (`LIMIT - 11`) may overflow in its
+  type and is not evaluated; a test written for the new value then earns nothing.
   A check of another constant of that name says nothing: one that the test's
   own module declares with a literal, when the test names no path to the
   changed one and imports nothing itself. A plain string that spells `{LIMIT}`
@@ -308,7 +310,8 @@ Limits of the reading:
 
 - It assumes the rest of the test passes. A test that fails with both values for
   a reason ripr does not evaluate (another function's assertion, a constant or
-  function derived from the changed one, the constant under another name, an
+  function derived from the changed one, the constant under another name
+  or a path, arithmetic on it, an
   `unwrap`) can still be credited.
 - It assumes both values build. `[T; LIMIT]`, or a constant computed from the
   changed one, may stop the build with the other value.

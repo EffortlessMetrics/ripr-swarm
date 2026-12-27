@@ -325,6 +325,7 @@ fn old_sources(files: &[ChangedFile], index: &RustIndex) -> Option<BTreeMap<Path
 fn changed_names(files: &[ChangedFile], index: &RustIndex) -> Option<Changed> {
     let mut changed = Changed::default();
     let sources = old_sources(files, index)?;
+    let mut own_modules = BTreeMap::new();
     for (path, before) in &sources {
         let source = &index.files().get(path)?.source;
         // The assertion that holds today may have been another one.
@@ -343,7 +344,7 @@ fn changed_names(files: &[ChangedFile], index: &RustIndex) -> Option<Changed> {
         for route in old.symmetric_difference(&new) {
             // No test calls a type through a `use` of the type, and none calls
             // the standard library to reach the workspace.
-            if is_standard(&route.item, index) {
+            if is_standard(&route.item, &mut own_modules, index) {
                 continue;
             }
             let led_on = route.item.starts_with("mod")
@@ -448,19 +449,20 @@ fn std_macros_of(source: &str) -> BTreeSet<String> {
 }
 
 /// Whether `item` is a `use` of the standard library. A module of the
-/// workspace may have the name of one of its crates.
-fn is_standard(item: &str, index: &RustIndex) -> bool {
+/// workspace may have the name of one of its crates; `own_modules` keeps the
+/// answer for each.
+fn is_standard(item: &str, own_modules: &mut BTreeMap<String, bool>, index: &RustIndex) -> bool {
     let Some(path) = item.strip_prefix("use ") else {
         return false;
     };
     let root = path.trim_start_matches("::").split("::").next();
     root.filter(|root| matches!(*root, "std" | "core" | "alloc"))
         .is_some_and(|root| {
-            let modules = [format!("mod {root}"), format!("mod r#{root}")];
-            !index
-                .files()
-                .iter()
-                .any(|(_, facts)| modules.iter().any(|name| facts.source.contains(name)))
+            !*own_modules.entry(root.to_string()).or_insert_with(|| {
+                let modules = [format!("mod {root}"), format!("mod r#{root}")];
+                let mut files = index.files().iter();
+                files.any(|(_, facts)| modules.iter().any(|name| facts.source.contains(name)))
+            })
         })
 }
 

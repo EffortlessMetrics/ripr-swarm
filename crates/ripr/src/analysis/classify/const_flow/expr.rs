@@ -919,6 +919,33 @@ impl Expr {
         }
     }
 
+    /// Whether arithmetic is done on anything but written-out values.
+    fn computes(&self) -> bool {
+        let here = match self {
+            Self::Neg(_) => true,
+            Self::Bin(op, ..) => !op.is_comparison() && !matches!(op, BinOp::And | BinOp::Or),
+            _ => false,
+        };
+        here && !self.is_literal_only()
+            || match self {
+                Self::Literal(_) | Self::Var(_) => false,
+                Self::Not(inner) | Self::Neg(inner) | Self::Cast(inner, _) => inner.computes(),
+                Self::Bin(_, left, right) | Self::Index(left, right) => {
+                    left.computes() || right.computes()
+                }
+                Self::Method(receiver, _, args) => {
+                    receiver.computes() || args.iter().any(Self::computes)
+                }
+                Self::Call(_, args) | Self::Format(_, args) | Self::Tuple(args) => {
+                    args.iter().any(Self::computes)
+                }
+                Self::If(condition, then, otherwise) => {
+                    condition.computes() || then.computes() || otherwise.computes()
+                }
+                Self::Struct(_, fields) => fields.iter().any(|(_, value, _)| value.computes()),
+            }
+    }
+
     /// Whether this is a `usize` that a `len()` gave.
     fn is_length(&self) -> bool {
         match self {
@@ -1296,6 +1323,14 @@ impl Assertion {
             Self::Eq(left, right) | Self::Ne(left, right) => {
                 left.computes_on_a_call() || right.computes_on_a_call()
             }
+        }
+    }
+
+    /// Whether an operand does arithmetic on anything but written-out values.
+    pub(in crate::analysis::classify) fn computes(&self) -> bool {
+        match self {
+            Self::True(expr) => expr.computes(),
+            Self::Eq(left, right) | Self::Ne(left, right) => left.computes() || right.computes(),
         }
     }
 

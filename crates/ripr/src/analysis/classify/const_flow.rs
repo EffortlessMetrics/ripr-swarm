@@ -477,7 +477,11 @@ pub(in crate::analysis) fn evaluate_const_flow(
                 if spelled > 0 && (rules.has_its_own)(test) {
                     // `assert_eq!(LIMIT, 10)` of another `LIMIT`.
                     constant_reads += spelled;
-                } else if !rewrite && let Some(assertion) = parse_assertion(&oracle.text) {
+                } else if let Some(assertion) = parse_assertion(&oracle.text)
+                    // `LIMIT - 11` may overflow in the constant's type. The name
+                    // is then not accounted for, which refuses a new-value test.
+                    && !assertion.computes()
+                {
                     let mut settled = true;
                     let mut with = |value: &Value| {
                         let literal = Expr::Literal(value.clone());

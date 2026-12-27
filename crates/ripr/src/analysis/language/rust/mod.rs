@@ -4432,6 +4432,13 @@ impl RustAdapter {
                 Ok(classified) => classified,
                 Err(_) => {
                     let _run_memo = crate::analysis::syntax::run_memo::enter();
+                    // The other scans above run when a probe first asks. This
+                    // one does not, and answers no until it has run.
+                    if !seeded_probes.is_empty() && cancellation::checkpoint().is_ok() {
+                        related_test_candidate_index
+                            .changed_consts()
+                            .prime_old_build(&index);
+                    }
                     seeded_probes.iter().map(classify_one).collect()
                 }
             }
