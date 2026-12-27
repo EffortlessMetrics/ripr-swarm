@@ -1080,7 +1080,10 @@ fn a_helper_value_takes_no_credit_from_a_direct_call() -> Result<(), String> {
     let both = format!(
         "{direct}    let version = version(\"123\");\n    assert_eq!(\"3:123\", format!(\"{{}}\", version));\n"
     );
-    let alone = read(&lib, OLD_LINE, NEW_LINE, direct)?;
+    // A test that calls the owner lists all its assertions, so the control
+    // has a third one too, and it formats nothing.
+    let direct = format!("{direct}    assert_eq!(\"3:123\", [\"3\", \"123\"].join(\":\"));\n");
+    let alone = read(&lib, OLD_LINE, NEW_LINE, &direct)?;
     assert!(
         alone
             .iter()
