@@ -1802,7 +1802,9 @@ pub(crate) fn changed_const_reader_return_lines(
     declaring
         .into_iter()
         .flat_map(|file| {
-            probes::probes_for_file_with_relations(root, file, &index, test_harnesses)
+            // The same reading of the diff as `check` (#21997).
+            let realigned = probes::realign_function_ends(file, &index);
+            probes::probes_for_file_with_relations(root, &realigned, &index, test_harnesses)
                 .into_iter()
                 .filter(|seeded| seeded.const_reader)
                 .map(|seeded| {

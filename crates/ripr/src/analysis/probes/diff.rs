@@ -1406,6 +1406,14 @@ pub(crate) fn probes_for_file_with_relations(
         } else {
             classify_changed_line(text)
         };
+        // #21997: the last line of the function this line was deleted from,
+        // when that line is unchanged. An added line below it is other code,
+        // however close: a value deleted at the end of one function is not
+        // replaced by the header of a function appended after it.
+        let kept_end = find_owner_function(index, &changed.path, removed.new_side_line)
+            .filter(|owner| owner.start_line < removed.new_side_line)
+            .map(|owner| owner.end_line)
+            .filter(|end| !added_at.contains_key(end));
         for family in families {
             if family == ProbeFamily::StaticUnknown
                 && skip_removed_string_continuation(removed, text)
@@ -1421,6 +1429,7 @@ pub(crate) fn probes_for_file_with_relations(
                 changed,
                 &added_static_only,
                 &added_run_starts,
+                kept_end,
             ) || represented_short_lines.contains(&(removed.line, family.as_str())))
                 && (!removed_bounds.lines[removed_index]
                     || probes
@@ -1443,7 +1452,7 @@ pub(crate) fn probes_for_file_with_relations(
                 continue;
             }
             if family == ProbeFamily::StaticUnknown
-                && has_adjacent_reordered_added_line(removed, changed, &added_run_starts)
+                && has_adjacent_reordered_added_line(removed, changed, &added_run_starts, kept_end)
                 && probes
                     .iter()
                     .any(|seeded| seeded.probe.before.as_deref() == Some(text))
@@ -1543,6 +1552,11 @@ pub(crate) fn probes_for_file_with_relations(
 
     // Post-hoc collision de-dup: if two probes got the same id, append .2, .3, …
     // to the 2nd+ occurrences (the first keeps its id as-is, i.e. ordinal 1).
+    // Opening lines whose contents are all probed (#22053, #22051) go before
+    // that, so they take no ordinal.
+    if let Some(facts) = find_file_facts(index, &changed.path) {
+        super::opening_lines::drop_opening_line_probes(changed, &facts.source, &mut probes);
+    }
     dedup_probe_ids(&mut probes);
 
     probes
@@ -3989,10 +4003,14 @@ fn has_matching_added_line(
     changed: &ChangedFile,
     added_static_only: &[bool],
     added_run_starts: &std::collections::BTreeMap<usize, usize>,
+    kept_end: Option<usize>,
 ) -> bool {
     let removed_tokens = extract_identifier_tokens(&removed_line.text);
     !removed_tokens.is_empty()
         && changed.added_lines.iter().enumerate().any(|(index, line)| {
+            if kept_end.is_some_and(|end| line.new_side_line > end) {
+                return false;
+            }
             let run_start = added_run_start(line.new_side_line, added_run_starts);
             if !lines_are_adjacent(removed_line.new_side_line, line.new_side_line)
                 && !lines_are_adjacent(removed_line.new_side_line, run_start)
@@ -4089,6 +4107,7 @@ fn has_adjacent_reordered_added_line(
     removed_line: &ChangedLine,
     changed: &ChangedFile,
     added_run_starts: &std::collections::BTreeMap<usize, usize>,
+    kept_end: Option<usize>,
 ) -> bool {
     if has_unpaired_quote_literal(&removed_line.text) {
         return false;
@@ -4097,8 +4116,9 @@ fn has_adjacent_reordered_added_line(
     !removed.is_empty()
         && changed.added_lines.iter().any(|line| {
             let run_start = added_run_start(line.new_side_line, added_run_starts);
-            (lines_are_adjacent(removed_line.new_side_line, line.new_side_line)
-                || lines_are_adjacent(removed_line.new_side_line, run_start))
+            kept_end.is_none_or(|end| line.new_side_line <= end)
+                && (lines_are_adjacent(removed_line.new_side_line, line.new_side_line)
+                    || lines_are_adjacent(removed_line.new_side_line, run_start))
                 && !has_unpaired_quote_literal(&line.text)
                 && sorted_code_characters(&line.text) == removed
         })

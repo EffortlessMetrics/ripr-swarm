@@ -2,7 +2,7 @@ ripr static RIPR exposure analysis
 mode: fast
 root: fixtures/rust_new_method_discarded_return_weak/input
 
-Summary: 3 changed behavior(s) checked: 0 exposed, 1 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 1 infection_unknown, 0 propagation_unknown, 1 static_unknown; 3 of 3 finding(s) unsuppressed
+Summary: 2 changed behavior(s) checked: 0 exposed, 1 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 1 infection_unknown, 0 propagation_unknown, 0 static_unknown; 2 of 2 finding(s) unsuppressed
 Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
   only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
   (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
@@ -11,48 +11,7 @@ Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a
   hidden by your suppression policy
 
 Analysis outcome: findings below (analysis complete; complete_with_findings)
-  Counts: 1 changed file(s), 6 changed line(s), 2 candidate line(s), 3 changed behavior(s) checked, 3 finding(s)
-
-NOTE ./src/lib.rs:12
-  id: probe:src_lib.rs:static_unknown:6737f978
-
-Changed
-  after:  impl Version {
-
-Change type
-  a change ripr could not classify
-  family: static_unknown
-  delta:  unknown (kind of change not determined)
-
-Static exposure
-  static_unknown (note, confidence 0.50)
-
-Evidence
-  - reach weak: No test is seen calling changed owner; tests share only its file or a name token: stable
-  - infection unknown: Changed syntax is not mapped to a high-confidence change type
-  - propagation unknown: No propagation model is available for this changed syntax
-  - observation yes: A related test observes a value or effect near the changed behavior
-  - discriminator unknown: Assertions exist, but oracle strength is unknown
-  - local flow reaches unknown sink (line 12) — ripr could not classify where the changed value ends up; propagation confidence is limited
-  - related test src/lib.rs:23 stable uses exact value oracle, not graded against this probe: assert_eq!(v.minor, 2); misses: no established call path to the changed code; linked by file location only
-  - source function argument value 1 at line 24
-  - source function argument value 2 at line 24
-  - source assertion argument value 2 at line 26
-
-Weakness
-  - No strong discriminator was detected
-  - Syntax-first analysis cannot classify this change; inspect the changed behavior and its existing tests
-
-Stop reasons:
-  - ripr could not place the changed line inside a Rust function it analyzes (no_changed_rust_line)
-    Next: Check the tests that use the macro, attribute or item holding the change, since ripr cannot trace a change outside a function; if the line is inside an ordinary function, report the shape in an issue.
-
-Next step
-  Inspect the changed behavior and its existing tests; ripr has not established a test gap. Inspect the changed declaration and the behavior that consumes it; ripr could not place this line inside an analyzed Rust function. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
-Drill in:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/rust_new_method_discarded_return_weak/input --diff <cwd>/fixtures/rust_new_method_discarded_return_weak/diff.patch --mode fast probe:src_lib.rs:static_unknown:6737f978
-  ripr context --root <cwd>/fixtures/rust_new_method_discarded_return_weak/input --diff <cwd>/fixtures/rust_new_method_discarded_return_weak/diff.patch --mode fast --at probe:src_lib.rs:static_unknown:6737f978
+  Counts: 1 changed file(s), 6 changed line(s), 1 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
 
 WARNING ./src/lib.rs:14
   id: probe:src_lib.rs:predicate:75d963e4
