@@ -123,6 +123,7 @@ mod dropped_term_guard;
 mod dropped_term_reach;
 mod effect_owner_result;
 mod effect_target;
+mod enclosing_member;
 mod enum_member_guard;
 mod environment_gate;
 mod equal_partial_expected;
@@ -147,6 +148,7 @@ mod tap;
 pub(crate) use fact_store::TypeScriptFileFactStore;
 mod bodiless_signatures;
 mod comment_whitespace_only;
+mod uvu_suites;
 type MultilineRanges = (Vec<(usize, usize)>, Vec<(usize, usize)>);
 mod collection_member_hint;
 #[cfg(test)]
@@ -171,11 +173,13 @@ mod guard_entry_guard;
 mod helper_inline;
 #[cfg(test)]
 mod helper_inline_tests;
+mod hook_import;
 mod hook_owner_guard;
 mod hook_require;
 #[cfg(test)]
 mod identifier_write_scale_tests;
 mod ignored_emit;
+mod imported_recorders;
 mod infection_shape;
 #[cfg(test)]
 mod infection_shape_tests;
@@ -271,6 +275,7 @@ mod module_siblings;
 mod parse;
 mod paths;
 mod probe_shape;
+mod pure_reads;
 mod rebound_export_names;
 #[cfg(test)]
 mod rejection_equality_tests;
@@ -282,6 +287,7 @@ mod replaced_block_tests;
 mod repo;
 #[cfg(test)]
 mod repo_tests;
+mod returned_clause_guard;
 mod returned_closure_count;
 mod returned_literal_pin_guard;
 mod returned_option_guard;
@@ -878,6 +884,7 @@ impl TypeScriptAdapter {
         // Test files whose source names `node:test` (#20823).
         let mut files_naming_node_test = std::collections::HashSet::new();
         let mut parse_limits: Vec<TypeScriptParseLimit> = Vec::new();
+        let mut unparsed_tests: Vec<super::unparsed_test_files::UnparsedTestFile> = Vec::new();
         let mut read_failures: Vec<TypeScriptReadFailure> = Vec::new();
         let mut extraction_gaps: Vec<TypeScriptTestExtractionGap> = Vec::new();
         // Assertions credited under a condition static analysis cannot
@@ -1202,6 +1209,13 @@ impl TypeScriptAdapter {
                             file: relative.clone(),
                             reason,
                         });
+                    } else if is_test_file(relative) {
+                        // #21360: disclosed below when it calls a finding's owner.
+                        unparsed_tests.push(super::unparsed_test_files::UnparsedTestFile {
+                            path: normalized_path(relative),
+                            reason,
+                            source_key: relative.clone(),
+                        });
                     }
                     continue;
                 }
@@ -1216,6 +1230,12 @@ impl TypeScriptAdapter {
                     parse_limits.push(TypeScriptParseLimit {
                         file: relative.clone(),
                         reason: reason.clone(),
+                    });
+                } else if is_test_file(relative) {
+                    unparsed_tests.push(super::unparsed_test_files::UnparsedTestFile {
+                        path: normalized_path(relative),
+                        reason: reason.clone(),
+                        source_key: relative.clone(),
                     });
                 }
                 // Parse-error facts persist like clean ones: the envelope is
@@ -2730,6 +2750,11 @@ impl TypeScriptAdapter {
             }
         }
         dedup_typescript_probe_ids(&mut findings, &minted_owners);
+        limitations.extend(super::unparsed_test_files::limitation_for_unparsed_tests(
+            &unparsed_tests,
+            &findings,
+            |path| source_cache.get(path).map(String::as_str),
+        )?);
         if !any_non_evidence_file {
             let kinds = [format!("test: {}", evidence_only_files.len())];
             limitations.extend(crate::analysis::evidence_only::evidence_only_limitation(
@@ -2741,6 +2766,24 @@ impl TypeScriptAdapter {
                 &evidence_only_files,
                 &kinds,
             )?);
+        }
+        // A project without tests has none to inspect: ask for a first one.
+        if all_tests.is_empty()
+            && workspace_walk_complete
+            && read_limits.is_empty()
+            && read_failures.is_empty()
+            && parse_limits.is_empty()
+            && !workspace_files.iter().any(|file| is_test_file(file))
+            && !super::first_test::sources_may_hold_tests(source_cache.values().map(String::as_str))
+        {
+            super::first_test::ask_for_first_test(
+                &mut findings,
+                &super::first_test::FirstTestWording {
+                    missing_prefix: "No statically linked test call to ",
+                    inspect: "inspect existing test calls and their import/export paths; if no suitable test exists, ",
+                    no_tests: crate::domain::NO_TYPESCRIPT_TESTS,
+                },
+            );
         }
         Ok(LanguageDiffResult {
             value_origins: Default::default(),

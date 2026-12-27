@@ -474,6 +474,15 @@ repair-card authority. A card-less Python finding therefore never hides a
 carded one, so `check` does not report "no repair card" while `ripr pilot` and
 `ripr first-pr` route a card for the same diff. Classification is unchanged.
 
+Python findings that tie on every other key are ordered by what their line
+does before file path and line number decide (#21460). A line inside a function
+body comes first. An import, a decorator, a class or function header, a
+module-level or class-level statement and the closing line of a statement come
+after it: they stand above the code they introduce, so they used to win the tie
+and `Start here` named `class Conf(Base):` or an import. The order between
+classes does not change, and a declaration that is the only finding of its class
+still leads.
+
 The digest's assertion line label reflects the assertion state. Boundary
 (#10692): stage and producer prose that is shared with JSON (for example "No
 strong discriminator was detected" and the Python preview next-step text) still
@@ -1017,7 +1026,15 @@ completeness, with the shared repair-packet validator as the only authority:
   that calls the code when no test reaches it (`no_static_path`); check by hand
   whether a test observes the change for an unknown class (`static_unknown`,
   `infection_unknown`, `propagation_unknown`, for example a Bun-bridge
-  visibility limit); otherwise add or strengthen a test by hand. The routing
+  visibility limit). A `weakly_exposed` finding that is weak because ripr
+  could not follow an existing check asks for the same hand check, and for a
+  test only if none observes the change (#20570): a TypeScript strong oracle
+  it could not tie to the changed line, an assertion whose expected value it
+  could not read, or Python tests that reach the change only through helper
+  calls. For the TypeScript cases `Why weak:` says ripr could not tell whether
+  the test would notice the change, never that the test does not observe it.
+  Class, counts, severity and routing are unchanged. Otherwise the step is to
+  add or strengthen a test by hand. The routing
   and manual-step parts are never truncated. The renderer only reads
   readiness; it never decides it. When the Next step of a TypeScript or JavaScript
   `no_static_path` finding asks for inspection of existing test calls first,
