@@ -219,6 +219,9 @@ pub(super) fn compare(
         return None;
     }
     let new = one_line(seam_condition(seam));
+    if squash(&new) == squash(was) {
+        return Some(Comparison::Same);
+    }
     let old = match Old::read(was) {
         Old::Other => {
             length_of_empty(was, seam, signature, source).map_or(Old::Other, Old::Compares)
@@ -287,17 +290,17 @@ pub(crate) fn was_scope(seam: &RepoSeam, source: &str, was: &str) -> Option<Stri
         return None;
     }
     let code = one_line(seam_condition(seam));
-    if single_logical(seam.expression()).is_some() {
-        return matches!(was.trim(), "true" | "false").then(|| {
-            format!(
-                "note: --was {} says that all of `{code}` is new. If the change added only a part of it, pass the old condition itself",
-                was.trim()
-            )
-        });
+    let (is_part, is_compound) = super::expected_value::logical_extent(seam, source)
+        .unwrap_or((false, code.contains("&&") || code.contains("||")));
+    let was = was.trim();
+    if is_part {
+        return Some(format!(
+            "note: --was was compared with `{code}` only, one part of a longer condition. If another part changed, select that part or the whole condition with --seam-id"
+        ));
     }
-    super::expected_value::is_part_of_condition(seam, source).then(|| {
+    (is_compound && matches!(was, "true" | "false")).then(|| {
         format!(
-            "note: --was was compared with `{code}` only, one part of a longer condition. If another part changed, select that part with --seam-id"
+            "note: --was {was} says that all of `{code}` is new. If the change added only a part of it, pass the old condition itself"
         )
     })
 }

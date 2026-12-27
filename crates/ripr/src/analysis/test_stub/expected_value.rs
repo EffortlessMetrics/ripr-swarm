@@ -453,23 +453,31 @@ fn seam_comparison(
         .max_by_key(|bin| bin.syntax().text_range().len())
 }
 
-/// Whether the seam's comparison is one part of a longer `&&`/`||` condition.
-pub(super) fn is_part_of_condition(seam: &RepoSeam, source: &str) -> bool {
-    let part = || {
-        let indexed = crate::analysis::facts::rust_source_text(source.as_bytes());
-        let file = parse_clean_source_file(indexed.text.as_ref())?.tree();
-        let offset = TextSize::try_from(seam.byte_offset()).ok()?;
-        let own = seam_comparison(file.syntax(), seam, offset)?;
-        own.syntax()
-            .ancestors()
-            .skip(1)
-            .find(|node| {
-                !ast::ParenExpr::can_cast(node.kind()) && !ast::PrefixExpr::can_cast(node.kind())
-            })
-            .and_then(ast::BinExpr::cast)
-            .map(|bin| matches!(bin.op_kind(), Some(ast::BinaryOp::LogicOp(_))))
+/// Whether the seam's condition is one part of a longer `&&`/`||` condition,
+/// and whether it holds such an operator itself.
+pub(super) fn logical_extent(seam: &RepoSeam, source: &str) -> Option<(bool, bool)> {
+    let indexed = crate::analysis::facts::rust_source_text(source.as_bytes());
+    let file = parse_clean_source_file(indexed.text.as_ref())?.tree();
+    let offset = TextSize::try_from(seam.byte_offset()).ok()?;
+    let is_logical = |node: ra_ap_syntax::SyntaxNode| {
+        ast::BinExpr::cast(node)
+            .is_some_and(|bin| matches!(bin.op_kind(), Some(ast::BinaryOp::LogicOp(_))))
     };
-    part().unwrap_or(false)
+    let seam_text = one_spaced(seam.expression());
+    let own = file
+        .syntax()
+        .descendants()
+        .filter(|node| ast::Expr::can_cast(node.kind()) && node.text_range().contains(offset))
+        .filter(|node| seam_text.ends_with(&one_spaced(&node.text().to_string())))
+        .max_by_key(|node| node.text_range().len())?;
+    let is_part = own
+        .ancestors()
+        .skip(1)
+        .find(|node| {
+            !ast::ParenExpr::can_cast(node.kind()) && !ast::PrefixExpr::can_cast(node.kind())
+        })
+        .is_some_and(is_logical);
+    Some((is_part, own.descendants().any(is_logical)))
 }
 
 fn read_siblings(

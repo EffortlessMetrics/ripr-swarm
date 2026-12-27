@@ -593,5 +593,17 @@ fn a_part_of_a_longer_condition_says_what_the_old_condition_was_compared_with() 
     assert!(whole.contains("all of `n > 5 && big` is new"), "{whole}");
     assert_eq!(scope("n > 5 && big", "big")?, None);
     assert_eq!(scope("n > 9", "n > 8")?, None);
+
+    // A part or a whole can hold operators of its own.
+    let source = "pub fn owner(a: bool, b: bool, c: bool) -> i64 {\n    if a && b || c {\n        return 1;\n    }\n    if !(b && c) {\n        return 3;\n    }\n    2\n}\n";
+    let scope = |condition: &str, was: &str| -> Result<String, String> {
+        Ok(was_scope(&seam(source, condition)?, source, was).unwrap_or_default())
+    };
+    let part = scope("a && b", "a && b")?;
+    assert!(part.contains("compared with `a && b` only"), "{part}");
+    for whole in ["a && b || c", "!(b && c)"] {
+        let note = scope(whole, "false")?;
+        assert!(note.contains(&format!("all of `{whole}` is new")), "{note}");
+    }
     Ok(())
 }

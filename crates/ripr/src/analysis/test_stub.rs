@@ -215,7 +215,7 @@ impl TestStubRefusal {
                 "the function returns the same value with the old and the new condition for every input ripr tried, so none of them tells the two apart"
             }
             Self::SameCondition => {
-                "the comparison here gives the same answer as the old condition for every input, so no test of it can tell the two apart"
+                "the condition selected here gives the same answer as the old one for every input, so no test of it can tell the two apart"
             }
             Self::CrossLanguage => "the test target is in another language",
             Self::NotRustSource => "the owner is not a Rust source file",
