@@ -180,6 +180,15 @@ family, such as a return value beside a changed `raise`, also carries
 and leaves `oracle_strength` at `unknown`: the assertion is not graded against
 the change.
 
+A weak Python finding must not contradict its rows (#22151). When its reason
+would say that a strong assertion does not observe the changed owner's output,
+but a strong row whose assertion stands in the test itself carries
+`observation_unconfirmed`, the finding's `missing` line
+says that ripr cannot tell, names the first such test with its location, and
+asks the reader to break the line and run that test before adding an assertion.
+An assertion made inside a helper the test calls does not change the line. Only the text changes: class, stages, alignment, rank and repair readiness are
+the same.
+
 TypeScript (#5495) maps only row-local merged evidence: the owner-path
 disposition (#5523), assertion admission, the family-relevant assertion (#5525)
 and per-row predicate activation (#5527). `weak_assertion` is a row whose own selected oracle is weak or smoke (a medium

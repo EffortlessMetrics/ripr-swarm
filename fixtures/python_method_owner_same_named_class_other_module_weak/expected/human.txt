@@ -33,9 +33,10 @@ Start here:
   Why weak: a related test reaches this change but does not observe the exact changed value
   Gap ID (for scripts): gap:python:src/pkg/manager.py:Manager.is_blocked:return_value:return_value:len_self.blocked>n
   Changed behavior: return len(self.blocked) > n
-  Missing check (1 of 2): A strong Python oracle reaches `is_blocked`, but its assertion does not
-    observe the changed owner's output; static evidence cannot confirm the changed behavior is
-    discriminated. Add an assertion on the changed owner's output
+  Missing check (1 of 2): A strong Python oracle reaches `is_blocked`, but ripr cannot tell whether
+    it would notice this change. Break the changed line and run `test_is_blocked`
+    (tests/test_manager.py:4); if it still passes, add an assertion that fails when the line is
+    wrong
   Related test: tests/test_manager.py:4 test_is_blocked (ripr could not confirm that this assertion observes the changed behavior)
   Next step — Python preview: ripr cannot tie the related test's call to the changed class; add a
     test that calls `Manager.is_blocked` on its own class with an exact return-value assertion for
@@ -55,4 +56,4 @@ More:
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
