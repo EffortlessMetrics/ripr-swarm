@@ -67,16 +67,7 @@ pub(crate) fn captured_rust_corpus_subject(
 
 /// `sha256:<hex>` of one workspace file, `Ok(None)` when it does not exist.
 pub(crate) fn source_file_digest(root: &Path, relative: &str) -> Result<Option<String>, String> {
-    let path = root.join(relative);
-    // A committed-history run also names a file the disk now holds as a pipe,
-    // a device or a link out of the tree (#21936).
-    let bytes = match (path.canonicalize(), root.canonicalize()) {
-        (Ok(file), Ok(root)) if !file.starts_with(&root) => {
-            Err(std::io::Error::other("it links out of the repository"))
-        }
-        _ => crate::bounded_input::read_repository_file_bytes(path),
-    };
-    match bytes {
+    match crate::bounded_input::read_file_inside(root, relative) {
         Ok(bytes) => Ok(Some(format!("sha256:{:x}", Sha256::digest(bytes)))),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
         Err(err) => Err(format!(

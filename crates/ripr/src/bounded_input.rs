@@ -288,6 +288,17 @@ pub(crate) fn read_repository_file_bytes(path: impl AsRef<Path>) -> std::io::Res
     read_reader_with_size_hint(file, MAX_CLI_INPUT_BYTES, metadata.len())
 }
 
+/// [`read_repository_file_bytes`] of a file a finding names below `root`. A
+/// committed-history run also names one the disk now holds as a link out of
+/// the tree (#21936).
+pub(crate) fn read_file_inside(root: &Path, file: impl AsRef<Path>) -> std::io::Result<Vec<u8>> {
+    let path = root.join(file);
+    if path.canonicalize()?.starts_with(root.canonicalize()?) {
+        return read_repository_file_bytes(path);
+    }
+    Err(std::io::Error::other("it links out of the repository"))
+}
+
 /// Refuse a cache entry or derived report under ripr's own output directory
 /// that is a FIFO, device or socket, before a caller opens it (#20526).
 ///
