@@ -1175,14 +1175,38 @@ fn unshown_comparison_operand(discriminator: &str, call: &StaticCall) -> Option<
     } else {
         (left, right)
     };
-    let in_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '.');
-    let written = call.args.iter().any(|argument| {
-        argument.match_indices(boundary).any(|(at, _)| {
-            !argument[..at].ends_with(|c: char| in_word(c) || c == '-')
-                && !argument[at + boundary.len()..].starts_with(in_word)
-        })
-    });
+    let written = call
+        .args
+        .iter()
+        .any(|argument| writes_operand(argument, boundary));
     (!written).then(|| operand.to_string())
+}
+
+/// Whether `text` holds `operand` as a whole word or literal.
+fn writes_operand(text: &str, operand: &str) -> bool {
+    let in_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '.');
+    !operand.is_empty()
+        && text.match_indices(operand).any(|(at, _)| {
+            !text[..at].ends_with(|c: char| in_word(c) || c == '-')
+                && !text[at + operand.len()..].starts_with(in_word)
+        })
+}
+
+/// Whether checking the exact result of the observed call is the repair: the
+/// discriminator names a value of the owner (`return value == n + 1`,
+/// `adult == age >= 18`), not an input to meet. A value that is a comparison
+/// also needs an argument that the comparison writes (`18`).
+fn exact_check_of_call_is_the_repair(discriminator: &str, call: &StaticCall) -> bool {
+    let Some((left, _, right)) = split_static_comparison(discriminator) else {
+        return false;
+    };
+    if right.contains(['<', '>']) {
+        call.args
+            .iter()
+            .any(|argument| writes_operand(right, argument.trim()))
+    } else {
+        left == "return value"
+    }
 }
 
 /// Parse a discriminator like `user.length == 3` into a static comparison.
@@ -1914,6 +1938,27 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         boundary_parameters.as_ref(),
         evidence_value(finding, "typescript_oracle_nested_owner_call: "),
     );
+    // A weak check of the same call (`read(x) > 0`) is repaired by an exact one
+    // (#22231); a strong check would only be repeated.
+    let target_shape = match (&target_shape, missing_discriminator.as_deref()) {
+        (TargetAssertionShape::UnboundOperand { observed_call, .. }, Some(discriminator))
+            if related_test.oracle_strength != OracleStrength::Strong
+                && parse_static_call_expression(observed_call).is_some_and(|call| {
+                    exact_check_of_call_is_the_repair(discriminator, &call)
+                }) =>
+        {
+            typescript_target_assertion_shape_with_boundary_facts(
+                &finding.probe.family,
+                observed,
+                None,
+                callable,
+                None,
+                None,
+                None,
+            )
+        }
+        _ => target_shape,
+    };
     let target_shape = refuse_boundary_on_local(
         finding,
         target_shape,

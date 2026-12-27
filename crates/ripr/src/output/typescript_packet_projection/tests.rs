@@ -2491,3 +2491,25 @@ fn a_boundary_on_a_computed_local_is_not_hit_by_an_equal_argument() -> Result<()
         Err(error) => Err(format!("the reason must name the local: {error}")),
     }
 }
+
+/// #22231: a weak check of a call is repaired by an exact check of the same
+/// call when the missing check names a result, not an input.
+#[test]
+fn an_exact_check_of_the_same_call_repairs_only_a_named_result() -> Result<(), String> {
+    for (call, discriminator, expected) in [
+        ("read({ a: 1 })", "return value == info.value + 1", true),
+        ("build(18)", "adult == age >= 18", true),
+        ("build(30)", "adult == age >= 18", false),
+        ("build(8)", "return value == (age >= 18)", false),
+        ("free(3)", "n == 50", false),
+        ("free({ n: 3 })", "o.n == 5", false),
+    ] {
+        let parsed = parse_static_call_expression(call).ok_or("not a call")?;
+        assert_eq!(
+            exact_check_of_call_is_the_repair(discriminator, &parsed),
+            expected,
+            "{call} for {discriminator}"
+        );
+    }
+    Ok(())
+}
