@@ -35,7 +35,12 @@ fn docs_and_editor_dev_builds_match_the_test_link_settings() -> Result<(), Strin
             return Err(format!("expected one workflow in {workflow}"));
         };
         let job = &document["jobs"][name];
-        let steps = job["steps"].as_vec().ok_or("missing workflow steps")?;
+        if job.is_badvalue() {
+            return Err(format!("missing job {name} in {workflow}"));
+        }
+        let steps = job["steps"]
+            .as_vec()
+            .ok_or_else(|| format!("missing steps for job {name} in {workflow}"))?;
         for (key, test_key, value) in [
             ("CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG", "0"),
             (
