@@ -246,6 +246,13 @@ export function statusSummary(status: RiprStatusState, firstAction?: FirstUseful
 }
 
 /**
+ * The server's `continuation_or_inspect_route` names a protocol request, which
+ * a VS Code user cannot send, so the status names the terminal command (#21107).
+ */
+const READ_EVERY_FINDING_STEP =
+  'run `ripr check --format human-full` in a terminal to read every finding. A smaller diff leaves fewer out.';
+
+/**
  * Lines derived from `ripr.collectWorkspaceStatus` when the stored delivery
  * budget overflowed. This surfaces the same omission record the server JSON
  * carries (#2596 machine-status parity); it does not restate Problems entries.
@@ -261,10 +268,6 @@ export function workspaceStatusDeliveryBudgetLines(
   if (record['overflowed'] !== true) {
     return [];
   }
-  const route =
-    typeof record['continuation_or_inspect_route'] === 'string'
-      ? record['continuation_or_inspect_route']
-      : 'ripr/listActionableItems';
   const deliveryOmitted = deliveryOmittedCount(record);
   const reasons = overflowReasonNames(record);
   const byteOverflow = reasons.includes('serialized_byte_limit');
@@ -276,14 +279,14 @@ export function workspaceStatusDeliveryBudgetLines(
     const eligibleText = typeof eligible === 'number' ? String(eligible) : '?';
     return [
       `ripr diagnostic delivery budget: ${selectedText} selected, ${deliveryOmitted} omitted (${eligibleText} eligible items); displayed diagnostics are a bounded subset and the result is incomplete.`,
-      `Next safe action: narrow the diff or profile, or retrieve current details through ${route}.`,
+      `Next safe action: ${READ_EVERY_FINDING_STEP}`,
     ];
   }
 
   if (byteOverflow) {
     return [
       'ripr diagnostic delivery budget: serialized diagnostic payload exceeds the byte cap; delivery is incomplete.',
-      `Next safe action: narrow inline detail or retrieve current details through ${route}.`,
+      `Next safe action: ${READ_EVERY_FINDING_STEP}`,
     ];
   }
 

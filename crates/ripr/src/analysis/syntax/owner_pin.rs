@@ -13,6 +13,7 @@ mod literal_range;
 pub(crate) use literal_range::{
     LiteralRangeInputs, literal_range_inputs_at, names_bound_in_literal_range_loops,
 };
+mod local_runner;
 mod scan_memo;
 use literal_json::{
     crate_namespace_rebound, json_namespace_rebound, literal_json_import_visible_among,
@@ -1319,7 +1320,7 @@ fn macro_binding_ambiguities(
 ) -> Vec<(String, MacroBindingSite)> {
     macro_binding_ambiguity_sets(
         source,
-        packages,
+        &|root| names_workspace_package(packages, root),
         trusted,
         allowed_empty,
         module_resolved,
@@ -1371,7 +1372,7 @@ pub(crate) fn trusted_macro_binding_sites_in_context(
     let scan = |names: &[&str], known: &[&str], known_bound: &BoundNames| {
         macro_binding_sites_in_tree(
             source,
-            packages,
+            &|root| names_workspace_package(packages, root),
             &ScanNames {
                 trusted: names,
                 known,
@@ -1405,9 +1406,31 @@ pub(crate) fn trusted_macro_binding_site_sets(
     module_resolved: &dyn Fn(usize, &str) -> bool,
     drop_in_verified: &dyn Fn(&str) -> bool,
 ) -> (NamedMacroSites, NamedMacroSites) {
+    trusted_macro_binding_site_sets_asking(
+        source,
+        &|root| names_workspace_package(packages, root),
+        trusted,
+        singleton_names,
+        module_resolved,
+        drop_in_verified,
+    )
+}
+
+/// [`trusted_macro_binding_site_sets`] with the workspace's packages behind a
+/// question, so a stored scan can record which roots it asked about instead
+/// of depending on the whole package list (#13738). `names_package` answers
+/// as [`names_workspace_package`] does, the only way the scan reads them.
+pub(crate) fn trusted_macro_binding_site_sets_asking(
+    source: &str,
+    names_package: &dyn Fn(&str) -> bool,
+    trusted: &[&str],
+    singleton_names: &[&str],
+    module_resolved: &dyn Fn(usize, &str) -> bool,
+    drop_in_verified: &dyn Fn(&str) -> bool,
+) -> (NamedMacroSites, NamedMacroSites) {
     macro_binding_ambiguity_sets(
         source,
-        packages,
+        names_package,
         trusted,
         &BTreeSet::new(),
         module_resolved,
@@ -1418,7 +1441,7 @@ pub(crate) fn trusted_macro_binding_site_sets(
 
 fn macro_binding_ambiguity_sets(
     source: &str,
-    packages: &BTreeSet<String>,
+    names_package: &dyn Fn(&str) -> bool,
     trusted: &[&str],
     allowed_empty: &BTreeSet<String>,
     module_resolved: &dyn Fn(usize, &str) -> bool,
@@ -1454,7 +1477,7 @@ fn macro_binding_ambiguity_sets(
     let scan = |names: &[&str], known: &[&str], known_bound: &BoundNames| {
         macro_binding_sites_in_tree(
             source,
-            packages,
+            names_package,
             &ScanNames {
                 trusted: names,
                 known,
@@ -1587,7 +1610,7 @@ pub(crate) fn take_logging_root_checks() -> usize {
 /// before its first `_`: a matching package name must carry exactly those
 /// bytes, since only a root's `_` can stand for a package's `-`. Normalizing every package name
 /// per ask cost one allocation per package per `use` item per scan.
-fn names_workspace_package(packages: &BTreeSet<String>, root: &str) -> bool {
+pub(crate) fn names_workspace_package(packages: &BTreeSet<String>, root: &str) -> bool {
     // A normalized package name holds no `-`, so a root spelling one never
     // matches.
     if root.contains('-') {
@@ -1611,7 +1634,7 @@ fn names_workspace_package(packages: &BTreeSet<String>, root: &str) -> bool {
 
 fn macro_binding_sites_in_tree(
     source: &str,
-    packages: &BTreeSet<String>,
+    names_package: &dyn Fn(&str) -> bool,
     names: &ScanNames<'_>,
     allowed_empty: &BTreeSet<String>,
     module_resolved: &dyn Fn(usize, &str) -> bool,
@@ -1661,7 +1684,6 @@ fn macro_binding_sites_in_tree(
             )
         })
     };
-    let names_package = |root: &str| names_workspace_package(packages, root);
     // A workspace package, a module of this file, or an alias (`use x as ..`,
     // `extern crate x as ..`) that takes a drop-in crate's name can export a
     // different `assert_eq!` under that path. A leading `::` names an extern
@@ -7297,7 +7319,18 @@ struct StdProcessNames {
 /// test merely exercises (the owner, whose own error path may exit) is not a
 /// helper the test calls to stop, so only the scope of the test function
 /// itself, and the scopes inside it, are read from it (#19523).
-type ExitingFunctions = std::rc::Rc<std::collections::HashMap<SyntaxNode, BTreeSet<String>>>;
+type ExitingFunctions = std::rc::Rc<ExitingScopes>;
+
+/// The scopes of one parse tree behind [`ExitingFunctions`].
+#[derive(Default)]
+struct ExitingScopes {
+    declared: std::collections::HashMap<SyntaxNode, BTreeSet<String>>,
+    /// What [`helpers_seen_from`] found per module. The answer depends on the
+    /// module and `declared` alone, yet every assertion of every test in the
+    /// module asks for it, and finding it reads all the module's imports.
+    seen_from:
+        std::cell::RefCell<std::collections::HashMap<SyntaxNode, std::rc::Rc<BTreeSet<String>>>>,
+}
 
 /// The names `test` can call that reach a process exit: the helpers declared
 /// beside it in its own module or file, those declared inside its body, and
@@ -7306,15 +7339,42 @@ type ExitingFunctions = std::rc::Rc<std::collections::HashMap<SyntaxNode, BTreeS
 fn exiting_helpers_of(exiting: &ExitingFunctions, test: &SyntaxNode) -> BTreeSet<String> {
     let beside = test.parent();
     let mut names: BTreeSet<String> = exiting
+        .declared
         .iter()
         .filter(|(scope, _)| scope.ancestors().any(|node| node == *test))
         .flat_map(|(_, names)| names.iter().cloned())
         .collect();
     if let Some(module) = beside {
-        names.extend(scope_names(exiting, &module));
-        names.extend(imported_exiting_helpers(exiting, &module, 0));
+        names.extend(helpers_seen_from(exiting, &module).iter().cloned());
     }
     with_pointer_aliases(&mut names, test);
+    names
+}
+
+#[cfg(test)]
+thread_local! {
+    // Test witness: modules whose imports this thread read for exiting helpers.
+    static EXITING_IMPORT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The exiting helpers a function directly in `module` can name: those the
+/// module declares and those it imports. Read once per module.
+fn helpers_seen_from(
+    exiting: &ExitingFunctions,
+    module: &SyntaxNode,
+) -> std::rc::Rc<BTreeSet<String>> {
+    if let Some(known) = exiting.seen_from.borrow().get(module) {
+        return known.clone();
+    }
+    #[cfg(test)]
+    EXITING_IMPORT_READS.with(|count| count.set(count.get() + 1));
+    let mut names = scope_names(exiting, module);
+    names.extend(imported_exiting_helpers(exiting, module, 0));
+    let names = std::rc::Rc::new(names);
+    exiting
+        .seen_from
+        .borrow_mut()
+        .insert(module.clone(), names.clone());
     names
 }
 
@@ -7322,8 +7382,8 @@ fn exiting_helpers_of(exiting: &ExitingFunctions, test: &SyntaxNode) -> BTreeSet
 /// one of its modules or inherent `impl` blocks declares, by the path a call
 /// spells from `scope` (`m::f`, `H::f`, `m::n::f`).
 fn scope_names(exiting: &ExitingFunctions, scope: &SyntaxNode) -> BTreeSet<String> {
-    let mut names: BTreeSet<String> = exiting.get(scope).cloned().unwrap_or_default();
-    for (inner, declared) in exiting.iter() {
+    let mut names: BTreeSet<String> = exiting.declared.get(scope).cloned().unwrap_or_default();
+    for (inner, declared) in &exiting.declared {
         if let Some(path) = path_below(inner, scope) {
             names.extend(declared.iter().map(|name| format!("{path}::{name}")));
         }
@@ -7935,7 +7995,10 @@ impl StdProcessNames {
                 break;
             }
         }
-        std::rc::Rc::new(exiting)
+        std::rc::Rc::new(ExitingScopes {
+            declared: exiting,
+            seen_from: std::cell::RefCell::default(),
+        })
     }
 
     /// #19988: whether `function`'s body calls a process exit or one of
@@ -11002,7 +11065,10 @@ fn eager_path(
         if let Some(closure) = ast::ClosureExpr::cast(parent.clone()) {
             // `thread::scope` calls its closure once on this thread and
             // re-raises its panic, so it adds no closure of its own to count.
-            if let Some(call) = scope_invocation(&closure, function) {
+            // So does a function of this file that only runs its closure (#9080).
+            if let Some(call) = scope_invocation(&closure, function)
+                .or_else(|| local_runner::local_runner_invocation(&closure, function))
+            {
                 return eager_path(
                     call.syntax().clone(),
                     function,
@@ -13234,14 +13300,15 @@ fn scope_invocation(closure: &ast::ClosureExpr, function: &ast::Fn) -> Option<as
 
 /// Where a spawned thread's panic reaches the test thread, for a plain
 /// closure that is the only argument of a spawn:
-/// - `std::thread::spawn(..).join().unwrap()` (or `.expect(..)`);
+/// - `std::thread::spawn(..).join().unwrap()` (or `.expect(..)`), also when
+///   one `let` binds the handle first ([`bound_handle_use`]);
 /// - `s.spawn(..)` as a statement directly in the closure of a
 ///   `std::thread::scope(|s| ..)`, which re-raises an unjoined thread's
 ///   panic, or with the same `.join().unwrap()` chain.
 ///
 /// Returns the expression from which the test thread continues. A detached
-/// thread, a handle kept in a binding, and `.join()` whose result is dropped
-/// or matched lose the panic and stay refused.
+/// thread, a handle nothing joins, and `.join()` whose result is dropped or
+/// matched lose the panic and stay refused.
 fn spawned_thread_reaching_test(
     closure: &ast::ClosureExpr,
     function: &ast::Fn,
@@ -13262,7 +13329,8 @@ fn spawned_thread_reaching_test(
         if std_thread_item(&path, function).as_deref() != Some("spawn") {
             return None;
         }
-        return joined_and_unwrapped(call.syntax());
+        return joined_and_unwrapped(call.syntax())
+            .or_else(|| joined_and_unwrapped(&bound_handle_use(call.syntax(), function)?));
     }
     let spawn = ast::MethodCallExpr::cast(owner)?;
     if spawn.name_ref()?.text() != "spawn" || spawn.generic_arg_list().is_some() {
@@ -13314,14 +13382,15 @@ fn spawned_thread_reaching_test(
 
 /// Where a spawned task's panic reaches the test task, for an `async` block
 /// that is the only argument of `tokio::spawn(..)` chained directly into
-/// `.await.unwrap()` or `.await.expect(..)` (RIPR-SPEC-0197): the awaited
+/// `.await.unwrap()` or `.await.expect(..)`, or whose handle one `let` binds
+/// and a later statement joins that way (RIPR-SPEC-0197): the awaited
 /// `JoinHandle` yields the task's panic as a `JoinError`, which `unwrap`
 /// re-raises. The test must be a `#[tokio::test]` that
 /// [`tokio_test_runs_body`] admits, and nothing in the file may be named
 /// `tokio` or `spawn`, so the path names the real crate's function.
 ///
 /// Returns the expression from which the test task continues. A detached
-/// task, a handle kept in a binding, and an `.await` whose result is dropped,
+/// task, a handle nothing awaits, and an `.await` whose result is dropped,
 /// matched or converted lose the panic and stay refused.
 fn spawned_task_reaching_test(block: &ast::BlockExpr, function: &ast::Fn) -> Option<SyntaxNode> {
     if block.const_token().is_some()
@@ -13367,8 +13436,15 @@ fn spawned_task_reaching_test(block: &ast::BlockExpr, function: &ast::Fn) -> Opt
     if !file_keeps_crate_path(&file, "tokio", Some("spawn")) {
         return None;
     }
-    let awaited = call.syntax().parent().and_then(ast::AwaitExpr::cast)?;
-    if awaited.expr()?.syntax() != call.syntax() {
+    awaited_and_unwrapped(call.syntax())
+        .or_else(|| awaited_and_unwrapped(&bound_handle_use(call.syntax(), function)?))
+}
+
+/// `<handle>.await.unwrap()` or `<handle>.await.expect("..")`: the outer call,
+/// which panics on the test task when the spawned task panicked.
+fn awaited_and_unwrapped(handle: &SyntaxNode) -> Option<SyntaxNode> {
+    let awaited = handle.parent().and_then(ast::AwaitExpr::cast)?;
+    if awaited.expr()?.syntax() != handle {
         return None;
     }
     let parent = awaited.syntax().parent()?;
@@ -13388,6 +13464,52 @@ fn spawned_task_reaching_test(block: &ast::BlockExpr, function: &ast::Fn) -> Opt
         && ((name.text() == "unwrap" && arguments == 0)
             || (name.text() == "expect" && arguments == 1)))
         .then(|| outer.syntax().clone())
+}
+
+/// The one use of the handle that `let NAME = <spawned>;` binds, when nothing
+/// else in the test names it: `h` in a later `h.join().unwrap();`. The caller
+/// asks what that use does and whether it always runs. A second mention
+/// (`h.abort()`, a shadowing `let`, a macro argument) may lose the panic.
+fn bound_handle_use(spawned: &SyntaxNode, function: &ast::Fn) -> Option<SyntaxNode> {
+    let binding = ast::LetStmt::cast(spawned.parent()?)?;
+    let ast::Pat::IdentPat(pattern) = binding.pat()? else {
+        return None;
+    };
+    if binding.attrs().next().is_some()
+        || binding.let_else().is_some()
+        || pattern.ref_token().is_some()
+        || pattern.mut_token().is_some()
+        || pattern.pat().is_some()
+    {
+        return None;
+    }
+    let bound = pattern.name()?;
+    let name = unraw(bound.text()).to_string();
+    // `task` in `tokio::task::yield_now()` names a module, never the local.
+    let in_longer_path = |token: &ra_ap_syntax::SyntaxToken| {
+        token
+            .parent_ancestors()
+            .skip_while(|node| !ast::Path::can_cast(node.kind()))
+            .map_while(ast::Path::cast)
+            .any(|path| path.qualifier().is_some())
+    };
+    let mut uses = function
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| {
+            token.kind() == SyntaxKind::IDENT
+                && unraw(token.text()) == name
+                && token.parent().as_ref() != Some(bound.syntax())
+                && !in_longer_path(token)
+        });
+    let (Some(token), None) = (uses.next(), uses.next()) else {
+        return None;
+    };
+    let handle = token.parent_ancestors().find_map(ast::PathExpr::cast)?;
+    (unraw(&handle.syntax().text().to_string()) == name
+        && handle.syntax().text_range().start() >= binding.syntax().text_range().end())
+    .then(|| handle.syntax().clone())
 }
 
 /// Whether `block` itself owns a `return` or `?`, including inside macro
@@ -13709,6 +13831,9 @@ mod skipping_table_tests;
 
 #[cfg(test)]
 mod process_names_scan_tests;
+
+#[cfg(test)]
+mod exiting_import_reads_tests;
 
 #[cfg(test)]
 mod default_feature_gate_tests;

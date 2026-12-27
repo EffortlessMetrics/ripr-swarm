@@ -254,6 +254,8 @@ Updated:
 ## Pending — typescript_negated_identity_pin (22)
 
 Reason:
+RIPR-SPEC-0122: say ripr could not tell instead of claiming a gap (#20570)
+
 RIPR-SPEC-0243: no repair packet from a call that cannot show the change (#20858)
 
 Command:
