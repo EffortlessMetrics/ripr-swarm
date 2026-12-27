@@ -4288,6 +4288,46 @@ nested function or class, a method, `async` or generator owner, a `finally`,
 any other projection (`.toUpperCase()`, `String(...)`, `.slice`), a local
 bound to the owner call, and a subject that is not exactly one owner call.
 
+**Rule 24a. A check of a response's status does not witness a change to its
+body (#21917).** `return new Response("total " + n * 3, { status: 200 })` was
+`n * 2`, and the test compares `(await load(2)).status` with `200`. It passes on
+both versions, so the finding reads `weakly_exposed` and asks for a check of the
+body. All of this must be read:
+
+1. the changed line is in the first argument of `new Response(body, init)` or
+   `Response.json(body, init)`, returned by the owner itself, and nothing else
+   in the owner differs;
+2. `init` is absent or an object literal without a spread or a computed key,
+   and its `status` is absent or a number from 200 to 599 other than 204, 205
+   and 304, which refuse a body;
+3. both bodies consist of literals, names, members, operators, array and object
+   literals and `JSON.stringify(..)`, built in the same way. They differ only in
+   the values of literals, in property names, and between operators that throw
+   on the same operands (`*` and `-`; `<`, `<=`, `>` and `>=`; an equality and
+   its negation). The operands of a conditional or logical expression that may
+   be left out are literals;
+4. `Response` is the global in the owner's file and in the related test files,
+   and other sources use it only as a type, a constructor or for its static
+   methods. No source takes every export of the owner's module at once in a
+   form the scan recognises (`import * as`, `export *`, `require`, `import(..)`,
+   `importActual`, `import.meta.glob`). A file the scan does not read (a setup
+   file inside a package, a test under `build/`) and a module path computed at
+   run time are not covered;
+5. every use of the owner in the workspace is an assertion that compares
+   `status`, `ok`, `statusText`, `redirected`, `type`, `url` or
+   `headers.get("<name>")` of its result: directly, through `await`, or through
+   `.then((r) => r.status)`. The headers `content-type`, `content-length` and
+   `etag` may come from the body. The closed form is the one of #18936
+   (`owner_result_reaches_only`): any other mention of the owner, in a hook, a
+   helper, a local, another test or another source, keeps the reading, and so
+   does a status compared inside a `.then((r) => { .. })` block.
+
+Any other shape keeps its reading. Not covered: a status held in a local before
+it is compared, methods, subclasses such as `NextResponse`, and a `Response`
+held in a local before it is returned. Owner:
+`typescript/response_body_guard.rs`, applied after the ladder in
+`typescript/classifier.rs`.
+
 **Rule 25. A read of an unchanged child of a changed field is not witnessed
 (#14858).** When a changed field's new value is an object literal of simple
 `key: value` members whose values are plain literals (a number, a string,
@@ -6462,6 +6502,14 @@ keys); do not take the next number.
   `typescript_vitest_reverse_prefix_predicate_control` and
   `typescript_vitest_loose_equality_predicate_control` keep `exposed` where a
   tested input changes the result without holding the added text.
+
+- #21917 (rule 24a, response body):
+  `crates/ripr/tests/typescript_response_body.rs` runs `ripr check` on each
+  read form, a synchronous owner and `Response.json`, and on the controls that
+  keep `exposed` (a body read in any form, a changed status, a status without a
+  body, a body built another way, another `Response`). Fixture
+  `typescript_vitest_response_status_only` is a RIPR-SPEC-0108 honesty-corpus
+  case.
 
 - #17759 (collapsed conditional):
   `crates/ripr/src/analysis/language/typescript/tests/collapsed_ternary_tests.rs`

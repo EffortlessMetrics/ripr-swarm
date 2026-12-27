@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_response_body.rs|Command::new|1|typescript-preview|#21917: integration test runs the worktree-built ripr binary against isolated temp TypeScript workspaces to show that a status check earns no credit for a changed response body; no shell, network, or user-repository mutation.
