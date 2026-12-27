@@ -807,7 +807,9 @@ fn a_returned_iterator_not_used_that_way_stays_a_gap() -> Result<(), String> {
         "assert_eq!([7, 8].into_iter().chain(once(2).rev()).take(2).collect::<Vec<_>>(), [7, 8]);",
         "assert_eq!([7, 8].into_iter().chain(once(2).rev()).zip([1]).count(), 1);",
         "let mut last = 0;\n        for tick in once(2).chain([7]).rev() {\n            last = tick;\n            break;\n        }\n        assert_eq!(last, 7);",
-        "fn last() -> Option<u32> {\n            for tick in once(2).chain([7]).rev() {\n                return Some(tick);\n            }\n            None\n        }\n        assert_eq!(last(), Some(7));",
+        "for tick in [9].into_iter().chain(once(2).rev()) {\n            assert_eq!(tick, 9);\n            return;\n        }",
+        "'all: for _ in 0..1 {\n            for tick in [9].into_iter().chain(once(2).rev()) {\n                assert_eq!(tick, 9);\n                continue 'all;\n            }\n        }",
+        "std::assert_matches!(1 + 1, 2, \"{:?}\", once(2).rev().next());\n        assert_eq!(1 + 1, 2);",
         "for table in [&[1_u32][..], #[cfg(any())] &[2]] {\n            assert_eq!(once(table[0]).rev().next(), Some(1));\n        }",
         // The message of an assertion that holds is never made.
         "std::assert_eq!(1 + 1, 2, \"{:?}\", once(2).rev().next());",

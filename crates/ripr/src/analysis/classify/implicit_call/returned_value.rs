@@ -1086,9 +1086,14 @@ fn may_execute(node: &SyntaxNode) -> bool {
                 let called = called_path(&call).map(|(_, name)| name);
                 let operands = match called.as_deref() {
                     Some("assert_" | "debug_assert_") => 1,
-                    Some("assert_eq_" | "assert_ne_" | "debug_assert_eq_" | "debug_assert_ne_") => {
-                        2
-                    }
+                    Some(
+                        "assert_eq_"
+                        | "assert_ne_"
+                        | "assert_matches_"
+                        | "debug_assert_eq_"
+                        | "debug_assert_ne_"
+                        | "debug_assert_matches_",
+                    ) => 2,
                     _ => usize::MAX,
                 };
                 call.arg_list().is_none_or(|list| {
