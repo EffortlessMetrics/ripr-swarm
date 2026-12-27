@@ -106,6 +106,7 @@ fn snapshot_with_selection(selection: Option<DiagnosticDeliverySelection>) -> An
         open_untracked_paths: Default::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     }
 }
 

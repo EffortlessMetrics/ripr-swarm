@@ -82,8 +82,8 @@ impl StaticLimitKind {
                  an exact value so a wrong result fails."
             }
             StaticLimitKind::MockedModule => {
-                "Add a test that runs the real implementation, with no mock replacing the \
-                 changed module, and assert on its result."
+                "Assert the exact result that the mocked data should give, or, if the mock \
+                 replaces the changed code itself, add a test that runs the real code."
             }
             StaticLimitKind::OpaqueCustomAssertionHelper => {
                 "Assert inline on the changed value with the framework's own assertion \

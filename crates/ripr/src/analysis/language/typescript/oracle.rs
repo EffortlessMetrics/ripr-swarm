@@ -267,6 +267,7 @@ pub(crate) fn collect_test_arrow_expression_assertions(
         bindings,
         returns_to_runner: true,
         literal_consts: &[],
+        projection_scope: &[],
         match_object_consts: &[],
         receiver_named_once: false,
         receiver_only_called: receiver.is_some_and(|name| {
@@ -306,6 +307,7 @@ pub(crate) fn collect_callback_assertions(
         bindings,
         returns_to_runner,
         literal_consts: &literal_consts,
+        projection_scope: statements,
         match_object_consts: &match_object_consts,
         receiver_named_once: receiver.is_some_and(|name| {
             identifier_occurrences(statements_text(statements, source), name) == 1
@@ -473,6 +475,7 @@ pub(crate) fn statements_collect_assertion_probe_with(
         bindings,
         returns_to_runner: false,
         literal_consts: &[],
+        projection_scope: &[],
         match_object_consts: &[],
         receiver_named_once: false,
         receiver_only_called: false,
@@ -507,6 +510,8 @@ pub(crate) struct AssertionContext<'a> {
     /// (RIPR-SPEC-0247 rule 2). Empty inside a nested statement, where a
     /// block could redeclare the name.
     literal_consts: &'a [LooseLiteralConst],
+    /// Rule 9b resolves simple consts only in this direct callback body.
+    projection_scope: &'a [Statement<'a>],
     /// The test body's top-level object `const`s a `toMatchObject` argument
     /// may read (RIPR-SPEC-0250 rule 1). Empty inside a nested statement.
     match_object_consts: &'a [MatchObjectConst],
@@ -537,6 +542,7 @@ impl<'a> AssertionContext<'a> {
             returned_to_runner: self.returns_to_runner,
             expression_body: false,
             literal_consts: self.literal_consts,
+            projection_scope: self.projection_scope,
             match_object_consts: self.match_object_consts,
             table_consts: self.table_consts,
             ..self.nested()
@@ -551,6 +557,7 @@ impl<'a> AssertionContext<'a> {
             bindings: self.bindings,
             returns_to_runner: self.returns_to_runner,
             literal_consts: &[],
+            projection_scope: &[],
             match_object_consts: &[],
             receiver_named_once: self.receiver_named_once,
             receiver_only_called: self.receiver_only_called,
@@ -571,12 +578,12 @@ fn assertion_from_expression_any(
     source: &SourceText<'_>,
     context: &AssertionContext<'_>,
 ) -> Option<TypeScriptAssertion> {
-    chai_expect_assertion_from_expression(expr, source, context.bindings)
+    chai_expect_assertion_from_expression(expr, source, context)
         .or_else(|| {
             context
                 .bindings
                 .runner_expect_reachable()
-                .then(|| expect_assertion_from_expression(expr, source, context.bindings))
+                .then(|| expect_assertion_from_expression(expr, source, context))
                 .flatten()
         })
         .or_else(|| {
@@ -588,6 +595,7 @@ fn assertion_from_expression_any(
                     context.bindings.ava_runner && context.receiver_only_called,
                     context.bindings.ava_like_receiver.as_deref() == Some(r),
                     context.returned_to_runner,
+                    context.projection_scope,
                 )
             })
         })
@@ -596,14 +604,7 @@ fn assertion_from_expression_any(
                 .receiver
                 .and_then(|r| node_test_context_assert_assertion(expr, source, r, context))
         })
-        .or_else(|| {
-            module_assert_assertion_from_expression(
-                expr,
-                source,
-                context.bindings,
-                context.literal_consts,
-            )
-        })
+        .or_else(|| module_assert_assertion_from_expression(expr, source, context))
 }
 
 fn collect_assertions_in_expression(
@@ -1206,6 +1207,7 @@ fn collect_nested_callback_assertions(
                 bindings: context.bindings,
                 returns_to_runner: true,
                 literal_consts: &literal_consts,
+                projection_scope: statements,
                 match_object_consts: &match_object_consts,
                 receiver_named_once: false,
                 receiver_only_called: false,
@@ -1587,8 +1589,9 @@ pub(crate) fn collect_expect_assertions_from_statement_vec(
 pub(crate) fn expect_assertion_from_expression(
     expr: &Expression<'_>,
     source: &SourceText<'_>,
-    bindings: &TypeScriptAssertionBindings,
+    context: &AssertionContext<'_>,
 ) -> Option<TypeScriptAssertion> {
+    let bindings = context.bindings;
     let expr = match expr {
         Expression::AwaitExpression(await_expr) => &await_expr.argument,
         _ => expr,
@@ -1857,8 +1860,17 @@ pub(crate) fn expect_assertion_from_expression(
     // `true` / `false` is not an exact check on the changed value.
     (oracle_kind, oracle_strength) = demote_boolean_projection(
         (oracle_kind, oracle_strength),
-        observed_expression.as_deref(),
-        expected_value_or_variant.as_deref(),
+        expect_call
+            .arguments
+            .first()
+            .and_then(Argument::as_expression),
+        outer_call
+            .arguments
+            .first()
+            .and_then(Argument::as_expression),
+        context.projection_scope,
+        matcher,
+        async_modifier == Some("resolves"),
     );
     let oracle_confidence = derive_oracle_confidence(
         &oracle_strength,
@@ -1919,6 +1931,7 @@ pub(crate) fn ava_assertion_from_expression(
     ava_runner: bool,
     ava_like_receiver: bool,
     returned_to_runner: bool,
+    projection_scope: &[Statement<'_>],
 ) -> Option<TypeScriptAssertion> {
     let awaited = matches!(expr, Expression::AwaitExpression(_));
     let expr = match expr {
@@ -2024,8 +2037,11 @@ pub(crate) fn ava_assertion_from_expression(
     // RIPR-SPEC-0243 rule 9b (#18871).
     let (oracle_kind, oracle_strength) = demote_boolean_projection(
         (oracle_kind, oracle_strength),
-        observed_expression.as_deref(),
-        expected_value_or_variant.as_deref(),
+        call.arguments.first().and_then(Argument::as_expression),
+        call.arguments.get(1).and_then(Argument::as_expression),
+        projection_scope,
+        method,
+        false,
     );
     let oracle_confidence = derive_oracle_confidence(
         &oracle_strength,
@@ -2932,7 +2948,7 @@ fn node_test_context_assert_assertion(
         method,
         AssertFlavor::NodeLegacy,
         format!("{receiver}{assert_text}.{method}"),
-        context.literal_consts,
+        context,
     )
 }
 
@@ -2947,9 +2963,9 @@ fn node_test_context_assert_assertion(
 pub(crate) fn module_assert_assertion_from_expression(
     expr: &Expression<'_>,
     source: &SourceText<'_>,
-    bindings: &TypeScriptAssertionBindings,
-    literal_consts: &[LooseLiteralConst],
+    context: &AssertionContext<'_>,
 ) -> Option<TypeScriptAssertion> {
+    let bindings = context.bindings;
     if bindings.is_empty() {
         return None;
     }
@@ -2978,7 +2994,7 @@ pub(crate) fn module_assert_assertion_from_expression(
         }
         _ => return None,
     };
-    assert_call_assertion(call, source, method, flavor, callee_text, literal_consts)
+    assert_call_assertion(call, source, method, flavor, callee_text, context)
 }
 
 /// The assertion an `assert`-style call reads as once its method and API
@@ -2990,7 +3006,7 @@ fn assert_call_assertion(
     method: &str,
     flavor: AssertFlavor,
     callee_text: String,
-    literal_consts: &[LooseLiteralConst],
+    context: &AssertionContext<'_>,
 ) -> Option<TypeScriptAssertion> {
     if flavor == AssertFlavor::Uvu {
         let required = if matches!(method, "is" | "equal") {
@@ -3014,8 +3030,13 @@ fn assert_call_assertion(
     }
     // #17786: `assert(actual === literal)` pins the value as `strictEqual` does.
     if matches!(oracle_kind, OracleKind::SmokeOnly)
-        && let Some(assertion) =
-            strict_equality_truthiness_assertion(call, source, method, &callee_text)
+        && let Some(assertion) = strict_equality_truthiness_assertion(
+            call,
+            source,
+            method,
+            &callee_text,
+            context.projection_scope,
+        )
     {
         return Some(assertion);
     }
@@ -3065,7 +3086,7 @@ fn assert_call_assertion(
         .get(1)
         .filter(|_| loose_equality)
         .and_then(|expected| {
-            resolve_loose_literal_const(literal_consts, expected, call.span.start)
+            resolve_loose_literal_const(context.literal_consts, expected, call.span.start)
         });
     if loose_equality
         && (resolved_const.is_some()
@@ -3123,8 +3144,11 @@ fn assert_call_assertion(
     // RIPR-SPEC-0243 rule 9b (#18871).
     (oracle_kind, oracle_strength) = demote_boolean_projection(
         (oracle_kind, oracle_strength),
-        observed_expression.as_deref(),
-        expected_value_or_variant.as_deref(),
+        call.arguments.first().and_then(Argument::as_expression),
+        expected_arg.and_then(Argument::as_expression),
+        context.projection_scope,
+        method,
+        false,
     );
     let oracle_confidence = derive_oracle_confidence(
         &oracle_strength,
@@ -3402,8 +3426,9 @@ fn oracle_for_chai_terminal(
 pub(crate) fn chai_expect_assertion_from_expression(
     expr: &Expression<'_>,
     source: &SourceText<'_>,
-    bindings: &TypeScriptAssertionBindings,
+    context: &AssertionContext<'_>,
 ) -> Option<TypeScriptAssertion> {
+    let bindings = context.bindings;
     if bindings.chai_expects.is_empty()
         && bindings.chai_modules.is_empty()
         && bindings.vitest_expects.is_empty()
@@ -3496,8 +3521,14 @@ pub(crate) fn chai_expect_assertion_from_expression(
     // RIPR-SPEC-0243 rule 9b (#18871).
     (oracle_kind, oracle_strength) = demote_boolean_projection(
         (oracle_kind, oracle_strength),
-        observed_expression.as_deref(),
-        expected_value_or_variant.as_deref(),
+        expect_call
+            .arguments
+            .first()
+            .and_then(Argument::as_expression),
+        expected_arg.and_then(Argument::as_expression),
+        context.projection_scope,
+        terminal,
+        false,
     );
     let oracle_confidence = derive_oracle_confidence(
         &oracle_strength,

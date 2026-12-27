@@ -64,6 +64,7 @@ fn commit_snapshot(
         open_untracked_paths: Default::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     };
     let mut latest = backend
         .latest_analysis

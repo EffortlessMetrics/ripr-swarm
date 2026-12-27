@@ -74,6 +74,7 @@ fn parity_workspace_diagnostics(
         open_untracked_paths: Default::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     };
     WorkspaceDiagnostics { snapshot, batches }
 }

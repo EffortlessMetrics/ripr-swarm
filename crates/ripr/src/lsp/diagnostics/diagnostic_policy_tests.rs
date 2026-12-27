@@ -204,6 +204,7 @@ fn complete_gap_record() -> GapRecord {
             line: Some(42),
             owner: Some("pricing::discounted_total".to_string()),
             dedupe_fingerprint: Some("gap:rust:pricing:policy-test".to_string()),
+            changed_expression: None,
         }),
         evidence_ids: Vec::new(),
         projection_eligibility,
@@ -219,6 +220,7 @@ fn complete_gap_record() -> GapRecord {
         typescript_package_root: None,
         verify_cwd: None,
         project_verify: None,
+        finding_summary: None,
     }
 }
 

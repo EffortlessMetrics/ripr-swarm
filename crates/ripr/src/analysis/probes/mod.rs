@@ -1,6 +1,7 @@
 mod binding_predicate;
 mod binding_return;
 mod classify;
+mod declaration_only;
 mod diff;
 mod expectations;
 mod family;

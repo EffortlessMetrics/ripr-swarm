@@ -500,7 +500,14 @@ declaration found in the parsed syntax tree (`declare function`,
 any line of a `.d.ts`/`.d.mts`/`.d.cts` declaration file: these are type-only
 and erased at compile time. Declaration files still count as changed files.
 `declare` used as a runtime identifier, or at the start of a template-literal
-line, is still probed. An unrecognised line keeps the non-specific predicate
+line, is still probed. The added lines of a signature without a body in a
+TypeScript file produce no probe either (#21212): an overload, an abstract
+method or property, or a `declare` field. They are found in the syntax tree of
+the whole file. A member with a decorator or a computed key, a line that also
+holds other code, and a line whose removed counterpart is neither such a
+signature nor a function header keep their probe. A plain field without an
+initializer stays probed, since it is defined on the instance.
+An unrecognised line keeps the non-specific predicate
 fallback and is never classified `exposed`. The fallback is an analysis
 choice, not a claim that a condition changed: when the unrecognised line is a
 plain single-name `const`/`let`/`var` declaration (with at most a simple type
@@ -537,7 +544,11 @@ no removed counterpart, starting an owner whose span holds another added,
 probe-eligible line) produces no probe: its behavior is carried by the body
 lines. A default value, destructuring default, parameter property, computed
 key, decorator, constructor, one-line body, or changed signature keeps its
-probe.
+probe. The same holds for a signature wrapped over several added lines
+(#14097), read as a whole. There a comment line does not count, whatever it
+holds, and a line that is a whole parameter with a default value
+(`limit = 10,`) keeps its probe while the other lines lose theirs (#21212). A
+default value that spans lines keeps every line of the signature probed.
 
 A changed predicate is `exposed` only when a strong, family-matching
 assertion's observed expression (`expect(<expr>)`) calls the owner at the
@@ -586,6 +597,15 @@ there in the owner's parsed expression. For example, `return base +` followed
 by `a > 60` compares the sum. A test calling a recursive owner can also reach
 the comparison with different inputs inside that call. An off-boundary argument
 written in the test supplies no missing boundary case for such an owner (#18223).
+A function or arrow owner is not such an owner when every value use of its name
+is a `key: name` or shorthand property of an object literal that the owner itself
+returns, and nothing in the owner can read the property back (#20486): `this`
+appears only as the object of a member that is neither a stored key, the owner's
+name nor the callee of a call, and no `eval` or `super` appears. A `then` or
+`__proto__` key, a computed key, an async or generator owner, a method owner, and
+a related test that reads a stored key (a `.key` member, a quoted key, a
+renaming destructure) keep the recursive reading. An owner that hands `this` to
+another function also keeps it, because that function is not followed.
 Returned-ternary arm edits retain their sole condition boundary only when the
 condition tokens are unchanged.
 

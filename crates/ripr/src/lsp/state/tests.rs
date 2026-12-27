@@ -1987,6 +1987,7 @@ fn snapshot_consistency_counts_gap_record_diagnostics() -> Result<(), String> {
         open_untracked_paths: Default::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     };
 
     if !snapshot.is_consistent() {
@@ -2029,6 +2030,7 @@ fn snapshot_consistency_rejects_unknown_extra_diagnostic() -> Result<(), String>
         open_untracked_paths: Default::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     };
 
     if snapshot.is_consistent() {
@@ -2079,6 +2081,7 @@ fn snapshot_consistency_counts_scope_guard_disclosures() -> Result<(), String> {
         open_untracked_paths: Default::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     };
 
     if !snapshot.is_consistent() {
@@ -2139,6 +2142,7 @@ fn preview_withheld_snapshot(code: &str) -> Result<AnalysisSnapshot, String> {
         open_untracked_paths: Default::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     })
 }
 
