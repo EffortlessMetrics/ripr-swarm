@@ -1,6 +1,6 @@
 //! Process resource-cost observability (#5213).
 //!
-//! The opt-in latency trace family ([`LATENCY_TRACE_ENV`]) reports wall-clock
+//! The opt-in latency trace family (`RIPR_REPO_EXPOSURE_LATENCY_TRACE`) reports wall-clock
 //! time only, so `ripr` could not falsify its own efficiency claims: "fast",
 //! "bounded", "minimal working set" had no CPU or memory evidence behind
 //! them. This module adds the missing observation and nothing else. It changes
@@ -57,17 +57,17 @@
 //! ## Cost of the observation
 //!
 //! One bounded source read per metric, once per run, and one short JSON line
-//! on stderr. With [`LATENCY_TRACE_ENV`] unset nothing is read and nothing is
+//! on stderr. With `RIPR_REPO_EXPOSURE_LATENCY_TRACE` unset nothing is read and nothing is
 //! printed, so default stdout JSON and default stderr are unchanged.
 
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::time::Duration;
 
-/// The opt-in stderr trace switch this module owns. Presence enables
-/// tracing; the value is never read, so `RIPR_REPO_EXPOSURE_LATENCY_TRACE=0`
-/// still enables it - the same contract the phase trace already had.
-pub(crate) const LATENCY_TRACE_ENV: &str = "RIPR_REPO_EXPOSURE_LATENCY_TRACE";
+pub(crate) use ripr_contract::analysis::trace_env::{
+    RECEIPT_TOKEN_ENV, authenticated_receipt_prefix, latency_trace_enabled,
+    receipt_prefix_with_token,
+};
 
 /// Prefix of the single-line resource-cost receipt on stderr.
 pub(crate) const RESOURCE_COST_RECEIPT_PREFIX: &str = "ripr_resource_cost_receipt ";
@@ -78,34 +78,6 @@ pub(crate) const RESOURCE_COST_SCHEMA_VERSION: &str = "0.1";
 /// Attribution string on every receipt. The numbers are read from inside the
 /// analyzed `ripr` process; no harness measures them on this process's behalf.
 pub(crate) const RESOURCE_COST_OBSERVER_SCOPE: &str = "ripr_process_self";
-
-/// Optional receipt-authentication token. A harness that scrapes receipts from
-/// stderr sets this to a fresh random value per child; the receipt lines then
-/// carry `token=<value>` after the receipt prefix, so a line that merely starts
-/// with the receipt prefix (for example one injected through a hostile file
-/// name in a diagnostic) is not trusted as machine data. Unset, or not 1-64
-/// ASCII alphanumerics, the receipt keeps its original unauthenticated shape.
-pub(crate) const RECEIPT_TOKEN_ENV: &str = "RIPR_REPO_EXPOSURE_LATENCY_RECEIPT_TOKEN";
-
-/// The receipt line prefix for `prefix` (which ends in a space), carrying the
-/// harness token when one was supplied.
-pub(crate) fn authenticated_receipt_prefix(prefix: &str) -> String {
-    receipt_prefix_with_token(prefix, std::env::var(RECEIPT_TOKEN_ENV).ok().as_deref())
-}
-
-fn receipt_prefix_with_token(prefix: &str, token: Option<&str>) -> String {
-    match token.filter(|token| {
-        (1..=64).contains(&token.len()) && token.bytes().all(|byte| byte.is_ascii_alphanumeric())
-    }) {
-        Some(token) => format!("{prefix}token={token} "),
-        None => prefix.to_string(),
-    }
-}
-
-/// Whether the opt-in trace family is enabled for this process.
-pub(crate) fn latency_trace_enabled() -> bool {
-    std::env::var_os(LATENCY_TRACE_ENV).is_some()
-}
 
 /// Emit one wall-clock phase line. The single owner of that line shape for
 /// every analysis phase, so a new phase cannot invent a parallel spelling.
@@ -591,7 +563,7 @@ fn parse_resource_cost_receipt(body: &str) -> Result<ResourceCostObservation, St
 
 /// Emit this run's resource cost on stderr when the trace family is enabled.
 ///
-/// With [`LATENCY_TRACE_ENV`] unset this reads nothing and prints nothing, so
+/// With `RIPR_REPO_EXPOSURE_LATENCY_TRACE` unset this reads nothing and prints nothing, so
 /// stdout JSON and default stderr stay byte-identical.
 pub(crate) fn emit_run_resource_cost() {
     if !latency_trace_enabled() {
