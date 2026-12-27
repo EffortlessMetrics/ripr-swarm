@@ -1058,13 +1058,13 @@ pub(crate) fn parameter_defaults(owner_source: &str, params: &[String]) -> Optio
     Some(
         parts
             .iter()
-            .map(|part| default_offset(part).is_some())
+            .map(|(part, _)| default_offset(part).is_some())
             .collect(),
     )
 }
 
-/// Per parameter, the text of its default, with literals blanked. `None` when
-/// the list cannot be read against `params`.
+/// Per parameter, the text of its default as written. `None` when the list
+/// cannot be read against `params`.
 pub(crate) fn parameter_default_texts(
     owner_source: &str,
     params: &[String],
@@ -1073,7 +1073,15 @@ pub(crate) fn parameter_default_texts(
     Some(
         parts
             .iter()
-            .map(|part| default_offset(part).map(|at| part[at + 1..].trim().to_string()))
+            .map(|(part, start)| {
+                let from = start + default_offset(part)? + 1;
+                Some(
+                    owner_source
+                        .get(from..start + part.len())?
+                        .trim()
+                        .to_string(),
+                )
+            })
             .collect(),
     )
 }
@@ -1090,7 +1098,7 @@ pub(crate) fn parameter_annotations(
         parts
             .iter()
             .zip(params)
-            .map(|(part, name)| {
+            .map(|((part, _), name)| {
                 let head = &part[..default_offset(part).unwrap_or(part.len())];
                 let rest = head.get(name.len()..)?.trim_start();
                 let rest = rest.strip_prefix('?').unwrap_or(rest).trim_start();
@@ -1109,9 +1117,10 @@ fn default_offset(part: &str) -> Option<usize> {
 }
 
 /// The text of each parameter in the owner's list, trimmed, with literals and
-/// comments blanked. `None` when the names are not `params` in order.
-fn parameter_texts(owner_source: &str, params: &[String]) -> Option<Vec<String>> {
-    let masked = ts_mask_literals_and_comments(owner_source);
+/// comments blanked, and the byte where it starts in the owner text. `None`
+/// when the names are not `params` in order.
+fn parameter_texts(owner_source: &str, params: &[String]) -> Option<Vec<(String, usize)>> {
+    let masked = super::classifier::ts_mask_keeping_byte_offsets(owner_source);
     let open = masked.find('(')?;
     let mut depth = 0usize;
     let mut end = None;
@@ -1137,20 +1146,21 @@ fn parameter_texts(owner_source: &str, params: &[String]) -> Option<Vec<String>>
             '(' | '[' | '{' | '<' => depth += 1,
             ')' | ']' | '}' | '>' => depth = depth.saturating_sub(1),
             ',' if depth == 0 => {
-                parts.push(&list[start..at]);
+                parts.push((&list[start..at], start));
                 start = at + 1;
             }
             _ => {}
         }
     }
     if !list[start..].trim().is_empty() {
-        parts.push(&list[start..]);
+        parts.push((&list[start..], start));
     }
     if parts.len() != params.len() {
         return None;
     }
     let mut texts = Vec::new();
-    for (part, name) in parts.iter().zip(params) {
+    for ((part, start), name) in parts.into_iter().zip(params) {
+        let at = open + 1 + start + (part.len() - part.trim_start().len());
         let part = part.trim();
         let ident: String = part
             .chars()
@@ -1159,7 +1169,7 @@ fn parameter_texts(owner_source: &str, params: &[String]) -> Option<Vec<String>>
         if ident != *name {
             return None;
         }
-        texts.push(part.to_string());
+        texts.push((part.to_string(), at));
     }
     Some(texts)
 }
@@ -1522,7 +1532,7 @@ fn object_property(text: &str, key: &str) -> Option<Option<Lit>> {
 
 /// The value text a plain object literal writes for `key`, with the same
 /// refusals as [`object_property`] but any value expression.
-fn object_property_text<'a>(text: &'a str, key: &str) -> Option<Option<&'a str>> {
+pub(super) fn object_property_text<'a>(text: &'a str, key: &str) -> Option<Option<&'a str>> {
     if INHERITED_KEYS.contains(&key) {
         return None;
     }

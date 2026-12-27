@@ -695,8 +695,11 @@ A call witnesses the edit when all of these are read:
 
 - The compared parameter, or a field of an object literal passed for it, holds
   one of the inputs. An argument left out is `undefined`, a default replaces
-  `undefined`, and `{}` leaves every field `undefined`.
-- Nothing above the comparison writes that parameter.
+  `undefined`, a field an object literal does not have is `undefined`, and a
+  cast (`undefined as any`) is looked through.
+- Nothing above the comparison writes that parameter. For a field, nothing
+  above it writes the field or hands the object on (`fill(o)`, `o.init()`,
+  `const p = o`).
 - The call reaches the comparison: each `if` above it that may leave the
   function, and each `if` around it, has a test these arguments decide the
   right way. A loop, `switch`, `try` or nested function around the comparison,
@@ -706,8 +709,9 @@ A call witnesses the edit when all of these are read:
 
 An input is dropped, neither named nor credited, when it cannot decide: the
 declared primitive types rule it out (`"0"` for `n: number`), a default
-replaces it, or an `if` above the line or another clause of the line is known
-to answer for it on both versions (`!value || value == null`). `null` and
+replaces it, the owner writes the value first, or an `if` above the line or
+another clause of the line is known to answer for it on both versions
+(`!value || value == null`). `null` and
 `undefined` are kept whatever the declared type, because the setting that keeps
 them out (`strictNullChecks`) is not read.
 The boundary is withheld, and the change reads weak, when no input is left, for

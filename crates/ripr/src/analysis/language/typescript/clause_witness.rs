@@ -82,6 +82,36 @@ pub(super) fn another_clause_decides(
     })
 }
 
+/// The truth of a whole condition at the values of a strictness edit's
+/// parameters, or `None` when it is not known.
+pub(super) fn condition_value(
+    condition: &str,
+    values: &[String],
+    params: &[String],
+    owner_source: &str,
+) -> Option<bool> {
+    let facts = CallFacts {
+        arguments: values,
+        params,
+        owner_source: Some(owner_source),
+        whole_inputs: true,
+    };
+    let condition = strip_group(condition);
+    if !has_logical_operator(condition) {
+        return facts.evaluate(condition);
+    }
+    let split = split_top_level(condition)?;
+    let clauses: Vec<Option<bool>> = split
+        .clauses
+        .iter()
+        .map(|clause| facts.evaluate(strip_group(clause)))
+        .collect();
+    if clauses.contains(&Some(!split.and_joined)) {
+        return Some(!split.and_joined);
+    }
+    (!clauses.contains(&None)).then_some(split.and_joined)
+}
+
 fn clauses_permit(source_line: &str, left: &str, right: &str, facts: &CallFacts<'_>) -> bool {
     let owner_source = facts.owner_source;
     let Some(condition) = extract_condition(source_line) else {
@@ -678,6 +708,9 @@ impl CallFacts<'_> {
             };
             return Some(value ^ (negations % 2 == 1));
         }
+        if let Some(literal) = self.field(rest) {
+            return Some(literal.is_truthy() ^ (negations % 2 == 1));
+        }
         if let Some(value) = self.number_predicate(rest) {
             return Some(value ^ (negations % 2 == 1));
         }
@@ -689,7 +722,8 @@ impl CallFacts<'_> {
         let operator = COMPARISONS
             .iter()
             .find(|operator| tail.starts_with(**operator))?;
-        let literal = parse_literal(tail.get(operator.len()..)?.trim())?;
+        let literal = parse_literal(tail.get(operator.len()..)?.trim())
+            .filter(|literal| self.whole_inputs || !literal.is_nullish())?;
         let argument = self.read_operand(rest.get(..at)?.trim())?;
         compare(&argument, operator, &literal)
     }
@@ -743,6 +777,9 @@ impl CallFacts<'_> {
             };
             return Some(Literal::Text(kind.to_string()));
         }
+        if let Some(literal) = self.field(operand) {
+            return Some(literal);
+        }
         let name = operand.strip_suffix(".length")?;
         if !is_identifier(name) {
             return None;
@@ -751,6 +788,19 @@ impl CallFacts<'_> {
             Literal::Text(text) => Some(Literal::Number(text.encode_utf16().count() as f64)),
             _ => None,
         }
+    }
+
+    /// The literal a call's object holds in the field `operand` reads
+    /// (`o.kind`), for the values of a strictness edit: its reader has checked
+    /// that nothing above the comparison writes a field.
+    fn field(&self, operand: &str) -> Option<Literal> {
+        if !self.whole_inputs {
+            return None;
+        }
+        let (base, field) = operand.split_once('.')?;
+        let index = self.params.iter().position(|param| param == base)?;
+        let value = super::strictness_edit::field_value(self.arguments.get(index)?, field)?;
+        parse_literal(value.trim())
     }
 
     /// The literal argument the call passes for owner parameter `name`.
@@ -771,8 +821,9 @@ impl CallFacts<'_> {
         }
         let argument = self.arguments.get(index)?.trim();
         parse_literal(argument)
-            // A default may replace an `undefined` written in the call.
-            .filter(|literal| self.whole_inputs || !matches!(literal, Literal::Undefined))
+            // Only a strictness edit's values say what `null` and an omitted
+            // argument become in the body.
+            .filter(|literal| self.whole_inputs || !literal.is_nullish())
             .or_else(|| super::string_argument::literal_string_value(argument).map(Literal::Text))
     }
 }
@@ -849,11 +900,85 @@ fn compare(argument: &Literal, operator: &str, literal: &Literal) -> Option<bool
     }
 }
 
-/// Whether `source`, the owner's text up to some point, leaves parameter `name`
-/// holding the call's argument there.
-pub(super) fn keeps_its_value(source: &str, name: &str) -> bool {
+/// What the owner text up to some point does to the value a call passed in
+/// `name`, or in the field `name.field`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum HeldValue {
+    Kept,
+    /// Written on the way, so the call's own value may never arrive.
+    Written,
+    /// The object is handed on, so a write elsewhere is possible.
+    Shared,
+}
+
+pub(super) fn held_value(source: &str, name: &str, field: Option<&str>) -> HeldValue {
     let (code, closed) = lex_code(source);
-    closed && !name_written(&code, name, true)
+    if !closed || name_written(&code, name, true) {
+        return HeldValue::Written;
+    }
+    let Some(field) = field else {
+        return HeldValue::Kept;
+    };
+    let mut shared = false;
+    // The first copy is the owner's own signature.
+    for start in super::mock_payload_guard::identifier_offsets(&code, name)
+        .into_iter()
+        .skip(1)
+    {
+        let head = code[..start].trim_end();
+        if head.ends_with('.') && !head.ends_with("...") {
+            continue;
+        }
+        let mut rest = code[start + name.len()..].trim_start();
+        let mut fields = Vec::new();
+        while let Some(member) = rest.strip_prefix("?.").or_else(|| rest.strip_prefix('.')) {
+            let member = member.trim_start();
+            let end = member
+                .find(|ch: char| !(ch.is_alphanumeric() || matches!(ch, '_' | '$')))
+                .unwrap_or(member.len());
+            if end == 0 {
+                break;
+            }
+            fields.push(&member[..end]);
+            rest = member[end..].trim_start();
+        }
+        let written = starts_with_assignment(rest)
+            || rest.starts_with("++")
+            || rest.starts_with("--")
+            || starts_with_word(rest, "of")
+            || starts_with_word(rest, "in")
+            || head.ends_with("++")
+            || head.ends_with("--")
+            || ends_with_word(head, "delete")
+            || rest
+                .strip_prefix([']', '}'])
+                .is_some_and(|tail| starts_with_assignment(tail.trim_start()));
+        match fields.as_slice() {
+            [first] if written && *first == field => return HeldValue::Written,
+            // `o.save()` can write `o`; so can `o["kind"] = 3`.
+            [] | [_] if rest.starts_with(['(', '[', '`']) => shared = true,
+            // `const { kind } = o`, `!o`, `if (o)`, `o && ..`, `o == null`.
+            [] => {
+                let tested = head.ends_with('!')
+                    || ends_with_word(head, "typeof")
+                    || ["&&", "==", "!="].iter().any(|next| rest.starts_with(next))
+                    || (rest.starts_with(')')
+                        && head
+                            .strip_suffix('(')
+                            .is_some_and(|before| ends_with_word(before.trim_end(), "if")))
+                    || head
+                        .strip_suffix('=')
+                        .is_some_and(|before| before.trim_end().ends_with('}'));
+                shared |= !tested;
+            }
+            _ => {}
+        }
+    }
+    if shared {
+        HeldValue::Shared
+    } else {
+        HeldValue::Kept
+    }
 }
 
 /// Whether the owner text may rebind `name` anywhere: an assignment of any

@@ -36,13 +36,30 @@ struct Reading {
 }
 
 /// Read `if (<old>) {` becoming `if (<new>) {` in `isBlank(<signature>)`, which
-/// runs the line `above` first and returns 1 inside the block and 2 after it. `checks` are the body lines of
-/// the one test.
+/// runs the line `above` first and returns 1 inside the block and 2 after it.
 fn read_after(
     above: &str,
     signature: &str,
     old: &str,
     new: &str,
+    checks: &[&str],
+) -> Result<Reading, String> {
+    read_edit(
+        &format!("export function isBlank({signature}): number {{\n  {above}\n"),
+        &format!("  if ({old}) {{\n"),
+        &format!("  if ({new}) {{\n"),
+        "    return 1;\n  }\n  return 2;\n}\n",
+        checks,
+    )
+}
+
+/// Read the line `old` becoming `new` between the lines `before` and `after`.
+/// `checks` are the body lines of the one test.
+fn read_edit(
+    before: &str,
+    old: &str,
+    new: &str,
+    after: &str,
     checks: &[&str],
 ) -> Result<Reading, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -60,12 +77,7 @@ fn read_after(
         "package.json",
         r#"{"type":"module","scripts":{"test":"vitest run"},"devDependencies":{"vitest":"*"}}"#,
     )?;
-    let head = format!("export function isBlank({signature}): number {{");
-    write_file(
-        root,
-        "src/m.ts",
-        &format!("{head}\n  {above}\n  if ({new}) {{\n    return 1;\n  }}\n  return 2;\n}}\n"),
-    )?;
+    write_file(root, "src/m.ts", &format!("{before}{new}{after}"))?;
     let checks: String = checks.iter().map(|check| format!("  {check}\n")).collect();
     write_file(
         root,
@@ -74,11 +86,13 @@ fn read_after(
             "import {{ expect, it }} from 'vitest';\nimport {{ isBlank }} from '../src/m';\nit('reads', () => {{\n{checks}}});\n"
         ),
     )?;
+    let context: String = before.lines().map(|line| format!(" {line}\n")).collect();
+    let count = before.lines().count() + 1;
     write_file(
         root,
         "change.diff",
         &format!(
-            "diff --git a/src/m.ts b/src/m.ts\n--- a/src/m.ts\n+++ b/src/m.ts\n@@ -1,4 +1,4 @@\n {head}\n   {above}\n-  if ({old}) {{\n+  if ({new}) {{\n     return 1;\n"
+            "diff --git a/src/m.ts b/src/m.ts\n--- a/src/m.ts\n+++ b/src/m.ts\n@@ -1,{count} +1,{count} @@\n{context}-{old}+{new}"
         ),
     )?;
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
@@ -343,6 +357,126 @@ fn a_call_that_never_brings_the_input_to_the_line_earns_nothing() -> Result<(), 
         &["expect(isBlank()).toBe(2);"],
     )?;
     assert!(reading.exposed, "{reading:?}");
+    Ok(())
+}
+
+#[test]
+fn defaults_and_object_fields_are_read_as_the_body_sees_them() -> Result<(), String> {
+    let nullish = ("d == null", "d === null");
+    let kind = ("d.kind == null", "d.kind === null");
+    // Both versions pass each of these.
+    for (above, signature, edit, check) in [
+        (
+            "if (m === 'on') return 9;",
+            "d?: any, m = 'on'",
+            nullish,
+            "expect(isBlank()).toBe(9);",
+        ),
+        (
+            "d.kind = 3;",
+            "d: any",
+            kind,
+            "expect(isBlank({})).toBe(2);",
+        ),
+        (
+            "d.kind ??= 3;",
+            "d: any",
+            kind,
+            "expect(isBlank({})).toBe(2);",
+        ),
+        (
+            "Object.assign(d, { kind: 3 });",
+            "d: any",
+            kind,
+            "expect(isBlank({})).toBe(2);",
+        ),
+        (
+            "const p = d; p.kind = 3;",
+            "d: any",
+            kind,
+            "expect(isBlank({})).toBe(2);",
+        ),
+        (
+            "d.reset();",
+            "d: any",
+            kind,
+            "expect(isBlank({ reset() { this.kind = 3; } })).toBe(2);",
+        ),
+        (
+            "if (d.kind === undefined) return 9;",
+            "d: any",
+            kind,
+            "expect(isBlank({})).toBe(9);",
+        ),
+        (
+            "if (!d.kind) return 9;",
+            "d: any",
+            kind,
+            "expect(isBlank({ id: 1 })).toBe(9);",
+        ),
+    ] {
+        let reading = read_after(above, signature, edit.0, edit.1, &[check])?;
+        assert!(!reading.exposed, "{above} {check}: {reading:?}");
+        assert_eq!(reading.repair, None, "{above} {check}");
+    }
+    // Only one version passes each of these.
+    for (above, signature, edit, check) in [
+        (
+            "if (m !== 'on') return 9;",
+            "d?: any, m = 'on'",
+            nullish,
+            "expect(isBlank()).toBe(2);",
+        ),
+        (
+            "if (!d) return 9;",
+            "d: any",
+            kind,
+            "expect(isBlank({ id: 1 })).toBe(2);",
+        ),
+        (
+            "if (d.id === 2) return 9;",
+            "d: any",
+            kind,
+            "expect(isBlank({ id: 1 })).toBe(2);",
+        ),
+        (
+            "const { id } = d;",
+            "d: any",
+            kind,
+            "expect(isBlank({ kind: undefined })).toBe(2);",
+        ),
+        (
+            "",
+            "d: string | null",
+            nullish,
+            "expect(isBlank(undefined as any)).toBe(2);",
+        ),
+    ] {
+        let reading = read_after(above, signature, edit.0, edit.1, &[check])?;
+        assert!(reading.exposed, "{above} {check}: {reading:?}");
+    }
+    let reading = read_edit(
+        "",
+        "export const isBlank = (d: unknown) => d == null ? 1 : 2;\n",
+        "export const isBlank = (d: unknown) => d === null ? 1 : 2;\n",
+        "",
+        &["expect(isBlank(undefined)).toBe(2);"],
+    )?;
+    assert!(reading.exposed, "{reading:?}");
+    // No input is named when an earlier line answers for it or replaces it.
+    for (above, edit) in [
+        ("if (d.kind === undefined) return 9;", kind),
+        ("d = d ?? 5;", nullish),
+    ] {
+        let reading = read_after(
+            above,
+            "d: any",
+            edit.0,
+            edit.1,
+            &["expect(isBlank('a')).toBe(2);"],
+        )?;
+        assert_eq!(reading, weak(None), "{above}");
+    }
     Ok(())
 }
 

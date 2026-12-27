@@ -11,9 +11,10 @@
 use super::classifier::{
     argument_stands_alone_as_literal, is_boundary_literal, object_literal_field_value,
 };
+use super::clause_witness::{HeldValue, condition_value, held_value};
 use super::guard_entry_guard::{
     CallInputs, GuardCondition, call_excludes_arm, call_meets_all, exit_call_count,
-    implicit_throw_call, parameter_annotations, parameter_default_texts,
+    implicit_throw_call, object_property_text, parameter_annotations, parameter_default_texts,
 };
 use super::*;
 use oxc_ast::ast::{Statement, VariableDeclarationKind};
@@ -62,9 +63,8 @@ impl StrictnessEdit {
         };
         let source = owner.source_text.as_deref();
         let mut edit = Self {
-            path: source.and_then(|_| {
-                path_to_comparison(owner, line, line_text, boundary_text, base_name(&subject))
-            }),
+            path: source
+                .and_then(|_| path_to_comparison(owner, line, line_text, boundary_text, &subject)),
             defaults: source.and_then(|source| parameter_default_texts(source, &owner.params)),
             subject,
             left,
@@ -72,6 +72,10 @@ impl StrictnessEdit {
             line_text: line_text.to_string(),
             inputs: Vec::new(),
         };
+        // `d = d ?? 5` above the line: no input of the call is known to decide.
+        if source.is_some() && edit.path.is_none() && written_above(owner, line, &edit.subject) {
+            return Some(edit);
+        }
         edit.inputs = inputs
             .iter()
             .filter(|input| edit.may_arrive(owner, input))
@@ -108,28 +112,27 @@ impl StrictnessEdit {
         let value = values[index].trim();
         let passed = match self.subject.split_once('.') {
             None => Some(value.to_string()),
-            Some((_, field)) if plain_field(field) => {
-                match object_literal_field_value(value, field) {
-                    Some(value) => Some(value),
-                    None => empty_object(value).then(|| "undefined".to_string()),
-                }
-            }
-            Some(_) => None,
+            Some((_, field)) => field_value(value, field),
         };
         passed.is_some_and(|passed| {
             let passed = passed.trim();
             self.inputs
                 .iter()
                 .any(|input| argument_stands_alone_as_literal(passed, input, true))
-        }) && call_meets_all(&self.call_inputs(source, owner, &values, test_file), path)
-            && super::clause_witness::other_clauses_permit_inputs(
-                &self.line_text,
-                &self.left,
-                &self.right,
-                &values,
-                &owner.params,
-                Some(source),
-            )
+        }) && path.iter().all(|condition| {
+            call_meets_all(
+                &self.call_inputs(source, owner, &values, test_file),
+                std::slice::from_ref(condition),
+            ) || condition_value(&condition.text, &values, &owner.params, source)
+                == Some(condition.want)
+        }) && super::clause_witness::other_clauses_permit_inputs(
+            &self.line_text,
+            &self.left,
+            &self.right,
+            &values,
+            &owner.params,
+            Some(source),
+        )
     }
 
     /// The value each parameter has when the body starts: the argument,
@@ -146,6 +149,7 @@ impl StrictnessEdit {
             let argument = arguments
                 .get(index)
                 .map(|argument| argument.trim())
+                .map(super::unused_default_guard::strip_type_casts)
                 .filter(|argument| !argument.is_empty())
                 .unwrap_or("undefined");
             let argument = if argument == "void 0" {
@@ -171,25 +175,38 @@ impl StrictnessEdit {
         let Some(source) = owner.source_text.as_deref() else {
             return true;
         };
-        let Some(index) = owner.params.iter().position(|param| *param == self.subject) else {
+        let Some(index) = owner
+            .params
+            .iter()
+            .position(|param| param == base_name(&self.subject))
+        else {
             return true;
         };
-        if !declared_type_admits(source, owner, index, input) {
-            return false;
-        }
-        let default = self
-            .defaults
-            .as_ref()
-            .and_then(|defaults| defaults.get(index)?.as_deref());
-        if input == "undefined"
-            && default.is_some_and(|text| !matches!(text, "undefined" | "void 0"))
-        {
-            return false;
-        }
         let mut values = vec![UNKNOWN.to_string(); owner.params.len()];
-        values[index] = input.to_string();
+        if let Some((_, field)) = self.subject.split_once('.') {
+            // The object's other fields are not known.
+            values[index] = format!("{{ ...rest, {field}: {input} }}");
+        } else {
+            if !declared_type_admits(source, owner, index, input) {
+                return false;
+            }
+            let default = self
+                .defaults
+                .as_ref()
+                .and_then(|defaults| defaults.get(index)?.as_deref());
+            if input == "undefined"
+                && default.is_some_and(|text| !matches!(text, "undefined" | "void 0"))
+            {
+                return false;
+            }
+            values[index] = input.to_string();
+        }
         let excluded = self.path.as_ref().is_some_and(|path| {
             call_excludes_arm(&self.call_inputs(source, owner, &values, &owner.file), path)
+                || path.iter().any(|condition| {
+                    condition_value(&condition.text, &values, &owner.params, source)
+                        == Some(!condition.want)
+                })
         });
         !excluded
             && !super::clause_witness::another_clause_decides(
@@ -233,11 +250,39 @@ fn plain_field(field: &str) -> bool {
         && !super::guard_entry_guard::INHERITED_KEYS.contains(&field)
 }
 
-fn empty_object(value: &str) -> bool {
-    value
-        .strip_prefix('{')
-        .and_then(|rest| rest.strip_suffix('}'))
-        .is_some_and(|inner| inner.trim().is_empty())
+/// What reading `field` from a call's object literal gives: the text written
+/// for it, or `undefined` when the literal is read whole and has no such field.
+pub(super) fn field_value(object: &str, field: &str) -> Option<String> {
+    if !plain_field(field) {
+        return None;
+    }
+    object_literal_field_value(object, field)
+        .map(|value| super::unused_default_guard::strip_type_casts(&value).to_string())
+        .or_else(|| match object_property_text(object, field)? {
+            None => Some("undefined".to_string()),
+            Some(_) => None,
+        })
+}
+
+/// Whether the owner text above the changed line writes the compared value.
+fn written_above(owner: &TypeScriptOwner, line: usize, subject: &str) -> bool {
+    let above = owner.source_text.as_deref().and_then(|source| {
+        source.get(..line_start_in(source, line.checked_sub(owner.start_line)?))
+    });
+    above.is_some_and(|above| held(above, subject) == HeldValue::Written)
+}
+
+fn held(source: &str, subject: &str) -> HeldValue {
+    let field = subject.split_once('.').map(|(_, field)| field);
+    held_value(source, base_name(subject), field)
+}
+
+fn line_start_in(source: &str, index: usize) -> usize {
+    source
+        .split_inclusive('\n')
+        .take(index)
+        .map(str::len)
+        .sum::<usize>()
 }
 
 /// Whether the parameter's declared type lets a plain `input` in. `"0"` never
@@ -270,51 +315,60 @@ fn declared_type_admits(source: &str, owner: &TypeScriptOwner, index: usize, inp
 }
 
 /// The conditions a call must meet for the owner to reach the changed
-/// comparison with `name` still holding the argument, or `None` when that is
+/// comparison with `subject` still holding what it passed, or `None` when that is
 /// not known: the line sits in a loop, a `switch`, a `try` or a nested
-/// function, an exit above it has another shape than an `if`, or `name` is
-/// written first.
+/// function, an exit above it has another shape than an `if`, or `subject`
+/// may be written first.
 fn path_to_comparison(
     owner: &TypeScriptOwner,
     line: usize,
     line_text: &str,
     boundary_text: &str,
-    name: &str,
+    subject: &str,
 ) -> Option<Vec<GuardCondition>> {
     let source = owner.source_text.as_deref()?.to_string();
     let index = line.checked_sub(owner.start_line)?;
-    let line_start = source
-        .split_inclusive('\n')
-        .take(index)
-        .map(str::len)
-        .sum::<usize>();
-    let at_line = source.get(line_start..)?;
-    if at_line.lines().next()?.trim() != line_text.trim() {
+    let line_start = line_start_in(&source, index);
+    let on_line = source.get(line_start..)?.lines().next()?;
+    // The owner's first line can start or end inside the file's line
+    // (`export const f = (d) => d === null ? 1 : 2;`).
+    let same = on_line.trim() == line_text.trim()
+        || (index == 0 && !on_line.trim().is_empty() && line_text.contains(on_line.trim()));
+    if !same {
         return None;
     }
     // The one place of the comparison on its line, by its operator: the
     // boundary text can be the whole line.
-    let on_line = at_line.lines().next()?;
     let Some(TsBoundaryComparison::Operands { left, right, .. }) =
         typescript_boundary_comparison_parts(boundary_text)
     else {
         return None;
     };
-    let mut places = super::probe_shape::comparison_operators_in_code(on_line)
-        .into_iter()
-        .filter(|(at, operator)| {
-            on_line[..*at].trim_end().ends_with(left.as_str())
-                && on_line[at + operator.len()..]
-                    .trim_start()
-                    .starts_with(right.as_str())
-        })
-        .map(|(at, _)| at);
-    let column = places.next()?;
-    if places.next().is_some() {
+    let places = |text: &str| {
+        super::probe_shape::comparison_operators_in_code(text)
+            .into_iter()
+            .filter(|(at, operator)| {
+                text[..*at].trim_end().ends_with(left.as_str())
+                    && text[at + operator.len()..]
+                        .trim_start()
+                        .starts_with(right.as_str())
+            })
+            .map(|(at, _)| at)
+            .collect::<Vec<_>>()
+    };
+    let (owned, whole) = (places(on_line), places(line_text));
+    let ([column], [_]) = (owned.as_slice(), whole.as_slice()) else {
+        return None;
+    };
+    let target = line_start + column;
+    if held(source.get(..target)?, subject) != HeldValue::Kept {
         return None;
     }
-    let target = line_start + column;
-    if !super::clause_witness::keeps_its_value(source.get(..target)?, name) {
+    // A function declared below the line can be called above it.
+    let below = ts_mask_literals_and_comments(source.get(target..)?);
+    if !identifier_offsets(&below, "function").is_empty()
+        && held(&source, subject) != HeldValue::Kept
+    {
         return None;
     }
     for (prefix, suffix) in super::boundary_selection::OWNER_WRAPPERS {
