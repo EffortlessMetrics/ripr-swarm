@@ -464,6 +464,13 @@ impl OwnerUses {
         }
     }
 
+    /// Tests of this file can run at the same time: no clear and no new spy
+    /// keeps their calls apart.
+    pub(super) fn share_the_mock(&mut self) {
+        self.clears.clear();
+        self.spies.push(None);
+    }
+
     /// Whether a recorded default in the test at `line` can only come from a
     /// use that passes nothing. Another test's calls stay on the mock until it
     /// is cleared.
@@ -616,6 +623,10 @@ impl UseScan<'_> {
         let Input::Member(_, member) = self.input else {
             return self.expression(given);
         };
+        self.member_of(member, given)
+    }
+
+    fn member_of(&self, member: &str, given: &Expression<'_>) -> Passed {
         let Expression::ObjectExpression(object) = given.get_inner_expression() else {
             return Passed::Unknown;
         };
@@ -629,7 +640,7 @@ impl UseScan<'_> {
                 return Passed::Unknown;
             }
             match property.key.static_name() {
-                Some(name) if name == member.as_str() => {
+                Some(name) if name == member => {
                     passed = self.expression(&property.value);
                 }
                 Some(name) if name != "__proto__" => {}
@@ -687,6 +698,15 @@ impl UseScan<'_> {
     }
 }
 
+/// `h` of `h(..)` and `React.h(..)`.
+fn called_name<'e>(callee: &'e Expression<'_>) -> Option<&'e str> {
+    match callee.get_inner_expression() {
+        Expression::Identifier(id) => Some(id.name.as_str()),
+        Expression::StaticMemberExpression(member) => Some(member.property.name.as_str()),
+        _ => None,
+    }
+}
+
 impl<'a> Visit<'a> for UseScan<'_> {
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
         self.functions += 1;
@@ -718,6 +738,14 @@ impl<'a> Visit<'a> for UseScan<'_> {
             return;
         }
         let is_test = matches!(&call.callee, Expression::Identifier(id) if id.name == "it" || id.name == "test");
+        if let (Some("createElement" | "h" | "jsx" | "jsxs"), Input::Member(0, member)) =
+            (called_name(&call.callee), self.input)
+            && let Some(props) = call.arguments.get(1).and_then(Argument::as_expression)
+            && !matches!(props.get_inner_expression(), Expression::NullLiteral(_))
+            && self.member_of(member, props) == Passed::Unknown
+        {
+            self.record(Passed::Unknown, call.span.start);
+        }
         if is_test && self.test.is_none() {
             self.test = Some(self.line(call.span.start)..=self.line(call.span.end));
             let outside = std::mem::take(&mut self.functions);
@@ -744,6 +772,14 @@ impl<'a> Visit<'a> for UseScan<'_> {
                 self.visit_jsx_attribute_item(attribute);
             }
         } else {
+            // A component can hand its own attributes to the child it renders.
+            let component = !matches!(&element.name, JSXElementName::Identifier(_));
+            if component
+                && matches!(self.input, Input::Member(0, _))
+                && self.attributes(element) == Passed::Unknown
+            {
+                self.record(Passed::Unknown, element.span.start);
+            }
             walk::walk_jsx_opening_element(self, element);
         }
     }

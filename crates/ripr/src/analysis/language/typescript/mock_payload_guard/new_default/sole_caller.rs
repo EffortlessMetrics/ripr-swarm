@@ -6,7 +6,8 @@
 //! the class or the owner. The walk starts at the test file and the owner's
 //! module and reads every workspace module they load. None of them may do
 //! either. Packages from outside the workspace cannot import workspace code,
-//! so they are not read. Anything unread refuses.
+//! so they are not read. They can import the class when it is a package's own:
+//! then only frameworks and runners may be loaded. Anything unread refuses.
 
 use super::super::super::offpath_mocks::{Edge, ModuleGraph, ModuleGraphInputs};
 use super::super::super::related_tests::{normalized_module_path, package_root_for_file_path};
@@ -29,6 +30,44 @@ const MAX_REEXPORTS: usize = 6;
 /// Files a loader reads that run no workspace code.
 const ASSETS: [&str; 9] = [
     "css", "scss", "sass", "less", "svg", "png", "jpg", "json", "woff2",
+];
+
+/// Packages that load no class a test replaces.
+const FRAMEWORKS: [&str; 14] = [
+    "react",
+    "react-dom",
+    "preact",
+    "solid-js",
+    "vue",
+    "vitest",
+    "@jest/globals",
+    "bun:test",
+    "@testing-library/react",
+    "@testing-library/preact",
+    "@testing-library/dom",
+    "@testing-library/jest-dom",
+    "@testing-library/user-event",
+    "@solidjs/testing-library",
+];
+
+/// Where Vitest and Bun may be told to run the tests of a file together.
+const RUNNER_CONFIGS: [&str; 16] = [
+    "package.json",
+    "bunfig.toml",
+    "vitest.config.ts",
+    "vitest.config.mts",
+    "vitest.config.cts",
+    "vitest.config.js",
+    "vitest.config.mjs",
+    "vitest.config.cjs",
+    "vite.config.ts",
+    "vite.config.mts",
+    "vite.config.cts",
+    "vite.config.js",
+    "vite.config.mjs",
+    "vite.config.cjs",
+    "vitest.workspace.ts",
+    "vitest.workspace.js",
 ];
 
 /// The export a file loads: the module's specifier as the file spells it.
@@ -160,14 +199,7 @@ impl<'a> Modules<'a> {
         }) {
             return false;
         }
-        let mut parts = specifier.splitn(3, '/');
-        let (Some(first), second) = (parts.next(), parts.next()) else {
-            return false;
-        };
-        let package = match second {
-            Some(name) if first.starts_with('@') => format!("{first}/{name}"),
-            _ => first.to_string(),
-        };
+        let package = package_of(specifier);
         let mut dirs = vec![PathBuf::from(".")];
         dirs.extend(package_root_for_file_path(importer, self.root));
         let mut declared = false;
@@ -188,7 +220,7 @@ impl<'a> Modules<'a> {
             ] {
                 let Some(version) = manifest
                     .get(field)
-                    .and_then(|list| list.get(&package))
+                    .and_then(|list| list.get(package))
                     .and_then(serde_json::Value::as_str)
                 else {
                     continue;
@@ -240,6 +272,21 @@ impl Walk<'_> {
         Some((file, scans?))
     }
 
+    /// Whether a runner config beside `test` or at the root speaks of
+    /// concurrent tests. The package `concurrently` is something else.
+    pub(super) fn config_runs_tests_together(&self, test: &Path) -> bool {
+        let root = self.modules.root;
+        let mut dirs = vec![PathBuf::from(".")];
+        dirs.extend(package_root_for_file_path(test, root));
+        dirs.iter().any(|dir| {
+            RUNNER_CONFIGS.iter().any(|name| {
+                let path = root.join(dir).join(name);
+                super::super::super::bounded_read::read_config_capped(root, &path)
+                    .is_ok_and(|text| text.replace("concurrently", "").contains("concurrent"))
+            })
+        })
+    }
+
     /// Whether `specifier` in `importer` names a module of this workspace.
     pub(super) fn is_workspace(&self, importer: &Path, specifier: &str) -> bool {
         matches!(self.graph.resolve(importer, specifier), Edge::Module(_))
@@ -285,6 +332,10 @@ impl Walk<'_> {
             .iter()
             .flat_map(|(file, loads)| loads.iter().map(|load| (file.clone(), load.clone())))
             .collect();
+        let package_class = matches!(
+            self.graph.resolve(&class.importer, &class.specifier),
+            Edge::Opaque(_)
+        );
         while let Some((importer, load)) = queue.pop_front() {
             let from = normalized_module_path(&importer);
             let read_by_caller = importer == test || from == self.owner;
@@ -319,7 +370,9 @@ impl Walk<'_> {
                     return false;
                 }
                 Edge::Opaque(_) => {
-                    if self.modules.is_outside_package(&importer, &load.specifier) {
+                    if self.modules.is_outside_package(&importer, &load.specifier)
+                        && (!package_class || FRAMEWORKS.contains(&package_of(&load.specifier)))
+                    {
                         continue;
                     }
                     return false;
@@ -410,6 +463,16 @@ impl Walk<'_> {
         }
         None
     }
+}
+
+/// `@scope/name` of `@scope/name/part`, `name` of `name/part`.
+fn package_of(specifier: &str) -> &str {
+    let parts = if specifier.starts_with('@') { 2 } else { 1 };
+    specifier
+        .match_indices('/')
+        .nth(parts - 1)
+        .and_then(|(end, _)| specifier.get(..end))
+        .unwrap_or(specifier)
 }
 
 /// A re-export under the same name: whoever loads it says which export it

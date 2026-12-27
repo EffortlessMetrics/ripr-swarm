@@ -598,7 +598,8 @@ changed call's when all of these hold:
 - the test leaves `value` out at least once: no argument, attribute or
   property for it, or `undefined`, `null` or (with `||`) `''`. Every other use
   of the owner in the test, in a hook or in a helper of the file passes
-  another string. A constant, a spread or an owner handed on as a value
+  another string. So does every attribute of that name on a component that may
+  hand it to its child. A constant, a spread or an owner handed on as a value
   refuses the credit, because it can carry the literal to the old call too;
 - a use in another test counts as well, unless the mock is cleared in between:
   by a `beforeEach` of the file or of a plain `describe` around this test, by a
@@ -610,7 +611,9 @@ changed call's when all of these hold:
   helps when the owner is a component or a hook, is `async`, or makes the
   changed call in a callback, or when the earlier test uses the owner in a
   callback or hands it on as a value: a component that the earlier test left
-  mounted can render again in this one, and its listener or timer can fire;
+  mounted can render again in this one, and its listener or timer can fire.
+  Nor does it when tests can run at the same time: the test file, or a runner
+  config or `package.json` beside it or at the root, says `concurrent`;
 - `receiver` holds the one instance the owner makes of an imported class
   (`new Class(..)`, or the one value of a React `useState` or `useMemo`
   callback). The module uses the instance only as `receiver.member` and in the
@@ -633,7 +636,9 @@ changed call's when all of these hold:
   the owner, except to export it again under the same name. A module that the
   diff changes is read in both versions. A package that the
   nearest or root `package.json` declares with a version is not read, because
-  it cannot import workspace code. A `vi.mock` without a factory beside a
+  it cannot import workspace code. It can import the class when the class is a
+  package's own; then only React, Preact, Solid, Vue, Testing Library and the
+  runners may be loaded beside it. A `vi.mock` without a factory beside a
   `__mocks__` directory, a module the rule cannot find or parse, a
   specifier or member name computed at run time, `eval`, or more than 192
   modules refuses the credit.
@@ -642,7 +647,9 @@ Rejected: crediting a spy on any object with a method of that name, and
 reading any later `.mockClear()` as a clear of this mock. Both credited tests
 that pass before and after the change.
 
-Not read: runner setup files, what a module that an earlier test loads while it
+Not read: runner setup files, a shared config that the runner config imports,
+another JSX runtime or a mocked one, an element copied into a new object, a
+package name that a bundler config points at workspace code, what a module that an earlier test loads while it
 runs leaves behind, a test that edits the mock's own record or
 `Object.prototype`, and whether the assertion itself runs.
 

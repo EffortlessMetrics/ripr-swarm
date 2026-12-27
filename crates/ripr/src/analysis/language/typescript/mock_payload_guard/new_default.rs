@@ -225,6 +225,9 @@ impl NewDefault {
                 uses.spies.push(test.clone());
             }
         }
+        if source.contains("concurrent") || walk.config_runs_tests_together(file) {
+            uses.share_the_mock();
+        }
         let replacements: Vec<&(String, Vec<String>)> = scan
             .replaced
             .iter()
