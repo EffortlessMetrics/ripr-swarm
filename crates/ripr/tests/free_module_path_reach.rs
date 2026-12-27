@@ -810,8 +810,9 @@ fn an_edited_file_outside_the_checked_paths_stays_undecided() -> Result<(), Stri
         }
     }
     // `git diff --binary` can carry the edit as a patch that is not text.
+    let before = format!("{mods}pub use tw::*;\n");
     let turned = Repo::create(&[
-        ("src/lib.rs", &format!("{mods}pub use tw::*;\n")),
+        ("src/lib.rs", before.as_str()),
         ("src/tw.rs", TWIN),
         ("tests/t.rs", &test),
     ])?;
@@ -937,7 +938,7 @@ fn an_edit_that_leaves_the_name_alone_keeps_the_credit() -> Result<(), String> {
     let mods = "mod rates;\nmod tw;\n";
     let named = format!("{mods}pub use rates::scale;\n");
     let glob = format!("{mods}pub use rates::*;\n");
-    let cases: [(&str, &str, String); 6] = [
+    let cases: [(&str, &str, String); 7] = [
         (
             "a module made public",
             &named,
