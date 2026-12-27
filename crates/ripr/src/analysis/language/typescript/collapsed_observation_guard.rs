@@ -5,9 +5,11 @@
 //! is 4 for `"user"` and for `"mate"`. When the changed line is the owner's
 //! only `return` and returns a plain literal before and after, the asserted
 //! projection of the owner call (`.length`, `[n]`, `.at(n)`,
-//! `.includes(literal)`) is computed for both literals. A comparison
-//! compared with `true` / `false` is not exact at all (rule 9b, #18871), so
-//! it never reaches this module. Equal results mean the assertion reads a value the change
+//! `.includes(literal)`, and `===` / `!==` / `==` / `!=` against a literal)
+//! is computed for both literals. A relational comparison compared with
+//! `true` / `false` is not exact at all (rule 9b, #18871), so it never
+//! reaches this module; an equality comparison keeps its exact grade there
+//! and is read here (#19028). Equal results mean the assertion reads a value the change
 //! does not move, as a read of a sibling field does (RIPR-SPEC-0243 rule 24).
 //!
 //! #21734: the same judgment for one field of a returned object literal.
@@ -67,6 +69,12 @@ enum Projection {
     /// `[n]` or `.at(n)`; a negative index counts from the end (`.at` only).
     Index(i64),
     Includes(Value),
+    /// `=== literal` and its three siblings. Negation is not kept: it cannot
+    /// make two equal results differ.
+    Equals {
+        literal: Value,
+        loose: bool,
+    },
 }
 
 /// The changed literal pair, when `new_line` and `old_line` are both
@@ -332,7 +340,8 @@ impl TypeScriptChangedReturnLiteral {
         owner_names: &[&str],
         owner_receivers: &[String],
     ) -> Option<bool> {
-        let (base, projection) = split_projection(observed.trim())?;
+        let (base, projection) =
+            split_comparison(observed.trim()).or_else(|| split_projection(observed.trim()))?;
         let is_owner_call = |call: &str| {
             owner_names
                 .iter()
@@ -651,12 +660,58 @@ fn number(text: &str) -> Option<f64> {
 
 /// `true` for `0` and `-0`, which `toBe` and `toEqual` tell apart.
 fn only_zero_sign_differs(old: &Value, new: &Value) -> bool {
+    let zero = |value: &f64| value.abs().to_bits() == 0;
     matches!((old, new), (Value::Num(a), Value::Num(b))
-        if a == b && a.is_sign_negative() != b.is_sign_negative())
+        if zero(a) && zero(b) && a.is_sign_negative() != b.is_sign_negative())
 }
 
 fn count_value(count: usize) -> Option<Value> {
     u32::try_from(count).ok().map(f64::from).map(Value::Num)
+}
+
+/// `observed` split into an operand and an equality with a plain literal, in
+/// either order. Parentheses, `!(..)`, `Boolean(..)`, a one-element `[..]`,
+/// `Promise.resolve(..)` and a further comparison with `true` / `false`
+/// around the comparison are removed: each keeps two equal results equal.
+fn split_comparison(observed: &str) -> Option<(&str, Projection)> {
+    let mut text = observed;
+    while let Some(inner) = [
+        ("!(", ')'),
+        ("Boolean(", ')'),
+        ("Promise.resolve(", ')'),
+        ("(", ')'),
+        ("[", ']'),
+    ]
+    .iter()
+    .find_map(|(open, close)| text.strip_prefix(open)?.strip_suffix(*close))
+    {
+        text = inner.trim();
+    }
+    // The longer spelling first: `!==` holds `!=`, and `===` holds `==`.
+    let split = ["!==", "===", "!=", "=="].iter().find_map(|operator| {
+        let loose = operator.len() == 2;
+        let equals = |literal| Projection::Equals { literal, loose };
+        let right = text
+            .rsplit_once(operator)
+            .and_then(|(base, value)| Some((base.trim(), equals(scalar(value)?))));
+        right.or_else(|| {
+            let (value, base) = text.split_once(operator)?;
+            Some((base.trim(), equals(scalar(value)?)))
+        })
+    })?;
+    // `(f(x) === 5) === false` compares the inner result again.
+    if let (
+        base,
+        Projection::Equals {
+            literal: Value::Bool(_),
+            ..
+        },
+    ) = &split
+        && let Some(inner) = split_comparison(base)
+    {
+        return Some(inner);
+    }
+    Some(split)
 }
 
 /// `observed` split into the expression a projection applies to and the
@@ -707,6 +762,11 @@ fn project(literal: &Literal, projection: &Projection) -> Option<Value> {
         }
         (Projection::Includes(Value::Str(needle)), Literal::Scalar(Value::Str(text))) => {
             Some(Value::Bool(text.contains(needle.as_str())))
+        }
+        (Projection::Equals { literal, loose }, Literal::Scalar(value)) => {
+            // Loose equality across types coerces; that is not computed here.
+            (!loose || std::mem::discriminant(value) == std::mem::discriminant(literal))
+                .then(|| Value::Bool(value == literal))
         }
         _ => None,
     }

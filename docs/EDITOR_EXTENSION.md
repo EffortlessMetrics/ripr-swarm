@@ -55,6 +55,19 @@ establish runtime test adequacy, choose a gate result, or approve a merge.
 TypeScript, JavaScript, and Python remain preview surfaces within their
 published limits; an installed adapter does not imply Rust parity.
 
+VS Code Workspace Trust is enforced by the extension, not by the server. In an
+untrusted workspace the extension does not resolve, download or start a server.
+`ripr: Restart Server` and the automatic restart after a crash meet the same
+check, so no server is running to analyze the workspace or offer a command. The
+server itself has no trust input: `ripr lsp` serves any client that starts it,
+and another editor's client has to apply its own trust rule before it does. The
+extension's `untrusted start and restart perform zero resolver, process,
+watcher, or client work` test
+([workspace_trust_runtime.test.ts](../editors/vscode/test/suite/workspace_trust_runtime.test.ts))
+and `a crash retry starts no server once the workspace is not trusted` test
+([crash_recovery.test.ts](../editors/vscode/test/suite/crash_recovery.test.ts))
+check this.
+
 For the shortest install-to-first-PR walkthrough, see
 [Editor install to first PR](EDITOR_INSTALL_TO_FIRST_PR.md). For the local
 install-to-receipt loop, see
@@ -825,15 +838,15 @@ Weak / missing evidence:
 - action: `write_focused_test`
 - title: Add equality-boundary discriminator test
 - target: `tests/pricing.rs`
-- verify: `ripr agent verify --root . --json`
-- receipt: `ripr agent receipt --root . --json`
+- verify: `ripr agent verify --root <root> --json`
+- receipt: `ripr agent receipt --root <root> --json`
 
 ## Handoff, verify, and receipt commands
-- packet: `ripr agent packet --root . --seam-id <seam-id> --json > target/ripr/agent/agent-packet.json`
-- brief: `ripr agent brief --root . --seam-id <seam-id> --json > target/ripr/agent/agent-brief.json`
-- after snapshot: `ripr check --root . --base <base-ref> --mode <mode> --format repo-exposure-json > target/ripr/pilot/after.repo-exposure.json`
-- verify: `ripr agent verify --root . --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json > target/ripr/agent/agent-verify.json`
-- receipt: `ripr agent receipt --root . --verify-json target/ripr/agent/agent-verify.json --seam-id <seam-id> --json --out target/ripr/agent/agent-receipt.json`
+- packet: `ripr agent packet --root <root> --seam-id <seam-id> --json > <root>/target/ripr/agent/agent-packet.json`
+- brief: `ripr agent brief --root <root> --seam-id <seam-id> --json > <root>/target/ripr/agent/agent-brief.json`
+- after snapshot: `ripr check --root <root> --base <base-ref> --mode <mode> --format repo-exposure-json > <root>/target/ripr/pilot/after.repo-exposure.json`
+- verify: `ripr agent verify --root <root> --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json > <root>/target/ripr/agent/agent-verify.json`
+- receipt: `ripr agent receipt --root <root> --verify-json target/ripr/agent/agent-verify.json --seam-id <seam-id> --json --out target/ripr/agent/agent-receipt.json`
 
 ## Limits
 - Static evidence only; this hover does not run mutation testing or prove runtime adequacy.

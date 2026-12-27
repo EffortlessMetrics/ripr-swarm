@@ -217,9 +217,66 @@ pub(in crate::analysis) struct OwnerReturnPin {
 /// `Self` names the returned tuple struct (#12808).
 struct TupleChange {
     definition: String,
-    changed_line: usize,
-    before: String,
+    /// Full owner text before the change, or `None` when the diff changed
+    /// more than the tail and the old owner was not reconstructed (#19602).
+    before_definition: Option<String>,
     self_is_type: bool,
+}
+
+#[derive(Clone, Copy)]
+struct TupleRule6Assert<'a> {
+    test: &'a TestSummary,
+    assertion: &'a OracleFact,
+}
+
+/// The indexed owner's text with `tail` in place of the probe's changed tail
+/// on `changed_line`.
+///
+/// A tail on its own line is that whole line. An owner written on one line
+/// (`fn plus(a: T, b: T) -> T { T(a.0 + b.0) }`) keeps its signature and
+/// braces: only the tail inside the line is replaced, and `tail` replaces the
+/// line when it is the whole old item itself (#19599). A tail the line spells
+/// more than once is not placed.
+fn tuple_owner_with_tail(
+    owner: &FunctionSummary,
+    probe: &Probe,
+    changed_line: usize,
+    tail: &str,
+) -> Option<String> {
+    let trimmed = |text: &str| text.trim().trim_end_matches(';').trim_end().to_string();
+    let changed_tail = trimmed(&probe.expression);
+    let mut lines: Vec<String> = owner.body.lines().map(str::to_string).collect();
+    let line = lines.get_mut(changed_line)?;
+    let whole_item = !whole_word_offsets(&mask_comments_and_strings(tail), "fn").is_empty();
+    *line = if whole_item || !line.contains(['{', '}']) {
+        tail.trim_end().to_string()
+    } else if line.matches(&changed_tail).count() == 1 {
+        line.replacen(&changed_tail, &trimmed(tail), 1)
+    } else {
+        return None;
+    };
+    Some(lines.join("\n"))
+}
+
+/// The indexed owner's full text before a tuple-tail probe, when the diff
+/// shows only that line changed; otherwise the paired old owner from the diff.
+fn tuple_owner_before_definition(
+    owner: &FunctionSummary,
+    probe: &Probe,
+    changed_line: usize,
+    before_tail: &str,
+    owner_file_changed_lines: Option<&[usize]>,
+    owner_old_body: Option<&str>,
+) -> Option<String> {
+    let probe_line = probe.location.line;
+    let sole_tail = owner_file_changed_lines
+        .map(|lines| lines.iter().all(|&line| line == probe_line))
+        .unwrap_or(true);
+    if sole_tail {
+        tuple_owner_with_tail(owner, probe, changed_line, before_tail)
+    } else {
+        owner_old_body.map(str::to_string)
+    }
 }
 
 /// A file's `std`/`core`-rooted `assert_eq!` paths and, for the rooted
@@ -1257,7 +1314,11 @@ impl OwnerPinSyntax {
                 Some("assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne")
             )
         {
-            return self.rebound_assertion_macro_refusal(test, assertion, index);
+            return self
+                .rebound_assertion_macro_refusal(test, assertion, index)
+                .or_else(|| {
+                    self.match_arm_macro_identity_refusal(test, assertion, index, matches_context)
+                });
         }
         let refusal = if matches_context {
             self.context_refusal(test, assertion, index, true)
@@ -1320,6 +1381,35 @@ impl OwnerPinSyntax {
             return None;
         }
         refusal
+    }
+
+    /// #20164: the syntax reading of a branch-held bare `assert!` no exit
+    /// can skip, for a test read from its own file's text.
+    fn branch_runs_before_any_exit(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        index: &RustIndex,
+    ) -> bool {
+        if index.proptest_source(test).is_some() || index.doctest_source(test).is_some() {
+            return false;
+        }
+        let facts = index.files().get(&test.file);
+        let Ok(ambiguous) =
+            self.context_ambiguities(test, facts.as_ref(), assertion.line, index, None)
+        else {
+            return false;
+        };
+        let Some(facts) = facts else {
+            return false;
+        };
+        self.file_admissions(test, &facts, index, false)
+            .branch_runs_before_any_exit(
+                (test.start_line, test.end_line, &test.name),
+                &test.body,
+                (assertion.line, &assertion.text),
+                &ambiguous,
+            )
     }
 
     /// Whether the `mod` declaration behind `refusal` carries a `cfg` ripr
@@ -1422,6 +1512,17 @@ impl OwnerPinSyntax {
         let bare_predicate = family == ProbeFamily::Predicate
             && !matches_context
             && matches!(outer.as_deref(), Some("assert" | "debug_assert"));
+        // #5429: a match arm's equality has already been reduced to its
+        // macro-identity refusals (`assertion_family_refusal`), so any refusal
+        // left withholds credit.
+        if family == ProbeFamily::MatchArm
+            && matches!(
+                outer.as_deref(),
+                Some("assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne")
+            )
+        {
+            return refusal.is_none();
+        }
         match refusal {
             None => true,
             // #19988 review: the bare-`assert!` predicate gate targets an
@@ -1432,11 +1533,26 @@ impl OwnerPinSyntax {
             // chose the branch, so it keeps the reading it had before this
             // gate, but only in a body with no `return`, `?`, `break` or
             // `continue` that could skip the branch first (the walk names
-            // the branch before it looks for an earlier exit). The
+            // the branch before it looks for an earlier exit), or (#20164)
+            // where every such exit is written after the assertion or in a
+            // closure, `async` block or `fn` that does not hold it. The
             // return-value context (`matches_context`) keeps refusing.
             Some(AssertionRefusal::Syntax(AssertionContextRefusal::ConditionalPath(
                 "an `if` branch" | "a `match` arm",
-            ))) if bare_predicate && body_has_no_early_exit(test.body.as_str()) => true,
+            ))) if bare_predicate
+                && (body_has_no_early_exit(test.body.as_str())
+                    || self.branch_runs_before_any_exit(test, assertion, index)) =>
+            {
+                true
+            }
+            // #20164: a closure elsewhere in the test that returns refuses
+            // the whole test before the branch is named; the same reading
+            // answers for a branch-held assertion.
+            Some(AssertionRefusal::Syntax(AssertionContextRefusal::ClosureExit))
+                if bare_predicate && self.branch_runs_before_any_exit(test, assertion, index) =>
+            {
+                true
+            }
             // #19988 review: the bare-`assert!` predicate gate is about
             // whether the assertion runs. A macro name some file may rebind
             // (`#[macro_use] extern crate`) keeps the reading it had before
@@ -1532,6 +1648,58 @@ impl OwnerPinSyntax {
             name: name.to_owned(),
             site: Some(site),
             placement_include: None,
+        })
+    }
+
+    /// #5429: a match arm's equality asks only whether `assert_eq!` is the
+    /// standard macro. A Cargo rename can put another crate's macro behind
+    /// `pretty_assertions` (`package = "fake-assertions"`), and that macro may
+    /// assert nothing, so the macro-binding refusal (the drop-in manifest proof
+    /// included) withholds credit as it does for a returned value. A
+    /// crate-qualified spelling (`pretty_assertions::assert_eq!`,
+    /// `std::assert_eq!`) whose root proof fails is refused the same way. Every
+    /// other execution-context refusal keeps the arm's earlier admission.
+    fn match_arm_macro_identity_refusal(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        index: &RustIndex,
+        matches_context: bool,
+    ) -> Option<AssertionRefusal> {
+        let refusal = if matches_context {
+            self.context_refusal(test, assertion, index, true)
+        } else {
+            self.refusal(test, assertion, index)
+        };
+        refusal.filter(|refusal| match refusal {
+            // A `macro_rules!` defined after the assertion does not rebind
+            // it, and only the rebound check above reads textual order. Keep
+            // its admission when that late definition is the only covering
+            // site (#18471).
+            AssertionRefusal::Syntax(AssertionContextRefusal::MacroBinding(name)) => {
+                // The binding refusal reads the whole test body. A
+                // crate-qualified call (`::std::assert_eq!`) beside a bare
+                // rebound one is decided by its own path below.
+                if outer_macro_path(&assertion.text)
+                    .is_none_or(|path| path.strip_prefix("r#").unwrap_or(&path) != name)
+                {
+                    return false;
+                }
+                let in_scope = |site: &MacroBindingSite| !defined_after(site, assertion.line);
+                let only_late_definition = self
+                    .macro_binding_site_accepting(test, assertion.line, name, index, &in_scope)
+                    .is_none()
+                    && self
+                        .macro_binding_site_accepting(test, assertion.line, name, index, &|_| true)
+                        .is_some_and(|(_, site)| defined_after(&site, assertion.line));
+                !only_late_definition
+            }
+            AssertionRefusal::Syntax(AssertionContextRefusal::OpaqueMacro(path)) => {
+                path.rsplit_once("::").is_some_and(|(_, leaf)| {
+                    ADMITTED_ASSERTION_MACROS.contains(&leaf.trim_start_matches("r#"))
+                })
+            }
+            _ => false,
         })
     }
 
@@ -4913,10 +5081,8 @@ impl AssertionRefusal {
             return None;
         }
         let facts = index.files().get(&test.file)?;
-        let pins = owner_pin_assertions(
-            &expanded_assertion_view(&facts.source, facts.tests.iter()),
-            &assertion_context_macros(),
-        );
+        let pins =
+            local_assertion_pins(&expanded_assertion_view(&facts.source, facts.tests.iter()));
         Some(
             test.assertions
                 .iter()
@@ -7047,6 +7213,87 @@ impl OwnerReturnPin {
         Self::establish_for_diff(probe, owner, index, None, None, None)
     }
 
+    /// #19602: a tuple-rule-6 token withhold pin when the full return pin
+    /// refuses to establish (for example the indexed owner body still
+    /// carries the base-side tail while the probe names the changed tail).
+    pub(in crate::analysis) fn establish_tuple_rule6_token_withhold(
+        probe: &Probe,
+        owner: &FunctionSummary,
+        index: &RustIndex,
+        owner_file_changed_lines: Option<&[usize]>,
+        owner_old_body: Option<&str>,
+    ) -> Option<Self> {
+        // #19602: a `*`→`+` rewrite inside `Money(a.0 * b.0)` is classified as
+        // `call_deletion` even though tuple rule 6 reads it as agreeing literal
+        // operands on the owner's one-field return.
+        if !matches!(
+            probe.family,
+            ProbeFamily::ReturnValue | ProbeFamily::ErrorPath | ProbeFamily::CallDeletion
+        ) {
+            return None;
+        }
+        let before = probe.before.as_deref()?;
+        let changed_line = probe.location.line.checked_sub(owner.start_line)?;
+        let name = owner.name.as_str();
+        let call = pin_call(owner, index)?;
+        let tuple_projection = tuple_projection_type(owner, probe)?;
+        let type_name = tuple_projection.as_str();
+        let self_is_type = matches!(
+            &owner.item.container,
+            FunctionContainer::Inherent { self_ty } | FunctionContainer::TraitImpl { self_ty, .. }
+                if path_base_name(self_ty) == Some(type_name)
+        );
+        let tuple_change = TupleChange {
+            definition: tuple_owner_with_tail(owner, probe, changed_line, &probe.expression)?,
+            before_definition: tuple_owner_before_definition(
+                owner,
+                probe,
+                changed_line,
+                before,
+                owner_file_changed_lines,
+                owner_old_body,
+            ),
+            self_is_type,
+        };
+        let identity = match call.kind() {
+            CallKind::Bare => super::call_identity::shared_owner_call_identity(index, owner),
+            CallKind::Method | CallKind::Associated => None,
+        };
+        Some(Self {
+            name: name.to_string(),
+            call,
+            path: ReturnPathGate::Any,
+            walked_positions: Vec::new(),
+            returns_bool: false,
+            returns_scalar: returns_primitive_scalar(owner, index),
+            returns_integer: returns_primitive_scalar(owner, index)
+                && declared_return_type(&owner.body)
+                    .is_some_and(|returned| INTEGER_TYPES.contains(&returned.as_str())),
+            pointer_mask_gate: super::mask_pin::PointerMaskGate::for_owner(
+                &probe.expression,
+                name,
+                &owner.body,
+                index,
+            ),
+            pointer_return_change: None,
+            tuple_projection: Some(tuple_projection),
+            tuple_change: Some(tuple_change),
+            awaited: false,
+            poll_helpers: BTreeSet::new(),
+            drop_plain: true,
+            owner_file: owner.file.clone(),
+            owner_start_line: owner.start_line,
+            trait_scope_by_file: SyncMemo::default(),
+            root_glob_trait: SyncMemo::default(),
+            identity,
+            closed_owner: None,
+            guard_operands: None,
+            float_tail: None,
+            skip_current_literal_check: Cell::new(false),
+            err_payload_line: false,
+        })
+    }
+
     /// `owner_file_changed_lines` are the new-side lines the diff adds or
     /// removes in the owner's file, when the diff is at hand (#19662).
     pub(in crate::analysis) fn establish_for_diff(
@@ -7373,15 +7620,29 @@ impl OwnerReturnPin {
         let tuple_change = tuple_projection
             .as_deref()
             .zip(probe.before.as_deref())
-            .map(|(type_name, before)| TupleChange {
-                definition: owner.body.to_string(),
-                changed_line,
-                before: before.to_string(),
-                self_is_type: matches!(
+            .and_then(|(type_name, before)| {
+                let self_is_type = matches!(
                     &owner.item.container,
                     FunctionContainer::Inherent { self_ty } | FunctionContainer::TraitImpl { self_ty, .. }
                         if path_base_name(self_ty) == Some(type_name)
-                ),
+                );
+                Some(TupleChange {
+                    definition: tuple_owner_with_tail(
+                        owner,
+                        probe,
+                        changed_line,
+                        &probe.expression,
+                    )?,
+                    before_definition: tuple_owner_before_definition(
+                        owner,
+                        probe,
+                        changed_line,
+                        before,
+                        owner_file_changed_lines,
+                        owner_old_body,
+                    ),
+                    self_is_type,
+                })
             });
         // #16447 review: the closed reader folds integer arithmetic by the
         // type's spelling, so a file that binds an integer type name
@@ -8005,6 +8266,10 @@ impl OwnerReturnPin {
     /// is an integer neither version returns for them. The owner and its
     /// operands are lowered to the closed integer subset; anything outside it
     /// answers `false` and keeps the reading.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "policy:owner_pin-tuple_pin_cannot_notice: tuple agreement reads call, expected, projection, index, syntax, test and assertion together"
+    )]
     fn tuple_pin_cannot_notice(
         &self,
         call: &str,
@@ -8012,6 +8277,8 @@ impl OwnerReturnPin {
         projected: bool,
         index: &RustIndex,
         syntax: &OwnerPinSyntax,
+        test: Option<&TestSummary>,
+        assertion: Option<&OracleFact>,
     ) -> bool {
         let (Some(type_name), Some(change)) =
             (self.tuple_projection.as_deref(), &self.tuple_change)
@@ -8019,13 +8286,15 @@ impl OwnerReturnPin {
             return false;
         };
         let Some(owner) = index.functions().iter().find(|function| {
-            function.file == self.owner_file
+            crate::analysis::classifier::same_source_file(&self.owner_file, &function.file)
                 && function.name == self.name
                 && function.start_line == self.owner_start_line
         }) else {
             return false;
         };
-        let Some(inner) = field_builtin_integer_of(owner, type_name, "0", true, index, syntax)
+        let Some(inner) = field_builtin_integer_of(owner, type_name, "0", false, index, syntax)
+            .or_else(|| field_builtin_integer_of(owner, type_name, "0", true, index, syntax))
+            .or_else(|| lexical_tuple_one_field_builtin_integer(index, &owner.file, type_name))
         else {
             return false;
         };
@@ -8034,16 +8303,22 @@ impl OwnerReturnPin {
             inner,
             self_is_type: change.self_is_type,
         };
-        let (Some(closed), Some(lowered)) = (
-            super::owner_value::ClosedChange::read_tuple(
-                &change.definition,
-                &self.name,
-                change.changed_line,
-                &change.before,
-                &tuple,
-            ),
-            super::owner_value::lower_tuple_call(call, &self.name, type_name),
-        ) else {
+        let lowered =
+            super::owner_value::lower_tuple_call(call, &self.name, type_name).or_else(|| {
+                self.lower_tuple_call_once_bound_operands(call, type_name, test, assertion)
+            });
+        let closed = change
+            .before_definition
+            .as_deref()
+            .and_then(|before_definition| {
+                super::owner_value::ClosedChange::read_tuple_versions(
+                    &change.definition,
+                    before_definition,
+                    &self.name,
+                    &tuple,
+                )
+            });
+        let (Some(closed), Some(lowered)) = (closed, lowered) else {
             return false;
         };
         if closed.versions_agree(&self.name, &lowered) && closed.versions_differ_somewhere() {
@@ -8113,6 +8388,260 @@ impl OwnerReturnPin {
                     .flatten()
             }),
         }
+    }
+
+    /// [`Self::awaited_call_shape`], also reading the owner's operator
+    /// (`Money(2) + Money(2)`). Only the agreeing-operand rule asks this, so
+    /// operator syntax withholds credit and never pins (#19602).
+    fn agreeing_call_shape<'a>(
+        &self,
+        poll_context: Option<(&TestSummary, &RustIndex, &OwnerPinSyntax)>,
+        operand: &'a str,
+        index: &RustIndex,
+    ) -> Option<CallShape<'a>> {
+        self.awaited_call_shape(poll_context, operand, &self.name)
+            .or_else(|| self.operator_tuple_call_shape(operand, &self.name, index))
+    }
+
+    /// #19602: when tuple rule 6 would refuse the owner-return pin for this
+    /// assertion (agreeing literal operands on both versions, including
+    /// operator syntax), the shared constructor name must not confirm
+    /// observation through token match alone.
+    pub(in crate::analysis) fn agreeing_tuple_rule6_withholds_token(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
+        if self.tuple_change.is_none() {
+            return false;
+        }
+        let poll_context = (test.start_line..=test.end_line)
+            .contains(&assertion.line)
+            .then_some((test, index, syntax));
+        if let Some(operands) = assertion_comparison_operands(&assertion.text) {
+            let float_operand = operands.iter().any(|operand| {
+                let operand = operand.trim();
+                let unsigned = operand.strip_prefix('-').unwrap_or(operand).trim_start();
+                operand.ends_with(".0")
+                    && unsigned
+                        .bytes()
+                        .next()
+                        .is_some_and(|first| first.is_ascii_digit())
+            });
+            let (operands, tuple_projected) = match self.projected_operands(operands, index, syntax)
+            {
+                Some(stripped) if !float_operand => (stripped, true),
+                _ => (operands, false),
+            };
+            if self.tuple_rule6_withholds_operands(
+                TupleRule6Assert { test, assertion },
+                poll_context,
+                operands,
+                tuple_projected,
+                index,
+                syntax,
+            ) {
+                return true;
+            }
+        }
+        if let Some(operands) = matches_pin_condition(&assertion.text)
+            .as_deref()
+            .and_then(literal_matches_operands)
+        {
+            let call = operands[0].trim();
+            let expected = operands[1].trim();
+            if self
+                .agreeing_call_shape(poll_context, call, index)
+                .is_some()
+                && self.tuple_pin_cannot_notice(
+                    call,
+                    expected,
+                    false,
+                    index,
+                    syntax,
+                    poll_context.map(|(test, _, _)| test),
+                    Some(assertion),
+                )
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn lower_tuple_call_once_bound_operands(
+        &self,
+        call: &str,
+        type_name: &str,
+        test: Option<&TestSummary>,
+        assertion: Option<&OracleFact>,
+    ) -> Option<String> {
+        let (test, assertion) = test.zip(assertion)?;
+        let masked = mask_comments_and_strings(call);
+        let prefix = format!("{}(", self.name);
+        let arguments = masked.strip_prefix(&prefix)?.strip_suffix(')')?;
+        let mut operands = Vec::new();
+        let (mut depth, mut start) = (0usize, 0usize);
+        for (at, byte) in arguments.bytes().enumerate() {
+            match byte {
+                b'(' => depth += 1,
+                b')' => depth = depth.saturating_sub(1),
+                b',' if depth == 0 => {
+                    operands.push(arguments[start..at].trim());
+                    start = at + 1;
+                }
+                _ => {}
+            }
+        }
+        if !arguments[start..].trim().is_empty() {
+            operands.push(arguments[start..].trim());
+        }
+        let literals: Vec<String> = operands
+            .iter()
+            .map(|operand| {
+                operand
+                    .trim()
+                    .strip_prefix(type_name)
+                    .and_then(|rest| {
+                        rest.trim_start()
+                            .strip_prefix('(')?
+                            .strip_suffix(')')
+                            .map(str::trim)
+                    })
+                    .map(str::to_string)
+                    .or_else(|| {
+                        bound_owner_initializer(test, operand, &self.name)
+                            .or_else(|| {
+                                tuple_rule6_repeated_literal_binding(
+                                    test, assertion, operand, type_name, &self.name,
+                                )
+                            })
+                            .and_then(|init| {
+                                init.trim()
+                                    .strip_prefix(type_name)
+                                    .and_then(|rest| {
+                                        rest.trim_start()
+                                            .strip_prefix('(')?
+                                            .strip_suffix(')')
+                                            .map(str::trim)
+                                    })
+                                    .map(str::to_string)
+                            })
+                    })
+            })
+            .collect::<Option<_>>()?;
+        Some(format!("{}({})", self.name, literals.join(", ")))
+    }
+
+    fn tuple_rule6_withholds_operands(
+        &self,
+        context: TupleRule6Assert<'_>,
+        poll_context: Option<(&TestSummary, &RustIndex, &OwnerPinSyntax)>,
+        operands: [&str; 2],
+        tuple_projected: bool,
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
+        [(0usize, 1usize), (1, 0)].into_iter().any(|(at, other)| {
+            let Some(call) = self.tuple_rule6_call_operand_text(
+                context,
+                poll_context,
+                operands[at].trim(),
+                index,
+            ) else {
+                return false;
+            };
+            self.tuple_pin_cannot_notice(
+                &call,
+                operands[other].trim(),
+                tuple_projected,
+                index,
+                syntax,
+                Some(context.test),
+                Some(context.assertion),
+            )
+        })
+    }
+
+    /// The owner-call text an agreeing-operand comparison reaches (#19602).
+    fn tuple_rule6_call_operand_text(
+        &self,
+        context: TupleRule6Assert<'_>,
+        poll_context: Option<(&TestSummary, &RustIndex, &OwnerPinSyntax)>,
+        operand: &str,
+        index: &RustIndex,
+    ) -> Option<String> {
+        let TupleRule6Assert { test, assertion } = context;
+        if self
+            .agreeing_call_shape(poll_context, operand, index)
+            .is_some()
+        {
+            return Some(operand.to_string());
+        }
+        let binding_name = operand
+            .trim()
+            .strip_suffix(".0")
+            .map(str::trim)
+            .unwrap_or(operand);
+        if let Some(initializer) =
+            tuple_rule6_bound_owner_initializer(test, assertion, binding_name, &self.name)
+            && self
+                .agreeing_call_shape(poll_context, initializer, index)
+                .is_some()
+        {
+            return Some(initializer.to_string());
+        }
+        for projection in ["", ".0"] {
+            if let Some(initializer) = let_bound_owner_call(
+                test, assertion, operand, projection, &self.name, false, false,
+            ) && self
+                .agreeing_call_shape(poll_context, initializer, index)
+                .is_some()
+            {
+                return Some(initializer.to_string());
+            }
+        }
+        None
+    }
+
+    fn operator_tuple_call_shape<'a>(
+        &self,
+        operand: &'a str,
+        name: &str,
+        index: &RustIndex,
+    ) -> Option<CallShape<'a>> {
+        let type_name = self.tuple_projection.as_deref()?;
+        let owner = index.functions().iter().find(|function| {
+            crate::analysis::classifier::same_source_file(&self.owner_file, &function.file)
+                && function.name == name
+                && function.start_line == self.owner_start_line
+        })?;
+        let operator = super::related_tests::operator_dispatch::operator_owner(owner, index)?;
+        let operand = peel_balanced_outer_parens(operand);
+        let token = operator.token;
+        super::owner_value::lower_tuple_call(operand, name, type_name)?;
+        let masked = crate::analysis::extract::mask_comments_and_strings(operand);
+        let mut depth = 0i32;
+        let mut split_at = None;
+        for (at, ch) in masked.char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                _ if depth == 0 && masked[at..].starts_with(token) => {
+                    split_at = Some(at);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let split_at = split_at?;
+        let left = operand[..split_at].trim();
+        let left = left.strip_suffix(".0").map(str::trim).unwrap_or(left);
+        let trimmed = left.trim();
+        (trimmed.starts_with(type_name) && trimmed.ends_with(')'))
+            .then_some(CallShape::Constructed(left))
     }
 
     /// #19142: `helper(owner(1, 2))` compared with a literal, where `helper`
@@ -9374,7 +9903,17 @@ impl OwnerReturnPin {
         if helper.is_none()
             && self.tuple_change.is_some()
             && let Some(call) = call_text
-            && self.tuple_pin_cannot_notice(call, expected, tuple_projected, index, syntax)
+            && self.tuple_pin_cannot_notice(
+                call,
+                expected,
+                tuple_projected,
+                index,
+                syntax,
+                (test.start_line..=test.end_line)
+                    .contains(&assertion.line)
+                    .then_some(test),
+                Some(assertion),
+            )
         {
             return false;
         }
@@ -11668,13 +12207,118 @@ fn owner_call_shape<'a>(operand: &'a str, name: &str) -> Option<CallShape<'a>> {
     })
 }
 
-/// RIPR-SPEC-0225 rule 1: the initializer of the local binding an operand
-/// names, which the caller then reads as the owner call (or, under decision
-/// 6, its `.unwrap()`). The operand is a plain name that the test binds
-/// once, with `let name = <init>;` (an optional type annotation, never `mut`),
-/// and mentions nowhere else: any other use could borrow it mutably,
-/// shadow it, write through it or copy a field of it into the expected
-/// value. A macro that may bind the name refuses it too.
+/// Whether `name` is bound exactly once by an immutable `let` and is not
+/// written before `assertion` (#19602).
+fn tuple_rule6_immutable_binding_until_assertion(
+    test: &TestSummary,
+    name: &str,
+    assertion: &OracleFact,
+) -> bool {
+    let bindings = match receiver_let_bindings(test, name) {
+        Some(bindings) if bindings.len() == 1 => bindings,
+        _ => return false,
+    };
+    let binding = bindings[0];
+    let masked = mask_comments_and_strings(&test.body);
+    let binding_at = binding.as_ptr() as usize - test.body.as_ptr() as usize;
+    let let_at = match whole_word_offsets(&masked[..binding_at], "let").last() {
+        Some(at) => *at,
+        None => return false,
+    };
+    if contains_as_whole_word(&masked[let_at..binding_at], "mut")
+        || masked[..let_at].trim_end().ends_with(']')
+    {
+        return false;
+    }
+    let semi = match masked[binding_at + binding.len()..].find(';') {
+        Some(at) => at,
+        None => return false,
+    };
+    let after_let = binding_at + binding.len() + semi + 1;
+    let Some(assertion_at) = test_byte_offset_of_line(test, assertion.line) else {
+        return false;
+    };
+    if assertion_at <= after_let {
+        return false;
+    }
+    let segment = &masked[after_let..assertion_at.min(masked.len())];
+    !whole_word_offsets(segment, name).into_iter().any(|offset| {
+        let rest = segment[offset + name.len()..].trim_start();
+        rest.starts_with('=') && !rest.starts_with("==")
+            || rest.starts_with('.')
+                && rest
+                    .find('=')
+                    .is_some_and(|equals| rest.find('(').is_none_or(|open| equals < open))
+    })
+}
+
+fn test_byte_offset_of_line(test: &TestSummary, line: usize) -> Option<usize> {
+    if !(test.start_line..=test.end_line).contains(&line) {
+        return None;
+    }
+    let mut at = 0usize;
+    for (index, text) in test.body.lines().enumerate() {
+        if test.start_line + index == line {
+            return Some(at);
+        }
+        at += text.len() + 1;
+    }
+    None
+}
+
+/// #19602: the owner call a local binds (`let r = plus(..);`), without the
+/// pin admission rule that the compared assertion must be the very next
+/// statement after the `let`.
+fn tuple_rule6_bound_owner_initializer<'a>(
+    test: &'a TestSummary,
+    assertion: &OracleFact,
+    operand: &str,
+    owner: &str,
+) -> Option<&'a str> {
+    let name = operand.trim();
+    if !is_plain_identifier(name) || name == owner {
+        return None;
+    }
+    if !tuple_rule6_immutable_binding_until_assertion(test, name, assertion) {
+        return None;
+    }
+    let bindings = receiver_let_bindings(test, name)?;
+    let [binding] = bindings.as_slice() else {
+        return None;
+    };
+    let init = let_initializer(binding)?;
+    init.trim().strip_prefix(&format!("{owner}(")).map(|_| init)
+}
+
+fn tuple_rule6_repeated_literal_binding<'a>(
+    test: &'a TestSummary,
+    assertion: &OracleFact,
+    operand: &str,
+    type_name: &str,
+    owner: &str,
+) -> Option<&'a str> {
+    let name = operand.trim();
+    if !is_plain_identifier(name) || name == owner {
+        return None;
+    }
+    if !tuple_rule6_immutable_binding_until_assertion(test, name, assertion) {
+        return None;
+    }
+    let bindings = receiver_let_bindings(test, name)?;
+    let [initializer] = bindings.as_slice() else {
+        return None;
+    };
+    let init = let_initializer(initializer)?;
+    let literal = init
+        .strip_prefix(type_name)?
+        .trim_start()
+        .strip_prefix('(')?
+        .strip_suffix(')')?
+        .trim();
+    let digits = literal.strip_prefix('-').unwrap_or(literal);
+    (!digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())).then_some(init)
+}
+
 fn bound_owner_initializer<'a>(
     test: &'a TestSummary,
     operand: &str,
@@ -13011,6 +13655,24 @@ fn assertion_context_macros() -> Vec<&'static str> {
         .collect()
 }
 
+#[cfg(test)]
+thread_local! {
+    // Test witness: files this thread read for [`local_assertion_pins`].
+    static LOCAL_PIN_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Every assertion of `view`, admitted or refused from the file's own text.
+/// Each test of a file whose declaration was refused asks for its own few
+/// assertions, and answering reads the whole file, so one run reads it once.
+fn local_assertion_pins(view: &str) -> std::rc::Rc<OwnerPinAssertions> {
+    use crate::analysis::syntax::run_memo;
+    run_memo::memoize(run_memo::Product::LocalAssertionPins, 0, view, || {
+        #[cfg(test)]
+        LOCAL_PIN_READS.with(|count| count.set(count.get() + 1));
+        std::rc::Rc::new(owner_pin_assertions(view, &assertion_context_macros()))
+    })
+}
+
 /// Whether a macro named `name` neither returns nor binds a name, whatever
 /// file it sits in.
 fn is_bounded_macro(name: &str) -> bool {
@@ -14073,6 +14735,48 @@ fn initialized_field_name(expression: &str) -> Option<&str> {
 
 /// How deep [`type_compares_by_value`] follows workspace field types.
 const EQUALITY_DEPTH_LIMIT: usize = 4;
+
+/// After a matched builtin integer name in a tuple-struct opener, the tail is
+/// either `)` or a trailing comma immediately before `)` (no second field).
+fn tuple_struct_one_builtin_field_tail_ok(tail: &str) -> bool {
+    let tail = tail.trim_start();
+    if tail.starts_with(')') {
+        return true;
+    }
+    tail.strip_prefix(',')
+        .is_some_and(|after_comma| after_comma.trim_start().starts_with(')'))
+}
+
+/// When parser-backed indexing refuses a field read, accept exactly
+/// `struct T(pub <builtin>)` in the owner's source (#19602).
+fn lexical_tuple_one_field_builtin_integer(
+    index: &RustIndex,
+    owner_file: &Path,
+    type_name: &str,
+) -> Option<&'static str> {
+    let source = index
+        .files()
+        .get(owner_file)
+        .map(|facts| facts.source.clone())
+        .or_else(|| {
+            index.files().iter().find_map(|(path, facts)| {
+                crate::analysis::classifier::same_source_file(path, owner_file)
+                    .then_some(facts.source.clone())
+            })
+        })?;
+    let masked = mask_comments_and_strings(&source);
+    let at = ["", "pub "]
+        .into_iter()
+        .map(|prefix| format!("{prefix}struct {type_name}("))
+        .find_map(|needle| masked.find(&needle).map(|at| (at, needle.len())))?;
+    let (at, needle_len) = at;
+    let rest = masked[at + needle_len..].trim_start();
+    let rest = rest.strip_prefix("pub ").unwrap_or(rest);
+    BUILTIN_INTEGERS.iter().copied().find(|integer| {
+        rest.strip_prefix(integer)
+            .is_some_and(tuple_struct_one_builtin_field_tail_ok)
+    })
+}
 
 /// RIPR-SPEC-0225 decision 9: the primitive integer type `field` of
 /// `type_name` is declared with, when `type_name` is the struct a record
@@ -23582,6 +24286,20 @@ fn literal_value_pattern(pattern: &str) -> Option<String> {
                     depth += 1;
                     at = next + 1;
                 }
+                // #19602: `matches!(owner(..), Money(4))` is a literal-only
+                // tuple-struct pattern the agreeing-operand rule reads like
+                // `assert_eq!(owner(..), Money(4))`.
+                (name, Some('('))
+                    if name
+                        .chars()
+                        .next()
+                        .is_some_and(|first| first.is_uppercase()) =>
+                {
+                    value.push_str(name);
+                    value.push('(');
+                    depth += 1;
+                    at = next + 1;
+                }
                 ("None" | "true" | "false", _) => {
                     value.push_str(&word);
                     expects_pattern = false;
@@ -23619,6 +24337,20 @@ fn literal_value_pattern(pattern: &str) -> Option<String> {
         at += 1;
     }
     (depth == 0 && !expects_pattern).then_some(value)
+}
+
+fn peel_balanced_outer_parens(text: &str) -> &str {
+    let mut text = text.trim();
+    while let Some(rest) = text.strip_prefix('(')
+        && let Some(without_close) = rest.strip_suffix(')')
+    {
+        let masked = mask_comments_and_strings(text);
+        if matching_close(&masked, 0, b'(', b')') != Some(text.len() - 1) {
+            break;
+        }
+        text = without_close.trim();
+    }
+    text
 }
 
 /// The offset of the bracket closing the one at `opening`, in masked text.
@@ -24006,3 +24738,6 @@ fn body_has_no_early_exit(body: &str) -> bool {
             .iter()
             .all(|word| whole_word_offsets(&masked, word).is_empty())
 }
+
+#[cfg(test)]
+mod local_assertion_pins_tests;

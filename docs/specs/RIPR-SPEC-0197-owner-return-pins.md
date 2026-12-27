@@ -374,7 +374,11 @@ wrong credits.
    `tokio` or `spawn` path other than the crate's own `tokio::..` (a `use super::*;` inside an inline `mod` is fine), an
    `expect` message must be a literal (it runs before `expect` does), and
    the block itself holds no `return` or `?` (they would skip the assertion,
-   and the closure escape gate does not read `async` blocks); a detached task, a handle kept in a binding, an
+   and the closure escape gate does not read `async` blocks). One
+   `let handle = tokio::spawn(..);` may bind the handle first, when a later
+   `handle.await.unwrap()` or `.expect("..")` that every run of the test
+   reaches is the only other mention of that name in the test (#20595); a
+   detached task, a handle nothing awaits, an
    `.await` whose result is dropped or converted (`.ok()`, `let _ =`), and
    any other spawn function stay refused. In a synchronous test, the one
    `async` block that is the only argument of a crate-qualified `block_on`
@@ -491,6 +495,9 @@ wrong credits.
    the nearest enclosing closure, that closure is the only argument of
    `std::thread::scope(..)`, and the spawn is either a bare statement (the
    scope re-raises an unjoined thread's panic) or carries the same join chain.
+   As for a task, `let handle = std::thread::spawn(..);` may bind the handle
+   first when the joining statement is the only other mention of its name
+   (#20595).
    The closure `std::thread::scope` runs is itself on an ordinary path: it is
    called once on the test thread and its panic propagates. A `::thread::`
    path names an extern crate, so it never matches. A bare `scope(..)` or
@@ -2368,6 +2375,13 @@ change.
    every refusal above applies unchanged and no new evaluator exists. `&&`,
    `||`, `!`, `!=`, ordering comparisons, `matches!`, `debug_assert!` and an
    Err-return guard twin keep their earlier reading.
+   An owner written on one line
+   (`fn plus(a: T, b: T) -> T { T(a.0 + b.0) }`) reads as the same owner
+   with its tail on its own line does (#19599).
+   The agreeing-operand rule also withholds the shared constructor name for operator syntax
+   (`T(2) + T(2)` for an `Add` owner), a `matches!` pattern, a bound result
+   and operands bound once to a literal (#19602). Operator syntax only
+   withholds here: it is never read as a pin of its own.
 
 ### Bool-owner pins
 
@@ -3105,6 +3119,41 @@ idx + 1 });` got no pin and read as a gap although
    - beside those pattern pins, a `field_construction` probe is credited
      only through the owner pin of rule 5, which needs a one-line brace
      payload.
+
+### Inserted text guards (#5305)
+
+An inserted `if name.starts_with('-') {`, `return Err(..);`, `}` is one
+behavior on three lines. The predicate has no value a test literal can equal,
+so its infection stage is unknown on its own. It reads `yes` when all hold:
+
+1. The `error_path` probe of the inserted return, classified in full, is
+   `exposed`.
+2. That return has an owner-return pin, so no other exit of the owner returns
+   the same error. The class alone does not say so for a variant without a
+   payload (#20273).
+3. That pin matched an assertion on the owner's own call. An assertion on
+   another function that returns the same error does not count.
+
+The test then ran the return, so its input made the condition true, and it
+is the same-test pair the boundary reading otherwise asks for. The guard is
+never read better than its return.
+
+The three lines must all be added, with no comment on the first two, no `else`
+on the closing line, and no line removed from the owner. The condition is one
+`starts_with`, `ends_with`, `contains` or `is_empty` call on a plain name,
+optionally negated, with one quoted string or char literal as its argument
+(none for `is_empty`). A raw string, an escape or `//` in the literal, and a
+returned error with a brace payload such as `E::At { p: 0 }`, are not read
+here. Comparisons and `&&`/`||` chains keep their own reading, which can name
+an input the tests do not try.
+
+A test that reads the error through `matches!(owner(..), Err(E::V))` or a
+wrapper that calls the owner does not match the pin, so its guard stays
+`infection_unknown`.
+
+Fixtures: `fixtures/err_early_return_converted_tail_exact_pin` (the guard reads
+`exposed`) and `fixtures/err_early_return_converted_same_variant_control` (the
+guard stays `infection_unknown`).
 
 ### Check-helper argument pins (RIPR-SPEC-0231 example 12)
 
@@ -4181,6 +4230,12 @@ a `mut` local, a hex, octal or binary literal, a parenthesised or cast
 literal), a method name off the closed list, and an assertion that also calls
 the name on another receiver.
 
+A refused other-receiver assertion (#17875, #20159) also leaves the
+single-assertion fallback to a weak observer of the owner's result (#20176): a
+`.unwrap()` that reads that result keeps the reading it has without the refused
+assertion. An observer of anything else, a stronger assertion and a test that
+drops the owner's result gain nothing from it.
+
 ### Owner-body standard macros the owner's crate rebinds (#6900)
 
 The owner-side return-path gate trusts a fixed set of non-returning standard
@@ -5085,6 +5140,20 @@ assertions. This repair shares the existing callback without that larger migrati
     attribute, the column twice, a `let mut`, a second use of the local, a
     later binding of its name, any `use` inside the test function) keeps
     the reading it had.
+    An owner that calls itself is run again at each such call, each version
+    through its own text (#20229). Given `if n <= 1 { return 1; } n +
+    cut(n - 1)` changed from `n * cut(n - 1)`, `assert_eq!(cut(1), 1);`
+    and `for n in [0, 1] { assert_eq!(cut(n), 1); }` read
+    `weakly_exposed`, and `assert_eq!(cut(4), 24);` stays `exposed`. The
+    owner is a free function without generics whose parameters and
+    result have one integer type of 8 to 64 bits (not `usize` or
+    `isize`), that calls no helper function the fold reads (#18353) and
+    of which the diff replaces one line by one line. Its leading
+    statements are `if C { return E; }`, and its body holds no
+    attribute, no `!` or `-` directly before another, at most 160
+    tokens, 8 `if`s and 8 nested brackets. An owner call that needs more
+    than 12 nested or 64 calls in all has no value. Any other owner
+    keeps the reading it had.
 
 ## Test Mapping
 
@@ -5099,6 +5168,15 @@ assertions. This repair shares the existing callback without that larger migrati
   #19606 rows (a string argument that says `as`, and the casts that keep
   their refusal) sit in the same file.
 
+- Imported name beside a row table (#20274): a constant-row table supplies
+  no value of a name that the test reads only under an explicit block `use`
+  of it outside the loop body, so
+  `{ use k::x; assert_eq!(dbl(x), 12); } for x in [2] {}` is not judged by
+  folding `dbl(x)` at the rows. A read inside the loop body, outside the
+  importing block, under a glob or `cfg`-gated import, or a non-assert macro
+  handed the name keeps the column. The imported value itself is not read.
+  Rows in `crates/ripr/tests/literal_row_honesty.rs`; guards in
+  `crates/ripr/src/analysis/syntax/owner_pin/skipping_table_tests.rs`.
 - Tuple-struct owners and agreeing operands (#12808):
   `crates/ripr/src/analysis/classify/owner_pin/tests/tuple_projection.rs`
   (agreeing operands withheld, distinguishing and unreadable operands kept,
@@ -5468,6 +5546,9 @@ assertions. This repair shares the existing callback without that larger migrati
   `fixtures/tail_comparison_boundary`, whose tests pin a free owner's
   unconditional tail.
 
+- Owners that call themselves (#20229):
+  `crates/ripr/tests/recursive_owner_same_value.rs` (inputs that agree,
+  inputs that separate the versions, and owners the fold does not run).
 - Let-bound lone-equality pins (#14085):
   `crates/ripr/tests/let_bound_lone_equality_pin.rs`
   (`a_let_bound_result_compared_by_a_lone_equality_pins_the_owner`,
@@ -6427,15 +6508,20 @@ versions (`checkout(100).min(95)`, `u32::max(checkout(100), 95)`,
 `[checkout(100), 1][0]`), including where the owner-value reading cannot
 follow the owner's own call through the same shape.
 
+A call written with its path (`shop::discount(100).min(1)`,
+`shop::checkout(100).min(1)`) reads like the imported call (#20208). Every
+segment has to be a plain name: a generic argument or `<Shop as Deal>::` is
+not read. The path is not resolved. A test of another function with the same
+name earns no credit for this owner, so reading it as masked takes none away.
+
 The wrapper reading applies only to a chain whose every hop returns the inner
 call's result, and only to an assertion that does not name the owner. It only
 withholds credit.
 
 These shapes still read `exposed` although the assertion passes on both
 versions, through a wrapper and on the owner alike: a call whose argument is a
-loop variable (`for p in [100] { assert_eq!(checkout(p).min(1), 1) }`), a
-path-qualified call of the owner (`shop::discount(100).min(1)`), and a method
-from a trait the test declares. Five shapes are not read for a wrapper's
+loop variable (`for p in [100] { assert_eq!(checkout(p).min(1), 1) }`), and a
+method from a trait the test declares. Five shapes are not read for a wrapper's
 result and keep its credit: an element of a `vec!`, the length of an array, a
 range's `contains`, a closure passed to `Some(..).map`, and a helper with
 several parameters.
@@ -6518,11 +6604,21 @@ keeps its reading, and a guarded sibling test does not lower it.
 An `assert!` inside an `if` branch or a `match` arm keeps the reading it had
 before this gate, because the result that chose the branch is the test's own
 check (`if let Ok(_) = g(2) { assert!(false, "..") }` fails when `g(2)`
-starts to succeed). That holds only when the test body has no `return`, `?`,
-`break` or `continue` anywhere, even after the branch or inside a closure:
-the rule does not work out whether an exit can skip the branch, so any exit
-keeps the refusal. After `if over(5) { return; }` a branch-held `assert!` is
-still refused. A bare `assert!` whose macro name another file may rebind
+starts to succeed). That holds when the test body has no `return`, `?`,
+`break` or `continue` anywhere. It also holds (#20164) when every such exit
+is one that cannot skip the branch: it is written after the assertion, or it
+sits in a closure, `async` block or nested `fn` that does not hold the
+assertion. A closure's own `return` or `?` then no longer refuses the test
+for this assertion; every other test-wide refusal still applies.
+
+That second reading is narrow. Only `if` branches, `match` arms and plain
+blocks may hold the assertion, so a loop, closure or `async` block around it
+keeps the refusal (a later `break` in a loop can skip the next iteration).
+An exit written before the assertion keeps it too, including one in the
+condition, the scrutinee, a match guard, a `let ... else`, a sibling arm or
+an earlier loop, and so does a process exit or a root statement that never
+returns. After `if over(5) { return; }` a branch-held `assert!` is still
+refused. A bare `assert!` whose macro name another file may rebind
 (`#[macro_use] extern crate`) also keeps its earlier reading, because this
 gate is about whether the assertion runs. A test
 that also holds an unconditional `assert!(false);` fails on both versions,

@@ -1000,7 +1000,7 @@ fn has_top_level_for(element: &str) -> bool {
 }
 
 /// Inner text of ``expr`` when it is exactly one list display, else ``None``.
-fn whole_list_literal_body(expr: &str) -> Option<&str> {
+pub(super) fn whole_list_literal_body(expr: &str) -> Option<&str> {
     let expr = expr.trim();
     let bytes = expr.as_bytes();
     if bytes.first() != Some(&b'[') {

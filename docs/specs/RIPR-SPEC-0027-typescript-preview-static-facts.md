@@ -539,7 +539,10 @@ assertion's observed expression (`expect(<expr>)`) calls the owner at the
 changed boundary: an argument carries the literal operand (`total >= 50` needs
 a call such as `shippingFee(50)`), or, when neither operand is a literal, the
 call passes two identical arguments or an object-literal argument binds both
-operands to the same value. Predicates without a comparable boundary (such as
+operands to the same value. An object field counts only when its member is the
+last one that can set it: a later spread, computed key, accessor, shorthand or
+duplicate replaces the value the function receives (#20808).
+Predicates without a comparable boundary (such as
 `Number.isNaN(n)`) and boundaries reached only through locals or computed
 values stay `weakly_exposed`; the literal or operand-pair boundary becomes the
 missing discriminator when one is known.
@@ -578,6 +581,15 @@ there in the owner's parsed expression. For example, `return base +` followed
 by `a > 60` compares the sum. A test calling a recursive owner can also reach
 the comparison with different inputs inside that call. An off-boundary argument
 written in the test supplies no missing boundary case for such an owner (#18223).
+A function or arrow owner is not such an owner when every value use of its name
+is a `key: name` or shorthand property of an object literal that the owner itself
+returns, and nothing in the owner can read the property back (#20486): `this`
+appears only as the object of a member that is neither a stored key, the owner's
+name nor the callee of a call, and no `eval` or `super` appears. A `then` or
+`__proto__` key, a computed key, an async or generator owner, a method owner, and
+a related test that reads a stored key (a `.key` member, a quoted key, a
+renaming destructure) keep the recursive reading. An owner that hands `this` to
+another function also keeps it, because that function is not followed.
 Returned-ternary arm edits retain their sole condition boundary only when the
 condition tokens are unchanged.
 
@@ -797,9 +809,13 @@ boundary without changing the guards (#4104 E):
   equal arguments at those two positions witness the equality boundary. An
   empty array passed to the receiver parameter witnesses a length of zero.
   For a stable receiver, a plain quoted string in that position witnesses
-  its length in UTF-16 code units (#11137). Escapes, interpolation, and
-  computed strings leave the boundary unconfirmed. The string rule also
-  abstains on parameter defaults or Unicode escapes in the owner.
+  its length in UTF-16 code units (#11137). So does a string built only from
+  literals: `'1'.repeat(100)` with a plain integer count, a template whose
+  interpolations are such strings, a `+` of them, or a name the test's own
+  callback binds once with `const` to one (#20342). A name read any other
+  way, another method and a tagged template leave the boundary unconfirmed.
+  The string rule also abstains on parameter defaults or Unicode escapes in
+  the owner.
 - **Boundary parameters evidence** (#4759): when both sides of that
   discriminator are distinct plain positional parameters of the owner
   (`amount == threshold`), the adapter instead emits

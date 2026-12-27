@@ -53,7 +53,10 @@ pub(super) fn witnesses(
             continue;
         }
         match &other.observed_expression {
-            Some(observed) if ruled_out(other) => passed_over.push(observed.trim().to_owned()),
+            // An `await` in an `async` callback lets other code run first.
+            Some(observed) if !observed.contains("await") && ruled_out(other) => {
+                passed_over.push(observed.trim().to_owned())
+            }
             _ => return false,
         }
     }
@@ -72,7 +75,7 @@ pub(super) fn witnesses(
                 return None;
             };
             bound_callee(
-                helper_inline::test_callback_body(registration)?,
+                helper_inline::test_callback_body_or_async(registration)?,
                 source,
                 &key,
                 &local,

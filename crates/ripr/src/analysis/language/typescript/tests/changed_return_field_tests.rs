@@ -263,6 +263,11 @@ fn a_destructured_check_beside_an_equal_projection_keeps_exposed() -> Result<(),
     ] {
         let class = class_for(label, &new, 2, OLD, &one(&body))?;
         assert_eq!(class, expected, "{label}");
+        // An `async` callback without an `await` runs the same way.
+        let awaiting = one(&body).replace("() => {", "async () => {");
+        assert!(awaiting.contains("async"), "premise: {awaiting}");
+        let class = class_for(label, &new, 2, OLD, &awaiting)?;
+        assert_eq!(class, expected, "async {label}");
     }
     Ok(())
 }

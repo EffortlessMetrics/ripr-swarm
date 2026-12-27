@@ -28,6 +28,13 @@ on:
 permissions:
   contents: read
 
+env:
+  # Git waits forever on a connection that goes silent. One such fetch ended a
+  # merge group's admission and stopped every group behind it (#17438). Give up
+  # after 30 silent seconds; actions/checkout and our own fetches then retry.
+  GIT_HTTP_LOW_SPEED_LIMIT: '1'
+  GIT_HTTP_LOW_SPEED_TIME: '30'
+
 jobs:
   rust-test-shard:
     name: Rust tests shard ${{ matrix.shard }} of 2

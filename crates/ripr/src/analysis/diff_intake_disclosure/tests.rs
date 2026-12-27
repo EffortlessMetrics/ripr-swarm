@@ -1,7 +1,8 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::diff_intake_disclosure"))]
 use super::{
     binary_rendered_source_paths, binary_source_detail, deleted_files_disclosure,
-    deletion_only_scope_sentence, is_lfs_pointer_line, is_lfs_pointer_source,
+    deletion_only_scope_sentence, is_any_lfs_pointer_line, is_lfs_pointer_line,
+    is_lfs_pointer_source, metadata_line_names_routed_path,
 };
 use std::path::{Path, PathBuf};
 
@@ -182,4 +183,48 @@ fn only_routed_source_files_with_pointer_lines_are_lfs_pointer_sources() {
         "src/lfs_tests.rs",
         &["const POINTER: &str = r#\"", &oid, "\"#;"]
     )));
+}
+
+/// A file counts as an LFS pointer only when every changed line is one, so a
+/// source line that merely starts like a pointer line must not pass.
+#[test]
+fn a_source_line_that_starts_like_a_pointer_line_is_not_one() {
+    let hash = "0123456789abcdef".repeat(4);
+    for line in [
+        "size 1234",
+        "size 1234\r",
+        &format!("oid sha256:{hash}"),
+        &format!("ext-0-lfs_filter2 sha256:{hash}"),
+    ] {
+        assert!(is_any_lfs_pointer_line(line), "{line:?}");
+    }
+    for line in [
+        "size ",
+        "size 12 bytes",
+        "size of the buffer",
+        "ext-0-filter = load()",
+        &format!("ext-filter sha256:{hash}"),
+        &format!("ext--filter sha256:{hash}"),
+        &format!("ext-x-filter sha256:{hash}"),
+        &format!("ext-0- sha256:{hash}"),
+        &format!("ext-0-my filter sha256:{hash}"),
+        &format!("ext-0-filter sha256:{}", &hash[1..]),
+        &format!("ext-0-filter sha256:{}", hash.to_uppercase()),
+    ] {
+        assert!(!is_any_lfs_pointer_line(line), "{line:?}");
+    }
+}
+
+#[test]
+fn a_moved_asset_is_not_a_routed_source() {
+    for line in ["rename from src/lib.rs", "copy to \"src/caf\\303\\251.rs\""] {
+        assert!(metadata_line_names_routed_path(line), "{line}");
+    }
+    for line in [
+        "rename from assets/logo.png",
+        "copy to \"assets/logo.png\"",
+        "similarity index 90%",
+    ] {
+        assert!(!metadata_line_names_routed_path(line), "{line}");
+    }
 }

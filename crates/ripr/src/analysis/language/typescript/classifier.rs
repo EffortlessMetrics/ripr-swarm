@@ -1,11 +1,14 @@
 //! Change classifier for the TypeScript preview adapter.
 
+mod blanked_bodies;
 #[cfg(test)]
 mod boundary_numeric_kind_tests;
 mod changed_constant;
 
 use super::inline_new_receiver::{INLINE_NEW_RECEIVER, rewrite_inline_new_receivers};
-use super::local_constant::{BodyConstant, test_body_integer_constant, test_file_integer_constant};
+use super::local_constant::{
+    BodyConstant, test_body_integer_constant, test_body_string_constant, test_file_integer_constant,
+};
 use super::whole_owner_value::{observed_without_comments, whole_owner_call};
 use super::*;
 use changed_constant::{
@@ -3036,7 +3039,7 @@ fn test_file_names_owner_outside_test_bodies(
 ) -> Option<bool> {
     // The test bodies come from the analyzed snapshot, so the file text is
     // read from the same one (a committed-history diff reads HEAD).
-    let mut source = super::bounded_read::normalize_crlf(super::decode_source_bytes(
+    let file_text = super::bounded_read::normalize_crlf(super::decode_source_bytes(
         crate::analysis::committed_source::read_source_bytes(root, &test.file).ok()??,
     )?);
     let bodies: Vec<&str> = sibling_tests
@@ -3046,14 +3049,11 @@ fn test_file_names_owner_outside_test_bodies(
         .collect();
     // Blanking a body that occurs twice would also blank its copy outside
     // the tests, hiding a call there; refuse instead.
-    if source.matches(test.body_text.as_str()).count() != 1
-        || bodies.iter().any(|body| source.matches(body).count() != 1)
-    {
+    if file_text.matches(test.body_text.as_str()).count() != 1 {
         return None;
     }
-    for body in bodies {
-        source = source.replace(body, "");
-    }
+    // #20787: blanked once per file and body set, not once per test.
+    let source = blanked_bodies::blanked_test_file(&test.file, &file_text, &bodies, false)?;
     Some(word_occurrences(&source, name) > 0)
 }
 
@@ -5425,6 +5425,13 @@ pub(crate) fn ts_predicate_boundary_row_activation(
                 alias_map,
                 workspace_root,
             );
+            // #20342: `const longest = '1'.repeat(100); parse(longest)` reaches
+            // a length boundary as the string itself does.
+            let arguments = if left.ends_with(".length") || right.ends_with(".length") {
+                substitute_string_arguments(arguments, candidate.test)
+            } else {
+                arguments
+            };
             let witnessed = if let Some(operand) = left.strip_prefix("typeof ") {
                 // #11196: a `typeof <param> == "<kind>"` guard is witnessed by
                 // an input of that kind, never by the kind's name as a string.
@@ -6406,17 +6413,15 @@ fn test_file_names_owner_only_outside(
     };
     // Blanking a body that occurs twice would also blank its copy outside
     // the tests, hiding an owner reference there; refuse instead.
-    if file_text.matches(test.body_text.as_str()).count() != 1
-        || bodies
-            .iter()
-            .any(|body| file_text.matches(body).count() != 1)
-    {
+    if file_text.matches(test.body_text.as_str()).count() != 1 {
         return false;
     }
-    let mut source = super::static_require_binding::after_strict_directive(&file_text).to_owned();
-    for body in bodies {
-        source = source.replace(body, "");
-    }
+    // #20787: blanked once per file and body set, not once per test.
+    let Some(blanked) = blanked_bodies::blanked_test_file(&test.file, &file_text, &bodies, true)
+    else {
+        return false;
+    };
+    let mut source = blanked.to_string();
     for text in inert_text {
         if source.matches(text.as_str()).count() != 1 {
             return false;
@@ -6487,6 +6492,9 @@ fn test_file_names_owner_only_outside(
     {
         return false;
     }
+    // A suite title names nothing at run time (`describe('priceFor', ...)`,
+    // `describe(priceFor.name, ...)`), so it is not an owner reference.
+    outside_lines.retain(|line| describe_title_line(line.trim()).is_none());
     let outside = outside_lines.join("\n");
     !outside.contains("require(")
         && !outside.contains("import(")
@@ -6619,17 +6627,25 @@ fn is_inert_outside_line(line: &str) -> bool {
             None => true,
         };
     }
-    let Some(rest) = trimmed.strip_prefix("describe(") else {
-        return false;
+    describe_title_line(trimmed).is_some()
+}
+
+/// The title of a line that is exactly `describe(<title>, () => {`, where
+/// the title is a quoted string, a bare name or that name's `.name`.
+fn describe_title_line(trimmed: &str) -> Option<&str> {
+    let rest = trimmed.strip_prefix("describe(")?;
+    let title_end = match rest.chars().next()? {
+        quote @ ('\'' | '"') => rest[1..].find(quote)? + 2,
+        _ => rest.find(',')?,
     };
-    let Some(quote) = rest.chars().next().filter(|ch| matches!(ch, '\'' | '"')) else {
-        return false;
-    };
-    let Some(name_end) = rest[1..].find(quote) else {
-        return false;
-    };
-    let tail = rest[1 + name_end + 1..].trim();
-    matches!(tail, ", () => {" | ", function () {" | ", function() {")
+    let (title, tail) = rest.split_at(title_end);
+    let names_a_value = || is_bare_identifier(title.strip_suffix(".name").unwrap_or(title));
+    ((title.starts_with(['\'', '"']) || names_a_value())
+        && matches!(
+            tail.trim(),
+            ", () => {" | ", function () {" | ", function() {"
+        ))
+    .then_some(title)
 }
 
 /// The test body's `const` integer constant names when the body is closed:
@@ -7142,6 +7158,18 @@ pub(crate) fn substitute_constant_arguments(
                 return value;
             }
             argument
+        })
+        .collect()
+}
+
+/// Each bare-name argument the test's own callback binds once to a string
+/// built only from literals, as its initializer spells it (#20342).
+fn substitute_string_arguments(arguments: Vec<String>, test: &TypeScriptTest) -> Vec<String> {
+    arguments
+        .into_iter()
+        .map(|argument| {
+            test_body_string_constant(&test.file, &test.body_text, argument.trim())
+                .unwrap_or(argument)
         })
         .collect()
 }
@@ -9112,24 +9140,11 @@ fn object_argument_pins_operands_equal(
         if !reads_field(left) || !reads_field(right) {
             return false;
         }
-        let Some(body) = argument
-            .trim()
-            .strip_prefix('{')
-            .and_then(|rest| rest.strip_suffix('}'))
-        else {
-            return false;
-        };
-        let Some(fields) = balanced_call_arguments(&format!("{body})")) else {
-            return false;
-        };
-        let value_of = |key: &str| {
-            fields.iter().find_map(|field| {
-                let (name, value) = field.split_once(':')?;
-                (name.trim().trim_matches(['"', '\'']) == key).then(|| value.trim().to_string())
-            })
-        };
         matches!(
-            (value_of(&left_key), value_of(&right_key)),
+            (
+                object_literal_field_value(argument, &left_key),
+                object_literal_field_value(argument, &right_key),
+            ),
             (Some(left_value), Some(right_value))
                 if !left_value.is_empty() && left_value == right_value
         )
@@ -9467,8 +9482,9 @@ fn boundary_literal_reaches_read_argument(
     })
 }
 
-/// A plain string carries its JavaScript length in UTF-16 code units. Count
-/// only a whole, unescaped literal at the receiver's own position (#11137).
+/// A string built only from literals carries its JavaScript length in UTF-16
+/// code units: a quoted literal, `'1'.repeat(100)`, a template or a `+` of
+/// such strings, at the receiver's own position (#11137, #20342).
 fn argument_pins_length(
     owner: &TypeScriptOwner,
     base: &str,
@@ -9482,11 +9498,12 @@ fn argument_pins_length(
     {
         return body.trim().is_empty() && numeric_literal_value(literal).as_deref() == Some("0");
     }
-    quoted_plain_string(value)
-        && !value.contains(['\r', '\n'])
-        && super::boundary_input::integer_literal(literal)
-            .and_then(|length| usize::try_from(length).ok())
-            == Some(value[1..value.len() - 1].encode_utf16().count())
+    super::boundary_input::integer_literal(literal)
+        .and_then(|length| usize::try_from(length).ok())
+        .is_some_and(|length| {
+            super::string_argument::literal_string_value(value)
+                .is_some_and(|value| value.encode_utf16().count() == length)
+        })
         && owner.source_text.as_deref().is_some_and(|source| {
             // A later initializer can reassign an earlier parameter before
             // the body runs. A Unicode escape can hide a write from the
@@ -9601,23 +9618,39 @@ fn object_argument_pins_literal(
     if key.is_empty() {
         return false;
     }
-    let Some(body) = argument
+    object_literal_field_value(argument, key)
+        .is_some_and(|value| argument_stands_alone_as_literal(&value, literal, strict_numeric_kind))
+}
+
+/// The value text an object literal leaves in `key`, or `None` when the text
+/// does not settle it. Members apply in source order: a later spread or
+/// computed key can overwrite the field, and a later member of the same name
+/// does. `{ ...defaults, total: 50 }` still pins `total`;
+/// `{ total: 50, ...overrides }` does not.
+fn object_literal_field_value(argument: &str, key: &str) -> Option<String> {
+    let body = argument
         .trim()
         .strip_prefix('{')
-        .and_then(|rest| rest.strip_suffix('}'))
-    else {
-        return false;
-    };
-    let Some(fields) = balanced_call_arguments(&format!("{body})")) else {
-        return false;
-    };
-    fields.iter().any(|field| {
-        let Some((name, value)) = field.split_once(':') else {
-            return false;
-        };
-        name.trim().trim_matches(['"', '\'']) == key
-            && argument_stands_alone_as_literal(value.trim(), literal, strict_numeric_kind)
-    })
+        .and_then(|rest| rest.strip_suffix('}'))?;
+    let mut value = None;
+    for member in balanced_call_arguments(&format!("{body})"))? {
+        let member = member.trim();
+        let (head, rest) = member.split_at(member.find([':', '(']).unwrap_or(member.len()));
+        let name = head.trim();
+        if name.trim_matches(['"', '\'']) == key
+            && let Some(text) = rest.strip_prefix(':')
+        {
+            value = Some(text.trim().to_string());
+        } else if name.contains("...")
+            || name.contains(['[', '\\'])
+            || !super::mock_payload_guard::identifier_offsets(name, key).is_empty()
+        {
+            // A spread, a computed or escaped key, a shorthand, a method, an
+            // accessor or a commented key: the text names no plain value.
+            value = None;
+        }
+    }
+    value
 }
 
 /// `true` when this assertion's own matcher argument calls the owner
@@ -12284,14 +12317,27 @@ fn classify_resolved_owner_once(
         || exact_return_observer.is_some();
     // An off-boundary argument in the test does not establish a miss when
     // the owner may call itself with another input (#18223). Keep positive
-    // witnesses and the row's existing unresolved activation.
+    // witnesses and the row's existing unresolved activation. A function that
+    // only stores itself on the object it returns calls nothing (#20486),
+    // unless a related test reads that property back.
     let recursive_boundary_unresolved = !boundary_witnessed
         && matches!(predicate_boundary, TsPredicateBoundary::Parsed { .. })
         && owner
             .source_text
             .as_deref()
             .and_then(mock_payload_guard::masked_owner_body)
-            .is_some_and(|body| boundary_selection::names_itself(&body, &owner.name));
+            .is_some_and(|body| boundary_selection::names_itself(&body, &owner.name))
+        && !boundary_selection::stored_self_reference_keys(owner, &owner.name).is_some_and(
+            |keys| {
+                related_candidates.iter().all(|candidate| {
+                    !boundary_selection::test_reads_stored_reference(
+                        &candidate.test.body_text,
+                        &keys,
+                        &owner.name,
+                    )
+                })
+            },
+        );
     // RIPR-SPEC-0254 rule 2: some strong assertion calls the owner with a
     // changed key.
     let lookup_witnessed = lookup_change.as_ref().is_none_or(|change| {
@@ -14675,6 +14721,7 @@ fn ts_apply_post_ladder_rules(
             .and_then(|old| ts_comparison_edit(old, context.line_text))
         && ts_comparison_witness(
             &edit,
+            context.single_line_replacement,
             context.owner,
             context.candidates,
             context.all_tests,
@@ -14698,6 +14745,7 @@ fn ts_apply_post_ladder_rules(
         .and_then(|old| ts_operand_comparison_edit(old, context.line_text))
         && ts_comparison_witness(
             &edit,
+            context.single_line_replacement,
             context.owner,
             context.candidates,
             context.all_tests,
@@ -14726,6 +14774,7 @@ fn ts_apply_post_ladder_rules(
         )
     }) && ts_comparison_witness(
         &edit,
+        context.single_line_replacement,
         context.owner,
         context.candidates,
         context.all_tests,
@@ -14863,7 +14912,7 @@ fn ts_apply_post_ladder_rules(
         verdict.discriminate_state = StageState::Weak;
         // #20257: only a change confined to this one line (in the file, or
         // in the owner while every other edit is an aligned replacement
-        // outside it) shows the arm is gone.
+        // outside it) may name the input that selected the dropped arm.
         verdict.missing = vec![if context.single_line_replacement
             || context.single_owner_replacement
         {
@@ -14871,6 +14920,11 @@ fn ts_apply_post_ladder_rules(
         } else {
             collapsed.limitation_among_other_changes(&context.owner.name)
         }];
+        // #20257: the tested input gives the same value on both versions as
+        // far as ripr can tell, so a target shape built from its call would
+        // repeat a test the user already has.
+        verdict.input_not_shown = true;
+        verdict.next_step = Some(crate::domain::COLLAPSED_CONDITIONAL_NEXT_STEP.to_string());
         return;
     }
     let Some(term) = context
@@ -19021,9 +19075,23 @@ pub(crate) fn no_static_path_missing(owner: &TypeScriptOwner) -> String {
             owner.name
         ),
         _ => format!(
-            "No statically linked test call to `{}(` was established; inspect existing test calls and their import/export paths.",
-            owner.name
+            "No statically linked test call to {} was established; inspect existing test calls and their import/export paths.",
+            called_owner(owner)
         ),
+    }
+}
+
+/// How a test's call names `owner`: `` `name(` ``. An unnamed default export
+/// has no name of its own, and a test imports it under any name, so there is
+/// no `default(` call to look for (#20570).
+fn called_owner(owner: &TypeScriptOwner) -> String {
+    if owner.name == "default" {
+        format!(
+            "the default export of `{}`",
+            crate::analysis::stable_display_path_text(&owner.file)
+        )
+    } else {
+        format!("`{}(`", owner.name)
     }
 }
 
@@ -19149,13 +19217,14 @@ pub(crate) fn no_static_path_recommendation(owner: &TypeScriptOwner) -> String {
             let entries = exported_entry_names(owner);
             if !entries.is_empty() {
                 return format!(
-                    "TypeScript preview advisory: no statically linked test calls `{}(` or the exports that reach it ({}); {TYPESCRIPT_INSPECT_CALLS_STEP}; if no suitable test exists, add a test that calls one of those exports and asserts the changed behavior with `toBe` / `toEqual`. Then run the project's native test command and rerun `ripr check` to refresh the finding.",
-                    owner.name, entries
+                    "TypeScript preview advisory: no statically linked test calls {} or the exports that reach it ({}); {TYPESCRIPT_INSPECT_CALLS_STEP}; if no suitable test exists, add a test that calls one of those exports and asserts the changed behavior with `toBe` / `toEqual`. Then run the project's native test command and rerun `ripr check` to refresh the finding.",
+                    called_owner(owner),
+                    entries
                 );
             }
             format!(
-                "TypeScript preview advisory: no statically linked test calls `{}(`; {TYPESCRIPT_INSPECT_CALLS_STEP}; if no suitable test exists, add a test that calls the changed owner and asserts the changed behavior with `toBe` / `toEqual`. Then run the project's native test command and rerun `ripr check` to refresh the finding.",
-                owner.name
+                "TypeScript preview advisory: no statically linked test calls {}; {TYPESCRIPT_INSPECT_CALLS_STEP}; if no suitable test exists, add a test that calls the changed owner and asserts the changed behavior with `toBe` / `toEqual`. Then run the project's native test command and rerun `ripr check` to refresh the finding.",
+                called_owner(owner)
             )
         }
     }
