@@ -3387,7 +3387,9 @@ fn sarif_lowers_infection_unknown_without_established_reach_to_note() -> Result<
 /// reason; code-scanning readers never see the human `Not credited:` field.
 #[test]
 fn sarif_inlines_not_credited_reason_in_message_and_action() -> Result<(), String> {
-    use crate::domain::{ExposureClass, ASSERTION_CONTEXT_UNESTABLISHED, ASSERTION_NOT_CREDITED_PREFIX};
+    use crate::domain::{
+        ASSERTION_CONTEXT_UNESTABLISHED, ASSERTION_NOT_CREDITED_PREFIX, ExposureClass,
+    };
     use crate::output::next_step::self_contained_next_step;
     const GUARDED_SKIP_REASON: &str = "the assertion is inside a block that an earlier `if std::env::var(\"SKIP_FEES\").is_ok() { return; }` can skip";
     const NOT_CREDITED_REFERRER_STEP: &str = "ripr did not credit the `assert_eq!` in fees at src/lib.rs:10; the \"not credited\" note says why. That shape can keep the assertion from checking the change: move the check before the conditional return or onto a path that always runs.";
@@ -3406,10 +3408,7 @@ fn sarif_inlines_not_credited_reason_in_message_and_action() -> Result<(), Strin
             format!("`assert_eq!` in fees at src/lib.rs:10: {GUARDED_SKIP_REASON}")
         )];
     }
-    let finding = output
-        .findings
-        .first()
-        .ok_or("fixture finding missing")?;
+    let finding = output.findings.first().ok_or("fixture finding missing")?;
     let expected_action = self_contained_next_step(finding);
     let expected_human = reconcile_next_step(finding);
     let rendered = render_findings_sarif(&output, &RiprConfig::default(), &[]);

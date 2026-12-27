@@ -10,7 +10,7 @@
 ///
 /// RIPR-SPEC-0088 §PR8: the correction happens at render time in the output
 /// layer. The analysis layer stays clean.
-use crate::domain::{ExposureClass, Finding, ASSERTION_NOT_CREDITED_PREFIX};
+use crate::domain::{ASSERTION_NOT_CREDITED_PREFIX, ExposureClass, Finding};
 use crate::output::gap_vocabulary::unresolved_expected_value_site;
 use crate::output::preview_actionability::preview_actionability_for;
 

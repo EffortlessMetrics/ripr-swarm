@@ -622,15 +622,9 @@ fn self_contained_next_step_inlines_not_credited_reason() {
     let step = self_contained_next_step(&finding);
     assert!(step.contains("SKIP_FEES"), "{step}");
     assert!(step.contains(GUARDED_SKIP_REASON), "{step}");
-    assert!(
-        !step.contains("\"not credited\" note says why"),
-        "{step}"
-    );
+    assert!(!step.contains("\"not credited\" note says why"), "{step}");
     let human = reconcile_next_step(&finding);
-    assert!(
-        human.contains("\"not credited\" note says why"),
-        "{human}"
-    );
+    assert!(human.contains("\"not credited\" note says why"), "{human}");
 }
 
 #[test]
@@ -638,10 +632,7 @@ fn self_contained_next_step_without_evidence_reason_drops_referrer() {
     let mut finding = not_credited_refusal_finding();
     finding.evidence.clear();
     let step = self_contained_next_step(&finding);
-    assert!(
-        !step.contains("\"not credited\" note says why"),
-        "{step}"
-    );
+    assert!(!step.contains("\"not credited\" note says why"), "{step}");
     assert!(
         step.starts_with("ripr did not credit the `assert_eq!` in fees at src/lib.rs:10."),
         "{step}"
@@ -688,6 +679,9 @@ fn self_contained_next_step_trims_trailing_period_before_inlining() {
         format!("`assert_eq!` in fees at src/lib.rs:10: {REASON}")
     )];
     let step = self_contained_next_step(&finding);
-    assert!(step.contains("; the assertion is inside an ignored test."), "{step}");
+    assert!(
+        step.contains("; the assertion is inside an ignored test."),
+        "{step}"
+    );
     assert!(!step.contains("test.."), "{step}");
 }
