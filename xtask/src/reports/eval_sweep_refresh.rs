@@ -2616,6 +2616,12 @@ mod python_eval_sweep_refresh {
     /// transient read lock on the source; a missing source fails closed
     /// with no fallback to a live path.
     fn staged_ripr_binary(root: &Path, source: &str) -> Result<String, String> {
+        let staged = copy_ripr_binary(root, source)?;
+        crate::test_binary::check_packed_copy(Path::new(&staged))?;
+        Ok(staged)
+    }
+
+    fn copy_ripr_binary(root: &Path, source: &str) -> Result<String, String> {
         let staged = root.join(format!("ripr-under-test{}", std::env::consts::EXE_SUFFIX));
         let mut failures = 0u32;
         loop {
@@ -2676,6 +2682,18 @@ mod python_eval_sweep_refresh {
             let expected = Err(format!("missing or changed packed CLI: {FILE}"));
             assert_eq!(built_ripr_binary(), expected);
             assert_eq!(crate::tests::ripr_worktree_binary(), expected);
+            let root = temp_root("packed-copy");
+            std::fs::create_dir(&root).map_err(|error| error.to_string())?;
+            let staged = root.join(format!("ripr-under-test{}", std::env::consts::EXE_SUFFIX));
+            let result = staged_ripr_binary(&root, FILE);
+            std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+            assert_eq!(
+                result,
+                Err(format!(
+                    "missing or changed packed CLI: {}",
+                    staged.display()
+                ))
+            );
             println!("both consumers refused the file");
             return Ok(());
         }
@@ -2712,7 +2730,8 @@ mod python_eval_sweep_refresh {
         let source = root.join("source-binary");
         std::fs::write(&source, b"fake-ripr-bytes")
             .map_err(|error| format!("write fake source: {error}"))?;
-        let staged = staged_ripr_binary(&root, &source.to_string_lossy())?;
+        // Exercise the private copy with synthetic bytes even inside a packed reader.
+        let staged = copy_ripr_binary(&root, &source.to_string_lossy())?;
         let staged_path = PathBuf::from(&staged);
         assert!(
             staged_path.starts_with(&root),
