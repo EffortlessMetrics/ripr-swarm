@@ -1854,7 +1854,16 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    `class Cls` or `def Cls`, a `global` write, a star import,
    `mod.Cls = Other`, or a `globals()`/`setattr` write that spells the
    name) binds no receiver, so the assertion is not credited `direct`
-   through this branch, #19072), through `changed_sink_token` as today, or
+   through this branch, #19072; any string of the module, other than one
+   that is a whole statement (a docstring), spells it for such a write, except that when every writer the module names spells its
+   target as a plain literal (`setattr(x, "name", v)`,
+   `setattr("path", v)`, the same `delattr` forms, `patch("path")`,
+   `patch(target="path")`, `patch.object(x, "name")`) or only reads `sys.modules[key].attribute`, a
+   string that merely mentions the name does not: the name, or a dotted
+   path holding it, is called (`"Cls(total=1)"`), follows `<` without closing it
+   (`"<Cls []>"`, not `"<Cls>"`), is hyphenated to another word, or stands beside an
+   all-lower-case word on its line (`"Cls is frozen"`), #22161), through
+   `changed_sink_token` as today, or
    through rule 17 when the test calls the method on a local bound to its
    class. A method owner has no `alias` tokens: a class import alias is
    the class token again, so that branch no longer credits it (credit
