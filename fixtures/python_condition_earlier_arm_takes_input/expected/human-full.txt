@@ -80,7 +80,7 @@ Static exposure
   Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
 Evidence
   shared evidence: E1
-  - infection weak: Related tests reach the changed owner, but the changed line sits in a clause that runs under no input
+  - infection weak: Related tests reach the changed owner, but it is left before the changed line on every input
   - propagation yes: Changed Python return value is already at the owner output boundary
   shared evidence: E2, E3
   - local flow reaches returned value: return "big" (line 5)
