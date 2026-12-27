@@ -2703,6 +2703,10 @@ fn bare_name_bound_to_other_module(test: &PythonTest, owner: &PythonOwner) -> bo
     {
         return false;
     }
+    let rivals = rivals_that_count(test, owner);
+    if rivals.is_empty() {
+        return false;
+    }
     let owner_paths = owner_module_paths(&owner.file);
     let may_be_owners_module = |module: &str| {
         owner_paths.iter().any(|path| {
@@ -2719,12 +2723,15 @@ fn bare_name_bound_to_other_module(test: &PythonTest, owner: &PythonOwner) -> bo
     };
     let imports_name_from_rival = test.imports.iter().any(|import| {
         import.imported == owner.name
-            && (((owner
-                .rival_definition_modules
-                .contains(&import.source_module)
-                || own_directory_binds_rival(owner, &import.source_module, &test.file))
+            && (((rivals.contains(&import.source_module.as_str())
+                || own_directory_binds_rival(&rivals, &import.source_module, &test.file))
                 && !may_be_owners_module(&import.source_module))
-                || project_name_binds_rival_definition(owner, &import.source_module, &test.file))
+                || project_name_binds_rival_definition(
+                    owner,
+                    &rivals,
+                    &import.source_module,
+                    &test.file,
+                ))
     });
     // An import only counts as reaching the owner when it binds the owner's
     // name (or everything) from its module, or the test calls the owner
@@ -2748,17 +2755,36 @@ fn bare_name_bound_to_other_module(test: &PythonTest, owner: &PythonOwner) -> bo
         })
 }
 
+/// The module paths of the definitions that share the owner's name and count
+/// for `test`. One in a file named like a test counts only when the test can
+/// hand it no object of the workspace, for reading an attribute of such an
+/// object, adding it or printing it may run the owner (#20405).
+fn rivals_that_count<'o>(test: &PythonTest, owner: &'o PythonOwner) -> Vec<&'o str> {
+    let mut no_workspace_object = None;
+    owner
+        .rival_definition_modules
+        .iter()
+        .filter(|rival| {
+            !rival.named_like_test
+                || *no_workspace_object.get_or_insert_with(|| {
+                    own_definitions::reads_no_workspace_object(test, &owner.name)
+                })
+        })
+        .map(|rival| rival.path.as_str())
+        .collect()
+}
+
 /// Whether `module` names, from a directory above `test_file`, another file
 /// that defines a function of the owner's name (#20822): the test
 /// `projects/orders/tests/test_charges.py` importing `charges` loads
 /// `projects/orders/charges.py` (or `projects/orders/src/charges.py`), never
 /// the same-named function of a sibling project.
-fn own_directory_binds_rival(owner: &PythonOwner, module: &str, test_file: &Path) -> bool {
+fn own_directory_binds_rival(rivals: &[&str], module: &str, test_file: &Path) -> bool {
     if module.is_empty() || module.starts_with('.') {
         return false;
     }
     let test_file = normalized_path(test_file);
-    owner.rival_definition_modules.iter().any(|rival| {
+    rivals.iter().any(|rival| {
         rival
             .strip_suffix(module)
             .and_then(|dir| dir.strip_suffix('.'))
@@ -2787,6 +2813,16 @@ pub(super) fn apply_rival_definition_modules(
 ) {
     let index = RivalDefinitionIndex::from_owners(owners.iter().chain(test_definitions));
     index.apply(owners);
+}
+
+/// A dotted module path of another file that defines a function of the owner's
+/// name.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct RivalModule {
+    path: String,
+    /// The file is named like a test (`tests/helpers.py`), see
+    /// [`rivals_that_count`].
+    named_like_test: bool,
 }
 
 /// Free-function definitions by name with their files' module paths, the
@@ -2831,7 +2867,14 @@ impl RivalDefinitionIndex {
             owner.rival_definition_modules = defs
                 .iter()
                 .filter(|(file, _)| *file != owner.file)
-                .flat_map(|(_, paths)| paths.iter().cloned())
+                .flat_map(|(file, paths)| {
+                    let named_like_test = super::is_test_file(file)
+                        || file.file_name().is_some_and(|name| name == "conftest.py");
+                    paths.iter().map(move |path| RivalModule {
+                        path: path.clone(),
+                        named_like_test,
+                    })
+                })
                 .collect();
         }
     }

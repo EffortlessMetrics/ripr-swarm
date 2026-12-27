@@ -116,6 +116,51 @@ fn given_import_from_module_named_like_a_test_when_repo_mode_then_no_relation_el
     Ok(())
 }
 
+/// #20405: `tests/helpers.py::quote` hands nothing on itself, but reading
+/// `order.total` runs `pkg/b.py::quote`. Only a test with no workspace object
+/// to give rules the owner out.
+#[test]
+fn given_helper_named_like_the_owner_when_the_test_has_a_workspace_object_then_related()
+-> Result<(), String> {
+    let helper = "def quote(order):\n    return order.total\n";
+    let model = "from pkg.b import quote\n\n\nclass Order:\n    def __init__(self, net):\n        self.net = net\n\n    @property\n    def total(self):\n        return quote(self.net)\n";
+    let conftest = "import pytest\nfrom pkg.orders import Order\n\n\n@pytest.fixture\ndef order():\n    return Order(100.0)\n";
+    for (tag, test, expected) in [
+        (
+            "object-imported",
+            "from tests.helpers import quote\nfrom pkg.orders import Order\n\n\ndef test_a():\n    assert quote(Order(100.0)) == 107.0\n",
+            1,
+        ),
+        (
+            "object-from-fixture",
+            "from tests.helpers import quote\n\n\ndef test_a(order):\n    assert quote(order) == 107.0\n",
+            1,
+        ),
+        (
+            "plain-object",
+            "from types import SimpleNamespace\nfrom tests.helpers import quote\n\n\ndef test_a():\n    assert quote(SimpleNamespace(total=2.0)) == 2.0\n",
+            0,
+        ),
+        (
+            "parametrized-literals",
+            "import pytest\nfrom tests.helpers import quote\n\n\n@pytest.mark.parametrize('order', [complex(1, 2)])\ndef test_a(order, tmp_path):\n    assert quote(order) == 2.0\n",
+            0,
+        ),
+    ] {
+        let files = [
+            ("tests/__init__.py", ""),
+            ("tests/helpers.py", helper),
+            ("tests/conftest.py", conftest),
+            ("pkg/b.py", QUOTE),
+            ("pkg/orders.py", model),
+            ("tests/test_a.py", test),
+        ];
+        let found = repo_finding(tag, &files, "pkg/b.py", 2)?;
+        assert_eq!(found.related_tests.len(), expected, "{tag}: {found:?}");
+    }
+    Ok(())
+}
+
 const PRICE: &str = "def price(x):\n    return x + 2\n";
 const PRICE_TEST: &str =
     "from core import price\n\n\ndef test_price():\n    assert price(1) == 3\n";

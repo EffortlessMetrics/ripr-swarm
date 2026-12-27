@@ -11,11 +11,14 @@
 //! code, and definitions of the same file for which the same holds. It may not
 //! call a parameter, nor a method of one other than a text or collection
 //! method. Anything else is unknown and rules nothing out.
+//!
+//! What such a function is handed may still run the owner, so the test must
+//! have no workspace object to hand it ([`reads_no_workspace_object`]).
 
 use super::super::admission::INERT_BUILTINS;
 use super::super::module_constants::{visit_statement_exprs, visit_statements, walk_expr};
 use super::super::module_parse::parse_module_shared;
-use super::{PythonOwner, is_free_function};
+use super::{PythonOwner, PythonTest, is_free_function};
 use rustpython_parser::ast::{self, Expr, ExprContext, Mod, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -60,6 +63,7 @@ const SELF_CONTAINED_MODULES: &[&str] = &[
     "tempfile",
     "textwrap",
     "time",
+    "types",
     "typing",
     "unicodedata",
     "uuid",
@@ -110,6 +114,32 @@ pub(in crate::analysis::language::python) fn own_definitions<'s>(
                 .is_some_and(|file| file.stands_alone(&function.name))
     });
     functions
+}
+
+/// Whether `test` can hand the function `name` it imports no object of another
+/// workspace file: `quote(Order(5))` runs whatever `Order` defines once
+/// `quote` reads `order.total`. So the test's file imports nothing but `name`,
+/// pytest, `unittest` and modules that run no workspace code, and the test
+/// asks for no fixture that may build such an object.
+pub(super) fn reads_no_workspace_object(test: &PythonTest, name: &str) -> bool {
+    let known = |module: &str| {
+        let first = module.split('.').next().unwrap_or(module);
+        SELF_CONTAINED_MODULES.contains(&first) || matches!(first, "pytest" | "unittest")
+    };
+    test.imports.iter().all(|import| {
+        if import.source_module.is_empty() {
+            known(&import.imported)
+        } else {
+            import.imported == name || known(&import.source_module)
+        }
+    }) && test.fixtures.iter().all(|fixture| {
+        test.direct_parametrized.contains(fixture)
+            || test.generated_inputs.contains(fixture)
+            || matches!(
+                fixture.as_str(),
+                "capfd" | "caplog" | "capsys" | "recwarn" | "tmp_path" | "tmpdir"
+            )
+    })
 }
 
 /// What one module-level name stands for.
@@ -214,6 +244,14 @@ fn read_module_level(
         if bound.is_empty() {
             continue;
         }
+        // `global impl` in one function changes what `impl` is for the others.
+        visit_statements(std::slice::from_ref(statement), &mut |inner| {
+            if let Stmt::Global(global) = inner {
+                for name in &global.names {
+                    by_name.entry(name.to_string()).or_default().unknown = true;
+                }
+            }
+        });
         let read = Scope::read(statement);
         for name in bound {
             let definition = by_name.entry(name).or_default();

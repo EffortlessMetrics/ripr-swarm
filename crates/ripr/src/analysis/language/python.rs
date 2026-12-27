@@ -740,7 +740,7 @@ struct PythonOwner {
     /// test that imports the name from one of them (and from no module that
     /// may be this owner's) exercises that definition instead. Empty until
     /// the workspace pass fills it.
-    rival_definition_modules: Vec<String>,
+    rival_definition_modules: Vec<related_tests::RivalModule>,
     /// Module-scope literal constants visible in a function/method owner
     /// (not shadowed locally). Empty for class and module owners. Used only
     /// to resolve named predicate boundary operands (`boundary.rs`, #4227).

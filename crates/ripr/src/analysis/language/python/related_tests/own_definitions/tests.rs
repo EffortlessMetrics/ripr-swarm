@@ -28,7 +28,7 @@ fn a_function_that_reads_only_its_own_file_stands_alone() {
 fn a_function_that_may_hand_the_call_on_does_not_stand_alone() {
     for source in [
         "from pkg.app import Client\n\ndef quote(total):\n    return Client().post('/quote', total)\n",
-        "from pkg.app import Client\n\nasync def quote(total):\n    async with Client() as c:\n        return await c.post('/quote', total)\n",
+        "from pkg.app import Client\n\nasync def quote(total):\n    async with Client() as client:\n        return await client.post('/quote', total)\n",
         "from pkg.cli import main\n\ndef quote(total):\n    return main(['quote', str(total)])\n",
         "import pkg.alpha as a\n\ndef quote(total):\n    return f'{a.quote(total)}'\n",
         "def quote(total):\n    from pkg.alpha import quote as real\n    return real(total)\n",
@@ -42,6 +42,8 @@ fn a_function_that_may_hand_the_call_on_does_not_stand_alone() {
         "def quote(app, total):\n    return app.routes['/quote'](total)\n",
         "def quote(run, totals):\n    return list(map(run, totals))\n",
         "def quote(run, totals):\n    return sorted(totals, key=run)\n",
+        // Another function replaces what it calls.
+        "def add(n):\n    return n + 1\n\nimpl = add\n\ndef use(new):\n    global impl\n    impl = new\n\ndef quote(total):\n    return impl(total)\n",
         // Names or programs that cannot be read here.
         "from pkg.alpha import *\n\ndef quote(total):\n    return total\n",
         "def quote(total):\n    return real(total)\n",
