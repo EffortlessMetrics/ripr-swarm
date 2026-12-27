@@ -647,10 +647,13 @@ fn compiler_flags_from_variables_are_seen() -> Outcome<()> {
         Err(why) => assert!(why.contains("choose by setting RUSTFLAGS"), "{why}"),
         Ok((receipt, _)) => return Err(format!("accepted: {receipt:#}")),
     }
-    let given = "--config=target.'cfg(all())'.rustflags=['-Dwarnings']";
-    match shop.measure("second", &["--cargo-arg", given]) {
-        Err(why) => assert!(why.contains("use RUSTFLAGS"), "{why}"),
-        Ok((receipt, _)) => return Err(format!("accepted: {receipt:#}")),
+    let inline = "--config=target.'cfg(all())'.rustflags=['-Dwarnings']";
+    let file = ["--cargo-arg", "--config", "--cargo-arg", "x.toml"];
+    for (out, given) in [("inline", &["--cargo-arg", inline][..]), ("file", &file)] {
+        match shop.measure(out, given) {
+            Err(why) => assert!(why.contains("or use RUSTFLAGS"), "{why}"),
+            Ok((receipt, _)) => return Err(format!("accepted: {receipt:#}")),
+        }
     }
     Ok(())
 }

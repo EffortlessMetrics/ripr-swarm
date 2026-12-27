@@ -214,13 +214,16 @@ impl<'a> Session<'a> {
             }
             session.flags_key = "target.'cfg(all())'.rustflags";
         }
+        // A setting or a file of settings could replace the flags set here.
         if options
             .cargo_args
             .iter()
-            .any(|arg| arg.contains("rustflags"))
+            .any(|arg| arg.starts_with("--config"))
         {
             return Err(
-                "compiler flags in --cargo-arg would replace others; use RUSTFLAGS".to_string(),
+                "--config in --cargo-arg could replace compiler flags; put settings in the \
+                 project, or use RUSTFLAGS"
+                    .to_string(),
             );
         }
         if std::env::var_os("CARGO_ENCODED_RUSTFLAGS").is_some() {
