@@ -975,8 +975,8 @@ impl StaticLimitKind {
                  this is a named limitation, not a coverage claim."
             }
             StaticLimitKind::RustImplicitCallUnresolved => {
-                "A Rust test names the type of the changed trait-impl method and may run that \
-                 method through an operator, scope exit, loop, index or a method call on a \
+                "A Rust test names the type of the changed trait-impl method, or gets a value of \
+                 that type from a function, and may run that method through an operator, scope exit, loop, index or a method call on a \
                  receiver whose type ripr does not infer (`dyn Trait`, a second impl of the \
                  trait), but ripr does not follow that call to the changed method. ripr does \
                  not claim a gap; this is a named limitation, not a coverage claim."
