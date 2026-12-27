@@ -2797,13 +2797,197 @@ pub(super) fn module_sequence_mutated(
     if !stable.holds(name) {
         return true;
     }
-    let scanned = without_test_bodies(source, statements);
-    IN_PLACE_LIST_OPS
-        .iter()
-        .any(|op| scanned.contains(&format!("{name}.{op}")))
-        || scanned.contains(&format!("{name}["))
-        || scanned.contains(&format!("{name} +="))
-        || scanned.contains(&format!("{name}+="))
+    let Some(value) = module_name_assign_value(statements, name) else {
+        return true;
+    };
+    match value {
+        Expr::Tuple(_) => false,
+        Expr::List(_) => import_time_list_sequence_unsafe(source, statements, name),
+        _ => true,
+    }
+}
+
+fn module_name_assign_value<'a>(statements: &'a [Stmt], name: &str) -> Option<&'a Expr> {
+    statements.iter().find_map(|statement| {
+        let Stmt::Assign(assign) = statement else {
+            return None;
+        };
+        let [Expr::Name(target)] = assign.targets.as_slice() else {
+            return None;
+        };
+        (target.id.as_str() == name).then_some(assign.value.as_ref())
+    })
+}
+
+fn import_time_list_sequence_unsafe(
+    source: &SourceText<'_>,
+    statements: &[Stmt],
+    name: &str,
+) -> bool {
+    let mut unsafe_use = false;
+    visit_import_time_statements(statements, &mut |statement| {
+        if unsafe_use {
+            return;
+        }
+        if statement_unsafe_list_use(statement, name) {
+            unsafe_use = true;
+        }
+    });
+    unsafe_use
+        || test_decorators_unsafe_list_use(source, statements, name)
+}
+
+fn visit_import_time_statements(statements: &[Stmt], visit: &mut impl FnMut(&Stmt)) {
+    visit_statements_while(statements, &mut |statement| {
+        match statement {
+            Stmt::FunctionDef(function) if function.name.starts_with("test") => {
+                visit(statement);
+                false
+            }
+            Stmt::AsyncFunctionDef(function) if function.name.starts_with("test") => {
+                visit(statement);
+                false
+            }
+            _ => {
+                visit(statement);
+                true
+            }
+        }
+    });
+}
+
+fn test_decorators_unsafe_list_use(
+    source: &SourceText<'_>,
+    statements: &[Stmt],
+    name: &str,
+) -> bool {
+    let mut unsafe_use = false;
+    visit_statements(statements, &mut |statement| {
+        if unsafe_use {
+            return;
+        }
+        let decorators = match statement {
+            Stmt::FunctionDef(function) if function.name.starts_with("test") => {
+                &function.decorator_list
+            }
+            Stmt::AsyncFunctionDef(function) if function.name.starts_with("test") => {
+                &function.decorator_list
+            }
+            _ => return,
+        };
+        for decorator in decorators {
+            if decorator_parametrize_argvalues_names(decorator, source, name) {
+                continue;
+            }
+            if expr_names(decorator, name) {
+                unsafe_use = true;
+                return;
+            }
+        }
+    });
+    unsafe_use
+}
+
+fn decorator_parametrize_argvalues_names(
+    decorator: &Expr,
+    source: &SourceText<'_>,
+    name: &str,
+) -> bool {
+    let Expr::Call(call) = decorator else {
+        return false;
+    };
+    let func_text = text_for_range(source, call.func.range());
+    if !func_text.contains("parametrize") {
+        return false;
+    }
+    let mut argvalues = call.args.get(1);
+    for keyword in &call.keywords {
+        if keyword.arg.as_deref() == Some("argvalues") {
+            argvalues = Some(&keyword.value);
+        }
+    }
+    argvalues.is_some_and(|value| expr_names(value, name))
+}
+
+fn statement_unsafe_list_use(statement: &Stmt, name: &str) -> bool {
+    match statement {
+        Stmt::Assign(assign) => {
+            if assign.targets.iter().any(|target| subscript_store_on_name(target, name)) {
+                return true;
+            }
+            assign.targets.iter().any(|target| {
+                matches!(target, Expr::Name(target_name) if target_name.id.as_str() != name)
+                    && expr_names(assign.value.as_ref(), name)
+            })
+        }
+        Stmt::AugAssign(assign) => {
+            subscript_store_on_name(assign.target.as_ref(), name)
+                || matches!(
+                    assign.target.as_ref(),
+                    Expr::Name(target_name) if target_name.id.as_str() == name
+                )
+        }
+        Stmt::Delete(delete) => delete
+            .targets
+            .iter()
+            .any(|target| delete_target_names_sequence(target, name)),
+        Stmt::Expr(expr) => expr_mutates_list_name(expr.value.as_ref(), name),
+        _ => false,
+    }
+}
+
+fn delete_target_names_sequence(target: &Expr, name: &str) -> bool {
+    matches!(target, Expr::Name(target_name) if target_name.id.as_str() == name)
+        || subscript_store_on_name(target, name)
+}
+
+fn subscript_store_on_name(target: &Expr, name: &str) -> bool {
+    let Expr::Subscript(subscript) = target else {
+        return false;
+    };
+    matches!(
+        subscript.value.as_ref(),
+        Expr::Name(value) if value.id.as_str() == name
+    )
+}
+
+fn expr_mutates_list_name(expr: &Expr, name: &str) -> bool {
+    match expr {
+        Expr::Call(call) => {
+            if call_mutates_list_name(call, name) {
+                return true;
+            }
+            call.args.iter().any(|arg| expr_names(arg, name))
+                || call
+                    .keywords
+                    .iter()
+                    .any(|keyword| expr_names(&keyword.value, name))
+        }
+        _ => false,
+    }
+}
+
+fn call_mutates_list_name(call: &ast::ExprCall, name: &str) -> bool {
+    let Expr::Attribute(attribute) = call.func.as_ref() else {
+        return false;
+    };
+    let Expr::Name(receiver) = attribute.value.as_ref() else {
+        return false;
+    };
+    receiver.id.as_str() == name
+        && IN_PLACE_LIST_OPS
+            .iter()
+            .any(|operation| attribute.attr.as_str() == *operation)
+}
+
+fn expr_names(expr: &Expr, name: &str) -> bool {
+    let mut found = false;
+    walk_expr(expr, &mut |node| {
+        if let Expr::Name(identifier) = node {
+            found |= identifier.id.as_str() == name;
+        }
+    });
+    found
 }
 
 fn class_constant_facts(source: &SourceText<'_>, statements: &[Stmt]) -> PythonClassConstantFacts {
@@ -2821,51 +3005,7 @@ fn class_constant_facts(source: &SourceText<'_>, statements: &[Stmt]) -> PythonC
         {
             continue;
         }
-        let mut literals = std::collections::BTreeMap::new();
-        let mut duplicate = false;
-        for member in &class.body {
-            match member {
-                Stmt::Assign(assign) => {
-                    let [Expr::Name(target)] = assign.targets.as_slice() else {
-                        continue;
-                    };
-                    let value = text_for_range(source, assign.value.range());
-                    let Some(canonical) = super::boundary::literal_value(value.trim()) else {
-                        continue;
-                    };
-                    if literals
-                        .insert(target.id.to_string(), canonical)
-                        .is_some()
-                    {
-                        duplicate = true;
-                        break;
-                    }
-                }
-                Stmt::AnnAssign(assign) if assign.simple => {
-                    let Expr::Name(target) = assign.target.as_ref() else {
-                        continue;
-                    };
-                    let Some(value) = assign.value.as_deref() else {
-                        continue;
-                    };
-                    let value = text_for_range(source, value.range());
-                    let Some(canonical) = super::boundary::literal_value(value.trim()) else {
-                        continue;
-                    };
-                    if literals
-                        .insert(target.id.to_string(), canonical)
-                        .is_some()
-                    {
-                        duplicate = true;
-                        break;
-                    }
-                }
-                _ => {}
-            }
-        }
-        if duplicate {
-            continue;
-        }
+        let literals = class_body_scalar_literals(source, &class.body);
         for (name, value) in literals {
             facts.constants.push(PythonClassConstant {
                 class_name: class.name.to_string(),
@@ -2874,90 +3014,348 @@ fn class_constant_facts(source: &SourceText<'_>, statements: &[Stmt]) -> PythonC
             });
         }
         for member in &class.body {
-            let Stmt::FunctionDef(function) = member else {
-                continue;
+            let body = match member {
+                Stmt::FunctionDef(function)
+                    if function.name.as_str() == "__init__"
+                        || CLASS_SETUP_HOOKS.contains(&function.name.as_str()) =>
+                {
+                    &function.body
+                }
+                Stmt::AsyncFunctionDef(function)
+                    if function.name.as_str() == "__init__"
+                        || CLASS_SETUP_HOOKS.contains(&function.name.as_str()) =>
+                {
+                    &function.body
+                }
+                _ => continue,
             };
-            if function.name.as_str() == "__init__"
-                || CLASS_SETUP_HOOKS.contains(&function.name.as_str())
-            {
-                facts
-                    .instance_overrides
-                    .extend(self_attribute_stores(&function.body, &class.name));
-            }
+            facts
+                .instance_overrides
+                .extend(class_attribute_stores(body, class.name.as_str()));
         }
     }
     facts
 }
 
-fn self_attribute_stores(body: &[Stmt], class_name: &str) -> Vec<(String, String)> {
+/// Class-body names bound once to a scalar literal and never written again
+/// at class scope (#21909).
+fn class_body_scalar_literals(
+    source: &SourceText<'_>,
+    body: &[Stmt],
+) -> std::collections::BTreeMap<String, String> {
+    let mut literals = std::collections::BTreeMap::new();
+    let mut rejected = std::collections::BTreeSet::new();
+    visit_class_body_scope(body, &mut |statement| {
+        match statement {
+            Stmt::Assign(assign) => {
+                if assign.targets.len() != 1 {
+                    for target in &assign.targets {
+                        invalidate_class_body_name(target, &mut literals, &mut rejected);
+                    }
+                    return;
+                }
+                let target = &assign.targets[0];
+                let Expr::Name(name) = target else {
+                    return;
+                };
+                let key = name.id.to_string();
+                if rejected.contains(&key) {
+                    return;
+                }
+                let value_text = text_for_range(source, assign.value.range());
+                let Some(canonical) = super::boundary::literal_value(value_text.trim()) else {
+                    reject_class_body_name(key, &mut literals, &mut rejected);
+                    return;
+                };
+                accept_class_body_literal(key, canonical, &mut literals, &mut rejected);
+            }
+            Stmt::AnnAssign(assign) if assign.simple => {
+                let Expr::Name(name) = assign.target.as_ref() else {
+                    return;
+                };
+                let key = name.id.to_string();
+                if rejected.contains(&key) {
+                    return;
+                }
+                let Some(value) = assign.value.as_deref() else {
+                    reject_class_body_name(key, &mut literals, &mut rejected);
+                    return;
+                };
+                let value_text = text_for_range(source, value.range());
+                let Some(canonical) = super::boundary::literal_value(value_text.trim()) else {
+                    reject_class_body_name(key, &mut literals, &mut rejected);
+                    return;
+                };
+                accept_class_body_literal(key, canonical, &mut literals, &mut rejected);
+            }
+            Stmt::AugAssign(assign) => {
+                invalidate_class_body_name(&assign.target, &mut literals, &mut rejected);
+            }
+            Stmt::Delete(delete) => {
+                for target in &delete.targets {
+                    invalidate_class_body_name(target, &mut literals, &mut rejected);
+                }
+            }
+            Stmt::For(looped) => {
+                invalidate_class_body_name(&looped.target, &mut literals, &mut rejected);
+            }
+            Stmt::AsyncFor(looped) => {
+                invalidate_class_body_name(&looped.target, &mut literals, &mut rejected);
+            }
+            Stmt::With(with) => {
+                for item in &with.items {
+                    if let Some(target) = &item.optional_vars {
+                        invalidate_class_body_name(target, &mut literals, &mut rejected);
+                    }
+                }
+            }
+            Stmt::AsyncWith(with) => {
+                for item in &with.items {
+                    if let Some(target) = &item.optional_vars {
+                        invalidate_class_body_name(target, &mut literals, &mut rejected);
+                    }
+                }
+            }
+            _ => {}
+        }
+    });
+    literals
+}
+
+fn invalidate_class_body_name(
+    target: &Expr,
+    literals: &mut std::collections::BTreeMap<String, String>,
+    rejected: &mut std::collections::BTreeSet<String>,
+) {
+    if let Expr::Name(name) = target {
+        reject_class_body_name(name.id.to_string(), literals, rejected);
+    }
+}
+
+fn reject_class_body_name(
+    key: String,
+    literals: &mut std::collections::BTreeMap<String, String>,
+    rejected: &mut std::collections::BTreeSet<String>,
+) {
+    rejected.insert(key.clone());
+    literals.remove(&key);
+}
+
+fn accept_class_body_literal(
+    key: String,
+    canonical: String,
+    literals: &mut std::collections::BTreeMap<String, String>,
+    rejected: &mut std::collections::BTreeSet<String>,
+) {
+    if rejected.contains(&key) {
+        return;
+    }
+    use std::collections::btree_map::Entry;
+    match literals.entry(key.clone()) {
+        Entry::Vacant(entry) => {
+            entry.insert(canonical);
+        }
+        Entry::Occupied(_) => reject_class_body_name(key, literals, rejected),
+    }
+}
+
+fn visit_class_body_scope(body: &[Stmt], visit: &mut impl FnMut(&Stmt)) {
+    for statement in body {
+        match statement {
+            Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_) => {}
+            Stmt::If(branch) => {
+                visit(statement);
+                visit_class_body_scope(&branch.body, visit);
+                visit_class_body_scope(&branch.orelse, visit);
+            }
+            Stmt::For(looped) => {
+                visit(statement);
+                visit_class_body_scope(&looped.body, visit);
+                visit_class_body_scope(&looped.orelse, visit);
+            }
+            Stmt::AsyncFor(looped) => {
+                visit(statement);
+                visit_class_body_scope(&looped.body, visit);
+                visit_class_body_scope(&looped.orelse, visit);
+            }
+            Stmt::While(looped) => {
+                visit(statement);
+                visit_class_body_scope(&looped.body, visit);
+                visit_class_body_scope(&looped.orelse, visit);
+            }
+            Stmt::With(with) => {
+                visit(statement);
+                visit_class_body_scope(&with.body, visit);
+            }
+            Stmt::AsyncWith(with) => {
+                visit(statement);
+                visit_class_body_scope(&with.body, visit);
+            }
+            Stmt::Try(try_stmt) => {
+                visit(statement);
+                visit_class_body_scope(&try_stmt.body, visit);
+                for handler in &try_stmt.handlers {
+                    let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    visit_class_body_scope(&handler.body, visit);
+                }
+                visit_class_body_scope(&try_stmt.orelse, visit);
+                visit_class_body_scope(&try_stmt.finalbody, visit);
+            }
+            Stmt::TryStar(try_stmt) => {
+                visit(statement);
+                visit_class_body_scope(&try_stmt.body, visit);
+                for handler in &try_stmt.handlers {
+                    let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    visit_class_body_scope(&handler.body, visit);
+                }
+                visit_class_body_scope(&try_stmt.orelse, visit);
+                visit_class_body_scope(&try_stmt.finalbody, visit);
+            }
+            Stmt::Match(matched) => {
+                visit(statement);
+                for case in &matched.cases {
+                    visit_class_body_scope(&case.body, visit);
+                }
+            }
+            other => visit(other),
+        }
+    }
+}
+
+/// `(class_name, attribute)` stores through `self`, `cls`, or `ClassName`.
+pub(super) fn class_attribute_stores(
+    body: &[Stmt],
+    class_name: &str,
+) -> Vec<(String, String)> {
     let mut bindings = ScopeBindings::default();
     collect_scope_bindings(body, &mut bindings);
     if bindings.opaque {
         return vec![(class_name.to_string(), "*".to_string())];
     }
     let mut out = Vec::new();
-    walk_self_attribute_stores(body, class_name, &mut out);
+    walk_class_attribute_stores(body, class_name, &mut out);
     out
 }
 
-fn walk_self_attribute_stores(body: &[Stmt], class_name: &str, out: &mut Vec<(String, String)>) {
+fn walk_class_attribute_stores(body: &[Stmt], class_name: &str, out: &mut Vec<(String, String)>) {
     for statement in body {
         match statement {
             Stmt::Assign(assign) => {
                 for target in &assign.targets {
-                    if let Some(attr) = self_attribute_target(target) {
+                    if let Some(attr) = class_attribute_target(target, class_name) {
                         out.push((class_name.to_string(), attr));
                     }
                 }
             }
             Stmt::AnnAssign(assign) => {
-                if let Some(attr) = self_attribute_target(assign.target.as_ref()) {
+                if let Some(attr) = class_attribute_target(assign.target.as_ref(), class_name) {
                     out.push((class_name.to_string(), attr));
                 }
             }
             Stmt::AugAssign(assign) => {
-                if let Some(attr) = self_attribute_target(assign.target.as_ref()) {
+                if let Some(attr) = class_attribute_target(&assign.target, class_name) {
                     out.push((class_name.to_string(), attr));
                 }
             }
-            Stmt::If(branch) => {
-                walk_self_attribute_stores(&branch.body, class_name, out);
-                walk_self_attribute_stores(&branch.orelse, class_name, out);
+            Stmt::Delete(delete) => {
+                for target in &delete.targets {
+                    if let Some(attr) = class_attribute_target(target, class_name) {
+                        out.push((class_name.to_string(), attr));
+                    }
+                }
             }
             Stmt::For(looped) => {
-                walk_self_attribute_stores(&looped.body, class_name, out);
+                if let Some(attr) = class_attribute_target(&looped.target, class_name) {
+                    out.push((class_name.to_string(), attr));
+                }
+                walk_class_attribute_stores(&looped.body, class_name, out);
+                walk_class_attribute_stores(&looped.orelse, class_name, out);
             }
             Stmt::AsyncFor(looped) => {
-                walk_self_attribute_stores(&looped.body, class_name, out);
+                if let Some(attr) = class_attribute_target(&looped.target, class_name) {
+                    out.push((class_name.to_string(), attr));
+                }
+                walk_class_attribute_stores(&looped.body, class_name, out);
+                walk_class_attribute_stores(&looped.orelse, class_name, out);
+            }
+            Stmt::If(branch) => {
+                walk_class_attribute_stores(&branch.body, class_name, out);
+                walk_class_attribute_stores(&branch.orelse, class_name, out);
             }
             Stmt::While(looped) => {
-                walk_self_attribute_stores(&looped.body, class_name, out);
+                walk_class_attribute_stores(&looped.body, class_name, out);
+                walk_class_attribute_stores(&looped.orelse, class_name, out);
             }
             Stmt::With(with) => {
-                walk_self_attribute_stores(&with.body, class_name, out);
+                for item in &with.items {
+                    if let Some(target) = &item.optional_vars
+                        && let Some(attr) = class_attribute_target(target, class_name)
+                    {
+                        out.push((class_name.to_string(), attr));
+                    }
+                }
+                walk_class_attribute_stores(&with.body, class_name, out);
+            }
+            Stmt::AsyncWith(with) => {
+                for item in &with.items {
+                    if let Some(target) = &item.optional_vars
+                        && let Some(attr) = class_attribute_target(target, class_name)
+                    {
+                        out.push((class_name.to_string(), attr));
+                    }
+                }
+                walk_class_attribute_stores(&with.body, class_name, out);
             }
             Stmt::Try(try_stmt) => {
                 for handler in &try_stmt.handlers {
                     let ast::ExceptHandler::ExceptHandler(handler) = handler;
-                    walk_self_attribute_stores(&handler.body, class_name, out);
+                    walk_class_attribute_stores(&handler.body, class_name, out);
                 }
-                walk_self_attribute_stores(&try_stmt.body, class_name, out);
-                walk_self_attribute_stores(&try_stmt.orelse, class_name, out);
-                walk_self_attribute_stores(&try_stmt.finalbody, class_name, out);
+                walk_class_attribute_stores(&try_stmt.body, class_name, out);
+                walk_class_attribute_stores(&try_stmt.orelse, class_name, out);
+                walk_class_attribute_stores(&try_stmt.finalbody, class_name, out);
+            }
+            Stmt::TryStar(try_stmt) => {
+                for handler in &try_stmt.handlers {
+                    let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    walk_class_attribute_stores(&handler.body, class_name, out);
+                }
+                walk_class_attribute_stores(&try_stmt.body, class_name, out);
+                walk_class_attribute_stores(&try_stmt.orelse, class_name, out);
+                walk_class_attribute_stores(&try_stmt.finalbody, class_name, out);
+            }
+            Stmt::Match(matched) => {
+                for case in &matched.cases {
+                    walk_class_attribute_stores(&case.body, class_name, out);
+                }
+            }
+            Stmt::FunctionDef(function) => {
+                walk_class_attribute_stores(&function.body, class_name, out);
+            }
+            Stmt::AsyncFunctionDef(function) => {
+                walk_class_attribute_stores(&function.body, class_name, out);
+            }
+            Stmt::ClassDef(class) => {
+                walk_class_attribute_stores(&class.body, class_name, out);
             }
             _ => {}
         }
     }
 }
 
-fn self_attribute_target(expr: &Expr) -> Option<String> {
+pub(super) fn class_attribute_target(expr: &Expr, class_name: &str) -> Option<String> {
     let Expr::Attribute(attribute) = expr else {
         return None;
     };
-    let Expr::Name(receiver) = attribute.value.as_ref() else {
-        return None;
+    let receiver = attribute.value.as_ref();
+    let matches = match receiver {
+        Expr::Name(name) => {
+            let root = name.id.as_str();
+            root == "self" || root == "cls" || root == class_name
+        }
+        _ => false,
     };
-    (receiver.id.as_str() == "self").then(|| attribute.attr.to_string())
+    matches.then(|| attribute.attr.to_string())
 }
 
 #[cfg(test)]

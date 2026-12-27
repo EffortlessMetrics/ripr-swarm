@@ -3,9 +3,10 @@
 #[cfg(test)]
 mod tests;
 
+use super::module_constants::class_attribute_stores;
 use super::source_facts::parse_module_result;
 use super::{PythonTest, static_limits::is_simple_python_identifier};
-use rustpython_parser::ast::{self, Expr, Stmt};
+use rustpython_parser::ast::{self, Stmt};
 
 /// The literal of a class-constant argument at an owner call, or None.
 pub(super) fn test_class_constant_value(test: &PythonTest, segment: &str) -> Option<String> {
@@ -20,7 +21,7 @@ pub(super) fn test_class_constant_value(test: &PythonTest, segment: &str) -> Opt
     };
     let rebinding = &test.constant_rebinding;
     if rebinding.class_constant_instance_overridden(&class_name, &attribute)
-        || test_body_overrides_self_attribute(test, &attribute)
+        || test_body_overrides_class_attribute(test, &class_name, &attribute)
     {
         return None;
     }
@@ -60,57 +61,29 @@ fn enclosing_test_class(test: &PythonTest) -> Option<String> {
     (!class.is_empty()).then(|| class.to_string())
 }
 
-fn test_body_overrides_self_attribute(test: &PythonTest, attribute: &str) -> bool {
+fn test_body_overrides_class_attribute(
+    test: &PythonTest,
+    class_name: &str,
+    attribute: &str,
+) -> bool {
     let Ok(module) = parse_module_result(&test.file, &test.body_text) else {
         return true;
     };
     let ast::Mod::Module(module) = &module else {
         return true;
     };
-    let [Stmt::FunctionDef(function)] = module.body.as_slice() else {
+    let Some(body) = single_test_function_body(&module.body) else {
         return true;
     };
-    body_stores_self_attribute(&function.body, attribute)
+    class_attribute_stores(body, class_name)
+        .into_iter()
+        .any(|(_, attr)| attr == attribute || attr == "*")
 }
 
-fn body_stores_self_attribute(body: &[Stmt], attribute: &str) -> bool {
-    body.iter().any(|statement| match statement {
-        Stmt::Assign(assign) => assign
-            .targets
-            .iter()
-            .any(|target| self_attribute_name(target).as_deref() == Some(attribute)),
-        Stmt::AnnAssign(assign) => {
-            self_attribute_name(assign.target.as_ref()).as_deref() == Some(attribute)
-        }
-        Stmt::AugAssign(assign) => {
-            self_attribute_name(assign.target.as_ref()).as_deref() == Some(attribute)
-        }
-        Stmt::If(branch) => {
-            body_stores_self_attribute(&branch.body, attribute)
-                || body_stores_self_attribute(&branch.orelse, attribute)
-        }
-        Stmt::For(looped) => body_stores_self_attribute(&looped.body, attribute),
-        Stmt::AsyncFor(looped) => body_stores_self_attribute(&looped.body, attribute),
-        Stmt::While(looped) => body_stores_self_attribute(&looped.body, attribute),
-        Stmt::With(with) => body_stores_self_attribute(&with.body, attribute),
-        Stmt::Try(try_stmt) => {
-            try_stmt.handlers.iter().any(|handler| {
-                let ast::ExceptHandler::ExceptHandler(handler) = handler;
-                body_stores_self_attribute(&handler.body, attribute)
-            }) || body_stores_self_attribute(&try_stmt.body, attribute)
-                || body_stores_self_attribute(&try_stmt.orelse, attribute)
-                || body_stores_self_attribute(&try_stmt.finalbody, attribute)
-        }
-        _ => false,
-    })
-}
-
-fn self_attribute_name(expr: &Expr) -> Option<String> {
-    let Expr::Attribute(attribute) = expr else {
-        return None;
-    };
-    let Expr::Name(receiver) = attribute.value.as_ref() else {
-        return None;
-    };
-    (receiver.id.as_str() == "self").then(|| attribute.attr.to_string())
+fn single_test_function_body(statements: &[Stmt]) -> Option<&[Stmt]> {
+    match statements {
+        [Stmt::FunctionDef(function)] => Some(&function.body),
+        [Stmt::AsyncFunctionDef(function)] => Some(&function.body),
+        _ => None,
+    }
 }

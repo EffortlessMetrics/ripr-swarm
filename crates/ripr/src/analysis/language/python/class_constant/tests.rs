@@ -224,3 +224,128 @@ def test_ok(amount, expect):
     assert_eq!(rows[0][0].1, "20");
     assert_eq!(rows[1][0].1, "10");
 }
+
+#[test]
+fn class_method_parametrize_module_cases_on_the_boundary_reads_exposed() -> Result<(), String> {
+    let tests = "\
+import pytest
+from src.subject import ok
+
+CASES = [(20, \"yes\"), (10, \"yes\"), (5, \"no\")]
+
+class TestOk:
+    @pytest.mark.parametrize(\"amount, expect\", CASES)
+    def test_ok(self, amount, expect):
+        assert ok(amount, 10) == expect
+";
+    let finding = classify_ok(tests)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn class_body_non_literal_reassignment_stays_weakly_exposed() -> Result<(), String> {
+    let tests = "\
+from src.subject import ok
+
+class TestOk:
+    LIMIT = 10
+    LIMIT = LIMIT + 1
+
+    def test_equal(self):
+        assert ok(self.LIMIT, 10) == \"yes\"
+";
+    let finding = classify_ok(tests)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn class_body_aug_assign_stays_weakly_exposed() -> Result<(), String> {
+    let tests = "\
+from src.subject import ok
+
+class TestOk:
+    LIMIT = 10
+    LIMIT += 1
+
+    def test_equal(self):
+        assert ok(self.LIMIT, 10) == \"yes\"
+";
+    let finding = classify_ok(tests)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn setup_class_cls_override_stays_weakly_exposed() -> Result<(), String> {
+    let tests = "\
+from src.subject import ok
+
+class TestOk:
+    LIMIT = 10
+
+    @classmethod
+    def setup_class(cls):
+        cls.LIMIT = 11
+
+    def test_equal(self):
+        assert ok(cls.LIMIT, 10) == \"yes\"
+";
+    let finding = classify_ok(tests)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn qualified_class_name_override_in_test_stays_weakly_exposed() -> Result<(), String> {
+    let tests = "\
+from src.subject import ok
+
+class TestOk:
+    LIMIT = 10
+
+    def test_equal(self):
+        TestOk.LIMIT = 11
+        assert ok(TestOk.LIMIT, 10) == \"yes\"
+";
+    let finding = classify_ok(tests)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn aliased_module_cases_list_stays_weakly_exposed() -> Result<(), String> {
+    let tests = "\
+import pytest
+from src.subject import ok
+
+CASES = [(20, \"yes\"), (10, \"yes\"), (5, \"no\")]
+rows = CASES
+
+@pytest.mark.parametrize(\"amount, expect\", CASES)
+def test_ok(amount, expect):
+    assert ok(amount, 10) == expect
+";
+    let finding = classify_ok(tests)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn subscript_assigned_module_cases_list_stays_weakly_exposed() -> Result<(), String> {
+    let tests = "\
+import pytest
+from src.subject import ok
+
+CASES = [(20, \"yes\"), (10, \"yes\"), (5, \"no\")]
+CASES[0] = (0, \"no\")
+
+@pytest.mark.parametrize(\"amount, expect\", CASES)
+def test_ok(amount, expect):
+    assert ok(amount, 10) == expect
+";
+    let finding = classify_ok(tests)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
