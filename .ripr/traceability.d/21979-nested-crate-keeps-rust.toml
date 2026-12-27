@@ -1,0 +1,12 @@
+# A crate at any searched depth keeps Rust in the enablement list (#21979)
+# under RIPR-SPEC-0009.
+[[extend]]
+id = "RIPR-SPEC-0009"
+tests = [
+  "crates/ripr-contract/src/domain/language/tests.rs::enablement_tip_keeps_rust_for_a_nested_crate",
+  "crates/ripr/src/config/language_detection/nested_python_tests.rs::doctor_inventory_has_its_own_budget_and_keeps_the_scope",
+]
+code = [
+  "crates/ripr-contract/src/domain/language.rs",
+  "crates/ripr/src/config/language_detection.rs",
+]

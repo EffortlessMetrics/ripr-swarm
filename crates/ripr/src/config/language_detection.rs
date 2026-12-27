@@ -158,8 +158,10 @@ fn nested_python_packages_if_unclaimed(
 
 /// Doctor can report Python packages under a Rust or web root without changing
 /// that root's default configuration or requesting Python runtime probes.
-/// Spend only the entries remaining after root detection. Keep its original
-/// scope separate so that a listing cutoff cannot alter a core check.
+/// The walk has its own allowance: root detection already visited much of the
+/// same tree, so sharing one would call a tree partly read at half its size
+/// (#21979). Root detection's scope stays separate, so that a listing cutoff
+/// cannot alter a core check.
 pub(crate) fn doctor_language_inventory(
     root: &Path,
     detection: &LanguageDetectionOutcome,
@@ -176,7 +178,6 @@ pub(crate) fn doctor_language_inventory(
         return detection.clone();
     }
     let mut budget = WalkBudget::new(detection.entry_budget);
-    budget.visited = detection.entries_visited;
     let nested_python =
         !super::python::nested_python_package_roots_bounded(root, &mut || budget.step()).is_empty();
     let languages = LanguageId::ALL
@@ -186,7 +187,8 @@ pub(crate) fn doctor_language_inventory(
     LanguageDetectionOutcome {
         languages,
         partial: budget.partial,
-        entries_visited: budget.visited,
+        // Both walks read the same tree.
+        entries_visited: budget.visited.max(detection.entries_visited),
         entry_budget: detection.entry_budget,
     }
 }

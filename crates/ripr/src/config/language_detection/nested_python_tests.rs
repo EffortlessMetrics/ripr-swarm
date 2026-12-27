@@ -210,7 +210,7 @@ fn cancelled_token_aborts_language_detection_walk_promptly() -> Result<(), Strin
 }
 
 #[test]
-fn doctor_inventory_shares_the_root_budget_without_changing_scope()
+fn doctor_inventory_has_its_own_budget_and_keeps_the_scope()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = tempfile::tempdir()?;
     let package = root.path().join("tools/py");
@@ -223,19 +223,32 @@ fn doctor_inventory_shares_the_root_budget_without_changing_scope()
         || scope.partial
         || inventory.languages != [LanguageId::TypeScript, LanguageId::Python]
         || inventory.partial
-        || inventory.entries_visited <= scope.entries_visited
+        || inventory.entries_visited == 0
     {
         return Err(format!("scope {scope:?}, inventory {inventory:?}").into());
     }
-    let remaining_one = detect_languages_with_budget(root.path(), scope.entries_visited + 1);
-    let limited = doctor_language_inventory(root.path(), &remaining_one);
-    if remaining_one.partial
-        || !limited.partial
-        || limited.entries_visited != remaining_one.entry_budget
-        || limited.languages != remaining_one.languages
+    // Root detection that spent all of its entries leaves the inventory its own.
+    let spent = LanguageDetectionOutcome {
+        entries_visited: inventory.entries_visited,
+        entry_budget: inventory.entries_visited,
+        ..scope.clone()
+    };
+    let whole = doctor_language_inventory(root.path(), &spent);
+    if whole.partial || whole.languages != inventory.languages {
+        return Err(format!("scope {spent:?}, inventory {whole:?}").into());
+    }
+    let short = LanguageDetectionOutcome {
+        entries_visited: 0,
+        entry_budget: 1,
+        ..scope
+    };
+    let limited = doctor_language_inventory(root.path(), &short);
+    if !limited.partial
+        || limited.entries_visited != 1
+        || limited.languages != short.languages
         || doctor_language_inventory(root.path(), &limited) != limited
     {
-        return Err(format!("scope {remaining_one:?}, inventory {limited:?}").into());
+        return Err(format!("scope {short:?}, inventory {limited:?}").into());
     }
     Ok(())
 }
