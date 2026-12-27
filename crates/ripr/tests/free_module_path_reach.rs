@@ -56,14 +56,14 @@ impl Repo {
         std::fs::write(path, text).map_err(|e| e.to_string())
     }
 
-    fn git(&self, args: &[&str]) -> Result<(), String> {
+    fn git(&self, args: &[&str]) -> Result<String, String> {
         let output = Command::new("git")
             .current_dir(&self.0)
             .args(args)
             .output()
             .map_err(|e| e.to_string())?;
         if output.status.success() {
-            Ok(())
+            Ok(String::from_utf8_lossy(&output.stdout).to_string())
         } else {
             Err(format!(
                 "git {args:?}: {}",
@@ -818,12 +818,7 @@ fn an_edited_file_outside_the_checked_paths_stays_undecided() -> Result<(), Stri
     ])?;
     turned.write("src/lib.rs", &format!("{mods}pub use rates::*;\n"))?;
     turned.write(".git/info/attributes", "src/lib.rs -diff\n")?;
-    let output = Command::new("git")
-        .current_dir(&turned.0)
-        .args(["diff", "--binary"])
-        .output()
-        .map_err(|e| e.to_string())?;
-    let patch = String::from_utf8_lossy(&output.stdout).to_string();
+    let patch = turned.git(&["diff", "--binary"])?;
     if !patch.contains("GIT binary patch") {
         return Err(format!("no binary patch: {patch}"));
     }
@@ -938,7 +933,7 @@ fn an_edit_that_leaves_the_name_alone_keeps_the_credit() -> Result<(), String> {
     let mods = "mod rates;\nmod tw;\n";
     let named = format!("{mods}pub use rates::scale;\n");
     let glob = format!("{mods}pub use rates::*;\n");
-    let cases: [(&str, &str, String); 7] = [
+    let cases: [(&str, &str, String); 6] = [
         (
             "a module made public",
             &named,
@@ -950,7 +945,6 @@ fn an_edit_that_leaves_the_name_alone_keeps_the_credit() -> Result<(), String> {
             "// The rates.\nmod rates; // here\nmod tw;\n\n/// Scales.\npub use rates::{scale};\n"
                 .to_string(),
         ),
-        ("a glob re-export written out by name", &glob, named.clone()),
         (
             "another name in the re-export",
             &named,
@@ -1002,7 +996,15 @@ fn an_edit_that_leaves_the_name_alone_keeps_the_credit() -> Result<(), String> {
         &[("tests/t.rs", &after)],
         "fx::scale(1 + 1)",
     )?;
-    confirm("a rewritten test", true, read)
+    confirm("a rewritten test", true, read)?;
+    // The older rules read the new import, and the old project is asked
+    // whether its glob led to the same function.
+    let read = reading_after_edit(
+        &[("src/lib.rs", &glob)],
+        &[("src/lib.rs", lib), ("tests/t.rs", &after)],
+        "fx::scale(1 + 1)",
+    )?;
+    confirm("a glob re-export written out by name", true, read)
 }
 
 #[test]
