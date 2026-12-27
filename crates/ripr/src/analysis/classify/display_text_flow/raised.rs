@@ -118,7 +118,7 @@ impl Raised {
     ) -> Option<()> {
         let error = implementing_type(display, file, DISPLAY, names)?;
         let (Self::Call(path) | Self::Parse(path)) = self;
-        let here = asking_module(test, path.first()?, index, names)?;
+        let here = asking_module(test, path.first()?, names)?;
 
         let runs = match self {
             Self::Parse(path) => {
@@ -157,28 +157,8 @@ pub(super) fn implementing_type(
 
 /// The module whose names `test` reads. `None` when the test itself may bind
 /// `name`, the first of the path it calls.
-pub(super) fn asking_module(
-    test: &TestSummary,
-    name: &str,
-    index: &RustIndex,
-    names: &Names,
-) -> Option<Rc<Module>> {
-    let tree = index.source_syntax.get(index, &test.file)?;
-    let mut functions = tree
-        .tree()?
-        .syntax()
-        .descendants()
-        .filter_map(ast::Fn::cast)
-        .filter(|function| {
-            function.name().is_some_and(|name| {
-                name.text() == test.name.as_str()
-                    && (test.start_line..=test.end_line)
-                        .contains(&tree.line(name.syntax().text_range().start()))
-            })
-        });
-    let (Some(function), None) = (functions.next(), functions.next()) else {
-        return None;
-    };
+pub(super) fn asking_module(test: &TestSummary, name: &str, names: &Names) -> Option<Rc<Module>> {
+    let function = names.function_at(&test.file, &test.name, test.start_line..=test.end_line)?;
     let here = names.module_of(&test.file, &item_list(function.syntax())?)?;
     (function.generic_param_list().is_none() && !block_may_bind(&function, name)).then_some(here)
 }
@@ -208,7 +188,7 @@ pub(super) fn called_function(
 }
 
 /// A type without parameters: every `impl` of it applies.
-fn plain_type(declared: Declared) -> Option<Declared> {
+pub(super) fn plain_type(declared: Declared) -> Option<Declared> {
     let generic = match &declared.item {
         ast::Item::Struct(item) => item.generic_param_list(),
         ast::Item::Enum(item) => item.generic_param_list(),

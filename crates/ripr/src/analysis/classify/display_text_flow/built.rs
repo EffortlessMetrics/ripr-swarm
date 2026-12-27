@@ -7,7 +7,7 @@
 
 use super::Variant;
 use super::names::{Builds, Declared, Namespace, Target, plain, segments};
-use super::raised::{DISPLAY, asking_module, called_function, implementing_type};
+use super::raised::{DISPLAY, asking_module, called_function, implementing_type, plain_type};
 use crate::analysis::facts::TestSummary;
 use crate::analysis::rust_index::RustIndex;
 use ra_ap_syntax::ast;
@@ -45,7 +45,10 @@ impl Built {
     pub(super) fn read(expr: &ast::Expr, settled: bool) -> Option<Self> {
         let (path, form) = match expr {
             ast::Expr::ParenExpr(inner) => return Self::read(&inner.expr()?, settled),
-            ast::Expr::RefExpr(inner) => return Self::read(&inner.expr()?, settled),
+            // `*shape = ..` may replace the value behind a `&mut`.
+            ast::Expr::RefExpr(inner) => {
+                return Self::read(&inner.expr()?, settled && inner.mut_token().is_none());
+            }
             ast::Expr::PathExpr(value) => (value.path()?, Form::Path),
             ast::Expr::CallExpr(call) => {
                 let ast::Expr::PathExpr(callee) = call.expr()? else {
@@ -78,8 +81,9 @@ impl Built {
     ) -> Option<Formatted> {
         let names = builds.of_test(index, &test.file)?;
         names.restart();
-        let changed = implementing_type(display, file, DISPLAY, &names)?;
-        let here = asking_module(test, self.path.first()?, index, &names)?;
+        // A type with parameters may have another `Display` for other arguments.
+        let changed = plain_type(implementing_type(display, file, DISPLAY, &names)?)?;
+        let here = asking_module(test, self.path.first()?, &names)?;
         let is_changed = |declared: &Declared| *declared == changed;
 
         // `T { .. }`, `T(..)` and a unit `T`.

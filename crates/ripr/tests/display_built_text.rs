@@ -180,6 +180,15 @@ fn the_text_of_a_built_value_is_pinned() -> Result<(), String> {
                 "format",
                 "let text = format!(\"{}\", Shape::Empty);\n    assert_eq!(text, \"no shape\");",
             ),
+            body(
+                "format in the assertion",
+                r#"assert_eq!(format!("{}", Shape::Empty), "no shape");"#,
+            ),
+            Row {
+                name: "a level printed with pad",
+                shape: "use std::fmt;\npub enum Shape {\n    Empty,\n    Last,\n}\nimpl fmt::Display for Shape {\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        let name = match self {\n            Shape::Empty => \"OLD\",\n            Shape::Last => \"last\",\n        };\n        f.pad(name)\n    }\n}\n",
+                ..ROW
+            },
             Row {
                 name: "through an alias",
                 imports: "use demo::Shape as Form;",
@@ -273,6 +282,19 @@ fn another_type_that_prints_the_text_says_nothing() -> Result<(), String> {
                 ..ROW
             },
             Row {
+                name: "the same type with another argument",
+                shape: "use std::fmt;\npub struct Shape<T = u32>(pub T);\nimpl fmt::Display for Shape {\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        write!(f, \"OLD\")\n    }\n}\nimpl fmt::Display for Shape<u8> {\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        write!(f, \"no shape\")\n    }\n}\n",
+                body: r#"assert_eq!(Shape(1u8).to_string(), "no shape");"#,
+                ..ROW
+            },
+            Row {
+                name: "a returned reference that dereferences to text",
+                shape: "use std::fmt;\npub struct Shape(pub u8);\nimpl std::ops::Deref for Shape {\n    type Target = str;\n    fn deref(&self) -> &str { \"no shape\" }\n}\nimpl fmt::Display for Shape {\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        write!(f, \"OLD\")\n    }\n}\nstatic ONE: Shape = Shape(1);\npub fn one() -> &'static Shape { &ONE }\n",
+                imports: "use demo::one;",
+                body: "let text: &str = one();\n    assert_eq!(text.to_string(), \"no shape\");",
+                ..ROW
+            },
+            Row {
                 name: "a reference that dereferences to text",
                 shape: "use std::fmt;\npub struct Shape(pub u8);\nimpl std::ops::Deref for Shape {\n    type Target = str;\n    fn deref(&self) -> &str { \"no shape\" }\n}\nimpl fmt::Display for Shape {\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        write!(f, \"OLD\")\n    }\n}\n",
                 body: "let text: &str = &Shape(1);\n    assert_eq!(text.to_string(), \"no shape\");",
@@ -295,6 +317,16 @@ fn a_branch_that_may_print_the_text_keeps_it_open() -> Result<(), String> {
                 "a value replaced before it is formatted",
                 "let mut shape = Shape::Empty;\n    if shape.to_string().is_empty() { shape = Shape::Last; }\n    shape = Shape::Named(\"no shape\".to_string());\n    assert_eq!(shape.to_string(), \"no shape\");",
             ),
+            body(
+                "a value replaced behind its reference",
+                "let shape = &mut Shape::Empty;\n    *shape = Shape::Named(\"no shape\".to_string());\n    assert_eq!(shape.to_string(), \"no shape\");",
+            ),
+            Row {
+                name: "an earlier arm that compares with a lowercase constant",
+                shape: "use std::fmt;\n#[allow(non_upper_case_globals)]\nconst one: u8 = 1;\npub enum Shape {\n    Num(u8),\n    Last,\n}\nimpl fmt::Display for Shape {\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        match self {\n            Self::Num(one) => write!(f, \"OLD\"),\n            Self::Last => f.write_str(\"last\"),\n            _ => f.write_str(\"no shape\"),\n        }\n    }\n}\n",
+                body: "let shape = Shape::Num(2);\n    assert_eq!(shape.to_string(), \"no shape\");",
+                ..ROW
+            },
             Row {
                 name: "a function whose variant is not spelled",
                 imports: "use demo::named;",

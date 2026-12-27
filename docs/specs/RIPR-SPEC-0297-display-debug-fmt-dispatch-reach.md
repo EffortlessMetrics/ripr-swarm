@@ -148,7 +148,8 @@ changed message read "No reachable tests were found". The pin is credited, as
 
 - Writers. The changed `Display::fmt`, in its old and its new version, holds
   `match` and `if`/`else` selections that end in one
-  `write!(f, "literal", ..)` or `f.write_str("literal")` into its own formatter.
+  `write!(f, "literal", ..)`, `f.write_str("literal")` or `f.pad("literal")` into
+  its own formatter.
   A body that only selects a literal with `let text = match ..;` and then writes
   `text` once is read as those literals. Selectors do not name the formatter.
   Any other branch, such as `inner.fmt(f)`, may write anything. A workspace
@@ -177,8 +178,8 @@ changed message read "No reachable tests were found". The pin is credited, as
   names only other variants (`Self::Other(..)` or `T::Other(..)`) cannot run, so
   what it may write does not matter. Neither can an arm below an unguarded one that
   takes every value of the variant. No other part of the value is read. A binding
-  whose declared type may convert a reference (`let text: &str = &T(..)`) is not
-  read.
+  declared as a reference (`let text: &str = &T(..)`), which may convert the value,
+  a value behind `&mut` as a spelled variant, and a `T` with parameters are not read.
 - Producer. Or the value is the `Err` of a direct call: `f(..).unwrap_err()`,
   `f(..).expect_err(..)`, `f(..).err().unwrap()`, or the test's only binding of a
   name to one of those. The call runs a workspace function that returns
@@ -218,7 +219,11 @@ changed message read "No reachable tests were found". The pin is credited, as
 Recorded limits, which keep the reading they had:
 
 - a value taken from a constant, a field, a collection, a table loop or
-  `Ok(..)`, and `format!("{}", v)` in a test file with a glob import;
+  `Ok(..)`, `v.clone()`, an `assert!(v.to_string() == "..")`, and
+  `format!("{}", v)` in a test file with a glob import;
+- words added around a placeholder (`"{}: {}"` to `"invalid {}: {}"`): the old
+  placeholder may have written them;
+- an attribute in the body of `fmt`;
 - a body with a statement before its last expression other than the one `let`
   above, such as an early `return` or `f.write_str("a")?;` before the `match`;
 - `Type::from_str(..)` of the trait's function, an `async` function, a function or

@@ -46,6 +46,7 @@ use crate::analysis::syntax::{macro_binding_candidates, parse_clean_source_file}
 use crate::domain::{OracleKind, OracleStrength, Probe, ProbeFamily};
 use ra_ap_syntax::ast::{HasArgList, HasGenericParams, HasModuleItem, HasName};
 use ra_ap_syntax::{AstNode, AstToken, SyntaxNode, ast};
+use std::collections::BTreeSet;
 
 /// The assertion that tells the old and the new text apart.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,8 +113,9 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
     let source = parse_clean_source_file(&facts.source)?;
     let file = source.tree();
     let (type_name, display) = impl_of_owner(&file, owner, &facts.source)?;
-    let new = writers(&base.new_text, base.new_first_line, &type_name)?;
-    let old = writers(&base.old_text, base.old_first_line, &type_name)?;
+    let constants = declared_names(&file);
+    let new = writers(&base.new_text, base.new_first_line, &type_name, &constants)?;
+    let old = writers(&base.old_text, base.old_first_line, &type_name, &constants)?;
     let mut on_line = new.iter().filter(|writer| {
         writer
             .lines
@@ -415,7 +417,12 @@ struct Variant {
 
 /// Every writer the `fmt` item can end in, or `None` when its body holds
 /// anything but `match`, `if` and one writer in each branch.
-fn writers(item: &str, first_line: usize, type_name: &str) -> Option<Vec<Writer>> {
+fn writers(
+    item: &str,
+    first_line: usize,
+    type_name: &str,
+    constants: &BTreeSet<String>,
+) -> Option<Vec<Writer>> {
     // A method's `self` parameter needs an `impl` around it to parse cleanly.
     let wrapped = format!("impl T {{ {item}\n}}");
     let shift = "impl T { ".len();
@@ -460,6 +467,7 @@ fn writers(item: &str, first_line: usize, type_name: &str) -> Option<Vec<Writer>
         shift,
         first_line,
         type_name,
+        constants,
     };
     let mut found = Vec::new();
     reader.expression(&ast::Expr::BlockExpr(body), &Branch::default(), &mut found)?;
@@ -472,6 +480,8 @@ struct WriterReader<'a> {
     shift: usize,
     first_line: usize,
     type_name: &'a str,
+    /// See [`declared_names`].
+    constants: &'a BTreeSet<String>,
 }
 
 /// What selects one end of the body.
@@ -591,7 +601,7 @@ impl WriterReader<'_> {
                     if on_self {
                         on.takes = variants_taken(&pattern, self.type_name);
                         on.taken_before = taken_before.clone();
-                        if arm.guard().is_none() && takes_any_payload(&pattern) {
+                        if arm.guard().is_none() && takes_any_payload(&pattern, self.constants) {
                             taken_before.extend(on.takes.iter().flatten().cloned());
                         }
                     }
@@ -708,8 +718,9 @@ impl WriterReader<'_> {
         call: &ast::MethodCallExpr,
     ) -> Option<ast::AstChildren<ast::Expr>> {
         (call.receiver()?.syntax().text() == self.formatter
-            && call.name_ref()?.text() == "write_str")
-            .then(|| call.arg_list().map(|list| list.args()))?
+            // `pad` writes the text alone when the value is formatted without a width.
+            && ["write_str", "pad"].contains(&call.name_ref()?.text().to_string().as_str()))
+        .then(|| call.arg_list().map(|list| list.args()))?
     }
 
     /// The format literal of `write!(f, "..", ..)` and its other arguments.
@@ -782,23 +793,46 @@ fn variants_taken(pattern: &ast::Pat, type_name: &str) -> Option<Vec<String>> {
         .then(|| Some(vec![names::plain(path.segment()?.name_ref()?.text())]))?
 }
 
+/// The names that `file` gives to constants and imports. A pattern of such a name
+/// may compare with it.
+fn declared_names(file: &ast::SourceFile) -> BTreeSet<String> {
+    file.syntax()
+        .descendants()
+        .filter(|node| ast::Const::can_cast(node.kind()) || ast::Use::can_cast(node.kind()))
+        .flat_map(|item| {
+            item.descendants_with_tokens()
+                .filter_map(|element| element.into_token())
+                .filter(|token| token.kind() == ra_ap_syntax::SyntaxKind::IDENT)
+                .map(|token| names::plain(token.text()))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 /// Whether `pattern` takes every value of the variants it names. A lowercase
-/// name binds; any other may be a constant.
-fn takes_any_payload(pattern: &ast::Pat) -> bool {
+/// name binds, unless it is one of `constants`; any other may be a constant.
+fn takes_any_payload(pattern: &ast::Pat, constants: &BTreeSet<String>) -> bool {
     let binds = |field: ast::Pat| match field {
         ast::Pat::WildcardPat(_) | ast::Pat::RestPat(_) => true,
         ast::Pat::IdentPat(name) => {
             name.at_token().is_none()
-                && name
-                    .name()
-                    .is_some_and(|name| names::plain(name.text()).starts_with(char::is_lowercase))
+                && name.name().is_some_and(|name| {
+                    let name = names::plain(name.text());
+                    name.starts_with(char::is_lowercase) && !constants.contains(&name)
+                })
         }
         _ => false,
     };
     match pattern {
-        ast::Pat::ParenPat(inner) => inner.pat().is_some_and(|inner| takes_any_payload(&inner)),
-        ast::Pat::RefPat(inner) => inner.pat().is_some_and(|inner| takes_any_payload(&inner)),
-        ast::Pat::OrPat(alternatives) => alternatives.pats().all(|inner| takes_any_payload(&inner)),
+        ast::Pat::ParenPat(inner) => inner
+            .pat()
+            .is_some_and(|inner| takes_any_payload(&inner, constants)),
+        ast::Pat::RefPat(inner) => inner
+            .pat()
+            .is_some_and(|inner| takes_any_payload(&inner, constants)),
+        ast::Pat::OrPat(alternatives) => alternatives
+            .pats()
+            .all(|inner| takes_any_payload(&inner, constants)),
         ast::Pat::PathPat(_) => true,
         ast::Pat::TupleStructPat(tuple) => tuple.fields().all(binds),
         ast::Pat::RecordPat(record) => record
@@ -1259,8 +1293,7 @@ impl TestBody {
                 .is_some_and(|body| *body.syntax() == list)
         });
         // `let text: &str = &Name(..);` reads the value through a `Deref`.
-        let coerced =
-            binding.ty().is_some() && matches!(binding.initializer(), Some(ast::Expr::RefExpr(_)));
+        let coerced = matches!(binding.ty(), Some(ast::Type::RefType(_)));
         if rebound || !top_level || coerced || binding.let_else().is_some() {
             return None;
         }
@@ -1359,8 +1392,45 @@ fn formatted_value(operand: &ast::Expr) -> Option<ast::Expr> {
 /// Whether `format!` in the file is the standard macro.
 fn format_is_std(file: &std::path::Path, index: &RustIndex) -> bool {
     find_file_facts(index, file)
-        .and_then(|facts| parse_clean_source_file(&facts.source))
+        .and_then(|facts| {
+            let source = parse_clean_source_file(&facts.source)?;
+            parse_clean_source_file(&without_format_calls_in_known_macros(
+                &facts.source,
+                &source.tree(),
+            ))
+        })
         .is_some_and(|source| !macro_binding_candidates(&source.tree()).may_bind("format"))
+}
+
+/// `source` with the name of every `format!` call among the arguments of a
+/// well-known macro blanked: `assert_eq!(format!("{v}"), "x")` binds no macro.
+fn without_format_calls_in_known_macros(source: &str, file: &ast::SourceFile) -> String {
+    let mut text = source.to_string();
+    let calls = file
+        .syntax()
+        .descendants()
+        .filter_map(ast::MacroCall::cast)
+        .filter(|call| {
+            call.path()
+                .is_some_and(|path| known_macro(&path.syntax().text().to_string()))
+        });
+    for tree in calls.filter_map(|call| call.token_tree()) {
+        let tokens: Vec<_> = tree
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| !token.kind().is_trivia())
+            .collect();
+        for pair in tokens.windows(2) {
+            if let [name, bang] = pair
+                && name.text() == "format"
+                && bang.text() == "!"
+            {
+                text.replace_range(std::ops::Range::<usize>::from(name.text_range()), "______");
+            }
+        }
+    }
+    text
 }
 
 /// The expression whose `Err` value `expr` is: `f(..).unwrap_err()`,
