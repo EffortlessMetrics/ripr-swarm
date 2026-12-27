@@ -229,6 +229,10 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// `field_construction` probes; it does not depend on the field's name
     /// being long enough to count as a token match.
     pub(in crate::analysis) assigned_field_observed: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
+    /// #21911: whether the changed line writes a field of `self` and the
+    /// assertion reads no value that may hold it, so that a word they share
+    /// (the parameter `name` beside the field `name`) confirms nothing.
+    pub(in crate::analysis) written_field_missed: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// RIPR-SPEC-0351: the owner `&mut` parameter whose call-site local the
     /// assertion reads (`format(&mut s, ..); assert_eq!(s, ..)`), or `None`.
     pub(in crate::analysis) out_parameter_read:
@@ -351,6 +355,7 @@ fn reveal_evidence_closed_constant(
             collection_argument_observed: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
             assigned_field_observed: &|_, _| false,
+            written_field_missed: &|_, _| false,
             out_parameter_read: &|_, _| None,
             getter_reads_field: &|_, _, _| false,
             callee_bodies: &|_| Vec::new(),
@@ -419,6 +424,7 @@ fn reveal_evidence_with_exit(
             collection_argument_observed: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
             assigned_field_observed: &|_, _| false,
+            written_field_missed: &|_, _| false,
             out_parameter_read: &|_, _| None,
             getter_reads_field: &|_, _, _| false,
             callee_bodies: &|_| Vec::new(),
@@ -507,6 +513,7 @@ fn reveal_evidence_proximity_reach_pinning(
             collection_argument_observed: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
             assigned_field_observed: &|_, _| false,
+            written_field_missed: &|_, _| false,
             getter_reads_field: &|_, _, _| false,
             callee_bodies: &|_| Vec::new(),
             getter_reads_key: &|_, _, _| None,
@@ -5984,6 +5991,12 @@ fn analyze_related_assertions(
                             operands,
                         )
                     })
+            {
+                has_token_match = false;
+            }
+            if has_token_match
+                && *reason == RelationReason::DirectOwnerCall
+                && (return_admission.written_field_missed)(test, assertion)
             {
                 has_token_match = false;
             }
