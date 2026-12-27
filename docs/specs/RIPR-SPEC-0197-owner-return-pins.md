@@ -155,6 +155,38 @@ effect assertion in the same test still supplies its existing observation and
 discriminator; a refused sibling does not remove it. This does not change effect
 identity, propagation or observer matching.
 
+A test that a default `cargo test` never runs lends no assertion to any probe
+family on the diff path (#21248). The shared admission refuses every assertion
+of a test that carries `#[ignore]`, bare or reason-bearing, or a `cfg_attr` that
+applies `ignore` under a predicate known true in a test build. The attribute is
+read from the test's own attributes, so its position among them, an earlier
+`#[should_panic]`, an attribute macro on the test or a gated `mod` declaration
+around the file does not hide it. The admission also refuses when the shared
+execution scan names a `cfg` no test build satisfies on the test or on an
+enclosing inline item. This holds whatever the assertion macro and whatever
+the family: before this rule a match-arm `assert_eq!` read only its macro
+binding, and an `assert!(matches!(..))` or `assert_matches!` on a constructed
+field took no execution admission at all, so both credited `exposed` from a
+test that cannot fail. The refusal reads as the other execution refusals do
+(observation `rust_assertion_context_unestablished`, the note naming the
+attribute), and the test stays a related test. `#[should_panic]` alone is not
+such an attribute: the test runs, and the family rules above read it. Not
+covered, and kept at their earlier reading: a never-built gate the scan
+reaches only after another refusal (an unreadable macro in the test body, a
+`#[should_panic]` on the test), a never-built gate on an out-of-line `mod`
+declaration (`#[cfg(not(test))] mod tests;`), an unknown `cfg` atom (also as
+a `cfg_attr` predicate, `#[cfg_attr(not(miri), ignore)]`), the raw spelling
+`#[r#ignore]`, and never-built gates in the repository-exposure report. That
+report already withheld grip under a literal `#[ignore]`; it now reads a
+`cfg_attr` that applies `ignore` the same way, through the shared
+outcome-settling attribute rule. An attribute that only spells the word
+(`#[doc = "ignore"]`) is neither the refusal nor the attribute its note names.
+An ignore written before an `rstest` `#[case(..)]` attribute applies to that
+case alone, and one after the last case applies to every case, so the rule
+stands aside unless an ignore follows the last case or each case has its own
+ignore before it; a test with one ignored case and one running case keeps its
+earlier reading.
+
 Return/error `assert!(matches!(..))` oracles also take the shared execution
 and macro-context admission before token or variant matching can credit them.
 Ignored tests, including reason-bearing ignores, and expected-panic tests with
