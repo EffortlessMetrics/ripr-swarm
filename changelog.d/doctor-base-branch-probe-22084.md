@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr doctor`: choosing a first `--base` when the repository has no `main` or `master` no longer runs one `show-ref` per branch and keeps probing after a branch one commit behind `HEAD` is already found. Those git calls now honor `RIPR_GIT_TIMEOUT` like the other doctor probes instead of a fixed five-second cap (#22084).

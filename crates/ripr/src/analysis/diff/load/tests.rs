@@ -4810,6 +4810,78 @@ fn zero_deadline_base_probes_fail_closed_instead_of_hanging() -> std::io::Result
     Ok(())
 }
 
+#[test]
+fn base_branch_for_head_skips_branch_whose_short_name_is_also_a_tag() -> std::io::Result<()> {
+    let dir = unique_fixture_root("base-branch-tag-collision")?;
+    ignore_remove_dir_all(&dir);
+    init_git_repo(&dir, "trunk")?;
+    run_git_checked(&dir, &["commit", "--allow-empty", "-m", "second"])?;
+    run_git_checked(&dir, &["branch", "shadowed", "HEAD~1"])?;
+    run_git_checked(&dir, &["tag", "shadowed", "HEAD~1"])?;
+    run_git_checked(&dir, &["branch", "usable", "HEAD~1"])?;
+    run_git_checked(&dir, &["checkout", "trunk"])?;
+
+    let chosen =
+        base_branch_for_head(&dir, None).map_err(|_| std::io::Error::other("git must answer"))?;
+    assert_eq!(
+        chosen,
+        Some(("usable".to_string(), 1)),
+        "a branch shadowed by a tag of the same name must be skipped like show-ref did"
+    );
+
+    ignore_remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn base_branch_for_head_finds_nearest_branch_among_many_without_main() -> std::io::Result<()> {
+    let dir = unique_fixture_root("base-branch-many-no-main")?;
+    ignore_remove_dir_all(&dir);
+    init_git_repo(&dir, "trunk")?;
+    for index in 0..50 {
+        run_git_checked(
+            &dir,
+            &["commit", "--allow-empty", "-m", &format!("layer-{index}")],
+        )?;
+        run_git_checked(&dir, &["branch", &format!("decoy{index:02}")])?;
+        run_git_checked(&dir, &["checkout", "trunk"])?;
+    }
+    run_git_checked(&dir, &["commit", "--allow-empty", "-m", "pre-tip"])?;
+    run_git_checked(&dir, &["branch", "anearest", "HEAD"])?;
+    run_git_checked(&dir, &["commit", "--allow-empty", "-m", "tip"])?;
+
+    let chosen =
+        base_branch_for_head(&dir, None).map_err(|_| std::io::Error::other("git must answer"))?;
+    assert_eq!(
+        chosen,
+        Some(("anearest".to_string(), 1)),
+        "the one-commit branch must win over dozens of older decoys"
+    );
+
+    ignore_remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn base_branch_for_head_honors_git_deadline_on_branch_probes() -> Result<(), String> {
+    let dir =
+        unique_fixture_root("base-branch-probe-deadline").map_err(|error| error.to_string())?;
+    ignore_remove_dir_all(&dir);
+    init_git_repo(&dir, "trunk").map_err(|error| error.to_string())?;
+    for index in 0..4 {
+        run_git_checked(&dir, &["branch", &format!("peer{index}")])
+            .map_err(|error| error.to_string())?;
+    }
+    run_git_checked(&dir, &["checkout", "trunk"]).map_err(|error| error.to_string())?;
+
+    assert!(
+        base_branch_for_head(&dir, Some(Duration::ZERO)).is_err(),
+        "a zero deadline must leave branch probes unanswered, not hang or fabricate a branch"
+    );
+    ignore_remove_dir_all(&dir);
+    Ok(())
+}
+
 /// An expired deadline is no answer: never "no branch" and never "not
 /// shallow". The unexpired calls are the answered controls.
 #[test]
