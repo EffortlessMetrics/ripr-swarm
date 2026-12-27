@@ -40,9 +40,10 @@ const TS_AUTHORITY_BOUNDARY: &str = "preview_advisory_only";
 /// delegatable".
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum TargetAssertionShape {
-    /// The observed oracle shape stands: the observed call input hits the
-    /// missing-discriminator boundary, or the discriminator is not a comparison
-    /// that an input can be checked against.
+    /// The observed oracle shape stands: an argument of the observed call has
+    /// the boundary value, the discriminator is not a comparison that an input
+    /// can be checked against, or the observed check is weak and an exact one
+    /// of the same call is the repair.
     Observed { shape: String },
     /// The observed call input provably does NOT reach the named boundary.
     /// `shape` carries an explicit boundary placeholder instead of the
@@ -1193,20 +1194,33 @@ fn writes_operand(text: &str, operand: &str) -> bool {
 }
 
 /// Whether checking the exact result of the observed call is the repair: the
-/// discriminator names a value of the owner (`return value == n + 1`,
-/// `adult == age >= 18`), not an input to meet. A value that is a comparison
-/// also needs an argument that the comparison writes (`18`).
-fn exact_check_of_call_is_the_repair(discriminator: &str, call: &StaticCall) -> bool {
+/// missing check names a value the owner gives (`return value == n + 1`,
+/// `v == n + 1` for a field), not an input to meet. A value that is an ordering
+/// comparison (`adult == age >= 18`) also needs a literal argument that the
+/// comparison writes (`18`), because elsewhere both versions often agree.
+fn exact_check_of_call_is_the_repair(
+    family: &ProbeFamily,
+    discriminator: &str,
+    call: &StaticCall,
+) -> bool {
     let Some((left, _, right)) = split_static_comparison(discriminator) else {
         return false;
     };
-    if right.contains(['<', '>']) {
-        call.args
-            .iter()
-            .any(|argument| writes_operand(right, argument.trim()))
-    } else {
-        left == "return value"
+    if left != "return value" && matches!(family, ProbeFamily::Predicate) {
+        return false;
     }
+    let orders = [" < ", " <= ", " > ", " >= "]
+        .iter()
+        .any(|operator| right.contains(operator));
+    !orders
+        || call
+            .args
+            .iter()
+            .map(|argument| argument.trim())
+            .any(|argument| {
+                argument.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '-' | '"' | '\''))
+                    && writes_operand(right, argument)
+            })
 }
 
 /// Parse a discriminator like `user.length == 3` into a static comparison.
@@ -1458,8 +1472,9 @@ fn static_argument_reaches_boundary(
     boundary_parameters: Option<&TypeScriptBoundaryParametersFact>,
 ) -> BoundaryReach {
     if let StaticBoundary::Constant(name) = &comparison.boundary {
+        // Which parameter the constant is given to is not known here.
         if call.args.iter().any(|argument| argument.trim() == name) {
-            return BoundaryReach::Hits;
+            return BoundaryReach::Undecided;
         }
         return BoundaryReach::UnresolvedConstant(name.clone());
     }
@@ -1596,7 +1611,11 @@ fn static_literal_argument_reaches_boundary(
 fn some_argument_hits(call: &StaticCall, comparison: &StaticComparison) -> bool {
     call.args
         .iter()
-        .any(|argument| static_literal_reaches_boundary(argument.trim(), comparison) == Some(true))
+        .map(|argument| argument.trim())
+        .any(|argument| {
+            matches!(&comparison.boundary, StaticBoundary::Constant(name) if name == argument)
+                || static_literal_reaches_boundary(argument, comparison) == Some(true)
+        })
 }
 
 fn static_literal_reaches_boundary(argument: &str, comparison: &StaticComparison) -> Option<bool> {
@@ -1944,7 +1963,7 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         (TargetAssertionShape::UnboundOperand { observed_call, .. }, Some(discriminator))
             if related_test.oracle_strength != OracleStrength::Strong
                 && parse_static_call_expression(observed_call).is_some_and(|call| {
-                    exact_check_of_call_is_the_repair(discriminator, &call)
+                    exact_check_of_call_is_the_repair(&finding.probe.family, discriminator, &call)
                 }) =>
         {
             typescript_target_assertion_shape_with_boundary_facts(

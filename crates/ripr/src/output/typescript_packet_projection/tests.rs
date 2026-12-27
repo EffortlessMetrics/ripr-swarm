@@ -2496,20 +2496,54 @@ fn a_boundary_on_a_computed_local_is_not_hit_by_an_equal_argument() -> Result<()
 /// call when the missing check names a result, not an input.
 #[test]
 fn an_exact_check_of_the_same_call_repairs_only_a_named_result() -> Result<(), String> {
-    for (call, discriminator, expected) in [
-        ("read({ a: 1 })", "return value == info.value + 1", true),
-        ("build(18)", "adult == age >= 18", true),
-        ("build(30)", "adult == age >= 18", false),
-        ("build(8)", "return value == (age >= 18)", false),
-        ("free(3)", "n == 50", false),
-        ("free({ n: 3 })", "o.n == 5", false),
+    use ProbeFamily::{FieldConstruction, Predicate, ReturnValue};
+    for (family, call, discriminator, expected) in [
+        (
+            ReturnValue,
+            "read({ a: 1 })",
+            "return value == info.value + 1",
+            true,
+        ),
+        (
+            ReturnValue,
+            "twice([3])",
+            "return value == xs.map((x) => x * 2)",
+            true,
+        ),
+        (ReturnValue, "shift(3)", "return value == n << 1", true),
+        (FieldConstruction, "make(2)", "v == n + 1", true),
+        (FieldConstruction, "build(18)", "adult == age >= 18", true),
+        (FieldConstruction, "build(30)", "adult == age >= 18", false),
+        (FieldConstruction, "build(age)", "adult == age >= 18", false),
+        (Predicate, "build(8)", "return value == (age >= 18)", false),
+        (Predicate, "free(3)", "n == 50", false),
+        (Predicate, "free({ n: 3 })", "o.n == 5", false),
     ] {
         let parsed = parse_static_call_expression(call).ok_or("not a call")?;
         assert_eq!(
-            exact_check_of_call_is_the_repair(discriminator, &parsed),
+            exact_check_of_call_is_the_repair(&family, discriminator, &parsed),
             expected,
             "{call} for {discriminator}"
         );
     }
     Ok(())
+}
+
+/// #22231: the constant in another place does not hide the call that meets it.
+#[test]
+fn a_constant_given_to_another_parameter_still_derives_the_boundary_call() {
+    let fact = TypeScriptBoundaryInputFact {
+        parameter: "n".to_string(),
+        index: 0,
+        value: 50,
+        operand: "LIMIT".to_string(),
+    };
+    let shape = typescript_target_assertion_shape_with_boundary_input(
+        &ProbeFamily::Predicate,
+        "f(3, LIMIT)",
+        Some("n == LIMIT"),
+        Some("f"),
+        Some(&fact),
+    );
+    assert_eq!(shape.shape(), "expect(f(50, LIMIT)).toBe(expected)");
 }
