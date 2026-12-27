@@ -11,7 +11,7 @@
 //! a different state with its own repair, and a Git that cannot run
 //! establishes nothing, so both read as `false`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 fn git_marker_present_at(ancestor: &Path) -> bool {
@@ -24,8 +24,25 @@ fn git_marker_present_at(ancestor: &Path) -> bool {
 /// Git can answer "not a git repository" when that marker is present but
 /// unreadable (for example a corrupt `HEAD`), which is not the same as
 /// having no repository at all (#22108).
+fn root_for_enclosing_marker_walk(root: &Path) -> PathBuf {
+    let joined = if root.is_absolute() {
+        root.to_path_buf()
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(root)
+    } else {
+        root.to_path_buf()
+    };
+    if let Ok(canonical) = joined.canonicalize() {
+        canonical
+    } else {
+        joined
+    }
+}
+
 pub(crate) fn enclosing_git_marker_present(root: &Path) -> bool {
-    root.ancestors().any(git_marker_present_at)
+    root_for_enclosing_marker_walk(root)
+        .ancestors()
+        .any(git_marker_present_at)
 }
 
 /// `true` only when Git ran in `root` and reported no repository there.

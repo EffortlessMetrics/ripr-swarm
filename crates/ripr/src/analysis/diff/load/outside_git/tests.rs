@@ -1,5 +1,6 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::diff"))]
 use super::*;
+use std::path::{Path, PathBuf};
 
 #[test]
 fn only_gits_no_repository_answer_counts() {
@@ -117,5 +118,47 @@ fn a_repository_root_is_not_outside_git() -> Result<(), String> {
     let gitfile = temp_dir("gitfile")?;
     std::fs::write(gitfile.0.join(".git"), "not a gitfile\n").map_err(|e| e.to_string())?;
     assert!(!root_is_outside_git(gitfile.0.as_path(), None));
+    Ok(())
+}
+
+/// Pointing `--root` at the metadata directory is not "damaged marker" wording.
+#[test]
+fn git_metadata_directory_is_not_unreadable_marker_message() -> Result<(), String> {
+    use crate::testing::fixture_git::fixture_git_ok as run_git;
+    let repo = temp_dir("metadata-root")?;
+    run_git(repo.0.as_path(), &["init", "-q"])?;
+    let message = super::super::not_a_work_tree(&repo.0.join(".git"), None).ok_or("must refuse")?;
+    assert!(
+        !message.contains("repository marker is present"),
+        "{message}"
+    );
+    Ok(())
+}
+
+/// Relative roots must still see a damaged parent repository.
+#[test]
+fn damaged_parent_seen_from_relative_child_root() -> Result<(), String> {
+    use crate::testing::fixture_git::fixture_git_ok as run_git;
+    let repo = temp_dir("relative-child")?;
+    let root = repo.0.as_path();
+    run_git(root, &["init", "-q"])?;
+    run_git(root, &["symbolic-ref", "HEAD", "refs/heads/main"])?;
+    std::fs::write(root.join(".git/HEAD"), "garbage\n").map_err(|e| e.to_string())?;
+    let child = root.join("pkg");
+    std::fs::create_dir_all(&child).map_err(|e| e.to_string())?;
+    struct RestoreCwd(PathBuf);
+    impl Drop for RestoreCwd {
+        fn drop(&mut self) {
+            let _ = std::env::set_current_dir(&self.0);
+        }
+    }
+    let _cwd = RestoreCwd(std::env::current_dir().map_err(|e| e.to_string())?);
+    std::env::set_current_dir(&child).map_err(|e| e.to_string())?;
+    let message =
+        super::super::not_a_work_tree(Path::new("."), None).ok_or("damaged parent must refuse")?;
+    assert!(
+        message.contains("repository marker is present"),
+        "{message}"
+    );
     Ok(())
 }

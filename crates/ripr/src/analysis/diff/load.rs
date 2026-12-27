@@ -1570,7 +1570,10 @@ fn probe_git_root(root: &Path, git_timeout: Option<Duration>) -> GitRootProbe {
             if !inside && let Some(message) = unreadable_repository_message(root, &output) {
                 return GitRootProbe::Unreadable(message);
             }
-            if !inside && outside_git::enclosing_git_marker_present(root) {
+            if !inside
+                && !output.status.success()
+                && outside_git::enclosing_git_marker_present(root)
+            {
                 return GitRootProbe::Unreadable(present_git_marker_unreadable_message(
                     root, &output,
                 ));
