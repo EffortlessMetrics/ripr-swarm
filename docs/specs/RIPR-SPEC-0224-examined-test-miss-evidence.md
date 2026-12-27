@@ -186,11 +186,12 @@ but a strong row whose assertion stands in the test itself carries
 `observation_unconfirmed`, the finding's `missing` line
 says that ripr cannot tell, names the first such test with its location, and
 asks the reader to break the line and run that test before adding an assertion.
-The human `Why weak` line then says ripr could not tell, and the manual step
-asks to check the existing tests first, as for TypeScript (#20570); the gap
-ledger uses the same words. `Next step` does not change: it is what to add when
-the test still passes. The agent format still counts the finding under
-`unconfirmed_gaps=`, because some of these lines are real gaps.
+The human `Why weak` line then says ripr could not tell. Where a finding without
+a repair card would ask to add or strengthen a test by hand, it asks to check the
+existing tests first, as for TypeScript (#20570), and the gap ledger uses the
+same words; a more specific step stays. `Next step` does not change: it is what
+to add when the test still passes. The agent format still counts the finding
+under `unconfirmed_gaps=`, because some of these lines are real gaps.
 
 TypeScript (#5495) maps only row-local merged evidence: the owner-path
 disposition (#5523), assertion admission, the family-relevant assertion (#5525)
