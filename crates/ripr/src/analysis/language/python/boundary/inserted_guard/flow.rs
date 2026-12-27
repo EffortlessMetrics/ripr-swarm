@@ -42,7 +42,8 @@ struct Flow<'a> {
     /// The function's own names: a method called on one of them changes it.
     own: &'a [String],
     changed: BTreeSet<Place>,
-    /// Attributes changed on a path that has left the function.
+    /// Changed on a path that has left the function. Only an attribute of it
+    /// can still show, or what a `finally` reads.
     left: BTreeSet<Place>,
     /// Changed before some statement that may fail, so where a handler starts.
     caught: BTreeSet<Place>,
@@ -350,12 +351,7 @@ impl Flow<'_> {
 
     fn leave(&mut self) {
         self.ended = true;
-        self.left.extend(
-            self.changed
-                .iter()
-                .filter(|place| matches!(place, Place::Attribute(_)))
-                .cloned(),
-        );
+        self.left.append(&mut self.changed);
     }
 
     /// The inserted body: everything it binds is changed, and leaving shows.
@@ -447,8 +443,7 @@ impl Flow<'_> {
         }
     }
 
-    /// Goes on from every one of `paths` that did not leave. When all left, a
-    /// `finally` goes on from all of them.
+    /// Goes on from every one of `paths` that did not leave.
     fn join(&mut self, paths: Vec<Self>) {
         self.changed.clear();
         self.ended = paths.iter().all(|path| path.ended);
@@ -456,9 +451,7 @@ impl Flow<'_> {
             self.result |= path.result;
             self.left.extend(path.left);
             self.caught.extend(path.caught);
-            if self.ended || !path.ended {
-                self.changed.extend(path.changed);
-            }
+            self.changed.extend(path.changed);
         }
     }
 
@@ -580,7 +573,10 @@ impl Flow<'_> {
                     });
                     let before = inner.changed.clone();
                     inner.rest(&function.body);
-                    if inner.result || !inner.changed.is_subset(&before) {
+                    inner.changed.extend(inner.left);
+                    // The names it binds are its own.
+                    let outer = |place: &Place| !matches!(place, Place::Name(_));
+                    if inner.result || inner.changed.difference(&before).any(outer) {
                         self.changed.insert(Place::Name(function.name.to_string()));
                     }
                 }
@@ -602,6 +598,7 @@ impl Flow<'_> {
 
     /// `tried`, whose body `run` goes through.
     fn tried(&mut self, tried: &ast::StmtTry, run: impl FnOnce(&mut Self)) {
+        let left = std::mem::take(&mut self.left);
         let mut body = self.clone();
         body.caught.clear();
         run(&mut body);
@@ -621,13 +618,20 @@ impl Flow<'_> {
         paths.push(body);
         self.join(paths);
         self.finally(&tried.finalbody);
+        self.left.extend(left);
     }
 
-    /// `finally` runs on the way out too.
+    /// `finally` runs for the paths that go on and for those on the way out.
     fn finally(&mut self, body: &[Stmt]) {
-        let ended = std::mem::take(&mut self.ended);
+        let mut leaving = self.clone();
+        leaving.changed = std::mem::take(&mut self.left);
+        leaving.left.clear();
+        leaving.ended = false;
+        leaving.rest(body);
+        leaving.leave();
         self.rest(body);
-        self.ended |= ended;
+        self.result |= leaving.result;
+        self.left.extend(leaving.left);
     }
 
     /// What a call that falls out of the arm goes on with.

@@ -373,7 +373,7 @@ fn a_weak_assertion_is_asked_for_an_entering_input_too() -> Result<(), String> {
 #[test]
 fn only_the_call_an_assertion_reads_can_enter_the_arm() -> Result<(), String> {
     PLAIN.reads(
-        "discarded",
+        "unread",
         "pick(-1)\nassert pick(3) == 6",
         weak("count == -1"),
     )?;
@@ -702,14 +702,7 @@ fn a_default_a_failed_try_leaves_in_place_shows() -> Result<(), String> {
         guard: "    if count < 0:\n        size = 0",
         rest: "    return got\nfinally:\n    return size",
     };
-    after_else.reads("finally", "assert pick('4', -5) == 0", EXPOSED)?;
-    let branches = Edit {
-        guard: "if count < 0:\n    size = 0",
-        setup: "size = count",
-        rest: "try:\n    if text:\n        return 1\n    else:\n        return 2\nfinally:\n    return size",
-        ..after_else
-    };
-    branches.reads("all leave", "assert pick('4', -5) == 0", EXPOSED)
+    after_else.reads("finally", "assert pick('4', -5) == 0", EXPOSED)
 }
 
 /// `rest` for each group: the setup, the one-statement body of
@@ -749,6 +742,8 @@ fn a_value_the_result_never_uses_earns_no_credit() -> Result<(), String> {
         "return sum(low for low in [1, 1])",
         "return sorted([2, 3], key=lambda low: low)[0]",
         "if (low := 2) > 1:\n    return low\nreturn 2",
+        "got = 2\nfor _ in [3]:\n    got = low\n    return 2\nreturn got",
+        "def inner():\n    got = low\n    return 2\n\nreturn inner()",
     ];
     read_all(["low = 0", "low = 1", "2"], &rests, weak(""))?;
     let box_rest = ["box.low = 2\nreturn box.low"];
@@ -775,6 +770,8 @@ fn a_value_the_result_is_made_from_shows() -> Result<(), String> {
         "for _ in range(1):\n    count = low + 1\nreturn count",
         "if low:\n    return 2\nreturn 1",
         "try:\n    return low + 1\nfinally:\n    print(count)",
+        "try:\n    if count:\n        return 1\n    else:\n        return 0\nfinally:\n    return low + 1",
+        "try:\n    if count:\n        return 1\n    low = 5\nfinally:\n    return low + 1",
     ];
     read_all(["low = 0", "low = 1", "2"], &rests, EXPOSED)?;
     let keyed = ["low = 0\nd = [2, 2]", "low = 1", "[2, 3]"];
