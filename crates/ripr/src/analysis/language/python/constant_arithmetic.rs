@@ -51,6 +51,7 @@ use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 use rustpython_parser::text_size::{TextRange, TextSize};
 use rustpython_parser::{Mode, Tok, lexer::lex, parse};
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 /// The largest non-negative integer the discriminator search tries.
 const EXAMPLE_SEARCH_LIMIT: i128 = 10_000;
@@ -428,7 +429,16 @@ fn paths_enumerated(
         return false;
     }
     let apart = if every_test_is_read {
-        owner_source.map_or_else(Vec::new, |source| functions_apart_from(source, &owner.name))
+        owner_source.map_or_else(Vec::new, |source| {
+            functions_apart_from(source, &owner.name, |module| {
+                // A project's own `parser.py` hides the standard one.
+                owners.iter().any(|other| {
+                    other.file.iter().any(|part| {
+                        Path::new(part).file_stem().and_then(|stem| stem.to_str()) == Some(module)
+                    })
+                })
+            })
+        })
     } else {
         Vec::new()
     };
@@ -941,9 +951,21 @@ fn import_bound_names(tokens: &[Tok]) -> Vec<&str> {
 /// standard library may reach anything (`from service import run`, where `run`
 /// calls the owner). A word of a string counts as a name
 /// (`resolve_name("m.months")`).
-fn functions_apart_from(source: &str, owner: &str) -> Vec<String> {
-    const BY_NAME: [&str; 7] = [
-        "eval", "exec", "getattr", "globals", "locals", "setattr", "vars",
+fn functions_apart_from(
+    source: &str,
+    owner: &str,
+    is_project_module: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    const BY_NAME: [&str; 9] = [
+        "__import__",
+        "eval",
+        "exec",
+        "getattr",
+        "globals",
+        "import_module",
+        "locals",
+        "setattr",
+        "vars",
     ];
     let Ok(Mod::Module(module)) = parse(source, Mode::Module, "<owner>") else {
         return Vec::new();
@@ -953,6 +975,7 @@ fn functions_apart_from(source: &str, owner: &str) -> Vec<String> {
     // Tokens and statements both come in source order.
     let mut at = 0;
     let mut line: Vec<Tok> = Vec::new();
+    let mut beyond_stdlib = false;
     for result in lex(source, Mode::Module) {
         let Ok((tok, range)) = result else {
             return Vec::new();
@@ -969,10 +992,20 @@ fn functions_apart_from(source: &str, owner: &str) -> Vec<String> {
         };
         if matches!(tok, Tok::Newline | Tok::Semi | Tok::Colon) {
             line.clear();
+            beyond_stdlib = false;
         } else if !matches!(tok, Tok::Indent | Tok::Dedent) {
             line.push(tok.clone());
-            if imports_beyond_stdlib(&line) {
-                names.insert(owner.to_string());
+            match imported_module(&line) {
+                Some(module) if names_stdlib_module(module) && !is_project_module(module) => {}
+                Some(_) => {
+                    names.insert(owner.to_string());
+                    beyond_stdlib = true;
+                }
+                None => {}
+            }
+            // `from service import *` binds names this module never spells.
+            if beyond_stdlib && matches!(line.as_slice(), [Tok::From, .., Tok::Import, Tok::Star]) {
+                return Vec::new();
             }
         }
         match tok {
@@ -1038,17 +1071,16 @@ fn functions_apart_from(source: &str, owner: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether the last token of `line`, the tokens of a statement so far, names a
-/// module outside the standard library that the statement imports: `service` in
-/// `import os, service`, `from service import` or `from .service import`.
-fn imports_beyond_stdlib(line: &[Tok]) -> bool {
+/// The top-level module the last token of `line`, the tokens of a statement so
+/// far, names as imported: `service` in `import os, service` and in
+/// `from service import`; empty for a relative import.
+fn imported_module(line: &[Tok]) -> Option<&str> {
     match line {
-        [Tok::From, Tok::Dot | Tok::Ellipsis] => true,
-        [Tok::From, Tok::Name { name }] => !names_stdlib_module(name),
-        [Tok::Import, .., Tok::Comma, Tok::Name { name }] | [Tok::Import, Tok::Name { name }] => {
-            !names_stdlib_module(name)
-        }
-        _ => false,
+        [Tok::From, Tok::Dot | Tok::Ellipsis] => Some(""),
+        [Tok::From, Tok::Name { name }]
+        | [Tok::Import, .., Tok::Comma, Tok::Name { name }]
+        | [Tok::Import, Tok::Name { name }] => Some(name),
+        _ => None,
     }
 }
 

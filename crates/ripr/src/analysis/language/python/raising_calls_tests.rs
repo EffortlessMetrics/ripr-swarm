@@ -187,6 +187,14 @@ fn a_test_of_another_function_is_read_when_it_stays_apart() -> Result<(), String
             ExposureClass::Exposed,
         ),
         (
+            "from service import *\n\n\ndef other(size):\n    return run(size)\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "def other(size):\n    return importlib.import_module('service').run(size)\n",
+            ExposureClass::Exposed,
+        ),
+        (
             "def other(size):\n    import math\n    return math.floor(size) - 2\n",
             ExposureClass::WeaklyExposed,
         ),
