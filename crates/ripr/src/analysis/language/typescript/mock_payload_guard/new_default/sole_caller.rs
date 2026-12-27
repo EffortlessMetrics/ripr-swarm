@@ -83,9 +83,18 @@ impl<'a> Modules<'a> {
         alias_map: Option<&'a TsAliasMap>,
         changes: &'a Changes,
     ) -> Self {
+        // Of `run.js` beside `run.ts` the loader takes one, by its own order.
+        let mut beside: HashMap<String, usize> = HashMap::new();
+        for file in sources.keys() {
+            *beside.entry(normalized_module_path(file)).or_default() += 1;
+        }
         Self {
             root,
-            files: sources.keys().cloned().collect(),
+            files: sources
+                .keys()
+                .filter(|file| beside.get(&normalized_module_path(file)) == Some(&1))
+                .cloned()
+                .collect(),
             sources,
             alias_map,
             changes,
