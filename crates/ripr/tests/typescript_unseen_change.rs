@@ -582,6 +582,26 @@ fn a_test_that_reaches_the_function_another_way_keeps_its_credit() -> Result<(),
             ],
         ),
         (
+            "imports from the base folder",
+            &FACTOR,
+            "import { f } from \"./m\";\nimport { h } from \"h\";\n",
+            "it(\"b\", () => { expect(h(3)).toBe(7); });\n",
+            vec![
+                (
+                    "tsconfig.json",
+                    "{\"compilerOptions\":{\"baseUrl\":\"src\"}}",
+                ),
+                (
+                    "src/g.ts",
+                    "import { f } from \"m\";\nexport function g(n: number) { return f(n) + 1; }\n",
+                ),
+                (
+                    "src/h.ts",
+                    "import { g } from \"g\";\nexport const h = (n: number) => g(n);\n",
+                ),
+            ],
+        ),
+        (
             "a class that is handed the module",
             &FACTOR,
             "import { f } from \"./m\";\nimport h, {\n  other,\n} from \"./g\";\n",
@@ -763,6 +783,20 @@ fn a_caller_no_test_runs_is_no_reason_to_keep_credit() -> Result<(), String> {
                 (
                     "src/r.test.ts",
                     "import { expect, it } from \"vitest\";\nimport { db } from \"./db\";\nit(\"r\", () => { const role = \"user\"; expect(db.save(role)).toBe(\"user\"); });\n",
+                ),
+            ],
+        ),
+        (
+            "a default export that uses another function",
+            "",
+            vec![
+                (
+                    "src/o.ts",
+                    "import { other } from \"./m\";\nexport default function main(n: number) { return other + n; }\n",
+                ),
+                (
+                    "src/o.test.ts",
+                    "import { expect, it } from \"vitest\";\nimport main from \"./o\";\nit(\"o\", () => { expect(main(3)).toBe(4); });\n",
                 ),
             ],
         ),

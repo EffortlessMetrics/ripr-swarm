@@ -58,12 +58,12 @@ struct Gain {
 /// One source text and what this reader asks of it, each worked out once.
 struct Text<'a> {
     raw: &'a str,
-    known: Rc<TextFacts>,
+    known: Rc<CallerText>,
 }
 
 /// What a text says whichever function is asked about. One run keeps it: a
 /// large diff asks every file again for each function it changes.
-pub(crate) struct TextFacts {
+pub(crate) struct CallerText {
     loads: Vec<Load>,
     code: OnceCell<String>,
     words: OnceCell<HashSet<String>>,
@@ -77,7 +77,8 @@ struct Load {
     whole: Vec<String>,
     /// `export * from "./m"`.
     passes_all: bool,
-    /// `utils` in `export * as utils from "./m"`.
+    /// `utils` in `export * as utils from "./m"`, `default` in
+    /// `export default require("./m")`.
     passes_as: Option<String>,
 }
 
@@ -93,7 +94,7 @@ impl<'a> Text<'a> {
         raw.hash(&mut hasher);
         let key = (packages.digest(), path.to_path_buf(), hasher.finish());
         let known = caller_text_memoized(&key, || {
-            Rc::new(TextFacts {
+            Rc::new(CallerText {
                 loads: Self::read_loads(path, raw, packages),
                 code: OnceCell::new(),
                 words: OnceCell::new(),
@@ -191,6 +192,9 @@ fn read_load(stems: BTreeSet<String>, head: Option<&str>) -> Load {
             .find_map(|keyword| bound.strip_prefix(keyword))
         else {
             // `export function g() { return import("./m").then(..) }`.
+            if bound.starts_with("default ") {
+                load.passes_as = Some("default".to_string());
+            }
             if !bound.starts_with('{') {
                 load.whole.push("default".to_string());
             }
@@ -289,7 +293,9 @@ impl<'a> HandedOn<'a> {
                 }
                 file.unread |= unread;
                 if !gain.names.is_empty() {
-                    let passed = whole.iter().filter(|name| is_passed_on(text.code(), name));
+                    let passed = whole
+                        .iter()
+                        .filter(|name| *name != "default" && is_passed_on(text.code(), name));
                     taken.extend(passed.cloned());
                     taken.extend(
                         text.loads_of(&stems)
@@ -457,7 +463,7 @@ fn is_passed_on(code: &str, module: &str) -> bool {
         let after = after.trim_start();
         let binds = ["import", " as", "const", "let", "var", "typeof", "."];
         (before.ends_with("...") || !binds.iter().any(|word| before.ends_with(word)))
-            && !["from ", ".", "?.", "["]
+            && !["from ", ".", "?."]
                 .iter()
                 .any(|next| after.starts_with(next))
     })
@@ -650,7 +656,8 @@ fn renamed(code: &str, name: &str) -> Vec<String> {
             let local = after
                 .strip_prefix("as ")
                 .or_else(|| after.strip_prefix(':'))?;
-            first_word(local)
+            // `default: return g(n);` in a switch renames nothing.
+            first_word(local).filter(|word| !matches!(word.as_str(), "return" | "throw"))
         })
         .collect()
 }
@@ -736,8 +743,18 @@ impl LocalPackages<'_> {
     }
 }
 
+/// The string that opens at `quote` is what an import or a mock names.
+fn is_loaded_at(line: &str, quote: usize) -> bool {
+    let before = line.get(..quote).unwrap_or_default().trim_end();
+    ["from", "import", "import(", "mock("]
+        .iter()
+        .any(|word| before.ends_with(word))
+        || before.contains("require(")
+}
+
 /// The last part of every path that `text` quotes, with and without what
-/// follows each dot. A bare word is no path. A type import runs nothing.
+/// follows each dot. A bare word is a
+/// path only where one is loaded: `import { g } from "g"`. A type import runs nothing.
 fn loaded_stems(text: &str) -> BTreeSet<String> {
     let mut stems = BTreeSet::new();
     for line in text.lines() {
@@ -754,7 +771,7 @@ fn loaded_stems(text: &str) -> BTreeSet<String> {
             if let Some(part) = start.and_then(|start| line.get(start..at))
                 && found.starts_with(QUOTES)
                 && !part.is_empty()
-                && (in_path || part.starts_with('.'))
+                && (in_path || part.starts_with('.') || is_loaded_at(line, at - part.len() - 1))
             {
                 stems.insert(part.to_string());
                 stems.extend(
