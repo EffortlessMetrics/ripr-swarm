@@ -702,7 +702,14 @@ fn a_default_a_failed_try_leaves_in_place_shows() -> Result<(), String> {
         guard: "    if count < 0:\n        size = 0",
         rest: "    return got\nfinally:\n    return size",
     };
-    after_else.reads("finally", "assert pick('4', -5) == 0", EXPOSED)
+    after_else.reads("finally", "assert pick('4', -5) == 0", EXPOSED)?;
+    let branches = Edit {
+        guard: "if count < 0:\n    size = 0",
+        setup: "size = count",
+        rest: "try:\n    if text:\n        return 1\n    else:\n        return 2\nfinally:\n    return size",
+        ..after_else
+    };
+    branches.reads("all leave", "assert pick('4', -5) == 0", EXPOSED)
 }
 
 /// `rest` for each group: the setup, the one-statement body of

@@ -447,7 +447,8 @@ impl Flow<'_> {
         }
     }
 
-    /// Goes on from every one of `paths` that did not leave.
+    /// Goes on from every one of `paths` that did not leave. When all left, a
+    /// `finally` goes on from all of them.
     fn join(&mut self, paths: Vec<Self>) {
         self.changed.clear();
         self.ended = paths.iter().all(|path| path.ended);
@@ -455,7 +456,7 @@ impl Flow<'_> {
             self.result |= path.result;
             self.left.extend(path.left);
             self.caught.extend(path.caught);
-            if !path.ended {
+            if self.ended || !path.ended {
                 self.changed.extend(path.changed);
             }
         }
@@ -618,14 +619,7 @@ impl Flow<'_> {
             .collect();
         body.rest(&tried.orelse);
         paths.push(body);
-        let leaving: BTreeSet<Place> = paths
-            .iter()
-            .flat_map(|path| path.changed.iter().cloned())
-            .collect();
         self.join(paths);
-        if self.ended {
-            self.changed = leaving;
-        }
         self.finally(&tried.finalbody);
     }
 
