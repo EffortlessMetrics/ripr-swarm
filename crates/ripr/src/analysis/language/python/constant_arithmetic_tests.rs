@@ -103,6 +103,49 @@ fn one_input_the_divisors_round_differently_keeps_the_change_exposed() -> Result
 }
 
 #[test]
+fn a_helper_read_into_its_tests_hides_no_input() -> Result<(), String> {
+    let weak = ExposureClass::WeaklyExposed;
+    let exposed = ExposureClass::Exposed;
+    // `months(31)` is 1 with both divisors, `months(137)` is not.
+    let verify = "def verify(days, want):\n    assert months(days) == want\n\n\n";
+    let outer = "def outer(days, want):\n    verify(days, want)\n\n\n";
+    let alike = "def test_months():\n    verify(31, 1)\n";
+    let rows = [
+        (format!("{verify}{alike}"), &weak),
+        (
+            format!("{verify}def test_months():\n    verify(137, 5)\n"),
+            &exposed,
+        ),
+        (
+            format!("{verify}{outer}def test_months():\n    outer(31, 1)\n"),
+            &weak,
+        ),
+        (
+            "class TestMonths:\n    def verify(self):\n        assert months(31) == 1\n\n    def test_months(self):\n        self.verify()\n".to_string(),
+            &weak,
+        ),
+        // Calls that stay, and code outside the tests, may pass any input.
+        (
+            format!("{verify}{alike}\n\ndef test_loop():\n    for days in DAYS:\n        verify(*days)\n"),
+            &exposed,
+        ),
+        (format!("{verify}{alike}\n\nverify(137, 5)\n"), &exposed),
+        (format!("{verify}{alike}\n\nBIG = months(137)\n"), &exposed),
+        // Nothing here calls it, but a framework or another file may.
+        (
+            format!("{verify}def test_months():\n    assert months(31) == 1\n"),
+            &exposed,
+        ),
+    ];
+    for (tests, want) in rows {
+        let tests = format!("from src.lib import months\n\n\n{tests}");
+        let finding = classify_edit(MONTHS, 2, "    return round(days / 30.4)", &tests)?;
+        assert_eq!(&finding.class, want, "{tests}");
+    }
+    Ok(())
+}
+
+#[test]
 fn an_assigned_value_both_versions_compute_alike_is_not_exposed() -> Result<(), String> {
     let finding = classify_edit(
         "def months(days):\n    n = round(days / 30.5)\n    return n\n",

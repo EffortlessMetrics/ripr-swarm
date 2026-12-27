@@ -428,7 +428,7 @@ pub(super) fn owner_paths_enumerated(
     // and the body scan holds every bare alias to the owner's own rule.
     let imports_closed = |test: &PythonTest, callees: &[String]| {
         test.bare_sibling_modules.is_empty()
-            && !test.constant_rebinding.implicit_reach
+            && !runs_unread_code(test)
             && test.imports.iter().all(|import| {
                 let from_import = !import.source_module.is_empty();
                 let module = if from_import {
@@ -517,10 +517,29 @@ fn calls_an_unknown_name_of_the_package(
     })
 }
 
+/// Whether code outside the test function may reach the owner. A helper whose
+/// calls the test now holds as statements is read there (#22204).
+fn runs_unread_code(test: &PythonTest) -> bool {
+    let bindings = &test.constant_rebinding;
+    bindings.setup_reach || (bindings.implicit_reach && !bindings.helper_reach_inlined)
+}
+
 /// Every name a test file spells outside its test functions and import
 /// statements, sorted and unique; None when the file does not lex.
 pub(super) fn names_outside_tests(source: &str, module: &[Stmt]) -> Option<Vec<String>> {
-    names_outside(source, module, |name| name.starts_with("test"))
+    names_outside_tests_and(source, module, &std::collections::BTreeSet::new())
+}
+
+/// The same, without the bodies of `helpers` that nothing in the file calls
+/// (`helper_inline::helpers_read_whole`).
+pub(super) fn names_outside_tests_and(
+    source: &str,
+    module: &[Stmt],
+    helpers: &std::collections::BTreeSet<String>,
+) -> Option<Vec<String>> {
+    names_outside(source, module, |name| {
+        name.starts_with("test") || helpers.contains(name)
+    })
 }
 
 /// Every name a file spells outside the bodies of the functions

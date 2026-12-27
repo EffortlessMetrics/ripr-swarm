@@ -2,6 +2,7 @@
 [[extend]]
 id = "RIPR-SPEC-0028"
 tests = [
+  "crates/ripr/src/analysis/language/python/constant_arithmetic_tests.rs::a_helper_read_into_its_tests_hides_no_input",
   "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::an_inherited_test_keeps_the_helper_calls_its_consumer_may_replace",
   "crates/ripr/src/analysis/language/python/derived_expectation_tests.rs::a_helper_that_compares_a_function_with_itself_is_demoted",
   "crates/ripr/src/analysis/language/python/helper_inline_shape_tests.rs::an_argument_is_placed_as_the_call_gives_it",

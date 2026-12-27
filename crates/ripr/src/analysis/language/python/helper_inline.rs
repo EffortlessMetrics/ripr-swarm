@@ -69,6 +69,20 @@ pub(super) fn inline_outside(
     Some(finish(source, pass.source))
 }
 
+/// The helpers of `written` that nothing in `inlined` calls any more: every call
+/// was replaced by what the helper runs, so its body holds no input of its own
+/// (#22204).
+pub(super) fn helpers_read_whole(
+    (written, written_body): (&str, &[Stmt]),
+    (inlined, inlined_body): (&str, &[Stmt]),
+) -> BTreeSet<String> {
+    helpers::no_longer_called(
+        &collect_helpers(written, written_body),
+        inlined,
+        inlined_body,
+    )
+}
+
 struct Pass {
     source: String,
     /// Whether the code written into a test may itself call a helper.

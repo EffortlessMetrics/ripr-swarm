@@ -862,6 +862,11 @@ pub(super) struct PythonTestRebinding {
     /// before the test's own lines.
     #[serde(default)]
     pub(super) setup_reach: bool,
+    /// The helper half of `implicit_reach` is set for helper calls alone that
+    /// this test now holds as statements: as rewritten, it names no definition
+    /// of its own file (`helper_inline`, #22204).
+    #[serde(default)]
+    pub(super) helper_reach_inlined: bool,
     /// A module `def`/`class` header (decorator, default, annotation, base) or
     /// a conditional import can run code at import (#10040 `no_call_path`).
     pub(super) header_reach: bool,
@@ -1019,6 +1024,7 @@ pub(super) fn python_test_rebinding(
         edited_in_diff: false,
         implicit_reach: false,
         setup_reach: false,
+        helper_reach_inlined: false,
         header_reach: false,
         plain_test_module: false,
         fixture_substitution: false,

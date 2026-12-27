@@ -771,7 +771,26 @@ fn extract_source_facts_with(
         }
         // A test whose helper call was inlined no longer spells the helper;
         // read the file as written so it keeps the helper reach (#19567).
+        for test in &mut rewritten.tests {
+            test.constant_rebinding.helper_reach_inlined = !test.constant_rebinding.implicit_reach;
+        }
         super::admission::mark_helper_reach(source, &module.body, &mut rewritten.tests);
+        // A helper read whole into its tests spells their calls again.
+        let read = super::helper_inline::helpers_read_whole(
+            (source, &module.body),
+            (&inlined, &inlined_module.body),
+        );
+        if !read.is_empty() {
+            let names = super::constant_arithmetic::names_outside_tests_and(
+                &inlined,
+                &inlined_module.body,
+                &read,
+            )
+            .map(std::sync::Arc::new);
+            for test in &mut rewritten.tests {
+                test.constant_rebinding.outside_test_names = names.clone();
+            }
+        }
         rewritten.assigned_attributes = snapshot.assigned_attributes;
         rewritten.module_attribute_writes = snapshot.module_attribute_writes;
         // The re-export pass reads the file as written.

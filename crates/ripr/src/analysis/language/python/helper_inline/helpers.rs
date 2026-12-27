@@ -36,6 +36,8 @@ type HelperScope = (Option<String>, String);
 /// The helpers of one file.
 pub(super) struct Helpers {
     by_scope: BTreeMap<HelperScope, Helper>,
+    /// The helpers the file calls. A framework may run one it does not.
+    called: BTreeSet<String>,
     /// Names the module imports or defines as a class.
     fixed_roots: BTreeSet<String>,
     /// Names some function declares `global` or `nonlocal`: a call may bind
@@ -192,9 +194,17 @@ pub(super) fn collect_helpers(source: &str, body: &[Stmt]) -> Helpers {
             by_scope.insert(scope.clone(), helper);
         }
     }
+    let mut called = BTreeSet::new();
     if !by_scope.is_empty() {
         let mentions = Mentions::read(source, body, &by_scope);
         by_scope.retain(|scope, _| mentions.defined_once_and_only_called(source, scope));
+        called.extend(
+            by_scope
+                .keys()
+                .map(|(_, name)| name)
+                .filter(|name| mentions.0.get(*name).is_some_and(|places| places.len() > 1))
+                .cloned(),
+        );
     }
     // A binding that a helper writes into a test must not be a name that
     // another helper's code reads from the module there.
@@ -225,9 +235,58 @@ pub(super) fn collect_helpers(source: &str, body: &[Stmt]) -> Helpers {
     }
     Helpers {
         by_scope,
+        called,
         fixed_roots,
         global: global.into_iter().collect(),
         assigned,
+    }
+}
+
+/// Which of `helpers`, the called helpers of the file as written, the file with
+/// its calls replaced spells in the `def` alone. A call in the body of such a
+/// helper does not count: nothing runs it.
+pub(super) fn no_longer_called(
+    helpers: &Helpers,
+    inlined: &str,
+    body: &[Stmt],
+) -> BTreeSet<String> {
+    let mentions = Mentions::read(inlined, body, &helpers.by_scope);
+    let mut bodies: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    let mut function = |stmt: &Stmt| {
+        if let Stmt::FunctionDef(function) = stmt
+            && let Some(first) = function.body.first()
+        {
+            let whole = span(function);
+            bodies.insert(function.name.to_string(), (span(first).0, whole.1));
+        }
+    };
+    for stmt in body {
+        match stmt {
+            Stmt::ClassDef(class) => class.body.iter().for_each(&mut function),
+            _ => function(stmt),
+        }
+    }
+    let mut unused: BTreeSet<String> = BTreeSet::new();
+    // A helper called by a helper is unused once its caller is.
+    loop {
+        let found: Vec<String> = mentions
+            .0
+            .iter()
+            .filter(|(name, places)| {
+                let live = places.iter().filter(|at| {
+                    !unused
+                        .iter()
+                        .filter_map(|name| bodies.get(name.as_str()))
+                        .any(|(start, end)| (start..end).contains(at))
+                });
+                !unused.contains(*name) && helpers.called.contains(*name) && live.count() == 1
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        if found.is_empty() {
+            return unused;
+        }
+        unused.extend(found);
     }
 }
 
