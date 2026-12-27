@@ -1,24 +1,25 @@
 use super::*;
 
-/// Lines that start with `+` are new, and lines that start with `~` are new
-/// lines whose text the diff also removes; returns the inert ones, trimmed.
+/// Lines that start with `+` are new, and lines that start with `~` are old
+/// lines that git reports as added because they were indented; returns the
+/// inert ones, trimmed.
 fn inert(file: &str, marked: &str) -> Vec<String> {
     let mut source = String::new();
     let mut new_lines = BTreeSet::new();
-    let mut moved_lines = BTreeSet::new();
+    let mut old_code = BTreeSet::new();
     for (index, line) in marked.lines().enumerate() {
         let text = line.strip_prefix(['+', '~']).unwrap_or(line);
         if text.len() != line.len() {
             new_lines.insert(index + 1);
         }
-        if line.starts_with('~') {
-            moved_lines.insert(index + 1);
+        if !line.starts_with('+') && text.contains(char::is_alphanumeric) {
+            old_code.insert(index + 1);
         }
         source.push_str(text);
         source.push('\n');
     }
     let lines: Vec<&str> = source.lines().collect();
-    inert_new_lines(Path::new(file), &source, new_lines, moved_lines, false)
+    inert_new_lines(Path::new(file), &source, new_lines, old_code, false)
         .into_iter()
         .filter_map(|line| lines.get(line - 1))
         .map(|line| line.trim().to_string())
@@ -281,4 +282,7 @@ fn an_opening_line_around_an_indented_line_keeps_its_finding() {
         ["} else {", "}"],
         "control, a new body answers for itself"
     );
+    // The old line may stand anywhere in the block.
+    let later = marked.replace("+  } else {\n", "+  } else {\n+    trace();\n");
+    assert_eq!(inert("a.ts", &later), ["}"]);
 }

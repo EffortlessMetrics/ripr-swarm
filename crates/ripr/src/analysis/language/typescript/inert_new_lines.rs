@@ -21,13 +21,13 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 /// The 1-based lines of `new_lines` that hold no behavior of their own.
-/// `new_lines` are the added lines that replaced nothing, and `moved_lines` the
-/// added lines whose text the diff also removes.
+/// `new_lines` are the added lines that replaced nothing, and `old_code` the
+/// lines that stood in the old version too, indented or not.
 pub(crate) fn inert_new_lines(
     file: &Path,
     source: &str,
     new_lines: BTreeSet<usize>,
-    moved_lines: BTreeSet<usize>,
+    old_code: BTreeSet<usize>,
     file_has_decorators: bool,
 ) -> BTreeSet<usize> {
     if new_lines.is_empty() {
@@ -43,7 +43,7 @@ pub(crate) fn inert_new_lines(
                 .chain(source.match_indices('\n').map(|(at, _)| at + 1))
                 .collect(),
             new_lines: &new_lines,
-            moved_lines: &moved_lines,
+            old_code: &old_code,
             // Decorator metadata makes a type a runtime value.
             erases_types: !file_has_decorators,
             root_line: None,
@@ -61,7 +61,7 @@ pub(crate) fn inert_new_lines(
 struct InertSpans<'n> {
     line_starts: Vec<usize>,
     new_lines: &'n BTreeSet<usize>,
-    moved_lines: &'n BTreeSet<usize>,
+    old_code: &'n BTreeSet<usize>,
     erases_types: bool,
     /// First line of the new element whose static parts are being read.
     root_line: Option<usize>,
@@ -140,16 +140,16 @@ impl InertSpans<'_> {
         let lines: Vec<&str> = text.lines().collect();
         // An opening line stands for the code it opens. When that code is
         // old, the new line moved it under a condition or into a call, and no
-        // other added line reports the change.
+        // other added line reports the change. One old line anywhere in the
+        // block is enough.
         let opens_new_code = |index: usize| {
             lines
                 .iter()
                 .enumerate()
                 .skip(index + 1)
                 .find(|(_, rest)| !is_brackets(rest))
-                .is_some_and(|(next, _)| {
-                    self.new_lines.contains(&(next + 1)) && !self.moved_lines.contains(&(next + 1))
-                })
+                .is_some_and(|(next, _)| self.new_lines.contains(&(next + 1)))
+                && !block_lines(&lines, index).any(|line| self.old_code.contains(&line))
         };
         lines
             .iter()
@@ -162,6 +162,41 @@ impl InertSpans<'_> {
             .map(|(index, _)| index + 1)
             .collect()
     }
+}
+
+/// The 1-based lines of the block that is open at the end of `lines[index]`,
+/// or the next line with code when that line opens no bracket. A bracket in a
+/// string can end the block early, never outside the file.
+fn block_lines<'t>(lines: &'t [&str], index: usize) -> impl Iterator<Item = usize> + 't {
+    let step = |depth: usize, text: &str| {
+        text.chars().fold(depth, |depth, ch| match ch {
+            '{' | '(' | '[' => depth + 1,
+            '}' | ')' | ']' => depth.saturating_sub(1),
+            _ => depth,
+        })
+    };
+    let mut depth = lines.get(index).map_or(0, |line| step(0, line));
+    let bracketed = depth > 0;
+    let mut done = false;
+    lines
+        .iter()
+        .enumerate()
+        .skip(index + 1)
+        .take_while(move |(_, line)| {
+            if done {
+                return false;
+            }
+            if bracketed {
+                // The line that closes the block may hold code of its own.
+                depth = step(depth, line);
+                done = depth == 0;
+                !done || !is_brackets(line)
+            } else {
+                done = !is_brackets(line);
+                true
+            }
+        })
+        .map(|(line, _)| line + 1)
 }
 
 /// Whether what is left of a line is only punctuation. An empty pair such as

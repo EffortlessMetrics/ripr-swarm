@@ -230,6 +230,9 @@ fn a_new_else_answers_for_the_line_it_took() -> Result<(), String> {
 }
 ";
     assert_eq!(findings(before, after)?, ["} else {"]);
+    // A new line before the old one is a change of its own.
+    let traced = after.replace("  } else {\n", "  } else {\n    sent.push('no');\n");
+    assert_eq!(findings(before, &traced)?, ["} else {", "sent.push('no');"]);
     let unbraced = "export function send(items: string[], ready: boolean): string[] {
   const sent: string[] = [];
   if (ready) {

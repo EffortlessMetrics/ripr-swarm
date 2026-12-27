@@ -106,6 +106,44 @@ pub(super) fn drop_reindented_line_findings(
     (kept.len() < position).then_some(kept)
 }
 
+/// The lines of `new_source` with code that the old version held too, in place
+/// or indented differently. When the old version cannot be read, only the lines
+/// the diff did not add.
+pub(super) fn old_code_lines(changed: &ChangedFile, new_source: &str) -> BTreeSet<usize> {
+    let added: BTreeSet<usize> = changed.added_lines.iter().map(|line| line.line).collect();
+    let new: Vec<&str> = new_source.lines().collect();
+    let has_code = |line: &usize| {
+        line.checked_sub(1)
+            .and_then(|index| new.get(index))
+            .is_some_and(|text| text.contains(char::is_alphanumeric))
+    };
+    let removed_texts: BTreeSet<&str> = changed
+        .removed_lines
+        .iter()
+        .map(|line| line.text.trim())
+        .collect();
+    let moved = changed
+        .added_lines
+        .iter()
+        .any(|line| removed_texts.contains(line.text.trim()));
+    let old_source = moved
+        .then(|| reconstruct_old_source(new_source, &changed.added_lines, &changed.removed_lines))
+        .flatten();
+    match old_source {
+        Some(old_source) => {
+            let old: Vec<&str> = old_source.lines().collect();
+            unchanged_lines(changed, &old, &new)
+                .into_keys()
+                .filter(has_code)
+                .collect()
+        }
+        None => (1..=new.len())
+            .filter(|line| !added.contains(line))
+            .filter(has_code)
+            .collect(),
+    }
+}
+
 /// One version of the file: its lines, and the brackets open around each.
 struct Side<'a> {
     text: Vec<&'a str>,
