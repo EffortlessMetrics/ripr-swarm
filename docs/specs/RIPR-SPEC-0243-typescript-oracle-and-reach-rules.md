@@ -6283,7 +6283,9 @@ keys); do not take the next number.
   argument.
   #21843: a default on one side only (`ms: number` to `ms = 1000`, or back) is
   the same edit, since a call that passes the argument never reads it. The
-  finding says whether the default is moved, added or removed. The parameter's
+  finding says whether the default is moved, added or removed. For a removed
+  default it asks for an omitting call only if a caller may still omit the
+  argument. The parameter's
   type and `?` may change with it. A call that omits the argument keeps the
   verdict; the #14817 reading below stays limited to a moved default (#21892).
   Honesty corpus case `typescript_vitest_unused_added_default`.

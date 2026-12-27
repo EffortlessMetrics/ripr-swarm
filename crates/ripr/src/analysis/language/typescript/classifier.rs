@@ -13609,6 +13609,7 @@ fn classify_resolved_owner_once(
     // no related test call enters reads `reachable_unrevealed` with infection
     // `no`, never `weakly_exposed` with an "assertion too weak" row.
     let mut infection: Option<TsInfectionVerdict> = None;
+    let mut removed_default_unused = false;
     if static_limit.is_none() {
         let weak = matches!(verdict.class, ExposureClass::WeaklyExposed);
         let exposed = matches!(verdict.class, ExposureClass::Exposed);
@@ -13689,6 +13690,8 @@ fn classify_resolved_owner_once(
                 },
             });
         } else if let Some(unused) = unused_default {
+            removed_default_unused =
+                unused.edit == super::unused_default_guard::DefaultEdit::Removed;
             verdict.class = ExposureClass::ReachableUnrevealed;
             verdict.discriminate_state = StageState::Unknown;
             verdict.missing = vec![ts_unused_default_missing(&owner.name, &unused)];
@@ -13696,8 +13699,14 @@ fn classify_resolved_owner_once(
                 state: StageState::No,
                 shape: "default_not_applied",
                 summary: format!(
-                    "No related call lets the default of `{}` apply: {}.",
-                    unused.parameter, unused.observed
+                    "No related call lets the {}default of `{}` apply: {}.",
+                    if removed_default_unused {
+                        "removed "
+                    } else {
+                        ""
+                    },
+                    unused.parameter,
+                    unused.observed
                 ),
             });
         } else if exposed
@@ -14419,6 +14428,10 @@ fn classify_resolved_owner_once(
         }
         ExposureClass::InfectionUnknown if infection.is_some() => {
             "TypeScript preview advisory: infection is not established for this edit shape, so no assertion is requested and no repair packet is emitted; show a test input that changes the behavior first.".to_string()
+        }
+        // #21843: the new code has no default to call for.
+        ExposureClass::ReachableUnrevealed if removed_default_unused => {
+            "TypeScript preview advisory: every related call passes the argument whose default was removed, so the change makes no difference to those calls; if a caller may still omit the argument, add a test call that does. No repair packet is emitted.".to_string()
         }
         ExposureClass::ReachableUnrevealed
             if infection
@@ -16492,8 +16505,9 @@ struct TsUnusedDefault {
 }
 
 /// #15393: `Some` when the edit changes, adds (#21843) or removes only one
-/// default parameter value of the owner, and every call that can reach the owner passes a value at that
-/// position that cannot be `undefined`, so the default never applies. Calls
+/// default parameter value of the owner, and every call that can reach the
+/// owner passes a value at that position that cannot be `undefined`, so the
+/// default never applies. Calls
 /// are read from the direct related tests and from the owner's own module;
 /// any other workspace file that names the owner, a non-direct relation, a
 /// shadowed or non-call owner reference, a spread, an identifier argument or

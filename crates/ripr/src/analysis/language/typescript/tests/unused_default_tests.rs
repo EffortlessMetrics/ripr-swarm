@@ -400,6 +400,23 @@ fn only_a_lone_default_value_edit_is_located() {
         assert_eq!(edit_of(PICK_NEW, old), None, "{old}");
     }
     assert_eq!(edit_of(bare, "  opts?: { level: string },"), None);
+    // On a shared line, code before or after the parameter must match too.
+    let one_line = |new: &str, old: &str| {
+        changed_default_parameter(file, new, 0, new, old).map(|change| change.edit)
+    };
+    let without = "export function wait(s: string, ms: number): string { return s + ms; }";
+    let with = "export function wait(s: string, ms = 1000): string { return s + ms; }";
+    assert_eq!(one_line(with, without), Some(DefaultEdit::Added));
+    assert_eq!(one_line(without, with), Some(DefaultEdit::Removed));
+    for (from, to) in [
+        ("s + ms;", "s + ms + 1;"),
+        ("): string", "): unknown"),
+        ("(s: string", "(s: unknown"),
+        ("export function", "export async function"),
+    ] {
+        assert_eq!(one_line(&with.replace(from, to), without), None, "{to}");
+        assert_eq!(one_line(&without.replace(from, to), with), None, "{to}");
+    }
 }
 
 /// #21843: es-toolkit `withTimeout`. A default the edit adds or removes is as
@@ -417,13 +434,14 @@ fn an_added_or_removed_default_every_call_fills_is_not_exposed() -> Result<(), S
     };
     let filled = test("wait('foo', 5)", "'foo5'");
     let omitted = test("wait('foo')", "'foo1000'");
-    for (label, source, old, new, wording) in [
+    for (label, source, old, new, wording, next_step) in [
         (
             "default-added",
             WAIT,
             "  ms: number",
             "  ms = 1000",
             "only adds a default value of `ms`",
+            "add a test call that omits it",
         ),
         (
             "default-removed",
@@ -431,6 +449,7 @@ fn an_added_or_removed_default_every_call_fills_is_not_exposed() -> Result<(), S
             "  ms = 1000",
             "  ms: number",
             "only removes the default value of `ms`",
+            "if a caller may still omit the argument",
         ),
     ] {
         let read = |label: String, test: &str| {
@@ -450,6 +469,14 @@ fn an_added_or_removed_default_every_call_fills_is_not_exposed() -> Result<(), S
                 .any(|line| line.contains(wording) && line.contains("`('foo', 5)`")),
             "{label}: {:?}",
             finding.missing
+        );
+        assert!(
+            finding
+                .recommended_next_step
+                .as_deref()
+                .is_some_and(|step| step.contains(next_step)),
+            "{label}: {:?}",
+            finding.recommended_next_step
         );
         // A call that omits the argument does run the difference.
         let finding = read(format!("{label}-omitted"), &omitted)?;
