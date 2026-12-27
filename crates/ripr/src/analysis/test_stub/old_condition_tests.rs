@@ -876,14 +876,14 @@ fn an_input_that_another_operand_decides_or_reads_is_not_suggested() -> Result<(
             "v.len() >= 5 && v.len() <= 20",
             "v.len() >= 5",
             "v.len() >= 3",
-            "v = \"xxxx\"",
+            "v = \"xxx\"",
         ),
         (
             "&str",
             "v.len() >= 5 && !v.is_empty()",
             "v.len() >= 5",
             "v.len() >= 3",
-            "v = \"xxxx\"",
+            "v = \"xxx\"",
         ),
         (
             "&str",
