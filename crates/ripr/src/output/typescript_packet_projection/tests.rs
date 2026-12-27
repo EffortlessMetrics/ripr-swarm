@@ -2495,6 +2495,25 @@ fn a_boundary_on_a_computed_local_is_not_hit_by_an_equal_argument() -> Result<()
 /// #22231: a weak check of a call is repaired by an exact check of the same
 /// call when the missing check names a result, not an input.
 #[test]
+fn a_boundary_written_with_digit_separators_is_shown() -> Result<(), String> {
+    for (call, shown) in [
+        ("f({ total: 1000 })", true),
+        ("f({ total: 1_000 })", true),
+        ("f({ total: 1_0001 })", false),
+        ("f({ total: a1_000 })", false),
+        ("f({ total: 'é_1' })", false),
+    ] {
+        let parsed = parse_static_call_expression(call).ok_or("not a call")?;
+        assert_eq!(
+            unshown_comparison_operand("o.total == 1000", &parsed).is_none(),
+            shown,
+            "{call}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn an_exact_check_of_the_same_call_repairs_only_a_named_result() -> Result<(), String> {
     use ProbeFamily::{FieldConstruction, Predicate, ReturnValue};
     for (family, discriminator, expected) in [
@@ -2519,6 +2538,10 @@ fn an_exact_check_of_the_same_call_repairs_only_a_named_result() -> Result<(), S
         ("build(18)", "adult == age >= 18", true),
         ("build(30)", "adult == age >= 18", false),
         ("build(age)", "adult == age >= 18", false),
+        ("build(30)", "adult == age>=18", false),
+        ("build(18)", "adult == age>18", true),
+        ("build(1)", "adult == age - 1 >= 18", false),
+        ("build(2)", "v == n as Array<string>", true),
         ("build(8)", "return value == (age >= 18)", false),
     ] {
         let parsed = parse_static_call_expression(call).ok_or("not a call")?;

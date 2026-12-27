@@ -1204,8 +1204,21 @@ fn unshown_comparison_operand(discriminator: &str, call: &StaticCall) -> Option<
     let written = call
         .args
         .iter()
-        .any(|argument| writes_operand(argument, boundary));
+        .any(|argument| writes_operand(&without_digit_separators(argument), boundary));
     (!written).then(|| operand.to_string())
+}
+
+/// `text` with `1_000` written as `1000`.
+fn without_digit_separators(text: &str) -> String {
+    let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+    let mut plain = String::with_capacity(text.len());
+    let mut rest = text.chars().peekable();
+    while let Some(c) = rest.next() {
+        if c != '_' || !digit(plain.chars().next_back()) || !digit(rest.peek().copied()) {
+            plain.push(c);
+        }
+    }
+    plain
 }
 
 /// Whether `text` holds `operand` as a whole word or literal.
@@ -1228,15 +1241,24 @@ fn names_a_result(family: &ProbeFamily, discriminator: &str) -> bool {
 
 /// Whether an exact check of the observed call is the repair of a weak one,
 /// where the missing check names a result. A result that is an ordering
-/// comparison (`adult == age >= 18`) also needs a literal argument that the
-/// comparison writes (`18`), because elsewhere both versions often agree.
+/// comparison (`adult == age >= 18`) also needs the literal argument that it
+/// compares with (`18`), because elsewhere both versions often agree.
 fn exact_check_of_call_is_the_repair(discriminator: &str, call: &StaticCall) -> bool {
     let Some((_, _, right)) = split_static_comparison(discriminator) else {
         return false;
     };
-    let orders = [" < ", " <= ", " > ", " >= "]
-        .iter()
-        .any(|operator| right.contains(operator));
+    // Not a shift, an arrow, a type argument or an element.
+    let text = right.replace("=>", "").replace(">>", "").replace("<<", "");
+    let orders = text.match_indices(['<', '>']).any(|(at, _)| {
+        text[at + 1..].starts_with(|c: char| c == '=' || c.is_ascii_digit())
+            || (text[..at].ends_with(' ') && text[at + 1..].starts_with(' '))
+    });
+    // `n - 1 >= 10` compares with `10`, not with the `1` of its other side.
+    let compares_with = |literal: &str| {
+        right
+            .split(|c: char| "<>=!&|?:(),".contains(c))
+            .any(|side| side.trim() == literal)
+    };
     !orders
         || call
             .args
@@ -1244,7 +1266,7 @@ fn exact_check_of_call_is_the_repair(discriminator: &str, call: &StaticCall) -> 
             .map(|argument| argument.trim())
             .any(|argument| {
                 argument.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '-' | '"' | '\''))
-                    && writes_operand(right, argument)
+                    && compares_with(argument)
             })
 }
 
