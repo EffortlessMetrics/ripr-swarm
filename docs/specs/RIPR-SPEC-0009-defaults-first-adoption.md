@@ -1225,8 +1225,9 @@ Current implementation pieces:
 - `editors/vscode/package.json` exposes `ripr.check.mode` with an `inherit`
   default that forwards nothing, so `ripr.toml` or the CLI and LSP
   missing-config default (`draft`) applies (#15930).
-- `.github/workflows/publish-extension.yml` packages the version-normalized VSIX
-  and waits for matching server assets before marketplace publishing.
+- `.github/workflows/release-vsix.yml` packages the version-normalized VSIX, and
+  `.github/workflows/publish-extension.yml` waits for matching server assets
+  before publishing that released VSIX to a marketplace.
 - `xtask/src/main.rs` currently owns repo-local mutation calibration, LSP
   cockpit, SARIF policy, badge artifact, and report-index automation.
 - `xtask/src/reports/operator.rs` joins those report artifacts into

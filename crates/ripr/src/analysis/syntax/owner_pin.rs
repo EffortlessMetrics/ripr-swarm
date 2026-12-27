@@ -13,6 +13,7 @@ mod literal_range;
 pub(crate) use literal_range::{
     LiteralRangeInputs, literal_range_inputs_at, names_bound_in_literal_range_loops,
 };
+mod local_runner;
 mod scan_memo;
 use literal_json::{
     crate_namespace_rebound, json_namespace_rebound, literal_json_import_visible_among,
@@ -28,6 +29,7 @@ use super::parse_clean_source_file;
 use super::ra::{
     LineIndex, assertion_root_binding_is_unrebound, drop_in_assertion_leaf, expect_test_receiver,
     is_expect_test_comparison, slice_macro_call_text, slice_text, std_macro_root_is_unrebound,
+    use_tree_binds_name,
 };
 pub(crate) use super::tolerance_macro::ToleranceCall;
 use super::tolerance_macro::tolerance_calls_in;
@@ -91,6 +93,18 @@ struct FunctionAssertions {
     /// RIPR-SPEC-0197 (#19534): the verified same-file tolerance macro calls
     /// of this test, judged apart from every other assertion.
     tolerance: Option<ToleranceFacts>,
+    /// #20164: the branch-held bare `assert!` calls of this test that no
+    /// exit can skip. `None` when there are none.
+    branch_held: Option<BranchHeld>,
+}
+
+/// The assertions [`branch_held_before_any_exit`] accepted, with the text and
+/// macro names that reading answers for.
+#[derive(Clone, Debug)]
+struct BranchHeld {
+    body: BodyFingerprint,
+    macros: BTreeSet<String>,
+    keys: BTreeSet<AssertionKey>,
 }
 
 /// The verified tolerance macro calls of one test function and the gates that
@@ -408,6 +422,26 @@ impl OwnerPinAssertions {
                 None => Some(AssertionContextRefusal::UnidentifiedTest),
             },
         }
+    }
+
+    /// #20164: whether `assertion` sits in an `if` branch or `match` arm that
+    /// no exit can skip ([`branch_held_before_any_exit`]), in a test with no
+    /// function-level refusal other than a closure's own `return` or `?`.
+    pub(crate) fn branch_runs_before_any_exit(
+        &self,
+        function: (usize, usize, &str),
+        body: &str,
+        assertion: (usize, &str),
+        ambiguous_macros: &BTreeSet<String>,
+    ) -> bool {
+        self.functions
+            .get(&(function.0, function.1, function.2.to_string()))
+            .and_then(|facts| facts.branch_held.as_ref())
+            .is_some_and(|held| {
+                held.body == BodyFingerprint::of(body)
+                    && held.macros.is_disjoint(ambiguous_macros)
+                    && held.keys.contains(&(assertion.0, assertion.1.to_string()))
+            })
     }
 
     /// RIPR-SPEC-0197 (#19534): the verified tolerance macro calls of
@@ -1286,7 +1320,7 @@ fn macro_binding_ambiguities(
 ) -> Vec<(String, MacroBindingSite)> {
     macro_binding_ambiguity_sets(
         source,
-        packages,
+        &|root| names_workspace_package(packages, root),
         trusted,
         allowed_empty,
         module_resolved,
@@ -1338,7 +1372,7 @@ pub(crate) fn trusted_macro_binding_sites_in_context(
     let scan = |names: &[&str], known: &[&str], known_bound: &BoundNames| {
         macro_binding_sites_in_tree(
             source,
-            packages,
+            &|root| names_workspace_package(packages, root),
             &ScanNames {
                 trusted: names,
                 known,
@@ -1372,9 +1406,31 @@ pub(crate) fn trusted_macro_binding_site_sets(
     module_resolved: &dyn Fn(usize, &str) -> bool,
     drop_in_verified: &dyn Fn(&str) -> bool,
 ) -> (NamedMacroSites, NamedMacroSites) {
+    trusted_macro_binding_site_sets_asking(
+        source,
+        &|root| names_workspace_package(packages, root),
+        trusted,
+        singleton_names,
+        module_resolved,
+        drop_in_verified,
+    )
+}
+
+/// [`trusted_macro_binding_site_sets`] with the workspace's packages behind a
+/// question, so a stored scan can record which roots it asked about instead
+/// of depending on the whole package list (#13738). `names_package` answers
+/// as [`names_workspace_package`] does, the only way the scan reads them.
+pub(crate) fn trusted_macro_binding_site_sets_asking(
+    source: &str,
+    names_package: &dyn Fn(&str) -> bool,
+    trusted: &[&str],
+    singleton_names: &[&str],
+    module_resolved: &dyn Fn(usize, &str) -> bool,
+    drop_in_verified: &dyn Fn(&str) -> bool,
+) -> (NamedMacroSites, NamedMacroSites) {
     macro_binding_ambiguity_sets(
         source,
-        packages,
+        names_package,
         trusted,
         &BTreeSet::new(),
         module_resolved,
@@ -1385,7 +1441,7 @@ pub(crate) fn trusted_macro_binding_site_sets(
 
 fn macro_binding_ambiguity_sets(
     source: &str,
-    packages: &BTreeSet<String>,
+    names_package: &dyn Fn(&str) -> bool,
     trusted: &[&str],
     allowed_empty: &BTreeSet<String>,
     module_resolved: &dyn Fn(usize, &str) -> bool,
@@ -1421,7 +1477,7 @@ fn macro_binding_ambiguity_sets(
     let scan = |names: &[&str], known: &[&str], known_bound: &BoundNames| {
         macro_binding_sites_in_tree(
             source,
-            packages,
+            names_package,
             &ScanNames {
                 trusted: names,
                 known,
@@ -1554,7 +1610,7 @@ pub(crate) fn take_logging_root_checks() -> usize {
 /// before its first `_`: a matching package name must carry exactly those
 /// bytes, since only a root's `_` can stand for a package's `-`. Normalizing every package name
 /// per ask cost one allocation per package per `use` item per scan.
-fn names_workspace_package(packages: &BTreeSet<String>, root: &str) -> bool {
+pub(crate) fn names_workspace_package(packages: &BTreeSet<String>, root: &str) -> bool {
     // A normalized package name holds no `-`, so a root spelling one never
     // matches.
     if root.contains('-') {
@@ -1578,7 +1634,7 @@ fn names_workspace_package(packages: &BTreeSet<String>, root: &str) -> bool {
 
 fn macro_binding_sites_in_tree(
     source: &str,
-    packages: &BTreeSet<String>,
+    names_package: &dyn Fn(&str) -> bool,
     names: &ScanNames<'_>,
     allowed_empty: &BTreeSet<String>,
     module_resolved: &dyn Fn(usize, &str) -> bool,
@@ -1628,7 +1684,6 @@ fn macro_binding_sites_in_tree(
             )
         })
     };
-    let names_package = |root: &str| names_workspace_package(packages, root);
     // A workspace package, a module of this file, or an alias (`use x as ..`,
     // `extern crate x as ..`) that takes a drop-in crate's name can export a
     // different `assert_eq!` under that path. A leading `::` names an extern
@@ -5165,7 +5220,9 @@ fn owner_pin_assertions_with_matches(
         };
         // An outcome-settling attribute is named first wherever it sits: it
         // is evidence of a gap, which RIPR-SPEC-0240 must not withhold.
-        let ladder = |trusted: &[&str]| -> Option<AssertionContextRefusal> {
+        let ladder_reading = |trusted: &[&str],
+                              skip_closure_exits: bool|
+         -> Option<AssertionContextRefusal> {
             if let Some(attr) = function.attrs().find(|attr| {
                 attribute_settles_test_outcome(&attr.syntax().text().to_string())
                     && !(matches_context && matches_preserves_assertion_execution(attr, &function))
@@ -5188,9 +5245,10 @@ fn owner_pin_assertions_with_matches(
                 &empty_macros,
                 &json_uses,
                 LITERAL_NESTED_EXPANSIONS,
-                QualifiedPaths {
+                EscapeAllowances {
                     matches: matches_context,
                     drop_ins,
+                    skip_closure_exits,
                 },
                 operand_try,
             ) {
@@ -5220,6 +5278,7 @@ fn owner_pin_assertions_with_matches(
                 item_context_refusal(function.syntax(), default_features)
             }
         };
+        let ladder = |trusted: &[&str]| ladder_reading(trusted, false);
         let refusal = ladder(trusted);
         // #19186: every other refusal names a limit of the reading or a shape
         // that can keep the assertion from running; this one is read last so
@@ -5254,9 +5313,10 @@ fn owner_pin_assertions_with_matches(
                     &empty_macros,
                     &json_uses,
                     &[COMPARISON_NESTED_MACROS, LITERAL_NESTED_EXPANSIONS].concat(),
-                    QualifiedPaths {
+                    EscapeAllowances {
                         matches: false,
                         drop_ins,
+                        skip_closure_exits: false,
                     },
                     operand_try,
                 )
@@ -5273,6 +5333,21 @@ fn owner_pin_assertions_with_matches(
                 && !(is_test_function(&function)
                     && always_failing::always_failing_statement(&body, COMPARISON_NESTED_MACROS)
                         .is_some());
+        // #20164: a `return` or `?` inside a closure that does not hold the
+        // assertion cannot skip it, so that one refusal is read past here,
+        // with every later gate applied again.
+        let branch_held = (is_test_function(&function)
+            && !is_test_case_function(&function)
+            && match &refusal {
+                None => true,
+                Some(AssertionContextRefusal::ClosureExit) => {
+                    ladder_reading(trusted, true).is_none()
+                        && always_failing::always_failing_statement(&body, &[]).is_none()
+                }
+                Some(_) => false,
+            })
+        .then(|| branch_held_facts(&function, &process_names, source, &lines))
+        .flatten();
         if let (Some(refusal), false) = (&refusal, comparison_clean) {
             // Only test functions are queried (`#[test]`, `#[tokio::test]`);
             // a refused helper still counts toward duplicate detection. A
@@ -5306,6 +5381,7 @@ fn owner_pin_assertions_with_matches(
                             BTreeSet::new()
                         },
                         tolerance,
+                        branch_held,
                         ..FunctionAssertions::default()
                     },
                 );
@@ -5478,6 +5554,7 @@ fn owner_pin_assertions_with_matches(
                 unconditional_exit_line: unconditional_exit_start(&function, &process_names)
                     .map(|start| lines.line(start)),
                 tolerance,
+                branch_held,
             },
         );
     }
@@ -5542,6 +5619,163 @@ fn tolerance_function_facts(
         calls: own.iter().map(|(call, _)| call.clone()).collect(),
         macros: invoked_macro_names(function.syntax()),
     })
+}
+
+/// The bare `assert!` / `debug_assert!` calls of `function` that sit in a
+/// branch no exit can skip, keyed like `assertions`. Identical spellings on
+/// one line must all qualify.
+fn branch_held_facts(
+    function: &ast::Fn,
+    process_names: &StdProcessNames,
+    source: &str,
+    lines: &LineIndex,
+) -> Option<BranchHeld> {
+    let mut verdicts = BTreeMap::<AssertionKey, bool>::new();
+    for call in function
+        .syntax()
+        .descendants()
+        .filter_map(ast::MacroCall::cast)
+        .filter(|call| {
+            call.path().is_some_and(|path| {
+                matches!(
+                    path.syntax().text().to_string().as_str(),
+                    "assert" | "debug_assert"
+                )
+            })
+        })
+    {
+        let range = call.syntax().text_range();
+        let key = (
+            lines.line(range.start()),
+            slice_macro_call_text(source, range.start(), range.end()),
+        );
+        let held = branch_held_before_any_exit(call.syntax(), function, process_names);
+        *verdicts.entry(key).or_insert(true) &= held;
+    }
+    let keys: BTreeSet<AssertionKey> = verdicts
+        .into_iter()
+        .filter_map(|(key, held)| held.then_some(key))
+        .collect();
+    (!keys.is_empty()).then(|| BranchHeld {
+        body: BodyFingerprint::of(&slice_text(
+            source,
+            function
+                .fn_token()
+                .map_or_else(Default::default, |token| token.text_range().start()),
+            function.syntax().text_range().end(),
+        )),
+        macros: invoked_macro_names(function.syntax()),
+        keys,
+    })
+}
+
+/// #20164: whether `call` sits in an `if` branch or `match` arm of the test
+/// body that nothing written before it can skip. Only branches and plain
+/// blocks may hold it, so a loop, closure or `async` block around it refuses
+/// (a later `break` or `return` of a loop can skip the next iteration). Before
+/// it there is no `return`, `?`, `break`, `continue` or `yield` of the test
+/// itself (one inside another closure, `async` block or `fn` cannot leave the
+/// test), no process exit and no diverging root statement. An exit written
+/// after it cannot keep it from running.
+fn branch_held_before_any_exit(
+    call: &SyntaxNode,
+    function: &ast::Fn,
+    process_names: &StdProcessNames,
+) -> bool {
+    let Some(body) = function.body() else {
+        return false;
+    };
+    let mut node = call.clone();
+    let mut in_branch = false;
+    while node != *body.syntax() {
+        if node
+            .children()
+            .any(|child| ast::Attr::can_cast(child.kind()))
+        {
+            return false;
+        }
+        let Some(parent) = node.parent() else {
+            return false;
+        };
+        if let Some(branch) = ast::IfExpr::cast(parent.clone()) {
+            in_branch |= branch
+                .condition()
+                .is_none_or(|condition| *condition.syntax() != node);
+        } else if ast::MatchArm::can_cast(parent.kind()) {
+            in_branch = true;
+        } else if let Some(block) = ast::BlockExpr::cast(parent.clone()) {
+            if block.async_token().is_some()
+                || block.const_token().is_some()
+                || block.gen_token().is_some()
+                || block.try_block_modifier().is_some()
+                || block.label().is_some()
+                || block.syntax() != body.syntax()
+                    && nested_items_may_rebind(&block, function, call)
+            {
+                return false;
+            }
+        } else if !(ast::MacroExpr::can_cast(parent.kind())
+            || ast::ExprStmt::can_cast(parent.kind())
+            || ast::StmtList::can_cast(parent.kind())
+            || ast::ParenExpr::can_cast(parent.kind())
+            || ast::MatchArmList::can_cast(parent.kind())
+            || ast::MatchExpr::can_cast(parent.kind()))
+        {
+            return false;
+        }
+        node = parent;
+    }
+    let start = call.text_range().start();
+    if !in_branch || root_divergence_start(function, process_names).is_some_and(|at| at < start) {
+        return false;
+    }
+    let tokens: Vec<_> = body
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !token.kind().is_trivia() && token.text_range().start() < start)
+        .collect();
+    let leaves_the_test = tokens.iter().any(|token| {
+        matches!(
+            token.kind(),
+            SyntaxKind::RETURN_KW
+                | SyntaxKind::BREAK_KW
+                | SyntaxKind::CONTINUE_KW
+                | SyntaxKind::YIELD_KW
+                | SyntaxKind::QUESTION
+        ) && !token
+            .parent_ancestors()
+            .take_while(|up| up != function.syntax())
+            .any(|up| {
+                ast::ClosureExpr::can_cast(up.kind())
+                    || ast::Fn::can_cast(up.kind())
+                    || ast::BlockExpr::cast(up).is_some_and(|block| block.async_token().is_some())
+            })
+    });
+    if leaves_the_test {
+        return false;
+    }
+    let exiting = exiting_helpers_of(process_names.exiting_functions(), function.syntax());
+    !calls_exiting_helper(&tokens, &exiting)
+        && !body
+            .syntax()
+            .descendants()
+            .filter(|earlier| earlier.text_range().start() < start)
+            .any(|earlier| {
+                if let Some(path) = ast::PathExpr::cast(earlier.clone()) {
+                    let path: String = path
+                        .syntax()
+                        .text()
+                        .to_string()
+                        .split_whitespace()
+                        .collect();
+                    return process_names.diverges(path.strip_prefix("::").unwrap_or(&path));
+                }
+                ast::CallExpr::cast(earlier.clone())
+                    .is_some_and(|call| hands_exit_through_pointer(&call, function, &exiting))
+                    || ast::MethodCallExpr::cast(earlier)
+                        .is_some_and(|call| process_names.hands_exit_to_option(&call, &exiting))
+            })
 }
 
 /// The earliest return from this function or root statement that diverges.
@@ -7085,7 +7319,18 @@ struct StdProcessNames {
 /// test merely exercises (the owner, whose own error path may exit) is not a
 /// helper the test calls to stop, so only the scope of the test function
 /// itself, and the scopes inside it, are read from it (#19523).
-type ExitingFunctions = std::rc::Rc<std::collections::HashMap<SyntaxNode, BTreeSet<String>>>;
+type ExitingFunctions = std::rc::Rc<ExitingScopes>;
+
+/// The scopes of one parse tree behind [`ExitingFunctions`].
+#[derive(Default)]
+struct ExitingScopes {
+    declared: std::collections::HashMap<SyntaxNode, BTreeSet<String>>,
+    /// What [`helpers_seen_from`] found per module. The answer depends on the
+    /// module and `declared` alone, yet every assertion of every test in the
+    /// module asks for it, and finding it reads all the module's imports.
+    seen_from:
+        std::cell::RefCell<std::collections::HashMap<SyntaxNode, std::rc::Rc<BTreeSet<String>>>>,
+}
 
 /// The names `test` can call that reach a process exit: the helpers declared
 /// beside it in its own module or file, those declared inside its body, and
@@ -7094,15 +7339,42 @@ type ExitingFunctions = std::rc::Rc<std::collections::HashMap<SyntaxNode, BTreeS
 fn exiting_helpers_of(exiting: &ExitingFunctions, test: &SyntaxNode) -> BTreeSet<String> {
     let beside = test.parent();
     let mut names: BTreeSet<String> = exiting
+        .declared
         .iter()
         .filter(|(scope, _)| scope.ancestors().any(|node| node == *test))
         .flat_map(|(_, names)| names.iter().cloned())
         .collect();
     if let Some(module) = beside {
-        names.extend(scope_names(exiting, &module));
-        names.extend(imported_exiting_helpers(exiting, &module, 0));
+        names.extend(helpers_seen_from(exiting, &module).iter().cloned());
     }
     with_pointer_aliases(&mut names, test);
+    names
+}
+
+#[cfg(test)]
+thread_local! {
+    // Test witness: modules whose imports this thread read for exiting helpers.
+    static EXITING_IMPORT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The exiting helpers a function directly in `module` can name: those the
+/// module declares and those it imports. Read once per module.
+fn helpers_seen_from(
+    exiting: &ExitingFunctions,
+    module: &SyntaxNode,
+) -> std::rc::Rc<BTreeSet<String>> {
+    if let Some(known) = exiting.seen_from.borrow().get(module) {
+        return known.clone();
+    }
+    #[cfg(test)]
+    EXITING_IMPORT_READS.with(|count| count.set(count.get() + 1));
+    let mut names = scope_names(exiting, module);
+    names.extend(imported_exiting_helpers(exiting, module, 0));
+    let names = std::rc::Rc::new(names);
+    exiting
+        .seen_from
+        .borrow_mut()
+        .insert(module.clone(), names.clone());
     names
 }
 
@@ -7110,8 +7382,8 @@ fn exiting_helpers_of(exiting: &ExitingFunctions, test: &SyntaxNode) -> BTreeSet
 /// one of its modules or inherent `impl` blocks declares, by the path a call
 /// spells from `scope` (`m::f`, `H::f`, `m::n::f`).
 fn scope_names(exiting: &ExitingFunctions, scope: &SyntaxNode) -> BTreeSet<String> {
-    let mut names: BTreeSet<String> = exiting.get(scope).cloned().unwrap_or_default();
-    for (inner, declared) in exiting.iter() {
+    let mut names: BTreeSet<String> = exiting.declared.get(scope).cloned().unwrap_or_default();
+    for (inner, declared) in &exiting.declared {
         if let Some(path) = path_below(inner, scope) {
             names.extend(declared.iter().map(|name| format!("{path}::{name}")));
         }
@@ -7723,7 +7995,10 @@ impl StdProcessNames {
                 break;
             }
         }
-        std::rc::Rc::new(exiting)
+        std::rc::Rc::new(ExitingScopes {
+            declared: exiting,
+            seen_from: std::cell::RefCell::default(),
+        })
     }
 
     /// #19988: whether `function`'s body calls a process exit or one of
@@ -10223,17 +10498,18 @@ fn has_escape(
         empty,
         json_uses,
         &[],
-        QualifiedPaths {
+        EscapeAllowances {
             matches: qualified_matches,
             drop_ins: false,
+            skip_closure_exits: false,
         },
         OperandTry::MayLeave,
     )
 }
 
-/// Which qualified macro paths an escape scan reads as admitted.
+/// What an escape scan reads as admitted beyond its trusted macros.
 #[derive(Clone, Copy)]
-struct QualifiedPaths {
+struct EscapeAllowances {
     /// `std::matches!` / `core::matches!` inside a trusted macro's operands.
     matches: bool,
     /// A crate-qualified drop-in assertion (`pretty_assertions::assert_eq!`,
@@ -10242,6 +10518,9 @@ struct QualifiedPaths {
     /// file against the crate's manifests before any credit, as it does for
     /// `std::assert_eq!`.
     drop_ins: bool,
+    /// A closure's own `return` or `?` (#20164, see
+    /// [`branch_held_before_any_exit`]).
+    skip_closure_exits: bool,
 }
 
 /// How a `?` in a trusted macro's operands may leave the scanned body.
@@ -10283,10 +10562,10 @@ fn has_escape_among(
     empty: &BTreeMap<String, ast::MacroRules>,
     json_uses: &[ast::Use],
     plain_nested: &[&str],
-    qualified: QualifiedPaths,
+    allowed: EscapeAllowances,
     operand_try: OperandTry,
 ) -> Option<AssertionContextRefusal> {
-    let qualified_matches = qualified.matches;
+    let qualified_matches = allowed.matches;
     body.descendants().find_map(|node| {
         if let Some(call) = ast::MacroCall::cast(node.clone()) {
             // Discarded arguments are not executed. Cross-file/import/shadow
@@ -10301,7 +10580,7 @@ fn has_escape_among(
             let json_visible = literal_json_import_visible_among(json_uses, call.syntax());
             if (!is_trusted_macro(&path, trusted)
                 && !is_standard_qualified_macro(&path, &call, trusted)
-                && !(qualified.drop_ins && is_qualified_drop_in_macro(&path, &call, trusted)))
+                && !(allowed.drop_ins && is_qualified_drop_in_macro(&path, &call, trusted)))
                 || path == "json"
                     && (!json_visible
                         || !call
@@ -10331,15 +10610,15 @@ fn has_escape_among(
         // `loop` in `eager_path`: outside a loop that holds the assertion they
         // only leave a loop or labeled block the assertion is not inside.
         // Closure returns retain the existing conservative refusal, including
-        // returns in closures other than the selected one.
-        ((ast::ReturnExpr::can_cast(node.kind())
-            && node
-                .ancestors()
-                .any(|parent| ast::ClosureExpr::can_cast(parent.kind())))
-            || (ast::TryExpr::can_cast(node.kind())
-                && node
-                    .ancestors()
-                    .any(|parent| ast::ClosureExpr::can_cast(parent.kind())))
+        // returns in closures other than the selected one, except for the
+        // #20164 branch reading, which places them itself.
+        let in_closure = || {
+            node.ancestors()
+                .any(|parent| ast::ClosureExpr::can_cast(parent.kind()))
+        };
+        (!allowed.skip_closure_exits
+            && (ast::ReturnExpr::can_cast(node.kind()) || ast::TryExpr::can_cast(node.kind()))
+            && in_closure()
             || ast::YieldExpr::can_cast(node.kind()))
         .then_some(AssertionContextRefusal::ClosureExit)
     })
@@ -10786,7 +11065,10 @@ fn eager_path(
         if let Some(closure) = ast::ClosureExpr::cast(parent.clone()) {
             // `thread::scope` calls its closure once on this thread and
             // re-raises its panic, so it adds no closure of its own to count.
-            if let Some(call) = scope_invocation(&closure, function) {
+            // So does a function of this file that only runs its closure (#9080).
+            if let Some(call) = scope_invocation(&closure, function)
+                .or_else(|| local_runner::local_runner_invocation(&closure, function))
+            {
                 return eager_path(
                     call.syntax().clone(),
                     function,
@@ -12168,6 +12450,9 @@ fn table_column_with(
         return None;
     }
     let range = body.syntax().text_range();
+    if reads_only_block_imports(&function, name, pattern.syntax(), range) {
+        return None;
+    }
     let body_range = usize::from(range.start())..usize::from(range.end());
     if let RowTable::Called(closure) = &table {
         let column = column_of_call_rows(closure, &function, pattern.syntax())?;
@@ -12211,6 +12496,54 @@ fn table_column_with(
         body: body_range,
         guarded: guard.is_some(),
     })
+}
+
+/// #20274: whether the test reads `name` only as something a block imports:
+/// every use of it besides the row `pattern` lies outside the row body
+/// `body`, inside a block holding an explicit `use` that binds it
+/// (`{ use k::x; assert_eq!(cut(x), 3); } for x in [0, 1] {}`). The rows
+/// then supply none of those reads. A glob, a conditional import, a macro
+/// handed the name (it may bind it) or any other read answers no.
+fn reads_only_block_imports(
+    function: &ast::Fn,
+    name: &str,
+    pattern: &SyntaxNode,
+    body: ra_ap_syntax::TextRange,
+) -> bool {
+    let name = name.trim_start_matches("r#");
+    if function
+        .syntax()
+        .descendants()
+        .filter_map(ast::MacroCall::cast)
+        .any(|call| macro_takes_binding(&call, name))
+    {
+        return false;
+    }
+    let imported = |token: &SyntaxToken| {
+        token.parent_ancestors().any(|node| {
+            ast::StmtList::can_cast(node.kind())
+                && node.children().filter_map(ast::Use::cast).any(|item| {
+                    !use_may_be_compiled_out(&item)
+                        && item
+                            .use_tree()
+                            .is_some_and(|tree| use_tree_binds_name(&tree, name))
+                })
+        })
+    };
+    let mut reads = function
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| token.text().trim_start_matches("r#") == name)
+        .filter(|token| !pattern.text_range().contains_range(token.text_range()))
+        .filter(|token| {
+            !token
+                .parent_ancestors()
+                .any(|node| ast::Use::can_cast(node.kind()))
+        })
+        .peekable();
+    reads.peek().is_some()
+        && reads.all(|token| !body.contains_range(token.text_range()) && imported(&token))
 }
 
 /// The literal cells the call statements of a [`closure_call_rows`] closure
@@ -12967,14 +13300,15 @@ fn scope_invocation(closure: &ast::ClosureExpr, function: &ast::Fn) -> Option<as
 
 /// Where a spawned thread's panic reaches the test thread, for a plain
 /// closure that is the only argument of a spawn:
-/// - `std::thread::spawn(..).join().unwrap()` (or `.expect(..)`);
+/// - `std::thread::spawn(..).join().unwrap()` (or `.expect(..)`), also when
+///   one `let` binds the handle first ([`bound_handle_use`]);
 /// - `s.spawn(..)` as a statement directly in the closure of a
 ///   `std::thread::scope(|s| ..)`, which re-raises an unjoined thread's
 ///   panic, or with the same `.join().unwrap()` chain.
 ///
 /// Returns the expression from which the test thread continues. A detached
-/// thread, a handle kept in a binding, and `.join()` whose result is dropped
-/// or matched lose the panic and stay refused.
+/// thread, a handle nothing joins, and `.join()` whose result is dropped or
+/// matched lose the panic and stay refused.
 fn spawned_thread_reaching_test(
     closure: &ast::ClosureExpr,
     function: &ast::Fn,
@@ -12995,7 +13329,8 @@ fn spawned_thread_reaching_test(
         if std_thread_item(&path, function).as_deref() != Some("spawn") {
             return None;
         }
-        return joined_and_unwrapped(call.syntax());
+        return joined_and_unwrapped(call.syntax())
+            .or_else(|| joined_and_unwrapped(&bound_handle_use(call.syntax(), function)?));
     }
     let spawn = ast::MethodCallExpr::cast(owner)?;
     if spawn.name_ref()?.text() != "spawn" || spawn.generic_arg_list().is_some() {
@@ -13047,14 +13382,15 @@ fn spawned_thread_reaching_test(
 
 /// Where a spawned task's panic reaches the test task, for an `async` block
 /// that is the only argument of `tokio::spawn(..)` chained directly into
-/// `.await.unwrap()` or `.await.expect(..)` (RIPR-SPEC-0197): the awaited
+/// `.await.unwrap()` or `.await.expect(..)`, or whose handle one `let` binds
+/// and a later statement joins that way (RIPR-SPEC-0197): the awaited
 /// `JoinHandle` yields the task's panic as a `JoinError`, which `unwrap`
 /// re-raises. The test must be a `#[tokio::test]` that
 /// [`tokio_test_runs_body`] admits, and nothing in the file may be named
 /// `tokio` or `spawn`, so the path names the real crate's function.
 ///
 /// Returns the expression from which the test task continues. A detached
-/// task, a handle kept in a binding, and an `.await` whose result is dropped,
+/// task, a handle nothing awaits, and an `.await` whose result is dropped,
 /// matched or converted lose the panic and stay refused.
 fn spawned_task_reaching_test(block: &ast::BlockExpr, function: &ast::Fn) -> Option<SyntaxNode> {
     if block.const_token().is_some()
@@ -13100,8 +13436,15 @@ fn spawned_task_reaching_test(block: &ast::BlockExpr, function: &ast::Fn) -> Opt
     if !file_keeps_crate_path(&file, "tokio", Some("spawn")) {
         return None;
     }
-    let awaited = call.syntax().parent().and_then(ast::AwaitExpr::cast)?;
-    if awaited.expr()?.syntax() != call.syntax() {
+    awaited_and_unwrapped(call.syntax())
+        .or_else(|| awaited_and_unwrapped(&bound_handle_use(call.syntax(), function)?))
+}
+
+/// `<handle>.await.unwrap()` or `<handle>.await.expect("..")`: the outer call,
+/// which panics on the test task when the spawned task panicked.
+fn awaited_and_unwrapped(handle: &SyntaxNode) -> Option<SyntaxNode> {
+    let awaited = handle.parent().and_then(ast::AwaitExpr::cast)?;
+    if awaited.expr()?.syntax() != handle {
         return None;
     }
     let parent = awaited.syntax().parent()?;
@@ -13121,6 +13464,52 @@ fn spawned_task_reaching_test(block: &ast::BlockExpr, function: &ast::Fn) -> Opt
         && ((name.text() == "unwrap" && arguments == 0)
             || (name.text() == "expect" && arguments == 1)))
         .then(|| outer.syntax().clone())
+}
+
+/// The one use of the handle that `let NAME = <spawned>;` binds, when nothing
+/// else in the test names it: `h` in a later `h.join().unwrap();`. The caller
+/// asks what that use does and whether it always runs. A second mention
+/// (`h.abort()`, a shadowing `let`, a macro argument) may lose the panic.
+fn bound_handle_use(spawned: &SyntaxNode, function: &ast::Fn) -> Option<SyntaxNode> {
+    let binding = ast::LetStmt::cast(spawned.parent()?)?;
+    let ast::Pat::IdentPat(pattern) = binding.pat()? else {
+        return None;
+    };
+    if binding.attrs().next().is_some()
+        || binding.let_else().is_some()
+        || pattern.ref_token().is_some()
+        || pattern.mut_token().is_some()
+        || pattern.pat().is_some()
+    {
+        return None;
+    }
+    let bound = pattern.name()?;
+    let name = unraw(bound.text()).to_string();
+    // `task` in `tokio::task::yield_now()` names a module, never the local.
+    let in_longer_path = |token: &ra_ap_syntax::SyntaxToken| {
+        token
+            .parent_ancestors()
+            .skip_while(|node| !ast::Path::can_cast(node.kind()))
+            .map_while(ast::Path::cast)
+            .any(|path| path.qualifier().is_some())
+    };
+    let mut uses = function
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| {
+            token.kind() == SyntaxKind::IDENT
+                && unraw(token.text()) == name
+                && token.parent().as_ref() != Some(bound.syntax())
+                && !in_longer_path(token)
+        });
+    let (Some(token), None) = (uses.next(), uses.next()) else {
+        return None;
+    };
+    let handle = token.parent_ancestors().find_map(ast::PathExpr::cast)?;
+    (unraw(&handle.syntax().text().to_string()) == name
+        && handle.syntax().text_range().start() >= binding.syntax().text_range().end())
+    .then(|| handle.syntax().clone())
 }
 
 /// Whether `block` itself owns a `return` or `?`, including inside macro
@@ -13442,6 +13831,9 @@ mod skipping_table_tests;
 
 #[cfg(test)]
 mod process_names_scan_tests;
+
+#[cfg(test)]
+mod exiting_import_reads_tests;
 
 #[cfg(test)]
 mod default_feature_gate_tests;

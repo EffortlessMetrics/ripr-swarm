@@ -110,7 +110,7 @@ pub(super) fn test_finding(id: &str) -> Finding {
     }
 }
 
-fn test_output(findings: Vec<Finding>) -> CheckOutput {
+pub(super) fn test_output(findings: Vec<Finding>) -> CheckOutput {
     CheckOutput {
         value_origins: Default::default(),
         harness_projections: Vec::new(),
@@ -183,6 +183,76 @@ fn limited_journey_hidden_rows_name_kind_and_reason() {
     );
 }
 
+/// #20283: the stub block names the inputs the stub already holds, under
+/// the stub command's own label, above the command; a stub that derived no
+/// input prints the command alone.
+#[test]
+fn stub_block_names_the_inputs_the_stub_already_holds() {
+    use crate::app::test_stub::{StubPreview, StubRoute, StubRouteDecision};
+    let mut top = test_finding("finding:top-stub");
+    top.class = ExposureClass::WeaklyExposed;
+    top.probe.family = ProbeFamily::Predicate;
+    top.probe.location.line = 42;
+    top.recommended_next_step = Some("inspect the boundary".to_string());
+    assert!(offers_test_stub(&top), "eligible selected subject");
+    let output = test_output(vec![top.clone()]);
+    let triage = HumanTriage {
+        state: HumanTriageState::TopGap,
+        selected: Some(&top),
+        omitted: Vec::new(),
+    };
+    let render = |derived_inputs: Vec<String>| {
+        let navigation =
+            crate::app::FindingNavigation::legacy().with_stub_routes(vec![StubRoute {
+                finding_id: top.id.clone(),
+                decision: StubRouteDecision::Stub {
+                    file: "src/lib.rs".to_string(),
+                    line: 42,
+                    kind: "predicate",
+                    preview: StubPreview { derived_inputs },
+                },
+            }]);
+        let drill_in = FindingDrillIn::Commands(navigation);
+        let mut text = String::new();
+        render_human_triage(
+            &mut text,
+            &triage,
+            &output,
+            &RiprConfig::default(),
+            Some(&drill_in),
+            CheckDiffProvenance::CommittedHistory,
+        );
+        text
+    };
+    let named = render(vec![
+        "amount = 100".to_string(),
+        "label = \"a\u{202e}b\nc\"".to_string(),
+    ]);
+    let block = named
+        .split_once("Write a test for it:\n")
+        .map(|(_, block)| block)
+        .unwrap_or_default();
+    let mut lines = block.lines();
+    assert_eq!(
+        lines.next(),
+        Some("  Inputs from the changed code: amount = 100, label = \"a\\u{202e}b\\u{0a}c\""),
+        "{named}"
+    );
+    assert!(
+        lines
+            .next()
+            .is_some_and(|line| line.starts_with("  ripr agent stub ")
+                && line.contains("--at src/lib.rs:42 --kind predicate")),
+        "{named}"
+    );
+    let bare = render(Vec::new());
+    assert!(
+        bare.contains("Write a test for it:\n  ripr agent stub "),
+        "{bare}"
+    );
+    assert!(!bare.contains("Inputs from the changed code"), "{bare}");
+}
+
 #[test]
 fn limited_journey_hidden_unique_route_is_not_rendered() {
     use crate::app::test_stub::{StubRoute, StubRouteDecision};
@@ -221,6 +291,7 @@ fn limited_journey_hidden_unique_route_is_not_rendered() {
         file: "src/lib.rs".to_string(),
         line: 42,
         kind: "predicate",
+        preview: crate::app::test_stub::StubPreview::default(),
     });
     let hidden_block = unique
         .split_once("Hidden:")
@@ -447,6 +518,40 @@ fn hand_written_predicate_step_matches_the_predicate_shape() {
             "{expression}: {step}"
         );
     }
+}
+
+/// #20899: an FFI or binding finding tells the reader to check the other
+/// language's tests, so no Rust stub is offered beside it, in text or JSON.
+#[test]
+fn a_cross_language_limited_finding_offers_no_rust_stub() {
+    let mut finding = super::super::tests::sample_finding();
+    finding.class = ExposureClass::NoStaticPath;
+    finding.probe.family = ProbeFamily::Predicate;
+    assert!(
+        offers_test_stub(&finding),
+        "control: a plain gap offers one"
+    );
+    let navigation = crate::app::FindingNavigation::legacy().with_stub_routes(vec![
+        crate::app::test_stub::StubRoute {
+            finding_id: finding.id.clone(),
+            decision: crate::app::test_stub::StubRouteDecision::Stub {
+                file: "src/lib.rs".to_string(),
+                line: 3,
+                kind: "predicate",
+                preview: crate::app::test_stub::StubPreview::default(),
+            },
+        },
+    ]);
+    let stub_command = |finding: &Finding| {
+        finding_routes_json(&navigation, finding)
+            .get("stub_command")
+            .is_some()
+    };
+    assert!(stub_command(&finding));
+
+    finding.static_limit_kind = Some(StaticLimitKind::CrossLanguageOracleVisibilityUnresolved);
+    assert!(!offers_test_stub(&finding));
+    assert!(!stub_command(&finding));
 }
 
 /// #10710 review: render the selected finding with a stub decision and a
@@ -2009,6 +2114,55 @@ fn start_here_orders_static_limited_findings_by_evidence_not_class() {
     assert_eq!(
         triage.selected.map(|finding| finding.id.as_str()),
         Some("finding:no-path")
+    );
+}
+
+/// #21212: a change ripr could not classify carries a gap
+/// identity, a weak finding behind a named limit does not. The weak finding
+/// still leads, because it names a possible gap.
+#[test]
+fn start_here_prefers_a_limited_weak_finding_over_an_unclassified_change() {
+    let mut unclassified = finding_at(
+        "finding:unclassified-let",
+        "src/a_prefix.rs",
+        ExposureClass::StaticUnknown,
+    );
+    unclassified.confidence = 0.30;
+    unclassified.canonical_gap = Some(FindingCanonicalGap {
+        id: "gap:rust:src/a_prefix.rs:prefix_matches:static_unknown".to_string(),
+        language: "rust".to_string(),
+        file: "src/a_prefix.rs".to_string(),
+        owner: "prefix_matches".to_string(),
+        behavior_kind: "static_unknown".to_string(),
+        probe_kind: "static_unknown".to_string(),
+        normalized_discriminator: "let_mut_path".to_string(),
+    });
+    let mut weak = finding_at(
+        "finding:limited-weak",
+        "src/z_prefix.rs",
+        ExposureClass::WeaklyExposed,
+    );
+    weak.confidence = 0.66;
+    weak.static_limit_kind = Some(StaticLimitKind::RustTransitiveReachUnresolved);
+
+    let output = test_output(vec![unclassified.clone(), weak.clone()]);
+    let triage = select_human_triage(&output, &RiprConfig::default());
+    assert_eq!(
+        triage.selected.map(|finding| finding.id.as_str()),
+        Some("finding:limited-weak")
+    );
+
+    // Control: `no_static_path` names no gap either, so between it and the
+    // unknown the evidence keys still decide.
+    let mut no_path = weak;
+    no_path.id = "finding:no-path".to_string();
+    no_path.class = ExposureClass::NoStaticPath;
+    no_path.static_limit_kind = None;
+    let output = test_output(vec![no_path, unclassified]);
+    let triage = select_human_triage(&output, &RiprConfig::default());
+    assert_eq!(
+        triage.selected.map(|finding| finding.id.as_str()),
+        Some("finding:unclassified-let")
     );
 }
 

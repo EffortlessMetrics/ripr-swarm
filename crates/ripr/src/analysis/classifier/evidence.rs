@@ -70,6 +70,9 @@ pub(in crate::analysis) struct ClassifiedProbeEvidence {
     pub(in crate::analysis) propagate: StageEvidence,
     /// The credited fixture-specific pin has read its actual receiver data.
     pub(in crate::analysis) literal_fixture_receiver_pinned: bool,
+    /// An owner-return pin matched an assertion on the owner's own call
+    /// (`RevealOutcome::owner_pin_credited`).
+    pub(in crate::analysis) owner_pin_credited: bool,
     pub(in crate::analysis) observe: StageEvidence,
     pub(in crate::analysis) discriminate: StageEvidence,
     /// Reach is `No` for a resolved owner that nothing in the workspace
@@ -814,6 +817,7 @@ impl ClassifiedProbeEvidence {
             .filter(|_| context.probe.family == ProbeFamily::ReturnValue)
             .map(|owner| {
                 crate::analysis::test_grip_evidence::FoldHelpers::for_owner(owner, context.index)
+                    .with_sole_change(context.owner_sole_change.is_some())
             });
         // #17347: an owner that casts its enum receiver is folded at each
         // asserted variant's declared discriminant.
@@ -890,6 +894,17 @@ impl ClassifiedProbeEvidence {
                 StageState::Yes,
                 Confidence::Medium,
                 "A related assertion uses a byte string that makes the comparison return a different result",
+            )
+        } else {
+            infect
+        };
+        // #5305: the return an inserted guard holds is `exposed`, so a test
+        // tied to its value ran it, and its input made the guard true.
+        let infect = if context.guarded_return_exposed && infect.state == StageState::Unknown {
+            StageEvidence::new(
+                StageState::Yes,
+                Confidence::Medium,
+                "A related test asserts the error this added guard returns, so its input makes the guard true",
             )
         } else {
             infect
@@ -1278,8 +1293,11 @@ impl ClassifiedProbeEvidence {
         // of the owner than the tail line; an old owner that held more (a
         // deleted early return) may have returned the same value.
         let bare_tail_unpaired = context.bare_name_tail_unpaired;
-        let propagation_witness =
-            propagation_witness.filter(|_| !context.owner_may_be_swapped && !bare_tail_unpaired);
+        // #20644: the same holds for a whole-body tail of any shape.
+        let whole_tail_unpaired = context.whole_body_tail_unpaired;
+        let propagation_witness = propagation_witness.filter(|_| {
+            !context.owner_may_be_swapped && !bare_tail_unpaired && !whole_tail_unpaired
+        });
         let valid_witness = propagation_witness
             .as_ref()
             .and_then(|diagnostic| match diagnostic {
@@ -1426,6 +1444,19 @@ impl ClassifiedProbeEvidence {
                     ),
                 )
             }
+            Some(owner)
+                if whole_tail_unpaired
+                    && matches!(propagate.state, StageState::Yes | StageState::Weak) =>
+            {
+                StageEvidence::new(
+                    StageState::Unknown,
+                    Confidence::Low,
+                    format!(
+                        "Propagation unknown: the diff removes more of `{}` than its returned tail, so the old owner's return is not established (whole_body_tail_unpaired)",
+                        owner.name
+                    ),
+                )
+            }
             _ => propagate,
         };
         // Both defeats below depend only on the test's file (and the probe's
@@ -1448,6 +1479,18 @@ impl ClassifiedProbeEvidence {
         let sibling_exclusion_admitted = |test: &TestSummary, assertion: &OracleFact| {
             pin_syntax.admits_assertion_context(test, assertion, context.index)
         };
+        let resolved_owner = context.owner_fn.or_else(|| {
+            super::owner::resolve_owner_function_by_enclosing_line(context.probe, context.index)
+        });
+        let tuple_rule6_withhold_pin = resolved_owner.and_then(|owner| {
+            OwnerReturnPin::establish_tuple_rule6_token_withhold(
+                context.probe,
+                owner,
+                context.index,
+                context.owner_file_changed_lines.as_deref(),
+                context.owner_old_body.as_deref(),
+            )
+        });
         let owner_return_pin = context
             .owner_fn
             .and_then(|owner| {
@@ -1663,6 +1706,7 @@ impl ClassifiedProbeEvidence {
         // consumed-result and empty-start rules cover that. A
         // parameter the owner rebinds in its body (`let sku = "LAST"`) may
         // not be what a later use of its name holds, so it keys nothing.
+        let free_fn_owner = std::cell::OnceCell::<bool>::new();
         let constructor_memo: RefCell<BTreeMap<(String, String, String), bool>> =
             RefCell::new(BTreeMap::new());
         let owner_argument_names: Vec<String> = context
@@ -2226,6 +2270,19 @@ impl ClassifiedProbeEvidence {
             owner_pin_admits(test, assertion)
                 || range_input_may_pin(test, assertion) && inline_arm_reached_pin(test, assertion)
         };
+        let agreeing_tuple_token_withhold = |test: &TestSummary, assertion: &OracleFact| {
+            [owner_return_pin.as_ref(), tuple_rule6_withhold_pin.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(|pin| {
+                    pin.agreeing_tuple_rule6_withholds_token(
+                        test,
+                        assertion,
+                        context.index,
+                        pin_syntax,
+                    )
+                })
+        };
         // #18663: only a workspace the index read completely, and an owner
         // whose sole change is a plain `return Err(..)` line, can name the
         // guard whose entry makes a pin of the removed variant observe it.
@@ -2292,6 +2349,7 @@ impl ClassifiedProbeEvidence {
                     owner.impl_context == crate::analysis::facts::FunctionImplContext::Free
                 }),
                 owner_return_pin: &owner_return_pin_admits,
+                agreeing_tuple_token_withhold: &agreeing_tuple_token_withhold,
                 tolerance_pins: &tolerance_pins,
                 fixture_receiver_pin: &fixture_receiver_pin_admits,
                 owner_return_pin_required: map_callback_pin_required || early_err_pin_required,
@@ -2656,10 +2714,18 @@ impl ClassifiedProbeEvidence {
                         None => (None, None, name),
                     };
                     let module_suffix = module.map(|path| format!("::{path}::{name}"));
+                    let functions = context.index.functions();
+                    // Asked for every name a test calls, so the functions of
+                    // that name come from the shared lookup, not a scan.
                     context
                         .index
-                        .functions()
+                        .call_identity_memos
+                        .function_positions_named(
+                            context.index,
+                            name.strip_prefix("r#").unwrap_or(name),
+                        )
                         .iter()
+                        .filter_map(|&position| functions.get(position))
                         .filter(|function| function.name == name)
                         .filter(|function| {
                             impl_type.is_none_or(|ty| {
@@ -2718,12 +2784,16 @@ impl ClassifiedProbeEvidence {
                     let Some(owner_id) = context.probe.owner.as_ref() else {
                         return false;
                     };
-                    let free_fn_owner = context.index.functions().iter().any(|function| {
-                        function.id == *owner_id
-                            && function.impl_context
-                                == crate::analysis::facts::FunctionImplContext::Free
+                    // Asked for every related assertion with one answer per
+                    // probe, so the index is searched once.
+                    let is_free_fn = free_fn_owner.get_or_init(|| {
+                        context.index.functions().iter().any(|function| {
+                            function.id == *owner_id
+                                && function.impl_context
+                                    == crate::analysis::facts::FunctionImplContext::Free
+                        })
                     });
-                    if !free_fn_owner {
+                    if !is_free_fn {
                         return false;
                     }
                     let Some(owner) = owner_id
@@ -2962,6 +3032,9 @@ impl ClassifiedProbeEvidence {
             && discriminate.state == StageState::Yes
             && !guard_side_flip_paired
             && !byte_peek_asserted
+            // #5305: the test that pins the guard's own return is the pair:
+            // its input makes the guard true and its assertion reads the result.
+            && !context.guarded_return_exposed
             && !gathered
                 .literal_length_boundary
                 .as_ref()
@@ -3320,18 +3393,7 @@ impl ClassifiedProbeEvidence {
         // source naming them (`main`, build scripts, binary targets) and for
         // owners the stricter unreferenced check does not admit.
         let entry_point = context.unmounted_build_script
-            || context
-                .probe
-                .location
-                .file
-                .file_name()
-                .is_some_and(|name| name == "build.rs")
-            || context
-                .probe
-                .location
-                .file
-                .components()
-                .any(|part| part.as_os_str() == "bin");
+            || crate::analysis::classify::file_is_a_program_entry(&context.probe.location.file);
         // The claim is workspace-wide, so it needs an index that spans the
         // workspace: a mode that indexed only changed files may have left the
         // caller out.
@@ -3346,6 +3408,18 @@ impl ClassifiedProbeEvidence {
                 reach.state,
                 reach.confidence,
                 format!("{} {UNREFERENCED_IN_WORKSPACE}", reach.summary),
+            )
+        } else if reach_ruled_out
+            && context.workspace_complete
+            && !entry_point
+            && let Some(chain) = context
+                .owner_fn
+                .and_then(|owner| context.uncalled_callers(owner))
+        {
+            StageEvidence::new(
+                reach.state,
+                reach.confidence,
+                format!("{}. {}", reach.summary, chain.sentence()),
             )
         } else {
             reach
@@ -3886,6 +3960,7 @@ impl ClassifiedProbeEvidence {
             infect,
             propagate,
             literal_fixture_receiver_pinned,
+            owner_pin_credited: reveal.owner_pin_credited,
             observe,
             discriminate,
             reach_ruled_out,

@@ -1958,6 +1958,26 @@ fn command_payload_accepts_the_producers_anchored_verify_redirect() -> Result<()
     Ok(())
 }
 
+/// A pasted command carries its control and invisible characters into the
+/// terminal, quoted or not.
+#[test]
+fn command_payload_refuses_control_and_invisible_characters() {
+    let workspace = root();
+    for character in [
+        '\u{1b}', '\u{7}', '\u{7f}', '\u{9b}', '\u{202e}', '\u{200b}',
+    ] {
+        for command in [
+            format!("ripr agent verify --root . --gap-id 'gap{character}a' --json"),
+            format!("ripr agent verify --root . --json {character}"),
+        ] {
+            assert!(
+                !command_payload_is_safe(&workspace, &command),
+                "accepted {command:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn command_payload_accepts_python_test_verify_commands() {
     let workspace = root();

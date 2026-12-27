@@ -112,13 +112,14 @@ mod workspace;
 
 pub(crate) use diff::root_is_outside_git;
 pub(crate) use diff::{
-    is_ripr_artifact_path_under, parse_unified_diff_bounded_with_metadata_core,
+    ParsedDiff, is_ripr_artifact_path_under, parse_unified_diff_bounded_with_metadata_core,
     parse_unified_diff_with_metadata,
 };
 pub(crate) use diff_scope_filter::DiffIntake;
 pub use diff_scope_filter::DiffScopeFilter;
 
 pub(crate) use diff::LoadedDiff;
+pub(crate) use diff::WORKING_TREE_PROBE_DEADLINE;
 #[cfg(test)]
 pub(crate) use diff::bare_repository_message;
 /// Shared pinned PR-evidence diff assembly (#3930, #4004): the one named
@@ -1168,6 +1169,17 @@ impl PreviewLanguageAdvisory {
         self.enabled && self.file_count > 0 && self.non_success_run(language_runs).is_none()
     }
 
+    /// The `why` line machine reports carry for this advisory, analyzed or not:
+    /// one owner for the check JSON and the MCP answers (#20438).
+    pub(crate) fn report_why(&self, language_runs: &[LanguageRun]) -> String {
+        if self.analyzed(language_runs) {
+            "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+                .to_string()
+        } else {
+            self.unaudited_why(language_runs)
+        }
+    }
+
     /// Recovery text for a not-enabled advisory whose adapter is not compiled
     /// into this ripr binary, or `None` when the adapter is compiled in (the
     /// `ripr.toml` enablement hint then applies). Text is owned by
@@ -1420,6 +1432,8 @@ pub(crate) struct ChangedLineOwner {
     pub(crate) file: PathBuf,
     pub(crate) line: usize,
     pub(crate) owner: String,
+    /// First and last line of the owner function's span.
+    pub(crate) owner_lines: (usize, usize),
 }
 
 pub(crate) fn owner_symbols_for_lines(
@@ -1467,6 +1481,7 @@ pub(crate) fn changed_line_ownership_for_lines(
                 file: file.clone(),
                 line: *line,
                 owner: function.id.to_string(),
+                owner_lines: (function.start_line, function.end_line),
             })
         })
         .collect::<Vec<_>>();
@@ -1478,6 +1493,7 @@ pub(crate) fn changed_line_ownership_for_lines(
                     file: file.clone(),
                     line: *line,
                     owner: function.id.to_string(),
+                    owner_lines: (function.start_line, function.end_line),
                 }
             })
         })

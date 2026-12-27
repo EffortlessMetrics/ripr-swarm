@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_class_field_initializer.rs|Command::new|1|typescript-preview|#20705: integration test runs the worktree-built ripr binary against isolated temporary TypeScript fixtures with edited class fields; no shell, network, or user-repository mutation.

@@ -71,7 +71,7 @@ recorded_seconds = 240.614
 
 # Spawns the real MCP server over stdio in three text modes and walks both gap-pagination axes page by page.
 [[baseline]]
-test = "ripr::mcp_stdio independent_gap_pages_walk_both_axes_over_stdio"
+test = "ripr::suite_m mcp_stdio::independent_gap_pages_walk_both_axes_over_stdio"
 recorded_seconds = 239.844
 
 # Builds the candidate ripr binary with cargo to render calibrate cargo-mutants help against the targeted-test workflow guide.

@@ -342,6 +342,31 @@ fn discover_config_entry(root: &Path) -> Option<(PathBuf, bool)> {
     None
 }
 
+/// The directories above `root` whose `ripr.toml` discovery reads or, had the
+/// file been there, would read for `root`: nearest first, through the selected
+/// one or the repository boundary. Empty when `root` has its own file.
+pub(crate) fn enclosing_config_directories(root: &Path) -> Vec<PathBuf> {
+    if config_present_at_root(root) {
+        return Vec::new();
+    }
+    let Ok(search_root) = std::fs::canonicalize(root) else {
+        return Vec::new();
+    };
+    let mut directories = Vec::new();
+    for directory in search_root.ancestors() {
+        if directory != search_root {
+            directories.push(directory.to_path_buf());
+            if config_present_at_root(directory) {
+                break;
+            }
+        }
+        if is_repository_boundary(directory) || is_unit_test_temp_root(directory) {
+            break;
+        }
+    }
+    directories
+}
+
 /// Unit tests stage their roots under the process temp dir, which
 /// `.cargo/config.toml` places inside the checkout. The checkout's own
 /// `ripr.toml` is this repository's policy, not a fixture's, so in unit tests
@@ -434,6 +459,51 @@ fn is_repository_boundary(directory: &Path) -> bool {
 /// a registered spelling supplied the canonical `languages.enabled` value.
 pub(crate) fn languages_enabled_is_explicit(config: &RiprConfig) -> bool {
     config.languages_enabled_explicit
+}
+
+/// Advisory for a `ripr.toml` whose `[languages] enabled` list is empty, which
+/// parses but turns every adapter off (#17363). The suggested list names the
+/// languages detected at `root`, or `rust` when none is detected. A list
+/// emptied only because this binary omits an adapter it names is not empty in
+/// the file, so it gets no advisory.
+pub(crate) fn empty_enabled_languages_advisory(config: &RiprConfig, root: &Path) -> Option<String> {
+    let languages = config.languages();
+    if !languages.enabled.is_empty() || !languages.uncompiled_configured.is_empty() {
+        return None;
+    }
+    let detected = language_detection::detect_languages_with_outcome(root).languages;
+    let mut suggested: Vec<LanguageId> = Vec::new();
+    // Never suggest an entry this binary would refuse.
+    let rust_found =
+        detected.contains(&LanguageId::Rust) || crate::domain::enablement_tip_keeps_rust(root);
+    if rust_found && LanguageId::Rust.is_available() {
+        suggested.push(LanguageId::Rust);
+    }
+    for language in detected {
+        // The `typescript` entry analyzes detected JavaScript; Perl is never
+        // suggested, matching the doctor enablement tip.
+        let entry = match language {
+            LanguageId::JavaScript => LanguageId::TypeScript,
+            other => other,
+        };
+        if entry.is_available() && entry != LanguageId::Perl && !suggested.contains(&entry) {
+            suggested.push(entry);
+        }
+    }
+    if suggested.is_empty() && LanguageId::Rust.is_available() {
+        suggested.push(LanguageId::Rust);
+    }
+    if suggested.is_empty() {
+        return Some(
+            "`[languages] enabled` is empty in ripr.toml, so `ripr check` analyzes no file; list the languages to analyze or remove the `enabled` line to get the built-in detection"
+                .to_string(),
+        );
+    }
+    let names: Vec<&str> = suggested.iter().map(LanguageId::as_str).collect();
+    let example = crate::domain::format_languages_enabled_toml(&names);
+    Some(format!(
+        "`[languages] enabled` is empty in ripr.toml, so `ripr check` analyzes no file; list the languages to analyze (for example `{example}`) or remove the `enabled` line to get the built-in detection"
+    ))
 }
 
 /// For a missing `languages.enabled`, select an edit TOML accepts in the
@@ -1024,17 +1094,28 @@ pub(crate) fn check_artifact_config_identity_hash(config: &RiprConfig) -> String
 }
 
 /// The config identity published in the diff-check outcome identity block
-/// (#5988): the fingerprint of the exact `ripr.toml` text loaded for the run,
-/// so any change to the loaded config — finding-affecting allowlist fields,
-/// but also the mode / unchanged-test / enabled-language settings the
-/// check-artifact identity records in separate fields — moves the identity
-/// block agents compare (#6777 review: the finding-affecting allowlist alone
-/// let finding-changing settings share one block). `Some` exactly when a
+/// (#5988): the fingerprint of the `ripr.toml` text loaded for the run, read
+/// with LF line endings ([`config_text_identity`]), so any change to the
+/// loaded config — finding-affecting allowlist fields, but also the mode /
+/// unchanged-test / enabled-language settings the check-artifact identity
+/// records in separate fields — moves the identity block agents compare
+/// (#6777 review: the finding-affecting allowlist alone let
+/// finding-changing settings share one block). `Some` exactly when a
 /// `ripr.toml` was actually loaded ([`RiprConfig::source_text`] is present);
 /// a defaults-only run — no config file, or a bound Git-candidate subject
 /// that must ignore the worktree config — keeps `null`.
 pub(crate) fn loaded_config_identity(config: &RiprConfig) -> Option<String> {
-    config.source_text().map(config_fingerprint)
+    config.source_text().map(config_text_identity)
+}
+
+/// The fingerprint of a `ripr.toml` text with each CRLF read as LF. Git
+/// checks one committed config out with either line ending
+/// (`core.autocrlf`), and both parse to the same settings, so a Windows
+/// checkout and a Linux run of that config share an identity.
+pub(crate) fn config_text_identity(source_text: &str) -> String {
+    config_fingerprint(&crate::analysis::source_text::lf_cow(
+        std::borrow::Cow::Borrowed(source_text),
+    ))
 }
 
 /// The exact `ripr.toml` fields the repo-exposure producer (the seam

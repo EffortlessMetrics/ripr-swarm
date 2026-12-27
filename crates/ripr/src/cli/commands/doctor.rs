@@ -331,14 +331,10 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
     // The shared styling policy (ADR 0029), env-driven on this surface:
     // doctor's status glyphs are ripr-owned line starts.
     let screen = {
-        use std::io::IsTerminal as _;
         let choice = std::env::var("RIPR_COLOR")
             .map(|value| crate::output::style::ColorChoice::parse(&value))
             .unwrap_or_default();
-        let enabled = choice.enabled(
-            std::io::stdout().is_terminal(),
-            std::env::var_os("NO_COLOR").is_some(),
-        );
+        let enabled = choice.enabled_for_stdout();
         crate::output::style::style_human_report(&screen, enabled)
     };
     println!("{screen}");
@@ -509,7 +505,11 @@ impl DoctorEnvironment {
         Self {
             facts: output::doctor::DoctorEnvironmentFacts {
                 detected_languages: detected_language_entries(
-                    &listed_languages(detected, nested_cargo_manifest),
+                    &listed_languages(
+                        detected,
+                        nested_cargo_manifest,
+                        loaded.is_some_and(|config| config.source_text().is_none()),
+                    ),
                     loaded.map(|config| config.languages().enabled()),
                     loaded.is_some_and(|config| config.source_text().is_none()),
                 ),
@@ -533,12 +533,20 @@ impl DoctorEnvironment {
 /// the root and the scan named another language (#17341). `ripr check`
 /// analyzes that nested Rust under the default enablement, so a line naming
 /// only Python beside a passing `Cargo.toml found at safetensors/Cargo.toml`
-/// contradicts itself. An empty scan keeps its own line (#15195), which names
-/// the configured languages instead. Only the listing changes: scope, probes
+/// contradicts itself. The same holds for an empty scan without a `ripr.toml`
+/// (#21034); with one, the line names the configured languages instead (#15195).
+/// Only the listing changes: scope, probes
 /// and tips keep reading the shallow scan.
-fn listed_languages(detected: &[LanguageId], nested_cargo_manifest: bool) -> Vec<LanguageId> {
+fn listed_languages(
+    detected: &[LanguageId],
+    nested_cargo_manifest: bool,
+    built_in_config: bool,
+) -> Vec<LanguageId> {
     let mut listed = detected.to_vec();
-    if nested_cargo_manifest && !listed.is_empty() && !listed.contains(&LanguageId::Rust) {
+    if nested_cargo_manifest
+        && (built_in_config || !listed.is_empty())
+        && !listed.contains(&LanguageId::Rust)
+    {
         // Rust first, matching `detect_languages` order.
         listed.insert(0, LanguageId::Rust);
     }
@@ -1199,8 +1207,8 @@ fn render_doctor_human_screen(screen: DoctorHumanScreen<'_>) -> Vec<String> {
     if (!cache.relocated_by_env && !root.is_dir()) || output_location_refused {
         // A missing root already failed `root_directory`, and a refused
         // output location already has its `!` line; do not probe.
-    } else if let Some(reason) =
-        cache_unwritable_reason(&analysis::seam_cache::cache_base_dir(root))
+    } else if let Some(reason) = default_cache_link_reason(root, cache.relocated_by_env)
+        .or_else(|| cache_unwritable_reason(&analysis::seam_cache::cache_base_dir(root)))
     {
         lines.push(format!(
             "~ Cache not writable: {}; results stay correct but every run recomputes. \
@@ -1257,15 +1265,25 @@ Point RIPR_CACHE_DIR at a writable directory.",
 
     if profile == output::doctor::DoctorProfile::Analysis {
         let packet = root.join("target/ripr/reports/start-here.md");
+        // It replaces the preview-language "Before that" line, which names
+        // only part of what is off.
+        let empty_languages = empty_enabled_languages_line(root, config);
         if verbose {
             lines.extend(doctor_start_here_lines(
                 root,
                 report,
-                environment.preview_enablement.as_ref(),
+                environment
+                    .preview_enablement
+                    .as_ref()
+                    .filter(|_| empty_languages.is_none()),
             ));
+            lines.extend(empty_languages);
         } else {
             let first = output::doctor::DoctorFirstCommand::resolve_for_report(report, || {
-                analysis::working_tree_has_tracked_changes(root)
+                analysis::working_tree_has_tracked_changes(
+                    root,
+                    crate::app::working_tree_probe_deadline(std::env::var("RIPR_GIT_TIMEOUT")),
+                )
             });
             // A present packet is the user's next artifact, but Recovery /
             // Proof / Refresh-scope stay behind `-v` so the default screen
@@ -1289,9 +1307,9 @@ Point RIPR_CACHE_DIR at a writable directory.",
                         .to_string(),
                 );
             }
-            if let Some(line) =
+            if let Some(line) = empty_languages.or_else(|| {
                 enable_before_first_command_line(environment.preview_enablement.as_ref(), first)
-            {
+            }) {
                 lines.push(line);
             }
         }
@@ -1493,7 +1511,10 @@ fn doctor_start_here_lines(
     // changes, and a git binary that cannot run still wins over the
     // repository state (#4735).
     let first = output::doctor::DoctorFirstCommand::resolve_for_report(report, || {
-        analysis::working_tree_has_tracked_changes(root)
+        analysis::working_tree_has_tracked_changes(
+            root,
+            crate::app::working_tree_probe_deadline(std::env::var("RIPR_GIT_TIMEOUT")),
+        )
     });
     let recommendation = first.command_line_for_report(report, root);
     // The safe next action follows the packet's freshness, because `first-pr`
@@ -1617,6 +1638,20 @@ fn doctor_start_here_lines(
         lines.push(line);
     }
     lines
+}
+
+/// An empty `[languages] enabled` list turns the recommended command into a
+/// no-op, so say so next to it (#17363). A root that is not a directory has
+/// its own failure to repair first.
+fn empty_enabled_languages_line(
+    root: &Path,
+    config: &Result<RiprConfig, String>,
+) -> Option<String> {
+    if !root.is_dir() {
+        return None;
+    }
+    crate::config::empty_enabled_languages_advisory(config.as_ref().ok()?, root)
+        .map(|advisory| format!("- Before that: {advisory}"))
 }
 
 fn enable_before_first_command_line(
@@ -3148,6 +3183,7 @@ fn run_exporter_probe(
     timeout: std::time::Duration,
 ) -> Option<std::process::Output> {
     let mut command = std::process::Command::new(candidate);
+    crate::process_owner::program_path::drop_relative_path_entries(&mut command);
     command.args(args);
     crate::git::collect_output_with_deadline_and_limit(
         command,
@@ -3776,6 +3812,34 @@ fn artifact_roots_display(roots: &[String]) -> String {
 // `analysis::untrack_artifacts_command` (#12432): doctor's tracking fact,
 // the first-`check` ignore note, and the tracked-cache-base advisory spell
 // one cure through one owner.
+
+/// Why the default cache would refuse a write: a link checked in below
+/// `target/ripr/cache` moves one of its folders out of the repository. Judges
+/// every folder the probes below write in, the per-key folders of a sharded
+/// store included, before they would write through that link. A cache the user
+/// relocated is theirs to link.
+fn default_cache_link_reason(root: &Path, relocated: bool) -> Option<String> {
+    if relocated {
+        return None;
+    }
+    analysis::seam_cache::production_entry_dirs(&root.join("target/ripr/cache"))
+        .iter()
+        .find_map(|(dir, makes_subdirs)| {
+            let refused = |path: &Path| {
+                crate::atomic_file::ensure_path_within_root(root, path, "cache folder").err()
+            };
+            refused(dir).or_else(|| {
+                let key_dirs = makes_subdirs
+                    .then(|| std::fs::read_dir(dir).ok())
+                    .flatten()?;
+                key_dirs
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .filter(|path| path.is_dir())
+                    .find_map(|path| refused(&path))
+            })
+        })
+}
 
 /// Why a cache entry could not be created under `cache_dir`, or `None` when
 /// one could. For every directory a production cache writes entries into,
