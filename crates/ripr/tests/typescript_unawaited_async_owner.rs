@@ -35,9 +35,15 @@ struct Case<'a> {
     open: &'a str,
     close: &'a str,
     test: &'a str,
+    /// The guard before and after the change, and the statement it guards.
+    guard: (&'a str, &'a str),
+    action: &'a str,
 }
 
-/// `ripr check` output for `case`, whose owner's `n > 50` became `n >= 50`.
+const GUARD: (&str, &str) = ("n > 50", "n >= 50");
+const ACTION: &str = "return \"big\";";
+
+/// `ripr check` output for `case`.
 fn check(case: &Case<'_>, format: &str) -> Result<String, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let workspace = Workspace(std::env::temp_dir().join(format!(
@@ -47,6 +53,7 @@ fn check(case: &Case<'_>, format: &str) -> Result<String, String> {
     )));
     let root = &workspace.0;
     let (file, open, close) = (case.file, case.open, case.close);
+    let ((old, new), action) = (case.guard, case.action);
     write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
     write_file(
         root,
@@ -59,9 +66,7 @@ fn check(case: &Case<'_>, format: &str) -> Result<String, String> {
     write_file(
         root,
         file,
-        &format!(
-            "{open}\n  if (n >= 50) {{\n    return \"big\";\n  }}\n  return \"ok\";\n{close}\n"
-        ),
+        &format!("{open}\n  if ({new}) {{\n    {action}\n  }}\n  return \"ok\";\n{close}\n"),
     )?;
     let extension = file.rsplit('.').next().unwrap_or("ts");
     write_file(root, &format!("tests/lib.test.{extension}"), case.test)?;
@@ -69,7 +74,7 @@ fn check(case: &Case<'_>, format: &str) -> Result<String, String> {
         root,
         "change.diff",
         &format!(
-            "diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n@@ -1,3 +1,3 @@\n {open}\n-  if (n > 50) {{\n+  if (n >= 50) {{\n     return \"big\";\n"
+            "diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n@@ -1,3 +1,3 @@\n {open}\n-  if ({old}) {{\n+  if ({new}) {{\n     {action}\n"
         ),
     )?;
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
@@ -123,6 +128,8 @@ fn vitest_case<'a>(open: &'a str, test: &'a str) -> Case<'a> {
         open,
         close: "}",
         test,
+        guard: GUARD,
+        action: ACTION,
     }
 }
 
@@ -268,7 +275,17 @@ fn other_assertion_libraries_and_owner_forms_read_the_same() -> Result<(), Strin
             commonjs("expect(await load(50)).toBe('ok');"),
         ),
     ];
-    for (label, file, runner, open, close, pending, awaited) in &rows {
+    // The awaited shape each complete packet must show. A method call and a
+    // `require` binding have no proven callable, so they get no packet.
+    let shapes = [
+        Some("t.is(await load(50), expected)"),
+        Some("expect(await load(50)).to.equal(expected)"),
+        Some("assert.strictEqual(await load(50), expected)"),
+        Some("assert.strictEqual(await load(50), expected)"),
+        None,
+        None,
+    ];
+    for ((label, file, runner, open, close, pending, awaited), wanted) in rows.iter().zip(shapes) {
         for (test, expected) in [(pending, "weakly_exposed"), (awaited, "exposed")] {
             let (class, ready, shape) = reading(&Case {
                 file,
@@ -276,15 +293,94 @@ fn other_assertion_libraries_and_owner_forms_read_the_same() -> Result<(), Strin
                 open,
                 close,
                 test,
+                guard: GUARD,
+                action: ACTION,
             })?;
             assert_eq!(class, expected, "{label}: {test}");
-            assert!(
-                !ready
-                    || shape
-                        .as_deref()
-                        .is_some_and(|shape| shape.contains("await load(50)")),
-                "{label}: a complete packet awaits the call, got {shape:?}"
+            if test == pending {
+                assert_eq!(
+                    (ready, shape.as_deref().filter(|_| ready)),
+                    (wanted.is_some(), wanted),
+                    "{label}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A promise held in a local is awaited in the shape, however the test
+/// reaches the owner, and a local that already awaited is left alone.
+#[test]
+fn a_promise_held_in_a_local_is_awaited_in_the_shape() -> Result<(), String> {
+    let namespace = "import { expect, test } from 'vitest';\nimport * as lib from '../src/lib';\ntest('case', async () => {\n  const p = lib.load(50);\n  expect(p).toBe('ok');\n});\n";
+    let method = "import { expect, test } from 'vitest';\nimport { Store } from '../src/lib';\ntest('case', async () => {\n  const store = new Store();\n  const p = store.load(50);\n  expect(p).toBe('ok');\n});\n";
+    let named = vitest("const p = load(50); expect(p).toBe('ok');");
+    let through_resolves = vitest("const p = load(49); await expect(p).resolves.toBe('ok');");
+    let settled = vitest("const p = await load(49); expect(p).toBe('ok');");
+    let store = "export class Store { async load(n: number) {";
+    for (label, open, close, test, wanted) in [
+        ("named", ASYNC, "}", named.as_str(), "expect(await p)"),
+        ("namespace", ASYNC, "}", namespace, "expect(await p)"),
+        ("method", store, "} }", method, "expect(await p)"),
+        (
+            "resolves",
+            ASYNC,
+            "}",
+            through_resolves.as_str(),
+            "expect(await p)",
+        ),
+        ("settled", ASYNC, "}", settled.as_str(), "expect(p)"),
+    ] {
+        let (class, ready, shape) = reading(&Case {
+            open,
+            close,
+            ..vitest_case(open, test)
+        })?;
+        assert_eq!((class.as_str(), ready), ("weakly_exposed", true), "{label}");
+        let wanted = format!("{wanted}.toBe(expected)");
+        assert_eq!(shape.as_deref(), Some(wanted.as_str()), "{label}");
+    }
+    Ok(())
+}
+
+/// The issue's own owner: the boundary call rejects, so no value comparison
+/// can pass and the packet is not complete. The mirrored edit, where the
+/// boundary call returns, keeps its packet.
+#[test]
+fn a_boundary_that_may_reject_gets_no_complete_packet() -> Result<(), String> {
+    let test = vitest("await expect(load(49)).resolves.toBe('ok');");
+    let one_throw = "throw new RangeError('big');";
+    for (old, new, action, ready) in [
+        ("n > 50", "n >= 50", one_throw, false),
+        ("n >= 50", "n > 50", one_throw, true),
+        // A second throw leaves the boundary call undecided.
+        (
+            "n >= 50",
+            "n > 50",
+            "if (n > 90) { throw n; } throw new Error('big');",
+            false,
+        ),
+    ] {
+        let case = Case {
+            guard: (old, new),
+            action,
+            ..vitest_case(ASYNC, &test)
+        };
+        let (_, complete, shape) = reading(&case)?;
+        assert_eq!(complete, ready, "{old} -> {new}: {shape:?}");
+        assert_eq!(
+            check(&case, "human")?.contains("`load` may reject at this boundary"),
+            !ready,
+            "{old} -> {new}"
+        );
+        if ready {
+            assert_eq!(
+                shape.as_deref(),
+                Some("expect(await load(50)).toBe(expected)")
             );
+        } else {
+            assert_eq!(shape, None, "{old} -> {new}");
         }
     }
     Ok(())

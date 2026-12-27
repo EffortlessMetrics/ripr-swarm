@@ -21,9 +21,10 @@
 use super::parse::parse_on_worker;
 use super::related_tests::{default_import_owner_locals, method_call_receivers};
 use super::*;
-use oxc_ast::ast::{ChainElement, ClassElement, MethodDefinitionKind, ObjectProperty};
+use oxc_ast::ast::{ChainElement, ClassElement, IfStatement, MethodDefinitionKind, ObjectProperty};
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::GetSpan;
+use oxc_syntax::operator::BinaryOperator;
 use std::collections::HashMap;
 
 /// What a call of a function declared `async` returns.
@@ -79,13 +80,18 @@ pub(super) fn owner_async_result(
     shorthand_method_async(owner, source, text)
 }
 
-/// The owner's own span read as one function, arrow or class method.
-fn declared_async(file: &Path, text: &str, is_method: bool) -> Option<AsyncResult> {
-    let wrapped = if is_method {
+/// The owner's own span as a program that parses, one line lower.
+fn wrapped_owner(text: &str, is_method: bool) -> String {
+    if is_method {
         format!("class Owner {{\n{text}\n}}")
     } else {
         format!("(\n{text}\n)")
-    };
+    }
+}
+
+/// The owner's own span read as one function, arrow or class method.
+fn declared_async(file: &Path, text: &str, is_method: bool) -> Option<AsyncResult> {
+    let wrapped = wrapped_owner(text, is_method);
     parse_on_worker(file, &wrapped, move |file, source, arena| {
         let tree = Parser::new(arena, source, source_type_for(file)).parse();
         if tree.panicked || !tree.errors.is_empty() {
@@ -316,20 +322,135 @@ fn pins_a_literal(assertion: &TypeScriptAssertion) -> bool {
         && assertion.expected_value_or_variant.is_some()
 }
 
-/// Whether `assertion` of `candidate` observes the un-awaited result of
-/// `owner`, whatever it compares it with. The caller has read the owner as
-/// `async`.
-pub(super) fn observes_pending_owner_call(
+/// What the value `assertion` reads holds, for the shape a repair suggests:
+/// `pending` for the un-awaited result of `owner`, in the assertion or in a
+/// local (`.resolves` waits inside the matcher, so the local itself is still a
+/// promise), and `settled` for a local whose initializer awaits. `None` when
+/// neither is read. The caller has read the owner as `async`.
+pub(super) fn observed_value_state(
     candidate: &TypeScriptRelatedCandidate<'_>,
     assertion: &TypeScriptAssertion,
     owner: &TypeScriptOwner,
     reexport_index: &ReExportIndex,
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
+) -> Option<&'static str> {
+    let test = candidate.test;
+    if OwnerCallNames::read(candidate, owner, reexport_index, alias_map, workspace_root)
+        .observes_pending_call(test, assertion, owner)
+    {
+        return Some("pending");
+    }
+    // `result` and `result.total` both read the local `result`.
+    let root = assertion
+        .observed_expression
+        .as_deref()?
+        .trim()
+        .split('.')
+        .next()?;
+    classifier::single_local_initializer(test, root)?
+        .initializer
+        .trim_start()
+        .strip_prefix("await")
+        .is_some_and(|rest| rest.starts_with(|c: char| c.is_whitespace() || c == '('))
+        .then_some("settled")
+}
+
+/// Whether a call of the `async` `owner` at the changed predicate's boundary
+/// may reject, so that no awaited value exists to compare there.
+///
+/// `if (n >= 50) { throw .. }` rejects for `n == 50`. An owner that throws or
+/// rejects anywhere reads `true`, except the one form that is decided: its
+/// only throw is guarded by the changed `if`, and the guard is a single strict
+/// comparison, which is false at the boundary.
+pub(super) fn boundary_call_may_reject(
+    owner: &TypeScriptOwner,
+    line: usize,
+    sources: Option<&HashMap<PathBuf, String>>,
 ) -> bool {
-    !assertion.settles_subject
-        && OwnerCallNames::read(candidate, owner, reexport_index, alias_map, workspace_root)
-            .observes_pending_call(candidate.test, assertion, owner)
+    let Some(text) = owner.source_text.as_deref() else {
+        return false;
+    };
+    let code = ts_mask_literals_and_comments(text);
+    if !code.contains("throw") && !code.contains("reject") {
+        return false;
+    }
+    if owner_async_result(owner, sources).is_none() {
+        return false;
+    }
+    let changed = line.checked_sub(owner.source_start_line());
+    let decided = !code.contains("reject")
+        && code.matches("throw").count() == 1
+        && changed.is_some_and(|changed| strict_guard_of_the_throw(owner, text, changed));
+    !decided
+}
+
+/// Whether the `if` whose condition stands on line `changed` of the owner is
+/// one strict comparison, has no `else`, and holds a throw.
+fn strict_guard_of_the_throw(owner: &TypeScriptOwner, text: &str, changed: usize) -> bool {
+    struct Guard {
+        line: std::ops::Range<u32>,
+        ifs: usize,
+        strict: bool,
+    }
+    impl<'a> Visit<'a> for Guard {
+        fn visit_if_statement(&mut self, statement: &IfStatement<'a>) {
+            let condition = statement.test.span();
+            if condition.start < self.line.end && condition.end > self.line.start {
+                self.ifs += 1;
+                let throws = match &statement.consequent {
+                    Statement::ThrowStatement(_) => true,
+                    Statement::BlockStatement(block) => block
+                        .body
+                        .iter()
+                        .any(|inner| matches!(inner, Statement::ThrowStatement(_))),
+                    _ => false,
+                };
+                self.strict = throws
+                    && statement.alternate.is_none()
+                    && matches!(
+                        statement.test.get_inner_expression(),
+                        Expression::BinaryExpression(comparison) if matches!(
+                            comparison.operator,
+                            BinaryOperator::LessThan
+                                | BinaryOperator::GreaterThan
+                                | BinaryOperator::Inequality
+                                | BinaryOperator::StrictInequality
+                        )
+                    );
+            }
+            walk::walk_if_statement(self, statement);
+        }
+    }
+    let is_method = matches!(owner.owner_kind, OwnerKind::Method | OwnerKind::ClassMethod);
+    let wrapped = wrapped_owner(text, is_method);
+    // The wrapper puts one line before the owner.
+    let Some(start) = wrapped
+        .split_inclusive('\n')
+        .take(changed + 1)
+        .map(str::len)
+        .reduce(|sum, length| sum + length)
+    else {
+        return false;
+    };
+    let length = wrapped[start..].find('\n').unwrap_or(0);
+    let (Ok(start), Ok(end)) = (u32::try_from(start), u32::try_from(start + length)) else {
+        return false;
+    };
+    parse_on_worker(&owner.file, &wrapped, move |file, source, arena| {
+        let tree = Parser::new(arena, source, source_type_for(file)).parse();
+        if tree.panicked || !tree.errors.is_empty() {
+            return false;
+        }
+        let mut guard = Guard {
+            line: start..end,
+            ifs: 0,
+            strict: false,
+        };
+        guard.visit_program(&tree.program);
+        guard.ifs == 1 && guard.strict
+    })
+    .unwrap_or(false)
 }
 
 /// Per-change copies of the related tests that compare the owner's promise

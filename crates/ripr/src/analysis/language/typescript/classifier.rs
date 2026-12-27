@@ -7667,8 +7667,8 @@ fn assertion_observed_use_offsets(
 
 /// The single `const`/`let` initializer of `ident` in the body, or `None`
 /// when the name is not declared exactly once through a single `=`.
-struct SingleLocalInitializer {
-    initializer: String,
+pub(super) struct SingleLocalInitializer {
+    pub(super) initializer: String,
     observer: Option<(usize, usize)>,
     /// Byte offset of the declared name token — the position whose enclosing
     /// brace scope decides lexical visibility (#4213 thread
@@ -7676,7 +7676,10 @@ struct SingleLocalInitializer {
     name_start: usize,
 }
 
-fn single_local_initializer(test: &TypeScriptTest, ident: &str) -> Option<SingleLocalInitializer> {
+pub(super) fn single_local_initializer(
+    test: &TypeScriptTest,
+    ident: &str,
+) -> Option<SingleLocalInitializer> {
     let body = test.body_text.as_str();
     let body_bytes = body.as_bytes();
     let mut declarations: Vec<SingleLocalInitializer> = Vec::new();
@@ -11830,7 +11833,7 @@ fn classify_resolved_owner_once(
     // static_limit_kind, or repair_packet_ready. At most one assertion's
     // metadata is emitted (the strongest, by oracle_strength rank) to avoid
     // redundant evidence.
-    let oracle_metadata_lines: Vec<String> = collect_oracle_metadata_evidence_lines(
+    let mut oracle_metadata_lines: Vec<String> = collect_oracle_metadata_evidence_lines(
         &probe_shape.family,
         related_candidates,
         owner,
@@ -11839,6 +11842,12 @@ fn classify_resolved_owner_once(
         alias_map,
         workspace_root,
     );
+    if !oracle_metadata_lines.is_empty()
+        && probe_shape.family == ProbeFamily::Predicate
+        && super::pending_promise_guard::boundary_call_may_reject(owner, line, sources)
+    {
+        oracle_metadata_lines.push("typescript_repair_boundary_result: may_reject".to_string());
+    }
     let has_oracle_eligible_relation = related_candidates
         .iter()
         .any(|candidate| candidate.relation.uses_oracle());

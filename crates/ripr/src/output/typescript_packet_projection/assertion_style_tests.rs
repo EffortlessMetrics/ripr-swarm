@@ -299,7 +299,11 @@ fn only_a_rejection_assertion_waits() {
 
 #[test]
 fn an_async_owner_is_awaited_in_every_style() {
-    let pending = |value: &str| value == "load(50)" || value == "p";
+    let pending = |value: &str| match value {
+        "load(50)" | "p" => Some(true),
+        "result" | "result.total" => Some(false),
+        _ => None,
+    };
     let awaited = |shape: &str, style| respell_awaited(shape, style, pending);
     for (style, spelled) in [
         (Matcher, "expect(await load(50)).toBe(expected)"),

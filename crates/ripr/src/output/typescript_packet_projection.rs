@@ -1823,21 +1823,33 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         .is_some_and(assertion_style::is_rejection_assertion);
     // RIPR-SPEC-0243 rule 9c (#21887): the shape awaits an `async` owner.
     let call_result = single_evidence_value(finding, "typescript_repair_call_result: ");
+    let observed_result = single_evidence_value(finding, "typescript_repair_observed_result: ");
     let has_shape = assertion_shape.is_some();
     let assertion_shape = assertion_shape.and_then(|shape| match call_result {
         None if rejection => Some(assertion_style::respell_rejection(&shape, style)),
         None => Some(assertion_style::respell(&shape, style)),
         Some("promise") => assertion_style::respell_awaited(&shape, style, |value| {
-            parse_static_call_expression(value)
+            if parse_static_call_expression(value)
                 .is_some_and(|call| call_callee_is_owner(&call.callee, callable))
-                || (is_plain_identifier(value)
-                    && single_evidence_value(finding, "typescript_repair_observed_result: ")
-                        == Some("pending"))
+            {
+                return Some(true);
+            }
+            match observed_result {
+                Some("pending") if is_plain_identifier(value) => Some(true),
+                Some("settled") => Some(false),
+                _ => None,
+            }
         }),
         // An async iterator is not settled by `await`.
         Some(_) => None,
     });
     let unawaitable = has_shape && assertion_shape.is_none();
+    // A value comparison cannot hold where the call rejects, and which of the
+    // two the boundary does is not decided.
+    let boundary_may_reject = call_result == Some("promise")
+        && evidence_value(finding, "typescript_repair_boundary_result: ") == Some("may_reject")
+        && assertion_style::is_value_comparison(target_shape.shape());
+    let assertion_shape = assertion_shape.filter(|_| !boundary_may_reject);
     let mut stop_conditions = vec![
         "Stop if the gap record is no longer present or loses agent-packet eligibility."
             .to_string(),
@@ -1911,12 +1923,19 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         )
     } else {
         target_shape.packet_ineligibility_reason().or_else(|| {
+            let owner = callable.unwrap_or("the changed function");
+            if boundary_may_reject {
+                return Some(format!(
+                    "`{owner}` may reject at this boundary. If it does, assert the rejection; \
+                     ripr does not credit that check yet, so this finding can stay"
+                ));
+            }
             unawaitable.then(|| {
                 format!(
                     "write an assertion that waits for the result of `{}` before this repair can \
-                     be handed to an agent: its call is asynchronous, and the related assertion's \
-                     form has no safe awaited spelling",
-                    callable.unwrap_or("the changed function")
+                     be handed to an agent: its call is asynchronous, and ripr has no awaited \
+                     spelling for the related assertion's form",
+                    owner
                 )
             })
         })

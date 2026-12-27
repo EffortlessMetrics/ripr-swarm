@@ -1372,8 +1372,15 @@ chai equality. A non-literal expected value may itself be a promise and keeps
 its reading. The suggested shape for such an owner awaits the call in the
 related test's own style (`expect(await load(50)).toBe(expected)`,
 `assert.strictEqual(await load(50), expected)`), and a throw shape waits for
-the rejection. An async iterator, and any form with no known awaited spelling,
-gets no complete packet. `rejects.toThrow` still earns no credit (#13601).
+the rejection. A local that holds the promise is awaited too
+(`expect(await p).toBe(expected)`), and a local that already awaited the call is
+not. An async iterator, a local whose state is not read, and any form with no
+known awaited spelling get no complete packet. Neither does a changed predicate
+in an owner that throws or rejects, because the boundary call may reject and
+then no value comparison can pass; the packet says so. The exception is an
+owner whose only throw is guarded by the changed `if` with one strict
+comparison (`n > 50`), which is false at the boundary. `rejects.toThrow` still
+earns no credit (#13601).
 Not covered: a snapshot of the promise. Owners: `pending_promise_guard.rs`
 for the credit and `respell_awaited` in
 `output/typescript_packet_projection/assertion_style.rs` for the shape.

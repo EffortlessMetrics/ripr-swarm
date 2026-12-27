@@ -175,30 +175,38 @@ pub(super) fn respell_rejection(shape: &str, style: AssertionStyle) -> String {
 /// `async` function (#21887). `expect(load(50)).toBe(expected)` compares the
 /// promise and never holds, so the call is awaited inside the assertion,
 /// which every library here can spell: `expect(await load(50)).toBe(expected)`,
-/// `assert.strictEqual(await load(50), expected)`. `is_pending` names the
-/// values that hold the promise; a local that holds the settled value
-/// (`result`) stays as written. `None` when no awaited form is known to be
+/// `assert.strictEqual(await load(50), expected)`. `pending` says whether a
+/// value holds the promise; a local that holds the settled value (`result`)
+/// stays as written, and an undecided one yields `None`. `None` when no awaited form is known to be
 /// right: chai has no rejection assertion of its own, and a call around or
 /// beside the owner's (`JSON.stringify(load(50))`) is not one promise.
 pub(super) fn respell_awaited(
     shape: &str,
     style: AssertionStyle,
-    is_pending: impl Fn(&str) -> bool,
+    pending: impl Fn(&str) -> Option<bool>,
 ) -> Option<String> {
     let (value, matcher, argument) = matcher_parts(shape)?;
     match matcher {
         // `await load(50)` inside a throw check settles before the check.
         Matcher::ToThrow => (style != AssertionStyle::Chai && !value.contains("await "))
             .then(|| respell_rejection(shape, style)),
-        Matcher::ToBe if is_pending(value) => Some(respell(
-            &format!("expect(await {}).toBe({argument})", value.trim()),
-            style,
-        )),
-        Matcher::ToBe if value.chars().all(|c| is_identifier_char(c) || c == '.') => {
-            Some(respell(shape, style))
-        }
-        Matcher::ToBe => None,
+        Matcher::ToBe => match pending(value)? {
+            true => Some(respell(
+                &format!("expect(await {}).toBe({argument})", value.trim()),
+                style,
+            )),
+            false => value
+                .chars()
+                .all(|c| is_identifier_char(c) || c == '.')
+                .then(|| respell(shape, style)),
+        },
     }
+}
+
+/// Whether `shape`, before it is respelled, compares a value rather than
+/// checking a throw.
+pub(super) fn is_value_comparison(shape: &str) -> bool {
+    matches!(matcher_parts(shape), Some((_, Matcher::ToBe, _)))
 }
 
 /// The placeholder ripr writes where the reader fills in the expected value.
