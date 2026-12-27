@@ -41,6 +41,10 @@ pub(crate) const MISSING_DISCRIMINATOR_SENTENCE: &str =
 pub(crate) const EXISTING_CHECK_UNREAD_SENTENCE: &str =
     "a related test reaches this change, but ripr could not tell whether it would notice it";
 
+/// The manual step for a Python finding with no repair card and no more
+/// specific step.
+pub(crate) const ADD_TEST_BY_HAND: &str = "add or strengthen a test by hand";
+
 /// The manual step for a finding whose existing tests may already notice the
 /// change: look before writing a test.
 pub(crate) const CHECK_EXISTING_TESTS_FIRST: &str =
@@ -56,10 +60,26 @@ pub(crate) fn existing_check_unread(finding: &Finding) -> bool {
     finding.class == ExposureClass::WeaklyExposed
         && (is_untied_strong_oracle(finding)
             || unresolved_expected_value_site(finding).is_some()
-            || finding
-                .missing
-                .iter()
-                .any(|line| line.contains(PYTHON_UNCONFIRMED_ORACLE_MARKER)))
+            || strong_assertion_unconfirmed(&finding.missing))
+}
+
+/// The manual step of a Python finding without a repair card: the generic one,
+/// except that a strong assertion ripr only could not confirm is looked at
+/// before a test is written (#22151). A more specific step stays.
+pub(crate) fn python_manual_step(missing: &[String], step: &'static str) -> &'static str {
+    if step == ADD_TEST_BY_HAND && strong_assertion_unconfirmed(missing) {
+        CHECK_EXISTING_TESTS_FIRST
+    } else {
+        step
+    }
+}
+
+/// Whether the producer wrote that it could neither confirm nor rule out a
+/// strong Python assertion (#22151).
+fn strong_assertion_unconfirmed(missing: &[String]) -> bool {
+    missing
+        .iter()
+        .any(|line| line.contains(PYTHON_UNCONFIRMED_ORACLE_MARKER))
 }
 
 /// The `file:line` of the assertion whose expected value ripr could not

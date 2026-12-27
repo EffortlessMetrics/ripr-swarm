@@ -187,7 +187,9 @@ but a strong row whose assertion stands in the test itself carries
 says that ripr cannot tell, names the first such test with its location, and
 asks the reader to break the line and run that test before adding an assertion.
 The human `Why weak` line then says ripr could not tell, and the manual step
-asks to check the existing tests first, as for TypeScript (#20570).
+asks to check the existing tests first, as for TypeScript (#20570); the agent
+output and the gap ledger use the same words. `Next step` does not change: it is
+what to add when the test still passes.
 An assertion made inside a helper the test calls does not change the line. Only the text changes: class, stages, alignment, rank and repair readiness are
 the same.
 
