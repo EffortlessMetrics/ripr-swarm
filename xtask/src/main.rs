@@ -19416,6 +19416,9 @@ fn check_count_policy(
         };
         for (pattern, stripped) in patterns.iter().zip(&stripped_patterns) {
             let count = match stripped {
+                Some(needle) if is_import_needle(pattern) => {
+                    import_statement_count(&normalized, &text, needle)
+                }
                 Some(needle) => stripped_text.matches(needle.as_str()).count(),
                 None => text.matches(pattern.as_str()).count(),
             };
@@ -22631,6 +22634,37 @@ fn strip_ascii_whitespace(text: &str) -> String {
     text.chars()
         .filter(|ch| !ch.is_ascii_whitespace())
         .collect()
+}
+
+/// Needles that spell the head of a third-party client's import statement. The
+/// standard-library socket import stays a plain needle: Rust automation writes
+/// a Python script line by line that uses it (`xtask/src/portable_consumer.rs`),
+/// and that quoted line is a real surface with its own allowlist row.
+fn is_import_needle(pattern: &str) -> bool {
+    pattern != concat!("import so", "cket")
+        && (pattern.starts_with("import ") || pattern.starts_with("from "))
+        && !pattern.contains(['"', '\''])
+}
+
+/// How often `needle` (whitespace-stripped) opens a statement in `text`: at the
+/// start of a line, or after `;` or `:`. Prose such as "derived from requests
+/// seen" opens none. A quote also opens one, for `python -c "import ..."`,
+/// except in Rust, where a quoted import is text for the analyzer to parse and
+/// a count of them would tie this gate to every new fixture string.
+fn import_statement_count(path: &str, text: &str, needle: &str) -> usize {
+    let quote_opens = !path.to_ascii_lowercase().ends_with(".rs");
+    text.lines()
+        .map(|line| {
+            let line = strip_ascii_whitespace(line);
+            line.match_indices(needle)
+                .filter(|(at, _)| match line[..*at].chars().next_back() {
+                    None | Some(';' | ':') => true,
+                    Some('"' | '\'') => quote_opens,
+                    Some(_) => false,
+                })
+                .count()
+        })
+        .sum()
 }
 
 fn is_static_language_candidate(path: &str) -> bool {

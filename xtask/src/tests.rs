@@ -31191,6 +31191,36 @@ fn network_policy_counts_whitespace_split_spellings() -> Result<(), String> {
     })
 }
 
+/// An import counts where it opens a statement. A quoted import in Rust is
+/// text for the analyzer, so adding one needs no allowlist change.
+#[test]
+fn network_policy_counts_imports_that_open_a_statement() {
+    let needle = concat!("fromht", "tpx");
+    let import = concat!("from ht", "tpx import Client");
+    for (path, text, expected) in [
+        ("src/a.py", format!("def load():\n    {import}\n"), 1),
+        ("src/a.py", format!("try: {import}\n"), 1),
+        ("src/a.py", format!("import os; {import}\n"), 1),
+        ("src/a.py", format!("# replies come {import}\n"), 0),
+        ("run.sh", format!("python -c \"{import}\"\n"), 1),
+        ("src/a.rs", format!("let source = \"{import}\";\n"), 0),
+        (
+            "src/a.rs",
+            format!("let source = r#\"\n{import}\n\"#;\n"),
+            1,
+        ),
+    ] {
+        assert_eq!(
+            super::import_statement_count(path, &text, needle),
+            expected,
+            "{path}: {text}"
+        );
+    }
+    assert!(super::is_import_needle(concat!("from ht", "tpx")));
+    assert!(!super::is_import_needle(concat!("from \"ax", "ios\"")));
+    assert!(!super::is_import_needle(concat!("import so", "cket")));
+}
+
 #[test]
 fn network_policy_rejects_bat_and_psm1_surfaces() -> Result<(), String> {
     with_temp_cwd("network-policy-bat-psm1", |root| {
