@@ -19,14 +19,14 @@ before evidence
 
 ## Step 1: Generate The Start-Here Packet
 
-From the repository root:
+From the repository root, where `origin/main` resolves:
 
 ```bash
 ripr first-pr \
-  --root fixtures/first_successful_pr/boundary-gap \
+  --root . \
   --base origin/main \
   --head HEAD \
-  --gap-ledger inputs/reports/gap-decision-ledger.json \
+  --gap-ledger fixtures/first_successful_pr/boundary-gap/inputs/reports/gap-decision-ledger.json \
   --output-dir target/ripr/demo/boundary-gap
 ```
 

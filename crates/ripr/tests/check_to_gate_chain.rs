@@ -1774,3 +1774,133 @@ fn suppression_health_reads_a_function_selector_and_reports_a_malformed_one() ->
     }
     Ok(())
 }
+
+/// Run the acknowledgeable gate and return its exit code, stderr, and decision.
+fn gate_decision(root: &Path, args: &[&str]) -> Result<(Option<i32>, String, Value), String> {
+    let output = run_ripr(root, &[&["gate"], args].concat())?;
+    Ok((
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+        read_json(&root.join(GATE_JSON))?,
+    ))
+}
+
+/// #20359: guidance left over from another commit is a valid document, so the
+/// gate has to notice the commit. GitHub's merge checkout is the same change.
+#[test]
+fn gate_warns_when_guidance_was_written_for_another_commit() -> Result<(), String> {
+    let fixture = build_changed_repo("other-commit")?;
+    let root = fixture.0.as_path();
+    let guidance = "comments-for-gate.json";
+    let review = |base: &str| -> Result<(), String> {
+        let output = run_ripr(
+            root,
+            &[
+                "review-comments",
+                "--base",
+                base,
+                "--head",
+                "HEAD",
+                "--out",
+                guidance,
+            ],
+        )?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(diagnose("review-comments", &output))
+        }
+    };
+    let evaluate = [
+        "evaluate",
+        "--pr-guidance",
+        guidance,
+        "--mode",
+        "acknowledgeable",
+    ];
+    let git = |args: &[&str]| {
+        fixture_git_ok(root, args).map_err(|error| format!("fixture git {args:?}: {error}"))
+    };
+    let needle = "PR guidance describes another commit";
+
+    // An empty review of the base commit, then a checkout of the change.
+    git(&["branch", "pr"])?;
+    git(&["checkout", "-q", "--detach", "HEAD~1"])?;
+    review("HEAD")?;
+    let (code, stderr, decision) = gate_decision(root, &evaluate)?;
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(decision["status"], "pass", "control: {decision}");
+    git(&["checkout", "-q", "--detach", "pr"])?;
+    let (code, stderr, decision) = gate_decision(root, &evaluate)?;
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(decision["status"], "advisory", "{decision}");
+    assert!(stderr.contains(needle), "{stderr}");
+    assert!(decision["warnings"].to_string().contains(needle));
+
+    // Guidance for the pull request head, gated on its merge into the base.
+    review("HEAD~1")?;
+    git(&["checkout", "-q", "--detach", "HEAD~1"])?;
+    git(&[
+        "-c",
+        "user.name=RIPR test",
+        "-c",
+        "user.email=ripr@example.invalid",
+        "merge",
+        "-q",
+        "--no-ff",
+        "-m",
+        "merge",
+        "pr",
+    ])?;
+    let (code, stderr, decision) = gate_decision(root, &evaluate)?;
+    assert_eq!(code, Some(3), "{stderr}");
+    assert!(!stderr.contains(needle), "{stderr}");
+    assert_eq!(decision["warnings"], serde_json::json!([]));
+    Ok(())
+}
+
+/// #20554: the ledger route records no ordinary Rust finding, so the gate must
+/// not read the empty ledger as a clean change that `gate check` blocks.
+#[test]
+fn gate_refuses_the_empty_ledger_of_a_change_gate_check_blocks() -> Result<(), String> {
+    let fixture = build_changed_repo("empty-ledger")?;
+    let root = fixture.0.as_path();
+    let (code, stderr, _) = gate_decision(root, &["check", "--base", "HEAD~1"])?;
+    assert_eq!(code, Some(3), "{stderr}");
+
+    let check = run_ripr_to(
+        root,
+        &["check", "--base", "HEAD~1", "--json"],
+        &root.join(CHECK_JSON),
+    )?;
+    assert!(check.status.success(), "{}", diagnose("check", &check));
+    let ledger = run_ripr(
+        root,
+        &[
+            "reports",
+            "gap-ledger",
+            "--check-output",
+            CHECK_JSON,
+            "--out",
+            "ledger.json",
+        ],
+    )?;
+    assert!(ledger.status.success(), "{}", diagnose("ledger", &ledger));
+    let written = read_json(&root.join("ledger.json"))?;
+    assert_eq!(written["records"], serde_json::json!([]), "{written}");
+
+    let (code, stderr, decision) = gate_decision(
+        root,
+        &[
+            "evaluate",
+            "--gap-ledger",
+            "ledger.json",
+            "--mode",
+            "acknowledgeable",
+        ],
+    )?;
+    assert_eq!(code, Some(2), "{stderr}");
+    assert_eq!(decision["status"], "config_error", "{decision}");
+    assert!(stderr.contains("ripr gate check --base"), "{stderr}");
+    Ok(())
+}

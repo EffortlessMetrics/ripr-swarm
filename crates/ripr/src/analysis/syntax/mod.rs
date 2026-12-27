@@ -24,6 +24,7 @@ mod passthrough_item_macros;
 mod pattern_pin;
 mod proptest;
 pub(crate) mod renamed_import;
+mod returned_value;
 pub(crate) mod scoped_binding;
 mod tolerance_macro;
 mod top_level_loads;
@@ -75,9 +76,11 @@ pub(crate) use owner_pin::{
     qualified_drop_in_root,
 };
 pub(crate) use owner_pin::{LiteralRangeInputs, literal_range_inputs_at};
+pub(crate) use owner_pin::{names_workspace_package, trusted_macro_binding_site_sets_asking};
 #[cfg(test)]
 pub(crate) use owner_pin::{returns_leave_reads, returns_leave_the_function_uncached};
 pub(crate) use pattern_pin::{PatternPins, pattern_pins};
+pub(crate) use returned_value::item_level_fn_returns_a_value;
 pub(crate) mod ra;
 
 pub use adapter::{
@@ -101,7 +104,9 @@ pub(crate) use macro_scope::{
     ImportedMacros, MacroScope, SPLICED_LINES, first_macro_call, generator_calls, macro_scope,
     splice_imported_macros,
 };
-pub(crate) use module_tree::{RustModuleTreeEdge, RustModuleTreeScan, rust_module_tree_scan};
+pub(crate) use module_tree::{
+    RustModuleTreeEdge, RustModuleTreeScan, rust_module_tree_edges, rust_module_tree_scan,
+};
 pub(crate) use name_scope::{
     NameScope, NameScopes, UseBinding, expansion_declares_items, file_exports_a_std_macro,
     fn_call_has_local_binding, function_type_param_names, function_with_name_scopes,
@@ -111,13 +116,14 @@ pub(crate) use name_scope::{
 pub(crate) use nesting::nesting_parse_calls;
 pub(crate) use nesting::{
     WordHasher, block_comment_only_lines, non_code_token_end, parse_clean_expression,
-    parse_clean_source_file, parse_clean_source_file_memoized, rust_nesting_refusal,
+    parse_clean_source_file, parse_clean_source_file_memoized, rust_nesting_refusal, share_parses,
     string_literal_continuation_lines,
 };
 pub(crate) use parent_module_cfg_gate::owner_gated_by_parent_mod_declarations;
 pub(crate) use ra::cfg_gated_statement_lines;
 pub(crate) use ra::drop_in_assertion_leaf;
 pub(crate) use ra::fn_name_binding_count_before;
+pub(in crate::analysis) use ra::module_attributes_require_test;
 #[cfg(test)]
 pub(crate) use ra::production_owner_module_path;
 pub(crate) use ra::rust_include_directives;
@@ -130,7 +136,7 @@ pub(crate) use ra::{
     invoked_callback_params_many, lendable_names, macro_call_columns, module_item_scopes,
     module_path_targets, module_statics_by_fn, opaque_callable_param_names, param_never_mentioned,
     passes_call_making_closure, passes_call_making_closure_many,
-    unconditionally_invoked_param_positions,
+    unconditionally_invoked_param_positions, unresolved_module_path_literals,
 };
 pub(crate) use ra::{parser_oracles_for_function, parser_oracles_for_functions_many};
 pub(crate) use source_snapshot::{

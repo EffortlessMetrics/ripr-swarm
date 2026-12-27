@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: a test file that imports `vitest` and that the project's Vitest config leaves out, by a literal `test.exclude` that matches it or a `test.include` (or Vitest's default include) that does not, no longer earns `exposed` for the code it pins; the finding names the file as outside what the config runs. A composed or computed config, projects, a moved root, or a script that passes file filters or another config keeps the earlier reading (#17986).
