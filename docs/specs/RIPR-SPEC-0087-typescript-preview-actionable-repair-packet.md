@@ -255,8 +255,8 @@ that ineligibility and remains the sole packet-readiness authority.
     line of the owner's file, nor a changed module that may hand on the owner,
     suggests that the owner's name or a class meant something else before;
   - a second assertion fits after the check in each of those tests: its file
-    does not count assertions (`expect.assertions`), the check is not
-    returned, and a rejection check is awaited where it stands.
+    does not count assertions (`expect.assertions`), the test holds no
+    `return`, and a rejection check is awaited where it stands.
 
   Two common edits do not start. A guard on the same line as its `throw`
   (`if (w < 0) throw new TypeError(m)`) is read as a changed condition, not as
@@ -271,7 +271,8 @@ that ineligibility and remains the sole packet-readiness authority.
   comparisons, `typeof`, `!`, `&&`, `||`, `??`, `.length` of text or an array,
   `Number.isInteger`, `isFinite`, `isNaN` and `Array.isArray`. Any other
   statement or value before the `throw` refuses. So does an error whose message
-  calls something or turns an object or an unread argument into text.
+  calls something, turns an object or an unread argument into text, or reads a
+  name of the module that is no literal constant.
 
   The packet keeps the message check: a stop condition asks for a second
   assertion, not a replacement.

@@ -11,7 +11,7 @@
 use super::classifier::{ts_mask_keeping_byte_offsets, ts_mask_literals_and_comments};
 use super::error_payload_guard::SIBLING_CLASSES;
 use super::source_type_for;
-use super::types::{TypeScriptAssertion, TypeScriptErrorPayloadKind};
+use super::types::{TypeScriptAssertion, TypeScriptErrorPayloadKind, TypeScriptTest};
 use crate::analysis::diff::ChangedLine;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
@@ -112,6 +112,7 @@ impl ChangedThrow<'_> {
         let message = Message {
             values: &values,
             body,
+            program: &parsed.program,
         };
         message
             .is_plain_error(&thrown.argument, self.class)
@@ -119,15 +120,20 @@ impl ChangedThrow<'_> {
     }
 }
 
-/// Whether another assertion can stand after `check` in its test.
+/// Whether another assertion can stand after `check` in `test`, and runs there.
 /// `expect.assertions(n)` counts them, so one more turns the test red. After a
-/// returned check nothing runs, and a rejection check that is not awaited may
-/// stand in a callback that is not `async`.
-pub(super) fn takes_a_second_check(check: &TypeScriptAssertion, test_source: &str) -> bool {
+/// `return` nothing runs, and a rejection check that is not awaited may stand
+/// in a callback that is not `async`.
+pub(super) fn takes_a_second_check(
+    test: &TypeScriptTest,
+    check: &TypeScriptAssertion,
+    test_source: &str,
+) -> bool {
     // Any spelling of the count; `expect.hasAssertions()` only asks for one.
     if ["assertions", "assertionCalls"]
         .iter()
         .any(|count| test_source.contains(count))
+        || holds_return(&ts_mask_literals_and_comments(&test.body_text))
     {
         return false;
     }
@@ -135,25 +141,23 @@ pub(super) fn takes_a_second_check(check: &TypeScriptAssertion, test_source: &st
         .error_payload
         .as_ref()
         .is_some_and(|payload| payload.kind == TypeScriptErrorPayloadKind::RejectsThrowLiteral);
-    // A check read once per row of a table holds no place of its own.
-    let Some(start) = check.observed_start else {
-        return !rejects && !test_source.contains("return expect");
-    };
     // Without comments, which may stand between the words.
-    let code = ts_mask_keeping_byte_offsets(test_source);
-    let Some(before) = usize::try_from(start)
-        .ok()
-        .and_then(|start| code.get(..start))
-        .and_then(|before| before.trim_end().strip_suffix('('))
-        .and_then(|before| {
-            let before = before.trim_end();
-            without_word(before.strip_suffix(".soft").unwrap_or(before), "expect")
-        })
-    else {
-        return false;
-    };
-    let awaited = without_word(before, "await");
-    (awaited.is_some() || !rejects) && without_word(awaited.unwrap_or(before), "return").is_none()
+    !rejects
+        || check
+            .observed_start
+            .and_then(|start| {
+                let code = ts_mask_keeping_byte_offsets(test_source);
+                let before = code.get(..usize::try_from(start).ok()?)?;
+                let before = without_word(before.trim_end().strip_suffix('(')?, "expect")?;
+                without_word(before, "await").map(|_| ())
+            })
+            .is_some()
+}
+
+/// Whether `code`, with its literals and comments masked, has a `return`.
+pub(super) fn holds_return(code: &str) -> bool {
+    code.split(|c: char| !is_name_char(c))
+        .any(|word| word == "return")
 }
 
 /// `text` without `word` at its end.
@@ -208,7 +212,8 @@ fn only_used(text: &str, name: &str) -> bool {
 }
 
 /// Whether the change also edits a module that may hand on `owner`: the tests
-/// may have reached another function of that name before.
+/// may have reached another function of that name before. A module that only
+/// calls the owner and exports its own functions hands on nothing.
 pub(super) fn re_export_changed(
     owner: &str,
     owner_file: &Path,
@@ -218,7 +223,14 @@ pub(super) fn re_export_changed(
     changed.iter().any(|path| {
         path != owner_file
             && sources.get(path).is_some_and(|source| {
-                source.contains("export *") || (source.contains("export") && source.contains(owner))
+                let words = source.split_whitespace().collect::<Vec<_>>().join(" ");
+                let has = |form: &str| words.contains(form);
+                has("export *")
+                    || has("export*")
+                    || (["export {", "export{", "export default", "exports"]
+                        .into_iter()
+                        .any(has)
+                        && source.contains(owner))
             })
     })
 }
@@ -558,6 +570,7 @@ fn compare(left: &Value, operator: BinaryOperator, right: &Value) -> Option<bool
 struct Message<'v, 'b, 'a> {
     values: &'v HashMap<&'b str, Value>,
     body: &'b FunctionBody<'a>,
+    program: &'b Program<'a>,
 }
 
 impl Message<'_, '_, '_> {
@@ -581,8 +594,11 @@ impl Message<'_, '_, '_> {
             Expression::StringLiteral(_) | Expression::NumericLiteral(_) => true,
             Expression::Identifier(name) => match self.values.get(name.name.as_str()) {
                 Some(value) => !matches!(value, Value::Object | Value::Unknown),
-                // A constant of the module; one of the body may not be set yet.
-                None => !binds(|names| names.visit_function_body(self.body), &[&name.name]),
+                // A constant of the module, unless the body has one of that name.
+                None => {
+                    !binds(|names| names.visit_function_body(self.body), &[&name.name])
+                        && module_literal(self.program, &name.name)
+                }
             },
             Expression::TemplateLiteral(template) => {
                 template.expressions.iter().all(|part| self.is_plain(part))
@@ -599,6 +615,35 @@ impl Message<'_, '_, '_> {
             _ => false,
         }
     }
+}
+
+/// Whether the module holds a literal text or number in the constant `name`.
+/// Another value could run code when the error is built from it.
+fn module_literal(program: &Program<'_>, name: &str) -> bool {
+    program.body.iter().any(|statement| {
+        let variables = match statement {
+            Statement::VariableDeclaration(variables) => variables,
+            Statement::ExportNamedDeclaration(export) => match export.declaration.as_ref() {
+                Some(Declaration::VariableDeclaration(variables)) => variables,
+                _ => return false,
+            },
+            _ => return false,
+        };
+        variables.kind.is_const()
+            && variables.declarations.iter().any(|declarator| {
+                declarator
+                    .id
+                    .get_binding_identifier()
+                    .is_some_and(|id| id.name == name)
+                    && matches!(
+                        declarator
+                            .init
+                            .as_ref()
+                            .map(Expression::get_inner_expression),
+                        Some(Expression::StringLiteral(_) | Expression::NumericLiteral(_))
+                    )
+            })
+    })
 }
 
 /// Whether the file binds one of `names` anywhere, by an import, a

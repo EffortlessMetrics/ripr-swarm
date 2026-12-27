@@ -4915,9 +4915,7 @@ fn repair_callable_evidence(
         ["await", ".resolves", ".rejects", ".then("]
             .iter()
             .any(|wait| body.contains(wait))
-            || body
-                .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
-                .any(|word| word == "return")
+            || super::throw_reach::holds_return(&body)
     };
     let index_import_completes = assertion.error_payload.is_some() || !waits_or_returns();
     let imports: Vec<_> = test

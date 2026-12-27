@@ -20017,7 +20017,7 @@ fn message_checks_run_throw(
                 .as_deref()
                 .zip(sources.get(&test.file))
                 .is_some_and(|(call, source)| {
-                    super::throw_reach::takes_a_second_check(check, source)
+                    super::throw_reach::takes_a_second_check(test, check, source)
                         && throw.runs_in(call, &test.file, source)
                 })
         })

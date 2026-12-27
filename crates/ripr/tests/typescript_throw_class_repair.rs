@@ -253,6 +253,33 @@ fn a_swapped_class_closes_in_the_test_that_checks_the_message() -> Result<(), St
             ..Case::default()
         },
     )?;
+    closes(
+        "the message is a constant of the module",
+        &Case {
+            base: format!(
+                "const LOW = \"width is below zero\";\n\n{}",
+                guarded("throw new RangeError(LOW);")
+            ),
+            head: format!(
+                "const LOW = \"width is below zero\";\n\n{}",
+                guarded("throw new TypeError(LOW);")
+            ),
+            ..Case::default()
+        },
+    )?;
+    let plan = |factor: u8| {
+        format!(
+            "import {{ area }} from \"./area\";\n\nexport function plan(w: number) {{\n  return area(w, 1) * {factor};\n}}\n"
+        )
+    };
+    closes(
+        "a caller with its own export changes as well",
+        &Case {
+            extra: &[("src/plan.ts", plan(1).as_str())],
+            head_extra: &[("src/plan.ts", plan(2).as_str())],
+            ..Case::default()
+        },
+    )?;
     // The removed line holds the function's name, but only as text.
     closes(
         "the message names the function",
@@ -341,6 +368,13 @@ fn no_start_when_the_call_may_not_run_the_changed_throw() -> Result<(), String> 
             guarded(statement).replace("  return", "  finite(\"width\", w);\n  return")
         )
     };
+    // The options object throws the old class while the error is built.
+    let optioned = |statement: &str| {
+        format!(
+            "const options = {{\n  get cause() {{\n    throw new RangeError(\"width is below zero\");\n  }},\n}};\n\n{}",
+            guarded(&statement.replace("zero\")", "zero\", options)"))
+        )
+    };
     let read = |statement: &str| {
         guarded(statement)
             .replace("w: number", "read: () => number")
@@ -386,6 +420,12 @@ fn no_start_when_the_call_may_not_run_the_changed_throw() -> Result<(), String> 
             TESTS.replace(CALL, &CALL.replace("-1", "NaN")),
         ),
         ("a stub answers once", read(OLD), read(NEW), once),
+        (
+            "building the error throws",
+            optioned(OLD),
+            optioned(NEW),
+            TESTS.to_string(),
+        ),
         (
             "an argument throws",
             guarded(OLD),
@@ -569,6 +609,16 @@ fn a_second_check_has_to_fit_into_the_test() -> Result<(), String> {
         "a returned throw",
         &Case {
             tests: TESTS.replace("  expect(() =>", "  return expect(() =>"),
+            ..Case::default()
+        },
+    )?;
+    refuses(
+        "a returned throw in parentheses",
+        &Case {
+            tests: TESTS.replace(
+                "  expect(() => area(-1, 2)).toThrow(\"width is below zero\");",
+                "  return (expect(() => area(-1, 2)).toThrow(\"width is below zero\"));",
+            ),
             ..Case::default()
         },
     )?;
