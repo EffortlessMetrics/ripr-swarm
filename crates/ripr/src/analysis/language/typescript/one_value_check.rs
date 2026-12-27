@@ -293,7 +293,9 @@ fn may_be(value: &str, expected: &str) -> bool {
     let is_literal = matches!(value, "true" | "false" | "null" | "undefined")
         || value.parse::<f64>().is_ok()
         || (value.starts_with(['"', '\''])
-            && ts_mask_literals_and_comments(value).trim().is_empty());
+            && ts_mask_literals_and_comments(value)
+                .trim_matches(['"', '\'', ' '])
+                .is_empty());
     let value = if value.is_empty() { "undefined" } else { value };
     value == expected || !(is_literal || value == "undefined")
 }
