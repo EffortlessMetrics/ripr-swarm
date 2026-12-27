@@ -50,10 +50,12 @@
 
 use super::super::rust_index::{FunctionSummary, RustIndex, TestSummary};
 use crate::analysis::extract::mask_comments_and_strings;
+use crate::analysis::extract::stringify_ranges;
 use crate::analysis::facts::{FunctionContainer, FunctionImplContext};
 use crate::analysis::syntax::{
     NameScope, NameScopes, RustModuleTreeEdge, UseBinding, rust_module_tree_scan, unraw_identifier,
 };
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -142,12 +144,17 @@ pub(super) type ReboundIntegerUseByOwner =
 /// the work is identical across probes.
 #[derive(Default)]
 pub(crate) struct CallIdentityMemos {
+    /// #20056: the modules and constant-making macros the workspace names.
+    pub(super) workspace_names: super::arm_selection::WorkspaceNameMemos,
     /// #19968: per owner name, the positions in `index.tests()` of the
     /// asserting, not ignored tests whose raw body spells that name. The
     /// answer reads the index alone, so every finding on one owner shares one
     /// pass over the workspace's tests.
     pub(super) asserting_tests_spelling:
         crate::analysis::sync_memo::SyncMemo<BTreeMap<String, Arc<Vec<usize>>>>,
+    /// #21429: what [`test_file_answer`] read from a test file, per (file,
+    /// question).
+    test_file_answers: crate::analysis::sync_memo::SyncMemo<BTreeMap<(PathBuf, String), bool>>,
     /// One workspace shape pass per index, shared by every
     /// [`OwnerCallIdentity`] construction and the `#[path]` remap check.
     shapes: std::sync::OnceLock<BTreeMap<Option<String>, std::sync::Arc<PackageCallIdentityShape>>>,
@@ -264,6 +271,8 @@ pub(crate) struct CallIdentityMemos {
     /// #5334: every name some `type NAME` item (alias or associated type)
     /// declares, read once per index for the sole-std-`FromStr` reading.
     type_alias_names: std::sync::OnceLock<std::collections::BTreeSet<String>>,
+    /// #11613: see [`super::owner_pin::names_after_type_or_as`].
+    pub(super) names_after_type_or_as: std::sync::OnceLock<std::collections::BTreeSet<String>>,
     /// Per-key boolean answers that are pure functions of the index sources
     /// (#5334: the sole std `from_str` impl of an owner, the typed uniqueness
     /// of an associated callee, a module name's declaration ambiguity), so a
@@ -1718,10 +1727,20 @@ impl OwnerCallIdentity {
                             Some((_, module)) if !module.is_empty() => {
                                 // An import does not rebind its own path prefix:
                                 // `use thr::thr` imports a value from crate `thr`.
-                                let mut import_scope = NameScope::clone(scope);
-                                import_scope.imports.retain(|import| {
-                                    !matches!(&import.binding, UseBinding::Path(bound) if bound == path)
-                                });
+                                // Only the first segment is looked up in the
+                                // scope, which holds every item of the file, so
+                                // it is copied only when that import binds it.
+                                let is_this = |binding: &UseBinding| matches!(binding, UseBinding::Path(bound) if *bound == *path);
+                                let mut import_scope = Cow::Borrowed(&**scope);
+                                if scope.imports.iter().any(|import| {
+                                    is_this(&import.binding)
+                                        && module.first() == Some(&import.bound)
+                                }) {
+                                    import_scope
+                                        .to_mut()
+                                        .imports
+                                        .retain(|import| !is_this(&import.binding));
+                                }
                                 // `use member::owner;` through the member's own
                                 // re-export of the owner (#15911).
                                 self.matches_module(
@@ -1975,6 +1994,29 @@ fn use_target(
         }
         _ => crate_names.reexports.crate_module(path, scope),
     }
+}
+
+/// The answer `read` gives for the text of the indexed file `file`, read once
+/// for the run. Each assertion of each related test asks the same `question` of
+/// one file, and an answer walks the whole file. A file the index does not hold
+/// answers `true`: every question here is whether the file may get in the way.
+pub(super) fn test_file_answer(
+    index: &RustIndex,
+    file: &Path,
+    question: &str,
+    read: impl FnOnce(&str) -> bool,
+) -> bool {
+    let key = (file.to_path_buf(), question.to_string());
+    let memo = &index.call_identity_memos.test_file_answers;
+    if let Some(known) = memo.borrow().get(&key).copied() {
+        return known;
+    }
+    let answer = index
+        .files()
+        .get(file)
+        .is_none_or(|facts| read(&facts.source));
+    memo.borrow().insert(key, answer);
+    answer
 }
 
 /// Whether `scope` binds the crate-name identifier `name` to something other
@@ -4729,46 +4771,6 @@ fn call_site_offsets(
     calls
 }
 
-/// Byte ranges of `body` inside a `stringify!` token tree, whose tokens are
-/// never evaluated (#15278). `body` is read with comments and strings masked,
-/// so a delimiter inside either does not end the range; an unclosed tree runs
-/// to the end of `body`.
-fn stringify_ranges(body: &str) -> Vec<std::ops::Range<usize>> {
-    let masked = mask_comments_and_strings(body);
-    let bytes = masked.as_bytes();
-    let mut ranges = Vec::new();
-    for (start, _) in masked.match_indices("stringify") {
-        if ident_char_before(&masked, start) {
-            continue;
-        }
-        let rest = &masked[start + "stringify".len()..];
-        let Some(after_bang) = rest.trim_start().strip_prefix('!') else {
-            continue;
-        };
-        let open_at = masked.len() - after_bang.trim_start().len();
-        if !matches!(bytes.get(open_at), Some(b'(' | b'[' | b'{')) {
-            continue;
-        }
-        let mut depth = 0usize;
-        let mut end = masked.len();
-        for (offset, byte) in bytes.iter().enumerate().skip(open_at) {
-            match byte {
-                b'(' | b'[' | b'{' => depth += 1,
-                b')' | b']' | b'}' => {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
-                        end = offset + 1;
-                        break;
-                    }
-                }
-                _ => {}
-            }
-        }
-        ranges.push(open_at..end);
-    }
-    ranges
-}
-
 /// Whether a call of this name may have the function's container kind (#12234).
 /// This only separates bare calls from receiver calls. A qualified or unread
 /// path may be a free call or UFCS, and an unknown container stays uncertain.
@@ -6172,7 +6174,7 @@ pub(in crate::analysis) fn test_call_settles_on_owner(
         return false;
     };
     let body: &str = &test.body;
-    let quoted = stringify_ranges(body);
+    let quoted = stringify_ranges(&mask_comments_and_strings(body));
     call_site_offsets(body, &owner.name, false)
         .into_iter()
         .filter(|(_, _, at)| !quoted.iter().any(|range| range.contains(at)))
@@ -6385,7 +6387,7 @@ pub(super) fn test_calls_only_name_other_crates(
         return false;
     }
     let body: &str = &test.body;
-    let quoted = stringify_ranges(body);
+    let quoted = stringify_ranges(&mask_comments_and_strings(body));
     let read: Vec<(Option<Vec<String>>, usize)> = call_site_offsets(body, &owner.name, false)
         .into_iter()
         .filter(|(_, _, at)| !quoted.iter().any(|range| range.contains(at)))

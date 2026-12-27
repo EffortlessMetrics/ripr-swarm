@@ -1658,6 +1658,10 @@ fn agent_brief_next_commands_are_null_when_no_seam_is_selected() -> Result<(), S
     if !routed {
         return Err(format!("empty brief names no check route: {empty}"));
     }
+    // No command redirects anywhere, so the brief creates no directory (#20656).
+    if root.join("target/ripr/workflow").exists() {
+        return Err("an empty brief created the workflow directory".to_string());
+    }
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }

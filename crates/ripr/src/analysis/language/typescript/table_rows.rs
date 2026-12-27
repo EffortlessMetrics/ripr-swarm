@@ -23,7 +23,7 @@
 use super::*;
 
 /// Rows beyond this bound leave the table unresolved.
-const MAX_TABLE_ROWS: usize = 64;
+pub(super) const MAX_TABLE_ROWS: usize = 64;
 
 /// Ban on a statement list that holds dynamic-code routes (`eval`, `with`, a
 /// `\u` escape) that could rewrite a table the scanner counted as untouched.
@@ -395,7 +395,8 @@ pub(crate) fn table_row_assertions(
         // unresolved. Admit it only for a confirmed Vitest string comparison.
         if bindings.vitest_string_equality()
             && call_text.contains("toMatchObject")
-            && let [Argument::ArrayExpression(table)] = each_call.arguments.as_slice()
+            && let [table] = each_call.arguments.as_slice()
+            && let Some(table) = table_array(table)
             && let Some(rows) = array_rows_with(table, source, string_or_string_array)
             && let Some(assertions) =
                 callback_case_assertions(callback, &rows, source, bindings, true)
@@ -587,9 +588,7 @@ fn substituted_case_assertions(
     bindings: &TypeScriptAssertionBindings,
     returns_to_runner: bool,
 ) -> Option<Vec<TypeScriptAssertion>> {
-    // A non-ASCII identifier could abut a parameter name the ASCII
-    // scanner would then substitute inside it: fail closed.
-    if !body.is_ascii() {
+    if has_unicode_space(body) {
         return None;
     }
     if params
@@ -706,9 +705,10 @@ pub(crate) fn for_table_row_assertions(
     {
         return None;
     }
-    let [oxc_ast::ast::Argument::ArrayExpression(table)] = for_call.arguments.as_slice() else {
+    let [table] = for_call.arguments.as_slice() else {
         return None;
     };
+    let table = table_array(table)?;
     let (params, callback_span, body_span) = match callback {
         oxc_ast::ast::Argument::ArrowFunctionExpression(arrow) => {
             (&arrow.params, arrow.span, arrow.body.span)
@@ -757,9 +757,6 @@ pub(crate) fn for_table_row_assertions(
                 else {
                     return None;
                 };
-                if !ident.name.is_ascii() {
-                    return None;
-                }
                 names.push(ident.name.to_string());
             }
             let rows = literal_array_rows(table, source)?;
@@ -781,8 +778,7 @@ pub(crate) fn for_table_row_assertions(
         }
         oxc_ast::ast::BindingPattern::BindingIdentifier(ident) => {
             let name = ident.name.as_str();
-            if !name.is_ascii()
-                || local_identifier_declared_in_test_body(body, name)
+            if local_identifier_declared_in_test_body(body, name)
                 || callback_writes_row(callback, |p| p == name)
             {
                 return None;
@@ -890,7 +886,7 @@ fn literal_scalar_rows(
     let text: &str = source;
     let mut rows = Vec::new();
     for element in &table.elements {
-        let cell = element.as_expression()?;
+        let cell = super::tests_extract::runtime_expression(element.as_expression()?);
         if !is_literal_cell(cell) {
             return None;
         }
@@ -904,7 +900,20 @@ fn literal_scalar_rows(
     Some(rows)
 }
 
-/// The cell texts of `each(<array of arrays of literals>)`.
+/// The array literal of a table argument. A type annotation on it
+/// (`[...] as const`, `[...] as any[]`, `[...] satisfies Row[]`) and
+/// parentheses are erased before the test runs, so they are looked through.
+pub(crate) fn table_array<'b, 'a>(
+    argument: &'b Argument<'a>,
+) -> Option<&'b oxc_ast::ast::ArrayExpression<'a>> {
+    match super::tests_extract::runtime_expression(argument.as_expression()?) {
+        Expression::ArrayExpression(table) => Some(table),
+        _ => None,
+    }
+}
+
+/// The cell texts of `each(<array of arrays of literals>)`, or of
+/// `each(<array of literals>)`, whose elements are each one argument.
 fn literal_table_rows(
     each_call: &oxc_ast::ast::CallExpression<'_>,
     source: &SourceText<'_>,
@@ -912,10 +921,8 @@ fn literal_table_rows(
     let [table] = each_call.arguments.as_slice() else {
         return None;
     };
-    let oxc_ast::ast::Argument::ArrayExpression(table) = table else {
-        return None;
-    };
-    literal_array_rows(table, source)
+    let table = table_array(table)?;
+    literal_array_rows(table, source).or_else(|| literal_scalar_rows(table, source))
 }
 
 /// Expand flat string-array inputs only for the join-separator witness. The ordinary
@@ -953,9 +960,10 @@ pub(super) fn join_tuple_assertions(test: &TypeScriptTest) -> Vec<TypeScriptAsse
         if member.property.name != "each" || each.optional || member.optional {
             return None;
         }
-        let [Argument::ArrayExpression(table)] = each.arguments.as_slice() else {
+        let [table] = each.arguments.as_slice() else {
             return None;
         };
+        let table = table_array(table)?;
         let [Argument::StringLiteral(_), callback] = call.arguments.as_slice() else {
             return None;
         };
@@ -993,12 +1001,13 @@ fn array_rows_with(
     let text: &str = source;
     let mut rows = Vec::new();
     for element in &table.elements {
-        let Expression::ArrayExpression(row) = element.as_expression()? else {
+        let row = super::tests_extract::runtime_expression(element.as_expression()?);
+        let Expression::ArrayExpression(row) = row else {
             return None;
         };
         let mut cells = Vec::new();
         for cell in &row.elements {
-            let cell = cell.as_expression()?;
+            let cell = super::tests_extract::runtime_expression(cell.as_expression()?);
             if !accepts(cell) {
                 return None;
             }
@@ -1058,10 +1067,6 @@ fn plain_callback_parameters(
         if param.initializer.is_some() {
             return None;
         }
-        // The substitution scanner reads ASCII identifiers only.
-        if !ident.name.is_ascii() {
-            return None;
-        }
         names.push(ident.name.to_string());
     }
     Some((
@@ -1072,6 +1077,14 @@ fn plain_callback_parameters(
 }
 
 const BINDING_KEYWORDS: [&str; 6] = ["const", "let", "var", "catch", "function", "class"];
+
+/// Whether `body` holds a space outside ASCII (`U+00A0`, `U+2028`, a byte
+/// order mark). The row scanners read every byte outside ASCII as part of a
+/// name, so such a space would hide the parameter beside it: fail closed.
+pub(crate) fn has_unicode_space(body: &str) -> bool {
+    body.chars()
+        .any(|ch| !ch.is_ascii() && (ch.is_whitespace() || ch == '\u{feff}'))
+}
 
 /// The body with every read of a parameter replaced by its row cell, or
 /// `None` when any occurrence is not a plain read (see the module docs).
@@ -1216,7 +1229,7 @@ pub(crate) fn plain_read_with(
     }
     let previous_word = before
         .trim_end_matches(['(', '[', ' ', '\t', '\n', '\r', ','])
-        .rsplit(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '$'))
+        .rsplit(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$'))
         .next()
         .unwrap_or_default();
     if BINDING_KEYWORDS.contains(&previous_word) {
@@ -1259,14 +1272,18 @@ pub(crate) fn plain_read_with(
 /// a parameter list of identifiers and commas that an `=>` follows.
 fn arrow_parameter_list_follows(after: &str) -> bool {
     let rest = after.trim_start_matches(|ch: char| {
-        ch.is_ascii_alphanumeric() || ch == '_' || ch == '$' || ch == ',' || ch.is_whitespace()
+        crate::analysis::is_name_letter(ch)
+            || ch == '_'
+            || ch == '$'
+            || ch == ','
+            || ch.is_whitespace()
     });
     rest.strip_prefix(')')
         .is_some_and(|rest| rest.trim_start().starts_with("=>"))
 }
 
 fn is_identifier_start(byte: u8) -> bool {
-    byte.is_ascii_alphabetic() || byte == b'_' || byte == b'$'
+    (byte.is_ascii_alphabetic() || !byte.is_ascii()) || byte == b'_' || byte == b'$'
 }
 
 fn is_identifier_part(byte: u8) -> bool {
@@ -1321,7 +1338,7 @@ pub(crate) fn each_row_bodies(registration: &str) -> Option<Vec<String>> {
             return None;
         }
         let body = registration.get(body_span)?;
-        if !body.is_ascii()
+        if has_unicode_space(body)
             || params
                 .iter()
                 .any(|param| local_identifier_declared_in_test_body(body, param))

@@ -1,0 +1,1 @@
+tools/python/installed-wheel-identity/test_verify.py|subprocess.run|1|release-engineering|#4624 runs the installed-wheel verifier CLI with the test interpreter and a temporary fixture to check retry refusals and preserve the prior receipt. Each invocation has a 15-second timeout and uses no shell.

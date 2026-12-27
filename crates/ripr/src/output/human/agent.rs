@@ -475,8 +475,7 @@ fn guard_clean_claim(line: String, blocked: bool) -> String {
 fn render_unanalyzed_changes(out: &mut String, output: &CheckOutput) -> bool {
     // Same gate as the human render: untracked files matter on a working-tree
     // read or an unanalyzed-edits run; gitignored files matter on any read.
-    let untracked_relevant = output.unanalyzed_working_tree
-        || crate::output::analyzed_revisions::is_working_tree_read(output);
+    let untracked_relevant = crate::output::analyzed_revisions::untracked_is_relevant(output);
     let no_paths: &[String] = &[];
     let untracked = if untracked_relevant {
         output.untracked_working_tree_source_paths.as_slice()
@@ -1861,13 +1860,14 @@ fn gap_row(
         (None, true) => format!("missing={}|", field(&missing)),
         (None, false) => String::new(),
     };
+    let expression = crate::output::flow_sink_line::wrapped_python_preview(finding)
+        .unwrap_or(&finding.probe.expression);
     format!(
         "{}|{}|{}|{}test={}|id={}",
         finding.class.as_str(),
         field(&location),
         field(&clip(&crate::output::flow_sink_line::with_arm_result(
-            finding,
-            &finding.probe.expression
+            finding, expression
         ))),
         gap,
         test,

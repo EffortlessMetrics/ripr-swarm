@@ -251,7 +251,24 @@ no-action records such as an already-observed gap. The gate reads a ledger
 record as suppressed only from `policy_state = "suppressed"` or a suppressed
 safe gate predicate; any other record that is not gate-candidate eligible is
 `not_applicable` with a reason naming the ledger state, and its
-`evidence.configured_off` is `false`.
+`evidence.configured_off` is `false`. When PR guidance supplied in the same
+gate run holds a finding that no ledger record decides, the finding is judged
+from the guidance and the records naming it, which the gate does not judge,
+are dropped instead of listed as `not_applicable` (RIPR-SPEC-0014, #21652),
+with one exception. A suppressed guidance row that names the record only by gap id does not
+replace it: the record stays, so its decision keeps its identities.
+
+### Changed-line rows without a repair card
+
+A check-output record for a Python, TypeScript or JavaScript finding carries
+`finding_summary`: the classification, the owner, the changed line and what the
+tests may miss (the missing check when there is one, otherwise the first
+sentence of the reported reason), each bounded. It is display text only and
+changes no eligibility, route or gate decision. An `exposed` finding carries
+its classification alone. In the job summary, PR summary comment and annotation, a record that
+renders no card is counted for manual review and worded from its summary; an
+already-observed or `exposed` record is neither counted nor annotated (#20330,
+#20331).
 
 ### Badge Targets
 
@@ -272,6 +289,15 @@ zero broader unresolved Rust advisory exposure gaps
 
 Neither badge target means runtime mutation adequacy, coverage adequacy, PR
 adequacy, or general correctness.
+
+### Changed source on repair cards
+
+A Python or TypeScript repair record carries `anchor.changed_expression`: the
+changed source line without indentation. It is display text only and changes no
+identity, eligibility, route or gate decision. Its review-comment card repeats
+it as `changed_source`, and takes `missing_discriminator` from the repair
+route's own missing check when the route has one. The PR summary comment shows
+the changed line and that check as code spans, as written (#20338).
 
 ### Presentation And Output Text
 
