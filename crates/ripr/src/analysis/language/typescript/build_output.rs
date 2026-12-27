@@ -24,35 +24,18 @@ use super::related_tests::{package_root_for_file_path, strip_typescript_module_e
 use super::tests_extract::byte_preserving_code_mask;
 use super::tsconfig::{TsOutDirMap, normalize_config_dir, strip_jsonc};
 use super::types::TypeScriptImport;
+use scripts::{BuildScripts, Scripts, steps};
 use std::path::Path;
+use std::sync::OnceLock;
+
+mod scripts;
 
 /// Entries listed while looking for the files `include` selects. Stopping
 /// early only leaves more candidate directories, never a wrong one.
 const MAX_LISTED_ENTRIES: usize = 20_000;
 
 /// Directory names read as build output when no configuration names one.
-const BUILD_DIRS: [&str; 3] = ["dist", "build", "out"];
-
-/// Build tools that write JavaScript from an entry file of their own choice.
-const OTHER_BUILDERS: [&str; 17] = [
-    "babel",
-    "bunchee",
-    "esbuild",
-    "microbundle",
-    "ncc",
-    "parcel",
-    "pkgroll",
-    "rolldown",
-    "rollup",
-    "rspack",
-    "swc",
-    "tsdown",
-    "tsup",
-    "unbuild",
-    "vite",
-    "webpack",
-    "wireit",
-];
+const BUILD_DIRS: [&str; 4] = ["dist", "build", "out", "lib"];
 
 /// What a relative import's workspace-relative join says about build output.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,7 +57,13 @@ pub(super) enum UnmappedCause {
     InputsUnknown,
     /// The config sets an option under which `tsc` writes no such file.
     NoJavaScript { option: &'static str },
-    /// A package script builds with something other than this config.
+    /// No package script runs `tsc`, so nothing shows what wrote the output.
+    NotBuilt,
+    /// The only fitting source is JavaScript, and whether the config compiles
+    /// JavaScript is not established.
+    MaybeJavaScript { source: String },
+    /// A package script runs a command that can write there and is not `tsc`
+    /// on this config.
     OtherBuild { script: String, tool: String },
     /// Several source files could have been emitted there.
     Ambiguous { sources: Vec<String> },
@@ -115,9 +104,19 @@ impl UnmappedCause {
                 ),
                 IMPORT_SOURCE,
             ),
+            Self::NotBuilt => (
+                "no script in the project's package.json runs `tsc` on its tsconfig.json, so nothing shows what wrote that file".to_string(),
+                "add a `build` script that runs `tsc`, or import the source file",
+            ),
+            Self::MaybeJavaScript { source } => (
+                format!(
+                    "it may be a copy of `{source}`, but ripr could not tell whether `tsc` compiles JavaScript here"
+                ),
+                "set `compilerOptions.allowJs` in the project's own tsconfig.json, or import the source file",
+            ),
             Self::OtherBuild { script, tool } => (
                 format!(
-                    "package.json builds with `{tool}` (script `{script}`), whose output ripr does not trace to a source file"
+                    "package.json's `{script}` script runs `{tool}`, which may have written that file and which ripr does not trace to a source file"
                 ),
                 IMPORT_SOURCE,
             ),
@@ -161,27 +160,27 @@ fn quoted(sources: &[String], joiner: &str) -> String {
 }
 
 /// One project directory's build layouts, read once per analysis run.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 pub(super) struct BuildOutputLayouts {
     tshy: Option<TshyLayout>,
     explicit: Option<TsOutDirMap>,
     inferred: Option<InferredOutDir>,
     no_javascript: Option<&'static str>,
-    other_build: Option<UnmappedCause>,
-    /// The build also runs `tsc` on this config.
-    runs_tsc: bool,
+    scripts: BuildScripts,
 }
 
 /// `outDir` with no usable `rootDir`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 struct InferredOutDir {
     out_dir: String,
     /// Every directory `rootDir` can be, relative to the workspace, deepest
     /// first. An input can import a file above the project, which moves
-    /// `rootDir` there.
-    roots: Result<Vec<String>, UnmappedCause>,
-    /// Whether the compiler may take JavaScript sources too.
-    javascript: bool,
+    /// `rootDir` there. Read on the first import that needs it, because that
+    /// walks the project's files.
+    roots: OnceLock<Result<Vec<String>, UnmappedCause>>,
+    config: serde_json::Value,
+    /// Whether the compiler takes JavaScript sources too, when that is known.
+    javascript: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -199,22 +198,20 @@ impl BuildOutputLayouts {
         let scripts = package
             .as_ref()
             .and_then(|package| package.get("scripts")?.as_object());
-        let no_javascript = config
+        let bases = config
             .as_ref()
-            .and_then(|config| writes_no_javascript(config, scripts));
-        let (other_build, runs_tsc) = scripts.map_or((None, false), other_build);
+            .map(|config| LocalBases::read(workspace, directory, config));
         Self {
             tshy: package.as_ref().and_then(TshyLayout::read),
             explicit: config.as_ref().and_then(TsOutDirMap::from_config),
-            inferred: config.as_ref().and_then(|config| {
-                let refused = no_javascript
-                    .map(|option| UnmappedCause::NoJavaScript { option })
-                    .or_else(|| other_build.clone());
-                InferredOutDir::read(workspace, directory, config, refused)
+            no_javascript: config
+                .as_ref()
+                .zip(bases.as_ref())
+                .and_then(|(config, bases)| writes_no_javascript(config, bases, scripts)),
+            inferred: config.and_then(InferredOutDir::read),
+            scripts: scripts.map_or_else(BuildScripts::default, |scripts| {
+                BuildScripts::read(workspace, directory, scripts)
             }),
-            no_javascript,
-            other_build,
-            runs_tsc,
         }
     }
 
@@ -223,55 +220,76 @@ impl BuildOutputLayouts {
     /// repository keeps exists there.
     pub(super) fn locate(&self, workspace: &Path, directory: &str, joined: &str) -> BuildOutput {
         let root = workspace.join(directory);
+        let refused = BuildOutput::Unmapped;
         // tshy overrides the project's own `outDir` and `rootDir`.
         if let Some(tshy) = &self.tshy
             && let Some(rest) = joined.strip_prefix("dist/")
             && tshy.builds(rest)
         {
-            return in_project(directory, tshy.locate(&root, rest));
+            return match self.scripts.refusal(joined, true) {
+                Some(cause) => refused(cause),
+                None => in_project(directory, tshy.locate(&root, rest)),
+            };
         }
         if let Some(map) = &self.explicit
-            && let Some(rest) = map.relative(joined)
+            && let Some(rest) = map
+                .relative(joined)
+                .or_else(|| index_of(map.out_dir(), joined))
         {
             if let Some(option) = self.no_javascript {
-                return BuildOutput::Unmapped(UnmappedCause::NoJavaScript { option });
+                return refused(UnmappedCause::NoJavaScript { option });
             }
-            // The config states its layout, so only a build that runs a known
-            // bundler and never `tsc` stands against it.
-            if !self.runs_tsc
-                && let Some(cause @ UnmappedCause::OtherBuild { tool, .. }) = &self.other_build
-                && OTHER_BUILDERS.contains(&tool.as_str())
-            {
-                return BuildOutput::Unmapped(cause.clone());
+            // At the workspace root the stated layout was always taken at its
+            // word; there only a bundler in a project that never runs `tsc`
+            // stands against it.
+            let cause = if directory.is_empty() {
+                self.scripts.bundled(joined)
+            } else {
+                self.scripts.refusal(joined, false)
+            };
+            if let Some(cause) = cause {
+                return refused(cause);
             }
             let roots = std::slice::from_ref(map.root_dir());
-            return in_project(directory, only_source(&root, roots, rest, false));
+            return in_project(directory, only_source(&root, roots, rest, Some(false)));
         }
-        if self.tshy.is_some() && under("dist", joined).is_some() {
-            return BuildOutput::Unmapped(UnmappedCause::NoSource);
+        if self.tshy.is_some() && (joined == "dist" || under("dist", joined).is_some()) {
+            return refused(UnmappedCause::NoSource);
         }
         if let Some(inferred) = &self.inferred
-            && let Some(rest) = under(&inferred.out_dir, joined)
+            && let Some(rest) =
+                under(&inferred.out_dir, joined).or_else(|| index_of(&inferred.out_dir, joined))
         {
-            return match &inferred.roots {
+            if let Some(option) = self.no_javascript {
+                return refused(UnmappedCause::NoJavaScript { option });
+            }
+            if let Some(cause) = self.scripts.refusal(joined, false) {
+                return refused(cause);
+            }
+            return match inferred.roots(workspace, directory) {
                 Ok(roots) => unshared(
                     workspace,
                     only_source(workspace, roots, rest, inferred.javascript),
                 ),
-                Err(cause) => BuildOutput::Unmapped(cause.clone()),
+                Err(cause) => refused(cause.clone()),
             };
         }
         match joined.split('/').next() {
-            Some(first) if first.len() < joined.len() && BUILD_DIRS.contains(&first) => {
-                BuildOutput::Unmapped(self.other_build.clone().unwrap_or_else(|| {
-                    UnmappedCause::NoLayout {
+            Some(first) if BUILD_DIRS.contains(&first) => refused(
+                self.scripts
+                    .other(joined)
+                    .unwrap_or_else(|| UnmappedCause::NoLayout {
                         directory: first.to_string(),
-                    }
-                }))
-            }
+                    }),
+            ),
             _ => BuildOutput::Elsewhere,
         }
     }
+}
+
+/// `../dist` loads `dist/index.js`.
+fn index_of(out_dir: &str, joined: &str) -> Option<&'static str> {
+    (joined == out_dir).then_some("index")
 }
 
 /// `located`, a module of the project in `directory`, relative to the
@@ -283,15 +301,13 @@ fn in_project(directory: &str, located: BuildOutput) -> BuildOutput {
     }
 }
 
-type Scripts = serde_json::Map<String, serde_json::Value>;
-
 /// The option under which `tsc` writes no JavaScript file per source file,
 /// unless a script turns it off (`tsc --noEmit false`).
 fn writes_no_javascript(
     config: &serde_json::Value,
+    bases: &LocalBases,
     scripts: Option<&Scripts>,
 ) -> Option<&'static str> {
-    let options = config.get("compilerOptions")?;
     let turned_off = |name: &str| {
         scripts
             .into_iter()
@@ -306,57 +322,64 @@ fn writes_no_javascript(
                 })
             })
     };
-    let on = |name: &&str| {
-        options.get(*name) == Some(&serde_json::Value::Bool(true)) && !turned_off(name)
+    let set = |name: &str| {
+        std::iter::once(config)
+            .chain(&bases.found)
+            .find_map(|config| config.get("compilerOptions")?.get(name))
     };
+    let on = |name: &&str| set(name) == Some(&serde_json::Value::Bool(true)) && !turned_off(name);
     ["noEmit", "emitDeclarationOnly"]
         .into_iter()
         .find(on)
-        .or_else(|| options.get("outFile").map(|_| "outFile"))
+        .or_else(|| set("outFile").map(|_| "outFile"))
 }
 
 impl InferredOutDir {
-    /// `refused` is why the config does not describe the build at all.
-    fn read(
-        workspace: &Path,
-        directory: &str,
-        config: &serde_json::Value,
-        refused: Option<UnmappedCause>,
-    ) -> Option<Self> {
+    fn read(config: serde_json::Value) -> Option<Self> {
         let options = config.get("compilerOptions")?;
         let on = |name: &str| options.get(name).and_then(serde_json::Value::as_bool);
         let out_dir = normalize_config_dir(options.get("outDir")?.as_str()?)?;
         if out_dir.is_empty() {
             return None;
         }
-        let extended = config.get("extends").is_some();
-        let roots = if let Some(cause) = refused {
-            Err(cause)
-        } else if options.get("rootDir").is_some()
-            || !bases_leave_layout_unset(workspace, directory, config, options)
-        {
-            // A `rootDir` read as explicit never gets here.
-            Err(UnmappedCause::InputsUnknown)
-        } else if on("composite") == Some(true) {
-            // `composite` puts `rootDir` where the config is.
-            Ok(vec![directory.to_string()])
-        } else {
-            sure_common_directory(workspace, directory, config, options, &out_dir)
-                .map(|common| match common.as_str() {
-                    "" => with_ancestors(directory.to_string()),
-                    common => with_ancestors(join(directory, common)),
-                })
-                .ok_or(UnmappedCause::InputsUnknown)
+        // An option a base config may set is unknown unless it is set here.
+        let javascript = match (on("allowJs"), on("checkJs")) {
+            (Some(allowed), _) => Some(allowed),
+            (None, Some(true)) => Some(true),
+            (None, _) => config.get("extends").is_none().then_some(false),
         };
         Some(Self {
-            roots,
-            // An option a base config may set is unknown unless it is off here.
-            javascript: match on("allowJs") {
-                Some(allowed) => allowed,
-                None => extended || on("checkJs") == Some(true),
-            },
             out_dir,
+            roots: OnceLock::new(),
+            javascript,
+            config,
         })
+    }
+
+    fn roots(&self, workspace: &Path, directory: &str) -> Result<&[String], &UnmappedCause> {
+        self.roots
+            .get_or_init(|| self.read_roots(workspace, directory))
+            .as_deref()
+    }
+
+    fn read_roots(&self, workspace: &Path, directory: &str) -> Result<Vec<String>, UnmappedCause> {
+        let options = &self.config["compilerOptions"];
+        let bases = LocalBases::read(workspace, directory, &self.config);
+        // A `rootDir` read as explicit never gets here.
+        if options.get("rootDir").is_some() || !bases.leave_layout_unset(options) {
+            return Err(UnmappedCause::InputsUnknown);
+        }
+        if options.get("composite") == Some(&serde_json::Value::Bool(true)) {
+            // `composite` puts `rootDir` where the config is.
+            return Ok(vec![directory.to_string()]);
+        }
+        let common =
+            sure_common_directory(workspace, directory, &self.config, &bases, &self.out_dir)
+                .ok_or(UnmappedCause::InputsUnknown)?;
+        Ok(with_ancestors(match common.as_str() {
+            "" => directory.to_string(),
+            common => join(directory, common),
+        }))
     }
 }
 
@@ -383,243 +406,6 @@ fn with_ancestors(directory: String) -> Vec<String> {
     roots
 }
 
-/// The package script that builds without `tsc` on the root config. A bundler
-/// or another project file can name its output after any entry, so the root
-/// config then says nothing about the layout. With a `build` script only what
-/// that runs counts: a `tsc` elsewhere can be a type check.
-/// The second answer is whether a script that counts runs `tsc` on that config.
-fn other_build(scripts: &Scripts) -> (Option<UnmappedCause>, bool) {
-    let build = scripts.get("build").and_then(serde_json::Value::as_str);
-    let mut other: Option<(String, String)> = None;
-    // Scripts that run `tsc` on the root config and nothing else that builds.
-    let mut plain: Vec<&str> = Vec::new();
-    let mut runs_tsc = false;
-    let reached = match build {
-        Some(_) => scripts_run_by("build", scripts),
-        None => scripts.keys().map(String::as_str).collect(),
-    };
-    for script in reached {
-        let Some(command) = scripts.get(script).and_then(serde_json::Value::as_str) else {
-            continue;
-        };
-        let mut runs_plain = false;
-        let mut bundles = false;
-        let mut elsewhere = false;
-        for step in steps(command) {
-            match build_step(&step, scripts) {
-                BuildStep::Nothing => {}
-                BuildStep::ChangesDirectory => elsewhere = true,
-                BuildStep::Compiler if elsewhere => {
-                    other.get_or_insert((script.to_string(), "tsc in another directory".into()));
-                }
-                BuildStep::Compiler => runs_plain = true,
-                BuildStep::OtherProject(tool) => {
-                    other.get_or_insert((script.to_string(), tool));
-                }
-                BuildStep::Bundler(tool) => {
-                    bundles = true;
-                    other.get_or_insert((script.to_string(), tool));
-                }
-            }
-        }
-        runs_tsc |= runs_plain;
-        if runs_plain && !bundles {
-            plain.push(script);
-        }
-    }
-    let settled = match &other {
-        None => !plain.is_empty(),
-        // Beside another build, a lone `tsc` can be a type check.
-        Some(_) => plain.iter().any(|script| is_build_script(script)),
-    };
-    if settled {
-        return (None, runs_tsc);
-    }
-    // A `build` script that reaches no `tsc` runs something not known here.
-    let other = other.or_else(|| {
-        let command = build?;
-        let mut shown: String = command.chars().take(MAX_SHOWN_COMMAND).collect();
-        if shown.len() < command.len() {
-            shown.push('…');
-        }
-        Some(("build".to_string(), shown.replace('`', "'")))
-    });
-    let cause = other.map(|(script, tool)| UnmappedCause::OtherBuild { script, tool });
-    (cause, runs_tsc)
-}
-
-/// How much of an unknown build command a message repeats.
-const MAX_SHOWN_COMMAND: usize = 60;
-
-/// The commands of a script line, each as its words.
-fn steps(command: &str) -> impl Iterator<Item = Vec<&str>> {
-    command.split(['&', '|', ';', '(', ')']).map(|step| {
-        step.split_whitespace()
-            .map(|word| word.trim_matches(['"', '\'']))
-            .collect()
-    })
-}
-
-/// Whether `step` runs package scripts by name (`npm run x`, `run-s x y`).
-fn runs_scripts(step: &[&str]) -> bool {
-    step.first().is_some_and(|word| {
-        matches!(
-            *word,
-            "npm"
-                | "yarn"
-                | "pnpm"
-                | "bun"
-                | "run-s"
-                | "run-p"
-                | "npm-run-all"
-                | "npm-run-all2"
-                | "concurrently"
-        )
-    })
-}
-
-/// `script`, its `pre` and `post` scripts, and every script they run by name.
-fn scripts_run_by<'a>(script: &'a str, scripts: &'a Scripts) -> Vec<&'a str> {
-    let mut found: Vec<&str> = Vec::new();
-    let mut pending = vec![script];
-    while let Some(script) = pending.pop() {
-        if found.contains(&script) {
-            continue;
-        }
-        found.push(script);
-        let around = [format!("pre{script}"), format!("post{script}")];
-        pending.extend(
-            around
-                .iter()
-                .filter_map(|name| scripts.get_key_value(name))
-                .map(|(name, _)| name.as_str()),
-        );
-        let command = scripts.get(script).and_then(serde_json::Value::as_str);
-        for step in steps(command.unwrap_or_default()).filter(|step| runs_scripts(step)) {
-            pending.extend(scripts.keys().map(String::as_str).filter(|name| {
-                step[1..].iter().any(|word| {
-                    let word = word.strip_prefix("npm:").unwrap_or(word);
-                    match word.strip_suffix('*') {
-                        Some(prefix) => name.starts_with(prefix.trim_end_matches('*')),
-                        None => word == *name,
-                    }
-                })
-            }));
-        }
-    }
-    found
-}
-
-enum BuildStep {
-    Nothing,
-    ChangesDirectory,
-    /// `tsc` on the root config.
-    Compiler,
-    /// `tsc` on something else.
-    OtherProject(String),
-    Bundler(String),
-}
-
-fn build_step(words: &[&str], scripts: &Scripts) -> BuildStep {
-    if words.first() == Some(&"cd") {
-        return BuildStep::ChangesDirectory;
-    }
-    let Some(at) = words.iter().position(|word| {
-        let word = base_name(word);
-        matches!(word, "tsc" | "tsgo") || OTHER_BUILDERS.contains(&word)
-    }) else {
-        return BuildStep::Nothing;
-    };
-    let tool = base_name(words[at]);
-    // `npm run tsc` is the script of that name, which is read by itself.
-    if scripts.contains_key(tool) && runs_scripts(words) {
-        return BuildStep::Nothing;
-    }
-    // A development server writes no output.
-    let serves = match tool {
-        "vite" => !words.contains(&"build"),
-        "webpack" | "rspack" => words
-            .get(at + 1)
-            .is_some_and(|word| matches!(*word, "serve" | "server" | "dev" | "s")),
-        _ => false,
-    };
-    if serves {
-        return BuildStep::Nothing;
-    }
-    if !matches!(tool, "tsc" | "tsgo") {
-        return BuildStep::Bundler(tool.to_string());
-    }
-    let mut builds_references = false;
-    let mut words = words[at + 1..].iter().peekable();
-    while let Some(word) = words.next() {
-        // Compiler options are read in any case, with one dash or two.
-        let mut option = word.to_ascii_lowercase();
-        if option.starts_with('-') && !option.starts_with("--") && option.len() > 2 {
-            option.insert(0, '-');
-        }
-        match option.as_str() {
-            "--noemit" | "--emitdeclarationonly" => {
-                if words.next_if(|value| **value == "false").is_none() {
-                    return BuildStep::Nothing;
-                }
-            }
-            "--rootdir" | "--outdir" | "--outfile" => {
-                return BuildStep::OtherProject(tool.to_string());
-            }
-            "-b" | "--build" => builds_references = true,
-            option @ ("-p" | "--project") => {
-                if let Some(project) = words.next().filter(|name| !is_root_config(name)) {
-                    return BuildStep::OtherProject(format!("{tool} {option} {project}"));
-                }
-            }
-            option if option.starts_with('-') => {}
-            // `tsc -b other` builds that project; `tsc a.ts` reads no config.
-            _ if builds_references && !is_root_config(word) => {
-                return BuildStep::OtherProject(format!("{tool} -b {word}"));
-            }
-            file if [".ts", ".tsx", ".mts", ".cts", ".js"]
-                .iter()
-                .any(|extension| file.ends_with(extension)) =>
-            {
-                return BuildStep::OtherProject(format!("{tool} {word}"));
-            }
-            _ => {}
-        }
-    }
-    BuildStep::Compiler
-}
-
-/// Whether a `-p` or `-b` argument names the root tsconfig.json.
-fn is_root_config(argument: &str) -> bool {
-    let argument = argument.strip_prefix("./").unwrap_or(argument);
-    matches!(argument, "" | "." | "tsconfig.json")
-}
-
-/// `build`, `build:esm`, `prepack` and the like, but not `build:types`.
-fn is_build_script(name: &str) -> bool {
-    let first = name.split([':', '-', '.', '_']).next().unwrap_or(name);
-    matches!(
-        first,
-        "build"
-            | "compile"
-            | "dist"
-            | "emit"
-            | "prepack"
-            | "prepare"
-            | "prepublish"
-            | "prepublishOnly"
-            | "pretest"
-            | "transpile"
-            | "tsc"
-    ) && !["type", "dts", "decl", "check"]
-        .iter()
-        .any(|word| name.to_ascii_lowercase().contains(word))
-}
-
-fn base_name(word: &str) -> &str {
-    word.rsplit_once('/').map_or(word, |(_, name)| name)
-}
-
 /// The common directory of the TypeScript files the config surely compiles.
 /// A file is left out whenever that is in doubt: fewer files can only make the
 /// directory deeper, and the true `rootDir` stays among its ancestors.
@@ -627,9 +413,10 @@ fn sure_common_directory(
     workspace: &Path,
     project: &str,
     config: &serde_json::Value,
-    options: &serde_json::Value,
+    bases: &LocalBases,
     out_dir: &str,
 ) -> Option<String> {
+    let options = &config["compilerOptions"];
     let root = workspace.join(project);
     let list = |name: &str| -> Result<Option<Vec<String>>, ()> {
         match config.get(name) {
@@ -657,12 +444,7 @@ fn sure_common_directory(
     };
     let excluded = match exclude {
         Some(exclude) => exclude,
-        None if !bases_satisfy(workspace, project, config, 0, &|base| {
-            base.get("exclude").is_none()
-        }) =>
-        {
-            return None;
-        }
+        None if !bases.leave_unset("exclude") => return None,
         None => ["outDir", "declarationDir"]
             .iter()
             .filter_map(|name| options.get(*name)?.as_str().map(str::to_string))
@@ -686,9 +468,10 @@ fn sure_common_directory(
             add(&file);
         }
     }
-    let mut pending = vec![String::new()];
+    // Nearest directories first, and only where an `include` entry leads.
+    let mut pending = std::collections::VecDeque::from([String::new()]);
     let mut listed = 0usize;
-    'walk: while let Some(directory) = pending.pop() {
+    'walk: while let Some(directory) = pending.pop_front() {
         let Ok(entries) = std::fs::read_dir(root.join(&directory)) else {
             continue;
         };
@@ -725,7 +508,9 @@ fn sure_common_directory(
                 continue;
             }
             if is_dir {
-                pending.push(path);
+                if include.iter().any(|entry| include_leads_to(entry, &path)) {
+                    pending.push_back(path);
+                }
             } else if is_typescript_source(&path)
                 && include
                     .iter()
@@ -757,6 +542,16 @@ fn include_selects(entry: &str, path: &str) -> bool {
         _ => pattern.extend(["**", "*"]),
     }
     segments_match(&pattern, &path.split('/').collect::<Vec<_>>())
+}
+
+/// Whether an `include` entry can select a file below `directory`.
+fn include_leads_to(entry: &str, directory: &str) -> bool {
+    let entry = normalize_config_dir(entry).unwrap_or_default();
+    entry
+        .split('/')
+        .zip(directory.split('/'))
+        .take_while(|(part, _)| !part.is_empty() && !part.contains(['*', '?']))
+        .all(|(part, name)| part == name)
 }
 
 /// Whether a tsconfig `exclude` entry covers `path` or, without a wildcard, a
@@ -818,74 +613,78 @@ fn characters_match(pattern: &[char], name: &[char]) -> bool {
     pattern[at..].iter().all(|rest| *rest == '*')
 }
 
-/// Whether no local base of `config` sets an option that decides where output
-/// goes. A `rootDir` a package's base sets is not known here, but `tsc`
-/// refuses one that does not contain every input, so it is a candidate anyway.
-fn bases_leave_layout_unset(
-    workspace: &Path,
-    directory: &str,
-    config: &serde_json::Value,
-    options: &serde_json::Value,
-) -> bool {
-    bases_satisfy(workspace, directory, config, 0, &|base| {
-        let Some(inherited) = base.get("compilerOptions") else {
-            return true;
-        };
-        [
-            "rootDir",
-            "outFile",
-            "noEmit",
-            "emitDeclarationOnly",
-            "composite",
-        ]
-        .iter()
-        .all(|name| {
-            options.get(*name).is_some()
-                || matches!(
-                    inherited.get(*name),
-                    None | Some(serde_json::Value::Bool(false))
-                )
-        })
-    })
+/// The local files a config extends, nearest first. A base inside a package is
+/// not read: its paths name files of that package.
+struct LocalBases {
+    found: Vec<serde_json::Value>,
+    /// Every local base could be read.
+    complete: bool,
 }
 
-/// Whether every base file of `config` (in the workspace-relative directory
-/// `directory`) can be read and satisfies `holds`. A base inside a package is
-/// not read: its paths name files of that package.
-fn bases_satisfy(
-    workspace: &Path,
-    directory: &str,
-    config: &serde_json::Value,
-    depth: usize,
-    holds: &dyn Fn(&serde_json::Value) -> bool,
-) -> bool {
-    let bases: Vec<&serde_json::Value> = match config.get("extends") {
-        None => return true,
-        Some(serde_json::Value::Array(bases)) => bases.iter().collect(),
-        Some(base) => vec![base],
-    };
-    depth < 8
-        && bases.into_iter().all(|base| {
-            let Some(base) = base.as_str() else {
-                return false;
+impl LocalBases {
+    fn read(workspace: &Path, directory: &str, config: &serde_json::Value) -> Self {
+        let mut bases = Self {
+            found: Vec::new(),
+            complete: true,
+        };
+        bases.add(workspace, directory, config, 0);
+        bases
+    }
+
+    fn add(&mut self, workspace: &Path, directory: &str, config: &serde_json::Value, depth: usize) {
+        let named: Vec<&serde_json::Value> = match config.get("extends") {
+            None => return,
+            Some(serde_json::Value::Array(bases)) => bases.iter().collect(),
+            Some(base) => vec![base],
+        };
+        // A later entry overrides an earlier one.
+        for base in named.into_iter().rev() {
+            let Some(base) = base.as_str().filter(|_| depth < 8) else {
+                self.complete = false;
+                continue;
             };
             if !is_file_reference(base) {
-                return true;
+                continue;
             }
             let extension = if base.ends_with(".json") { "" } else { ".json" };
             let importer = Path::new(directory).join("tsconfig.json");
-            relative_import_base(&importer, &format!("{base}{extension}"))
-                .and_then(|path| {
-                    let path = normalized_path(&path);
-                    let base = read_json(workspace, &path)?;
-                    let directory = path.rsplit_once('/').map_or("", |(parent, _)| parent);
-                    Some(
-                        holds(&base)
-                            && bases_satisfy(workspace, directory, &base, depth + 1, holds),
-                    )
+            let read = relative_import_base(&importer, &format!("{base}{extension}"))
+                .map(|path| normalized_path(&path))
+                .and_then(|path| Some((read_json(workspace, &path)?, path)));
+            let Some((base, path)) = read else {
+                self.complete = false;
+                continue;
+            };
+            let directory = path.rsplit_once('/').map_or("", |(parent, _)| parent);
+            self.found.push(base.clone());
+            self.add(workspace, directory, &base, depth + 1);
+        }
+    }
+
+    fn leave_unset(&self, name: &str) -> bool {
+        self.complete && self.found.iter().all(|base| base.get(name).is_none())
+    }
+
+    /// Whether no base sets an option that decides where output goes and that
+    /// `options` leaves open. A `rootDir` a package's base sets is not known
+    /// here, but `tsc` refuses one that does not contain every input, so it is
+    /// a candidate anyway.
+    fn leave_layout_unset(&self, options: &serde_json::Value) -> bool {
+        self.complete
+            && self
+                .found
+                .iter()
+                .filter_map(|base| base.get("compilerOptions"))
+                .all(|inherited| {
+                    ["rootDir", "composite"].iter().all(|name| {
+                        options.get(*name).is_some()
+                            || matches!(
+                                inherited.get(*name),
+                                None | Some(serde_json::Value::Bool(false))
+                            )
+                    })
                 })
-                .unwrap_or(false)
-        })
+    }
 }
 
 /// `./base.json`, `../base.json` or an absolute path, as opposed to a package.
@@ -941,9 +740,8 @@ impl TshyLayout {
 
     /// `rest` is the import below `dist/`.
     fn locate(&self, root: &Path, rest: &str) -> BuildOutput {
-        let Some((first, below)) = rest.split_once('/') else {
-            return BuildOutput::Unmapped(UnmappedCause::NoSource);
-        };
+        // `../dist/commonjs` loads its `index.js`.
+        let (first, below) = rest.split_once('/').unwrap_or((rest, "index"));
         // The `src/` files one build writes, and the suffix its overrides
         // carry (`x-cjs.cts` replaces `x.ts` in the CommonJS build).
         let mut builds: Vec<(&str, &str)> = Vec::new();
@@ -966,7 +764,7 @@ impl TshyLayout {
         let src = ["src".to_string()];
         let mut sources = std::collections::BTreeSet::new();
         for (path, suffix) in builds {
-            match unshared(root, only_source(root, &src, path, false)) {
+            match unshared(root, only_source(root, &src, path, Some(false))) {
                 BuildOutput::Source(module) => {
                     if let Some(source) = ["ts", "tsx", "mts", "cts"]
                         .iter()
@@ -1038,7 +836,7 @@ fn under<'a>(directory: &str, joined: &'a str) -> Option<&'a str> {
 /// The one source file the emitted path `rest` can come from when the root
 /// directory is one of `roots`. An extensionless path that no file answers
 /// names a directory's `index`, as Node resolves it.
-fn only_source(root: &Path, roots: &[String], rest: &str, javascript: bool) -> BuildOutput {
+fn only_source(root: &Path, roots: &[String], rest: &str, javascript: Option<bool>) -> BuildOutput {
     let (stem, typescript, scripts): (&str, &[&str], &[&str]) =
         if let Some(stem) = rest.strip_suffix(".mjs") {
             (stem, &["mts"], &["mjs"])
@@ -1071,7 +869,7 @@ fn only_source(root: &Path, roots: &[String], rest: &str, javascript: bool) -> B
             let candidates = typescript.iter().map(|extension| (extension, true)).chain(
                 scripts
                     .iter()
-                    .filter(|_| javascript)
+                    .filter(|_| javascript != Some(false))
                     .map(|extension| (extension, false)),
             );
             for (extension, is_typescript) in candidates {
@@ -1090,7 +888,10 @@ fn only_source(root: &Path, roots: &[String], rest: &str, javascript: bool) -> B
     match found.as_slice() {
         [] => BuildOutput::Unmapped(UnmappedCause::NoSource),
         [(module, _, true)] => BuildOutput::Source(module.clone()),
-        [(_, _, false)] => BuildOutput::Unmapped(UnmappedCause::NoSource),
+        [(module, _, false)] if javascript == Some(true) => BuildOutput::Source(module.clone()),
+        [(_, source, false)] => BuildOutput::Unmapped(UnmappedCause::MaybeJavaScript {
+            source: source.clone(),
+        }),
         several => BuildOutput::Unmapped(UnmappedCause::Ambiguous {
             sources: several.iter().map(|(_, file, _)| file.clone()).collect(),
         }),
@@ -1129,6 +930,8 @@ pub(super) struct UntiedBuildLoads {
     loads: Vec<UntiedLoad>,
     /// Test files per project directory.
     test_files: std::collections::BTreeMap<String, usize>,
+    /// Test files that load build output, tied to a source or not.
+    built: std::collections::BTreeSet<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -1175,10 +978,19 @@ impl UntiedBuildLoads {
                 .test_files
                 .entry(project_of(file, workspace))
                 .or_default() += 1;
+            let mut built = false;
             let direct = imports.iter().find_map(|import| {
                 let joined = module_of(file, &import.source)?;
-                let (project, cause) = unmapped_at(workspace, &joined)?;
-                Some((None, import.source.clone(), project, cause))
+                match build_output_of(workspace, &joined) {
+                    (_, BuildOutput::Elsewhere) => None,
+                    (_, BuildOutput::Source(_)) => {
+                        built = true;
+                        None
+                    }
+                    (project, BuildOutput::Unmapped(cause)) => {
+                        Some((None, import.source.clone(), project, cause))
+                    }
+                }
             });
             let load = direct.or_else(|| {
                 let own = strip_typescript_module_extension(&test_file);
@@ -1190,14 +1002,18 @@ impl UntiedBuildLoads {
                     .find_map(|(is_helper, module)| {
                         let (path, text) = source(&module)?;
                         // Many test files share a helper: read each once.
-                        let (specifier, project, cause) = read
+                        let loads = read
                             .entry(module)
-                            .or_insert_with(|| untied_load_in(workspace, path, text))
-                            .clone()?;
+                            .or_insert_with(|| build_loads_in(workspace, path, text));
+                        built |= loads.tied;
+                        let (specifier, project, cause) = loads.untied.clone()?;
                         let helper = is_helper.then(|| normalized_path(path));
                         Some((helper, specifier, project, cause))
                     })
             });
+            if built || load.is_some() {
+                found.built.insert(test_file.clone());
+            }
             if let Some((helper, specifier, project, cause)) = load {
                 found.loads.push(UntiedLoad {
                     names: imports
@@ -1220,6 +1036,12 @@ impl UntiedBuildLoads {
             .loads
             .sort_by(|left, right| left.test_file.cmp(&right.test_file));
         found
+    }
+
+    /// Whether `test_file`, or a module it imports, loads build output. Running
+    /// it checks the last build, not the source as edited.
+    pub(super) fn loads_build(&self, test_file: &Path) -> bool {
+        self.built.contains(&normalized_path(test_file))
     }
 
     /// The disclosure for a changed `name` in `file` that no test relates to.
@@ -1275,41 +1097,64 @@ fn module_of(from: &Path, specifier: &str) -> Option<String> {
         .map(|path| normalized_path(&path))
 }
 
-/// The first path the module `file` loads that is build output ripr could not
-/// tie to a source file, with its project and the cause.
-fn untied_load_in(
-    workspace: &Path,
-    file: &Path,
-    text: &str,
-) -> Option<(String, String, UnmappedCause)> {
+/// The build output one module loads.
+#[derive(Default)]
+struct BuildLoads {
+    /// It loads some that is tied to a source file.
+    tied: bool,
+    /// The first path that is not, with its project and the cause.
+    untied: Option<(String, String, UnmappedCause)>,
+}
+
+/// The build output that the module `file` loads.
+fn build_loads_in(workspace: &Path, file: &Path, text: &str) -> BuildLoads {
+    let mut found = BuildLoads::default();
     // Masking comments and strings costs more than the scan, so it waits for a
     // load that would be reported.
     let mut code: Option<Option<String>> = None;
-    loaded_paths(text).into_iter().find_map(|load| {
-        let joined = module_of(file, &load.path)?;
-        let (project, cause) = if load.pieced {
-            let file = normalized_path(file);
-            (
-                pieced_target(workspace, &joined)?,
-                UnmappedCause::Computed { file },
-            )
-        } else {
-            unmapped_at(workspace, &joined)?
+    for load in loaded_paths(text) {
+        let Some(joined) = module_of(file, &load.path) else {
+            continue;
         };
-        let code = code
+        let untied = if load.pieced {
+            let Some(project) = pieced_target(workspace, &joined) else {
+                continue;
+            };
+            let file = normalized_path(file);
+            Some((project, UnmappedCause::Computed { file }))
+        } else {
+            match build_output_of(workspace, &joined) {
+                (_, BuildOutput::Elsewhere) => continue,
+                (_, BuildOutput::Source(_)) => None,
+                (project, BuildOutput::Unmapped(cause)) => Some((project, cause)),
+            }
+        };
+        let is_code = code
             .get_or_insert_with(|| byte_preserving_code_mask(text))
-            .as_deref()?;
-        code.get(load.at..)?
-            .starts_with(load.keyword)
-            .then_some((load.path, project, cause))
-    })
+            .as_deref()
+            .and_then(|code| code.get(load.at..))
+            .is_some_and(|code| code.starts_with(load.keyword));
+        match untied {
+            _ if !is_code => {}
+            None => found.tied = true,
+            Some((project, cause)) => {
+                found.untied = Some((load.path, project, cause));
+                break;
+            }
+        }
+    }
+    found
+}
+
+fn build_output_of(workspace: &Path, joined: &str) -> (String, BuildOutput) {
+    let module = strip_typescript_module_extension(joined);
+    super::related_tests::build_output_at(workspace, joined, &module)
 }
 
 /// The project directory and cause when `joined` is build output ripr could
 /// not tie to a source file.
 pub(super) fn unmapped_at(workspace: &Path, joined: &str) -> Option<(String, UnmappedCause)> {
-    let module = strip_typescript_module_extension(joined);
-    match super::related_tests::build_output_at(workspace, joined, &module) {
+    match build_output_of(workspace, joined) {
         (project, BuildOutput::Unmapped(cause)) => Some((project, cause)),
         _ => None,
     }
@@ -1318,12 +1163,9 @@ pub(super) fn unmapped_at(workspace: &Path, joined: &str) -> Option<(String, Unm
 /// The project whose build output a pieced-together path names: a path the
 /// build writes, or a package directory whose `main` is one.
 fn pieced_target(workspace: &Path, joined: &str) -> Option<String> {
-    let at = |joined: &str| {
-        let module = strip_typescript_module_extension(joined);
-        match super::related_tests::build_output_at(workspace, joined, &module) {
-            (_, BuildOutput::Elsewhere) => None,
-            (project, _) => Some(project),
-        }
+    let at = |joined: &str| match build_output_of(workspace, joined) {
+        (_, BuildOutput::Elsewhere) => None,
+        (project, _) => Some(project),
     };
     at(joined).or_else(|| {
         let package = read_json(workspace, &join(joined, "package.json"))?;

@@ -1784,6 +1784,10 @@ impl TsOutDirMap {
             .strip_prefix('/')
     }
 
+    pub(super) fn out_dir(&self) -> &str {
+        &self.out_dir
+    }
+
     pub(super) fn root_dir(&self) -> &String {
         &self.root_dir
     }

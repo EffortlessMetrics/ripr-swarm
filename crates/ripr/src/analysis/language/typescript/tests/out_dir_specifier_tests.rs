@@ -221,13 +221,15 @@ fn ignored_emitted_package_main_keeps_the_build_entry_relation() -> Result<(), S
 }
 
 /// The finding for `return a || 422` in `f` of `src/index.ts`, with `files`
-/// beside it.
+/// beside it and a package.json that builds with `tsc` unless they have one.
 fn build_import_finding(label: &str, files: &[(&str, &str)]) -> Result<Finding, String> {
     let root = ts_unique_tempdir(label)?;
     ts_write_file(
         &root.join("src/index.ts"),
         "export function f(a: number): number {\n  return a || 422\n}\n",
     )?;
+    let package = r#"{"type":"module","scripts":{"build":"tsc","test":"node --test"}}"#;
+    ts_write_file(&root.join("package.json"), package)?;
     for (path, text) in files {
         ts_write_file(&root.join(path), text)?;
     }
@@ -278,6 +280,53 @@ fn build_output_without_root_dir_and_under_tshy_relates_to_source() -> Result<()
     Ok(())
 }
 
+/// #21707: `vitest run test/v.test.ts` alone checks the last build, so the
+/// finding says to rebuild and offers no command. The same test of the source
+/// gets one.
+#[test]
+fn a_test_of_build_output_gets_no_verify_command() -> Result<(), String> {
+    for (label, specifier, offered) in [
+        ("verify-source", "../src/index", true),
+        ("verify-build", "../dist/index.js", false),
+    ] {
+        let root = ts_unique_tempdir(label)?;
+        let package = r#"{"scripts":{"build":"tsc"},"devDependencies":{"vitest":"1"}}"#;
+        let source = "export function f(a: number) {\n  if (a >= 10) {\n    return 'big'\n  }\n  return 'small'\n}\n";
+        let test = format!(
+            "import {{ test, expect }} from 'vitest'\nimport {{ f }} from '{specifier}'\ntest('d', () => {{\n  expect(f(20)).toBe('big')\n}})\n"
+        );
+        ts_write_file(&root.join("package.json"), package)?;
+        ts_write_file(&root.join("tsconfig.json"), NO_ROOT_DIR)?;
+        ts_write_file(&root.join("src/index.ts"), source)?;
+        ts_write_file(&root.join("test/v.test.ts"), &test)?;
+        let result = TypeScriptAdapter.analyze_diff(
+            &ts_analysis_options(root.clone()),
+            &OraclePolicy::default(),
+            &[changed_with_lines(
+                "src/index.ts",
+                &[(2, "  if (a >= 10) {")],
+            )],
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        let findings = result?.findings;
+        let says = |text: &str| {
+            let mut evidence = findings.iter().flat_map(|finding| &finding.evidence);
+            evidence.any(|line| line.starts_with(text))
+        };
+        assert_eq!(
+            [
+                says("typescript_verify_command: "),
+                says(
+                    "why_not_actionable: no verify command is printed for `test/v.test.ts`: it loads build output"
+                ),
+            ],
+            [offered, !offered],
+            "{label}: {findings:?}"
+        );
+    }
+    Ok(())
+}
+
 /// #21707: where the source is not established the finding earns no credit and
 /// names the import, the cause and the fix.
 #[test]
@@ -323,7 +372,8 @@ fn helper_that_pieces_the_build_path_together_is_named() -> Result<(), String> {
     let through =
         "import F from './f'\nimport { it } from 'mocha'\nit('works', () => { new F() })\n";
     let plain = "import { it } from 'mocha'\nit('works', () => { run() })\n";
-    let package = r#"{"main":"dist/index.js","devDependencies":{"mocha":"*"}}"#;
+    let package =
+        r#"{"main":"dist/index.js","scripts":{"build":"tsc"},"devDependencies":{"mocha":"*"}}"#;
     let mut files = vec![
         ("package.json", package),
         ("tsconfig.json", NO_ROOT_DIR),

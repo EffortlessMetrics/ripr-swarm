@@ -443,20 +443,27 @@ import that no source file answers names the directory's `index`.
   the ancestors go up to the workspace root; `composite` leaves only the
   package directory. No mapping is made when an `include` or `exclude` could
   come from a base config, when a local base sets `rootDir` or another option
-  that decides where output goes, or when no input is certain. None is made
-  either when the package's `build` script, followed through the scripts it
-  runs by name, does not run `tsc` on this config. Without a `build` script
-  every script is read, and one that builds with another tool or project file
-  refuses the mapping unless another build script (`compile`, `prepack` and
-  the like) runs `tsc` on this config. A development server (`vite`,
-  `webpack serve`) writes no output and does not count.
+  that decides where output goes, or when no input is certain.
 - tshy (`package.json` has a `tshy` object). `dist/esm/<p>` and
   `dist/commonjs/<p>`, each optionally below a configured dialect directory,
   come from `src/<p>`. An import whose source has an override for that build
   (`<p>-cjs.cts`, `<p>-<dialect>.ts`) is not tied.
 - With `rootDir` set as before, except that no mapping is made when the build
-  runs a known bundler and never `tsc` on this config, or under `noEmit`, `emitDeclarationOnly` or `outFile`,
-  where `tsc` writes no such file (unless a script passes `--noEmit false`).
+  runs a known bundler and never `tsc` on this config.
+- No `tsc` layout is used under `noEmit`, `emitDeclarationOnly` or `outFile`,
+  also from a local base, unless a script passes `--noEmit false`.
+- Who wrote the file. The config says where `tsc` writes, not what else does,
+  so the first two layouts, and a `rootDir` below the workspace root, also need
+  the package's own scripts to agree: a build or test script runs `tsc` on this
+  config (or the package has a `tshy` object), and no other command can write
+  the imported file. Build scripts are `build*`, `compile`, `prepare`,
+  `prepack`, `pretest` and the like, with their `pre`/`post` scripts and every
+  script they run by name. In them a command ripr does not know, a script file
+  included, can write anywhere. A bundler, a copy, a redirect or a `tsc` on
+  another config counts where its options say it writes, or anywhere when they
+  do not. A script nothing runs counts only when its text names the place or it
+  runs a library bundler. A development server (`vite`, `webpack serve`) writes
+  nothing.
 - A package below the workspace root is read through its own `tsconfig.json`
   and `package.json`.
 
@@ -471,6 +478,10 @@ from that output or at least half of the package's test files load such output;
 otherwise it is added to the missing summary. A path put together from string
 literals (`require("" + "..")`) is reported this way and is never followed.
 Type-only imports, comments and strings are not loads.
+
+No verify command is offered for a test that loads build output, tied or not:
+run alone it checks the last build, not the source as edited. The finding says
+to rebuild first.
 
 ### Disclosure limitation scope
 

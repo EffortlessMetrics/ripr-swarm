@@ -9681,9 +9681,9 @@ fn resolve_directory_module(root: &Path, module: &str) -> Option<String> {
 /// run (#4800 review).
 pub(super) fn build_output_at(root: &Path, joined: &str, module: &str) -> (String, BuildOutput) {
     let located = super::build_output::locate_in_workspace(root, joined, |project| {
-        run_memoized(
-            &root.join(project),
-            |cache| &mut cache.build_output_layouts,
+        run_shared(
+            root.join(project),
+            |shared| &shared.build_output_layouts,
             || std::sync::Arc::new(BuildOutputLayouts::load(root, project)),
         )
     });
@@ -9706,7 +9706,8 @@ struct RunResolverCache {
     sole_repair_bindings: HashMap<PathBuf, std::sync::Arc<HashSet<String>>>,
     stable_repair_callables: HashMap<PathBuf, std::sync::Arc<HashSet<String>>>,
     directory_modules: HashMap<(PathBuf, String), Option<String>>,
-    build_output_layouts: HashMap<PathBuf, std::sync::Arc<BuildOutputLayouts>>,
+    /// Shared with the run's lookahead threads.
+    shared: std::sync::Arc<SharedRunCache>,
     /// Alias-map answers keyed by `(alias-map digest, specifier)` (#10925).
     alias_resolutions: HashMap<((u64, u64), String), Option<PathBuf>>,
     /// The committed-snapshot reader's verdict per config directory
@@ -9721,11 +9722,6 @@ struct RunResolverCache {
         HashMap<PathBuf, Option<std::sync::Arc<crate::analysis::disk_spelling::DirNames>>>,
     /// Tracked `*.snap` files per analysis root (`None`: unknown).
     tracked_snapshots: HashMap<PathBuf, Option<std::sync::Arc<HashSet<String>>>>,
-    /// Untracked gitignored paths per analysis root (#17559; `None`: unknown).
-    ignored_untracked: HashMap<
-        PathBuf,
-        Option<std::sync::Arc<crate::analysis::committed_source::IgnoredUntrackedPaths>>,
-    >,
     /// Owning nearer-config directory (#12754), keyed by
     /// `(workspace root, importer directory)`.
     nearer_paths_config: HashMap<(PathBuf, PathBuf), Option<PathBuf>>,
@@ -10006,6 +10002,43 @@ pub(crate) fn run_cached_tracked_snapshots(
     )
 }
 
+/// Answers that cost a directory walk or a `git` process, so one run computes
+/// them once however many threads ask.
+#[derive(Default)]
+pub(crate) struct SharedRunCache {
+    build_output_layouts: SharedAnswers<std::sync::Arc<BuildOutputLayouts>>,
+    /// Untracked gitignored paths per analysis root (#17559; `None`: unknown).
+    ignored_untracked: SharedAnswers<
+        Option<std::sync::Arc<crate::analysis::committed_source::IgnoredUntrackedPaths>>,
+    >,
+}
+
+type SharedAnswers<V> = std::sync::Mutex<HashMap<PathBuf, V>>;
+
+/// The open run's shared answers, for a thread that works on the same run.
+pub(crate) fn current_shared_run_cache() -> Option<std::sync::Arc<SharedRunCache>> {
+    RUN_RESOLVER_CACHE.with(|cache| {
+        let cache = cache.try_borrow().ok()?;
+        Some(cache.as_ref()?.shared.clone())
+    })
+}
+
+/// [`run_memoized`] for [`SharedRunCache`]. A second thread that asks for the
+/// same key waits for the first one's answer.
+fn run_shared<V: Clone>(
+    key: PathBuf,
+    slot: impl Fn(&SharedRunCache) -> &SharedAnswers<V>,
+    compute: impl FnOnce() -> V,
+) -> V {
+    let Some(shared) = current_shared_run_cache() else {
+        return compute();
+    };
+    let Ok(mut answers) = slot(&shared).lock() else {
+        return compute();
+    };
+    answers.entry(key).or_insert_with(compute).clone()
+}
+
 /// Per-run memo of the untracked gitignored paths under `root` (#17559).
 pub(crate) fn run_cached_ignored_untracked(
     root: &Path,
@@ -10013,9 +10046,9 @@ pub(crate) fn run_cached_ignored_untracked(
         std::sync::Arc<crate::analysis::committed_source::IgnoredUntrackedPaths>,
     >,
 ) -> Option<std::sync::Arc<crate::analysis::committed_source::IgnoredUntrackedPaths>> {
-    run_memoized(
-        &root.to_path_buf(),
-        |cache| &mut cache.ignored_untracked,
+    run_shared(
+        root.to_path_buf(),
+        |shared| &shared.ignored_untracked,
         compute,
     )
 }
@@ -10036,11 +10069,20 @@ pub(crate) struct DirectoryModuleCacheScope {
 
 impl DirectoryModuleCacheScope {
     pub(crate) fn open() -> Self {
+        Self::open_sharing(None)
+    }
+
+    /// Open a scope on another thread of the run `shared` belongs to.
+    pub(crate) fn open_sharing(shared: Option<std::sync::Arc<SharedRunCache>>) -> Self {
+        let fresh = RunResolverCache {
+            shared: shared.unwrap_or_default(),
+            ..RunResolverCache::default()
+        };
         let previous = RUN_RESOLVER_CACHE.with(|cache| {
             cache
                 .try_borrow_mut()
                 .ok()
-                .and_then(|mut cache| cache.replace(RunResolverCache::default()))
+                .and_then(|mut cache| cache.replace(fresh))
         });
         Self { previous }
     }
