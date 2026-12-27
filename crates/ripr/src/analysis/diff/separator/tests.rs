@@ -69,6 +69,10 @@ fn a_comma_that_can_change_the_value_keeps_its_finding() -> Result<(), String> {
         (Python, "return(\n    a~\n)\n"),
         (Python, "x = 1~\n"),
         (Python, "y = x[\n    a~\n]\n"),
+        (Python, "y = {1: 5}[\n    a~\n]\n"),
+        (Python, "y = \"ab\"[\n    a~\n]\n"),
+        (Python, "raise(\n    a~\n)\n"),
+        (Python, "yield from(\n    a~\n)\n"),
         (Rust, "    let x = (\n        a~\n    );\n"),
         (Rust, "    match(\n        a~\n    ) {}\n"),
         // A macro reads its own commas.
@@ -141,4 +145,47 @@ fn the_line_above_a_new_element_is_no_change() {
         .into_iter()
         .collect();
     assert_eq!(quiet, [(3, 3)]);
+}
+
+#[test]
+fn a_comma_inside_a_string_that_spans_lines_keeps_its_finding() -> Result<(), String> {
+    for (language, source) in [
+        (Python, "Q = \"\"\"\nSELECT (\n  name~\n)\n\"\"\"\n"),
+        (Python, "Q = f'''\n[\n  {name}~\n]\n'''\n"),
+        (Rust, "const Q: &str = \"\nf(\n  name~\n)\n\";\n"),
+        (Rust, "const Q: &str = r#\"\nf(\n  \"a\"~\n)\n\"#;\n"),
+        (Rust, "/* outer /* inner */\nf(\n  name~\n)\n*/\n"),
+        (TypeScript, "const q = `\nf(\n  name~\n)\n`;\n"),
+        (
+            TypeScript,
+            "const q = `${g({ a: 1 })}\nf(\n  name~\n)\n`;\n",
+        ),
+        // The reader is lost at the open quote, so it cannot say.
+        (TypeScript, "const t = <p>it's</p>;\nf(\n  name~\n);\n"),
+    ] {
+        assert!(!quiet(source, language)?, "{language:?}: {source}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_comma_after_a_string_that_spans_lines_is_still_no_change() -> Result<(), String> {
+    for (language, source) in [
+        (
+            Python,
+            "Q = \"\"\"\nit's (\n\"\"\"\nx = add(\n    a,  # it's\n    b~\n)\n",
+        ),
+        (
+            Rust,
+            "const Q: &str = r#\"\n\"(\"\n\"#;\nfn f<'a>(\n    a: &'a str~\n) {}\n",
+        ),
+        (Rust, "/* a /* b */ ( */\nf(\n    '\"',\n    b~\n)\n"),
+        (
+            TypeScript,
+            "const q = `a ${f({ b: `(` })}\n(`;\nconst r = /[/\"`]/;\nconst n = 4 / 2;\nf(\n  a,\n  b~\n);\n",
+        ),
+    ] {
+        assert!(quiet(source, language)?, "{language:?}: {source}");
+    }
+    Ok(())
 }
