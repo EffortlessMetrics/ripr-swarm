@@ -3,11 +3,10 @@ use crate::output::agent_seam_packets::{
     suggested_assertion_for_classified_seam, targeted_test_brief_for_classified_seam,
     targeted_test_brief_outline_for_classified_seam,
 };
+use crate::output::evidence_record::RepairStartVeto;
 use crate::output::json::escape as json_escape;
 use crate::output::path::{display_path, display_path_text};
-use crate::output::pilot::commands::{
-    PilotRepairIneligibilityReason, PilotStartGate, repair_ineligibility,
-};
+use crate::output::pilot::commands::{PilotRepairIneligibilityReason, repair_ineligibility};
 use std::path::Path;
 
 /// Human text for a top seam with no repair target. The typed producer reason
@@ -81,14 +80,14 @@ pub(super) fn no_repair_target_hand_step(entry: &ClassifiedSeam) -> String {
 
 /// Whether configuration, not a missing target, is why pilot offers no repair
 /// start for `entry` (#18941): the one gate's own reason, not a second check.
-pub(super) fn configured_off_gap(entry: &ClassifiedSeam, gate: PilotStartGate<'_>) -> bool {
+pub(super) fn configured_off_gap(entry: &ClassifiedSeam, gate: RepairStartVeto<'_>) -> bool {
     repair_ineligibility(entry, gate)
         .is_some_and(|gate| gate.reason == PilotRepairIneligibilityReason::ConfiguredOff)
 }
 
 /// Whether pilot withholds the start because `ripr check` finds no test path to
 /// the changed code (#22136).
-pub(super) fn no_test_path_gap(entry: &ClassifiedSeam, gate: PilotStartGate<'_>) -> bool {
+pub(super) fn no_test_path_gap(entry: &ClassifiedSeam, gate: RepairStartVeto<'_>) -> bool {
     repair_ineligibility(entry, gate)
         .is_some_and(|gate| gate.reason == PilotRepairIneligibilityReason::CheckFindsNoTestPath)
 }
@@ -114,7 +113,7 @@ pub(super) fn configured_off_start_note(entry: &ClassifiedSeam) -> String {
 pub(super) fn push_top_seam_json(
     out: &mut String,
     entry: &ClassifiedSeam,
-    gate: PilotStartGate<'_>,
+    gate: RepairStartVeto<'_>,
 ) {
     out.push_str("    {\n");
     out.push_str(&format!(
@@ -192,7 +191,7 @@ pub(super) fn push_top_seam_json(
 pub(super) fn push_markdown_recommendation(
     out: &mut String,
     entry: &ClassifiedSeam,
-    gate: PilotStartGate<'_>,
+    gate: RepairStartVeto<'_>,
 ) {
     let outline = targeted_test_brief_outline_for_classified_seam(entry);
     out.push_str(&format!(

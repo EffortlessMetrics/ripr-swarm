@@ -59,7 +59,7 @@ fn write_pilot_repo_exposure_json(
     context: Option<&crate::agent::artifact::RepoExposureArtifactContext>,
     byte_bound: Option<&output::repo_exposure::RepoExposureByteBound>,
     evidence_limitations: &[crate::analysis_outcome::AnalysisLimitation],
-    config: &RiprConfig,
+    start_gate: output::evidence_record::RepairStartVeto<'_>,
 ) -> Result<(), String> {
     let ts_guidance = output::render::detect_ts_full_repo_guidance_pub(&input.root, classified);
     let python_guidance =
@@ -76,7 +76,7 @@ fn write_pilot_repo_exposure_json(
                 generated_skip,
                 byte_bound,
                 evidence_limitations,
-                Some(config),
+                start_gate,
             ),
         );
     };
@@ -399,6 +399,7 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
                 repo_exposure_byte_bound: None,
                 inventory_evidence_limitations: &[],
                 requested_base: options.base.as_deref(),
+                refused_starts: None,
             },
         )?;
         return Ok(());
@@ -555,7 +556,7 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
             current_change.touches(entry)
                 && (entry.class == analysis::seams::SeamGripClass::StronglyGripped
                     || current_change.touches_withheld(entry)
-                    || current_change.offers_unreached_start(entry, Some(&config)))
+                    || (input.base.is_none() && output::pilot::offers_unreached_start(entry)))
         })
         .then(|| {
             check_findings_within_deadline(
@@ -579,20 +580,37 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
             findings,
         )
     });
-    let refused_starts =
+    // The start takes no base for a seam id, so it asks check's own default
+    // comparison. With an explicit `--base`, ask that one too, and for every
+    // seam pilot could offer: the two comparisons can differ either way.
+    let start_check_findings = if input.base.is_none() {
         check_findings
-            .as_deref()
-            .map_or_else(std::collections::BTreeSet::new, |findings| {
-                crate::app::task_first::seams_check_refuses_to_start(
-                    &classified,
-                    |entry| current_change.offers_unreached_start(entry, Some(&config)),
-                    findings,
-                )
-            });
+    } else {
+        // No readable default comparison means the start has no veto either.
+        (classified.iter().any(output::pilot::offers_unreached_start)
+            && analysis::resolve_effective_base(&input.root, None, git_timeout).is_ok())
+        .then(|| {
+            check_findings_within_deadline(
+                None,
+                &input.root,
+                None,
+                &config,
+                spent_timeout_ms.saturating_sub(elapsed_ms(analysis_started)),
+            )
+        })
+        .flatten()
+    };
+    let refused_starts =
+        start_check_findings.map_or_else(std::collections::BTreeSet::new, |findings| {
+            crate::app::task_first::seams_check_refuses_to_start(
+                &classified,
+                output::pilot::offers_unreached_start,
+                &findings,
+            )
+        });
     let current_change = current_change
         .with_check_reads_open(check_reads_open)
-        .with_check_reads_withheld_gap(check_reads_withheld_gap)
-        .with_refused_starts(refused_starts);
+        .with_check_reads_withheld_gap(check_reads_withheld_gap);
     let budget_started = Instant::now();
     let mut pilot_budget_info = if options.unbounded_seam_limits {
         None
@@ -633,12 +651,14 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
     // the full classified population.
     // The cut keeps the current change first, then the pilot ranking (#12152),
     // so the ranked list is only built when a byte budget applies.
+    let start_gate =
+        output::evidence_record::RepairStartVeto::new(Some(&config), Some(&refused_starts));
     let ranked_for_byte_bound = if repo_exposure_byte_budget.is_some() {
         output::pilot::top_actionable_seams(
             &classified,
             usize::MAX,
             Some(&current_change),
-            Some(&config),
+            start_gate,
         )
     } else {
         Vec::new()
@@ -648,7 +668,7 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
         repo_exposure_byte_budget,
         |entry| current_change.keeps_past_budget(entry),
         &ranked_for_byte_bound,
-        Some(&config),
+        start_gate,
     );
     // The summary's disclosure counts from the outermost population: when
     // both caps fired, the pilot budget's total is the already-capped
@@ -694,7 +714,8 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
                 corpus_key.as_ref(),
                 portable_workspace_identity.as_deref(),
                 &analyzed_production_files,
-            ),
+            )
+            .with_refused_repair_starts(&refused_starts),
         )
     } else if pilot_budget_truncated
         || change_seams_added
@@ -714,7 +735,8 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
                 corpus_key.as_ref(),
                 portable_workspace_identity.as_deref(),
                 &analyzed_production_files,
-            ),
+            )
+            .with_refused_repair_starts(&refused_starts),
         )
     };
     let write_started = Instant::now();
@@ -727,7 +749,7 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
         snapshot_context.as_ref(),
         repo_exposure_byte_bound.as_ref(),
         &inventory_evidence_limitations,
-        &config,
+        start_gate,
     )?;
     if output == PilotOutput::Snapshot {
         return Ok(());
@@ -801,6 +823,7 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
         repo_exposure_byte_bound: repo_exposure_byte_bound.as_ref(),
         inventory_evidence_limitations: &inventory_evidence_limitations,
         requested_base: options.base.as_deref(),
+        refused_starts: Some(&refused_starts),
     };
     let ts_guidance = output::render::detect_ts_full_repo_guidance_pub(&input.root, &classified);
     let python_guidance =
@@ -828,7 +851,7 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
             &declined_rust_files,
             packet_bound,
             &inventory_evidence_limitations,
-            Some(&config),
+            start_gate,
         ),
     )?;
 

@@ -290,6 +290,14 @@ fn pilot_offers_no_start_that_repair_refuses_for_an_unreached_called_function() 
     ];
     let (code, refused) = repo.ripr_status(&args)?;
     assert_ne!(code, Some(0), "the start must refuse: {refused}");
+    // The files pilot saves beside the summary carry no such command either.
+    for name in ["repo-exposure.json", "agent-seam-packets.json"] {
+        let text = std::fs::read_to_string(repo.0.join("target/ripr/pilot").join(name))
+            .map_err(|e| e.to_string())?;
+        assert!(text.contains(&seam), "{name} lost the gap");
+        let command = format!("ripr agent repair --root . --seam-id {seam}");
+        assert!(!text.contains(&command), "{name}");
+    }
     let md = std::fs::read_to_string(repo.0.join("target/ripr/pilot/pilot-summary.md"))
         .map_err(|e| e.to_string())?;
     assert!(
@@ -321,6 +329,64 @@ fn pilot_offers_no_start_that_repair_refuses_for_an_unreached_called_function() 
     let args: Vec<&str> = command.split_whitespace().collect();
     let (code, started) = repo.ripr_status(&args)?;
     assert_eq!(code, Some(0), "{started}");
+    Ok(())
+}
+
+/// #22136: the start takes no base, so with `pilot --base` the answer still
+/// comes from the comparison the start makes. A narrower base must not bring
+/// the refused command back, and a wider one must not withhold a working start.
+#[test]
+fn pilot_with_an_explicit_base_answers_for_the_comparison_the_start_makes() -> Result<(), String> {
+    let src = |op: &str| {
+        format!(
+            "pub fn fee(w: u32) -> u32 {{\n    if w {op} 50 {{ 7 }} else {{ 3 }}\n}}\n\npub fn total(w: u32) -> u32 {{\n    fee(w)\n}}\n"
+        )
+    };
+    let check = |repo: &Repo, base: &str, eligible: bool| -> Result<(), String> {
+        repo.ripr(&["pilot", "--root", ".", "--base", base])?;
+        let text = std::fs::read_to_string(repo.0.join("target/ripr/pilot/pilot-summary.json"))
+            .map_err(|e| e.to_string())?;
+        let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        let fee = json["top_actionable_seams"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["line"] == 2))
+            .ok_or_else(|| format!("no row for fee: {json:#}"))?;
+        assert_eq!(fee["repair_eligible"], eligible, "{base}: {fee:#}");
+        let seam = fee["seam_id"].as_str().ok_or("no seam id")?;
+        let args = [
+            "agent",
+            "repair",
+            "--root",
+            ".",
+            "--seam-id",
+            seam,
+            "--phase",
+            "before",
+        ];
+        let (code, out) = repo.ripr_status(&args)?;
+        assert_eq!(code == Some(0), eligible, "{base}: {out}");
+        Ok(())
+    };
+    let repo = || -> Result<Repo, String> {
+        let repo = Repo::create(&src(">"), &src(">="), "#[test]\nfn other() {}\n")?;
+        repo.git(&["branch", "-M", "main"])?;
+        repo.write("README.md", "notes\n")?;
+        repo.git(&["add", "README.md"])?;
+        repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "notes"])?;
+        Ok(repo)
+    };
+
+    // On a branch, the start compares with `main` and sees `fee`; the given
+    // base sees only the notes.
+    let narrow = repo()?;
+    narrow.git(&["checkout", "-q", "-b", "feature"])?;
+    narrow.git(&["branch", "-f", "main", "HEAD~2"])?;
+    check(&narrow, "HEAD~1", false)?;
+
+    // On `main`, the start reads the last commit, the notes; the given base
+    // sees `fee` too.
+    let wide = repo()?;
+    check(&wide, "HEAD~2", true)?;
     Ok(())
 }
 

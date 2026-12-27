@@ -143,10 +143,7 @@ fn named_panic_limit_withholds_pilot_and_brief_without_reclassifying() -> Result
     assert!(change.touches(&entries[0]));
     assert!(top_actionable_seams(&entries, 5, Some(&change), None).is_empty());
     assert_eq!(actionable_total(&entries), 0);
-    assert_eq!(
-        routable_total(&entries, commands::PilotStartGate::default()),
-        0
-    );
+    assert_eq!(routable_total(&entries, None), 0);
     assert_eq!(actionable_in_change(&entries, &change), 0);
     assert_eq!(actionable_in_owner(&entries, &entries[0]), 0);
     assert_eq!(withheld_static_limitations(&entries), 1);

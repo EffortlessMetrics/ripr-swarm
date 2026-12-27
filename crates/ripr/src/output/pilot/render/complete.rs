@@ -10,13 +10,14 @@ use crate::domain::LanguageId;
 use crate::output::agent_seam_packets::{
     suggested_assertion_for_classified_seam, targeted_test_brief_outline_for_classified_seam,
 };
+use crate::output::evidence_record::RepairStartVeto;
 use crate::output::human::terminal_safe;
 use crate::output::json::escape as json_escape;
 use crate::output::markdown::{PowershellForm, code_span, powershell_form};
 use crate::output::path::{display_path, display_path_text, human_path, prose_path_text};
 use crate::output::pilot::commands::{
-    PilotCommands, PilotStartGate, python_card_first_pr_command, repair_edit_scope,
-    repair_inline_target_file, repair_start_command,
+    PilotCommands, python_card_first_pr_command, repair_edit_scope, repair_inline_target_file,
+    repair_start_command,
 };
 use crate::output::pilot::ranking::{
     actionable_in_change, actionable_in_owner, actionable_total, routable_total,
@@ -724,7 +725,7 @@ fn repair_start_prerequisite(
     entry: &ClassifiedSeam,
     premise: Option<&crate::app::SeamStartPremise>,
     inline_target: Option<&HeldInlineTarget>,
-    gate: PilotStartGate<'_>,
+    gate: RepairStartVeto<'_>,
 ) -> Option<StartStep> {
     let held = inline_target;
     let inline_target = held.map(|target| target.path.as_str());
@@ -1630,6 +1631,7 @@ fn render_pilot_terminal_unescaped(
         // reason (#18941).
         if repair_command.is_none()
             && !configured_off_gap(entry, context.start_gate())
+            && !no_test_path_gap(entry, context.start_gate())
             && routable_total(classified, context.start_gate()) == 0
         {
             out.push_str(&format!("  repair route: {NO_ROUTABLE_GAP_NOTE}\n"));
@@ -1951,7 +1953,7 @@ fn uncommitted_inline_target(
     root: &std::path::Path,
     entry: &ClassifiedSeam,
     with_hazard: bool,
-    gate: PilotStartGate<'_>,
+    gate: RepairStartVeto<'_>,
 ) -> Option<HeldInlineTarget> {
     repair_start_command(root, entry, gate)?;
     let path = repair_inline_target_file(entry)?;
@@ -2988,7 +2990,7 @@ fn ranked_top<'a>(
         classified,
         max_seams,
         context.current_change,
-        context.config,
+        context.start_gate(),
     )
 }
 

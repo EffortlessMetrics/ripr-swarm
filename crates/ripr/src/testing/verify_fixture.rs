@@ -50,6 +50,7 @@ pub(crate) fn mint_repo_exposure_snapshot(root: &Path, seams: Value) -> Result<S
         base_revision: None,
         input_identity: FIXTURE_INPUT_IDENTITY.to_string(),
         repair_start_config: None,
+        refused_repair_starts: std::collections::BTreeSet::new(),
     };
     let identity = crate::agent::artifact::repo_exposure_artifact_metadata(
         &context,

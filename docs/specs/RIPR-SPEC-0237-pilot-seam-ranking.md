@@ -275,8 +275,13 @@ It also reads the veto the start takes from `ripr check` (#22136): for a changed
 seam no test reaches, when check's finding for the same change is `no_static_path`
 and other code calls the function, `ripr agent repair` refuses, so the seam has no
 route, reads `check_finds_no_test_path`, ranks behind a changed seam whose start
-works, and the terminal and Markdown say to write the test by hand. Pilot runs
-check for this only when it would otherwise offer such a start. A check that does
+works, and the terminal and Markdown say to write the test by hand. The
+reading is that of the start's own comparison, which takes no base: with an
+explicit `--base` pilot runs that default check as well. `configured_off` is asked
+after it, because changing the setting would not make such a start work.
+`repo-exposure.json` and `agent-seam-packets.json` from the same run carry no
+`repair_command` for the seam. Pilot runs check for this only when it would
+otherwise offer such a start. A check that does
 not finish inside pilot's deadline leaves the offer as it was, and the start's own
 refusal decides.
 
@@ -585,7 +590,8 @@ unless stated. Output lists `file:line` in final order. "today" is main
   `pilot_offers_no_repair_start_for_a_class_the_configuration_turns_off` and
   `pilot_offers_no_repair_start_for_a_file_an_override_turns_off`.
 - Added by #22136, `crates/ripr/tests/check_repair_agree.rs`:
-  `pilot_offers_no_start_that_repair_refuses_for_an_unreached_called_function`.
+  `pilot_offers_no_start_that_repair_refuses_for_an_unreached_called_function` and
+  `pilot_with_an_explicit_base_answers_for_the_comparison_the_start_makes`.
 - Planned: one unit test per remaining example (4 to 9, 13 to 16, 18, 21
   to 26). Example 13 fails under per-class rounds.
 

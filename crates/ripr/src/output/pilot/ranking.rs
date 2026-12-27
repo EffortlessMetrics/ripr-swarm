@@ -1,11 +1,11 @@
 use crate::analysis::ClassifiedSeam;
 use crate::analysis::seams::SeamGripClass;
-use crate::config::RiprConfig;
 use crate::output::agent_seam_packets::suggested_assertion_for_classified_seam;
+use crate::output::evidence_record::RepairStartVeto;
 use crate::output::evidence_record::is_static_limited;
 use crate::output::path::display_path;
 use crate::output::pilot::PilotCurrentChange;
-use crate::output::pilot::commands::{PilotStartGate, has_repair_route};
+use crate::output::pilot::commands::has_repair_route;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -13,13 +13,13 @@ use std::path::Path;
 /// first; inside each of those groups a seam with a repair route leads one
 /// without (#11292), then the class/evidence/location order holds, with the
 /// owner spread below.
-pub(crate) fn top_actionable_seams<'a>(
+pub(crate) fn top_actionable_seams<'a, 'g>(
     classified: &'a [ClassifiedSeam],
     max_seams: usize,
     current_change: Option<&PilotCurrentChange>,
-    config: Option<&RiprConfig>,
+    gate: impl Into<RepairStartVeto<'g>>,
 ) -> Vec<&'a ClassifiedSeam> {
-    let gate = PilotStartGate::new(config, current_change);
+    let gate = gate.into();
     let in_change =
         |entry: &ClassifiedSeam| current_change.is_some_and(|change| change.touches(entry));
     // #11292: inside each current-change bucket a seam with a repair route
@@ -164,7 +164,11 @@ pub(super) fn withheld_static_limitations(classified: &[ClassifiedSeam]) -> usiz
 
 /// Actionable seams that have a repair route. Zero with a nonzero
 /// [`actionable_total`] means the headline gap can only be closed by hand.
-pub(super) fn routable_total(classified: &[ClassifiedSeam], gate: PilotStartGate<'_>) -> usize {
+pub(super) fn routable_total<'a>(
+    classified: &[ClassifiedSeam],
+    gate: impl Into<RepairStartVeto<'a>>,
+) -> usize {
+    let gate = gate.into();
     classified
         .iter()
         .filter(|entry| is_pilot_rankable(entry) && has_repair_route(entry, gate))

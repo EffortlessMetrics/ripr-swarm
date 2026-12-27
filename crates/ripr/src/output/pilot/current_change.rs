@@ -13,7 +13,6 @@ use crate::analysis::{
     ClassifiedChangeReport, ClassifiedSeam, DiffOnlySource, RepoSeam, SeamLimitInfo,
 };
 use crate::analysis_outcome::AnalysisLimitation;
-use crate::config::RiprConfig;
 use crate::output::path::display_path;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -73,9 +72,6 @@ pub(crate) enum PilotCurrentChange {
         /// analysis. Empty when the reverse-dependency producer covers the
         /// selected root or the mode does not use that scope expansion.
         scope_limitations: Vec<PilotScopeLimitation>,
-        /// Ids of the changed seams whose repair start `ripr check`'s finding
-        /// vetoes: no test path, and other code calls the function (#22136).
-        refused_starts: BTreeSet<String>,
     },
     /// The default diff loaded and is empty: there is no current change.
     /// `working_tree` still records the diff source, which `ripr check` picks
@@ -140,7 +136,6 @@ impl PilotCurrentChange {
             absent_file_limitations: None,
             evidence_limitations: Vec::new(),
             scope_limitations: Vec::new(),
-            refused_starts: BTreeSet::new(),
         }
     }
 
@@ -188,36 +183,6 @@ impl PilotCurrentChange {
             seams.check_reads_withheld_gap = count;
         }
         self
-    }
-
-    /// Record the seams whose repair start `ripr check`'s finding vetoes
-    /// (#22136). No effect without a change.
-    pub(crate) fn with_refused_starts(mut self, ids: BTreeSet<String>) -> Self {
-        if let Self::Changed { refused_starts, .. } = &mut self {
-            *refused_starts = ids;
-        }
-        self
-    }
-
-    pub(super) fn check_refuses_start(&self, entry: &ClassifiedSeam) -> bool {
-        matches!(self, Self::Changed { refused_starts, .. }
-            if refused_starts.contains(entry.seam.id().as_str()))
-    }
-
-    /// Whether pilot would offer a start for a changed seam no test reaches, so
-    /// `ripr check` has to be asked first (#22136).
-    pub(crate) fn offers_unreached_start(
-        &self,
-        entry: &ClassifiedSeam,
-        config: Option<&RiprConfig>,
-    ) -> bool {
-        entry.evidence.reach.state == crate::domain::StageState::No
-            && self.touches(entry)
-            && super::ranking::is_actionable(entry)
-            && super::commands::has_repair_route(
-                entry,
-                super::commands::PilotStartGate::new(config, None),
-            )
     }
 
     /// Whether the seam is on the change and pilot withholds it from the
