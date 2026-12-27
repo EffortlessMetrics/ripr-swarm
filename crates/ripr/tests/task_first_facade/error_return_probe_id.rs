@@ -140,3 +140,30 @@ fn repair_refuses_an_id_whose_only_match_is_an_unchanged_return() -> Result<(), 
     );
     Ok(())
 }
+
+/// `repair` reads the diff a bare check reads. An ID from `check --base` can
+/// name a line an earlier commit changed, so a later commit to other code in
+/// the same file must not make that ID stale.
+#[test]
+fn repair_keeps_an_id_from_a_wider_base_when_the_last_commit_edits_the_same_file()
+-> Result<(), String> {
+    let fixture = fixture("error-return-wider-base", GUARD)?;
+    let root = &fixture.root;
+    let id = printed_error_path_id(&fixture, "return Err(E::Empty)")?;
+    let path = root.join("src/lib.rs");
+    let source = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let edited = source.replacen("x.len() % 2 != 0", "x.len() % 2 == 1", 1);
+    assert_ne!(edited, source, "the fixture edit must apply");
+    std::fs::write(&path, edited).map_err(|e| e.to_string())?;
+    run_git(root, &["add", "src"])?;
+    git_commit(root, "spell the parity check another way")?;
+
+    let root_arg = root.to_string_lossy().into_owned();
+    let repair = run_ripr(root, &["repair", &id, "--root", &root_arg])?;
+    let stderr = stderr_text(&repair);
+    assert!(
+        !stderr.contains("names no gap") && !stderr.contains("item_names_no_seam"),
+        "an ID of a line an earlier commit changed must still name its gap:\n{stderr}"
+    );
+    Ok(())
+}

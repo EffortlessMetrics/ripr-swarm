@@ -2172,6 +2172,29 @@ fn seam_touches_change(
         })
 }
 
+/// Whether the added or the removed lines `files` holds for the seam's file
+/// contain the seam's own code, on the seam or off it (#20497). Whitespace is
+/// ignored, so code split over several changed lines still matches.
+fn change_holds_seam_text(
+    entry: &crate::analysis::ClassifiedSeam,
+    files: &[crate::analysis::ChangedFile],
+) -> bool {
+    let squeeze = |text: &str| text.split_whitespace().collect::<String>();
+    let seam_file = normalized_relative_path(entry.seam.file());
+    let seam_text = squeeze(entry.seam.expression());
+    files
+        .iter()
+        .filter(|file| normalized_relative_path(&file.path) == seam_file)
+        .flat_map(|file| [&file.added_lines, &file.removed_lines])
+        .any(|lines| {
+            lines
+                .iter()
+                .map(|line| squeeze(&line.text))
+                .collect::<String>()
+                .contains(&seam_text)
+        })
+}
+
 /// #11400: whether `entry` is the return-value seam on a line, with the same
 /// returned expression, that the changed constant reaches
 /// (`changed_const_reader_return_lines`).
@@ -2700,28 +2723,22 @@ pub(crate) fn resolve_repair_subject_outcome(
         RefusalRoot::named(root),
     );
     // #18062: a `probe:` id `ripr check` printed names the seam on the
-    // change; read the same diff a bare check reads to pick it. A match in a
-    // file that diff does not hold keeps its reading: the id then comes from
-    // a check of another diff (`--base`), which this command cannot see.
-    let in_changed_file = |change: &RepairChange| match &outcome {
+    // change; read the same diff a bare check reads to pick it. A match whose
+    // code no line of that diff holds keeps its reading: the id then comes
+    // from a check of another diff (`--base`), which this command cannot see.
+    let may_name_the_change = |change: &RepairChange| match &outcome {
         RepairSubjectOutcome::Seam(seam_id) | RepairSubjectOutcome::Ineligible { seam_id, .. } => {
             classified
                 .iter()
                 .find(|entry| entry.seam.id().as_str() == seam_id)
-                .is_some_and(|entry| {
-                    let file = normalized_relative_path(entry.seam.file());
-                    change
-                        .files
-                        .iter()
-                        .any(|changed| normalized_relative_path(&changed.path) == file)
-                })
+                .is_some_and(|entry| change_holds_seam_text(entry, &change.files))
         }
         _ => true,
     };
     let outcome = match &outcome {
         RepairSubjectOutcome::Unknown => outcome,
         _ if item.starts_with("probe:") => {
-            match live_check_diff(root, None, None).filter(|change| in_changed_file(change)) {
+            match live_check_diff(root, None, None).filter(|change| may_name_the_change(change)) {
                 Some(change) => {
                     // #11400: check also prints the returned expression a
                     // changed `const` reaches, on a line the diff leaves alone.
