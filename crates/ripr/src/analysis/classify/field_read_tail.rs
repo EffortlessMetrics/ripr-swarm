@@ -71,8 +71,8 @@ fn field_read_tail(owner: &FunctionSummary) -> Option<FieldReadTail> {
 /// no old value to agree with, unless its name answered the call before, so
 /// it is refused when the diff removes a function of that name in any file or
 /// when an indexed trait declares or implements one, and when the owner's
-/// type implements `Deref`, or the diff removes such an implementation,
-/// because the target may have the method. RIPR-SPEC-0197 records the names
+/// type implements `Deref`, or the diff removes a `fn deref` line, because
+/// the target may have the method. RIPR-SPEC-0197 records the names
 /// this does not see.
 ///
 /// A related test must also take the call's whole result: `v.label().len()`
