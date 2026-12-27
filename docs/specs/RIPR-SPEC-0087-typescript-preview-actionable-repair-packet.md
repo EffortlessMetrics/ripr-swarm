@@ -258,8 +258,8 @@ that ineligibility and remains the sole packet-readiness authority.
   the boundary value, the observed call stays as stop-condition context, and
   the shared validator decides as for any other packet.
   A keyword boundary (`value == null`, #21888) is judged only through
-  `typescript_boundary_keyword` evidence: an observed literal argument at that
-  position that is strictly equal to neither the keyword nor the literal it
+  `typescript_boundary_keyword` evidence: an observed primitive literal, `{}` or
+  `[]` at that position that is strictly equal to neither the keyword nor the literal it
   replaced fails the packet closed with a boundary placeholder. Not decided:
   `undefined`, which a default may replace, an argument that is left out, and
   an edit of the operator.

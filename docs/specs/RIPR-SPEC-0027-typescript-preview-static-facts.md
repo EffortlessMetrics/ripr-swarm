@@ -813,7 +813,7 @@ boundary without changing the guards (#4104 E):
   every other occurrence in the module is a plain read. Anything else emits
   nothing.
 - **Keyword boundary evidence** (#21888): where the whole edit puts `null`,
-  `undefined`, `true` or `false` in the place of one literal that `<param>` is
+  `undefined`, `true` or `false` in the place of one keyword, integer or plain string literal that `<param>` is
   compared with by `===` or `!==`, and `<param>` meets the same rules, the
   adapter emits
   `typescript_boundary_keyword: parameter=<param>;index=<i>;operand=<keyword>;replaced=<literal>`.
