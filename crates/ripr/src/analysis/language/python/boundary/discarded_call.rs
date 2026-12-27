@@ -22,7 +22,7 @@ use super::super::source_facts::parse_module_result;
 use super::super::{PythonAssertion, PythonTest};
 use super::{CallRow, PARAMETRIZE_ROW_MARKER};
 use crate::domain::{OracleKind, OracleStrength};
-use rustpython_parser::ast::{Expr, Mod, Ranged, Stmt};
+use rustpython_parser::ast::{BoolOp, CmpOp, Expr, Mod, Ranged, Stmt};
 use std::path::Path;
 
 /// Whether the result of the call in `row` is read by no strong assertion of
@@ -100,9 +100,13 @@ pub(super) fn strong_assertion_reads(
                     .iter()
                     .filter(|assertion| is_strong(assertion))
                     .any(|assertion| {
-                        if assertion.line == row.line {
-                            calls(&assertion.text) == 1
-                                && first_line(&assertion.text) == first_line(statement)
+                        let lines = assertion.text.lines().count().max(1);
+                        if assertion.line == row.line
+                            && first_line(&assertion.text) == first_line(statement)
+                            || (assertion.line..assertion.line + lines).contains(&row.line)
+                                && assertion.text.contains(statement.trim())
+                        {
+                            calls(&assertion.text) == 1 || compares_every_operand(&assertion.text)
                         } else {
                             calls(statement) == 1
                                 && calls(&assertion.text) == 0
@@ -110,6 +114,26 @@ pub(super) fn strong_assertion_reads(
                         }
                     })
         })
+}
+
+/// Whether the text is an `assert` whose every `and` operand is an equality
+/// comparison, so that each call in it is compared (`assert (pick(9),
+/// pick(1)) == (...)`). A call in the failure message only repeats one.
+fn compares_every_operand(text: &str) -> bool {
+    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<assertion>"), text.trim()) else {
+        return false;
+    };
+    let [Stmt::Assert(assertion)] = module.body.as_slice() else {
+        return false;
+    };
+    let compared = |operand: &Expr| {
+        matches!(operand, Expr::Compare(comparison)
+            if matches!(comparison.ops.as_slice(), [CmpOp::Eq | CmpOp::Is]))
+    };
+    match assertion.test.as_ref() {
+        Expr::BoolOp(joined) if joined.op == BoolOp::And => joined.values.iter().all(compared),
+        test => compared(test),
+    }
 }
 
 /// Whether the line sits deeper than the test body's own statements: inside

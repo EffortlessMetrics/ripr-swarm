@@ -921,6 +921,26 @@ fn an_edit_seen_away_from_the_boundary_counts_for_its_own_assertion() -> Result<
             let bound = "def test_pick():\n    got = pick(9)\n    assert got == \"big\"\n    assert pick(None) is None\n\n";
             let found = finding(&source, &before, &after, bound)?;
             assert_eq!(class(&found), "exposed", "{after}: {}", missing(&found));
+            // One assertion that compares each call it holds reads them all.
+            for check in [
+                "assert pick(9) == \"big\" and pick(None) is None",
+                "assert (pick(9), pick(None)) == (\"big\", None)",
+                "assert [pick(9), pick(None)] == [\"big\", None]",
+                "assert pick(9) == \"big\", pick(9)",
+                "assert (\n        pick(9)\n        == \"big\"\n    )\n    assert pick(None) is None",
+            ] {
+                let tests = format!("def test_pick():\n    {check}\n\n");
+                let found = finding(&source, &before, &after, &tests)?;
+                assert_eq!(
+                    class(&found),
+                    "exposed",
+                    "{after}: {check}: {}",
+                    missing(&found)
+                );
+            }
+            let unittest = "import unittest\n\n\nclass PickTest(unittest.TestCase):\n    def test_pick(self):\n        self.assertEqual(\n            pick(9),\n            \"big\",\n        )\n        self.assertIsNone(pick(None))\n\n";
+            let found = finding(&source, &before, &after, unittest)?;
+            assert_eq!(class(&found), "exposed", "{after}: {}", missing(&found));
             // Nothing exact checks what `pick(9)` returns.
             for call in [
                 "pick(9)\n    assert pick(None) is None",
