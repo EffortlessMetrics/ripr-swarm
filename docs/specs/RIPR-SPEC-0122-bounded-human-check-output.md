@@ -474,6 +474,15 @@ repair-card authority. A card-less Python finding therefore never hides a
 carded one, so `check` does not report "no repair card" while `ripr pilot` and
 `ripr first-pr` route a card for the same diff. Classification is unchanged.
 
+Python findings that tie on every other key are ordered by what their line
+does before file path and line number decide (#21460). A line inside a function
+body comes first. An import, a decorator, a class or function header, a
+module-level or class-level statement and the closing line of a statement come
+after it: they stand above the code they introduce, so they used to win the tie
+and `Start here` named `class Conf(Base):` or an import. The order between
+classes does not change, and a declaration that is the only finding of its class
+still leads.
+
 The digest's assertion line label reflects the assertion state. Boundary
 (#10692): stage and producer prose that is shared with JSON (for example "No
 strong discriminator was detected" and the Python preview next-step text) still
@@ -567,7 +576,9 @@ selector is deterministic:
 5. `exposed` findings do not outrank non-exposed findings merely because they
    carry generic next-step text.
 6. Gap metadata, related tests, missing evidence, confidence, exposure class,
-   path, and line provide stable tie-breakers, in that order. Class is
+   next step, path, and line provide stable tie-breakers, in that order. A
+   finding with a next step leads an otherwise equal one without, so a changed
+   constant does not lead the changed function below it (#20297). Class is
    compared even when step 4 put both findings in the same repair-route
    band, so two candidates equal through confidence order
    `reachable_unrevealed`, `weakly_exposed`, `no_static_path`, the unknown
@@ -577,6 +588,12 @@ selector is deterministic:
    affinity is advisory, so it does not lift a finding over a
    higher-confidence one (#14734). A row with no recorded relation
    confidence (an older artifact) still counts.
+   Inside the shared static-limited tier one key comes before gap metadata: a
+   `weakly_exposed` or `reachable_unrevealed` finding behind a named static
+   limit ranks ahead of `no_static_path` and the unknown classes (#21212). It
+   names a possible gap but carries no gap identity, while a change `ripr`
+   could not classify does carry one, so gap metadata alone let an
+   unclassified `let` line lead the weak return value below it.
 
 Apart from the same-behavior shadowing in step 2, verdict order within one
 file role is unchanged: an unshadowed production unknown still leads a
@@ -1011,7 +1028,15 @@ completeness, with the shared repair-packet validator as the only authority:
   that calls the code when no test reaches it (`no_static_path`); check by hand
   whether a test observes the change for an unknown class (`static_unknown`,
   `infection_unknown`, `propagation_unknown`, for example a Bun-bridge
-  visibility limit); otherwise add or strengthen a test by hand. The routing
+  visibility limit). A `weakly_exposed` finding that is weak because ripr
+  could not follow an existing check asks for the same hand check, and for a
+  test only if none observes the change (#20570): a TypeScript strong oracle
+  it could not tie to the changed line, an assertion whose expected value it
+  could not read, or Python tests that reach the change only through helper
+  calls. For the TypeScript cases `Why weak:` says ripr could not tell whether
+  the test would notice the change, never that the test does not observe it.
+  Class, counts, severity and routing are unchanged. Otherwise the step is to
+  add or strengthen a test by hand. The routing
   and manual-step parts are never truncated. The renderer only reads
   readiness; it never decides it. When the Next step of a TypeScript or JavaScript
   `no_static_path` finding asks for inspection of existing test calls first,

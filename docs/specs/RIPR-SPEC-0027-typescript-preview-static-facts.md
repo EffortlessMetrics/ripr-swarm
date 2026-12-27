@@ -495,7 +495,14 @@ declaration found in the parsed syntax tree (`declare function`,
 any line of a `.d.ts`/`.d.mts`/`.d.cts` declaration file: these are type-only
 and erased at compile time. Declaration files still count as changed files.
 `declare` used as a runtime identifier, or at the start of a template-literal
-line, is still probed. An unrecognised line keeps the non-specific predicate
+line, is still probed. The added lines of a signature without a body in a
+TypeScript file produce no probe either (#21212): an overload, an abstract
+method or property, or a `declare` field. They are found in the syntax tree of
+the whole file. A member with a decorator or a computed key, a line that also
+holds other code, and a line whose removed counterpart is neither such a
+signature nor a function header keep their probe. A plain field without an
+initializer stays probed, since it is defined on the instance.
+An unrecognised line keeps the non-specific predicate
 fallback and is never classified `exposed`. The fallback is an analysis
 choice, not a claim that a condition changed: when the unrecognised line is a
 plain single-name `const`/`let`/`var` declaration (with at most a simple type
@@ -532,7 +539,11 @@ no removed counterpart, starting an owner whose span holds another added,
 probe-eligible line) produces no probe: its behavior is carried by the body
 lines. A default value, destructuring default, parameter property, computed
 key, decorator, constructor, one-line body, or changed signature keeps its
-probe.
+probe. The same holds for a signature wrapped over several added lines
+(#14097), read as a whole. There a comment line does not count, whatever it
+holds, and a line that is a whole parameter with a default value
+(`limit = 10,`) keeps its probe while the other lines lose theirs (#21212). A
+default value that spans lines keeps every line of the signature probed.
 
 A changed predicate is `exposed` only when a strong, family-matching
 assertion's observed expression (`expect(<expr>)`) calls the owner at the
@@ -824,6 +835,16 @@ boundary without changing the guards (#4104 E):
   in the owner, the changed line compares them as whole sides, and it runs on
   every call. No value is claimed; the call's own arguments at `<i>` and
   `<j>` decide whether it hits the boundary.
+- **Boundary on a computed local** (#20482): when the discriminator's operand
+  starts with a name the owner declares with `const`, `let` or `var` and
+  computes itself (`word.length == 1` after a loop fills `word`), no call
+  argument can equal the boundary. The class stays `weakly_exposed`; the
+  missing line names the local, and the next step asks for an input that
+  leads to that value and says the finding may stay after a good test. An
+  edit that changes both the operator and the constant (`at !== -1` to
+  `at > 0`) names the local the same way, without a boundary. A
+  `const` that renames a parameter or holds a number, an owner whose
+  parameters were not recorded and a `typeof` test keep the boundary text.
 - **One-line guard boundary** (#10463): `if (<a> <op> <b>) <statement>;` (also
   `else if` and `while`) reads its condition as the predicate boundary exactly
   as the braced form does, but only when the condition is one comparison of two

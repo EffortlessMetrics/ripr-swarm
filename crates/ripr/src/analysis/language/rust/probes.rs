@@ -461,12 +461,13 @@ pub(super) fn apply_rust_value_propagation_limit(
 /// contradict it. Only that route's own derived-local fact qualifies: other
 /// infection-Yes mechanisms keep the disclosure, and a miss here is the
 /// conservative direction (the disclosure stays).
-fn literal_byte_length_resolves(finding: &Finding, relation: &ChangedBindingPredicateUse) -> bool {
+fn literal_length_resolves(finding: &Finding, relation: &ChangedBindingPredicateUse) -> bool {
     finding.ripr.infect.state == crate::domain::StageState::Yes
         && finding.activation.observed_values.iter().any(|fact| {
             fact.value.starts_with(&format!("{} = ", relation.binding))
                 && fact.text.contains("immutable string literal")
-                && fact.text.contains("via as_bytes().len()")
+                && (fact.text.ends_with("via as_bytes().len()")
+                    || fact.text.ends_with("via first char len_utf8()"))
         })
 }
 
@@ -496,7 +497,7 @@ pub(super) fn attach_changed_binding_predicate_evidence(
         "binding_predicate_relation: changed binding `{}` initializer {initializer_range} flows into predicate operand at line {} (changed `let {}` declared at line {})",
         relation.binding, relation.predicate_line, relation.binding, relation.binding_line
     ));
-    if !literal_byte_length_resolves(finding, relation)
+    if !literal_length_resolves(finding, relation)
         && let BindingValueResolution::Unresolved { earliest_operation } =
             &relation.value_resolution
     {
@@ -590,8 +591,8 @@ pub(super) fn find_value_propagation_predicate<'a>(
             let start = search + offset;
             let before = trimmed[..start].chars().next_back();
             let after = trimmed[start + binding.len()..].chars().next();
-            if !before.is_some_and(|ch| ch == '_' || ch.is_ascii_alphanumeric())
-                && !after.is_some_and(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+            if !before.is_some_and(|ch| ch == '_' || crate::analysis::is_name_letter(ch))
+                && !after.is_some_and(|ch| ch == '_' || crate::analysis::is_name_letter(ch))
                 && !trimmed[..start].trim_end().ends_with('.')
             {
                 return Some(line);
@@ -623,8 +624,8 @@ fn binding_equality_predicate(line: &str, binding: &str) -> bool {
         };
         let before = side[..start].chars().next_back();
         let after = side[start + binding.len()..].chars().next();
-        !before.is_some_and(|ch| ch == '_' || ch.is_ascii_alphanumeric() || ch == '.')
-            && !after.is_some_and(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+        !before.is_some_and(|ch| ch == '_' || crate::analysis::is_name_letter(ch) || ch == '.')
+            && !after.is_some_and(|ch| ch == '_' || crate::analysis::is_name_letter(ch))
     })
 }
 
@@ -639,7 +640,7 @@ pub(crate) fn changed_let_binding(expression: &str) -> Option<(&str, &str)> {
     if binding.is_empty()
         || !binding
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
     {
         return None;
     }
@@ -647,7 +648,7 @@ pub(crate) fn changed_let_binding(expression: &str) -> Option<(&str, &str)> {
 }
 
 fn contains_identifier_token(text: &str, ident: &str) -> bool {
-    text.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+    text.split(|ch: char| !crate::analysis::is_name_letter(ch) && ch != '_')
         .any(|token| token == ident)
 }
 

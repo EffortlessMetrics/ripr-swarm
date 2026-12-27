@@ -155,9 +155,11 @@ fn has_match_arm_arrow(masked: &str) -> bool {
     let mut index = 0;
     while index < chars.len() {
         let current = chars[index];
-        if current.is_alphanumeric() || current == '_' {
+        if crate::analysis::is_name_letter(current) || current == '_' {
             let start = index;
-            while index < chars.len() && (chars[index].is_alphanumeric() || chars[index] == '_') {
+            while index < chars.len()
+                && (crate::analysis::is_name_letter(chars[index]) || chars[index] == '_')
+            {
                 index += 1;
             }
             let word: String = chars[start..index].iter().collect();
@@ -227,7 +229,9 @@ fn has_logical_or(text: &str) -> bool {
             || (before.ends_with('&') && !before.ends_with("&&"))
             || ["move", "async"].iter().any(|keyword| {
                 before.strip_suffix(keyword).is_some_and(|rest| {
-                    !rest.ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '#')
+                    !rest.ends_with(|c: char| {
+                        crate::analysis::is_name_letter(c) || c == '_' || c == '#'
+                    })
                 })
             });
         if !closure_head {
@@ -328,7 +332,7 @@ fn is_selector_swap(old: &str, new: &str) -> bool {
     {
         suffix += 1;
     }
-    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let is_word = |c: char| crate::analysis::is_name_letter(c) || c == '_';
     let word_span = |chars: &[char]| {
         let mut start = prefix;
         while start > 0 && is_word(chars[start - 1]) {
@@ -549,7 +553,8 @@ fn is_where_clause(tail: &str) -> bool {
     // A `where` bound needs no whitespace after the keyword (`where'a: 'b`,
     // `where[T; 4]: Clone`). Only a trailing identifier character means the
     // line names something else (`whereabouts`, `where_clause`).
-    after.is_empty() || after.starts_with(|ch: char| !ch.is_alphanumeric() && ch != '_')
+    after.is_empty()
+        || after.starts_with(|ch: char| !crate::analysis::is_name_letter(ch) && ch != '_')
 }
 
 fn numeric_discriminant(tail: &str) -> bool {
@@ -582,9 +587,9 @@ fn take_rust_ident(text: &str) -> Option<(&str, &str)> {
     let mut end = 0usize;
     for (index, ch) in text.char_indices() {
         let ok = if index == 0 {
-            ch == '_' || ch.is_ascii_alphabetic()
+            ch == '_' || ch.is_alphabetic()
         } else {
-            ch == '_' || ch.is_ascii_alphanumeric()
+            ch == '_' || crate::analysis::is_name_letter(ch)
         };
         if !ok {
             break;
@@ -673,7 +678,7 @@ fn type_argument_list(inner: &str) -> bool {
             index += ident.len();
             continue;
         }
-        if byte.is_ascii_alphabetic() || byte == b'_' {
+        if (byte.is_ascii_alphabetic() || !byte.is_ascii()) || byte == b'_' {
             let Some((ident, _)) = take_rust_ident(&text[index..]) else {
                 return false;
             };
@@ -684,7 +689,7 @@ fn type_argument_list(inner: &str) -> bool {
                 index = text.len() - after_vis.len();
                 continue;
             }
-            if ident.starts_with(|ch: char| ch.is_ascii_lowercase())
+            if ident.starts_with(crate::analysis::starts_value_name)
                 && !TYPE_ARGUMENT_WORDS.contains(&ident)
             {
                 let rest = text[index + ident.len()..].trim_start();
@@ -711,9 +716,9 @@ fn skip_field_visibility(text: &str) -> Option<&str> {
         let (_, after_vis) = split_matching_paren(after_open)?;
         return Some(after_vis);
     }
-    if trimmed.starts_with(|ch: char| {
-        ch.is_ascii_alphabetic() || matches!(ch, '_' | '&' | '\'' | '[' | '*')
-    }) {
+    if trimmed
+        .starts_with(|ch: char| ch.is_alphabetic() || matches!(ch, '_' | '&' | '\'' | '[' | '*'))
+    {
         return Some(after_pub);
     }
     None
@@ -738,8 +743,9 @@ fn is_local_accumulator_assignment(masked: &str) -> bool {
     }
     let target_len = line
         .chars()
-        .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
-        .count();
+        .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_')
+        .map(char::len_utf8)
+        .sum::<usize>();
     if target_len == 0 || line.starts_with(|ch: char| ch.is_ascii_digit()) {
         return false;
     }
@@ -766,7 +772,7 @@ fn is_local_accumulator_assignment(masked: &str) -> bool {
     let Some(after) = value.trim_start().strip_prefix(target) else {
         return false;
     };
-    if after.starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_') {
+    if after.starts_with(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_') {
         return false;
     }
     let after = after.trim_start();
@@ -801,7 +807,9 @@ fn callee_paths(text: &str) -> Vec<String> {
         let start = before
             .char_indices()
             .rev()
-            .take_while(|(_, ch)| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | ':'))
+            .take_while(|(_, ch)| {
+                crate::analysis::is_name_letter(ch) || matches!(ch, '_' | '.' | ':')
+            })
             .last()
             .map_or(before.len(), |(index, _)| index);
         let path = before[start..].trim_start_matches(['.', ':']);
@@ -846,7 +854,7 @@ pub(crate) fn is_accumulator_rewrite_of(removed: &str, added: &str) -> bool {
     let target: String = masked
         .trim_start()
         .chars()
-        .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+        .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_')
         .collect();
     outer
         .strip_prefix(target.as_str())
@@ -869,7 +877,7 @@ fn call_prefix_is_named(text: &str) -> bool {
                 .trim_end()
                 .chars()
                 .next_back()
-                .is_some_and(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '!'))
+                .is_some_and(|ch| crate::analysis::is_name_letter(ch) || matches!(ch, '_' | '!'))
         })
         .unwrap_or(false)
 }
@@ -1175,7 +1183,10 @@ pub(crate) fn inline_const_assertion_lines(source: &str) -> std::collections::BT
     while let Some(found) = masked[search..].find("const") {
         let start = search + found;
         search = start + "const".len();
-        if start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_') {
+        if start > 0
+            && ((bytes[start - 1].is_ascii_alphanumeric() || !bytes[start - 1].is_ascii())
+                || bytes[start - 1] == b'_')
+        {
             continue;
         }
         let after = &masked[search..];
@@ -1265,7 +1276,7 @@ fn is_inline_const_assertion(text: &str, masked: &str) -> bool {
     // Masked text has comments as spaces, so `assert /* note */ !(..)` reads
     // as `assert   !(..)`: whitespace may sit between the name and `!`.
     let name_end = inner
-        .find(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+        .find(|character: char| !(crate::analysis::is_name_letter(character) || character == '_'))
         .unwrap_or(inner.len());
     if !matches!(
         &inner[..name_end],

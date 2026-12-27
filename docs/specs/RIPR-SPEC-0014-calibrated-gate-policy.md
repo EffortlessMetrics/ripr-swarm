@@ -48,6 +48,10 @@ The contract is:
   success;
 - configured-off and suppressed evidence cannot block and must remain visible
   in decision metadata when present in inputs;
+- a change that hides its own gap through `ripr.toml` never reads `pass`: the
+  decision names each switched-off changed gap, each changed file that
+  `generated_file_patterns` left out, and a `ripr.toml` the range changes
+  (issue #21216). None of the three blocks;
 - imported runtime mutation calibration is confidence evidence only; the gate
   never runs a mutation tool;
 - when targeted mutation is routed, the evidence packet carries a structured
@@ -130,6 +134,10 @@ or unknown confidence. They must not invent evidence. Missing required inputs
 for a configured mode should produce `config_error` with a repair command in
 the Markdown output.
 
+An exception policy's `status` is `active` (the default) or `final`. Any
+other value is a load error, so a misspelled `final` cannot load as a ledger
+without final enforcement (#21197).
+
 Only `--pr-guidance` and `--gap-ledger` feed gate candidates. `--repo-exposure`
 is advisory context, never a gate candidate source, so `gate evaluate` refuses
 an invocation that supplies `--repo-exposure`, with or without `--baseline`,
@@ -184,6 +192,13 @@ opt-in.
 
 Future acknowledgement labels may be configurable, but every configured label
 must be explicit in the decision report.
+
+The labels JSON is an array of labels, or an object with a `labels` array.
+Each label is a string, or an object with a string `name` (the shape
+`gh pr view --json labels` and the GitHub API write). A document or entry in
+any other shape adds a warning to the decision, repeated on stderr, and
+contributes no label; it never acknowledges a candidate. A blank label is
+dropped, as a blank `--label` is (#21198).
 
 `ripr-waive` does not override `visible-only` into blocking behavior. `full-ci`
 or an equivalent future exhaustive label may opt into stricter modes only when
@@ -609,6 +624,9 @@ Calibrated gates must not:
   when no acknowledgement applies.
 - A configured-off or suppressed seam does not block and is counted as
   suppressed or not applicable.
+- A change that adds a boundary gap and switches its class off in `ripr.toml`
+  exits 0 with status `advisory`, one suppressed decision for the gap and a
+  warning that the range changes `ripr.toml`.
 - Ambiguous mutation calibration does not raise confidence enough to block.
 - Missing optional mutation calibration does not invent runtime confidence.
 - A severe RIPR gap with a safe Rust predicate/operator fact emits a bounded

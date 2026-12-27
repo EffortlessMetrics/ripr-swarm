@@ -64,6 +64,7 @@ pub(in crate::analysis) use value_contradiction::{
 };
 
 pub(in crate::analysis) use value_contradiction::FoldHelpers;
+pub(in crate::analysis) use value_contradiction::std_call_change_is_invisible;
 use whole_value_field_pin::WholeValueFieldPin;
 
 pub(in crate::analysis) use value_contradiction::{
@@ -1276,11 +1277,14 @@ pub(crate) fn evidence_for_seam(seam: &RepoSeam, index: &RustIndex) -> TestGripE
 
 /// Whether a test that pins another function lends this seam no oracle
 /// (#12060 match arms, #12434 predicate boundaries, #12600/#12671 returned
-/// values). All three kinds read a value another indexed function also
-/// produces, so an assertion on that function says nothing about the owner's
-/// branch.
+/// values, #7894 fields of a returned record). Every kind reads a value
+/// another indexed function also produces, so an assertion on that function
+/// says nothing about the owner's branch.
 ///
-/// A predicate boundary or returned value refuses only when some related test
+/// A field counts only when the owner's return value is the record that holds
+/// it: a record the owner stores can be read back through another function.
+///
+/// A predicate boundary, returned value or returned field refuses only when some related test
 /// is tied to the owner by a relation that establishes reach. With no such
 /// test every
 /// related test is proximity-only, activation stays unknown, and stripping
@@ -1291,13 +1295,19 @@ pub(crate) fn evidence_for_seam(seam: &RepoSeam, index: &RustIndex) -> TestGripE
 fn refuses_other_function_oracle(
     seam: &RepoSeam,
     relations: impl IntoIterator<Item = RelationReason>,
-    owner_is_function: bool,
+    owner_fn: Option<&FunctionSummary>,
+    index: &RustIndex,
 ) -> bool {
+    let mut reached = relations
+        .into_iter()
+        .map(|reason| reason.establishes_reach(owner_fn.is_some()));
     match seam.kind() {
         SeamKind::MatchArm => true,
-        SeamKind::PredicateBoundary | SeamKind::ReturnValue => relations
-            .into_iter()
-            .any(|reason| reason.establishes_reach(owner_is_function)),
+        SeamKind::PredicateBoundary | SeamKind::ReturnValue => reached.any(|reaches| reaches),
+        SeamKind::FieldConstruction => {
+            reached.any(|reaches| reaches)
+                && WholeValueFieldPin::establish(seam, owner_fn, index).is_some()
+        }
         _ => false,
     }
 }
@@ -1343,7 +1353,8 @@ fn credited_related_tests<'a>(
                                direct_kind: Option<SeamKind>| {
         owner_reach.as_ref().is_some_and(|(_, reach)| {
             context.other_function_pin_decision(owner, test, oracle, direct_kind, || {
-                if let Some(kind) = direct_kind {
+                if let Some(kind) = direct_kind.filter(|kind| *kind != SeamKind::FieldConstruction)
+                {
                     let family = match kind {
                         SeamKind::PredicateBoundary => crate::domain::ProbeFamily::Predicate,
                         SeamKind::ReturnValue => crate::domain::ProbeFamily::ReturnValue,
@@ -1371,6 +1382,8 @@ fn credited_related_tests<'a>(
                     owner,
                 );
                 reach.assertion_pins_other_function(owner, test, oracle, &text)
+                    && (direct_kind != Some(SeamKind::FieldConstruction)
+                        || !reach.asserted_value_may_derive_from_owner(test, oracle))
             })
         })
     };
@@ -1404,7 +1417,9 @@ fn credited_related_tests<'a>(
             let direct = *reason == RelationReason::DirectOwnerCall
                 && matches!(
                     seam_kind,
-                    SeamKind::PredicateBoundary | SeamKind::ReturnValue
+                    SeamKind::PredicateBoundary
+                        | SeamKind::ReturnValue
+                        | SeamKind::FieldConstruction
                 );
             if let Some((owner, _)) = owner_reach.as_ref()
                 && (direct
@@ -1578,7 +1593,8 @@ fn evidence_for_seam_with_context<'a>(
     let refuse = refuses_other_function_oracle(
         seam,
         related_reasons.iter().map(|(_, reason)| *reason),
-        owner_fn.is_some(),
+        owner_fn,
+        context.index,
     );
     let claims_pin = claims_payload_pin::ClaimsPayloadPin::establish(
         seam,
@@ -3526,7 +3542,8 @@ pub(crate) fn compact_evidence_for_seam(
     let refuse = refuses_other_function_oracle(
         seam,
         related_reasons.iter().map(|(_, reason)| *reason),
-        owner_fn.is_some(),
+        owner_fn,
+        context.index,
     );
     let claims_pin = claims_payload_pin::ClaimsPayloadPin::establish(
         seam,
@@ -3863,6 +3880,15 @@ fn activate_evidence(
     // boundary is unresolved here, as in `check`, never credited from rows
     // that miss a guard and never an actionable missing value.
     let boundary = owner_fn.and_then(|owner_fn| predicate_boundary_operand(seam, owner_fn));
+    // Whether the rows above already stand for the boundary value, so that
+    // no missing value is asked for.
+    let boundary_row_credited = boundary_equality_observed
+        || boundary.as_ref().is_some_and(|boundary| {
+            let value = comparable_value(boundary.local_value().unwrap_or(&boundary.token));
+            observed
+                .iter()
+                .any(|fact| comparable_value(&fact.value) == value)
+        });
     let boundary_guard_unheld = owner_fn.and_then(|owner_fn| {
         guarded_boundary_unheld(
             seam,
@@ -3871,6 +3897,7 @@ fn activate_evidence(
             boundary.as_ref(),
             boundary_constant.as_ref(),
             &activation_credited,
+            boundary_row_credited,
         )
     });
     let boundary_equality_observed = boundary_equality_observed && boundary_guard_unheld.is_none();
@@ -4779,6 +4806,7 @@ pub(in crate::analysis) fn boundary_input_unresolved_for_uncalled_owner(
         boundary.as_ref(),
         constant.as_ref(),
         &[],
+        false,
     )
     .is_some()
     {
@@ -5460,6 +5488,7 @@ fn guarded_boundary_unheld(
     boundary: Option<&PredicateBoundaryOperand>,
     constant: Option<&BoundaryConstantOperand>,
     tests: &[&CompactTest<'_>],
+    boundary_row_credited: bool,
 ) -> Option<String> {
     if seam.kind() != SeamKind::PredicateBoundary {
         return None;
@@ -5467,8 +5496,52 @@ fn guarded_boundary_unheld(
     let line = seam.display_line();
     let source = index.files().get(&owner_fn.file)?;
     let line_text = source.data().source.lines().nth(line.checked_sub(1)?)?;
-    let (guards, rebound) =
-        predicate_line_bool_guards(line_text, seam.expression(), owner_fn, line)?;
+    let Some((guards, rebound)) =
+        predicate_line_bool_guards(line_text, seam.expression(), owner_fn, line)
+    else {
+        // #20231: a comparison joined by `||` to bool parameters is on its
+        // boundary only for a call that makes every other operand false.
+        // Read under the same whole-workspace conditions as `check`, and
+        // like it only in place of a boundary row of the related tests: a
+        // suite with no such row keeps its missing boundary value,
+        // whatever a comment, a string, a helper the rows do not read,
+        // production code or another crate's same-named function passes.
+        if !boundary_row_credited {
+            return None;
+        }
+        let related_arguments = |at: usize| {
+            tests
+                .iter()
+                .flat_map(|indexed| indexed.test.calls.iter().map(move |call| (indexed, call)))
+                .filter_map(|(indexed, call)| {
+                    // The same identity the `&&` reading below asks for.
+                    if call.name != owner_fn.name
+                        || !super::classify::qualified_owner_calls_resolve(
+                            index,
+                            owner_fn,
+                            indexed.test,
+                            &call.text,
+                            call.line,
+                        )
+                    {
+                        return None;
+                    }
+                    let code = crate::analysis::extract::mask_comments_and_strings(&call.text);
+                    call_arguments(owner_call_text(&code, owner_fn)?, &owner_fn.name)?
+                        .get(at)
+                        .cloned()
+                })
+                .collect::<Vec<_>>()
+        };
+        return super::classify::seam_boundary_no_call_decides(
+            line_text,
+            seam.expression(),
+            line,
+            owner_fn,
+            index,
+            &related_arguments,
+        );
+    };
     let describe = guards
         .iter()
         .map(|(guard, value)| format!("`{guard} = {value}`"))
@@ -6848,9 +6921,16 @@ fn oracle_discriminates_seam_in_test(
         return false;
     }
     if seam.kind() == SeamKind::FieldConstruction
-        && whole_value_field_pin.is_some_and(|pin| pin.admits(test, oracle, index, pin_syntax))
+        && let Some(pin) = whole_value_field_pin
     {
-        return true;
+        if pin.admits(test, oracle, index, pin_syntax) {
+            return true;
+        }
+        // #7894: the field token path below reads names, not values, so a
+        // whole-value pin the current owner fails keeps no credit there.
+        if pin.contradicts(test, oracle, index, pin_syntax) {
+            return false;
+        }
     }
     if let Some(receiver) = direct_collection_mutation_receiver(seam.expression()) {
         let Some(owner) = owner else { return false };
