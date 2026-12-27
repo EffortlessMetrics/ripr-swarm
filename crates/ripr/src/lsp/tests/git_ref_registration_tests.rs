@@ -57,7 +57,8 @@ fn a_rejected_ref_watch_retries_only_the_ref_registration() -> Result<(), String
         assert_eq!(
             addition[0]["registerOptions"]["watchers"],
             serde_json::json!([
-                {"globPattern":{"baseUri":git_dir.as_str(),"pattern":"reftable/tables.list"}}
+                {"globPattern":{"baseUri":git_dir.as_str(),"pattern":"reftable/tables.list"}},
+                {"globPattern":{"baseUri":git_dir.as_str(),"pattern":"index"}}
             ])
         );
         write_lsp_message(
@@ -177,8 +178,8 @@ fn a_rejected_ordinary_watch_is_not_requested_again_by_each_refresh() -> Result<
     })
 }
 
-/// #18077: a files-format checkout registers its loose refs and `packed-refs`
-/// beside the ordinary watchers, anchored at the Git directory. The root
+/// #18077: a files-format checkout registers its index, loose refs and
+/// `packed-refs` beside the ordinary watchers, anchored at the Git directory. The root
 /// `.git/HEAD` stays with the ordinary registration, so it is not repeated.
 #[test]
 fn a_files_checkout_registers_its_loose_and_packed_refs() -> Result<(), String> {
@@ -223,6 +224,7 @@ fn a_files_checkout_registers_its_loose_and_packed_refs() -> Result<(), String> 
         assert_eq!(
             ref_watch["registerOptions"]["watchers"],
             serde_json::json!([
+                {"globPattern":{"baseUri":git_dir.as_str(),"pattern":"index"}},
                 {"globPattern":{"baseUri":git_dir.as_str(),"pattern":"packed-refs"}},
                 {"globPattern":{"baseUri":git_dir.as_str(),"pattern":"refs/**"}}
             ])
