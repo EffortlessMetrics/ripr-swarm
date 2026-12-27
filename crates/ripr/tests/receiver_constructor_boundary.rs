@@ -1734,6 +1734,31 @@ fn a_removed_impl_counts_unless_its_trait_is_known() -> Result<(), String> {
 }
 
 #[test]
+fn added_reexport_in_the_same_diff_does_not_block_field_boundary() -> Result<(), String> {
+    let source = "pub struct Quota {\n    pub limit: u64,\n}\nimpl Quota {\n    pub fn over(&self, n: u64) -> bool {\n        n >= self.limit\n    }\n}\npub mod prelude {\n    pub use super::Quota;\n}\n";
+    let operator = "@@ -3,4 +3,9 @@\n     pub fn over(&self, n: u64) -> bool {\n-        n > self.limit\n+        n >= self.limit\n     }\n }\n+pub mod prelude {\n+    pub use super::Quota;\n+}\n";
+    let test = "let q = Quota { limit: 10 };\n    assert_eq!(q.over(10), true);";
+    assert_eq!(rewritten_class(source, &[operator], test)?, "exposed");
+    let glob_source = "pub struct Quota {\n    pub limit: u64,\n}\nimpl Quota {\n    pub fn over(&self, n: u64) -> bool {\n        n >= self.limit\n    }\n}\npub mod other {\n    pub const SPARE: u64 = 1;\n}\npub mod prelude {\n    pub use super::Quota;\n    pub use super::other::*;\n}\n";
+    let glob_hunk = "@@ -3,4 +3,12 @@\n     pub fn over(&self, n: u64) -> bool {\n-        n > self.limit\n+        n >= self.limit\n     }\n }\n+pub mod other {\n+    pub const SPARE: u64 = 1;\n+}\n+pub mod prelude {\n+    pub use super::Quota;\n+    pub use super::other::*;\n+}\n";
+    assert_ne!(rewritten_class(glob_source, &[glob_hunk], test)?, "exposed");
+    let rename = "pub struct Quota {\n    pub limit: u64,\n}\npub struct Legacy {\n    pub limit: u64,\n}\nimpl Quota {\n    pub fn over(&self, n: u64) -> bool {\n        n >= self.limit\n    }\n}\npub mod api {\n    pub use super::Legacy as Quota;\n}\n";
+    let rename_hunk = "@@ -1,7 +1,12 @@\n pub struct Quota {\n     pub limit: u64,\n }\n+pub struct Legacy {\n+    pub limit: u64,\n+}\n impl Quota {\n     pub fn over(&self, n: u64) -> bool {\n-        n > self.limit\n+        n >= self.limit\n     }\n }\n+pub mod api {\n+    pub use super::Legacy as Quota;\n+}\n";
+    assert_ne!(rewritten_class(rename, &[rename_hunk], test)?, "exposed");
+    let shadow_test =
+        format!("use receiver_boundary::other::Quota;\n\n#[test]\nfn t() {{\n    {test}\n}}\n");
+    let shadow_source = "pub struct Quota {\n    pub limit: u64,\n}\nimpl Quota {\n    pub fn over(&self, n: u64) -> bool {\n        n >= self.limit\n    }\n}\npub mod other {\n    pub struct Quota {\n        pub limit: u64,\n    }\n}\n";
+    let shadow_hunk = "@@ -3,4 +3,7 @@\n     pub fn over(&self, n: u64) -> bool {\n-        n > self.limit\n+        n >= self.limit\n     }\n }\n+pub mod other {\n+    pub struct Quota { pub limit: u64 }\n+}\n";
+    assert_ne!(
+        predicate_finding_with(shadow_source, &format!("diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n{shadow_hunk}"), Some(&shadow_test))?
+            ["classification"]
+            .as_str(),
+        Some("exposed")
+    );
+    Ok(())
+}
+
+#[test]
 fn a_private_import_an_inline_test_sees_is_compared() -> Result<(), String> {
     // `E` was `a::E`, which is `false`, so the test passes before and after.
     let source = "pub mod a {\n    pub const E: bool = false;\n}\npub mod b {\n    pub const E: bool = true;\n}\nuse b::E;\npub struct Quota {\n    pub limit: u64,\n}\nimpl Quota {\n    pub fn over(&self) -> bool {\n        self.limit >= 10\n    }\n}\npub mod other {\n    use super::a::E;\n    pub const SPARE: bool = E;\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn t() {\n        assert_eq!(Quota { limit: 10 }.over(), E);\n    }\n}\n";
