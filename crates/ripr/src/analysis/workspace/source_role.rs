@@ -100,7 +100,8 @@ pub(crate) struct SourceRoleContext {
     /// entries.
     pub(crate) declared_test_targets: BTreeSet<PathBuf>,
     /// Relative paths of files named by explicit `[[bench]]` `path = ...`
-    /// entries.
+    /// entries, plus the asked-about `src/` modules only such a target
+    /// compiles (`apply_module_graph_evidence`, #21212).
     pub(crate) declared_bench_targets: BTreeSet<PathBuf>,
     /// Relative paths opted in via `[analysis] production_like_targets`.
     pub(crate) production_like_targets: BTreeSet<PathBuf>,

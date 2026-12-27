@@ -264,6 +264,16 @@ fn classify_with_owner(
             owner_pin_credited: false,
         };
     }
+    // #20644: a one-line tail that replaces its old tail and lines that could
+    // not decide the old return is read as the one-line change it is, so the
+    // readers below compare the old tail with the new one.
+    let one_line_change = owner_fn
+        .zip(changed_file)
+        .and_then(|(owner, changed)| super::classify::one_line_tail_change(probe, owner, changed));
+    let (probe, changed_file) = match &one_line_change {
+        Some((probe, changed)) => (probe, Some(changed)),
+        None => (probe, changed_file),
+    };
     // #3296: one chain resolution per probe, shared by the relation
     // stage and the activation rows (single authority, single scan).
     // Empty-hop chains stay off the relation/activation path (fail closed)
@@ -828,6 +838,11 @@ fn classify_with_owner(
                 .any(|removed| (owner.start_line..=owner.end_line).contains(&removed.new_side_line))
         });
     context.bare_name_tail_unpaired = bare_name_tail && context.owner_removes_unpaired;
+    context.whole_body_tail_unpaired = !bare_name_tail
+        && context.owner_removes_unpaired
+        && changed_file.zip(owner_fn).is_some_and(|(changed, owner)| {
+            super::classify::whole_body_tail_lost_its_old_return(probe, owner, changed)
+        });
     let reveal_expression = parser_expression_for_probe(
         index,
         &probe.location.file,
@@ -883,14 +898,29 @@ fn classify_with_owner(
                 )
             })
             .filter(|flow| {
-                let matching = |row: &RelatedTest| {
-                    row.name == flow.test && row.file == flow.file && row.line == flow.line
-                };
+                evidence.can_cite_row(&flow.test, &flow.file, flow.line, &flow.assertion)
+            });
+        context.arm_value_flow = changed_file
+            .and_then(|changed| {
+                let tests: Vec<&TestSummary> = context
+                    .related_tests
+                    .iter()
+                    .map(|(test, _)| *test)
+                    .collect();
+                super::classify::evaluate_arm_value_flow(
+                    probe,
+                    owner_fn?,
+                    changed,
+                    &tests,
+                    index,
+                    candidate_index.owner_pin_syntax(),
+                    workspace_complete,
+                )
+            })
+            .filter(|flow| {
                 evidence.related_tests.iter().any(|row| {
-                    matching(row) && row.oracle.as_deref() == Some(flow.assertion.as_str())
-                }) || (evidence.related_tests_matched_total == evidence.related_tests.len()
-                    && evidence.related_tests.len() < super::classify::RELATED_TESTS_RENDER_CAP
-                    && evidence.related_tests.iter().any(matching))
+                    row.name == flow.test && row.file == flow.file && row.line == flow.line
+                })
             });
     }
     #[cfg(not(feature = "lang-rust"))]
@@ -905,6 +935,11 @@ fn classify_with_owner(
         (None, Some(flow)) => evidence.apply_binding_return_flow(flow),
         (None, None) => evidence.classify(context.probe),
     };
+    #[cfg(feature = "lang-rust")]
+    let class = context
+        .arm_value_flow
+        .as_ref()
+        .map_or(class, |flow| evidence.apply_arm_value_flow(flow));
     #[cfg(feature = "lang-rust")]
     let class = context
         .tier_flow

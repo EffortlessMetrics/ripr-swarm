@@ -213,14 +213,74 @@ impl ClassifiedProbeEvidence {
             line: flow.sink_line,
             owner: None,
         }];
-        // Add a verified assertion only when all earlier rows fit and the
-        // renderer has a free slot; the classifier checks those preconditions.
-        // Keep every existing assertion and its own evidence intact.
-        let matches_test = |row: &RelatedTest| {
-            row.name == flow.test && row.file == flow.file && row.line == flow.line
-        };
+        self.cite_verified_row(&flow.test, &flow.file, flow.line, &flow.assertion)
+    }
+
+    /// #21357: the class of a changed match arm's value that a test notices.
+    #[cfg(feature = "lang-rust")]
+    pub(in crate::analysis) fn apply_arm_value_flow(
+        &mut self,
+        flow: &crate::analysis::classify::ArmValueFlow,
+    ) -> ExposureClass {
+        let stage =
+            |summary: String| StageEvidence::new(StageState::Yes, Confidence::Medium, summary);
+        self.reach = stage(format!("`{}` calls `{}`", flow.test, flow.owner));
+        self.infect = stage(format!(
+            "The test's input selects the arm that returns `{}`",
+            flow.value
+        ));
+        self.propagate = stage(format!("The arm's value is what `{}` returns", flow.owner));
+        self.observe = stage(format!(
+            "`{}` compares that return to an exact value",
+            flow.assertion
+        ));
+        self.discriminate = stage(format!(
+            "`{}` holds with `{}` and fails with the line put back",
+            flow.assertion, flow.value
+        ));
+        self.flow_sinks = vec![FlowSinkFact {
+            kind: FlowSinkKind::ReturnValue,
+            text: flow.value.clone(),
+            line: flow.value_line,
+            owner: None,
+        }];
+        self.cite_verified_row(&flow.test, &flow.file, flow.line, &flow.assertion)
+    }
+
+    /// Whether [`Self::cite_verified_row`] can show `assertion` without
+    /// replacing a row: its row exists, or every matched row is present and
+    /// one more fits.
+    #[cfg(feature = "lang-rust")]
+    pub(in crate::analysis) fn can_cite_row(
+        &self,
+        test: &str,
+        file: &std::path::Path,
+        line: usize,
+        assertion: &str,
+    ) -> bool {
+        let matching = |row: &RelatedTest| row.name == test && row.file == file && row.line == line;
+        self.related_tests
+            .iter()
+            .any(|row| matching(row) && row.oracle.as_deref() == Some(assertion))
+            || (self.related_tests_matched_total == self.related_tests.len()
+                && self.related_tests.len() < crate::analysis::classify::RELATED_TESTS_RENDER_CAP
+                && self.related_tests.iter().any(matching))
+    }
+
+    #[cfg(feature = "lang-rust")]
+    fn cite_verified_row(
+        &mut self,
+        test: &str,
+        file: &std::path::Path,
+        line: usize,
+        assertion: &str,
+    ) -> ExposureClass {
+        // Add the verified assertion when the renderer has a free slot, and
+        // otherwise show it in place of this test's last row.
+        let matches_test =
+            |row: &RelatedTest| row.name == test && row.file == file && row.line == line;
         let mark = |row: &mut RelatedTest| {
-            row.oracle = Some(flow.assertion.clone());
+            row.oracle = Some(assertion.to_string());
             row.oracle_kind = OracleKind::ExactValue;
             row.oracle_strength = OracleStrength::Strong;
             row.miss = None;
@@ -230,7 +290,7 @@ impl ClassifiedProbeEvidence {
         if let Some(row) = self
             .related_tests
             .iter_mut()
-            .find(|row| matches_test(row) && row.oracle.as_deref() == Some(flow.assertion.as_str()))
+            .find(|row| matches_test(row) && row.oracle.as_deref() == Some(assertion))
         {
             mark(row);
         } else if let Some(mut row) = self
@@ -240,8 +300,16 @@ impl ClassifiedProbeEvidence {
             .cloned()
         {
             mark(&mut row);
-            self.related_tests.push(row);
-            self.related_tests_matched_total += 1;
+            let shown = self.related_tests.len();
+            let full = shown >= crate::analysis::classify::RELATED_TESTS_RENDER_CAP
+                || self.related_tests_matched_total > shown;
+            match self.related_tests.iter().rposition(matches_test) {
+                Some(last) if full => self.related_tests[last] = row,
+                _ => {
+                    self.related_tests.push(row);
+                    self.related_tests_matched_total += 1;
+                }
+            }
         }
         if let Some(row) = self.direct_rows.iter_mut().find(|row| matches_test(row)) {
             mark(row);
@@ -1293,8 +1361,11 @@ impl ClassifiedProbeEvidence {
         // of the owner than the tail line; an old owner that held more (a
         // deleted early return) may have returned the same value.
         let bare_tail_unpaired = context.bare_name_tail_unpaired;
-        let propagation_witness =
-            propagation_witness.filter(|_| !context.owner_may_be_swapped && !bare_tail_unpaired);
+        // #20644: the same holds for a whole-body tail of any shape.
+        let whole_tail_unpaired = context.whole_body_tail_unpaired;
+        let propagation_witness = propagation_witness.filter(|_| {
+            !context.owner_may_be_swapped && !bare_tail_unpaired && !whole_tail_unpaired
+        });
         let valid_witness = propagation_witness
             .as_ref()
             .and_then(|diagnostic| match diagnostic {
@@ -1441,6 +1512,19 @@ impl ClassifiedProbeEvidence {
                     ),
                 )
             }
+            Some(owner)
+                if whole_tail_unpaired
+                    && matches!(propagate.state, StageState::Yes | StageState::Weak) =>
+            {
+                StageEvidence::new(
+                    StageState::Unknown,
+                    Confidence::Low,
+                    format!(
+                        "Propagation unknown: the diff removes more of `{}` than its returned tail, so the old owner's return is not established (whole_body_tail_unpaired)",
+                        owner.name
+                    ),
+                )
+            }
             _ => propagate,
         };
         // Both defeats below depend only on the test's file (and the probe's
@@ -1564,7 +1648,7 @@ impl ClassifiedProbeEvidence {
             .filter(|owner| {
                 selector_probe.is_some()
                     && context.workspace_complete
-                    && callee_is_unique(&owner.name, context.index)
+                    && crate::analysis::classify::owner_is_unique_beside_tests(owner, context.index)
             })
             .and_then(|owner| ArmSelector::establish(selector_probe.as_ref()?, owner))
             .map(|selector| {
@@ -1690,6 +1774,7 @@ impl ClassifiedProbeEvidence {
         // consumed-result and empty-start rules cover that. A
         // parameter the owner rebinds in its body (`let sku = "LAST"`) may
         // not be what a later use of its name holds, so it keys nothing.
+        let free_fn_owner = std::cell::OnceCell::<bool>::new();
         let constructor_memo: RefCell<BTreeMap<(String, String, String), bool>> =
             RefCell::new(BTreeMap::new());
         let owner_argument_names: Vec<String> = context
@@ -2062,17 +2147,9 @@ impl ClassifiedProbeEvidence {
         let bool_field_pin_admitted = |test: &TestSummary, assertion: &OracleFact| {
             !test.attrs.iter().any(|attr| attr.contains("should_panic"))
                 && pin_syntax.admits(test, assertion, context.index)
-                && context.owner_fn.is_some_and(|owner| {
-                    context.index.files().get(&test.file).is_some_and(|facts| {
-                        !use_may_rebind_owner(
-                            &facts.source,
-                            &owner.name,
-                            &owner.file,
-                            owner.start_line,
-                            &test.file,
-                        )
-                    })
-                })
+                && context
+                    .owner_fn
+                    .is_some_and(|owner| !use_may_rebind_owner(&test.file, owner, context.index))
         };
         // #14701: the record field a predicate probe sets, for the same-test
         // pairing's bool-field pin.
@@ -2226,7 +2303,7 @@ impl ClassifiedProbeEvidence {
                     .owner_fn
                     .zip(owner_return_pin.as_ref())
                     .is_some_and(|(owner, pin)| {
-                        if crate::analysis::classify::test_body_shadows_owner(test, &owner.name) {
+                        if crate::analysis::classify::test_shadows_owner(test, &owner.name) {
                             return false;
                         }
                         let Some(qualified_owner_path) =
@@ -2697,10 +2774,18 @@ impl ClassifiedProbeEvidence {
                         None => (None, None, name),
                     };
                     let module_suffix = module.map(|path| format!("::{path}::{name}"));
+                    let functions = context.index.functions();
+                    // Asked for every name a test calls, so the functions of
+                    // that name come from the shared lookup, not a scan.
                     context
                         .index
-                        .functions()
+                        .call_identity_memos
+                        .function_positions_named(
+                            context.index,
+                            name.strip_prefix("r#").unwrap_or(name),
+                        )
                         .iter()
+                        .filter_map(|&position| functions.get(position))
                         .filter(|function| function.name == name)
                         .filter(|function| {
                             impl_type.is_none_or(|ty| {
@@ -2759,12 +2844,16 @@ impl ClassifiedProbeEvidence {
                     let Some(owner_id) = context.probe.owner.as_ref() else {
                         return false;
                     };
-                    let free_fn_owner = context.index.functions().iter().any(|function| {
-                        function.id == *owner_id
-                            && function.impl_context
-                                == crate::analysis::facts::FunctionImplContext::Free
+                    // Asked for every related assertion with one answer per
+                    // probe, so the index is searched once.
+                    let is_free_fn = free_fn_owner.get_or_init(|| {
+                        context.index.functions().iter().any(|function| {
+                            function.id == *owner_id
+                                && function.impl_context
+                                    == crate::analysis::facts::FunctionImplContext::Free
+                        })
                     });
-                    if !free_fn_owner {
+                    if !is_free_fn {
                         return false;
                     }
                     let Some(owner) = owner_id
@@ -3379,6 +3468,18 @@ impl ClassifiedProbeEvidence {
                 reach.state,
                 reach.confidence,
                 format!("{} {UNREFERENCED_IN_WORKSPACE}", reach.summary),
+            )
+        } else if reach_ruled_out
+            && context.workspace_complete
+            && !entry_point
+            && let Some(chain) = context
+                .owner_fn
+                .and_then(|owner| context.uncalled_callers(owner))
+        {
+            StageEvidence::new(
+                reach.state,
+                reach.confidence,
+                format!("{}. {}", reach.summary, chain.sentence()),
             )
         } else {
             reach
@@ -4577,7 +4678,7 @@ fn call_names_function(
         match (&callee_type, segments.last()) {
             (Some(ty), Some(last)) => *last == ty.as_str() || (*last == "Self" && same_impl()),
             (None, Some(last)) => {
-                last.starts_with(|c: char| c.is_ascii_lowercase())
+                last.starts_with(crate::analysis::starts_value_name)
                     && segments
                         .first()
                         .is_some_and(|root| !FOREIGN_PATH_ROOTS.contains(root))
@@ -4592,22 +4693,26 @@ fn call_name_prefixes<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = 
     text.match_indices(name).filter_map(move |(at, _)| {
         let before = &text[..at];
         let after = text[at + name.len()..].trim_start();
-        let word_start = !before.ends_with(|c: char| c.is_alphanumeric() || c == '_');
+        let word_start =
+            !before.ends_with(|c: char| crate::analysis::is_name_letter(c) || c == '_');
         let called = after.starts_with('(') || after.starts_with("::<");
         (word_start && called).then(|| before.trim_end())
     })
 }
 
 fn ends_with_word(text: &str, word: &str) -> bool {
-    text.strip_suffix(word)
-        .is_some_and(|rest| !rest.ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+    text.strip_suffix(word).is_some_and(|rest| {
+        !rest.ends_with(|c: char| crate::analysis::is_name_letter(c) || c == '_')
+    })
 }
 
 fn receiver_is_self(receiver: &str) -> bool {
     receiver
         .trim_end()
         .strip_suffix("self")
-        .is_some_and(|rest| !rest.ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '.'))
+        .is_some_and(|rest| {
+            !rest.ends_with(|c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '.')
+        })
 }
 
 /// The `::`-separated identifier segments ending at the end of `path`, with
@@ -4623,7 +4728,7 @@ fn trailing_path_segments(path: &str) -> Vec<&str> {
     let start = path
         .char_indices()
         .rev()
-        .find(|(_, c)| !(c.is_alphanumeric() || *c == '_' || *c == ':'))
+        .find(|(_, c)| !(crate::analysis::is_name_letter(c) || *c == '_' || *c == ':'))
         .map_or(0, |(at, c)| at + c.len_utf8());
     path[start..]
         .split("::")
@@ -4876,7 +4981,7 @@ fn sole_forwarding_wrapper<'a>(
     // wrapper parameter reaches the owner.
     let closed_integer = |argument: &str| {
         argument.chars().all(|character| {
-            character.is_ascii_alphanumeric()
+            crate::analysis::is_name_letter(character)
                 || matches!(
                     character,
                     '_' | ' ' | '+' | '-' | '*' | '/' | '%' | '(' | ')'
@@ -4900,7 +5005,7 @@ fn sole_forwarding_wrapper<'a>(
 
 /// The identifier-or-number tokens of `text`.
 fn identifier_tokens(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+    text.split(|character: char| !crate::analysis::is_name_letter(character) && character != '_')
         .filter(|token| !token.is_empty())
 }
 
@@ -4986,7 +5091,7 @@ fn inlined_owner<'a>(
         };
         let mut token_after_dot = false;
         for character in text.chars() {
-            if character.is_ascii_alphanumeric() || character == '_' {
+            if crate::analysis::is_name_letter(character) || character == '_' {
                 if token.is_empty() {
                     token_after_dot = previous == Some('.');
                 }
@@ -5056,7 +5161,7 @@ fn names_stay_in_their_readers(
                 let trimmed = line.trim_start();
                 (trimmed.starts_with("use ") || trimmed.starts_with("pub use "))
                     && !trimmed
-                        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                        .split(|c: char| !crate::analysis::is_name_letter(c) && c != '_')
                         .any(|t| t == "as")
                     && !trimmed.contains('{')
                     && !trimmed.contains('}')
@@ -5099,7 +5204,7 @@ fn plain_parameter_names(function: &str) -> Option<Vec<String>> {
                 && pattern != "_"
                 && pattern
                     .chars()
-                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                    .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
                 && !pattern.starts_with(|ch: char| ch.is_ascii_digit()))
             .then(|| pattern.to_string())
         })
@@ -5219,7 +5324,8 @@ fn identifier_spellings<'t>(
     text: &'t str,
     name: &'t str,
 ) -> impl Iterator<Item = (usize, usize)> + 't {
-    let part = |ch: Option<char>| ch.is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+    let part =
+        |ch: Option<char>| ch.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
     text.match_indices(name).filter_map(move |(at, _)| {
         let end = at + name.len();
         (!part(text[..at].chars().next_back()) && !part(text[end..].chars().next()))
@@ -5234,7 +5340,7 @@ fn mentions_identifier(text: &str, name: &str) -> bool {
         return false;
     }
     mask_comments_and_strings(text)
-        .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+        .split(|character: char| !crate::analysis::is_name_letter(character) && character != '_')
         .any(|token| token == name)
 }
 
@@ -5302,12 +5408,17 @@ pub(in crate::analysis) fn assertion_text_with_local_initializers(
     let bytes = masked.as_bytes();
     let mut start = 0;
     while start < bytes.len() {
-        if !(bytes[start].is_ascii_alphabetic() || bytes[start] == b'_') {
+        if !((bytes[start].is_ascii_alphabetic() || !bytes[start].is_ascii())
+            || bytes[start] == b'_')
+        {
             start += 1;
             continue;
         }
         let mut end = start;
-        while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+        while end < bytes.len()
+            && ((bytes[end].is_ascii_alphanumeric() || !bytes[end].is_ascii())
+                || bytes[end] == b'_')
+        {
             end += 1;
         }
         let word = &masked[start..end];
@@ -5318,7 +5429,7 @@ pub(in crate::analysis) fn assertion_text_with_local_initializers(
         let reads_local = !after.starts_with(['(', '!', ':'])
             && !before.ends_with('.')
             && !before.ends_with("::")
-            && word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_');
+            && word.starts_with(|c: char| c.is_alphabetic() || c == '_');
         if reads_local
             && seen.insert(word.to_string())
             && let Some(value) = expected_operand_value(index, test, word, owner)
@@ -5351,7 +5462,9 @@ fn file_may_rebind_primitive_type(source: &str) -> bool {
         || masked.lines().any(|line| {
             !line.starts_with(char::is_whitespace)
                 && line
-                    .split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == ':'))
+                    .split(|ch: char| {
+                        !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':')
+                    })
                     .next()
                     .is_some_and(|head| {
                         !head.is_empty()
@@ -5364,7 +5477,7 @@ fn file_may_rebind_primitive_type(source: &str) -> bool {
         return true;
     }
     let words: Vec<(usize, &str)> = masked
-        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .scan(0usize, |offset, word| {
             let start = *offset;
             *offset += word.len() + 1;
@@ -5396,7 +5509,7 @@ fn file_may_rebind_primitive_type(source: &str) -> bool {
                     .is_some_and(|line| !line.starts_with(char::is_whitespace));
                 (statement.contains('*') && top_level)
                     || statement
-                        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                         .any(|part| PRIMITIVES.contains(&part))
             }
             _ => false,
@@ -5425,7 +5538,7 @@ fn top_level_constant(source: &str, name: &str) -> Option<(String, String)> {
     let mut declared_type = None;
     for line in masked.lines() {
         let words: Vec<&str> = line
-            .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
             .filter(|word| !word.is_empty())
             .collect();
         if !words.contains(&name) {

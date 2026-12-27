@@ -91,6 +91,32 @@ fn assert_unrelated(finding: &Finding) {
     assert!(finding.related_tests.is_empty(), "{finding:?}");
 }
 
+/// `from unittest import mock` cannot replace a method unless the body spells
+/// `mock.patch`, so naming another caller beside it keeps the reach. A `patch`
+/// helper under another name still withholds it (#21329).
+#[test]
+fn given_a_plain_mock_import_when_the_body_names_another_caller_then_the_reach_stays()
+-> Result<(), String> {
+    let body = "from src.pkg.parser import Parser\n\n\ndef test_parse():\n    parser = Parser('a')\n    parser._split('x')\n    assert parser.parse('x, y') == ['x', 'y']\n";
+    let needle = "return [part.strip() for part in parts]";
+    for import in [
+        "from unittest import mock\n",
+        "import unittest.mock\n",
+        "from unittest.mock import MagicMock, patch\n",
+    ] {
+        let finding = finding_at(PARSER_PY, &format!("{import}{body}"), needle)?;
+        assert_eq!(finding.related_tests.len(), 1, "{import}{finding:?}");
+    }
+    let renamed = format!("from unittest.mock import patch as swap\n{body}");
+    assert_unrelated(&finding_at_in(
+        "tests/test_behavior.py",
+        PARSER_PY,
+        &renamed,
+        needle,
+    )?);
+    Ok(())
+}
+
 /// A linear `run` -> `_a` -> ... chain with `hops` `self.` steps from `run`
 /// to the innermost method, which returns `42`.
 fn self_hop_chain_source(hops: usize) -> String {

@@ -456,7 +456,7 @@
       "flow_sinks": [
         {"kind":"match_arm","text":"minor","line":139}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Propagation unknown: the related tests reach `matches_caret` only through a caller that does not forward its result unchanged (helper_result_not_forwarded)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach matches_caret: test_any, test_basic, test_caret", "assertion not credited: `assert!` in test_any at tests/test_version_req.rs:25: ripr could not identify the test function uniquely"],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Propagation unknown: the related tests reach `matches_caret` only through a caller that does not forward its result unchanged (helper_result_not_forwarded)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach matches_caret: test_any, test_basic, test_caret", "assertion not credited: `assert!` in test_any at tests/test_version_req.rs:25: the assertion is inside a `for` loop, which may run zero times in the helper `assert_match_all`, which ripr does not follow"],
       "missing": ["No clear propagation path from changed behavior to an observable sink", "No strong discriminator was detected"],
       "assertion_texts": {
         "25": "assert!(req.matches(&parsed), \"did not match {}\", string);",
@@ -643,7 +643,7 @@
       "flow_sinks": [
         {"kind":"return_value","text":"let Some(minor) = cmp.minor else {","line":139}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Propagation unknown: the related tests reach `matches_caret` only through a caller that does not forward its result unchanged (helper_result_not_forwarded)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach matches_caret: test_any, test_basic, test_caret", "assertion not credited: `assert!` in test_any at tests/test_version_req.rs:25: ripr could not identify the test function uniquely"],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Propagation unknown: the related tests reach `matches_caret` only through a caller that does not forward its result unchanged (helper_result_not_forwarded)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach matches_caret: test_any, test_basic, test_caret", "assertion not credited: `assert!` in test_any at tests/test_version_req.rs:25: the assertion is inside a `for` loop, which may run zero times in the helper `assert_match_all`, which ripr does not follow"],
       "missing": ["No clear propagation path from changed behavior to an observable sink", "No strong discriminator was detected"],
       "assertion_texts": {
         "25": "assert!(req.matches(&parsed), \"did not match {}\", string);",
@@ -1000,7 +1000,7 @@
       "flow_sinks": [
         {"kind":"match_arm","text":"{","line":143}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Propagation unknown: the related tests reach `matches_caret` only through a caller that does not forward its result unchanged (helper_result_not_forwarded)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach matches_caret: test_any, test_basic, test_caret", "assertion not credited: `assert!` in test_any at tests/test_version_req.rs:25: ripr could not identify the test function uniquely"],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Propagation unknown: the related tests reach `matches_caret` only through a caller that does not forward its result unchanged (helper_result_not_forwarded)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach matches_caret: test_any, test_basic, test_caret", "assertion not credited: `assert!` in test_any at tests/test_version_req.rs:25: the assertion is inside a `for` loop, which may run zero times in the helper `assert_match_all`, which ripr does not follow"],
       "missing": ["No clear propagation path from changed behavior to an observable sink", "No strong discriminator was detected"],
       "assertion_texts": {
         "25": "assert!(req.matches(&parsed), \"did not match {}\", string);",
@@ -1187,7 +1187,7 @@
       "flow_sinks": [
         {"kind":"return_value","text":"let Some(patch) = cmp.patch else {","line":143}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Propagation unknown: the related tests reach `matches_caret` only through a caller that does not forward its result unchanged (helper_result_not_forwarded)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach matches_caret: test_any, test_basic, test_caret", "assertion not credited: `assert!` in test_any at tests/test_version_req.rs:25: ripr could not identify the test function uniquely"],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Propagation unknown: the related tests reach `matches_caret` only through a caller that does not forward its result unchanged (helper_result_not_forwarded)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach matches_caret: test_any, test_basic, test_caret", "assertion not credited: `assert!` in test_any at tests/test_version_req.rs:25: the assertion is inside a `for` loop, which may run zero times in the helper `assert_match_all`, which ripr does not follow"],
       "missing": ["No clear propagation path from changed behavior to an observable sink", "No strong discriminator was detected"],
       "assertion_texts": {
         "25": "assert!(req.matches(&parsed), \"did not match {}\", string);",
@@ -1371,7 +1371,7 @@
       "flow_sinks": [
         {"kind":"return_value","text":"let Some(patch) = cmp.patch else {","line":143}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Propagation unknown: the related tests reach `matches_caret` only through a caller that does not forward its result unchanged (helper_result_not_forwarded)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach matches_caret: test_any, test_basic, test_caret", "assertion not credited: `assert!` in test_any at tests/test_version_req.rs:25: ripr could not identify the test function uniquely"],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Propagation unknown: the related tests reach `matches_caret` only through a caller that does not forward its result unchanged (helper_result_not_forwarded)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach matches_caret: test_any, test_basic, test_caret", "assertion not credited: `assert!` in test_any at tests/test_version_req.rs:25: the assertion is inside a `for` loop, which may run zero times in the helper `assert_match_all`, which ripr does not follow"],
       "missing": ["No clear propagation path from changed behavior to an observable sink", "No strong discriminator was detected"],
       "assertion_texts": {
         "25": "assert!(req.matches(&parsed), \"did not match {}\", string);",
@@ -2099,7 +2099,7 @@
       "flow_sinks": [
         {"kind":"return_value","text":"ver.minor >= minor","line":145}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Propagation unknown: the related tests reach `matches_caret` only through a caller that does not forward its result unchanged (helper_result_not_forwarded)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach matches_caret: test_any, test_basic, test_caret", "assertion not credited: `assert!` in test_any at tests/test_version_req.rs:25: ripr could not identify the test function uniquely"],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Propagation unknown: the related tests reach `matches_caret` only through a caller that does not forward its result unchanged (helper_result_not_forwarded)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach matches_caret: test_any, test_basic, test_caret", "assertion not credited: `assert!` in test_any at tests/test_version_req.rs:25: the assertion is inside a `for` loop, which may run zero times in the helper `assert_match_all`, which ripr does not follow"],
       "missing": ["No clear propagation path from changed behavior to an observable sink", "No strong discriminator was detected"],
       "assertion_texts": {
         "25": "assert!(req.matches(&parsed), \"did not match {}\", string);",
@@ -2471,7 +2471,7 @@
       "flow_sinks": [
         {"kind":"return_value","text":"ver.minor == minor","line":147}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Propagation unknown: the related tests reach `matches_caret` only through a caller that does not forward its result unchanged (helper_result_not_forwarded)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach matches_caret: test_any, test_basic, test_caret", "assertion not credited: `assert!` in test_any at tests/test_version_req.rs:25: ripr could not identify the test function uniquely"],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Propagation unknown: the related tests reach `matches_caret` only through a caller that does not forward its result unchanged (helper_result_not_forwarded)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach matches_caret: test_any, test_basic, test_caret", "assertion not credited: `assert!` in test_any at tests/test_version_req.rs:25: the assertion is inside a `for` loop, which may run zero times in the helper `assert_match_all`, which ripr does not follow"],
       "missing": ["No clear propagation path from changed behavior to an observable sink", "No strong discriminator was detected"],
       "assertion_texts": {
         "25": "assert!(req.matches(&parsed), \"did not match {}\", string);",
@@ -2657,7 +2657,7 @@
       "flow_sinks": [
         {"kind":"match_arm","text":"patch","line":149}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Propagation unknown: the related tests reach `matches_caret` only through a caller that does not forward its result unchanged (helper_result_not_forwarded)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach matches_caret: test_any, test_basic, test_caret", "assertion not credited: `assert!` in test_any at tests/test_version_req.rs:25: ripr could not identify the test function uniquely"],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Propagation unknown: the related tests reach `matches_caret` only through a caller that does not forward its result unchanged (helper_result_not_forwarded)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach matches_caret: test_any, test_basic, test_caret", "assertion not credited: `assert!` in test_any at tests/test_version_req.rs:25: the assertion is inside a `for` loop, which may run zero times in the helper `assert_match_all`, which ripr does not follow"],
       "missing": ["No clear propagation path from changed behavior to an observable sink", "No strong discriminator was detected"],
       "assertion_texts": {
         "25": "assert!(req.matches(&parsed), \"did not match {}\", string);",
@@ -2842,7 +2842,7 @@
       "flow_sinks": [
         {"kind":"return_value","text":"ver.minor > minor","line":153}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Propagation unknown: the related tests reach `matches_caret` only through a caller that does not forward its result unchanged (helper_result_not_forwarded)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach matches_caret: test_any, test_basic, test_caret", "assertion not credited: `assert!` in test_any at tests/test_version_req.rs:25: ripr could not identify the test function uniquely"],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Propagation unknown: the related tests reach `matches_caret` only through a caller that does not forward its result unchanged (helper_result_not_forwarded)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach matches_caret: test_any, test_basic, test_caret", "assertion not credited: `assert!` in test_any at tests/test_version_req.rs:25: the assertion is inside a `for` loop, which may run zero times in the helper `assert_match_all`, which ripr does not follow"],
       "missing": ["No clear propagation path from changed behavior to an observable sink", "No strong discriminator was detected"],
       "assertion_texts": {
         "25": "assert!(req.matches(&parsed), \"did not match {}\", string);",

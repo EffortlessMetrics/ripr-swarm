@@ -1134,6 +1134,16 @@ reach-only, so no forwarding or binding rule reads them) and fail-closed:
   not a call of the enclosing function) and no import of the type's name in
   its file. A caller whose every call of the name is a method call or a path
   through another once-declared type is not a caller of the typed function.
+- **Helper with a `fn` of its own (#20607).** A same-file assertion helper that
+  declares a nested `fn` still lends its owner call and its assertions when
+  every nested `fn` is parsed and its body holds no call, method call, macro,
+  closure or item. A call by a nested name is not lent, and neither is an
+  assertion whose compared operands or condition name one: `assert_eq!(same(
+  gate(x)), want)` pins `same`. A nested name in the failure message does not
+  matter. Any other nested `fn`, one made by a macro, and a nested `fn` in a
+  helper that invokes a closure parameter keep the helper refused.
+  This relates the test. Pairing the caller's boundary value with the lent
+  assertion (#6482) still needs a helper without a nested `fn`.
 - **Sibling-module test helper.** The same-file helper credit never lends a
   helper of another file. A test in a test-crate root `tests/<file>.rs`
   relates through a bare call of a helper that is a top-level, visible,

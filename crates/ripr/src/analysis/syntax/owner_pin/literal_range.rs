@@ -164,6 +164,15 @@ pub(crate) fn literal_range_inputs_at(body: &str, line: usize) -> Option<Literal
 /// and passes something that varies between iterations: `check(x)` in
 /// `for x in 0..2` lends its helper no input ripr has read.
 pub(super) fn call_passes_varying_argument(call: &ast::CallExpr, test: &ast::Fn) -> bool {
+    // Reading a loop's inputs walks the whole test, and a long test makes a
+    // call on every line: only a call inside a loop asks.
+    if !call
+        .syntax()
+        .ancestors()
+        .any(|node| ast::ForExpr::can_cast(node.kind()))
+    {
+        return false;
+    }
     let at = call.syntax().text_range();
     inputs_of_loops(test.syntax(), |table| {
         table.syntax().text_range().contains_range(at)

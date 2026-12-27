@@ -237,6 +237,8 @@ mod related_test_miss;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/repair_orderfile.rs"]
 mod repair_orderfile;
+#[path = "cli_smoke/repo_growth_work.rs"]
+mod repo_growth_work;
 #[cfg(all(unix, feature = "lang-rust"))]
 #[path = "cli_smoke/requested_scope_complete.rs"]
 mod requested_scope_complete;
@@ -6953,8 +6955,13 @@ fn hang_finished_marker(shim_dir: &std::path::Path) -> PathBuf {
 
 #[cfg(unix)]
 fn hanging_git_script(shim_dir: &std::path::Path) -> String {
+    // The sleep holds none of the shim's pipes. Stopping the shim then ends
+    // the call at once; a sleep that inherited the pipes would outlive the
+    // shim and keep each of the run's Git calls open for the output drain
+    // as well (#21157). The marker is still written only if the shim lives
+    // through the whole sleep.
     format!(
-        "#!/bin/sh\nsleep 60\ntouch '{}'\n",
+        "#!/bin/sh\nsleep 60 </dev/null >/dev/null 2>&1\ntouch '{}'\n",
         hang_finished_marker(shim_dir).display()
     )
 }
