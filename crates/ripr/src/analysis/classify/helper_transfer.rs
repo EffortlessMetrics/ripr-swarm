@@ -1770,8 +1770,8 @@ fn resolve_multi_caller(
     // ones. A test that runs either caller runs the callee, whatever each call
     // passes, so the first production caller stands with its hop reach only.
     // Higher up such a hop would unbind the single calls below it (#14918),
-    // and a test that calls the callee itself, or through a test helper, has a
-    // relation of its own.
+    // a test that calls the callee itself has a relation of its own, and a
+    // reached test helper declines as before.
     //
     // #21212 (url): one of the reached callers may have no hop of its own, for
     // example because it writes `Host::<Cow<str>>::parse_cow(..)`. The owner
@@ -1782,6 +1782,7 @@ fn resolve_multi_caller(
         && (reached.iter().all(|(chain, _)| !chain.hops.is_empty())
             || LinkReading::follows_added_links())
     {
+        LinkReading::note_added_link();
         let chains: Vec<&HelperChain> = reached.iter().map(|(chain, _)| chain).collect();
         if let Some(chain) = first_bound_chain(&chains) {
             return chain;

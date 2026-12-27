@@ -23,7 +23,7 @@
 //! - no item inside the caller's body holds the name: a call in a nested `fn`
 //!   runs only when something calls that `fn`;
 //! - one call sits outside every `cfg` and outside every closure or `async`
-//!   block that a `let` binds, since such code may never run;
+//!   block that a `let` stores, since such code may never run;
 //! - where the type is named and not only `Self`, the caller's file takes that
 //!   name from the workspace, and no type parameter around the caller and no
 //!   item in its body has it.
@@ -138,7 +138,7 @@ pub(super) fn typed_call_hop(
 /// `p` as `let mut p = Parser { .. };` does.
 fn caller_with_self_spelled_out(caller: &FunctionSummary) -> TestFact {
     let body = match super::impl_self_type(caller) {
-        Some(own) => replace_word(&caller.body, "Self", &own).into(),
+        Some(own) => super::super::owner_value::replace_word(&caller.body, "Self", "", &own).into(),
         None => caller.body.clone(),
     };
     TestFact {
@@ -155,26 +155,6 @@ fn caller_with_self_spelled_out(caller: &FunctionSummary) -> TestFact {
         let_bindings: caller.let_bindings.clone(),
         generated: None,
     }
-}
-
-/// `text` with every whole word `word` written as `with`.
-fn replace_word(text: &str, word: &str, with: &str) -> String {
-    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
-    let mut out = String::with_capacity(text.len());
-    let mut copied = 0;
-    for (at, _) in text.match_indices(word) {
-        let end = at + word.len();
-        if text[..at].chars().next_back().is_some_and(is_word)
-            || text[end..].chars().next().is_some_and(is_word)
-        {
-            continue;
-        }
-        out.push_str(&text[copied..at]);
-        out.push_str(with);
-        copied = end;
-    }
-    out.push_str(&text[copied..]);
-    out
 }
 
 /// Whether a type parameter of the caller or of an item around it, or an item
@@ -247,15 +227,44 @@ fn called_in_code_that_runs(caller: &FunctionSummary, name: &str, index: &RustIn
     runs
 }
 
-/// Whether `node` is a closure or an `async` block that is the whole value of a
-/// `let`.
+/// Whether `node` is a closure or an `async` block that a `let` or an
+/// assignment stores, bare or in parentheses, a tuple, a block or a wrapper such
+/// as `Box::new(..)`, or an `if` that a `cfg!` decides.
 fn is_bound_and_not_run(node: &SyntaxNode) -> bool {
+    if let Some(branch) = ast::IfExpr::cast(node.clone()) {
+        let condition = branch.condition().map(|it| it.syntax().text().to_string());
+        return condition.is_some_and(|text| text.contains("cfg!"));
+    }
     let waits = ast::ClosureExpr::can_cast(node.kind())
         || ast::BlockExpr::cast(node.clone()).is_some_and(|block| block.async_token().is_some());
+    let stores = |outer: &SyntaxNode| match ast::Expr::cast(outer.clone()) {
+        Some(ast::Expr::CallExpr(call)) => call.expr().is_some_and(|callee| {
+            let callee = callee.syntax().text().to_string();
+            matches!(
+                callee.as_str(),
+                "Some" | "Ok" | "Box::new" | "Rc::new" | "Arc::new"
+            )
+        }),
+        Some(expr) => matches!(
+            expr,
+            ast::Expr::ParenExpr(_)
+                | ast::Expr::RefExpr(_)
+                | ast::Expr::TupleExpr(_)
+                | ast::Expr::BlockExpr(_)
+        ),
+        None => ast::ArgList::can_cast(outer.kind()) || ast::StmtList::can_cast(outer.kind()),
+    };
     waits
         && node
-            .parent()
-            .is_some_and(|parent| ast::LetStmt::can_cast(parent.kind()))
+            .ancestors()
+            .skip(1)
+            .find(|outer| !stores(outer))
+            .is_some_and(|holder| {
+                ast::LetStmt::can_cast(holder.kind())
+                    || ast::BinExpr::cast(holder).is_some_and(|it| {
+                        matches!(it.op_kind(), Some(ast::BinaryOp::Assignment { op: None }))
+                    })
+            })
 }
 
 /// Whether `token` is followed by the `(` or the `::<` of a call.

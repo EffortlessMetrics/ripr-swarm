@@ -124,15 +124,32 @@ pub(in crate::analysis::classify) fn file_takes_type_from_workspace(
                 .all(|glob| starts_here(glob) || glob_of_standard_library(glob))
 }
 
-/// Whether the file declares `mod name` at its root, so that `use name::..;`
-/// there starts at that module (`mod part; pub use part::Type;`).
+/// Whether every `use name::..;` of the file starts at its own `mod name`
+/// (`mod part; pub use part::Type;`): both sit at the file's root, since a use
+/// in an inner scope means a crate of the name, and no `cfg` may drop the module.
 fn declares_module_at_root(source: &str, name: &str) -> bool {
-    use ra_ap_syntax::ast::{self, HasModuleItem, HasName};
+    use ra_ap_syntax::{
+        AstNode,
+        ast::{self, HasModuleItem, HasName},
+    };
     crate::analysis::syntax::parse_clean_source_file(source).is_some_and(|parse| {
-        parse.tree().items().any(|item| match item {
-            ast::Item::Module(module) => module.name().is_some_and(|own| own.text() == name),
+        let file = parse.tree();
+        let spells = |import: &ast::Use| {
+            let tree = import.use_tree().map(|tree| tree.syntax().text());
+            tree.is_some_and(|text| super::super::contains_as_whole_word(&text.to_string(), name))
+        };
+        file.items().any(|item| match item {
+            ast::Item::Module(module) => {
+                module.name().is_some_and(|own| own.text() == name)
+                    && !has_cfg_attribute(module.syntax())
+            }
             _ => false,
-        })
+        }) && file
+            .syntax()
+            .descendants()
+            .filter_map(ast::Use::cast)
+            .filter(spells)
+            .all(|import| import.syntax().parent().as_ref() == Some(file.syntax()))
     })
 }
 

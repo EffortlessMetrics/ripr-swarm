@@ -383,8 +383,8 @@ exercised boundary from a missing one.
   When tests reach two or more callers (#21668), the owner runs whichever one
   a test enters through, so the first reached caller in source order stands
   for reach alone: its hop binds no argument and forwards no result. That holds
-  only when every reached caller is production code: a test helper that calls
-  the owner relates its own tests, and the chain declines. A reached
+  only when every reached caller is production code; beside a reached test
+  helper the chain declines. A reached
   caller whose own call is not followed does not hide the others (#21212). The
   binding is per chain, not per test, so values through a second reached caller
   are a deliberate limit.
@@ -396,7 +396,8 @@ exercised boundary from a missing one.
   a receiver call, one of them on a value the caller builds as the method's
   type (`let mut parser = Self::new(text); parser.run()`), read as a test's
   receiver is. One of the calls must sit outside every `cfg` and outside every
-  closure or `async` block that a `let` binds. These hops carry reach only. A test enters a chain at an
+  `cfg!` branch and every closure or `async` block that a `let` or an assignment
+  stores. These hops carry reach only. A test enters a chain at an
   associated function by calling `Type::name(..)`, through any import that
   takes the type from the workspace: a path or a glob from `crate`, `super`,
   `self`, a module the file declares or a workspace library, or the file that
