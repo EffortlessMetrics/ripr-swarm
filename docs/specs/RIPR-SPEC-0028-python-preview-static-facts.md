@@ -3160,8 +3160,13 @@ A helper that calls nothing but builtins and assertions, such as
 `assert obj.writes == want`, takes literal arguments only: `helper_assertions`
 (#9419, #9711) reads its other calls and also asks whether the object still
 holds what the test ran. A helper that calls another is read through up to three
-calls. A rewrite that does not parse is discarded and the original source is
-read.
+calls, and a call whose statements would make its line longer than 4,000 bytes
+is left as written. A rewrite that does not parse is discarded and the original
+source is read.
+
+Statements that `;` joins on one line, by this rewrite or by hand, are read one
+by one when a boundary call's result is looked for: a strong assertion beside a
+bare `total(0)` or `assertIsNotNone(total(0))` observes its own call only.
 
 A helper in another file (#9419), a helper with control flow, and a helper that
 returns a value (related through #15350) are not inlined.

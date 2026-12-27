@@ -2426,6 +2426,9 @@ pub(super) struct CallRow {
     /// The item count of each owner parameter bound to a list or tuple
     /// display, whatever its items are (`length_boundary.rs`, #20255).
     pub(super) lengths: BTreeMap<String, usize>,
+    /// Where the call stands in the test's `body_text`; `None` for a call the
+    /// body does not spell (`assertRaises(E, owner, 20)`).
+    pub(super) start: Option<usize>,
 }
 
 /// Owner calls from related tests whose strongest assertion is strong: the
@@ -2697,6 +2700,7 @@ fn candidate_call_rows(
                             elements,
                             dict_keys,
                             lengths,
+                            start: call_start,
                         });
                     }
                     continue;
@@ -2767,6 +2771,7 @@ fn candidate_call_rows(
                                 &case_arguments,
                                 (index, case),
                             );
+                            row.start = call_start;
                             for (parameter, argname) in &measured {
                                 row.lengths.extend(
                                     case.get(argname)
@@ -2786,6 +2791,7 @@ fn candidate_call_rows(
                         elements: elements.clone(),
                         dict_keys: dict_keys.clone(),
                         lengths: lengths.clone(),
+                        start: call_start,
                     })),
                 }
             }
@@ -3228,6 +3234,7 @@ fn parametrize_case_row(
         elements,
         dict_keys,
         lengths: lengths.clone(),
+        start: None,
     }
 }
 

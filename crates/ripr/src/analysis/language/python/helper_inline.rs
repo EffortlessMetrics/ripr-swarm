@@ -35,6 +35,10 @@ use std::path::Path;
 /// A helper that calls a helper is read one call further per pass.
 const PASSES: usize = 3;
 
+/// How long a line may grow. Helpers that each call another many times would
+/// multiply into a line that takes minutes to read.
+const LINE_LIMIT: usize = 4_000;
+
 /// The source with each provable helper call of a test replaced by what the
 /// helper runs, or `None` when nothing qualifies.
 pub(super) fn inline_test_helpers(source: &str, body: &[Stmt]) -> Option<String> {
@@ -288,6 +292,19 @@ fn inline_test(
         let Some(mut text) = helpers.statements(helper, call, &place) else {
             return;
         };
+        let line_start = source[..start].rfind('\n').map_or(0, |at| at + 1);
+        let line_len = source[line_start..]
+            .find('\n')
+            .unwrap_or(source.len() - line_start);
+        let grown: usize = edits
+            .iter()
+            .rev()
+            .take_while(|edit| edit.start >= line_start && edit.start < start)
+            .map(|edit| edit.text.len())
+            .sum();
+        if line_len + grown + text.len() > LINE_LIMIT {
+            return;
+        }
         text.push_str(&"\n".repeat(lines));
         introduced.extend(helper.introduces.iter().map(String::as_str));
         edits.push(Edit {

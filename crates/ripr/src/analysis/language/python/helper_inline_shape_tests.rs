@@ -3,7 +3,10 @@
 //! gives the statement the test then holds; a row that must stay as written
 //! gives none.
 
+use super::helper_inline::inline_test_helpers;
 use super::owners_tests::extract_tests;
+use super::source_facts::parse_module_result;
+use rustpython_parser::ast::Mod;
 use std::path::Path;
 
 /// The body of `test_total` after the helper pass, without its `def` line.
@@ -612,4 +615,25 @@ fn what_surrounds_a_call_is_read_before_it_is_replaced() -> Result<(), String> {
             "size = 0|def step():|nonlocal size|size = 1|verify(step, size)",
         ),
     ])
+}
+
+#[test]
+fn helpers_that_multiply_stop_at_the_line_limit() -> Result<(), String> {
+    let repeated = |line: &str| format!("    {line}\n").repeat(20);
+    let source = format!(
+        "def one():\n{}\n\ndef two():\n{}\n\ndef three():\n{}\n\ndef test_total():\n    three()\n",
+        repeated("assert total(0) == False"),
+        repeated("one()"),
+        repeated("two()"),
+    );
+    let Ok(Mod::Module(module)) = parse_module_result(Path::new("tests/test_core.py"), &source)
+    else {
+        return Err("the file parses".to_string());
+    };
+    let written =
+        inline_test_helpers(&source, &module.body).ok_or("the first call is still read")?;
+    let longest = written.lines().map(str::len).max().unwrap_or_default();
+    assert!(longest <= 4_000, "{longest}");
+    assert!(written.contains("one(); "), "{written}");
+    Ok(())
 }
