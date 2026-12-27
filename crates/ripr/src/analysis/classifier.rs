@@ -477,37 +477,51 @@ fn classify_with_owner(
                             )
                         },
                         assoc_type.as_deref(),
-                        &|test| {
-                            test.assertions.iter().all(|oracle| {
-                                !const_readers.iter().any(|reader| {
-                                    super::classify::mentions_call(&oracle.text, &reader.name)
-                                }) || binding_return_assertion_runs(syntax, test, oracle, index)
-                            })
-                        },
-                        &|test| {
-                            *items_admit.get_or_init(|| {
-                                probe.changed_const_name().is_some_and(|name| {
-                                    super::classify::const_items_are_plain(
-                                        &facts.source,
-                                        name,
-                                        &const_readers,
-                                    ) && super::classify::readers_are_unedited(
-                                        &facts.source,
-                                        changed_file,
-                                        name,
-                                        &const_readers,
-                                    )
+                        &super::classify::TestRules {
+                            decides: &|test| {
+                                test.assertions.iter().all(|oracle| {
+                                    !const_readers.iter().any(|reader| {
+                                        super::classify::mentions_call(&oracle.text, &reader.name)
+                                    }) || binding_return_assertion_runs(syntax, test, oracle, index)
                                 })
-                            }) && super::classify::test_calls_the_readers(
-                                test,
-                                &const_readers,
-                                index,
-                                syntax,
-                            ) && candidate_index.changed_consts().led_to_readers(
-                                test,
-                                &const_readers,
-                                index,
-                            )
+                            },
+                            reaches: &|test| {
+                                *items_admit.get_or_init(|| {
+                                    probe.changed_const_name().is_some_and(|name| {
+                                        super::classify::const_items_are_plain(
+                                            &facts.source,
+                                            name,
+                                            &const_readers,
+                                        ) && super::classify::readers_are_unedited(
+                                            &facts.source,
+                                            changed_file,
+                                            name,
+                                            &const_readers,
+                                        )
+                                    })
+                                }) && super::classify::test_calls_the_readers(
+                                    test,
+                                    &const_readers,
+                                    index,
+                                    syntax,
+                                ) && candidate_index.changed_consts().led_to_readers(
+                                    test,
+                                    &const_readers,
+                                    index,
+                                )
+                            },
+                            has_its_own: &|test| {
+                                test.file != facts.path
+                                    && probe.changed_const_name().is_some_and(|name| {
+                                        find_file_facts(index, &test.file).is_some_and(|own| {
+                                            super::classify::test_declares_its_own(
+                                                test,
+                                                &own.source,
+                                                name,
+                                            )
+                                        })
+                                    })
+                            },
                         },
                     )
                 });

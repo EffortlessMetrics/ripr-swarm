@@ -266,17 +266,84 @@ pub(super) fn spellings_past_imports(body: &str, name: &str) -> usize {
     whole_word_count(&masked, name).saturating_sub(imported)
 }
 
-/// Whether a string in `text` formats with `name` inline, as `"{NAME}"` and
-/// `"{:>NAME$}"` do.
-pub(super) fn formats_inline(text: &str, name: &str) -> bool {
+/// How often a string in `text` spells `name` as an inline format argument, as
+/// `"{NAME}"` and `"{:>NAME$}"` do. A plain string may look the same.
+pub(super) fn formats_inline(text: &str, name: &str) -> usize {
     let sizes = text
         .match_indices(name)
-        .any(|(at, _)| text[at + name.len()..].starts_with('$'));
-    sizes
-        || text.match_indices('{').any(|(at, _)| {
+        .filter(|(at, _)| text[at + name.len()..].starts_with('$'))
+        .count();
+    let values = text
+        .match_indices('{')
+        .filter(|(at, _)| {
             text[at + 1..]
                 .trim_start()
                 .strip_prefix(name)
                 .is_some_and(|after| after.trim_start().starts_with(['}', ':']))
         })
+        .count();
+    sizes + values
+}
+
+/// Whether `text` is a standard assertion without a macro in its operands. Its
+/// strings are then plain values, or its message, which no passing test prints.
+pub(super) fn formats_only_its_message(text: &str) -> bool {
+    let masked = mask_comments_and_strings(text);
+    let Some((name, operands)) = masked.trim_start().split_once('!') else {
+        return false;
+    };
+    matches!(name.trim_end(), "assert" | "assert_eq" | "assert_ne")
+        && !operands
+            .split('!')
+            .skip(1)
+            .any(|after| after.trim_start().starts_with(['(', '[', '{']))
+}
+
+/// Whether `name` in the body of `test` is a constant that `source`, the file
+/// of the test, declares in the test's own module with a value written out
+/// (`const LIMIT: u32 = fx::LIMIT;` is the crate's again). An import in the body, or a
+/// path that ends in the name, may mean another one.
+pub(in crate::analysis) fn test_declares_its_own(
+    test: &TestSummary,
+    source: &str,
+    name: &str,
+) -> bool {
+    let body = mask_comments_and_strings(&test.body);
+    if whole_word_count(&body, "use") > 0
+        || body
+            .split("::")
+            .skip(1)
+            .any(|segment| segment.trim_start().starts_with(name))
+    {
+        return false;
+    }
+    let Some(parse) = parse_clean_source_file_memoized(source) else {
+        return false;
+    };
+    let root = parse.tree();
+    let mut tests = root
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|function| {
+            function
+                .name()
+                .is_some_and(|own| own.text() == test.name.as_str())
+        });
+    let (Some(function), None) = (tests.next(), tests.next()) else {
+        return false;
+    };
+    let around = function.syntax().parent();
+    around.is_some_and(|around| {
+        around.children().any(|item| {
+            let value = match ast::Const::cast(item.clone()) {
+                Some(constant) => constant.body(),
+                None => ast::Static::cast(item.clone()).and_then(|value| value.body()),
+            };
+            matches!(value, Some(ast::Expr::Literal(_)))
+                && declared_constant(&item).is_some_and(|(own, attributes)| {
+                    own.text() == name && attributes.iter().all(is_inert)
+                })
+        })
+    })
 }

@@ -1981,6 +1981,103 @@ fn a_constant_used_as_a_format_width_is_read_by_the_test() -> Result<(), String>
     Ok(())
 }
 
+/// A rewrite (`3` to `1 + 2`) takes no credit from a test that is left out
+/// half-way: what follows the pin may fail with the one value there is.
+#[test]
+fn a_test_left_out_half_way_does_not_clear_a_rewrite() -> Result<(), String> {
+    let new = SCALE_OLD.replace("= 3;", "= 1 + 2;");
+    assert_ne!(new, SCALE_OLD);
+    let pin = "assert_eq!(scale(2), 6);";
+    let more = "assert_eq!(scale(2) + 1, 8);";
+    for (tests, cleared) in [
+        (vec![pin.to_string()], true),
+        (vec![format!("{pin}\n    {more}")], false),
+        (vec![format!("{more}\n    {pin}")], false),
+        // Another test still decides.
+        (vec![format!("{pin}\n    {more}"), pin.to_string()], true),
+    ] {
+        let tests: String = tests
+            .iter()
+            .enumerate()
+            .map(|(at, body)| format!("\n#[test]\nfn scales_{at}() {{\n    {body}\n}}\n"))
+            .collect();
+        let repo = Repo::create(SCALE_OLD, &new, &format!("use fx::scale;\n{tests}"))?;
+        let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+        assert_eq!(check.contains("1 exposed"), cleared, "{tests}\n{check}");
+    }
+    Ok(())
+}
+
+/// A test file may have a constant of the same name, which its assertions are
+/// about, or the name in a plain string.
+#[test]
+fn a_name_that_is_not_the_changed_constant_decides_nothing() -> Result<(), String> {
+    let source = |limit: u32| {
+        format!(
+            "pub const LIMIT: u32 = {limit};\n\npub fn label() -> String {{\n    format!(\"{{{{LIMIT}}}}{{}}\", LIMIT)\n}}\n"
+        )
+    };
+    let new = "assert_eq!(label(), \"{LIMIT}5\");";
+    let old = "assert_eq!(label(), \"{LIMIT}3\");";
+    for (items, body, credit) in [
+        ("", new.to_string(), "with LIMIT = 5"),
+        (
+            "",
+            format!("let l = label();\n    println!(\"{{LIMIT}}\");\n    {new}"),
+            "",
+        ),
+        (
+            "use fx::LIMIT;",
+            format!("println!(\"{{LIMIT}}\");\n    {new}"),
+            "",
+        ),
+        (
+            "const LIMIT: u32 = 3;",
+            format!("assert_eq!(LIMIT, 3);\n    {new}"),
+            "with LIMIT = 5",
+        ),
+        (
+            "const LIMIT: u32 = 5;",
+            format!("assert_eq!(LIMIT, 5);\n    {old}"),
+            "with LIMIT = 3",
+        ),
+        // These are the changed constant after all, and the test fails twice.
+        (
+            "use fx::LIMIT;",
+            format!("assert_eq!(LIMIT, 3);\n    {new}"),
+            "",
+        ),
+        (
+            "const LIMIT: u32 = fx::LIMIT;",
+            format!("assert_eq!(LIMIT, 3);\n    {new}"),
+            "",
+        ),
+        (
+            "const LIMIT: u32 = 3;",
+            format!("assert_eq!(fx::LIMIT, 3);\n    {new}"),
+            "",
+        ),
+        (
+            "const LIMIT: u32 = 3;",
+            format!("use fx::*;\n    assert_eq!(LIMIT, 3);\n    {new}"),
+            "",
+        ),
+    ] {
+        let test = format!("use fx::label;\n{items}\n\n#[test]\nfn labels() {{\n    {body}\n}}\n");
+        let repo = Repo::create(&source(3), &source(5), &test)?;
+        let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+        let found = check
+            .contains("holds with LIMIT = 5 and fails with 3")
+            .then_some("with LIMIT = 5")
+            .or(check
+                .contains("holds with LIMIT = 3 and fails with 5")
+                .then_some("with LIMIT = 3"))
+            .unwrap_or_default();
+        assert_eq!(found, credit, "{test}\n{check}");
+    }
+    Ok(())
+}
+
 /// A test that is left out takes nothing from another test, and no gap is
 /// claimed for "every test" without it.
 #[test]

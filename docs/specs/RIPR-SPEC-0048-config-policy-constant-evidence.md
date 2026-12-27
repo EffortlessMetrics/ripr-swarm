@@ -284,8 +284,13 @@ evaluates the test's assertion on each result.
   constant in a way not evaluated is left out too.
 - A test's direct check of the constant (`assert_eq!(LIMIT, 10)`) counts when
   deciding which initializer the test passes with, but is not evidence itself.
+  A check of another constant of that name says nothing: one that the test's
+  own module declares with a literal, when the test names no path to the
+  changed one and imports nothing itself. A plain string that spells `{LIMIT}`
+  in an assertion does not name the constant.
 - A test whose assertion does arithmetic on a reader's result, which could
-  overflow in the result's type, is left out in the same way.
+  overflow in the result's type, is left out in the same way, with all that its
+  other assertions show.
 - Integer arithmetic stays inside the declared type and `i64`, and arithmetic
   on a `len()` stays at zero or above; an overflow,
   underflow or division by zero makes the flow unevaluable.
