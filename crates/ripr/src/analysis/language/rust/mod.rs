@@ -24,6 +24,7 @@ mod partial_scope_narrow;
 mod partial_test_tier;
 mod probe_shape;
 pub(crate) mod probes;
+mod program_tests;
 mod proof_harness;
 mod repo;
 
@@ -2483,6 +2484,23 @@ fn needs_static_unknown_reach_limit(finding: &Finding) -> bool {
             .contains(&StopReason::HelperIdentityUnresolved)
 }
 
+/// #21363: a `static_unknown` finding whose related tests only share its file
+/// or a name token. No test is seen calling the owner, the same unresolved
+/// negative as with no related test at all.
+fn needs_static_unknown_proximity_limit(finding: &Finding) -> bool {
+    finding.class == ExposureClass::StaticUnknown
+        && finding.static_limit_kind.is_none()
+        && finding.ripr.reach.state == crate::domain::StageState::Weak
+        && !finding.related_tests.is_empty()
+        && finding.related_tests.iter().all(|test| {
+            test.relation_reason
+                .is_some_and(classify::is_proximity_only)
+        })
+        && !finding
+            .stop_reasons
+            .contains(&StopReason::HelperIdentityUnresolved)
+}
+
 /// Whether a `weakly_exposed`, `reachable_unrevealed` or `infection_unknown`
 /// (#11481) finding's only reach is proximity: every
 /// related test shares the owner's file, module or a name token, or (except
@@ -2562,6 +2580,10 @@ fn apply_rust_no_static_path_limit(
     }
     if needs_proximity_reach_limit(finding) {
         apply_rust_proximity_reach_limit(finding, probe, index, transitive_reach, dependency_edges);
+        // Last, so a traced witness is never displaced by this package-wide one.
+        if finding.static_limit_kind.is_none() {
+            apply_rust_program_limit(finding, probe, index, property_macro_mentions);
+        }
         return;
     }
     if needs_mixed_macro_reach_limit(finding) {
@@ -2575,7 +2597,7 @@ fn apply_rust_no_static_path_limit(
         }
         return;
     }
-    if needs_static_unknown_reach_limit(finding) {
+    if needs_static_unknown_reach_limit(finding) || needs_static_unknown_proximity_limit(finding) {
         // #19011: a `static_unknown` change with no related test, such as a
         // changed `const` read by a branch condition, names the test a
         // name-only call chain reaches its owner from. The class stays.
@@ -2585,6 +2607,8 @@ fn apply_rust_no_static_path_limit(
                 .or_else(|| transitive_reach.deep_transitive_witness(&owner_name))
         {
             apply_rust_transitive_reach_limit(finding, &owner_name, &witness, transitive_reach);
+        } else {
+            apply_rust_program_limit(finding, probe, index, property_macro_mentions);
         }
         return;
     }
@@ -2643,7 +2667,27 @@ fn apply_rust_no_static_path_limit(
         // #11719: last, so no traced or structural witness is displaced.
         replace_witnessed_no_path_infection_summary(finding);
         apply_rust_trait_dispatch_ambiguity_limit(finding, &owner_name, &ambiguity);
+    } else if apply_rust_program_limit(finding, probe, index, property_macro_mentions) {
+        replace_witnessed_no_path_infection_summary(finding);
     }
+}
+
+/// Names the package's own program that its tests run (#21323). Returns whether
+/// the limit was named.
+fn apply_rust_program_limit(
+    finding: &mut Finding,
+    probe: &Probe,
+    index: &RustIndex,
+    packages: &oracles::PropertyMacroMentionIndex<'_>,
+) -> bool {
+    if let Some(owner) = owner_name_from_id(&probe.owner, &probe.location.file)
+        && let Some(run) =
+            program_tests::program_run_by_package_tests(index, &probe.location.file, packages)
+    {
+        program_tests::apply_limit(finding, &owner, &run);
+        return true;
+    }
+    false
 }
 
 /// Repo-mode post-classify limits shared by [`repo`].
@@ -2729,7 +2773,7 @@ fn apply_rust_facade_reach_limit(
 
 /// RIPR-SPEC-0114/0117 for a proximity-only `weakly_exposed` finding: the
 /// class stays, and a transitive or macro witness names the limit. The
-/// subprocess and property-macro limits stay `no_static_path`-only.
+/// property-macro limit stays `no_static_path`-only.
 fn apply_rust_proximity_reach_limit(
     finding: &mut Finding,
     probe: &Probe,
@@ -2779,12 +2823,7 @@ fn apply_rust_proximity_reach_limit(
     };
     if let Some(witness) = transitive {
         apply_rust_transitive_reach_limit(finding, &owner_name, &witness, transitive_reach);
-        unresolved_reach_next_step(
-            finding,
-            &witness.test_name,
-            &witness.entry_symbol,
-            &owner_name,
-        );
+        transitive_reach_next_step(finding, &witness, &owner_name);
     } else if let Some(witness) =
         transitive_reach
             .macro_reach_witness(&owner_name)
@@ -2808,12 +2847,7 @@ fn apply_rust_proximity_reach_limit(
         transitive_reach.deep_transitive_witness(&owner_name)
     } {
         apply_rust_transitive_reach_limit(finding, &owner_name, &witness, transitive_reach);
-        unresolved_reach_next_step(
-            finding,
-            &witness.test_name,
-            &witness.entry_symbol,
-            &owner_name,
-        );
+        transitive_reach_next_step(finding, &witness, &owner_name);
     }
 }
 
@@ -2968,6 +3002,32 @@ fn apply_rust_macro_reach_limit(
         .extend(classify::macro_reach_limitation_detail_lines(
             witness, owner,
         ));
+}
+
+/// The advice for an owner a test may reach only through a caller. It opens
+/// like the TypeScript and Python sentence (#21293), but claims no lead: the
+/// call may be to another item of the entry's or the owner's name (#21363).
+fn transitive_reach_next_step(
+    finding: &mut Finding,
+    witness: &classify::TransitiveWitness,
+    owner: &str,
+) {
+    if witness.via_derive.is_some() {
+        // The test's file applies the derive; no test calls the entry.
+        unresolved_reach_next_step(finding, &witness.test_name, &witness.entry_symbol, owner);
+        return;
+    }
+    replace_unresolved_reach_advice(
+        finding,
+        format!(
+            "No test is seen calling `{owner}` directly, but `{}` uses `{}`, and ripr matched calls from `{}` to `{owner}` by name only. ripr cannot tell whether that test would notice this change. Read `{}` (line {}). If it would not fail when this line is wrong, add a test that would.",
+            witness.test_file.display().to_string().replace('\\', "/"),
+            witness.entry_symbol,
+            witness.entry_symbol,
+            witness.test_name,
+            witness.test_line
+        ),
+    );
 }
 
 /// The weak finding's next step and missing lines were the gap's

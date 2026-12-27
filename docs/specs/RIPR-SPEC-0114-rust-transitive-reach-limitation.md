@@ -247,6 +247,17 @@ A doc example is compiled as its own crate and cannot call a private owner
 names the first ordinary test of that file instead, and is omitted when the
 file has none.
 
+### Advice for a line behind a caller (#21363)
+
+When a traced witness names the limit on a finding whose related tests are
+linked by proximity only, the next step names the test to read: "No test is seen
+calling `width` directly, but `tests/persist.rs` uses `persist`, and ripr matched
+calls from `persist` to `width` by name only. ripr cannot tell whether that test
+would notice this change. Read `saves` (line 4). If it would not fail when this
+line is wrong, add a test that would." It claims no lead and no absence: the
+test's `persist` may be another function of that name, and a test may call
+`width` on a value ripr cannot type.
+
 ## Non-Goals
 
 - Promoting `no_static_path` to `weakly_exposed` or higher — that is the next P3 slice.
@@ -381,6 +392,10 @@ transitive helper witnesses keep `rust_transitive_reach_unresolved`.
   — an unmodelled-syntax `static_unknown` whose owner may be reached unseen reads `reach unknown`, not `reach no` (#10088)
 - `crates/ripr/tests/proc_macro_no_static_path.rs::ordinary_static_unknown_with_a_production_caller_keeps_reach_no`
   — discriminating negative: an ordinary crate keeps `reach no`
+- `crates/ripr/tests/agent_static_trace_limit.rs::infection_unknown_static_trace_limit_shares_its_action_across_surfaces`
+  — the step names the test and claims a match by name only
+- `crates/ripr/tests/agent_static_trace_limit.rs::a_direct_call_ripr_cannot_type_is_not_denied`
+  — a test that does call the owner is not denied
 
 ## Implementation Mapping
 

@@ -11500,6 +11500,8 @@ tests = [
   "crates/ripr/src/analysis/facts/member_crates/tests.rs::a_package_root_lib_path_still_excludes_target_directories",
   "crates/ripr/src/analysis/facts/member_crates/tests.rs::underscore_spelling_and_explicit_targets_are_read",
   "crates/ripr/src/analysis/facts/member_crates/tests.rs::a_virtual_workspace_manifest_alone_is_not_a_proc_macro_package",
+  "crates/ripr/src/output/next_step/tests.rs::a_step_that_names_the_test_file_is_printed_as_written",
+  "crates/ripr/tests/agent_static_trace_limit.rs::a_direct_call_ripr_cannot_type_is_not_denied",
 ]
 fixtures = [
   "fixtures/benches_harness_evidence",
@@ -11733,6 +11735,10 @@ id = "RIPR-SPEC-0117"
 name = "rust macro-reach limitation"
 spec = "docs/specs/RIPR-SPEC-0117-rust-macro-reach-limitation.md"
 tests = [
+  "crates/ripr/src/analysis/syntax/ra/property_macros/tests.rs::a_file_macro_that_writes_a_property_macro_is_as_opaque",
+  "crates/ripr/tests/property_macro_wrapper.rs::the_arm_that_runs_must_hand_its_input_to_the_property_macro",
+  "crates/ripr/tests/property_macro_wrapper.rs::the_definition_in_scope_at_the_call_decides",
+  "crates/ripr/tests/property_macro_wrapper.rs::input_the_property_macro_may_never_run_is_no_witness",
   "crates/ripr/src/analysis/classify/transitive_reach/tests.rs::given_entry_path_stops_at_owner_macro_then_macro_witness_is_captured",
   "crates/ripr/src/analysis/classify/transitive_reach/tests.rs::given_macro_definition_does_not_name_owner_then_macro_witness_is_none",
   "crates/ripr/src/analysis/classify/transitive_reach/tests.rs::given_test_invokes_owner_macro_directly_then_macro_witness_is_captured",
@@ -11948,11 +11954,17 @@ tests = [
   "crates/ripr-contract/src/domain/language/tests.rs::static_limit_kind_wire_strings_are_stable",
   "crates/ripr-contract/src/domain/language/tests.rs::static_limit_kind_describe_is_present_and_distinct",
   "crates/ripr/src/lsp/gap_artifacts/tests.rs::validation_accepts_rust_subprocess_binary_static_limit_kind",
+  "crates/ripr/tests/program_run_by_tests.rs::code_behind_the_program_names_the_limit_and_keeps_its_class",
+  "crates/ripr/tests/program_run_by_tests.rs::an_unclassified_line_behind_the_program_names_the_limit_too",
+  "crates/ripr/tests/program_run_by_tests.rs::a_mention_of_the_program_that_is_not_code_names_no_limit",
+  "crates/ripr/tests/program_run_by_tests.rs::another_packages_program_test_names_no_limit",
+  "crates/ripr/tests/program_run_by_tests.rs::a_unit_test_that_calls_the_code_keeps_its_own_reading",
 ]
 fixtures = ["fixtures/benches_harness_evidence"]
 code = [
   "crates/ripr-contract/src/domain/language.rs",
   "crates/ripr/src/analysis/language/rust/mod.rs",
+  "crates/ripr/src/analysis/language/rust/program_tests.rs",
   "crates/ripr/src/lsp/gap_artifacts.rs",
 ]
 outputs = [
