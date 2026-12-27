@@ -3233,9 +3233,12 @@ that adds, drops or changes the wrapper is not read, nor is any chain in
 `bool(...)` when the module may rebind `bool`: each `bool` it spells must be an
 annotation, a call, or a read inside a call or on the right of an assignment.
 Because a plain `assert` pins a bool, a related call beside a weaker assertion
-counts for a wrapped chain too, and a path to the owner whose inputs are not
-shown (a helper, an alias, `map`) leaves the reading alone. So does a test in
-another file that imports the owner's module as a whole, or any module whose
+counts for a wrapped chain too, even one whose result nothing checks, and a path
+to the owner whose inputs are not shown (a helper, an alias, `map`, a mention
+without a call) leaves the reading alone. So does a related test file that
+imports anything besides the owner's module, the standard library and pytest,
+or that a fixture serves, since that code may pass an input too. So does a test
+in another file that imports the owner's module as a whole, or any module whose
 imports lead to it, since a method or a table there may call the owner. A path
 that no plain import shows (an import under a module-level `try`,
 `pytest.importorskip`, a subprocess) is not seen (#22016). A method, and a

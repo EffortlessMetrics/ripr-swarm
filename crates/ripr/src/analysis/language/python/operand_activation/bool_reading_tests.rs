@@ -41,6 +41,7 @@ fn a_bool_that_may_be_rebound_is_not() {
         "with opened((1, 2)) as (flag, bool):\n    pass\n",
         "if size: from copy import copy as bool\n",
         "from tools import *\n",
+        "try: from tools import *\nexcept ImportError: pass\n",
         "from tools import bool\n",
         "match size:\n    case [bool]:\n        pass\n",
         "match size:\n    case Flag(bool):\n        pass\n",

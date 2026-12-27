@@ -302,8 +302,8 @@ fn statement_only_reads_bool(statement: &[Tok]) -> bool {
         /// `(flag: bool)`
         ParameterAnnotation,
     }
-    let star_import =
-        matches!(statement.first(), Some(Tok::From)) && matches!(statement.last(), Some(Tok::Star));
+    // `try: from tools import *` puts the import behind the `try`.
+    let star_import = statement.contains(&Tok::From) && matches!(statement.last(), Some(Tok::Star));
     if star_import {
         return false;
     }

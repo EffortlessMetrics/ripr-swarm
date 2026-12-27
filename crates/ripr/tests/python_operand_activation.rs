@@ -236,6 +236,15 @@ fn an_operand_inside_a_wrapped_chain_is_read_like_a_plain_one() -> Result<(), St
             "check(0, 1) == \"no\"",
             "exposed",
         ),
+        // Parentheses hand back the operand itself: 2 and True are both true,
+        // and the test tells them apart.
+        (
+            "group-value-differs",
+            ("return (a or b)", "return (a or b == 2)"),
+            "",
+            "check(0, 2) is True",
+            "exposed",
+        ),
         (
             "not-bool-skipped",
             NOT_BOOL,
