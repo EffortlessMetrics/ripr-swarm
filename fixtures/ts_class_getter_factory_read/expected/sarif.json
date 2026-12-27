@@ -52,7 +52,7 @@
             }
           ],
           "message": {
-            "text": "Missing check: changed TypeScript equality-boundary at line 11 lacks a concrete preview discriminator. Changed code `if (getter === undefined) {` is only partly noticed by tests. Next step: TypeScript preview advisory: add or strengthen a focused assertion for the missing check `getter == undefined`; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available."
+            "text": "Missing check: changed TypeScript equality-boundary at line 11 lacks a concrete preview discriminator. Changed code `if (getter === undefined) {` is only partly noticed by tests. Next step: TypeScript preview advisory: `value` sets `getter` itself, so ripr cannot tell which input makes `getter == undefined` true at the changed line. Check whether an existing test already uses such an input; if none does, add one with an exact assertion on the result. Confirm it by running the test against the old and the new code: ripr may keep reporting this change after that test is added. No repair packet is emitted."
           },
           "partialFingerprints": {
             "riprFingerprintV1": "ripr.finding.weakly_exposed|probe:src_cache.ts:typescript_preview:c77a33fa|probe:src_cache.ts:typescript_preview:c77a33fa|fixtures/ts_class_getter_factory_read/input/src/cache.ts"
@@ -153,7 +153,7 @@
             },
             "severity": "warning",
             "stop_reasons": [],
-            "suggested_next_action": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `getter == undefined`; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available.",
+            "suggested_next_action": "TypeScript preview advisory: `value` sets `getter` itself, so ripr cannot tell which input makes `getter == undefined` true at the changed line. Check whether an existing test already uses such an input; if none does, add one with an exact assertion on the result. Confirm it by running the test against the old and the new code: ripr may keep reporting this change after that test is added. No repair packet is emitted.",
             "tool": "ripr",
             "typescript_preview_card": {
               "authority_boundary": "preview_advisory_only",

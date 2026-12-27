@@ -259,17 +259,26 @@ enabled = ["rust"]
 # Optional additive Rust generated-source globs. Built-in generated names and
 # directories remain excluded unless declared in handwritten_files. A pattern without `/` matches any filename;
 # patterns with `/` match the repository-relative path.
+# `handwritten_files` lists exact paths, which exempt naming conventions only;
+# patterns, headers and vendor markers win. Each entry must name an existing file,
+# so replace the placeholder path, then uncomment its line together with the
+# `[languages.rust]` header.
 #
 # [languages.rust]
 # generated_file_patterns = ["*.gen.rs", "src/generated/**/*.rs"]
-# handwritten_files = ["tests/generated_workflow.rs"]
-# Exact paths exempt naming conventions only; patterns, headers and vendor markers win.
+#
+# handwritten_files = ["path/to/your_handwritten_file.rs"]
 
 # Optional Python adapter settings (preview). Requires "python" in `enabled`.
+# `handwritten_files` lists hand-written files to analyze even though they sit in
+# an excluded directory such as `build/`. Each entry must name an existing file,
+# so replace the placeholder path, then uncomment its line together with the
+# `[languages.python]` header.
 #
 # [languages.python]
-# handwritten_files = ["src/pkg/generated_but_handwritten.py"]
 # excluded_file_patterns = ["build/**", "**/migrations/*.py"]
+#
+# handwritten_files = ["path/to/your_handwritten_module.py"]
 
 # Optional Bun stable-byte UB advisory profile. Leave this commented unless the
 # repository wants TypeScript-family preview evidence for Bun Rust/FFI seams.
@@ -340,6 +349,31 @@ fn discover_config_entry(root: &Path) -> Option<(PathBuf, bool)> {
         }
     }
     None
+}
+
+/// The directories above `root` whose `ripr.toml` discovery reads or, had the
+/// file been there, would read for `root`: nearest first, through the selected
+/// one or the repository boundary. Empty when `root` has its own file.
+pub(crate) fn enclosing_config_directories(root: &Path) -> Vec<PathBuf> {
+    if config_present_at_root(root) {
+        return Vec::new();
+    }
+    let Ok(search_root) = std::fs::canonicalize(root) else {
+        return Vec::new();
+    };
+    let mut directories = Vec::new();
+    for directory in search_root.ancestors() {
+        if directory != search_root {
+            directories.push(directory.to_path_buf());
+            if config_present_at_root(directory) {
+                break;
+            }
+        }
+        if is_repository_boundary(directory) || is_unit_test_temp_root(directory) {
+            break;
+        }
+    }
+    directories
 }
 
 /// Unit tests stage their roots under the process temp dir, which
@@ -434,6 +468,51 @@ fn is_repository_boundary(directory: &Path) -> bool {
 /// a registered spelling supplied the canonical `languages.enabled` value.
 pub(crate) fn languages_enabled_is_explicit(config: &RiprConfig) -> bool {
     config.languages_enabled_explicit
+}
+
+/// Advisory for a `ripr.toml` whose `[languages] enabled` list is empty, which
+/// parses but turns every adapter off (#17363). The suggested list names the
+/// languages detected at `root`, or `rust` when none is detected. A list
+/// emptied only because this binary omits an adapter it names is not empty in
+/// the file, so it gets no advisory.
+pub(crate) fn empty_enabled_languages_advisory(config: &RiprConfig, root: &Path) -> Option<String> {
+    let languages = config.languages();
+    if !languages.enabled.is_empty() || !languages.uncompiled_configured.is_empty() {
+        return None;
+    }
+    let detected = language_detection::detect_languages_with_outcome(root).languages;
+    let mut suggested: Vec<LanguageId> = Vec::new();
+    // Never suggest an entry this binary would refuse.
+    let rust_found =
+        detected.contains(&LanguageId::Rust) || crate::domain::enablement_tip_keeps_rust(root);
+    if rust_found && LanguageId::Rust.is_available() {
+        suggested.push(LanguageId::Rust);
+    }
+    for language in detected {
+        // The `typescript` entry analyzes detected JavaScript; Perl is never
+        // suggested, matching the doctor enablement tip.
+        let entry = match language {
+            LanguageId::JavaScript => LanguageId::TypeScript,
+            other => other,
+        };
+        if entry.is_available() && entry != LanguageId::Perl && !suggested.contains(&entry) {
+            suggested.push(entry);
+        }
+    }
+    if suggested.is_empty() && LanguageId::Rust.is_available() {
+        suggested.push(LanguageId::Rust);
+    }
+    if suggested.is_empty() {
+        return Some(
+            "`[languages] enabled` is empty in ripr.toml, so `ripr check` analyzes no file; list the languages to analyze or remove the `enabled` line to get the built-in detection"
+                .to_string(),
+        );
+    }
+    let names: Vec<&str> = suggested.iter().map(LanguageId::as_str).collect();
+    let example = crate::domain::format_languages_enabled_toml(&names);
+    Some(format!(
+        "`[languages] enabled` is empty in ripr.toml, so `ripr check` analyzes no file; list the languages to analyze (for example `{example}`) or remove the `enabled` line to get the built-in detection"
+    ))
 }
 
 /// For a missing `languages.enabled`, select an edit TOML accepts in the
@@ -740,6 +819,16 @@ fn add_detected_preview_languages(
                     .to_string(),
             );
         }
+    }
+    // A root that holds only Python packages in subfolders (`libs/*`) is a
+    // Python project too (#20828). A root another language claims keeps its
+    // own reading, and a binary without `lang-python` discloses the files as
+    // not analyzed instead of refusing.
+    if LanguageId::Python.is_available()
+        && !config.languages.enabled.contains(&LanguageId::Python)
+        && !language_detection::nested_python_packages_unclaimed(root).is_empty()
+    {
+        config.languages.enabled.push(LanguageId::Python);
     }
     // Unlike Python, a binary built without `lang-typescript` stays silent:
     // `detect_typescript_project` is inert there, and a root `tsconfig.json`

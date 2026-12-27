@@ -355,6 +355,17 @@ pub(super) fn why_class_line(finding: &Finding) -> Option<String> {
         })
         .or_else(|| {
             classification_hint(&finding.class, &finding.ripr, refused_macro)
+                .map(|hint| {
+                    // "does not observe" is a reading ripr did not make when
+                    // it could not follow the test's own check (#20570).
+                    if hint == crate::output::gap_vocabulary::MISSING_DISCRIMINATOR_SENTENCE
+                        && crate::output::gap_vocabulary::existing_check_unread(finding)
+                    {
+                        crate::output::gap_vocabulary::EXISTING_CHECK_UNREAD_SENTENCE.to_string()
+                    } else {
+                        hint
+                    }
+                })
                 .filter(|_| !limit_names_the_reason)
         })
         .filter(|hint| !limit_restates_hint(hint))
@@ -394,7 +405,7 @@ fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Pa
     out.push_str(&format!(
         "  File: {}:{}\n",
         crate::output::path::human_location_text(root, &finding.probe.location.file),
-        finding.probe.location.line
+        super::triage::finding_line_text(finding)
     ));
     if should_render_language_metadata(finding) {
         if let Some(language) = finding.language {

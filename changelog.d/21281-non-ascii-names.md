@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- A name with a letter outside ASCII (`étage`, `日付`) no longer earns `exposed` that the same code with an ASCII name does not get, and it keeps its related tests and findings in most shapes. The text readers for Rust, Python, TypeScript and JavaScript stopped such a name at the letter. Names spelled with a combining accent are covered too. A few shapes still read lower than their ASCII spelling (#21281).

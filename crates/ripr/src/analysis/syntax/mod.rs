@@ -24,6 +24,7 @@ mod passthrough_item_macros;
 mod pattern_pin;
 mod proptest;
 pub(crate) mod renamed_import;
+mod returned_value;
 pub(crate) mod scoped_binding;
 mod tolerance_macro;
 mod top_level_loads;
@@ -48,6 +49,7 @@ pub(crate) use owner_pin::debug_assert_eq_calls;
 pub(crate) use owner_pin::dereferenced_identifier;
 pub(crate) use owner_pin::earlier_macro_takes_binding;
 pub(crate) use owner_pin::macro_binding_candidates;
+pub(crate) use owner_pin::macro_binding_scan_needed;
 pub(crate) use owner_pin::module_declaration_unestablished_gate;
 pub(crate) use owner_pin::names_bound_in_literal_range_loops;
 pub(crate) use owner_pin::table_binds_input_around;
@@ -75,9 +77,11 @@ pub(crate) use owner_pin::{
     qualified_drop_in_root,
 };
 pub(crate) use owner_pin::{LiteralRangeInputs, literal_range_inputs_at};
+pub(crate) use owner_pin::{names_workspace_package, trusted_macro_binding_site_sets_asking};
 #[cfg(test)]
 pub(crate) use owner_pin::{returns_leave_reads, returns_leave_the_function_uncached};
 pub(crate) use pattern_pin::{PatternPins, pattern_pins};
+pub(crate) use returned_value::item_level_fn_returns_a_value;
 pub(crate) mod ra;
 
 pub use adapter::{
@@ -113,7 +117,7 @@ pub(crate) use name_scope::{
 pub(crate) use nesting::nesting_parse_calls;
 pub(crate) use nesting::{
     WordHasher, block_comment_only_lines, non_code_token_end, parse_clean_expression,
-    parse_clean_source_file, parse_clean_source_file_memoized, rust_nesting_refusal,
+    parse_clean_source_file, parse_clean_source_file_memoized, rust_nesting_refusal, share_parses,
     string_literal_continuation_lines,
 };
 pub(crate) use parent_module_cfg_gate::owner_gated_by_parent_mod_declarations;

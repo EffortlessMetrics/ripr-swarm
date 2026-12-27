@@ -442,6 +442,38 @@ fn a_method_owner_called_through_a_receiver_abstains() -> Result<(), String> {
     Ok(())
 }
 
+/// #18389: a method called straight on a call of a factory of its class runs
+/// the owner as a factory-built local does, so a counted mock handed to it
+/// abstains in both forms.
+#[test]
+fn a_method_owner_called_on_an_inline_factory_call_abstains() -> Result<(), String> {
+    let source = "export class Svc {\n  async retry<T>(fn: () => Promise<T>, attempts: number): Promise<T> {\n  for (let i = 0; i < attempts; i++) {\n    try {\n      return await fn();\n    } catch (error) {}\n  }\n  throw new Error(\"down\");\n  }\n}\nexport function makeSvc(): Svc { return new Svc(); }\n";
+    let test = |call: &str| {
+        format!(
+            "import {{ it, expect, vi }} from \"vitest\";\nimport {{ makeSvc }} from \"../src/retry\";\n\nit(\"x\", async () => {{\n  const fn = vi.fn(async () => {{ throw new Error(\"down\"); }});\n  {call}\n  expect(fn.mock.calls.length).toBe(2);\n}});\n"
+        )
+    };
+    for (label, call) in [
+        (
+            "loop-factory-local",
+            "const svc = makeSvc();\n  await expect(svc.retry(fn, 2)).rejects.toThrow(\"down\");",
+        ),
+        (
+            "loop-factory-inline",
+            "await expect(makeSvc().retry(fn, 2)).rejects.toThrow(\"down\");",
+        ),
+        (
+            "loop-factory-inline-multi-line",
+            "await expect(\n    makeSvc()\n      .retry(fn, 2),\n  ).rejects.toThrow(\"down\");",
+        ),
+    ] {
+        let finding = run(label, source, OLD, NEW, &test(call))?;
+        assert!(!finding.related_tests.is_empty(), "{label}: relates");
+        assert_abstains(label, &finding);
+    }
+    Ok(())
+}
+
 #[test]
 fn assignment_and_annotated_carriers_abstain() -> Result<(), String> {
     for (label, setup) in [

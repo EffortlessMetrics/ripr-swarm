@@ -1,0 +1,13 @@
+# Registers the #20338 summary-comment repair-card row proof under RIPR-SPEC-0046.
+[[extend]]
+id = "RIPR-SPEC-0046"
+tests = [
+  "crates/ripr/tests/summary_comment_ledger_row.rs::a_python_card_row_quotes_the_changed_line_and_names_the_missing_check",
+  "crates/ripr/tests/summary_comment_ledger_row.rs::markdown_in_the_changed_line_stays_inert_in_its_cell",
+  "crates/ripr/tests/summary_comment_ledger_row.rs::a_typescript_card_row_quotes_the_changed_line_and_names_the_missing_check",
+]
+code = [
+  "crates/ripr/src/output/pr_summary_comment.rs",
+  "crates/ripr/src/output/review_comments/render.rs",
+  "crates/ripr/src/output/gap_decision_ledger.rs",
+]

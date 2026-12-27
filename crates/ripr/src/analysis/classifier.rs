@@ -264,6 +264,16 @@ fn classify_with_owner(
             owner_pin_credited: false,
         };
     }
+    // #20644: a one-line tail that replaces its old tail and lines that could
+    // not decide the old return is read as the one-line change it is, so the
+    // readers below compare the old tail with the new one.
+    let one_line_change = owner_fn
+        .zip(changed_file)
+        .and_then(|(owner, changed)| super::classify::one_line_tail_change(probe, owner, changed));
+    let (probe, changed_file) = match &one_line_change {
+        Some((probe, changed)) => (probe, Some(changed)),
+        None => (probe, changed_file),
+    };
     // #3296: one chain resolution per probe, shared by the relation
     // stage and the activation rows (single authority, single scan).
     // Empty-hop chains stay off the relation/activation path (fail closed)
@@ -599,6 +609,7 @@ fn classify_with_owner(
     .with_implicit_expansion(candidate_index.implicit_expansion())
     .with_unseen_reach_names(candidate_index.unseen_reach_names())
     .with_test_value_facts(candidate_index.test_value_facts())
+    .with_moved_expectations(candidate_index.moved_expectations())
     .with_owner_caller_names(candidate_index.owner_caller_names())
     .with_diff_touched(candidate_index.diff_touched())
     .with_changed_line_counts(candidate_index.changed_line_counts());
@@ -640,24 +651,28 @@ fn classify_with_owner(
     let bare_name_tail =
         owner_fn.is_some_and(|owner| super::classify::returns_bare_name_tail(probe, owner));
     // #15198: a tail that computes its value asks it only beside a twin.
-    let twin_beside_computed_tail = || {
+    // #20366: so does every other probe. A change in the twin a test build
+    // compiles out is in no test binary, whatever family reads it, so call
+    // and side-effect probes ask the same gate decision as returned tails.
+    // The text test keeps files without a second `fn <name>` from a parse.
+    let beside_twin = || {
         owner_fn.is_some_and(|owner| {
-            super::classify::changes_computed_whole_body_tail(probe, owner)
-                && find_file_facts(index, &owner.file).is_some_and(|facts| {
-                    crate::analysis::diff::owner_has_same_path_twin(
+            find_file_facts(index, &owner.file).is_some_and(|facts| {
+                super::classify::names_function_twice(facts.source.as_ref(), &owner.name)
+                    && crate::analysis::diff::owner_has_same_path_twin(
                         facts.source.as_ref(),
                         &owner.name,
                         owner.start_line,
                         owner.end_line,
                     )
-                })
+            })
         })
     };
     context.owner_may_be_swapped = owner_fn.is_some_and(|owner| {
         (super::classify::changes_constant_owner_tail(probe, owner)
             || bare_name_tail
             || super::classify::changes_sibling_direct_return_tail_probe(probe, owner, index)
-            || twin_beside_computed_tail())
+            || beside_twin())
             && find_file_facts(index, &owner.file).is_none_or(|facts| {
                 crate::analysis::diff::owner_may_be_swapped(
                     facts.source.as_ref(),
@@ -862,6 +877,11 @@ fn classify_with_owner(
                 .any(|removed| (owner.start_line..=owner.end_line).contains(&removed.new_side_line))
         });
     context.bare_name_tail_unpaired = bare_name_tail && context.owner_removes_unpaired;
+    context.whole_body_tail_unpaired = !bare_name_tail
+        && context.owner_removes_unpaired
+        && changed_file.zip(owner_fn).is_some_and(|(changed, owner)| {
+            super::classify::whole_body_tail_lost_its_old_return(probe, owner, changed)
+        });
     let reveal_expression = parser_expression_for_probe(
         index,
         &probe.location.file,
@@ -917,14 +937,29 @@ fn classify_with_owner(
                 )
             })
             .filter(|flow| {
-                let matching = |row: &RelatedTest| {
-                    row.name == flow.test && row.file == flow.file && row.line == flow.line
-                };
+                evidence.can_cite_row(&flow.test, &flow.file, flow.line, &flow.assertion)
+            });
+        context.arm_value_flow = changed_file
+            .and_then(|changed| {
+                let tests: Vec<&TestSummary> = context
+                    .related_tests
+                    .iter()
+                    .map(|(test, _)| *test)
+                    .collect();
+                super::classify::evaluate_arm_value_flow(
+                    probe,
+                    owner_fn?,
+                    changed,
+                    &tests,
+                    index,
+                    candidate_index.owner_pin_syntax(),
+                    workspace_complete,
+                )
+            })
+            .filter(|flow| {
                 evidence.related_tests.iter().any(|row| {
-                    matching(row) && row.oracle.as_deref() == Some(flow.assertion.as_str())
-                }) || (evidence.related_tests_matched_total == evidence.related_tests.len()
-                    && evidence.related_tests.len() < super::classify::RELATED_TESTS_RENDER_CAP
-                    && evidence.related_tests.iter().any(matching))
+                    row.name == flow.test && row.file == flow.file && row.line == flow.line
+                })
             });
     }
     #[cfg(not(feature = "lang-rust"))]
@@ -939,6 +974,11 @@ fn classify_with_owner(
         (None, Some(flow)) => evidence.apply_binding_return_flow(flow),
         (None, None) => evidence.classify(context.probe),
     };
+    #[cfg(feature = "lang-rust")]
+    let class = context
+        .arm_value_flow
+        .as_ref()
+        .map_or(class, |flow| evidence.apply_arm_value_flow(flow));
     #[cfg(feature = "lang-rust")]
     let class = context
         .tier_flow

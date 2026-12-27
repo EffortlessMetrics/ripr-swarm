@@ -25,13 +25,14 @@ use crate::analysis::seam_cache::path_dependencies::PathDependencySection;
 use crate::analysis::sync_memo::SyncMemo;
 use crate::analysis::syntax::unraw_identifier;
 use crate::analysis::workspace::{PathDependencyAdjacency, PathDependencyGraphStatus};
-use crate::domain::{Probe, RelationConfidence, RelationReason};
+use crate::domain::{Probe, RelationConfidence, RelationReason, SymbolId};
 use ra_ap_syntax::{
     AstNode, SyntaxNode,
     ast::{self, HasArgList, HasGenericArgs, HasLoopBody, HasModuleItem, HasName},
 };
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
 
 mod callback_closure;
 mod dependent_test_hosts;
@@ -47,6 +48,7 @@ mod implicit_dispatch;
 mod instantiation_sibling;
 mod into_dispatch;
 mod invoked_closure;
+pub(super) mod item_receiver;
 mod iterator_dispatch;
 mod member_qualifier;
 mod module_helper;
@@ -61,6 +63,7 @@ mod std_trait_rival;
 mod trait_receiver;
 pub(in crate::analysis::classify) mod tuple_receiver;
 mod typed_dependency_receiver;
+mod unwrapped_constructor;
 pub(in crate::analysis::classify) use operator_dispatch::stringified_ranges;
 
 pub(in crate::analysis) use equality_dispatch::is_partial_eq_method;
@@ -106,7 +109,7 @@ pub(in crate::analysis) struct DependencyEdgeContext<'a> {
     /// Packages hosting indexed tests, populated on the first unresolved finding.
     pub(in crate::analysis) test_host_manifests: std::sync::OnceLock<BTreeSet<String>>,
     /// Indexed functions grouped by name, built on the first
-    /// [`declared_dependent_package_calls_owner`] call. That admit asks
+    /// [`DependentPackageAdmission`] question. That admit asks
     /// which functions share one name, once per (finding, test file, entry),
     /// and scanning every indexed function for each question dominated
     /// ripr's own self-check.
@@ -271,6 +274,8 @@ pub(in crate::analysis) struct RelatedTestCandidateIndex {
     /// test paths stay relative to it (#6791). `None` when the caller did not
     /// name one; same-file matching then infers the changed file's path.
     analysis_root: Option<std::path::PathBuf>,
+    /// The production declarations the diff changes (#20854).
+    moved_expectations: super::MovedExpectations,
     /// Tests the diff adds or changes (#8387). Ranking only; see
     /// [`super::DiffTouchedTests`].
     diff_touched: super::DiffTouchedTests,
@@ -447,6 +452,19 @@ impl RelatedTestCandidateIndex {
             index,
         )
         .map(std::path::PathBuf::from)
+    }
+
+    /// Record the production declarations the diff changes (#20854).
+    pub(in crate::analysis) fn with_moved_expectations(
+        mut self,
+        moved: super::MovedExpectations,
+    ) -> Self {
+        self.moved_expectations = moved;
+        self
+    }
+
+    pub(in crate::analysis) fn moved_expectations(&self) -> &super::MovedExpectations {
+        &self.moved_expectations
     }
 
     /// Record which tests the diff adds or changes, so they lead their
@@ -644,7 +662,7 @@ impl RelatedTestCandidateIndex {
             // by falling back rather than assuming a missing lexical call.
             if !owner_name
                 .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                .all(|byte| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_')
             {
                 scan_all = true;
             }
@@ -799,7 +817,7 @@ fn extend_bucket(selected: &mut BTreeSet<usize>, bucket: Option<&[usize]>) {
     }
 }
 
-/// Extract the ASCII identifier tokens that the existing raw-body fallback
+/// Extract the identifier tokens that the existing raw-body fallback
 /// would accept as call-shaped names. This is the same boundary rule as
 /// body_contains_owner_call for ordinary Rust identifiers: the whole token
 /// must be followed only by whitespace and an opening parenthesis. Comments
@@ -807,15 +825,12 @@ fn extend_bucket(selected: &mut BTreeSet<usize>, bucket: Option<&[usize]>) {
 /// body text.
 fn lexical_body_call_names(body: &str) -> BTreeSet<String> {
     let bytes = body.as_bytes();
+    let is_ident = |at: usize| crate::analysis::is_name_byte_at(bytes, at);
     let mut names = BTreeSet::new();
     let mut cursor = 0usize;
 
     while cursor < bytes.len() {
-        let byte = bytes[cursor];
-        let is_ident = byte.is_ascii_alphanumeric() || byte == b'_';
-        let starts_ident = is_ident
-            && (cursor == 0
-                || (!bytes[cursor - 1].is_ascii_alphanumeric() && bytes[cursor - 1] != b'_'));
+        let starts_ident = is_ident(cursor) && (cursor == 0 || !is_ident(cursor - 1));
         if !starts_ident {
             cursor += 1;
             continue;
@@ -823,9 +838,7 @@ fn lexical_body_call_names(body: &str) -> BTreeSet<String> {
 
         let start = cursor;
         cursor += 1;
-        while cursor < bytes.len()
-            && (bytes[cursor].is_ascii_alphanumeric() || bytes[cursor] == b'_')
-        {
+        while is_ident(cursor) {
             cursor += 1;
         }
         let end = cursor;
@@ -932,7 +945,7 @@ fn wrapper_seam_callee(probe: &Probe) -> Option<(String, Option<String>)> {
                         // Keep the `::` path so the qualifier is available to
                         // the namesake check; a `.` or `)` still ends it.
                         .take_while(|(_, ch)| {
-                            ch.is_ascii_alphanumeric() || *ch == '_' || *ch == ':'
+                            crate::analysis::is_name_letter(ch) || *ch == '_' || *ch == ':'
                         })
                         .map(|(position, _)| position)
                         .last()
@@ -944,7 +957,7 @@ fn wrapper_seam_callee(probe: &Probe) -> Option<(String, Option<String>)> {
                         if name
                             .chars()
                             .next()
-                            .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
+                            .is_some_and(|ch| ch.is_alphabetic() || ch == '_')
                         {
                             best = Some(name);
                         }
@@ -1010,7 +1023,9 @@ fn call_qualifier_conflicts(text: &str, name: &str, wrapper_qualifier: Option<&s
     for (index, _) in text.match_indices(name) {
         let before = text[..index].chars().next_back();
         let after = text[index + name.len()..].trim_start();
-        if before.is_some_and(|ch| ch.is_alphanumeric() || ch == '_') || !after.starts_with('(') {
+        if before.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+            || !after.starts_with('(')
+        {
             continue;
         }
         let prefix = text[..index].trim_end();
@@ -1018,7 +1033,7 @@ fn call_qualifier_conflicts(text: &str, name: &str, wrapper_qualifier: Option<&s
             let qualifier = prefix
                 .char_indices()
                 .rev()
-                .take_while(|(_, ch)| ch.is_alphanumeric() || *ch == '_')
+                .take_while(|(_, ch)| crate::analysis::is_name_letter(ch) || *ch == '_')
                 .map(|(position, _)| position)
                 .last()
                 .map(|start| &prefix[start..]);
@@ -3316,7 +3331,7 @@ fn imports_type_name_from_another_crate(stripped: &str, type_name: &str) -> bool
 }
 
 fn is_ident_char(character: char) -> bool {
-    character.is_ascii_alphanumeric() || character == '_'
+    crate::analysis::is_name_letter(character) || character == '_'
 }
 
 /// The trimmed path of every `use` statement in `stripped` source, from the
@@ -3413,29 +3428,28 @@ fn file_may_bind_name(stripped: &str, name: &str) -> bool {
     const BINDERS: [&str; 11] = [
         "mod", "fn", "struct", "enum", "union", "trait", "type", "const", "static", "let", "mut",
     ];
+    let is_name_byte = |byte: u8| byte.is_ascii_alphanumeric() || !byte.is_ascii() || byte == b'_';
     let bytes = stripped.as_bytes();
     let mut previous_word = "";
     let mut index = 0usize;
     while index < bytes.len() {
-        if !is_ident_char(char::from(bytes[index])) {
+        if !is_name_byte(bytes[index]) {
             index += 1;
             continue;
         }
         let start = index;
-        while index < bytes.len() && is_ident_char(char::from(bytes[index])) {
+        while index < bytes.len() && is_name_byte(bytes[index]) {
             index += 1;
         }
         let mut word = &stripped[start..index];
         // `r#name` is the identifier `name`: read it as one word.
         if word == "r"
             && bytes.get(index) == Some(&b'#')
-            && bytes
-                .get(index + 1)
-                .is_some_and(|byte| is_ident_char(char::from(*byte)))
+            && bytes.get(index + 1).is_some_and(|byte| is_name_byte(*byte))
         {
             index += 1;
             let raw_start = index;
-            while index < bytes.len() && is_ident_char(char::from(bytes[index])) {
+            while index < bytes.len() && is_name_byte(bytes[index]) {
                 index += 1;
             }
             word = &stripped[raw_start..index];
@@ -3651,7 +3665,10 @@ pub(in crate::analysis) fn library_module_path(file: &Path) -> Option<Vec<String
     }
     (!parts.is_empty()
         && parts.iter().all(|part| {
-            !part.is_empty() && part.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+            !part.is_empty()
+                && part
+                    .chars()
+                    .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         }))
     .then_some(parts)
 }
@@ -3938,8 +3955,8 @@ fn is_spaced_direct_call_site(line: &str, name: &str) -> bool {
         let at = from + relative;
         let end = at + name.len();
         let before = line[..at].chars().next_back();
-        let boundary =
-            before.is_none_or(|c| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '.' | ':'));
+        let boundary = before
+            .is_none_or(|c| !crate::analysis::is_name_letter(c) && !matches!(c, '_' | '.' | ':'));
         let after = line[end..].trim_start();
         if boundary && after.starts_with('(') {
             return true;
@@ -4616,7 +4633,7 @@ pub(in crate::analysis) fn file_level_use_text(stripped: &str) -> String {
         }
         depth_at[index + 1] = depth;
     }
-    let is_ident_char = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_ident_char = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let mut out = String::new();
     let mut index = 0usize;
     while index < chars.len() {
@@ -4652,10 +4669,9 @@ fn imports_owner_from_dependency(stripped: &str, dependency_name: &str, owner_na
     while let Some(rel) = stripped[search_from..].find(&use_prefix) {
         let at = search_from + rel;
         let keyword_delimited = at == 0
-            || !stripped
-                .as_bytes()
-                .get(at - 1)
-                .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_');
+            || !stripped.as_bytes().get(at - 1).is_some_and(|byte| {
+                (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || *byte == b'_'
+            });
         if keyword_delimited && use_path_names_owner(&stripped[at + use_prefix.len()..], owner_name)
         {
             return true;
@@ -4715,15 +4731,6 @@ pub(super) fn nearest_manifest_identity(
         .map(|prefix| format!("{prefix}Cargo.toml"))
 }
 
-/// #10127: whether a test in `test_file` sits in a package that directly
-/// declares the owner's package as a dependency, and that package defines no
-/// other function of the owner's name. Both package identities come from the
-/// discovered manifests (not from `src/`/`tests/` path shapes, which a
-/// declared `[lib] path` root does not follow), and the path-dependency
-/// graph must be complete. An unattributable file, an unrelated package, a
-/// transitive dependent and a dependent that defines its own function of the
-/// owner's name (so a bare call there need not reach the owner) all answer
-/// `false`, which keeps the finding's actionable gap.
 impl<'a> DependencyEdgeContext<'a> {
     /// The indexed functions named `name`, in index order.
     fn functions_named(&self, name: &str) -> &[&'a FunctionSummary] {
@@ -4746,54 +4753,130 @@ impl<'a> DependencyEdgeContext<'a> {
     }
 }
 
-pub(in crate::analysis) fn declared_dependent_package_calls_owner(
-    context: &DependencyEdgeContext<'_>,
-    owner: &FunctionSummary,
-    test_file: &Path,
-    entry_symbol: &str,
-) -> bool {
-    if context.adjacency.status() != PathDependencyGraphStatus::Complete {
-        return false;
+/// #10127: for one owner, whether a test in `test_file` sits in a package that directly
+/// declares the owner's package as a dependency, and that package defines no
+/// other function of the owner's name. Both package identities come from the
+/// discovered manifests (not from `src/`/`tests/` path shapes, which a
+/// declared `[lib] path` root does not follow), and the path-dependency
+/// graph must be complete. An unattributable file, an unrelated package, a
+/// transitive dependent and a dependent that defines its own function of the
+/// owner's name (so a bare call there need not reach the owner) all answer
+/// `false`, which keeps the finding's actionable gap.
+///
+/// The answer splits into a question about the test file's package and one about
+/// the entry symbol, so each is asked once per owner instead of once per
+/// (test file, entry) pair at every level of a reach walk.
+pub(in crate::analysis) struct DependentPackageAdmission<'c, 'a> {
+    context: &'c DependencyEdgeContext<'a>,
+    owner: &'c FunctionSummary,
+    /// `None` when no answer can be `true`: the path-dependency graph is
+    /// incomplete or the owner's file belongs to no discovered package.
+    owner_manifest: Option<String>,
+    packages: RefCell<HashMap<PathBuf, bool>>,
+    entries: RefCell<HashMap<String, bool>>,
+}
+
+impl<'c, 'a> DependentPackageAdmission<'c, 'a> {
+    pub(in crate::analysis) fn new(
+        context: &'c DependencyEdgeContext<'a>,
+        owner: &'c FunctionSummary,
+    ) -> Self {
+        let owner_manifest = (context.adjacency.status() == PathDependencyGraphStatus::Complete)
+            .then(|| nearest_manifest_identity(context.manifest_dir_prefixes, &owner.file))
+            .flatten();
+        Self {
+            context,
+            owner,
+            owner_manifest,
+            packages: RefCell::new(HashMap::new()),
+            entries: RefCell::new(HashMap::new()),
+        }
     }
-    let (Some(owner_manifest), Some(test_manifest)) = (
-        nearest_manifest_identity(context.manifest_dir_prefixes, &owner.file),
-        nearest_manifest_identity(context.manifest_dir_prefixes, test_file),
-    ) else {
-        return false;
-    };
-    // A partially indexed test package may hold the competing definition
-    // this check looks for.
-    if owner_manifest == test_manifest
-        || context.unindexed_manifests.contains(&test_manifest)
-        || !has_callable_forward_dependency(context.adjacency, &test_manifest, &owner_manifest)
-    {
-        return false;
+
+    pub(in crate::analysis) fn owner_id(&self) -> &SymbolId {
+        &self.owner.id
     }
-    let package_of = |function: &FunctionSummary| {
-        nearest_manifest_identity(context.manifest_dir_prefixes, &function.file)
-    };
-    let named = |name: &str| context.functions_named(name).iter().copied();
-    // A function of the owner's name in the test's package, or in another
-    // package it can call, is a bare-call target as plausible as the owner.
-    let shadowed = named(&owner.name).any(|function| {
-        function.id != owner.id
-            && package_of(function).is_some_and(|manifest| {
-                manifest == test_manifest
-                    || (manifest != owner_manifest
-                        && has_callable_forward_dependency(
-                            context.adjacency,
-                            &test_manifest,
-                            &manifest,
-                        ))
-            })
-    });
-    // A function of the entry symbol's name in the owner's own package makes
-    // the entry identity ambiguous (the name-only witness graph cannot say
-    // which definition the test calls), and the owner-package one would be a
-    // same-package chain entered from outside, so the gap stays.
-    let wrapper_in_owner_package =
-        named(entry_symbol).any(|function| package_of(function).as_ref() == Some(&owner_manifest));
-    !shadowed && !wrapper_in_owner_package
+
+    pub(in crate::analysis) fn admits(&self, test_file: &Path, entry_symbol: &str) -> bool {
+        self.admits_package_of(test_file) && self.admits_entry(entry_symbol)
+    }
+
+    /// The test-file half of [`Self::admits`]. When it is `false` for every
+    /// file holding a test, no witness can be admitted and no walk is needed.
+    pub(in crate::analysis) fn admits_package_of(&self, test_file: &Path) -> bool {
+        if let Some(answer) = self.packages.borrow().get(test_file) {
+            return *answer;
+        }
+        let answer = self.compute_package_answer(test_file);
+        self.packages
+            .borrow_mut()
+            .insert(test_file.to_path_buf(), answer);
+        answer
+    }
+
+    fn compute_package_answer(&self, test_file: &Path) -> bool {
+        let context = self.context;
+        let Some(owner_manifest) = &self.owner_manifest else {
+            return false;
+        };
+        let Some(test_manifest) =
+            nearest_manifest_identity(context.manifest_dir_prefixes, test_file)
+        else {
+            return false;
+        };
+        // A partially indexed test package may hold the competing definition
+        // this check looks for.
+        if *owner_manifest == test_manifest
+            || context.unindexed_manifests.contains(&test_manifest)
+            || !has_callable_forward_dependency(context.adjacency, &test_manifest, owner_manifest)
+        {
+            return false;
+        }
+        // A function of the owner's name in the test's package, or in another
+        // package it can call, is a bare-call target as plausible as the
+        // owner.
+        let shadowed = context
+            .functions_named(&self.owner.name)
+            .iter()
+            .any(|function| {
+                function.id != self.owner.id
+                    && self.package_of(function).is_some_and(|manifest| {
+                        manifest == test_manifest
+                            || (manifest != *owner_manifest
+                                && has_callable_forward_dependency(
+                                    context.adjacency,
+                                    &test_manifest,
+                                    &manifest,
+                                ))
+                    })
+            });
+        !shadowed
+    }
+
+    /// The entry half of [`Self::admits`]. A function of the entry symbol's
+    /// name in the owner's own package makes the entry identity ambiguous
+    /// (the name-only witness graph cannot say which definition the test
+    /// calls), and the owner-package one would be a same-package chain
+    /// entered from outside, so the gap stays.
+    fn admits_entry(&self, entry_symbol: &str) -> bool {
+        if let Some(answer) = self.entries.borrow().get(entry_symbol) {
+            return *answer;
+        }
+        let wrapper_in_owner_package = self
+            .context
+            .functions_named(entry_symbol)
+            .iter()
+            .any(|function| self.package_of(function) == self.owner_manifest);
+        let answer = !wrapper_in_owner_package;
+        self.entries
+            .borrow_mut()
+            .insert(entry_symbol.to_string(), answer);
+        answer
+    }
+
+    fn package_of(&self, function: &FunctionSummary) -> Option<String> {
+        nearest_manifest_identity(self.context.manifest_dir_prefixes, &function.file)
+    }
 }
 
 /// Whether `body` introduces a local binding of `owner_name` through a
@@ -4810,10 +4893,9 @@ fn body_binds_owner_name(body: &str, owner_name: &str) -> bool {
     while let Some(rel) = body[search_from..].find("let") {
         let at = search_from + rel;
         let keyword_delimited = at == 0
-            || !body
-                .as_bytes()
-                .get(at - 1)
-                .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_');
+            || !body.as_bytes().get(at - 1).is_some_and(|byte| {
+                (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || *byte == b'_'
+            });
         let after = body[at + 3..].trim_start();
         let after = match after.strip_prefix("mut") {
             Some(tail) if tail.starts_with(char::is_whitespace) => tail.trim_start(),
@@ -4823,7 +4905,9 @@ fn body_binds_owner_name(body: &str, owner_name: &str) -> bool {
             && after[owner_name.len()..]
                 .chars()
                 .next()
-                .is_none_or(|character| !(character.is_ascii_alphanumeric() || character == '_'));
+                .is_none_or(|character| {
+                    !(crate::analysis::is_name_letter(character) || character == '_')
+                });
         if keyword_delimited && binds {
             return true;
         }
@@ -5459,7 +5543,7 @@ fn mask_comments_and_literals(source: &str) -> (String, Vec<String>) {
         } else if c == 'r'
             && (next == Some('"') || next == Some('#'))
             && raw_string_hashes(&chars, i).is_some()
-            && !masked.ends_with(|prev: char| prev.is_alphanumeric() || prev == '_')
+            && !masked.ends_with(|prev: char| crate::analysis::is_name_letter(prev) || prev == '_')
         {
             let hashes = raw_string_hashes(&chars, i).unwrap_or(0);
             let start = i + 2 + hashes;
@@ -5657,7 +5741,7 @@ fn format_captures(literal: &str) -> Vec<String> {
         }
         let name: String = after
             .chars()
-            .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+            .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_')
             .collect();
         let tail = &after[name.len()..];
         if !name.is_empty()
@@ -5683,7 +5767,7 @@ fn is_declaration_only_token(text: &str, token: &str) -> bool {
         return false;
     }
     let bytes = text.as_bytes();
-    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let is_ident = |b: u8| (b.is_ascii_alphanumeric() || !b.is_ascii()) || b == b'_';
     let mut declaration_seen = false;
     let mut start = 0;
     while let Some(found) = text[start..].find(token) {
@@ -5829,12 +5913,12 @@ pub(in crate::analysis) fn package_prefix(path: &Path) -> Option<String> {
 }
 
 fn is_ident_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_'
 }
 
 /// Whether `ch` continues a Rust identifier (Unicode `XID_Continue`, plus `_`).
 fn ident_continues(ch: char) -> bool {
-    ch == '_' || ch.is_ascii_alphanumeric() || unicode_ident::is_xid_continue(ch)
+    ch == '_' || crate::analysis::is_name_letter(ch) || unicode_ident::is_xid_continue(ch)
 }
 
 pub(in crate::analysis) fn ident_boundary(text: &str, start: usize, end: usize) -> bool {
@@ -6830,7 +6914,7 @@ fn attr_derives_default(attr: ast::Attr) -> bool {
     if !(text.starts_with("#[derive(") || text.starts_with("#[cfg_attr(")) {
         return false;
     }
-    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+    text.split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
         .any(|word| word == "Default")
 }
 
@@ -7566,7 +7650,7 @@ fn path_start(bytes: &[u8], end: usize) -> usize {
         // Colons only in `::` pairs: a lone `:` is a field or type
         // separator (`field:Site::new()`), not part of the path.
         loop {
-            if start > 0 && is_ident_byte(bytes[start - 1]) {
+            if start > 0 && crate::analysis::is_name_byte_at(bytes, start - 1) {
                 start -= 1;
             } else if start >= 2 && bytes[start - 1] == b':' && bytes[start - 2] == b':' {
                 start -= 2;
@@ -8335,9 +8419,23 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
             });
         }
         index.is_some_and(|index| {
+            // #20378: a `const` or `static` receiver, typed by its item.
+            if let Some(function) = item_receiver::parse_item_request(ty) {
+                return function == test.name
+                    && item_receiver::item_receiver(index, test, name)
+                        .is_some_and(|item| item.type_name == impl_type)
+                    && !root_rebinding::file_respells_type(index, &test.file, impl_type, test);
+            }
             if let Some(element) = tuple_receiver::parse_tuple_element_request(ty) {
                 return !test_module_rebinds_free_function(index, test, name)
                     && free_fn_returns_tuple_element(index, name, impl_type, element);
+            }
+            // `Ty::ctor(..).unwrap()`: the declared `Option<Self>` or
+            // `Result<Self, _>` types the receiver, when the test file binds
+            // `Ty` to nothing else.
+            if let Some(ty) = ty.strip_prefix(unwrapped_constructor::REQUEST_PREFIX) {
+                return !root_rebinding::file_respells_type(index, &test.file, ty, test)
+                    && unwrapped_constructor::returns_wrapped_own_type(index, ty, name);
             }
             if ty.is_empty() {
                 let head = name;
@@ -9293,6 +9391,24 @@ fn literal_receiver_type(literal: &ast::Literal) -> Option<String> {
     }
 }
 
+/// Whether `expression` unwraps a constructor of `impl_type` whose declared
+/// return type yields that type.
+fn unwrapped_constructor_names_type(
+    expression: &ast::Expr,
+    call: &SyntaxNode,
+    impl_type: &str,
+    factory: &dyn Fn(&str, &str) -> bool,
+) -> bool {
+    unwrapped_constructor::unwrapped_constructor_call(expression).is_some_and(|(ty, name)| {
+        ty == impl_type
+            && !enclosing_fn_rebinds_type_name(call, impl_type)
+            && factory(
+                &format!("{}{ty}", unwrapped_constructor::REQUEST_PREFIX),
+                &name,
+            )
+    })
+}
+
 #[allow(
     clippy::too_many_arguments,
     reason = "the receiver authority is passed through the existing resolver without a wider parameter-object refactor"
@@ -9342,6 +9458,12 @@ fn scoped_receiver_names_type(
                     method_return,
                 );
             }
+            // #20378: `super::NAME.method(..)`.
+            // Any other path, such as the variant `RenameRule::UpperCase`, is
+            // read as an initializer below.
+            if item_receiver::is_anchored_item_path(name) && item_names_type(name, call, factory) {
+                return true;
+            }
         }
         // A literal's type is fixed by its own spelling (#17944): `"ab"` is
         // a `str`, `14i32` an `i32`. Only a caller that established the owner
@@ -9350,16 +9472,20 @@ fn scoped_receiver_names_type(
             return param_typing.2 && literal_receiver_type(literal).as_deref() == Some(impl_type);
         }
         ast::Expr::MethodCallExpr(method_call) => {
-            return method_return_initializer_names_type(
-                method_call,
-                call,
-                impl_type,
-                unit_struct,
-                unit_variant,
-                factory,
-                param_typing,
-                method_return,
-            );
+            return unwrapped_constructor_names_type(&receiver, call, impl_type, factory)
+                || method_return_initializer_names_type(
+                    method_call,
+                    call,
+                    impl_type,
+                    unit_struct,
+                    unit_variant,
+                    factory,
+                    param_typing,
+                    method_return,
+                );
+        }
+        ast::Expr::TryExpr(_) => {
+            return unwrapped_constructor_names_type(&receiver, call, impl_type, factory);
         }
         ast::Expr::CallExpr(_) | ast::Expr::RecordExpr(_) => {}
         _ => return false,
@@ -9537,8 +9663,8 @@ fn substitute_self_type(ty: &str, self_ty: &str) -> String {
     while let Some(at) = rest.find("Self") {
         let before = rest[..at].chars().next_back();
         let after = rest[at + "Self".len()..].chars().next();
-        if before.is_none_or(|ch| !(ch.is_ascii_alphanumeric() || ch == '_'))
-            && after.is_none_or(|ch| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        if before.is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_'))
+            && after.is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         {
             substituted.push_str(&rest[..at]);
             substituted.push_str(self_ty);
@@ -11018,6 +11144,10 @@ fn visible_receiver_binding_names_type(
                         && factory(root_rebinding::ANNOTATION_REQUEST, impl_type);
                 }
                 return binding.initializer().is_some_and(|initializer| {
+                    // An assignment cannot change the binding's type.
+                    if unwrapped_constructor_names_type(&initializer, call, impl_type, factory) {
+                        return true;
+                    }
                     if let ast::Expr::MethodCallExpr(method_call) = &initializer
                         && method_return_initializer_names_type(
                             method_call,
@@ -11044,15 +11174,26 @@ fn visible_receiver_binding_names_type(
                         })
                             // A bare type name is a value only for a verified
                             // unit struct, not a same-spelled constant/import.
-                            || (text.trim() == impl_type && unit_struct(impl_type)))
+                            || (text.trim() == impl_type && unit_struct(impl_type))
+                            // #20378: `let e = NAME;` holds the item's value.
+                            || (matches!(initializer, ast::Expr::PathExpr(_))
+                                && item_names_type(text.trim(), call, factory)))
                 });
             }
         }
         if let Some(function) = ast::Fn::cast(ancestor) {
-            return owner_unrebound() && fn_param_names_type(&function, name, impl_type);
+            // #20378: bound by nothing in the function, `NAME` is an item.
+            return (owner_unrebound() && fn_param_names_type(&function, name, impl_type))
+                || item_names_type(name, call, factory);
         }
     }
     false
+}
+
+/// #20378: whether `path`, read in the function around `call`, names a `const`
+/// or `static` item whose declared type is the owner's.
+fn item_names_type(path: &str, call: &SyntaxNode, factory: &dyn Fn(&str, &str) -> bool) -> bool {
+    item_receiver::item_request(call).is_some_and(|request| factory(&request, path))
 }
 
 /// Whether `name`, bound by one element of the flat tuple pattern of
@@ -12117,7 +12258,7 @@ fn enclosing_modules(source: &str, line: usize) -> Option<Vec<String>> {
     };
     // Rust identifiers may be non-ASCII (`mod módulo`), so the name runs to
     // the previous non-identifier char boundary.
-    let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let mut stack: Vec<Option<String>> = Vec::new();
     for (index, ch) in masked[..offset].char_indices() {
         match ch {
@@ -12159,7 +12300,7 @@ fn test_imports_same_name_twin(
     let Some(body_open) = body.find('{') else {
         return false;
     };
-    let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     // `use` at an identifier boundary followed by any Rust whitespace: a
     // plain `use x;` and a line-wrapped import both count (#7093 review). A
     // substring of a longer identifier (`unused`) is not the keyword.
@@ -12679,7 +12820,9 @@ fn primitive_name_in_type_position(text: &str, before: usize, after: usize) -> b
             && bytes
                 .get(at + 2..)
                 .and_then(|rest| rest.iter().find(|byte| !byte.is_ascii_whitespace()))
-                .is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_')
+                .is_some_and(|byte| {
+                    (byte.is_ascii_alphabetic() || !byte.is_ascii()) || *byte == b'_'
+                })
     });
     if next_at.is_some_and(|at| bytes.get(at..at + 2) == Some(b"::")) && !path_segment_follows {
         return false;
@@ -12854,7 +12997,9 @@ fn fn_keyword_before(text: &str, at: usize) -> bool {
     }
     end.checked_sub(2)
         .and_then(|i| text.as_bytes().get(i).copied())
-        .is_none_or(|before| !before.is_ascii_alphanumeric() && before != b'_')
+        .is_none_or(|before| {
+            !(before.is_ascii_alphanumeric() || !before.is_ascii()) && before != b'_'
+        })
 }
 
 /// True when `body` mentions `owner_name` immediately followed by `(`.
@@ -12889,10 +13034,9 @@ pub(in crate::analysis) fn body_contains_owner_call(body: &str, owner_name: &str
         }
         let end = start.saturating_add(owner_name.len());
         let before_ok = start == 0
-            || !body
-                .as_bytes()
-                .get(start - 1)
-                .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_');
+            || !body.as_bytes().get(start - 1).is_some_and(|byte| {
+                (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || *byte == b'_'
+            });
         let after_call = body
             .get(end..)
             .map(|tail| tail.trim_start().starts_with('('))

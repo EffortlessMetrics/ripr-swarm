@@ -1,4 +1,5 @@
 pub(crate) use ripr_contract::analysis::cancellation;
+mod body_memo;
 pub(crate) mod canonical_gap;
 #[cfg(test)]
 mod classification_properties;
@@ -11,7 +12,7 @@ pub(crate) mod diagnostic_origin;
 mod diff;
 mod diff_scope_filter;
 #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
-pub(crate) mod disk_spelling;
+pub(crate) use ripr_contract::analysis::disk_spelling;
 mod executable_tests;
 mod extract;
 mod facts;
@@ -38,10 +39,12 @@ pub(crate) use input_facts::{
 pub(crate) mod language;
 pub(crate) mod language_outcome;
 mod linguist_attributes;
+mod name_letter;
 pub(crate) mod new_test_target;
 pub(crate) mod owner_opt_out;
-pub(crate) mod path_glob;
+pub(crate) use ripr_contract::analysis::path_glob;
 mod pipeline;
+pub(crate) use name_letter::{is_name_byte_at, is_name_letter, starts_value_name};
 pub(crate) mod python_env;
 pub(crate) use extract::{mask_comments_and_strings, rust_identity_spans};
 // Source-role recognition stays with the cfg-predicate authority (#3530/#3534);
@@ -90,7 +93,7 @@ pub(crate) mod seams;
 mod sort;
 #[cfg(test)]
 mod source_role_corpus;
-pub(crate) mod source_text;
+pub(crate) use ripr_contract::analysis::source_text;
 pub(crate) mod stale_raised_type_pin;
 mod submodule_worktree_note;
 pub(crate) mod summary;
@@ -101,7 +104,7 @@ mod trybuild_fixtures;
 pub(crate) mod verus;
 /// Process-wide real-parse counts behind the same opt-in trace (#17484), so a
 /// per-change test can budget parse work without judging wall time.
-pub(crate) mod work_counts;
+pub(crate) use ripr_contract::analysis::work_counts;
 pub(crate) use test_changes::{DiffTestChanges, diff_test_changes};
 pub(crate) mod test_grip_evidence;
 pub(crate) mod test_stub;
@@ -112,13 +115,14 @@ mod workspace;
 
 pub(crate) use diff::root_is_outside_git;
 pub(crate) use diff::{
-    is_ripr_artifact_path_under, parse_unified_diff_bounded_with_metadata_core,
+    ParsedDiff, is_ripr_artifact_path_under, parse_unified_diff_bounded_with_metadata_core,
     parse_unified_diff_with_metadata,
 };
 pub(crate) use diff_scope_filter::DiffIntake;
 pub use diff_scope_filter::DiffScopeFilter;
 
 pub(crate) use diff::LoadedDiff;
+pub(crate) use diff::WORKING_TREE_PROBE_DEADLINE;
 #[cfg(test)]
 pub(crate) use diff::bare_repository_message;
 /// Shared pinned PR-evidence diff assembly (#3930, #4004): the one named
@@ -1784,10 +1788,10 @@ pub(crate) mod git_candidate_execution;
 #[cfg(test)]
 mod git_candidate_entry_tests;
 
-pub(crate) mod input_boundary;
 #[cfg(test)]
 pub(crate) use pipeline::diff_pipeline_entry_count;
 #[cfg(test)]
 pub(crate) use pipeline::injected_adapter_panic;
+pub(crate) use ripr_contract::analysis::input_boundary;
 
 pub(crate) use workspace::cargo_input_identity;
