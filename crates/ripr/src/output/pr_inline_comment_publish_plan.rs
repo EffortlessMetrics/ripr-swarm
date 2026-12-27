@@ -173,6 +173,10 @@ struct PlanSummary {
     /// (`analysis_scope.cap_omitted_seams`, #20325). Omitted when zero.
     #[serde(skip_serializing_if = "is_zero")]
     cap_omitted_seams: u64,
+    /// When `false`, omitted cap findings cannot sit on changed lines (#17806).
+    /// Omitted when unknown or `true` so inline review text stays conservative.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cap_omitted_seams_may_include_changed_lines: Option<bool>,
     /// Code points it did not evaluate at all (`unevaluated_seams` plus
     /// `budget_stopped_seams`). Omitted when zero.
     #[serde(skip_serializing_if = "is_zero")]
@@ -315,6 +319,9 @@ pub(crate) fn build_comment_publish_plan_report(
     report.summary.suppressed = suppressed.len();
     let scope_count = |key: &str| guidance["analysis_scope"][key].as_u64().unwrap_or(0);
     report.summary.cap_omitted_seams = scope_count("cap_omitted_seams");
+    report.summary.cap_omitted_seams_may_include_changed_lines = guidance["analysis_scope"]
+        .get("cap_omitted_seams_may_include_changed_lines")
+        .and_then(Value::as_bool);
     report.summary.unevaluated_seams =
         scope_count("unevaluated_seams").saturating_add(scope_count("budget_stopped_seams"));
 

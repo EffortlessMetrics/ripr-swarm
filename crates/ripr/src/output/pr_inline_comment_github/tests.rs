@@ -310,6 +310,61 @@ fn the_review_body_counts_findings_no_report_lists() {
     assert!(!whole.contains("target/ripr"), "{whole}");
 }
 
+/// #21295: the item-limit sentence matches the summary rule for
+/// `cap_omitted_seams_may_include_changed_lines`.
+#[test]
+fn inline_review_item_limit_sentence_follows_cap_may_include_flag() {
+    let body = |summary: serde_json::Value| {
+        let plan = json!({"summary": summary, "operations": [
+            {"operation": "create", "safe_to_publish": true, "dedupe_key": "k",
+             "placement": {"path": "a.rs", "line": 1}, "body": "x"}]});
+        publish_requests(&plan, "7", "abc").requests[0].payload["body"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    let base = json!({"safe_to_publish": true, "publishable": 1, "cap_omitted_seams": 4});
+    let explicit_false = {
+        let mut summary = base.clone();
+        if let Some(object) = summary.as_object_mut() {
+            object.insert(
+                "cap_omitted_seams_may_include_changed_lines".to_string(),
+                json!(false),
+            );
+        }
+        body(summary)
+    };
+    assert!(!explicit_false.contains("item limit"), "{explicit_false}");
+    assert!(!explicit_false.contains("in no report"), "{explicit_false}");
+    let explicit_true = {
+        let mut summary = base.clone();
+        if let Some(object) = summary.as_object_mut() {
+            object.insert(
+                "cap_omitted_seams_may_include_changed_lines".to_string(),
+                json!(true),
+            );
+        }
+        body(summary)
+    };
+    assert!(
+        explicit_true
+            .contains("\n\nRIPR reached its item limit: 4 more findings are in no report."),
+        "{explicit_true}"
+    );
+    let conservative = body(base);
+    assert!(
+        conservative.contains("\n\nRIPR reached its item limit: 4 more findings are in no report."),
+        "{conservative}"
+    );
+    let none_omitted = body(json!({
+        "safe_to_publish": true,
+        "publishable": 1,
+        "cap_omitted_seams": 0,
+        "cap_omitted_seams_may_include_changed_lines": true
+    }));
+    assert!(!none_omitted.contains("item limit"), "{none_omitted}");
+}
+
 #[test]
 fn a_workflow_bot_login_from_a_user_account_is_not_an_existing_card() {
     let pages = json!([[

@@ -189,7 +189,7 @@ pub(crate) fn bounded_report(report: &Value) -> bool {
         || ["budget_stopped_seams", "unevaluated_seams"]
             .iter()
             .any(|key| scope.get(*key).is_some_and(|v| v.as_u64() != Some(0)))
-        || cap_may_hide_changed_lines(scope)
+        || crate::output::cap_omitted_scope::cap_may_hide_changed_lines(scope)
 }
 
 /// How many findings the item limit left out of the report altogether, when
@@ -198,9 +198,9 @@ pub(crate) fn bounded_report(report: &Value) -> bool {
 /// analysis also stopped before evaluating every seam.
 pub(super) fn cap_omitted_findings(report: &Value) -> Option<(u64, bool)> {
     let scope = &report["analysis_scope"];
-    let count = scope["cap_omitted_seams"]
-        .as_u64()
-        .filter(|count| *count > 0 && cap_may_hide_changed_lines(scope))?;
+    let count = scope["cap_omitted_seams"].as_u64().filter(|count| {
+        *count > 0 && crate::output::cap_omitted_scope::cap_may_hide_changed_lines(scope)
+    })?;
     let minimum = ["budget_stopped_seams", "unevaluated_seams"]
         .iter()
         .any(|key| {
@@ -209,17 +209,6 @@ pub(super) fn cap_omitted_findings(report: &Value) -> Option<(u64, bool)> {
                 .is_some_and(|value| value.as_u64() != Some(0))
         });
     Some((count, minimum))
-}
-
-/// A cap that dropped seams hides something from a pull-request reader only
-/// when a dropped seam can sit on a changed line (#17806). The producer says
-/// so explicitly; a document without that statement keeps the conservative
-/// reading that any cap omission may.
-fn cap_may_hide_changed_lines(scope: &Value) -> bool {
-    scope
-        .get("cap_omitted_seams")
-        .is_some_and(|v| v.as_u64() != Some(0))
-        && scope.get("cap_omitted_seams_may_include_changed_lines") != Some(&Value::Bool(false))
 }
 
 pub(crate) fn unlisted_count(report: &Value) -> u64 {

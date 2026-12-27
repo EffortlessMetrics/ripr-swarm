@@ -361,7 +361,8 @@ fn review_body(plan: &Value, additional: u64, suppressed: u64) -> String {
     // above (#20325).
     let omitted = summary_count(plan, "cap_omitted_seams");
     let unevaluated = summary_count(plan, "unevaluated_seams");
-    if omitted > 0 {
+    let cap_scope = cap_omitted_scope_from_plan(plan);
+    if omitted > 0 && super::cap_omitted_scope::cap_may_hide_changed_lines(&cap_scope) {
         let least = if unevaluated > 0 { "at least " } else { "" };
         body.push_str(&format!(
             "\n\nRIPR reached its item limit: {least}{omitted} more finding{} {} in no report. Fix the listed ones and rerun to see more.",
@@ -494,6 +495,22 @@ fn summary_count(plan: &Value, name: &str) -> u64 {
     plan.pointer(&format!("/summary/{name}"))
         .and_then(Value::as_u64)
         .unwrap_or(0)
+}
+
+/// The cap-omission fields the publish plan copies from `analysis_scope` (#21295).
+fn cap_omitted_scope_from_plan(plan: &Value) -> Value {
+    let summary = plan.get("summary").unwrap_or(plan);
+    let mut scope = Map::new();
+    if let Some(count) = summary.get("cap_omitted_seams") {
+        scope.insert("cap_omitted_seams".to_string(), count.clone());
+    }
+    if let Some(flag) = summary.get("cap_omitted_seams_may_include_changed_lines") {
+        scope.insert(
+            "cap_omitted_seams_may_include_changed_lines".to_string(),
+            flag.clone(),
+        );
+    }
+    Value::Object(scope)
 }
 
 /// Comments the plan skipped for the inline cap or body size: they stay
