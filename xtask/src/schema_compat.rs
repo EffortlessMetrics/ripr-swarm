@@ -184,6 +184,49 @@ fn accepts_everything(value: Option<&Value>) -> bool {
     }
 }
 
+/// Whether a schema or any schema nested in a schema keyword uses a reference
+/// keyword. Instance payloads (`const`, `enum`, annotations) and property
+/// names are not schemas and are not scanned. References can fail resolution
+/// before boolean short-circuiting reaches the retained arm, so an added arm
+/// containing one is outside the widening proof.
+fn contains_reference(schema: &Value) -> bool {
+    let Some(object) = schema.as_object() else {
+        return false;
+    };
+    if object
+        .keys()
+        .any(|key| matches!(key.as_str(), "$ref" | "$dynamicRef" | "$recursiveRef"))
+    {
+        return true;
+    }
+    object.iter().any(|(key, value)| match key.as_str() {
+        "$defs" | "definitions" | "properties" | "patternProperties" | "dependentSchemas" => value
+            .as_object()
+            .is_some_and(|children| children.values().any(contains_reference)),
+        "items"
+        | "additionalItems"
+        | "contains"
+        | "additionalProperties"
+        | "unevaluatedItems"
+        | "unevaluatedProperties"
+        | "propertyNames"
+        | "if"
+        | "then"
+        | "else"
+        | "not"
+        | "allOf"
+        | "anyOf"
+        | "oneOf"
+        | "prefixItems" => {
+            contains_reference(value)
+                || value
+                    .as_array()
+                    .is_some_and(|children| children.iter().any(contains_reference))
+        }
+        _ => false,
+    })
+}
+
 /// `new` is `{"anyOf": [old, ..]}`: every document `old` accepted still passes
 /// through the arm that repeats it, whatever the other arms ask (#13673).
 fn adds_any_of_alternatives(old: &Value, new: &Value) -> bool {
@@ -196,8 +239,10 @@ fn adds_any_of_alternatives(old: &Value, new: &Value) -> bool {
     else {
         return false;
     };
-    arms.iter().all(|arm| arm.is_object() || arm.is_boolean())
-        && arms.contains(&strip_annotations(old))
+    let retained = strip_annotations(old);
+    arms.iter().all(|arm| {
+        (arm.is_object() || arm.is_boolean()) && (*arm == retained || !contains_reference(arm))
+    }) && arms.contains(&retained)
 }
 
 fn number(value: Option<&Value>) -> Option<f64> {
@@ -1158,6 +1203,55 @@ mod tests {
             assess(&base(), &wider),
             Compat::Compatible { breaking: 0, .. }
         ));
+    }
+
+    /// A retained arm does not prove a new `anyOf` sibling safe when that
+    /// sibling contains a reference: resolution can fail before the retained
+    /// arm is reached, so the checker fails closed instead.
+    #[test]
+    fn any_of_widening_rejects_reference_in_added_arm() -> Result<(), String> {
+        let old = json!({"type":"string"});
+        let new = json!({"anyOf":[{"type":"string"},{"$ref":"#/$defs/missing"}]});
+        if !matches!(assess(&old, &new), Compat::Violations(_)) {
+            return Err(format!(
+                "dangling reference alternative was accepted: {:?}",
+                assess(&old, &new)
+            ));
+        }
+        let instance = json!("still valid through the retained arm");
+        if !validation_errors(&old, &instance).is_empty() {
+            return Err("counterexample instance was not valid before the edit".into());
+        }
+        if validation_errors(&new, &instance).is_empty() {
+            return Err("the validator accepted the schema despite the dangling reference".into());
+        }
+
+        let nested = json!({"anyOf":[
+            {"type":"string"},
+            {"properties":{"x":{"$ref":"#/$defs/missing"}}}
+        ]});
+        if !matches!(assess(&old, &nested), Compat::Violations(_)) {
+            return Err("nested reference alternative was accepted".into());
+        }
+
+        // `$ref`-shaped data is not a reference when it is instance payload
+        // or a property name, so those alternatives remain widening proof.
+        let object = json!({"type":"object"});
+        for arm in [
+            json!({"const":{"$ref":"instance data, not a schema"}}),
+            json!({"properties":{"$ref":{"type":"string"}}}),
+        ] {
+            let candidate = json!({"anyOf":[object.clone(),arm]});
+            if !matches!(
+                assess(&object, &candidate),
+                Compat::Compatible { breaking: 0, .. }
+            ) {
+                return Err(format!(
+                    "reference-shaped instance data was treated as a schema reference: {candidate}"
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// A row that may also be written as an index still accepts the row.
