@@ -119,10 +119,13 @@ pub(crate) mod verification_plan;
 mod witness;
 mod workspace;
 
-pub(crate) use diff::root_is_outside_git;
 pub(crate) use diff::{
     ParsedDiff, is_ripr_artifact_path_under, parse_unified_diff_bounded_with_metadata_core,
     parse_unified_diff_with_metadata,
+};
+#[doc(hidden)]
+pub use diff::{
+    editor_next_step_for_unresolved_base, editor_next_step_outside_git, root_is_outside_git,
 };
 pub(crate) use diff_scope_filter::DiffIntake;
 pub use diff_scope_filter::DiffScopeFilter;

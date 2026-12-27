@@ -30,7 +30,6 @@ pub(crate) use load::load_ci_packet_diff_bytes;
 pub(crate) use load::no_work_tree_message;
 #[cfg(test)]
 pub(crate) use load::not_a_work_tree_message;
-pub(crate) use load::root_is_outside_git;
 pub(crate) use load::{
     AnalyzedRevisions, HeadRefState, LoadedDiff, NoDefaultBaseStep, WorktreeCommitMatch,
     default_base_unresolved_message, doctor_base_history, git_operation_advisory,
@@ -43,6 +42,10 @@ pub(crate) use load::{
     is_shallow_repository, load_diff_core, load_diff_range_with_deadline_and_git_stdout_limit_core,
     load_diff_with_effective_base_core, load_worktree_diff_with_effective_base_core,
     names_shallow_no_merge_base, no_merge_base_diagnosis, resolve_effective_base_core,
+};
+#[doc(hidden)]
+pub use load::{
+    editor_next_step_for_unresolved_base, editor_next_step_outside_git, root_is_outside_git,
 };
 pub use load::{
     load_diff, load_diff_range, load_pr_evidence_diff_range, load_worktree_diff,

@@ -31,6 +31,62 @@ fn only_gits_no_repository_answer_counts() {
     }
 }
 
+fn temp_dir(label: &str) -> Result<std::path::PathBuf, String> {
+    let path = std::path::PathBuf::from(format!(
+        "/tmp/ripr-22108-{label}-{}-{}",
+        std::process::id(),
+        crate::testing::unique_temp_suffix()
+    ));
+    std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+/// A plain directory without `.git` is outside Git.
+#[test]
+fn a_plain_directory_is_outside_git() -> Result<(), String> {
+    let dir = temp_dir("plain")?;
+    assert!(root_is_outside_git(&dir, None));
+    let _ = std::fs::remove_dir_all(dir);
+    Ok(())
+}
+
+/// Corrupt `HEAD` metadata is not "outside Git".
+#[test]
+fn damaged_head_is_not_outside_git() -> Result<(), String> {
+    use crate::testing::fixture_git::fixture_git_ok as run_git;
+    let repo = temp_dir("damaged-head")?;
+    run_git(&repo, &["init", "-q"])?;
+    run_git(&repo, &["symbolic-ref", "HEAD", "refs/heads/main"])?;
+    std::fs::write(repo.join(".git/HEAD"), "garbage\n").map_err(|e| e.to_string())?;
+    assert!(!root_is_outside_git(&repo, None));
+    assert!(enclosing_git_marker_present(&repo));
+    let message = super::super::not_a_work_tree(&repo, None).ok_or("damaged HEAD must refuse")?;
+    assert!(
+        message.contains("repository marker is present"),
+        "{message}"
+    );
+    assert!(!message.contains("not inside a Git work tree"), "{message}");
+    let child = repo.join("src");
+    std::fs::create_dir_all(&child).map_err(|e| e.to_string())?;
+    assert!(!root_is_outside_git(&child, None));
+    let _ = std::fs::remove_dir_all(repo);
+    Ok(())
+}
+
+/// A gitfile pointing at a missing gitdir is damage, not absence.
+#[test]
+fn dangling_gitfile_is_not_outside_git() -> Result<(), String> {
+    let root = temp_dir("dangling-gitfile")?;
+    std::fs::write(root.join(".git"), "gitdir: /no/such/worktree-admin\n")
+        .map_err(|e| e.to_string())?;
+    assert!(!root_is_outside_git(&root, None));
+    let message = super::super::missing_gitdir_target_message(&root)
+        .ok_or("a dangling gitfile must be named")?;
+    assert!(message.contains("gitdir"), "{message}");
+    let _ = std::fs::remove_dir_all(root);
+    Ok(())
+}
+
 #[test]
 fn a_repository_root_is_not_outside_git() -> Result<(), String> {
     use crate::testing::fixture_git::fixture_git_ok as run_git;

@@ -14,8 +14,20 @@
 use std::path::Path;
 use std::time::Duration;
 
+/// Whether a `.git` file or directory exists on `root` or an ancestor.
+///
+/// Git can answer "not a git repository" when that marker is present but
+/// unreadable (for example a corrupt `HEAD`), which is not the same as
+/// having no repository at all (#22108).
+#[doc(hidden)]
+pub fn enclosing_git_marker_present(root: &Path) -> bool {
+    root.ancestors()
+        .any(|ancestor| ancestor.join(".git").exists())
+}
+
 /// `true` only when Git ran in `root` and reported no repository there.
-pub(crate) fn root_is_outside_git(root: &Path, git_timeout: Option<Duration>) -> bool {
+#[doc(hidden)]
+pub fn root_is_outside_git(root: &Path, git_timeout: Option<Duration>) -> bool {
     if super::missing_gitdir_target_message(root).is_some() {
         return false;
     }
@@ -25,6 +37,7 @@ pub(crate) fn root_is_outside_git(root: &Path, git_timeout: Option<Duration>) ->
         return false;
     };
     answer_means_outside_git(output.status.code(), &output.stderr)
+        && !enclosing_git_marker_present(root)
 }
 
 /// Git exits 128 with `fatal: not a git repository (or any ...` when its

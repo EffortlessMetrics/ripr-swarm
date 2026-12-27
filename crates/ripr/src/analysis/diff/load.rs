@@ -5,8 +5,12 @@ use crate::core_error::CoreError;
 use crate::domain::LanguageId;
 
 mod base_advice;
+mod editor_next_step;
+#[doc(hidden)]
+pub use editor_next_step::{editor_next_step_for_unresolved_base, editor_next_step_outside_git};
 mod outside_git;
-pub(crate) use outside_git::root_is_outside_git;
+#[doc(hidden)]
+pub use outside_git::{enclosing_git_marker_present, root_is_outside_git};
 mod binary_rendering;
 #[cfg(test)]
 mod contract_tests;
@@ -1469,6 +1473,18 @@ fn unreadable_repository_message(root: &Path, output: &std::process::Output) -> 
     )
 }
 
+/// When `.git` is present but Git treats the tree as having no repository.
+fn present_git_marker_unreadable_message(root: &Path, output: &std::process::Output) -> String {
+    let reason = git_reason_line(&output.stderr)
+        .unwrap_or_else(|| "Git could not read the repository".to_string());
+    format!(
+        "A `.git` repository marker is present but Git cannot read the repository at `{}` \
+         (the analysis did not run): {reason}. Inspect `.git` (for example `HEAD`, \
+         configuration, and ref storage), restore the repository metadata, then re-run.",
+        crate::terminal_text::terminal_safe(root.display().to_string())
+    )
+}
+
 fn unreadable_repository_message_with_ref_repair(
     root: &Path,
     output: &std::process::Output,
@@ -1557,6 +1573,11 @@ fn probe_git_root(root: &Path, git_timeout: Option<Duration>) -> GitRootProbe {
             }
             if !inside && let Some(message) = unreadable_repository_message(root, &output) {
                 return GitRootProbe::Unreadable(message);
+            }
+            if !inside && enclosing_git_marker_present(root) {
+                return GitRootProbe::Unreadable(present_git_marker_unreadable_message(
+                    root, &output,
+                ));
             }
             classify_git_root_probe(Ok(inside))
         }
