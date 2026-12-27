@@ -1396,24 +1396,24 @@ and `typescript/assert_strict_equality.rs`.
   Pinned by
   `crates/ripr/tests/typescript_unseen_write.rs`.
 - A changed argument of a callback (#21920, #21921): the changed side-effect
-  line is one call of a parameter, `p(...)`, `p?.(...)` or `p.m(...)`, and only
-  its arguments change. An exact check of the test is withheld in two cases.
-  First, every owner call of the test gives each changed argument the same
-  value on both versions, as `f(0, cb)` does for `n * 2` and `n * 3`, and the
-  change does nothing else to the function but add lines. Second,
-  the check reads nothing that can hold the argument:
-  `cb.mock.calls[0][1]` when the first argument changed, a captured second
-  argument, a call count, or an expression that has nothing to do with the
-  callback. The value is followed into a mock or into the parameter of a
-  function the test wrote, and on into the names it is stored under. The
-  reading stays as it was when the test uses a name that is not accounted for,
-  when the old file does not have exactly one function of that name and kind,
-  when the function returns or uses the parameter in another way, when the
-  callback writes into an object it was handed or has a default that is not a
-  literal, when another callback of the test reads what this one stored, or when another method of a
-  handed object could read what this one kept. Two calls that both reach
-  `cb.mock.calls[0][0]`, and a value taken from `calls` by destructuring, are
-  known limits and keep their credit.
+  line is one call of a parameter, `p(...)`, `p?.(...)` or `p.m(...)`, and
+  only its arguments change. An exact check of the test is withheld in two
+  cases. First, every owner call of the test gives each changed argument the
+  same value on both versions, as `f(0, cb)` does for `n * 2` and `n * 3`, and
+  the change does nothing else to the function but add lines. Second, the
+  check reads nothing that can hold the argument: `cb.mock.calls[0][1]` when
+  the first argument changed, a captured second argument, a call count, or an
+  expression that has nothing to do with the callback. The value is followed
+  into a mock or into the parameter of a function the test wrote, and on into
+  the names it is stored under. The reading stays as it was when the test uses
+  a name that is not accounted for, when the old file does not have exactly
+  one function of that name and kind, when the function returns or uses the
+  parameter in another way, when the callback writes into an object it was
+  handed or has a destructured parameter or a default that is not a literal,
+  when another callback of the test reads what this one stored, or when
+  another method of a handed object could read what this one kept. Two calls
+  that both reach `cb.mock.calls[0][0]`, and a value taken from `calls` by
+  destructuring, are known limits and keep their credit.
   Pinned by
   `crates/ripr/tests/typescript_callback_argument.rs`.
 - AVA `t.snapshot(value)` or `t.snapshot(value, message)`, in a test

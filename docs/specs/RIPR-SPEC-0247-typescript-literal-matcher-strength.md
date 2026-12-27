@@ -131,9 +131,9 @@ is credited only when the test is shown to tell the two calls apart:
 - the old owner did nothing with that parameter, or the owner is new: the old
   file does not name it, no function of the old file is gone (it could have
   been renamed), no removed line of the diff names it and no other file has a
-  function of that name (it could have moved or been copied from another
-  file). A file the diff deletes is not read, so a function moved out of one
-  counts as new.
+  function of that name, in a class of the same name for a method (it could
+  have moved or been copied from another file). A file the diff deletes is not
+  read, so a function moved out of one counts as new.
 
 The old owner is read from the old file, not from the removed lines: git keeps
 a line that both versions have, so the old lines of a function can stand in
