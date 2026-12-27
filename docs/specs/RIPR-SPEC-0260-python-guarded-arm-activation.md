@@ -96,11 +96,16 @@ bind:
   call, whatever its assertion, is excluded or raises first: a helper, an alias, a
   fixture or `map(clamp, ...)` in the test file keeps the existing verdict, and
   so does a test in another file that imports the owner's module or one whose
-  imports lead to it. A test of another function of the module is accepted when
-  nothing that function names leads back to the owner. So
-  do a decorated owner (other than `staticmethod` and `classmethod`), a
-  `raises` block nested in the test's own `try` or `with`, a bare `raises`, and
-  a call that raises for any other reason (`int("a")` above the line).
+  module-level imports lead to it. A path in another file that no such import
+  shows (an import inside a function, a fixture of another `conftest.py`, an
+  inherited test method, `pytest.importorskip`) is not seen: the finding then
+  reads as it does without the raising call, as every reading of this rule does
+  (#22016).
+  A test of another function of the module is accepted when nothing that
+  function names leads back to the owner. A decorated owner (other than
+  `staticmethod` and `classmethod`), a `raises` block nested in the test's own
+  `try` or `with`, a bare `raises`, and a call that raises for any other reason
+  (`int("a")` above the line) keep the existing verdict.
 - Else arm (#9184): a changed line inside the `else:` of an `if`/`elif`
   chain runs only for inputs that fail every chain condition. When every
   strong related call provably satisfies at least one condition of that chain

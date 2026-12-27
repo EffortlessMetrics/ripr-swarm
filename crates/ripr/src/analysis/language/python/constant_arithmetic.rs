@@ -50,7 +50,7 @@ use crate::domain::OwnerKind;
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 use rustpython_parser::text_size::{TextRange, TextSize};
 use rustpython_parser::{Mode, Tok, lexer::lex, parse};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// The largest non-negative integer the discriminator search tries.
 const EXAMPLE_SEARCH_LIMIT: i128 = 10_000;
@@ -509,7 +509,12 @@ fn paths_enumerated(
                     callable_raises: if every_test_is_read {
                         test.assertions
                             .iter()
-                            .filter(|assertion| assertion.callable_call.is_some())
+                            .filter(|assertion| {
+                                assertion
+                                    .callable_call
+                                    .as_deref()
+                                    .is_some_and(|call| names_word(call, &owner.name))
+                            })
                             .count()
                     } else {
                         0
@@ -930,7 +935,8 @@ fn import_bound_names(tokens: &[Tok]) -> Vec<&str> {
 
 /// The top-level functions of a module that cannot lead back to `owner`: no
 /// statement they name, directly or through others, names it. A statement that
-/// uses `global` or looks names up at run time may reach anything.
+/// uses `global` or looks names up at run time may reach anything, and a string
+/// that spells a name counts as the name (`__globals__["months"]`).
 fn functions_apart_from(source: &str, owner: &str) -> Vec<String> {
     const BY_NAME: [&str; 7] = [
         "eval", "exec", "getattr", "globals", "locals", "setattr", "vars",
@@ -940,18 +946,21 @@ fn functions_apart_from(source: &str, owner: &str) -> Vec<String> {
     };
     // The names each top-level statement spells, with its decorators.
     let mut spelled: Vec<HashSet<String>> = vec![HashSet::new(); module.body.len()];
-    let mut reaching = HashSet::from([owner.to_string()]);
+    // Tokens and statements both come in source order.
+    let mut at = 0;
     for result in lex(source, Mode::Module) {
         let Ok((tok, range)) = result else {
             return Vec::new();
         };
-        let Some(names) = module
+        while module
             .body
-            .iter()
-            .position(|stmt| range.start() < stmt.range().end())
-            .and_then(|at| spelled.get_mut(at))
-        else {
-            continue;
+            .get(at)
+            .is_some_and(|stmt| stmt.range().end() <= range.start())
+        {
+            at += 1;
+        }
+        let Some(names) = spelled.get_mut(at) else {
+            break;
         };
         match tok {
             Tok::Name { name } => {
@@ -971,7 +980,16 @@ fn functions_apart_from(source: &str, owner: &str) -> Vec<String> {
                         .map(str::to_string),
                 );
             }
+            Tok::String { value, .. } => {
+                names.insert(value);
+            }
             _ => {}
+        }
+    }
+    let mut spelled_by: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (at, names) in spelled.iter().enumerate() {
+        for name in names {
+            spelled_by.entry(name).or_default().push(at);
         }
     }
     let bound = |at: usize| -> Vec<String> {
@@ -986,16 +1004,18 @@ fn functions_apart_from(source: &str, owner: &str) -> Vec<String> {
         }
     };
     let mut settled = vec![false; spelled.len()];
-    loop {
-        let found: Vec<usize> = (0..spelled.len())
-            .filter(|at| !settled[*at] && !spelled[*at].is_disjoint(&reaching))
-            .collect();
-        if found.is_empty() {
-            break;
-        }
-        for at in found {
-            settled[at] = true;
-            reaching.extend(bound(at));
+    let mut reaching = HashSet::from([owner.to_string()]);
+    let mut queue = vec![owner.to_string()];
+    while let Some(name) = queue.pop() {
+        for at in spelled_by.get(name.as_str()).into_iter().flatten() {
+            if std::mem::replace(&mut settled[*at], true) {
+                continue;
+            }
+            for name in bound(*at) {
+                if reaching.insert(name.clone()) {
+                    queue.push(name);
+                }
+            }
         }
     }
     module
@@ -1009,9 +1029,15 @@ fn functions_apart_from(source: &str, owner: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether `text` spells `word` as a whole identifier.
+fn names_word(text: &str, word: &str) -> bool {
+    text.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .any(|part| part == word)
+}
+
 /// What a test may do besides calling the owner, for [`owner_calls_all_read`].
 struct AlsoInert<'a> {
-    /// How many callable-form `raises` assertions the reader recorded.
+    /// How many callable-form `raises` calls of the owner the reader recorded.
     callable_raises: usize,
     /// Imported functions that cannot reach the owner.
     functions: Vec<&'a str>,
