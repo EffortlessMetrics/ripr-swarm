@@ -83,7 +83,6 @@ pub(in crate::analysis) use shared_macro_scan::SharedMacroScans;
 pub(in crate::analysis::classify) use value_collapse::changed_part_may_collapse;
 
 use super::super::rust_index::{FunctionSummary, OracleFact, RustIndex, TestSummary};
-use super::ChangedLineCounts;
 use super::call_identity::{CallTarget, ConstantTable, OwnerCallIdentity};
 use super::related_tests::normalize_path;
 use super::reveal::{
@@ -93,6 +92,7 @@ use super::reveal::{
     use_statement_first_segment,
 };
 use super::tolerance_macro::ToleranceReading;
+use super::{ChangedLineCounts, ChangedRustFiles};
 use crate::analysis::extract::{
     err_return_guard_twin, fact_body_defines_callee_fn, fact_body_let_shadow_line,
     mask_comments_and_strings, outer_assertion_condition, test_body_defines_callee_fn,
@@ -7658,11 +7658,15 @@ impl OwnerReturnPin {
         sole_change: Option<&str>,
         owner: &FunctionSummary,
         probe_line: usize,
+        index: &RustIndex,
+        changed_files: Option<&ChangedRustFiles>,
     ) -> Option<Self> {
         // #21380: the two versions run in full, so the diff must change the
-        // owner on this line alone.
-        if let ReturnPathGate::EnteredExit(change) = &self.path {
-            return change.is_the_sole_change(sole_change).then_some(self);
+        // owner on this line alone and leave the names it uses their meaning.
+        if let ReturnPathGate::EnteredExit(change) = &mut self.path {
+            return change
+                .holds_before(sole_change, owner, index, changed_files)
+                .then_some(self);
         }
         let ReturnPathGate::ClosedGuardReturn { change, old_line } = &mut self.path else {
             return Some(self);

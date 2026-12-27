@@ -96,6 +96,12 @@ impl ChangedRustFiles {
         }
     }
 
+    /// The changed files that lose a line. In any other file the old text is a
+    /// part of the new one.
+    pub(in crate::analysis) fn losing_lines(&self) -> &[ChangedFile] {
+        &self.losing_lines
+    }
+
     /// The old text of the files, other than the owner's, that may have given a
     /// type another trait. `None` when a file on disk is not the one in the diff.
     fn old_sources(&self, index: &RustIndex, owner: &FunctionSummary) -> Option<Vec<String>> {

@@ -15,6 +15,7 @@
 //! gives no answer, and no answer credits nothing.
 
 use super::super::owner_value_sink::parse_expression;
+use crate::analysis::classify::ChangedRustFiles;
 use crate::analysis::facts::{FunctionSummary, RustIndex};
 use crate::analysis::syntax::parse_clean_source_file;
 use crate::domain::{Probe, ProbeFamily};
@@ -136,10 +137,27 @@ impl EnteredExit {
         .then_some(change)
     }
 
-    /// Whether `sole_change`, the old text of the owner's one changed line, is
-    /// the old line this reader ran.
-    pub(super) fn is_the_sole_change(&self, sole_change: Option<&str>) -> bool {
-        sole_change.is_some_and(|old| old.trim() == self.old_line.trim())
+    /// Settles the old version against the diff: `sole_change`, the old text of
+    /// the owner's one changed line, is the old line this reader ran, and the
+    /// names it uses had their standard meaning before the diff too. `changed`
+    /// is `None` when the diff has parts ripr does not read.
+    pub(super) fn holds_before(
+        &mut self,
+        sole_change: Option<&str>,
+        owner: &FunctionSummary,
+        index: &RustIndex,
+        changed: Option<&ChangedRustFiles>,
+    ) -> bool {
+        if sole_change.is_none_or(|old| old.trim() != self.old_line.trim()) {
+            return false;
+        }
+        let Some(standard) =
+            changed.and_then(|changed| standard_names::old_side(owner, index, changed))
+        else {
+            return false;
+        };
+        self.before.standard_conversions &= standard;
+        true
     }
 
     fn read(definition: &str, changed_line: usize, old_line: &str) -> Option<Self> {

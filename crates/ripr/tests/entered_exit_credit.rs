@@ -307,6 +307,16 @@ fn classes(
     rows: &[Row<'_>],
     beside: &str,
 ) -> Result<BTreeMap<String, Vec<ExposureClass>>, String> {
+    classes_removing(name, rows, beside, None)
+}
+
+/// [`classes`] of a diff that also removes a line from the top of a file.
+fn classes_removing(
+    name: &str,
+    rows: &[Row<'_>],
+    beside: &str,
+    removed: Option<(&str, &str)>,
+) -> Result<BTreeMap<String, Vec<ExposureClass>>, String> {
     let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join("entered_exit_credit")
         .join(name);
@@ -319,6 +329,11 @@ fn classes(
     for row in rows {
         let (old, new, line) = versions(row.source)?;
         let at = line + 1;
+        let first = removed.filter(|(file, _)| *file == row.name);
+        let hunk = first.map_or_else(String::new, |(_, gone)| {
+            format!("@@ -1,1 +0,0 @@\n-{gone}\n")
+        });
+        let old_at = at + usize::from(first.is_some());
         let text = |version: &str| {
             version
                 .lines()
@@ -327,7 +342,7 @@ fn classes(
                 .ok_or("no changed line")
         };
         diff.push_str(&format!(
-            "diff --git a/src/{file}.rs b/src/{file}.rs\n--- a/src/{file}.rs\n+++ b/src/{file}.rs\n@@ -{at},1 +{at},1 @@\n-{}\n+{}\n",
+            "diff --git a/src/{file}.rs b/src/{file}.rs\n--- a/src/{file}.rs\n+++ b/src/{file}.rs\n{hunk}@@ -{old_at},1 +{at},1 @@\n-{}\n+{}\n",
             text(&old)?,
             text(&new)?,
             file = row.name,
@@ -340,6 +355,11 @@ fn classes(
                 "use subject::{}::own;\n\n#[test]\nfn pins() {{\n    {}\n}}\n",
                 row.name, row.assertion
             ),
+        ));
+    }
+    if let Some((_, gone)) = removed.filter(|(file, _)| *file == "lib") {
+        diff.push_str(&format!(
+            "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,1 +0,0 @@\n-{gone}\n"
         ));
     }
     files.push(("src/lib.rs".to_string(), library));
@@ -626,6 +646,83 @@ fn a_rebound_format_macro_leaves_the_exit_unread() -> Result<(), String> {
     for (name, beside, credited) in [("std_format", "", true), ("own_format", rebound, false)] {
         let classes = classes(name, &rows, beside)?;
         for row in ["guarded", "removed"] {
+            let found = classes.get(row).ok_or("no finding")?;
+            assert_eq!(
+                found.contains(&ExposureClass::Exposed),
+                credited,
+                "{name} {row}: {found:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The old version ran where the names had the meaning the old code gave them,
+/// so a definition the diff removes counts as one that is still there.
+#[test]
+fn a_name_the_diff_gives_back_its_meaning_leaves_the_exit_unread() -> Result<(), String> {
+    // The removed line stands apart from the owner.
+    let guarded = format!("//! Subject.\n\n{GUARDED}");
+    let converted = "//! Subject.
+
+pub fn own(x: i64, s: &str) -> String {
+    if s == \"off\" {
+        return [[x|(x + 1)]].to_string();
+    }
+    String::new()
+}
+";
+    let rows = [
+        row(
+            "guarded",
+            &guarded,
+            "assert_eq!(own(101, \"ab\"), \"ab-101\");",
+            true,
+        ),
+        row(
+            "converted",
+            converted,
+            "assert_eq!(own(7, \"off\"), \"7\");",
+            true,
+        ),
+    ];
+    for (name, file, gone, read, conversion) in [
+        ("module", "lib", "mod gone;", true, true),
+        ("std_import", "guarded", "use std::fmt::Debug;", true, true),
+        (
+            "call",
+            "lib",
+            "fn gone() -> String { format!(\"{}\", 1.to_string()) }",
+            true,
+            true,
+        ),
+        (
+            "macro",
+            "lib",
+            "macro_rules! format { ($($t:tt)*) => { String::new() } }",
+            false,
+            false,
+        ),
+        (
+            "macro_import",
+            "guarded",
+            "use other::format;",
+            false,
+            false,
+        ),
+        ("string", "guarded", "pub struct String;", false, true),
+        (
+            "method",
+            "lib",
+            "pub trait Shown { fn to_string(self) -> String; }",
+            false,
+            false,
+        ),
+        // A `&str` has no rival conversion, a number may.
+        ("import", "converted", "use other::Shown;", true, false),
+    ] {
+        let classes = classes_removing(&format!("gone_{name}"), &rows, "", Some((file, gone)))?;
+        for (row, credited) in [("guarded", read), ("converted", conversion)] {
             let found = classes.get(row).ok_or("no finding")?;
             assert_eq!(
                 found.contains(&ExposureClass::Exposed),

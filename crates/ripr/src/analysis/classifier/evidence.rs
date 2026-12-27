@@ -1676,6 +1676,11 @@ impl ClassifiedProbeEvidence {
                     context.owner_sole_change.as_deref(),
                     owner,
                     context.probe.location.line,
+                    context.index,
+                    // The line counts are there only for a diff read in full.
+                    context
+                        .changed_files
+                        .filter(|_| context.changed_line_counts.is_some()),
                 )
             })
             // #19190: a whole-value field pin's old reading takes the owner's

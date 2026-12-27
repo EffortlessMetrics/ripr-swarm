@@ -10,14 +10,21 @@
 
 use super::super::{
     mask_comments_and_strings, source_binds_type_name, source_declares_module_named,
-    source_keeps_integer_names,
+    source_keeps_integer_names, whole_word_offsets,
 };
+use crate::analysis::classify::ChangedRustFiles;
+use crate::analysis::diff::reconstruct_old_source;
 use crate::analysis::facts::{FunctionSummary, RustIndex, SourceRoleProvenanceEdgeKind};
+use crate::analysis::syntax::parse_clean_source_file;
 use ra_ap_syntax::{
     AstNode, SyntaxKind, SyntaxNode,
     ast::{self, HasAttrs},
 };
+use std::borrow::Cow;
 use std::path::Path;
+
+/// A file's text and its syntax, on the side of the diff being read.
+type SideText<'a> = (Cow<'a, str>, SyntaxNode);
 
 /// The conversions a trait of the workspace can answer before the standard one.
 const CONVERSIONS: [&str; 2] = ["to_string", "to_owned"];
@@ -25,20 +32,31 @@ const CONVERSIONS: [&str; 2] = ["to_string", "to_owned"];
 pub(super) fn keep_their_meaning(owner: &FunctionSummary, index: &RustIndex) -> bool {
     let memos = &index.call_identity_memos;
     let key = format!("entered_exit_names:{}", owner.file.display());
-    memos.memo_flag(key, || file_keeps_names(&owner.file, index))
-        && !index
-            .functions()
-            .iter()
-            .any(|function| CONVERSIONS.contains(&function.name.trim_start_matches("r#")))
+    memos.memo_flag(key, || {
+        file_keeps_names(&owner.file, index, &|file| new_text(file, index))
+    }) && !index
+        .functions()
+        .iter()
+        .any(|function| CONVERSIONS.contains(&function.name.trim_start_matches("r#")))
         && !memos.memo_flag("entered_exit_macro_conversions".to_string(), || {
-            index
-                .files()
-                .iter()
-                .any(|(path, facts)| macro_declares_conversion(path, &facts.source, index))
+            index.files().iter().any(|(path, facts)| {
+                macro_declares_conversion(&facts.source, || Some(new_text(path, index)?.1))
+            })
         })
 }
 
-fn file_keeps_names(file: &Path, index: &RustIndex) -> bool {
+fn new_text<'a>(file: &Path, index: &'a RustIndex) -> Option<SideText<'a>> {
+    let facts = index.files().get(file)?;
+    let snapshot = index.source_syntax.get(index, file)?;
+    let source: &'a str = &facts.data().source;
+    Some((Cow::Borrowed(source), snapshot.tree()?.syntax().clone()))
+}
+
+fn file_keeps_names<'a>(
+    file: &Path,
+    index: &RustIndex,
+    text: &dyn Fn(&Path) -> Option<SideText<'a>>,
+) -> bool {
     let files = index.files();
     let Some(facts) = files.get(file) else {
         return false;
@@ -56,28 +74,20 @@ fn file_keeps_names(file: &Path, index: &RustIndex) -> bool {
     let mut parents = chain.edges.iter().rev().map(|edge| edge.parent.as_path());
     let mut current = file;
     loop {
-        let Some(facts) = files.get(current) else {
+        let Some((source, tree)) = text(current) else {
             return false;
         };
-        let source = &facts.source;
-        let Some(tree) = index
-            .source_syntax
-            .get(index, current)
-            .and_then(|snapshot| snapshot.tree())
-        else {
-            return false;
-        };
+        let source = source.as_ref();
         if !source_keeps_integer_names(source)
             || source_declares_module_named(source, "String")
             || ["bool", "str", "String"]
                 .iter()
                 .any(|name| source_binds_type_name(source, name))
-            || item_macro_calls(tree.syntax()).any(|call| !in_test_module(&call))
+            || item_macro_calls(&tree).any(|call| !in_test_module(&call))
         {
             return false;
         }
         let root_glob = tree
-            .syntax()
             .children()
             .filter_map(ast::Use::cast)
             .any(|item| item.syntax().text().contains_char('*'));
@@ -91,17 +101,89 @@ fn file_keeps_names(file: &Path, index: &RustIndex) -> bool {
     }
 }
 
+/// What the names mean on the diff's old side, where the old version of the
+/// owner runs: `None` when one of them may have had another meaning there, else
+/// whether only the standard library was imported.
+///
+/// A definition the diff removes is in no file the index reads. An import of a
+/// macro named `format` is a line that spells the name without its `!`.
+pub(super) fn old_side(
+    owner: &FunctionSummary,
+    index: &RustIndex,
+    changed: &ChangedRustFiles,
+) -> Option<bool> {
+    let memos = &index.call_identity_memos;
+    let changed = changed.losing_lines();
+    let old_text = |file: &Path| -> Option<SideText<'_>> {
+        let Some(changed) = changed.iter().find(|changed| changed.path == file) else {
+            return new_text(file, index);
+        };
+        let source = reconstruct_old_source(&index.files().get(file)?.source, changed)?;
+        let tree = parse_clean_source_file(&source)?.tree().syntax().clone();
+        Some((Cow::Owned(source), tree))
+    };
+    let redefined = || {
+        changed
+            .iter()
+            .filter(|file| file.path.extension().is_some_and(|kind| kind == "rs"))
+            .any(|file| {
+                let removes = |test: fn(&str) -> bool| {
+                    let mut lines = file.removed_lines.iter();
+                    lines.any(|line| test(&line.text))
+                };
+                removes(may_bind_format)
+                    || removes(|line| CONVERSIONS.iter().any(|name| line.contains(name)))
+                        && old_text(&file.path).is_none_or(|(source, tree)| {
+                            macro_declares_conversion(&source, || Some(tree))
+                        })
+            })
+    };
+    let file = &owner.file;
+    let key = |question: &str| format!("entered_exit_old_{question}:{}", file.display());
+    (!memos.memo_flag("entered_exit_old_definitions".to_string(), redefined)
+        && memos.memo_flag(key("names"), || file_keeps_names(file, index, &old_text)))
+    .then(|| {
+        memos.memo_flag(key("imports"), || {
+            file_imports_are_standard(file, index, &old_text)
+        })
+    })
+}
+
+/// Whether a line may define or import a macro named `format`.
+fn may_bind_format(line: &str) -> bool {
+    let binders = [
+        "macro_use",
+        "macro_rules",
+        "extern crate",
+        "no_implicit_prelude",
+    ];
+    if binders.iter().any(|binder| line.contains(binder)) {
+        return true;
+    }
+    if !line.contains("format") {
+        return false;
+    }
+    let masked = mask_comments_and_strings(line);
+    whole_word_offsets(&masked, "format")
+        .into_iter()
+        .any(|at| !masked[at + "format".len()..].trim_start().starts_with('!'))
+}
+
 /// Whether the owner's file, and each file a root `use super::*` opens, imports
 /// from the standard library alone. A trait from anywhere else may bring its
 /// own `to_string`, and a dependency's source is not read.
 pub(super) fn only_standard_imports(owner: &FunctionSummary, index: &RustIndex) -> bool {
     let key = format!("entered_exit_imports:{}", owner.file.display());
-    index
-        .call_identity_memos
-        .memo_flag(key, || file_imports_are_standard(&owner.file, index))
+    index.call_identity_memos.memo_flag(key, || {
+        file_imports_are_standard(&owner.file, index, &|file| new_text(file, index))
+    })
 }
 
-fn file_imports_are_standard(file: &Path, index: &RustIndex) -> bool {
+fn file_imports_are_standard<'a>(
+    file: &Path,
+    index: &RustIndex,
+    text: &dyn Fn(&Path) -> Option<SideText<'a>>,
+) -> bool {
     let files = index.files();
     let Some(facts) = files.get(file) else {
         return false;
@@ -110,15 +192,11 @@ fn file_imports_are_standard(file: &Path, index: &RustIndex) -> bool {
     let mut parents = edges.map(|edge| edge.parent.as_path());
     let mut current = file;
     loop {
-        let Some(tree) = index
-            .source_syntax
-            .get(index, current)
-            .and_then(|snapshot| snapshot.tree())
-        else {
+        let Some((_, tree)) = text(current) else {
             return false;
         };
         let mut opens_parent = false;
-        for item in tree.syntax().descendants().filter_map(ast::Use::cast) {
+        for item in tree.descendants().filter_map(ast::Use::cast) {
             if in_test_module(item.syntax()) {
                 continue;
             }
@@ -177,7 +255,7 @@ fn in_test_module(node: &SyntaxNode) -> bool {
 /// Whether a macro of this file may declare one of [`CONVERSIONS`]: a
 /// definition that spells `fn to_string`, or an item-level call handed the
 /// name (`declare!(to_string)`).
-fn macro_declares_conversion(path: &Path, source: &str, index: &RustIndex) -> bool {
+fn macro_declares_conversion(source: &str, tree: impl FnOnce() -> Option<SyntaxNode>) -> bool {
     let in_word = |c: char| c == '_' || c.is_alphanumeric();
     // What stands before each whole-word mention that is no method call and no
     // path. Most files have none.
@@ -207,14 +285,10 @@ fn macro_declares_conversion(path: &Path, source: &str, index: &RustIndex) -> bo
         reversed
             .strip_prefix("nf")
             .is_some_and(|rest| !rest.starts_with(in_word))
-    }) || index
-        .source_syntax
-        .get(index, path)
-        .and_then(|snapshot| snapshot.tree())
-        .is_none_or(|tree| {
-            item_macro_calls(tree.syntax()).any(|call| {
-                let text = mask_comments_and_strings(&call.text().to_string());
-                !before_mentions(&text).is_empty()
-            })
+    }) || tree().is_none_or(|tree| {
+        item_macro_calls(&tree).any(|call| {
+            let text = mask_comments_and_strings(&call.text().to_string());
+            !before_mentions(&text).is_empty()
         })
+    })
 }

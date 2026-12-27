@@ -7181,7 +7181,12 @@ There is no credit when:
 - the call runs `to_string()` or `to_owned()` on anything but a `&str`
   parameter or a string literal, and the owner's file, or a file its root
   `use super::*` opens, imports from anywhere but the standard library, since a
-  dependency's trait may answer first.
+  dependency's trait may answer first;
+- any of these held before the diff, in the old text of the same files. A removed
+  line anywhere that may define or import a macro named `format`, or that holds
+  `macro_rules`, `macro_use` or `extern crate`, counts as such a definition;
+- ripr does not read the whole diff, for example because `--path` leaves a
+  changed file out or the diff deletes one, since a definition may be gone there.
 
 The same two runs answer for a last expression such as `!(x >= 100) && flag`,
 where no other reading shows that the changed line reaches the caller. When
