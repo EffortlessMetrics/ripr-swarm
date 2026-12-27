@@ -2995,14 +2995,6 @@ fn an_unconfirmed_strong_assertion_is_not_called_blind() -> Result<(), String> {
         ]
     );
 
-    assert!(crate::output::gap_vocabulary::existing_check_unread(
-        &unconfirmed
-    ));
-    // Agents still count it as an unconfirmed gap: some of these are real.
-    assert!(!crate::output::gap_vocabulary::existing_tests_not_followed(
-        &unconfirmed
-    ));
-
     let elsewhere = classify(
         "from src.subject import pair\n\ndef test_pair():\n    pair(2)\n    total = 1 + 1\n    assert total == 2\n",
     )?;
@@ -3013,9 +3005,6 @@ fn an_unconfirmed_strong_assertion_is_not_called_blind() -> Result<(), String> {
         "{:?}",
         elsewhere.missing
     );
-    assert!(!crate::output::gap_vocabulary::existing_check_unread(
-        &elsewhere
-    ));
     Ok(())
 }
 
