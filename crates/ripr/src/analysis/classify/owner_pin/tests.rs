@@ -101,6 +101,7 @@ mod standard_pin_pass_through;
 mod standard_wrapper_disclosure;
 mod tokio_select_pass_through;
 mod tuple_projection;
+mod withheld_stored_scans;
 #[test]
 fn module_shadow_snapshot_shares_facts_and_complete_answers() -> Result<(), String> {
     let source = "mod production {\nstruct Widget;\nimpl Widget { fn read() {} }\n#[test] fn subject() {}\nmod nested { struct Widget; trait Render {}\n#[test] fn subject() {}\n}\n}\nmod peer { struct Widget;\n#[test] fn subject() {}\n}\n";

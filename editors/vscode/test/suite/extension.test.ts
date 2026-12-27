@@ -1304,6 +1304,33 @@ suite('Extension Smoke', () => {
     }
   });
 
+  test('copyContext copies TypeScript repair instructions without LSP fallback', async () => {
+    const relativePath = 'src/typescript-repair-instructions.ts';
+    const uri = workspaceFileUri(relativePath);
+    const context = createControllerTestContext({});
+    try {
+      await writeWorkspaceFile(relativePath, 'export const repairTarget = 1;\n');
+      const document = await vscode.workspace.openTextDocument(uri);
+      await vscode.window.showTextDocument(document);
+      await context.controller.start();
+      await context.controller.copyContext({
+        label: 'typescript_repair_packet',
+        finding_id: 'probe:src_price.ts:typescript_preview:580eed06',
+        packet: '# ripr TypeScript repair instructions (preview, advisory)\nVerify: npx vitest run'
+      });
+
+      // The finding id must not send this down the context-packet route.
+      assert.deepStrictEqual(context.client.requests, []);
+      assert.deepStrictEqual(context.clipboardWrites, [
+        '# ripr TypeScript repair instructions (preview, advisory)\nVerify: npx vitest run'
+      ]);
+    } finally {
+      await context.dispose();
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+      await removeWorkspacePath(relativePath);
+    }
+  });
+
   test('copyContext never copies an empty static-limit note and says so', async () => {
     // copyContext refuses with a repair-actions message unless an active
     // workspace file exists, so open one like the neighbouring copy tests do.
@@ -2587,6 +2614,47 @@ suite('Extension Smoke', () => {
         message: 'ripr analysis refresh completed in 1 ms: generation=9, diagnostics=0, files=0, findings=0, seam_diagnostics=0, enabled_languages=1, enabled_language_names=rust, published_files=0, cleared_files=0'
       });
       assert.ok(context.status.text.includes('ripr: failed'));
+    } finally {
+      await context.dispose();
+    }
+  });
+
+  test('a failed first analysis claims no retained evidence and shows the server next step (#21109)', async () => {
+    const context = createControllerTestContext({});
+    try {
+      await context.controller.start();
+      const failed = (failure: Record<string, unknown>) => {
+        context.client.emitNotification('ripr/analysisStatus', {
+          schema_version: '0.1',
+          tool: 'ripr',
+          kind: 'analysis_status',
+          state: 'failed',
+          attempt_id: '1',
+          snapshot_id: null,
+          run_status: 'no_snapshot',
+          failure,
+          retry_command: 'ripr.refresh'
+        });
+        return String(context.status.tooltip);
+      };
+
+      const base = failed({
+        kind: 'base_unresolvable',
+        message: 'could not resolve a default base',
+        next_step: 'Commit once: this repository has no commits yet, so there is nothing to compare with.'
+      });
+      assert.ok(base.includes('no analysis of this workspace has completed yet'), base);
+      assert.ok(!base.includes('retained'), base);
+      assert.ok(base.includes('Commit once: this repository has no commits yet, so there is nothing to compare with. Then run ripr: Refresh Full Analysis.'), base);
+      assert.ok(!base.includes('Set ripr.baseRef'), base);
+
+      // Without a server step the client names no branch, which may not exist here.
+      const unnamed = failed({ kind: 'base_unresolvable', message: 'x', next_step: null });
+      assert.ok(unnamed.includes('Set ripr.baseRef to a ref this repository has'), unnamed);
+      assert.ok(!unnamed.includes('for example main'), unnamed);
+
+      const plain = failed({ kind: 'analysis_error', message: 'x', next_step: null });
+      assert.ok(plain.includes('Run ripr: Refresh Full Analysis to retry'), plain);
     } finally {
       await context.dispose();
     }
