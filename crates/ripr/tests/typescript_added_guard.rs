@@ -279,7 +279,7 @@ a prefix shadowed in a block
 
 an earlier guard returns first
  export function f(s: string, p: string) {
-   if (s.length > 2) return s;
+   if (s.includes(":")) return s;
 +  if (s.startsWith("data:")) return s;
    return p + s;
  }

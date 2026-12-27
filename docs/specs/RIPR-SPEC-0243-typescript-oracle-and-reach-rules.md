@@ -3317,8 +3317,9 @@ or `toStrictEqual`, not negated) on the whole result of an owner call:
 - no other exit of the changed function can give it either, so the assertion
   would not hold with the guard deleted;
 - the assertion runs whenever its test runs: not under a condition, after a
-  possible early return, or inside a `try`, and a `test.each` table read from a
-  variable must be one whose rows ripr reads.
+  possible early return, in a test whose code names `skip`, or inside a `try`,
+  and a `test.each` table read from a variable must be one whose rows ripr
+  reads.
 
 An error thrown by a function the owner calls is not read. A test that meets one
 fails on the changed code, so it does not hide a gap.

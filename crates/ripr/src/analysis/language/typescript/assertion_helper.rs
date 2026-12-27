@@ -156,7 +156,7 @@ fn replacement(
     let code = code_bytes(body)?;
     // The renamed assertion runs at the call site, so a free name (a module
     // constant) must not be bound a second time where a local could shadow it.
-    if free_identifiers(body, &helper.params)
+    if free_identifiers(body, &code, &helper.params)
         .iter()
         .any(|name| bindings.0.get(name).is_some_and(|times| *times > 1))
     {
@@ -204,8 +204,10 @@ fn replacement(
 }
 
 /// Identifiers in `body` that are neither parameters, member names, nor the
-/// call's own callee chain root.
-fn free_identifiers(body: &str, params: &[String]) -> Vec<String> {
+/// call's own callee chain root. `code` marks the bytes outside text.
+fn free_identifiers(body: &str, code: &[bool], params: &[String]) -> Vec<String> {
+    // A word of a string names nothing, unless a template can read it.
+    let interpolates = body.contains("${");
     let mut names = Vec::new();
     let mut word = String::new();
     let flush = |word: &mut String, end: usize, names: &mut Vec<String>| {
@@ -213,9 +215,11 @@ fn free_identifiers(body: &str, params: &[String]) -> Vec<String> {
             return;
         }
         let start = end - word.len();
-        let member = body[..start].trim_end().ends_with('.');
+        let before = body[..start].trim_end();
+        let member = before.ends_with('.') && !before.ends_with("...");
+        let text = !interpolates && code.get(start) == Some(&false);
         let numeric = word.starts_with(|c: char| c.is_ascii_digit());
-        if !member && !numeric && !params.contains(word) && !names.contains(word) {
+        if !member && !numeric && !text && !params.contains(word) && !names.contains(word) {
             names.push(word.clone());
         }
         word.clear();

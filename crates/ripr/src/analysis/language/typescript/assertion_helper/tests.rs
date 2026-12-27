@@ -95,6 +95,21 @@ fn free_name_declared_again_in_the_test_is_refused() {
 }
 
 #[test]
+fn a_word_of_a_string_is_not_a_free_name() {
+    let others =
+        "[1].map((big) => big);\n[1].map((big) => big);\ntest('t', () => {\n  check(s);\n});\n";
+    let helper = |want: &str| {
+        expand(&format!(
+            "function check(r) {{\n  assert.equal(r, {want});\n}}\n{others}"
+        ))
+    };
+    assert!(helper("'big'").is_some());
+    assert_eq!(helper("big"), None);
+    assert_eq!(helper("[...big]"), None);
+    assert_eq!(helper("`${big}`"), None);
+}
+
+#[test]
 fn a_destructured_or_imported_free_name_bound_again_is_refused() {
     for binding in [
         "const [want] = ['x'];",
