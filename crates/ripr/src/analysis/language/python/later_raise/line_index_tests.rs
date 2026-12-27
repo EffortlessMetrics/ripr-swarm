@@ -15,7 +15,11 @@ fn reference_line_of(source: &str, offset: usize) -> usize {
 }
 
 fn reference_stmt_end_line(source: &str, stmt: &Stmt) -> usize {
-    reference_line_of(source, stmt.end().to_usize().saturating_sub(1))
+    let offset = stmt.end().to_usize().saturating_sub(1);
+    if offset < source.len() && !source.is_char_boundary(offset) {
+        return 1;
+    }
+    reference_line_of(source, offset)
 }
 
 #[test]
@@ -52,6 +56,12 @@ fn indexed_line_lookup_matches_the_prior_newline_scan() {
             );
         }
     }
+}
+
+#[test]
+fn a_multibyte_statement_tail_keeps_the_conservative_no_opinion_scan() {
+    let source = "def mask(n):\n    café = n - 1\n    return 1 << café\n";
+    assert!(!no_raise_can_follow(source, 2));
 }
 
 #[test]

@@ -179,7 +179,13 @@ fn stmt_start_line(source: &SourceText<'_>, stmt: &Stmt) -> usize {
 }
 
 fn stmt_end_line(source: &SourceText<'_>, stmt: &Stmt) -> usize {
-    source.line_for_offset(stmt.end().to_usize().saturating_sub(1))
+    let offset = stmt.end().to_usize().saturating_sub(1);
+    if offset < source.len() && !source.is_char_boundary(offset) {
+        // Match the pre-index `source.get(..offset)` scan: a byte inside a
+        // multibyte character yields no slice, so callers saw line 1.
+        return 1;
+    }
+    source.line_for_offset(offset)
 }
 
 #[cfg(test)]
