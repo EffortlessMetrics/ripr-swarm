@@ -60,7 +60,7 @@ use super::self_container_reader;
 use super::sink_alignment::{
     AlignmentPrep, AlignmentSite, ChangedLineFacts, CreditedAssertion, SinkAlignment,
     SinkAlignmentChange, classify_sink_alignment_prepared, enclosing_literal_pair,
-    owner_global_names, sink_alignment_and_rows,
+    owner_global_names, same_class_raise_argument_edit, sink_alignment_and_rows,
 };
 use super::static_limits::{
     IMPORTED_NAME_LIMIT_EVIDENCE, LAMBDA_LIMIT_EVIDENCE, PythonStaticLimit, caller_chain_cut_limit,
@@ -1725,14 +1725,27 @@ fn classify_change_for_owner_inner<'a>(
     // The credited assertion can read a stand-in its own test assigned over
     // the owner (#17969).
     let static_limit = static_limit.or_else(|| {
-        if strongest_strength < OracleStrength::Strong.rank() || !alignment.observes() {
+        if strongest_strength < OracleStrength::Strong.rank() {
             return None;
         }
-        super::owner_substitution::stand_in_limit(
-            alignment.credited.as_ref(),
-            &related_candidates,
-            owner,
-        )
+        if alignment.observes() {
+            return super::owner_substitution::stand_in_limit(
+                alignment.credited.as_ref(),
+                &related_candidates,
+                owner,
+            );
+        }
+        // An edit inside a raise's arguments earns no credit from the class
+        // name a test spells (#20640). When every strong test replaces the
+        // owner, none of them runs the raise, so none is a test to strengthen.
+        old_line_text
+            .filter(|old| same_class_raise_argument_edit(old, line_text))
+            .and_then(|_| {
+                super::owner_substitution::every_strong_test_stand_in_limit(
+                    &related_candidates,
+                    owner,
+                )
+            })
     });
     // An added `name=<literal>` that restates the declared default of every
     // workspace definition the call can reach (#16011) binds the same value as
@@ -2773,8 +2786,11 @@ fn classify_change_for_owner_inner<'a>(
                     }) =>
                 {
                     format!(
-                        "No related Python test calls `{}` directly; the related tests reach it only through helper calls (for example `{}`), and ripr does not grade assertions through that chain (unsupported shape), so no related test is named as an observer of the changed value; add a direct pytest or unittest call to `{}` with an exact-value assertion.",
-                        owner.name, entry.test.name, owner.name
+                        "No related Python test calls `{}` directly; the related tests {} (for example `{}`), and ripr does not grade assertions through that chain (unsupported shape), so it cannot tell whether they notice this change; check those tests first, and add a direct pytest or unittest call to `{}` with an exact-value assertion only if none does.",
+                        owner.name,
+                        crate::domain::PYTHON_HELPER_ONLY_REACH_MARKER,
+                        entry.test.name,
+                        owner.name
                     )
                 }
                 _ => format!(
@@ -4154,6 +4170,33 @@ fn classify_change_for_owner_inner<'a>(
     {
         placement.location_reason = "add the missing input case to the related test";
     }
+    // #20225: the class build in the selected test's exception assertion has
+    // other code beside it, which withholds the constructor-raise credit; a
+    // stronger `match=` alone leaves that code in place.
+    let runs_first = matches!(class, ExposureClass::WeaklyExposed)
+        .then(|| {
+            owner_source
+                .zip(repair_placement.as_ref())
+                .and_then(|(source, placement)| {
+                    super::constructor_raise::placement_runs_first(
+                        owner,
+                        source,
+                        &focus,
+                        placement,
+                        &related_candidates,
+                    )
+                })
+        })
+        .flatten();
+    let recommended = match (runs_first, missing_discriminators.first()) {
+        (Some(runs_first), Some(missing)) if missing_branch.is_none() => Some(format!(
+            "Python preview: {}, so the related test's exception assertion is not shown to reach the constructor; {}, then check `{}`.",
+            runs_first.what(),
+            runs_first.repair(),
+            missing.value
+        )),
+        _ => recommended,
+    };
     // #19498: the selected test already holds an assertion, but an early exit
     // it always takes stands before it. Strengthening that assertion in place
     // changes nothing; name the exit instead. Wording only: the class and the
@@ -4344,6 +4387,14 @@ fn classify_change_for_owner_inner<'a>(
         ));
         if let Some(exit) = &placement.suggested_test_early_exit {
             evidence.push(format!("suggested_test_early_exit: {exit}"));
+        }
+        // #20225: the class build in the selected test's exception assertion
+        // has other code beside it, so the card says to move that code out.
+        if let Some(runs_first) = runs_first {
+            evidence.push(format!(
+                "suggested_test_raises_first: {}",
+                runs_first.as_str()
+            ));
         }
     }
     // The unread-owner-result-field fact is evidence only: it never changes

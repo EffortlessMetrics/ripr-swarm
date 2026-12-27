@@ -95,6 +95,7 @@ impl<'a> ReviewDigest<'a> {
             no_suggestion,
             context,
             unverified,
+            cap_omitted: classification::cap_omitted_findings(report),
             limited: changed_limitations(report).collect(),
             bounded: bounded_report(report),
             cap_omitted: cap_omitted_findings(report),
@@ -198,5 +199,16 @@ impl<'a> ReviewDigest<'a> {
             1 => Some("RIPR also noted 1 spot in unchanged code near this change; it is in the full report.".into()),
             n => Some(format!("RIPR also noted {n} spots in unchanged code near this change; they are in the full report.")),
         }
+    }
+
+    /// The count of listed weak spots. When the report stopped early it is
+    /// what the report lists, not the total (#20325).
+    pub(crate) fn changed_spots(&self) -> String {
+        let count = self.changed.len();
+        format!(
+            "{}{count} changed-behavior {}",
+            if self.bounded { "At least " } else { "" },
+            if count == 1 { "spot" } else { "spots" }
+        )
     }
 }
