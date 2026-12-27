@@ -24,7 +24,7 @@ use rustpython_parser::ast::{self, Constant, Expr, ExprContext, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Builtins that can bind or change a name no statement shows.
-const REBINDING_BUILTINS: &[&str] = &[
+pub(super) const REBINDING_BUILTINS: &[&str] = &[
     "__import__",
     "delattr",
     "eval",
@@ -227,6 +227,27 @@ fn names_read(owner: &PythonOwner, source: &str, test: &PythonTest) -> Option<BT
         run.names.append(&mut run.functions);
         run.names
     })
+}
+
+/// The owner's file read once for every test: the names it binds, when the
+/// owner keeps to it.
+pub(super) struct OwnFile {
+    bound: BTreeSet<String>,
+}
+
+impl OwnFile {
+    pub(super) fn read(owner: &PythonOwner, body: &[Stmt]) -> Option<Self> {
+        let file = File::read(body)?;
+        file.function_stays(&owner.name, &mut Run::default())
+            .then(|| Self {
+                bound: file.bound.into_keys().collect(),
+            })
+    }
+
+    pub(super) fn stays_for(&self, test: &PythonTest) -> bool {
+        let assigned = &test.constant_rebinding.attributes;
+        !assigned.iter().any(|name| self.bound.contains(name))
+    }
 }
 
 /// What a walk from the owner has met.

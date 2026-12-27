@@ -308,6 +308,7 @@ const FACT_EXTRACTION_BATCH_FILES: usize = 256;
 mod approx_band;
 mod approx_behind_name;
 mod arm_activation;
+mod attribute_store;
 mod body_guard;
 mod bool_oracle;
 mod boundary;
