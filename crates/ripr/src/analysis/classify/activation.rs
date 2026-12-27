@@ -1308,7 +1308,17 @@ fn observed_discriminator_values(
 
     // #10856: a row that an earlier branch or early return handles never
     // reaches the changed equality, so rows on its constants prove nothing.
-    if equality_line_may_be_diverted(probe, owner, owner_source) {
+    // #21839: nor does a row on a limit where both sides give one result.
+    if equality_line_may_be_diverted(probe, owner, owner_source)
+        || (super::sides_agree_at_the_limit(owner.body.as_str(), &probe.expression)
+            && !past_the_limit::both_sides_are_tested(
+                probe,
+                owner,
+                related_tests,
+                helper_chain,
+                index,
+            ))
+    {
         facts.retain(|fact| !fact.value.contains(" == "));
     }
     // #17810: the receiver-field reading carries its own whole-body guard
@@ -4566,6 +4576,7 @@ pub(in crate::analysis) fn moved_threshold_boundary_probe(
     related_tests: &[&TestSummary],
     old_line: &str,
     new_line: &str,
+    index: &crate::analysis::rust_index::RustIndex,
 ) -> Option<Probe> {
     if !matches!(probe.family, ProbeFamily::Predicate) {
         return None;
@@ -4577,6 +4588,11 @@ pub(in crate::analysis) fn moved_threshold_boundary_probe(
         || old_line.replacen(old_comparison, new_comparison, 1) != new_line
     {
         return None;
+    }
+    // #21839: at a clamp's own limit the two sides give one result, so the
+    // input read here lies past it, and an edited operator has one too.
+    if super::sides_agree_at_the_limit(owner.body.as_str(), &probe.expression) {
+        return past_the_limit::boundary_probe(probe, before, owner, related_tests, index);
     }
     let moved = moved_threshold::ThresholdMove::read(before, &probe.expression)?;
     let named = moved.separating_input()?;
@@ -5362,6 +5378,18 @@ fn missing_boundary_discriminator_in(
         probe.location.line,
         index,
     )?;
+    // #21839: a clamp gives its limit on both sides there, so the equality is
+    // no input a test can check the comparison with, and none is asked for.
+    if super::sides_agree_at_the_limit(owner.body.as_str(), &probe.expression)
+        && !past_the_limit::both_sides_are_tested(probe, owner, related_tests, helper_chain, index)
+    {
+        *unresolved = Some(format!(
+            "`{}` {}",
+            probe.expression.trim(),
+            super::SIDES_AGREE_AT_THE_LIMIT
+        ));
+        return None;
+    }
     // #17955: the only rows on the boundary value belong to calls that take
     // an earlier return, so no observed input reaches the comparison. That is
     // not a missing input a new row would be told apart from.
@@ -15092,6 +15120,7 @@ mod method_hop_rows;
 mod receiver_boundary;
 
 mod moved_threshold;
+mod past_the_limit;
 
 #[cfg(test)]
 mod moved_threshold_tests;

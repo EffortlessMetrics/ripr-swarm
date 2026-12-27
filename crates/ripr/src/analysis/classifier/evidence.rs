@@ -1002,9 +1002,14 @@ impl ClassifiedProbeEvidence {
                             crate::analysis::classify::OwnerBaseline::EquivalentRangeCount
                         )))
                     || (!assertion_rebinding.after_module_resolution
-                        && crate::analysis::classify::is_operator_edit_agreeing_at_equality(
+                        && (crate::analysis::classify::is_operator_edit_agreeing_at_equality(
                             &infect,
-                        )) =>
+                        ) || (infect.state == StageState::Unknown
+                            // #21839: the exact reading says more than that
+                            // the limit is no useful input.
+                            && infect
+                                .summary
+                                .contains(crate::analysis::classify::SIDES_AGREE_AT_THE_LIMIT)))) =>
             {
                 // An identical range is independent of how a related test
                 // spells its assertion. Input-based agreement still reads it.

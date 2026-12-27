@@ -756,6 +756,7 @@ fn classify_with_owner(
                 &tests,
                 old_line,
                 &new_line.text,
+                index,
             )?;
             stand_in.family = probe.family.clone();
             Some(stand_in)

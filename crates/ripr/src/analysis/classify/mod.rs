@@ -1,5 +1,7 @@
 mod absorbing_tail;
 mod activation;
+mod agreeing_sides;
+pub(in crate::analysis) use agreeing_sides::{SIDES_AGREE_AT_THE_LIMIT, sides_agree_at_the_limit};
 mod argument_fold;
 mod arm_selection;
 mod binding_return_flow;

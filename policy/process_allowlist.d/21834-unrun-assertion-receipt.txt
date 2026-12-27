@@ -1,0 +1,2 @@
+crates/ripr/tests/unrun_assertion_receipt.rs|Command::new|1|cli-test|#21834: runs the built ripr binary and git on a temporary fixture repository; no network
+crates/ripr/tests/unrun_assertion_receipt.rs|use std::process::Command|1|cli-test|#21834: runs the built ripr binary and git on a temporary fixture repository; no network
