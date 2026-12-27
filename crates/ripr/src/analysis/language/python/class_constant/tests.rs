@@ -216,7 +216,10 @@ CASES = [(20, \"yes\"), (10, \"yes\")]
 def test_ok(amount, expect):
     pass
 ";
-    let rows = parametrize_rows(source).unwrap_or_else(|| panic!("expected case rows"));
+    let Some(rows) = parametrize_rows(source) else {
+        assert!(false, "expected case rows");
+        return;
+    };
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0][0].1, "20");
     assert_eq!(rows[1][0].1, "10");

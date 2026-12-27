@@ -92,13 +92,20 @@ fn reads_a_stable_module_case_list() {
     let source = "CASES = [(1,), (2,)]\n\n@pytest.mark.parametrize(\"a\", CASES)\ndef test_x(a):\n    pass\n";
     let path = std::path::Path::new("tests/test_x.py");
     let text = super::super::source_utils::SourceText::new(source);
-    let module = super::super::source_facts::parse_module(path, source).unwrap_or_else(|| panic!("parse"));
+    let Some(module) = super::super::source_facts::parse_module(path, source) else {
+        assert!(false, "expected module parse");
+        return;
+    };
     let body = match module {
         rustpython_parser::ast::Mod::Module(module) => module.body,
-        _ => panic!("module"),
+        _ => {
+            assert!(false, "expected module body");
+            return;
+        }
     };
     let rustpython_parser::ast::Stmt::FunctionDef(function) = &body[1] else {
-        panic!("function");
+        assert!(false, "expected function def at body[1]");
+        return;
     };
     let module_values = super::super::module_constants::module_stable_names(&text, &body);
     let scope = ParametrizeScope {
@@ -109,8 +116,10 @@ fn reads_a_stable_module_case_list() {
         module_source: Some(&text),
         module_statements: Some(&body),
     };
-    let found = parametrize_cases(source, &function.decorator_list, scope)
-        .unwrap_or_else(|| panic!("cases"));
+    let Some(found) = parametrize_cases(source, &function.decorator_list, scope) else {
+        assert!(false, "expected parametrize cases");
+        return;
+    };
     assert_eq!(found.cases.len(), 2);
 }
 
