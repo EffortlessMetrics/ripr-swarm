@@ -8,11 +8,10 @@
 //! a test that goes through one of these passes an input no row spells.
 
 use super::admission::mentions_word;
+use super::dead_code::is_dead;
 use super::module_constants::{visit_exprs_in_statements, visit_statements};
 use super::module_parse::parse_module_shared;
-use super::oracles::exception_assertion_callable;
 use super::owners_tests::import_source_module;
-use super::raising_calls::is_raises_call;
 use super::related_tests::{owner_import_modules_for, owner_module_paths};
 use super::source_utils::is_test_file;
 use super::{PythonOwner, PythonTest};
@@ -102,7 +101,7 @@ fn used_otherwise(
             // Without a direct call the file may be related to no test the
             // rows read, so its `raises(Error, f, ...)` stays unread.
             let raised = if uses.called > 0 {
-                raised_by_name(&module.body, name)
+                raised_by_name(file, tests, name)
             } else {
                 0
             };
@@ -382,32 +381,25 @@ fn dotted_root(expression: &Expr) -> Option<&str> {
     }
 }
 
-/// How many statements of the test functions are `pytest.raises(Error, f, ...)`
-/// or a unittest form of it. The rows hold that call, and
-/// `body_calls_enumerated` decides whether a rule may rely on it.
-fn raised_by_name(body: &[Stmt], name: &str) -> usize {
-    let mut raised = BTreeSet::new();
-    visit_statements(body, &mut |stmt| {
-        let (function, body) = match stmt {
-            Stmt::FunctionDef(function) => (&function.name, &function.body),
-            Stmt::AsyncFunctionDef(function) => (&function.name, &function.body),
-            _ => return,
-        };
-        if !function.starts_with("test") {
-            return;
-        }
-        visit_statements(body, &mut |stmt| {
-            if let Stmt::Expr(statement) = stmt
-                && is_raises_call(&statement.value)
-                && let Expr::Call(call) = statement.value.as_ref()
-                && let Some((Expr::Name(callable), _)) = exception_assertion_callable(call)
-                && callable.id.as_str() == name
-            {
-                raised.insert(callable.range.start());
-            }
-        });
-    });
-    raised.len()
+/// How many assertions of the file's tests are `pytest.raises(Error, f, ...)`
+/// or a unittest form of it, in code that runs. The rows hold that call, and
+/// `body_calls_enumerated` decides whether a rule may rely on it. One in a
+/// nested function or in dead code relates its test to nothing, so the rows
+/// may not read the file at all.
+fn raised_by_name(file: &Path, tests: &[PythonTest], name: &str) -> usize {
+    tests
+        .iter()
+        .filter(|test| test.file == file)
+        .flat_map(|test| {
+            test.assertions.iter().filter(|assertion| {
+                !assertion
+                    .source_range
+                    .is_some_and(|range| is_dead(&test.dead_ranges, usize::from(range.start())))
+            })
+        })
+        .filter_map(|assertion| assertion.callable_call.as_deref()?.split_once('('))
+        .filter(|(callee, _)| callee.trim() == name)
+        .count()
 }
 
 fn names(body: &[Stmt], name: &str) -> Uses {

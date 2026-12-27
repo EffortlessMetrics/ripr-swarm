@@ -131,6 +131,27 @@ fn a_test_file_that_holds_the_function_may_call_it_by_another_name() -> Result<(
             "def test_f():\n    [pytest.raises(TypeError, f, 'a')]\n    assert f(0) == 1\n",
             true,
         ),
+        // A nested function, or code that never runs, relates the test to nothing.
+        (
+            "def test_r():\n    def go():\n        pytest.raises(TypeError, f, 'a')\n    go()\n\n\ndef test_f():\n    assert f(0) == 1\n",
+            true,
+        ),
+        (
+            "def test_r():\n    class Box:\n        def go(self):\n            pytest.raises(TypeError, f, 'a')\n    Box().go()\n\n\ndef test_f():\n    assert f(0) == 1\n",
+            true,
+        ),
+        (
+            "def test_r():\n    pytest.skip('x')\n    pytest.raises(TypeError, f, 'a')\n\n\ndef test_f():\n    assert f(0) == 1\n",
+            true,
+        ),
+        (
+            "def test_r():\n    if False:\n        pytest.raises(TypeError, f, 'a')\n\n\ndef test_f():\n    assert f(0) == 1\n",
+            true,
+        ),
+        (
+            "def test_r():\n    return\n    pytest.raises(TypeError, f, 'a')\n\n\ndef test_f():\n    assert f(0) == 1\n",
+            true,
+        ),
         (
             "def chk():\n    pytest.raises(TypeError, f, 'a')\n\n\ndef test_f():\n    chk()\n    assert f(0) == 1\n",
             true,
