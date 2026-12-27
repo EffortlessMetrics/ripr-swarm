@@ -1315,10 +1315,16 @@ pub(super) fn evidence(
     guard.arm_is_new = added.all_new;
     let constants = unrebound_constants(owner, related_candidates);
     let detail = strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false);
+    let discarded = discarded_call::unread_results(
+        &detail.rows,
+        related_candidates,
+        discarded_call::ReturnShape::default(),
+    );
     let rows: Vec<(&CallRow, Option<usize>)> = detail
         .rows
         .iter()
-        .filter(|row| !discarded_call::result_is_discarded(row, related_candidates))
+        .zip(&discarded)
+        .filter_map(|(row, discarded)| (!discarded).then_some(row))
         .map(|row| {
             let length = row_length(row, &guard.parameter, guard.length_of_none).filter(|_| {
                 !(guard.may_raise_first && expects_an_exception(row, related_candidates))
