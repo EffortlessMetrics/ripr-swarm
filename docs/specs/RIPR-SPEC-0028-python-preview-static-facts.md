@@ -2143,9 +2143,9 @@ The comparison is the whole condition or an operand of its `and` / `or`. There
   it. A handler starts from what held before any statement of the `try` body
   that may fail, so not from before a constant it binds first. A `finally` that
   changes an object already returned or an exception passes through on the way
-  to an outer handler is not followed, nor is a name a nested function binds
-  with `nonlocal`. A `with` body is taken to finish.
-  A body that leaves an attribute changed (`self.total = 0`) shows in a
+  to an outer handler is not followed, nor is what a nested function changes
+  through `nonlocal` or when it is called for no result. A `raise` in a `try`
+  body may pass its handlers. A `with` body is taken to finish. A body that leaves an attribute changed (`self.total = 0`) shows in a
   test that asserts on the call's result and, from the call on, on that
   attribute (`assert cart.total == 0`);
 - the new and the old result are not computed to be equal. They are computed

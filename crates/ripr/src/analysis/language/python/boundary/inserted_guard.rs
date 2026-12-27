@@ -44,7 +44,7 @@ use crate::analysis::language::python::connective_swap::{compare, plain_string};
 use crate::analysis::language::python::constant_arithmetic;
 use crate::analysis::language::python::guard_atoms::guard_condition_holds;
 use crate::analysis::language::python::module_constants::{
-    body_bound_names, visit_exprs_in_statements, visit_statements,
+    visit_exprs_in_statements, visit_statements,
 };
 use crate::analysis::language::python::module_parse::parse_module_shared;
 use crate::analysis::language::python::module_value::Value;
@@ -257,13 +257,7 @@ struct Entering<'a> {
 
 impl Entering<'_> {
     fn values(&self) -> impl Iterator<Item = i128> + '_ {
-        (0..SEARCH).map(|step| {
-            if self.up {
-                self.bound + step
-            } else {
-                self.bound - step
-            }
-        })
+        (0..SEARCH).map(|step| self.bound + if self.up { step } else { -step })
     }
 }
 
@@ -558,7 +552,7 @@ impl<'a> Arm<'a> {
 
     /// What the caller can see of a run of the body.
     fn shown(&self) -> Shown {
-        let mut own = body_bound_names(&self.function.body).unwrap_or_default();
+        let mut own = flow::stored_names(&self.function.body);
         own.extend(parameters(self.function).map(str::to_string));
         flow::shown(self.source, &own, &self.found.body, &self.after)
     }

@@ -168,6 +168,8 @@ impl Edit<'_> {
     }
 }
 
+const RAISES: &str = "with pytest.raises(ValueError, match=\"negative\"):\n    pick(-1)";
+
 /// `PLAIN` with another guard.
 fn plain(guard: &str) -> Edit<'_> {
     Edit { guard, ..PLAIN }
@@ -279,11 +281,8 @@ fn the_rest_of_the_condition_must_hold_too() -> Result<(), String> {
         guard: "if count < 0 and flag:\n    return 0",
         ..PLAIN
     };
-    edit.reads(
-        "off",
-        "assert pick(-1, False) == -2",
-        weak("count < 0 and flag"),
-    )?;
+    let whole = weak("count < 0 and flag");
+    edit.reads("off", "assert pick(-1, False) == -2", whole)?;
     edit.reads("on", "assert pick(-1, True) == 0", EXPOSED)?;
     edit.reads("away", "assert pick(3, True) == 6", weak("count == -1"))
 }
@@ -327,11 +326,7 @@ fn an_entered_arm_the_result_does_not_show_earns_no_credit() -> Result<(), Strin
     };
     grown.reads("a grown local", "assert pick(-1) == [-1, 9]", EXPOSED)?;
     let raises = plain("if count < 0:\n    raise ValueError(\"negative\")");
-    raises.reads(
-        "an exception",
-        "with pytest.raises(ValueError, match=\"negative\"):\n    pick(-1)",
-        EXPOSED,
-    )
+    raises.reads("an exception", RAISES, EXPOSED)
 }
 
 #[test]
@@ -355,12 +350,9 @@ fn a_length_guard_needs_only_a_length_that_enters_it() -> Result<(), String> {
         rest: "return len(items)",
         ..PLAIN
     };
-    edit.reads(
-        "bound",
-        "assert pick([1, 2, 3]) == 3",
-        weak("len(items) == 4"),
-    )?;
-    edit.reads("below", "assert pick([1]) == 1", weak("len(items) == 4"))?;
+    let asked = weak("len(items) == 4");
+    edit.reads("bound", "assert pick([1, 2, 3]) == 3", asked)?;
+    edit.reads("below", "assert pick([1]) == 1", asked)?;
     edit.reads("above", "assert pick([1, 2, 3, 4]) == 7", EXPOSED)
 }
 
@@ -372,11 +364,8 @@ fn a_weak_assertion_is_asked_for_an_entering_input_too() -> Result<(), String> {
 
 #[test]
 fn only_the_call_an_assertion_reads_can_enter_the_arm() -> Result<(), String> {
-    PLAIN.reads(
-        "unread",
-        "pick(-1)\nassert pick(3) == 6",
-        weak("count == -1"),
-    )?;
+    let asked = weak("count == -1");
+    PLAIN.reads("unread", "pick(-1)\nassert pick(3) == 6", asked)?;
     let loose = PLAIN.finding("assert pick(-1) is not None\nassert pick(3) == 6")?;
     assert_eq!(read(&loose).0, "weakly_exposed", "{}", loose["missing"]);
     Ok(())
@@ -495,11 +484,7 @@ fn a_check_that_only_raises_is_passed_by_a_call_that_returns() -> Result<(), Str
             guard: "if count < 0:\n    raise ValueError(\"negative\")",
             ..PLAIN
         };
-        edit.reads(
-            name,
-            "with pytest.raises(ValueError, match=\"negative\"):\n    pick(-1)",
-            wanted,
-        )?;
+        edit.reads(name, RAISES, wanted)?;
     }
     Ok(())
 }
@@ -509,11 +494,8 @@ fn the_asked_value_satisfies_the_whole_condition() -> Result<(), String> {
     let excluded = plain("if count < 0 and count != -1:\n    return 0");
     excluded.reads("not -1", "assert pick(3) == 6", weak("count == -2"))?;
     let unread = plain("if count > 10 and count % 2 == 0:\n    return 0");
-    unread.reads(
-        "a part not read",
-        "assert pick(3) == 6",
-        weak("count > 10 and count % 2 == 0"),
-    )?;
+    let whole = weak("count > 10 and count % 2 == 0");
+    unread.reads("a part not read", "assert pick(3) == 6", whole)?;
     // Without a strong assertion the ask comes from the guard alone, and
     // `pick(0)` is 0 with and without it.
     let alike = plain("if count < 1:\n    return 0");
@@ -744,6 +726,7 @@ fn a_value_the_result_never_uses_earns_no_credit() -> Result<(), String> {
         "if (low := 2) > 1:\n    return low\nreturn 2",
         "got = 2\nfor _ in [3]:\n    got = low\n    return 2\nreturn got",
         "def inner():\n    got = low\n    return 2\n\nreturn inner()",
+        "if count > 9:\n    BOX.low = low\n    return 1\n\ndef inner():\n    return 2\n\nreturn inner()",
     ];
     read_all(["low = 0", "low = 1", "2"], &rests, weak(""))?;
     let box_rest = ["box.low = 2\nreturn box.low"];
@@ -770,6 +753,7 @@ fn a_value_the_result_is_made_from_shows() -> Result<(), String> {
         "for _ in range(1):\n    count = low + 1\nreturn count",
         "if low:\n    return 2\nreturn 1",
         "try:\n    return low + 1\nfinally:\n    print(count)",
+        "out = []\ndef add():\n    out.append(low)\n    return 1\n\nreturn add() + out[0]",
         "try:\n    if count:\n        return 1\n    else:\n        return 0\nfinally:\n    return low + 1",
         "try:\n    if count:\n        return 1\n    low = 5\nfinally:\n    return low + 1",
     ];
