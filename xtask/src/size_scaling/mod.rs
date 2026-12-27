@@ -295,7 +295,14 @@ fn run_step(
     step: usize,
 ) -> Result<Sample, String> {
     let root = run_root.join(format!("{}-{step}", cell.id()));
+    let mut callers = 0;
     for (relative, content) in cell.files(bytes) {
+        if cell.shape == cells::CALLS && relative == cell.big_path() {
+            callers = content
+                .split(|byte| *byte == b'\n')
+                .filter(|line| line.starts_with(b"def test_"))
+                .count();
+        }
         let path = root.join(relative);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
@@ -347,7 +354,7 @@ fn run_step(
         Outcome::Deadline
     } else {
         match timed.status.and_then(|status| status.code()) {
-            Some(0 | 1) => match analyzed(&timed.stdout, cell) {
+            Some(0 | 1) => match analyzed(&timed.stdout, cell, callers) {
                 Ok(()) => Outcome::Completed,
                 Err(reason) => {
                     eprintln!("size-scaling: {} at {bytes} bytes: {reason}", cell.id());
@@ -368,7 +375,7 @@ fn run_step(
 /// A fast exit proves nothing if the analyzer never read the file. The report
 /// must carry a finding for the changed file and must not name the large file
 /// in a limitation (a skipped or refused file is cheap, not scaled).
-fn analyzed(stdout: &[u8], cell: &Cell) -> Result<(), String> {
+fn analyzed(stdout: &[u8], cell: &Cell, callers: usize) -> Result<(), String> {
     let report: serde_json::Value = serde_json::from_slice(stdout)
         .map_err(|error| format!("stdout is not a JSON report: {error}"))?;
     let changed = cell.changed_path();
@@ -385,9 +392,16 @@ fn analyzed(stdout: &[u8], cell: &Cell) -> Result<(), String> {
                             .and_then(serde_json::Value::as_str)
                             .is_some_and(|file| file.trim_start_matches("./") == changed)
                     })
+                    && (cell.shape != cells::CALLS
+                        || analyzed_callers(finding, cell.big_path(), callers))
             })
         });
     if !has_finding {
+        if cell.shape == cells::CALLS {
+            return Err(format!(
+                "no exact-value finding for {changed} matching all {callers} callers"
+            ));
+        }
         return Err(format!("no finding for {changed}; nothing was analyzed"));
     }
     let big = cell.big_path();
@@ -401,6 +415,21 @@ fn analyzed(stdout: &[u8], cell: &Cell) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// The JSON table has a display limit. Its total must still cover every
+/// generated test, and a retained assertion must come from the large file.
+fn analyzed_callers(finding: &serde_json::Value, file: &str, callers: usize) -> bool {
+    callers > 0
+        && finding["classification"] == "exposed"
+        && finding["related_tests_total"] == callers
+        && finding["related_tests"].as_array().is_some_and(|rows| {
+            rows.iter().any(|row| {
+                row["file"] == file
+                    && row["oracle_kind"] == "exact_value"
+                    && row["oracle_strength"] == "strong"
+            })
+        })
 }
 
 /// Ambient `RIPR_*` configuration (including the file-read cap) must not

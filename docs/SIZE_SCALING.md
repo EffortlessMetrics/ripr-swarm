@@ -30,9 +30,15 @@ existing root and fails if it cannot remove its own.
 
 ## Matrix
 
-Rust, Python and TypeScript, each in production and test roles, each as one
-long line and as one item per line: eleven cells. A Python test is a `def`
-and cannot share a line with the next, so there is no one-line Python test cell. In each cell the large file
+The twelve cells cover Rust, Python and TypeScript in production and test roles.
+Each has a single-line and a multiline shape, except that Python test functions
+need separate lines. The two multiline Python test cells distinguish tests
+that never call the changed function (`python-test-lines`) from tests that
+each assert an exact value from it (`python-test-lines-calls`, #21960).
+The latter requires a strong exact-value row from the large file and a matched
+total covering every generated test, even when the displayed table is shorter.
+
+In each cell the large file
 sits beside a small changed file, and the diff touches only the small one, so
 the large file is read as an unchanged neighbour, as it would be in a real
 repository. The test cells carry many tests per file, which is the shape that

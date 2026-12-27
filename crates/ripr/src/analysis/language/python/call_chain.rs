@@ -85,7 +85,7 @@ use super::{PythonOwner, PythonTest};
 use crate::domain::OwnerKind;
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 use rustpython_parser::{Mode, Tok, lexer::lex};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// The deepest call nesting the evaluator follows.
 const MAX_DEPTH: usize = 16;
@@ -231,6 +231,7 @@ fn credits<'a>(
         .filter(|entry| old.functions.contains_key(*entry) || old.classes.contains_key(*entry))
         .collect();
 
+    let mut definitions = HashMap::new();
     let mut out = Vec::new();
     for test in all_tests {
         if super::test_activation::activation_control(test).is_some()
@@ -251,15 +252,19 @@ fn credits<'a>(
                     .map(|spelling| (spelling, (*entry).clone()))
             })
             .collect();
-        // A later definition with the same name replaces this test, so its
-        // body is not what pytest runs. Checked after the cheap gates.
-        if spellings.is_empty()
-            || all_tests.iter().any(|other| {
-                !std::ptr::eq(other, test)
-                    && other.file == test.file
-                    && other.qualified_name == test.qualified_name
-            })
-        {
+        if spellings.is_empty() {
+            continue;
+        }
+        // Build once, after the cheap gates. A test must be the only
+        // definition in its file, even if its namesake fails those gates.
+        if definitions.is_empty() {
+            for other in all_tests {
+                *definitions
+                    .entry((&other.file, &other.qualified_name))
+                    .or_insert(0_usize) += 1;
+            }
+        }
+        if definitions.get(&(&test.file, &test.qualified_name)) != Some(&1) {
             continue;
         }
         let Some(body) = super::source_utils::test_body(test) else {

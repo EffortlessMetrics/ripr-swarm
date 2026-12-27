@@ -190,30 +190,35 @@ fn collect_method_value_helpers(
             Stmt::ClassDef(class) => Some(class),
             _ => None,
         })
-        .filter(|class| {
-            class.decorator_list.is_empty()
-                && class.keywords.is_empty()
-                && super::bool_oracle::count_bindings(module, class.name.as_str()) == 1
-                // A subclass may override the helper, and a test of a base
-                // that is only collected through its subclasses then runs
-                // the override.
-                && !super::owners_tests::class_is_listed_as_base(module, class.name.as_str())
-        })
+        .filter(|class| class.decorator_list.is_empty() && class.keywords.is_empty())
         .filter_map(|class| {
-            let methods = || {
-                class.body.iter().filter_map(|stmt| match stmt {
-                    Stmt::FunctionDef(function) if first_parameter_is_self(function) => {
+            let mut methods = class
+                .body
+                .iter()
+                .filter_map(|stmt| match stmt {
+                    Stmt::FunctionDef(function)
+                        if !function.name.starts_with("test")
+                            && first_parameter_is_self(function)
+                            && function.decorator_list.is_empty() =>
+                    {
                         Some(function)
                     }
                     _ => None,
                 })
-            };
-            let helpers: Vec<Arc<PythonValueHelper>> = methods()
+                .peekable();
+            // A class containing only tests has no possible value helper.
+            // Check this before walking the module for bindings and bases.
+            methods.peek()?;
+            if super::bool_oracle::count_bindings(module, class.name.as_str()) != 1
+                // A subclass may run an override instead of this helper.
+                || super::owners_tests::class_is_listed_as_base(module, class.name.as_str())
+            {
+                return None;
+            }
+            let helpers: Vec<Arc<PythonValueHelper>> = methods
                 .filter(|function| {
                     let name = function.name.as_str();
-                    !name.starts_with("test")
-                        && function.decorator_list.is_empty()
-                        && super::bool_oracle::count_bindings(&class.body, name) == 1
+                    super::bool_oracle::count_bindings(&class.body, name) == 1
                         && straight_line_return(&function.body)
                         && !attribute_may_be_replaced(source, name)
                 })
