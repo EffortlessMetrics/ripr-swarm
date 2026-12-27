@@ -1,0 +1,8 @@
+diff --git a/src/save.ts b/src/save.ts
+--- a/src/save.ts
++++ b/src/save.ts
+@@ -1,3 +1,3 @@
+ export function save(draft: string, onSaved: (status: string) => void) {
+-  onSaved('saved');
++  onSaved('done');
+ }
