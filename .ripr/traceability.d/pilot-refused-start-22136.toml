@@ -2,5 +2,5 @@
 id = "RIPR-SPEC-0237"
 tests = [
   "crates/ripr/tests/check_repair_agree.rs::pilot_offers_no_start_that_repair_refuses_for_an_unreached_called_function",
-  "crates/ripr/tests/check_repair_agree.rs::pilot_with_an_explicit_base_answers_for_the_comparison_the_start_makes",
+  "crates/ripr/tests/check_repair_agree.rs::pilot_answers_for_the_comparison_the_start_makes",
 ]

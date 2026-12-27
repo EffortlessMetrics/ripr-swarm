@@ -249,7 +249,7 @@ pub(crate) fn render_agent_seam_packets_json_for_root(
         declined,
         bound,
         &[],
-        None,
+        None.into(),
     )
 }
 

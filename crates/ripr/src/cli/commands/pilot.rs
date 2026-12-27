@@ -550,16 +550,20 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
     // spot pilot withholds, which check can lead with and pilot never ranks.
     // #22136: and whether the repair start would refuse a changed spot no test
     // reaches, which pilot must then not offer.
+    // The changed line need not be the spot's own: an edited `let` can leave the
+    // condition that reads it unreached, and the start still refuses.
+    let start_reads_change = input.base.is_none() && !current_change.changed_files().is_empty();
     let check_findings = classified
         .iter()
         .any(|entry| {
-            current_change.touches(entry)
+            (current_change.touches(entry)
                 && (entry.class == analysis::seams::SeamGripClass::StronglyGripped
-                    || current_change.touches_withheld(entry)
-                    || (input.base.is_none() && output::pilot::offers_unreached_start(entry)))
+                    || current_change.touches_withheld(entry)))
+                || (start_reads_change && output::pilot::offers_unreached_start(entry))
         })
         .then(|| {
             check_findings_within_deadline(
+                CheckedComparison::CurrentChange,
                 rescope_check,
                 &input.root,
                 input.base.as_deref(),
@@ -591,6 +595,7 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
             && analysis::resolve_effective_base(&input.root, None, git_timeout).is_ok())
         .then(|| {
             check_findings_within_deadline(
+                CheckedComparison::RepairStart,
                 None,
                 &input.root,
                 None,
@@ -1077,6 +1082,7 @@ fn name_diff_only_files(
 /// `None`, which pilot reports as unconfirmed rather than as agreement. The
 /// miss is reported on stderr even under `--quiet`.
 fn check_findings_within_deadline(
+    comparison: CheckedComparison,
     rescope_check: Option<app::diff_source::DefaultBranchCheck>,
     root: &Path,
     base: Option<&str>,
@@ -1085,7 +1091,11 @@ fn check_findings_within_deadline(
 ) -> Option<Vec<crate::domain::Finding>> {
     let missed = || {
         eprintln!(
-            "ripr pilot: could not run `ripr check` on the current change within its deadline"
+            "ripr pilot: could not run `ripr check` on {} within its deadline",
+            match comparison {
+                CheckedComparison::CurrentChange => "the current change",
+                CheckedComparison::RepairStart => "the default comparison a repair start uses",
+            }
         );
         None
     };
@@ -1108,8 +1118,21 @@ fn check_findings_within_deadline(
         },
     ) {
         Ok(PilotAnalysisResult::Complete(findings)) => Some(findings),
+        // The start reads no veto from a comparison it cannot make (no default
+        // branch, no merge base), so there is nothing to report either.
+        Err(_) if comparison == CheckedComparison::RepairStart => None,
         Ok(PilotAnalysisResult::TimedOut) | Err(_) => missed(),
     }
+}
+
+/// Which comparison one of pilot's check runs reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CheckedComparison {
+    /// The change pilot reports on.
+    CurrentChange,
+    /// The default comparison `ripr agent repair` makes for a seam id, when
+    /// pilot was given another base (#22136).
+    RepairStart,
 }
 
 fn elapsed_ms(started: Instant) -> u64 {
