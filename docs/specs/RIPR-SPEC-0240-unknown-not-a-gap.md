@@ -899,14 +899,21 @@ the test calls; and when nothing can be drawn (`take(0)`, the far end of a
 `rust_transitive_reach_unresolved`, because ripr could not follow a caller,
 takes this limit instead when a test gets the value this way.
 
-Known limits, where the rule may withhold a real gap: a condition inside the
-owner that the test's input never meets, a length that is zero only at run time
-or through an expression (`take(1 - 1)`), a function a macro generates under
-the same name, a feature set on the `mod name;` line of a file or on a module
-around the method, an `async` function whose future is never awaited, a test
-that ends early through a macro of its own or `process::exit`, an assertion
-that stands below the call but above the use, a second impl for `&T`, and a
-collection of the workspace that ignores the items it is given.
+Known limits, where the rule may withhold a real gap: a condition or `cfg!`
+inside the owner that the test's input or build never meets; a length or range
+that is empty only at run time or through an expression (`take(1 - 1)`,
+`0..=LOW`); the far end of a `chain` collected into a `Result` or `Option` that
+stops before it; a function a macro generates under the same name; a feature
+set on the `mod name;` line of a file, on a module around the method, or by a
+`cfg_attr` in its body; an `async` function whose future is never awaited; a
+test that ends early through a macro of its own or `process::exit`; an
+assertion that stands below the call but above the use; a second impl for `&T`;
+and a collection of the workspace that ignores the items it is given.
+
+It may also keep a gap for a line that a test does run: when a `take` or `zip`
+after a `chain` does reach its far end, when a `Vec` is collected from the back
+of a type with its own `rfold`, and under a `cfg` such as `unix` that this host
+meets.
 
 Measured by editing changed lines of published crates and running their own
 tests. On 12 crates used while writing the rule, it moves 39 lines with a known

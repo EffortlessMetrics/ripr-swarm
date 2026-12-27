@@ -919,6 +919,8 @@ impl Reader<'_> {
                             ast::BreakExpr::can_cast(inside.kind())
                                 || ast::ReturnExpr::can_cast(inside.kind())
                                 || ast::TryExpr::can_cast(inside.kind())
+                                || ast::ContinueExpr::cast(inside)
+                                    .is_some_and(|next| next.lifetime().is_some())
                         })
                     });
                     uses.draw(if stops { "next" } else { "for" }, path);
@@ -1080,16 +1082,13 @@ fn may_execute(node: &SyntaxNode) -> bool {
             }
             // The message of an assertion is made only when it is broken.
             Some(ast::Expr::CallExpr(call)) => {
-                let operands = match called_path(&call) {
-                    Some((None, name)) => match name.as_str() {
-                        "assert_" | "debug_assert_" => 1,
-                        name if name.starts_with("assert_")
-                            || name.starts_with("debug_assert_") =>
-                        {
-                            2
-                        }
-                        _ => usize::MAX,
-                    },
+                // As `macros_as_calls` spells them.
+                let called = called_path(&call).map(|(_, name)| name);
+                let operands = match called.as_deref() {
+                    Some("assert_" | "debug_assert_") => 1,
+                    Some("assert_eq_" | "assert_ne_" | "debug_assert_eq_" | "debug_assert_ne_") => {
+                        2
+                    }
                     _ => usize::MAX,
                 };
                 call.arg_list().is_none_or(|list| {
@@ -1186,12 +1185,23 @@ fn module_selects_a_build(test: &TestFact, index: &RustIndex) -> bool {
             && cfg_predicates::attribute_test_build_availability(&text) != Some(true)
             && !test_gate_is_default_enabled(&text, defaults.as_ref())
     };
+    // Another module may hold a test of the same name.
+    let line_of = |at: usize| {
+        1 + source
+            .get(..at)
+            .map_or(0, |above| above.matches('\n').count())
+    };
     SourceFile::parse(source, Edition::CURRENT)
         .tree()
         .syntax()
         .descendants()
         .filter_map(ast::Fn::cast)
-        .filter(|item| item.name().is_some_and(|name| name.text() == test.name))
+        .filter(|item| {
+            let range = item.syntax().text_range();
+            item.name().is_some_and(|name| name.text() == test.name)
+                && (line_of(range.start().into())..=line_of(range.end().into()))
+                    .contains(&test.start_line)
+        })
         .any(|item| {
             item.syntax()
                 .ancestors()
@@ -1340,19 +1350,21 @@ fn dropped_at(call: &ast::Expr, statement: &SyntaxNode) -> usize {
     let Some(binding) = ast::LetStmt::cast(statement.clone()) else {
         return end;
     };
-    let Some(ast::Pat::IdentPat(pattern)) = binding.pat() else {
-        return end;
-    };
+    // `let held = &pool.lock();` keeps the value to the end of the block, and
+    // `drop(held)` ends the borrow only. `pool.lock().count` copies a field.
+    let mut borrowed = false;
     let mut kept = binding.initializer();
     while let Some(value) = &kept {
         if value.syntax() == call.syntax() {
             break;
         }
-        // `let held = &pool.lock();` keeps the value as long as the name.
         kept = match value {
-            ast::Expr::RefExpr(outer) => outer.expr(),
+            ast::Expr::RefExpr(outer) => {
+                borrowed = true;
+                outer.expr()
+            }
             ast::Expr::ParenExpr(outer) => outer.expr(),
-            ast::Expr::FieldExpr(outer) => outer.expr(),
+            ast::Expr::FieldExpr(outer) if borrowed => outer.expr(),
             ast::Expr::MethodCallExpr(outer)
                 if outer
                     .name_ref()
@@ -1363,7 +1375,17 @@ fn dropped_at(call: &ast::Expr, statement: &SyntaxNode) -> usize {
             _ => None,
         };
     }
-    let (Some(_), Some(name), Some(block)) = (kept, pattern.name(), statement.parent()) else {
+    let (Some(_), Some(block)) = (kept, statement.parent()) else {
+        return end;
+    };
+    let block_end = usize::from(block.text_range().end());
+    if borrowed {
+        return block_end;
+    }
+    let Some(ast::Pat::IdentPat(pattern)) = binding.pat() else {
+        return end;
+    };
+    let Some(name) = pattern.name() else {
         return end;
     };
     block
@@ -1376,7 +1398,7 @@ fn dropped_at(call: &ast::Expr, statement: &SyntaxNode) -> usize {
                     .and_then(|list| list.args().next())
                     .is_some_and(|value| value.syntax().text() == name.text())
         })
-        .map_or(usize::from(block.text_range().end()), |dropped| {
+        .map_or(block_end, |dropped| {
             usize::from(dropped.syntax().text_range().end())
         })
 }

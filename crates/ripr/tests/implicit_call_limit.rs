@@ -734,6 +734,7 @@ fn a_returned_iterator_used_from_the_back_is_not_a_gap() -> Result<(), String> {
         "let (odd, even): (Vec<u32>, Vec<u32>) = once(2).rev().partition(|tick| tick % 2 == 1);\n        assert_eq!((odd, even), (vec![1], vec![2]));",
         "let table = [1, 2];\n        let rows = &table;\n        for to in rows.iter() {\n            assert_eq!(once(*to).rev().next(), Some(*to));\n        }",
         "let all: Vec<u32> = [7].into_iter().chain(once(2).rev()).collect();\n        assert_eq!(all, [7, 2, 1]);",
+        "fn assert_tick(_name: &str, want: u32, got: Option<u32>) {\n            assert_eq!(got, Some(want));\n        }\n        assert_tick(\"two\", 2, once(2).rev().next());\n        assert_eq!(1 + 1, 2);",
         "let mut seen = vec![0];\n        seen.extend(once(2).rev());\n        assert_eq!(seen, [0, 2, 1]);",
     ] {
         let findings = returned_value_findings(body)?;
@@ -806,7 +807,10 @@ fn a_returned_iterator_not_used_that_way_stays_a_gap() -> Result<(), String> {
         "assert_eq!([7, 8].into_iter().chain(once(2).rev()).take(2).collect::<Vec<_>>(), [7, 8]);",
         "assert_eq!([7, 8].into_iter().chain(once(2).rev()).zip([1]).count(), 1);",
         "let mut last = 0;\n        for tick in once(2).chain([7]).rev() {\n            last = tick;\n            break;\n        }\n        assert_eq!(last, 7);",
+        "fn last() -> Option<u32> {\n            for tick in once(2).chain([7]).rev() {\n                return Some(tick);\n            }\n            None\n        }\n        assert_eq!(last(), Some(7));",
+        "for table in [&[1_u32][..], #[cfg(any())] &[2]] {\n            assert_eq!(once(table[0]).rev().next(), Some(1));\n        }",
         // The message of an assertion that holds is never made.
+        "std::assert_eq!(1 + 1, 2, \"{:?}\", once(2).rev().next());",
         "assert_eq!(1 + 1, 2, \"{:?}\", once(2).rev().next());",
         "assert_eq!(1 + 1, 2);\n        assert!(true, \"{:?}\", once(2).rev().next());\n        assert_eq!(2 + 2, 4);",
         "assert_eq!(true || once(2).rev().count() == 2, true);",
@@ -847,6 +851,12 @@ fn a_returned_iterator_in_a_test_that_may_not_run_stays_a_gap() -> Result<(), St
     for (gate, inner, expected) in [
         ("#[cfg(all(test, not(miri)))]", "", true),
         ("#[cfg(all(test, feature = \"slow\"))]", "", false),
+        // A test of the same name in a module that is left out.
+        (
+            "#[cfg(all(test, feature = \"slow\"))]\nmod slow {\n    #[test]\n    fn uses_it() { assert_eq!(1 + 1, 2); }\n}\n#[cfg(test)]",
+            "",
+            true,
+        ),
         ("#[cfg(test)]", "#![cfg(feature = \"slow\")]", false),
     ] {
         let lib = format!(
@@ -908,6 +918,8 @@ fn a_returned_guard_is_dropped_unless_the_test_keeps_it() -> Result<(), String> 
         "{ let _held = pool.lock(); }\n        assert_eq!(pool.count.get(), 0);",
         "let held = pool.lock();\n        drop(held);\n        assert_eq!(pool.count.get(), 0);",
         "let _ = pool.lock();\n        assert_eq!(pool.count.get(), 0);",
+        // The field is copied, and the guard ends with the statement.
+        "let _count = pool.lock().count;\n        assert_eq!(pool.count.get(), 0);",
     ] {
         let findings = guard_findings(body)?;
         assert!(!findings.is_empty(), "{body}");
@@ -932,12 +944,29 @@ fn a_returned_guard_is_dropped_unless_the_test_keeps_it() -> Result<(), String> 
         "give_away(pool.lock());\n        assert_eq!(pool.count.get(), 1);",
         // A borrowed value lives as long as the name.
         "let _held = &pool.lock();\n        assert_eq!(pool.count.get(), 1);",
+        "let _ = &pool.lock();\n        assert_eq!(pool.count.get(), 1);",
         "let _held = (pool.lock());\n        assert_eq!(pool.count.get(), 1);",
         "let _count = &pool.lock().count;\n        assert_eq!(pool.count.get(), 1);",
         "std::mem::forget(Some(pool.lock()));\n        assert_eq!(pool.count.get(), 1);",
     ] {
         let findings = guard_findings(body)?;
         assert!(findings.iter().any(is_gap), "{body}: {findings:?}");
+    }
+    // `drop` of a reference ends nothing. The word itself keeps `drop` from
+    // reading as a gap (#10553), but not because the guard is seen to end.
+    let findings = guard_findings(
+        "let held = &pool.lock();\n        drop(held);\n        assert_eq!(pool.count.get(), 1);",
+    )?;
+    assert!(!findings.is_empty());
+    for finding in findings {
+        assert!(
+            !finding
+                .recommended_next_step
+                .as_deref()
+                .unwrap_or_default()
+                .contains("gets a value of type"),
+            "{finding:?}"
+        );
     }
     Ok(())
 }
@@ -1010,7 +1039,28 @@ fn a_returned_iterator_whose_impl_may_not_run_stays_a_gap() -> Result<(), String
         let findings = read(attribute, extra, value, old_value, uses)?;
         assert!(!withheld(&findings), "{attribute}{extra}: {findings:?}");
     }
+    // Part of the method's body is left out of some builds.
+    let first = "self.left = self.left.checked_sub(1)?;";
+    for (partly, expected) in [("", true), ("#[cfg(windows)]\n        return None;", false)] {
+        let body = format!("{first}\n        {partly}\n        Some(self.left + 1)");
+        let findings = findings_on(
+            &source("", "}", &body, SUM),
+            &diff(
+                6,
+                "        self.left = self.left.checked_sub(2)?;",
+                &format!("        {first}"),
+            ),
+            6,
+        )?;
+        assert_eq!(withheld(&findings), expected, "{partly}: {findings:?}");
+    }
     let findings = read("", "}", compared, old_compared, SUM)?;
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.probe.family == ProbeFamily::Predicate),
+        "{findings:?}"
+    );
     assert!(
         findings
             .iter()
