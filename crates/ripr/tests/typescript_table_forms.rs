@@ -119,6 +119,7 @@ fn a_tagged_table_is_read_row_by_row() -> Result<(), String> {
         &typed,
         &reordered,
         &whole_row,
+        "it.each`\n\tn | want\n\t${{at}}\t| ${true}\n`('$n', ({ n, want }) => { expect(free(n)).toBe(want); });",
         "it.each`\n  n\n  ${{at}}\n`('$n', ({ n }) => { expect(free(n)).toBe(true); });",
         "describe.each`\n  n     | want\n  ${{at}} | ${true}\n`('$n', ({ n, want }) => {\n  it('reads', () => { expect(free(n)).toBe(want); });\n});",
     ])
@@ -186,6 +187,7 @@ fn a_suite_that_may_change_a_row_keeps_no_credit() -> Result<(), String> {
         "describe.each([[50, false]])('%d', (n, want) => {\n  beforeEach(() => { n = 3; });\n  it('reads', () => { expect(free(n)).toBe(want); });\n});",
         "describe.each([[50, false]])('%d', (n, want) => {\n  it('writes', () => { n = 3; });\n  it('reads', () => { expect(free(n)).toBe(want); });\n});",
         "describe.each([{ n: 50, want: false }])('$n', (row) => {\n  it('writes', () => { row.n = 3; });\n  it('reads', () => { expect(free(row.n)).toBe(row.want); });\n});",
+        "describe.each([{ n: 50, want: false }])('$n', (row) => {\n  it('writes', () => { row.valueOf().n = 3; });\n  it('reads', () => { expect(free(row.n)).toBe(row.want); });\n});",
         "describe.each([{ n: 50, want: false }])('$n', (row) => {\n  it('hands on', () => { same(row).n = 3; });\n  it('reads', () => { expect(free(row.n)).toBe(row.want); });\n});",
     ] {
         assert_eq!(class_of(tests)?, "weakly_exposed", "{tests}");
@@ -201,6 +203,8 @@ fn a_table_that_runs_no_test_earns_nothing() -> Result<(), String> {
         format!("it.each`\n  n | want\n`{call}"),
         // Vitest leaves the tab in the key, so `n` is undefined.
         format!("it.each`\n  n\t| want\n  ${{50}} | ${{true}}\n`{call}"),
+        format!("it.each`\n  n | want\t\n  ${{50}} | ${{true}}\n`{call}"),
+        format!("it.each`\n  n\u{a0}| want\n  ${{50}} | ${{true}}\n`{call}"),
         // One cell is missing.
         format!("it.each`\n  n | want\n  ${{50}}\n`{call}"),
         "describe.skip.each([[50, true]])('%d', (n, want) => {\n  it('reads', () => { expect(free(n)).toBe(want); });\n});".to_string(),

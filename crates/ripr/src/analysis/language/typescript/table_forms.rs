@@ -207,7 +207,10 @@ impl Forms<'_> {
             .collect();
         let (header, separators) = quasis.split_first()?;
         let (tail, separators) = separators.split_last()?;
-        let keys: Vec<&str> = header.trim().split('|').map(str::trim).collect();
+        // Vitest strips only spaces around a name, so a tab or another blank
+        // stays in the row's key; `plain` refuses it.
+        let (names, below) = header.trim_start().split_once('\n')?;
+        let keys: Vec<&str> = names.split('|').map(|key| key.trim_matches(' ')).collect();
         if keys.len() > MAX_TABLE_COLUMNS {
             return None;
         }
@@ -218,9 +221,7 @@ impl Forms<'_> {
         let cells = &tagged.quasi.expressions;
         if !keys.iter().all(plain)
             || repeated
-            // Vitest strips only spaces, so a tab stays in the row's key.
-            || header.trim_start().contains('\t')
-            || !header.trim_end_matches([' ', '\t']).ends_with('\n')
+            || !below.trim().is_empty()
             || !tail.trim().is_empty()
             || cells.len() % keys.len() != 0
         {
@@ -545,6 +546,16 @@ struct HandedOn<'n> {
 }
 
 impl<'a> Visit<'a> for HandedOn<'_> {
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        // `row.valueOf()` is the row object again.
+        if let Expression::StaticMemberExpression(member) = &call.callee
+            && let Expression::Identifier(object) = &member.object
+        {
+            self.visit_identifier_reference(object);
+        }
+        walk::walk_call_expression(self, call);
+    }
+
     fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
         if !matches!(&member.object, Expression::Identifier(_)) {
             walk::walk_static_member_expression(self, member);
