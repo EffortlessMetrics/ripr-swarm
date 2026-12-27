@@ -4911,7 +4911,8 @@ fn scip_relates_cross_package_field_receiver_without_syntax_direct_call() -> Res
         scip_reference_admits_owner_call(Some(&context), owner, test, "refresh"),
         "SCIP must admit the field-receiver refresh call"
     );
-    let probe = probe(owner.file.to_str().unwrap(), "refresh body");
+    let owner_path = owner.file.to_str().ok_or("non-utf8 owner path")?;
+    let probe = probe(owner_path, "refresh body");
     let related = find_related_tests(&probe, Some(owner), &index, true, None, Some(&context));
     assert!(
         related.iter().any(|(related_test, reason)| {
