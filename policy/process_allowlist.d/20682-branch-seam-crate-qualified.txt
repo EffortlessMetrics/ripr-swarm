@@ -1,0 +1,2 @@
+crates/ripr/tests/branch_seam_crate_qualified_20682.rs|Command::new|1|cli-tests|Runs the built ripr binary (`check --format repo-exposure-json`) against an isolated temp package to prove a branch's returned value needs a call that takes the branch. No shell, network, or user-repository mutation.
+crates/ripr/tests/branch_seam_crate_qualified_20682.rs|use std::process::Command|1|cli-tests|Import for the exact-binary spawn site described above.
