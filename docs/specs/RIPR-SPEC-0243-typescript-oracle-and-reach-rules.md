@@ -528,6 +528,20 @@ Title filters (`testNamePattern`), files
 that use Vitest globals without importing it, and Jest configs are not read
 by this rule.
 
+Amended 2026-12-24 (#17986, Vitest globals files): a test file that loads no
+runner module is read the same way only as a Vitest globals file. The
+config's `test.globals` is the literal `true`, no module the file loads is
+named like a runner's own, and no `package.json` between the file and the
+analysis root names another test runner in a script, in a dependency table
+or as a top-level config key. A script that starts Jest or Karma under
+another name (`react-scripts test`, `ng test`) or that names a test path
+(`node test/m.test.js`) counts, and so does a runner's own configuration file
+(`jest.config.js`, `.mocharc.json`, `karma.conf.js`, `bunfig.toml`,
+`deno.json`) in any directory between the file and the root. Another runner
+named there may run a file Vitest leaves out, so the file then keeps its
+reading. Runner names are
+matched as substrings, which only ever keeps more readings than it needs to.
+
 **Rule 21. A test registered in a loop over data static analysis cannot enumerate is reached, never credited (#10501).**
 A `test` / `it` call (or a `describe` holding them) inside a `for...of`,
 `for...in` or `.forEach` callback whose iterable is not a known non-empty
