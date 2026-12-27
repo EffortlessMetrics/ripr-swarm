@@ -311,8 +311,8 @@ Limits of the reading:
 - It assumes the rest of the test passes. A test that fails with both values for
   a reason ripr does not evaluate (another function's assertion, a constant or
   function derived from the changed one, the constant under another name
-  or a path, arithmetic on it, an
-  `unwrap`) can still be credited.
+  or a path, arithmetic on it, a check of it with a message, in `debug_assert!`
+  or through `matches!`, an `unwrap`) can still be credited.
 - It assumes both values build. `[T; LIMIT]`, or a constant computed from the
   changed one, may stop the build with the other value.
 - A test written for the old value is not asked whether its call reaches the
@@ -330,7 +330,7 @@ Outcomes, over every related test that calls a reader:
 | Some test passes with exactly one of the two initializers, whether it was written for the old value or for the new one (#21255) | `exposed` (credited); the test discriminates the changed value |
 | Every related test is evaluated and every assertion holds on both | `weakly_exposed` (gap); the tests reach the reader and cannot tell the values apart |
 | A value-keeping rewrite | decided by the neighbour rule below |
-| Anything else: a test, assertion or reader that is unevaluable, no related test calls a reader | unchanged: `static_unknown` with reach `weak` |
+| Anything else, also beside a test that would be credited: a test, assertion or reader that is unevaluable, no related test calls a reader | unchanged: `static_unknown` with reach `weak` |
 
 A rewrite that keeps the value (`10` to `5 + 5`) has no old/new pair, so it is
 asked the mutation question instead: the integer constant is evaluated one
