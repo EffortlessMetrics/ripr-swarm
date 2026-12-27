@@ -58,7 +58,6 @@ pub(super) fn read_alone(
     targets: &[String],
 ) -> bool {
     let mut rebound: BTreeSet<String> = test.fixtures.iter().cloned().collect();
-    rebound.extend(test.imports.iter().map(|import| import.alias.clone()));
     every_expr(body, &mut |expr| {
         if let Expr::Name(name) = expr
             && name.ctx != ExprContext::Load
@@ -95,6 +94,7 @@ pub(super) fn read_alone(
             .iter()
             .any(|import| import.alias == "approx" && import.source_module == "pytest"),
         rebound,
+        mocks: test.fixtures.iter().cloned().collect(),
         locals: BTreeSet::new(),
         patching: false,
         steered: false,
@@ -108,8 +108,10 @@ struct Answer<'a> {
     patched: BTreeSet<&'a str>,
     /// Whether the file imports `approx` from pytest.
     approx: bool,
-    /// Names the test binds, so not builtins.
+    /// Names the test binds, so neither builtins nor the file's imports.
     rebound: BTreeSet<String>,
+    /// Names that hold a mock, or a parameter that may hold one.
+    mocks: BTreeSet<String>,
     /// Locals set from an expression that holds the answer.
     locals: BTreeSet<String>,
     /// Whether a patch may be in place.
@@ -132,9 +134,14 @@ impl Answer<'_> {
         if let Stmt::With(node) = stmt
             && (held || self.patching)
         {
+            let mut awaits_error = false;
             for item in &node.items {
                 if self.item_holds(item) {
                     return false;
+                }
+                awaits_error |= awaits_an_error(&item.context_expr);
+                if let Some(Expr::Name(name)) = item.optional_vars.as_deref() {
+                    self.mocks.insert(name.id.to_string());
                 }
                 self.steered |= !self.quiet_context(&item.context_expr)
                     || item
@@ -142,12 +149,29 @@ impl Answer<'_> {
                         .as_deref()
                         .is_some_and(|name| !matches!(name, Expr::Name(_)));
             }
-            return !(held && self.steered) && self.block(&node.body);
+            // An error frame decides when it closes, so what its body runs after
+            // the answer can still skip the test.
+            return !(held && self.steered)
+                && self.block(&node.body)
+                && !(held && awaits_error && self.steered);
         }
         if held {
             return self.reads(stmt);
         }
         self.steered |= self.patching && !self.quiet(stmt);
+        if let Stmt::Assign(node) = stmt {
+            let mock =
+                matches!(node.value.as_ref(), Expr::Call(_)) && self.quiet_value(&node.value);
+            for target in &node.targets {
+                if let Expr::Name(name) = target {
+                    if mock {
+                        self.mocks.insert(name.id.to_string());
+                    } else {
+                        self.mocks.remove(name.id.as_str());
+                    }
+                }
+            }
+        }
         true
     }
 
@@ -210,7 +234,23 @@ impl Answer<'_> {
     }
 
     fn is_builtin(&self, name: &str) -> bool {
-        BUILTINS.contains(&name) && !self.rebound.contains(name) && !self.patched.contains(name)
+        BUILTINS.contains(&name)
+            && !self.rebound.contains(name)
+            && !self.patched.contains(name)
+            && !self.imports.iter().any(|import| import.alias == name)
+    }
+
+    /// Whether `expr` is a name the file imports and the test leaves alone.
+    fn is_imported(&self, expr: &Expr) -> bool {
+        expr_full_name(expr).is_some_and(|dotted| {
+            !self
+                .rebound
+                .contains(dotted.split('.').next().unwrap_or_default())
+                && self.imports.iter().any(|import| {
+                    import.alias == dotted
+                        || (import.source_module.is_empty() && import.imported == dotted)
+                })
+        })
     }
 
     /// Whether `expr` reads only the answer, literals and value builtins.
@@ -259,19 +299,24 @@ impl Answer<'_> {
         match callee {
             Expr::Name(node) => {
                 let name = node.id.as_str();
-                name == self.owner
-                    || (name == "approx" && self.approx && !self.patched.contains(name))
+                (name == self.owner && !self.rebound.contains(name))
+                    || (name == "approx"
+                        && self.approx
+                        && !self.rebound.contains(name)
+                        && !self.patched.contains(name))
                     || self.is_builtin(name)
             }
             Expr::Attribute(node) => {
                 let name = node.attr.as_str();
                 if name == self.owner {
-                    return true;
+                    return self.is_imported(&node.value);
                 }
                 !self.patched.contains(name)
                     && match node.value.as_ref() {
                         Expr::Name(on) if on.id.as_str() == "self" => CHECKS.contains(&name),
-                        Expr::Name(on) if on.id.as_str() == "pytest" => name == "approx",
+                        Expr::Name(on) if on.id.as_str() == "pytest" => {
+                            name == "approx" && self.is_imported(&node.value)
+                        }
                         value => VALUE_METHODS.contains(&name) && self.plain(value),
                     }
             }
@@ -291,7 +336,7 @@ impl Answer<'_> {
                 call.keywords.as_slice(),
             ) {
                 (Some("pytest.raises" | "self.assertRaises"), [error], keywords) => {
-                    self.names_attribute(error)
+                    (matches!(error, Expr::Name(_)) || self.names_attribute(error))
                         && expr_full_name(error).is_some_and(|name| {
                             name.rsplit('.')
                                 .next()
@@ -317,7 +362,8 @@ impl Answer<'_> {
                     // What a mock answers when something calls it.
                     Expr::Attribute(node) => {
                         matches!(node.attr.as_str(), "return_value" | "side_effect")
-                            && matches!(node.value.as_ref(), Expr::Name(_))
+                            && matches!(node.value.as_ref(), Expr::Name(name)
+                                if self.mocks.contains(name.id.as_str()))
                     }
                     _ => false,
                 }) && self.quiet_value(&node.value)
@@ -373,7 +419,13 @@ impl Answer<'_> {
                 .args
                 .iter()
                 .enumerate()
-                .all(|(at, arg)| quiet_argument(arg) || (at == 0 && self.names_attribute(arg)))
+                .all(|(at, arg)| {
+                    if at == 0 {
+                        matches!(arg, Expr::Constant(_)) || self.names_attribute(arg)
+                    } else {
+                        quiet_argument(arg)
+                    }
+                })
             && call.keywords.iter().all(|word| match word.arg.as_deref() {
                 Some("new" | "return_value" | "side_effect") => quiet_argument(&word.value),
                 Some("autospec" | "create" | "raising") => {
@@ -383,11 +435,12 @@ impl Answer<'_> {
             })
     }
 
-    /// A name, or a dotted name that reads modules only up to its last part:
-    /// `self.ready` and `guard.ready` may be properties.
+    /// An imported name, or a dotted name that reads modules only up to its last
+    /// part. `guard.ready` may be a property, and patching `ready` on a local
+    /// `guard` reads it too.
     fn names_attribute(&self, expr: &Expr) -> bool {
         if matches!(expr, Expr::Name(_)) {
-            return true;
+            return self.is_imported(expr);
         }
         let Some(dotted) = expr_full_name(expr) else {
             return false;
@@ -405,6 +458,13 @@ impl Answer<'_> {
                 })
         })
     }
+}
+
+fn awaits_an_error(expr: &Expr) -> bool {
+    matches!(expr, Expr::Call(call) if matches!(
+        expr_full_name(&call.func).as_deref(),
+        Some("pytest.raises" | "self.assertRaises")
+    ))
 }
 
 /// Whether `stmt` makes a patch anywhere in it.

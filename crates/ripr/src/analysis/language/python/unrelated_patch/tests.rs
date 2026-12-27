@@ -121,7 +121,7 @@ fn patched(target: &str) -> String {
 fn an_answer_a_patch_can_agree_with_stays_limited() -> Result<(), String> {
     let test = |value: &str, body: &str| {
         format!(
-            "import subject\nfrom unittest.mock import patch\n\n\ndef test_tax(self, monkeypatch):\n    monkeypatch.setattr(subject, \"greet\", {value})\n{body}"
+            "import pytest\nimport subject\nfrom unittest.mock import patch\n\n\ndef test_tax(self, monkeypatch):\n    monkeypatch.setattr(subject, \"greet\", {value})\n{body}"
         )
     };
     let call = "tax_for(10, \"x\")";
@@ -236,7 +236,32 @@ fn an_answer_a_patch_can_agree_with_stays_limited() -> Result<(), String> {
             "fake",
             "    def repr(v):\n        need()\n        return v\n    repr({})\n    assert {} == 30\n",
         ),
+        // Another object's method that shares the owner's name.
+        ("fake", "    assert {} + box.tax_for(0) == 30\n"),
+        (
+            "fake",
+            "    assert subject.tax_for(10, \"x\") + box.kept.tax_for(0) == 30\n",
+        ),
+        // The error frame has not decided yet.
+        (
+            "fake",
+            "    with pytest.raises(ValueError):\n        {}\n        need()\n",
+        ),
+        // Patching an attribute reads it, and a local may answer with code.
+        (
+            "fake",
+            "    patch.object(box, \"ready\", 1).start()\n    assert {} == 30\n",
+        ),
+        ("fake", "    box.return_value = 1\n    assert {} == 30\n"),
+        (
+            "fake",
+            "    box = Mock()\n    box = other\n    box.return_value = 1\n    assert {} == 30\n",
+        ),
         // Names that no longer mean what they say.
+        (
+            "fake",
+            "    pytest = other\n    assert {} == pytest.approx(30)\n",
+        ),
         (
             "fake",
             "    got = {}\n    got = other = subject.kept\n    assert got == 30\n",
@@ -278,6 +303,9 @@ fn an_answer_a_patch_can_agree_with_stays_limited() -> Result<(), String> {
         "    assert {} == 30\n    if subject.ready():\n        subject.show()\n",
         "    with pytest.raises(subject.Bad, match=\"no\"):\n        {}\n",
         "    other = Mock()\n    other.return_value = 3\n    def fake_two(n=1):\n        return need()\n    assert {} == 30\n",
+        "    assert subject.tax_for(10, \"x\") == 30\n",
+        "    with patch(\"src.subject.other\") as seen:\n        seen.return_value = 2\n        assert {} == 30\n",
+        "    with pytest.raises(ValueError):\n        {}\n    need()\n",
         "    assert isinstance({}, int)\n    assert {} == 30\n",
         "    patch(\"src.subject.other\", MagicMock(return_value=1)).start()\n    assert {} == 30\n",
     ] {
@@ -285,13 +313,21 @@ fn an_answer_a_patch_can_agree_with_stays_limited() -> Result<(), String> {
         assert!(exempt(&source)?, "{source}");
     }
     // What runs before the patch, the patch cannot steer.
-    let before = "def test_tax(monkeypatch):\n    if subject.off():\n        return\n    need()\n    monkeypatch.setattr(subject, \"greet\", fake)\n    assert tax_for(10, \"x\") == 30\n";
+    let before = "import subject\n\n\ndef test_tax(monkeypatch):\n    if subject.off():\n        return\n    need()\n    monkeypatch.setattr(subject, \"greet\", fake)\n    assert tax_for(10, \"x\") == 30\n";
     assert!(exempt(before)?);
     let kept = before.replace("need()", "got = tax_for(10, \"x\")");
     assert!(exempt(
         &kept.replace("fake)", "fake)\n    assert got == 30")
     )?);
     assert!(!exempt(&kept.replace("fake)", "got)"))?);
+    // `approx` from pytest, and a local that takes its name.
+    let approx = "import subject\nfrom pytest import approx\n\n\ndef test_tax(monkeypatch):\n    monkeypatch.setattr(subject, \"greet\", fake)\n    assert tax_for(10, \"x\") == approx(30)\n";
+    assert!(exempt(approx)?);
+    for local in ["approx = need", "def approx(v): return need()"] {
+        assert!(!exempt(
+            &approx.replace("fake)", &format!("fake)\n    {local}"))
+        )?);
+    }
     // A builtin the check itself uses, patched.
     let source = "def test_tax(monkeypatch):\n    monkeypatch.setattr(\"builtins.len\", fake)\n    assert len(tax_for(10, \"x\")) == 2\n";
     assert!(!exempt(source)?);
