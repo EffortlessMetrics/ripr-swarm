@@ -139,7 +139,22 @@ pub(super) const VALUE_METHODS: &[&str] = &[
 /// Visit every expression of `body` that running it can evaluate. The shared
 /// walk leaves out the types of `except` clauses, `case` guards, parameter
 /// annotations and lambda defaults.
-pub(in super::super) fn every_expr(body: &[Stmt], visit: &mut impl FnMut(&Expr)) {
+pub(super) fn every_expr(body: &[Stmt], visit: &mut impl FnMut(&Expr)) {
+    walk_every(body, |_| true, visit);
+}
+
+/// [`every_expr`] without the parameter annotations that call nothing:
+/// `conn: sqlite3.Connection` names a type and runs no code of it.
+pub(in super::super) fn every_expr_but_types(body: &[Stmt], visit: &mut impl FnMut(&Expr)) {
+    let calls = |expr: &Expr| {
+        let mut calls = false;
+        every_part(expr, &mut |part| calls |= matches!(part, Expr::Call(_)));
+        calls
+    };
+    walk_every(body, calls, visit);
+}
+
+fn walk_every(body: &[Stmt], reads: impl Fn(&Expr) -> bool, visit: &mut impl FnMut(&Expr)) {
     visit_exprs_in_statements(body, &mut |expr| with_defaults(expr, visit));
     visit_statements(body, &mut |stmt| {
         let left_out: Vec<&Expr> = match stmt {
@@ -150,8 +165,8 @@ pub(in super::super) fn every_expr(body: &[Stmt], visit: &mut impl FnMut(&Expr))
                 .iter()
                 .filter_map(|case| case.guard.as_deref())
                 .collect(),
-            Stmt::FunctionDef(node) => annotations(&node.args).collect(),
-            Stmt::AsyncFunctionDef(node) => annotations(&node.args).collect(),
+            Stmt::FunctionDef(node) => annotations(&node.args).filter(|e| reads(e)).collect(),
+            Stmt::AsyncFunctionDef(node) => annotations(&node.args).filter(|e| reads(e)).collect(),
             _ => return,
         };
         for expr in left_out {

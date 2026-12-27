@@ -312,10 +312,15 @@ fn an_end_or_a_conversion_that_only_looks_right_is_not_credited() -> Result<(), 
         let module = MODULE.replace("    CHECK\n", &format!("{step}    CHECK\n"));
         assert_reads(&module, RANGE, &[ON_THE_END], "weakly_exposed", "")?;
     }
-    for top in ["int: object = bool", "from helpers import *"] {
+    for (top, class) in [
+        ("int: object = bool", "weakly_exposed"),
+        ("from helpers import *", "weakly_exposed"),
+        ("from math import *", "exposed"),
+        ("class Point:\n    float: float = 0.0", "exposed"),
+    ] {
         let step = "    value = int(value)\n    CHECK\n";
         let module = format!("{top}\n\n\n{}", MODULE.replace("    CHECK\n", step));
-        assert_reads(&module, RANGE, &[ON_THE_END], "weakly_exposed", "")?;
+        assert_reads(&module, RANGE, &[ON_THE_END], class, "")?;
     }
     Ok(())
 }

@@ -21,9 +21,11 @@ use crate::analysis::language::python::connective_swap::compare;
 use crate::analysis::language::python::module_constants::{
     PythonModuleConstant, body_bound_names, visit_exprs_in_statements, visit_statements,
 };
+use crate::analysis::language::python::module_value::names_stdlib_module;
 use crate::analysis::language::python::related_tests::text_binds_name;
 use crate::analysis::language::python::source_facts::parse_module_result;
 use rustpython_parser::ast::{BoolOp, CmpOp, Constant, Expr, ExprContext, Mod, Stmt, UnaryOp};
+use std::collections::BTreeSet;
 use std::path::Path;
 
 /// Largest magnitude below which `float(n)` is `n` for every integer.
@@ -220,12 +222,16 @@ pub(super) fn integer_kept_by_rebinding(source: &str, owner: &PythonOwner, name:
         return false;
     };
     let mut kept = 0_usize;
+    let mut conversions = BTreeSet::new();
     visit_statements(&function.body, &mut |statement| {
-        kept += usize::from(converts_in_place(statement, name));
+        if let Some(conversion) = converts_in_place(statement, name) {
+            kept += 1;
+            conversions.insert(conversion);
+        }
     });
     kept > 0
         && bound.iter().filter(|other| *other == name).count() == kept
-        && !["int", "float"].into_iter().any(|conversion| {
+        && !conversions.into_iter().any(|conversion| {
             text_binds_name(source, conversion)
                 || binds_in_syntax(&module.body, conversion)
                 || owner
@@ -236,7 +242,7 @@ pub(super) fn integer_kept_by_rebinding(source: &str, owner: &PythonOwner, name:
 }
 
 /// The bindings a line read misses: `int: object = bool`, `int, x = bool, 1`
-/// and a star import.
+/// and a star import. No standard library module exports `int` or `float`.
 fn binds_in_syntax(body: &[Stmt], name: &str) -> bool {
     let mut binds = false;
     visit_exprs_in_statements(body, &mut |expr| {
@@ -245,25 +251,38 @@ fn binds_in_syntax(body: &[Stmt], name: &str) -> bool {
     });
     visit_statements(body, &mut |statement| {
         binds |= matches!(statement, Stmt::ImportFrom(import)
-            if import.names.iter().any(|alias| alias.name.as_str() == "*"));
+        if import.names.iter().any(|alias| alias.name.as_str() == "*")
+            && !import.module.as_ref().is_some_and(|module| {
+                import.level.is_none_or(|level| level.to_u32() == 0)
+                    && names_stdlib_module(module.as_str())
+            }));
     });
     binds
 }
 
-fn converts_in_place(statement: &Stmt, name: &str) -> bool {
+/// The conversion that `statement` applies to `name` in place.
+fn converts_in_place(statement: &Stmt, name: &str) -> Option<&'static str> {
     let is_name =
         |expression: &Expr| matches!(expression, Expr::Name(found) if found.id.as_str() == name);
     let Stmt::Assign(assign) = statement else {
-        return false;
+        return None;
     };
-    let Expr::Call(call) = assign.value.as_ref() else {
-        return false;
+    let (Expr::Call(call), [target]) = (assign.value.as_ref(), assign.targets.as_slice()) else {
+        return None;
     };
-    matches!(assign.targets.as_slice(), [target] if is_name(target))
-        && matches!(call.func.as_ref(), Expr::Name(callee)
-            if matches!(callee.id.as_str(), "int" | "float"))
-        && matches!(call.args.as_slice(), [argument] if is_name(argument))
-        && call.keywords.is_empty()
+    let Expr::Name(callee) = call.func.as_ref() else {
+        return None;
+    };
+    let [argument] = call.args.as_slice() else {
+        return None;
+    };
+    (is_name(target) && is_name(argument) && call.keywords.is_empty())
+        .then(|| {
+            ["int", "float"]
+                .into_iter()
+                .find(|name| callee.id.as_str() == *name)
+        })
+        .flatten()
 }
 
 #[cfg(test)]
