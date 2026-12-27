@@ -149,11 +149,18 @@ pub(crate) fn verified_base_owner(
         .join("\n");
     let old_parse = crate::analysis::syntax::parse_clean_source_file(&old_source)?;
     let old_root = old_parse.tree().syntax().clone();
+    // Compare offsets with the two lines' extents: numbering the lines of
+    // every function counted newlines from the file's start each time, for
+    // every changed function of the file (#17226).
+    let first_line = line_extent(&old_source, old_first)?;
+    let last_line = line_extent(&old_source, old_last)?;
     let mut spanning = old_root
         .descendants()
         .filter_map(ast::Fn::cast)
         .filter(|function| {
-            node_lines(&old_source, function.syntax()) == Some((old_first, old_last))
+            let range = function.syntax().text_range();
+            first_line.contains(&usize::from(range.start()))
+                && last_line.contains(&usize::from(range.end()))
         });
     let old_fn = spanning.next()?;
     if spanning.next().is_some()
@@ -383,7 +390,21 @@ fn node_text<'a>(source: &'a str, node: &SyntaxNode) -> Option<&'a str> {
 }
 
 fn line_of(source: &str, offset: usize) -> Option<usize> {
+    #[cfg(test)]
+    LINE_NUMBERINGS.with(|count| count.set(count.get() + 1));
     Some(1 + source.get(..offset)?.matches('\n').count())
+}
+
+/// The offsets [`line_of`] puts on the 1-based `line`: from its first byte to
+/// its newline, or to the end of `source` on the last line. `None` when
+/// `source` has no such line.
+fn line_extent(source: &str, line: usize) -> Option<std::ops::RangeInclusive<usize>> {
+    let mut start = 0;
+    for _ in 1..line {
+        start += source.get(start..)?.find('\n')? + 1;
+    }
+    let len = source.get(start..)?.find('\n');
+    Some(start..=len.map_or(source.len(), |len| start + len))
 }
 
 /// 1-based first and last line of `node` in `source`.
@@ -2822,6 +2843,10 @@ thread_local! {
     /// that it grows linearly with the file (#11738); asking each ancestor's
     /// children instead counts every top-level item once per node.
     static ATTR_GATE_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Test-only count of offsets [`line_of`] numbered, each by reading the
+    /// file from its start. A test pins that checking one function does not
+    /// number its siblings (#17226).
+    static LINE_NUMBERINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]

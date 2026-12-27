@@ -124,6 +124,10 @@ language on the shared analysis outcome (#4372):
 - `recovery`: `retry`, naming up to three skipped paths ("Not analyzed by the
   <Language> preview adapter: <paths>. ...")
 
+Long paths shorten the listing, ending in `…`, so that the whole recovery stays
+within the 512-character limit. They never remove the instruction or fail the
+run (#20741).
+
 This is the same shape the Rust adapter uses for skipped generated Rust files.
 The outcome therefore becomes `partial_with_limitations` (analysis incomplete),
 so an excluded-only diff is never a silently complete result. When the

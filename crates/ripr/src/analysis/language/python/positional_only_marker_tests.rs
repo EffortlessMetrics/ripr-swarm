@@ -109,3 +109,63 @@ fn marker_only_edits_name_the_moved_parameters() {
         );
     }
 }
+
+fn classify_load(old: &str, new: &str, test_body: &str) -> Result<ExposureClass, String> {
+    let owners = extract_owners(
+        Path::new("src/m.py"),
+        &format!("{new}\n    return kind(fp)\n"),
+    );
+    let tests = extract_tests(
+        Path::new("tests/test_m.py"),
+        &format!("import pytest\n\nfrom src.m import load\n\n\ndef test_load():\n{test_body}"),
+    );
+    classify_change_with_old(Path::new("src/m.py"), 1, new, Some(old), &owners, &tests)
+        .map(|finding| finding.class)
+        .ok_or_else(|| "a header change should classify".to_string())
+}
+
+const STAR: &str = "def load(fp, *, kind=float):";
+const SLASH: &str = "def load(fp, /, kind=float):";
+
+#[test]
+fn a_star_changed_to_a_slash_is_not_seen_by_an_ordinary_call() -> Result<(), String> {
+    for (old, new) in [(STAR, SLASH), (SLASH, STAR)] {
+        for body in [
+            "    assert load(\"1\") == 1.0\n",
+            "    assert load(\"1\", kind=int) == 1\n",
+        ] {
+            assert_eq!(
+                classify_load(old, new, body)?,
+                ExposureClass::WeaklyExposed,
+                "{old} -> {new}\n{body}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_call_that_one_marker_refuses_keeps_exposed() -> Result<(), String> {
+    for body in [
+        // Refused under `/`.
+        "    assert load(fp=\"1\") == 1.0\n",
+        // Refused under `*`, beside a test of an ordinary call.
+        "    assert load(\"1\") == 1.0\n\n\ndef test_refuse():\n    with pytest.raises(TypeError):\n        load(\"1\", int)\n",
+    ] {
+        assert_eq!(
+            classify_load(STAR, SLASH, body)?,
+            ExposureClass::Exposed,
+            "{body}"
+        );
+    }
+    // Another edit beside the marker is not this one.
+    assert_eq!(
+        classify_load(
+            STAR,
+            "def load(fp, /, kind=int):",
+            "    assert load(\"1\") == 1.0\n"
+        )?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}

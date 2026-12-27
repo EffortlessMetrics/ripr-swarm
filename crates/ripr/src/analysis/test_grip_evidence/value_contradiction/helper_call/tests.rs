@@ -38,6 +38,7 @@ fn a_helper_result_wider_than_the_parameters_is_not_an_operand_overflow() {
             "wide".to_string(),
             "fn wide(a: u8) -> u32 { if a > 3 { 400 } else { 2 } }".to_string(),
         )]),
+        ..FoldHelpers::default()
     };
     let overflowed = |body: &str| {
         let (value, overflowed) = observe_operand_overflow(|| {

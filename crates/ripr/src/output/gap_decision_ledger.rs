@@ -455,6 +455,11 @@ pub(crate) struct GapProposedRepairTarget {
 /// projection can explain the missing identity. Once a canonical gap contains
 /// any producer-owned seam identity, duplicates or mixed missing identities are
 /// configuration errors rather than a choice for the gate adapter to guess.
+///
+/// Two gaps in one function can share a canonical gap id, for example the same
+/// comparison on two lines (#20367). Those rows are separate gaps, not a
+/// conflict: each names its own seam at its own anchor, and the gate decides
+/// each one. Two seam ids for one anchor are still a conflict.
 pub(crate) fn validate_gap_record_seam_identities(
     records: &[GapRecord],
 ) -> Result<(), Vec<String>> {
@@ -483,6 +488,16 @@ pub(crate) fn validate_gap_record_seam_identities(
                 .as_deref()
                 .is_none_or(|seam_id| seam_id.trim().is_empty())
         });
+        let anchors = group
+            .iter()
+            .filter_map(|record| {
+                let anchor = record.anchor.as_ref()?;
+                Some((anchor.file.as_deref()?, anchor.line?))
+            })
+            .collect::<BTreeSet<_>>();
+        if seam_ids.len() == group.len() && anchors.len() == group.len() {
+            continue;
+        }
         if seam_ids.len() > 1 || (has_missing_identity && !seam_ids.is_empty()) {
             errors.push(format!(
                 "conflicting seam identities for canonical gap {canonical_gap_id}"
@@ -1399,8 +1414,17 @@ fn parse_gap_decision_source(
     }
 }
 
+/// A finding about code the change removed or moved. It never becomes a record,
+/// whatever its language.
+fn is_base_side_finding(finding: &Value) -> bool {
+    matches!(
+        finding.get("source_currentness").and_then(Value::as_str),
+        Some("base_deleted" | "moved_or_renamed")
+    )
+}
+
 /// Input size the `--check-output` route was asked to project (#5264): the
-/// `findings` array when present, else the `finding_alignment.items` array.
+/// current-side `findings` when present, else the `finding_alignment.items` array.
 /// Used only to disclose why zero records were derived from a valid document;
 /// the projection itself stays owned by [`gap_records_from_check_output_json`].
 fn input_findings_total_from_source_value(source_value: Option<&Value>) -> usize {
@@ -1410,7 +1434,12 @@ fn input_findings_total_from_source_value(source_value: Option<&Value>) -> usize
     let findings = value
         .get("findings")
         .and_then(Value::as_array)
-        .map(|findings| findings.iter().filter(|f| f.is_object()).count());
+        .map(|findings| {
+            findings
+                .iter()
+                .filter(|finding| finding.is_object() && !is_base_side_finding(finding))
+                .count()
+        });
     let alignment_items = value
         .pointer("/finding_alignment/items")
         .and_then(Value::as_array)
@@ -1507,10 +1536,7 @@ fn gap_records_from_check_output_json(contents: &str) -> Result<Vec<GapRecord>, 
             // pinned reports) and the explicit unknown keep forming
             // bounded records; their authority projections stay off via
             // `projection_eligible`.
-            if matches!(
-                finding.get("source_currentness").and_then(Value::as_str),
-                Some("base_deleted") | Some("moved_or_renamed")
-            ) {
+            if is_base_side_finding(finding) {
                 continue;
             }
             let Some(mut record) = gap_record_from_python_repair_finding(finding, index)
@@ -2990,10 +3016,12 @@ fn gap_record_from_python_no_repair_card_finding(
         .filter(|_| first_missing_discriminator_value(finding).is_none());
     // #17344: an existing test already calls the owner on the changed
     // boundary; ask to run it first, through the same wording as human triage.
-    let uncredited =
-        crate::output::human::uncredited_boundary_test(&string_array_at(finding, &["evidence"]))
-            .filter(|_| repo_reason.is_none())
-            .map(|test| crate::output::human::uncredited_boundary_reason_and_step(&test));
+    // #17435: an uncredited membership check on the owner's result reads the same.
+    let uncredited = crate::output::human::uncredited_assertion_reason_and_step(&string_array_at(
+        finding,
+        &["evidence"],
+    ))
+    .filter(|_| repo_reason.is_none());
     let mut manual_step = if unplaced_operand {
         crate::output::gap_vocabulary::INSPECT_BOUNDARY_INPUTS
     } else {
@@ -3009,6 +3037,10 @@ fn gap_record_from_python_no_repair_card_finding(
             .first()
             .cloned()
             .unwrap_or_else(|| unplaced.summary(Some(crate::domain::LanguageId::Python)))
+    } else if crate::output::gap_vocabulary::reached_only_through_helpers(&missing) {
+        // #20570: same reason and step as human triage.
+        manual_step = crate::output::gap_vocabulary::CHECK_EXISTING_TESTS_FIRST;
+        crate::output::gap_vocabulary::HELPER_ONLY_REASON.to_string()
     } else if let Some(predicate) = multi_comparison {
         predicate.reason()
     } else if let Some(operand) = unresolved_operand {
