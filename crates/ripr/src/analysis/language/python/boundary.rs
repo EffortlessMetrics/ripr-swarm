@@ -502,6 +502,27 @@ fn boundary_evidence_from_test_calls(
             _ => constructor_unread = !strong.is_empty(),
         }
     }
+    // #21435: a method reads a field its class's constructor stored from the
+    // test's build of the receiver (`Account(100).can_withdraw(100)`).
+    if !constructor_dunder && let (Some(source), Some((left, right))) = (owner_source, &operands) {
+        let fields: Vec<&str> = [left, right]
+            .into_iter()
+            .filter_map(|operand| operand_name(operand).strip_prefix("self."))
+            .filter(|field| is_bare_name(field))
+            .collect();
+        if !fields.is_empty() {
+            let strong = strong_candidates(related_candidates, focus);
+            constructor_rows::bind_receiver_fields(
+                owner,
+                source,
+                (line_text, old_line_text),
+                &constants,
+                &strong,
+                &mut rows,
+                &fields,
+            );
+        }
+    }
     // A call the runner makes outside the related test bodies (module scope,
     // `setUp`, a fixture, a helper) is an input no row reads (#18246): the
     // rows alone cannot show that no call reaches the boundary.
@@ -1609,7 +1630,7 @@ fn provably_unequal(left: &str, right: &str) -> bool {
 /// of the condition unchanged (`and flag` -> `or flag` is a behavior change)
 /// and the line around the condition unchanged (`return 0 if v >= 100 else 6`
 /// -> `return 0 if v > 99 else 5` changes a branch value).
-fn integer_equivalent_rewrite(new_line_text: &str, old_line_text: &str) -> bool {
+pub(super) fn integer_equivalent_rewrite(new_line_text: &str, old_line_text: &str) -> bool {
     let new_condition = predicate_condition(new_line_text);
     let old_condition = predicate_condition(old_line_text);
     let outside = |line: &str, condition: &str| {
