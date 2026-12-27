@@ -279,6 +279,8 @@ works, and the terminal and Markdown say to write the test by hand. The
 reading is that of the start's own comparison, which takes no base: with an
 explicit `--base` pilot runs that default check as well. `configured_off` is asked
 after it, because changing the setting would not make such a start work.
+A check configured with `mode = "instant"` can read too few files to say whether
+a test reaches the seam; the start refuses then too, so the seam reads the same.
 `repo-exposure.json` and `agent-seam-packets.json` from the same run carry no
 `repair_command` for the seam. The changed line can be another line of the
 function than the seam's own. Pilot runs check for this only when some unreached

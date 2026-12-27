@@ -246,7 +246,7 @@ fn pilot_offers_no_start_that_repair_refuses_for_an_unreached_called_function() 
     };
     let caller = "\npub fn total(w: u32) -> u32 {\n    fee(w)\n}\n";
     let test = "use ar::discount;\n\n#[test]\nfn big() {\n    assert!(discount(200) > 1);\n}\n";
-    let note = "`ripr check` finds no test that reaches this changed code, so `ripr agent repair` will not start here";
+    let note = "`ripr check` confirms no test that reaches this changed code, so `ripr agent repair` will not start here";
     let start = |pilot: &str| -> Option<String> {
         pilot
             .lines()
