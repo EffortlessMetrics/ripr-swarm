@@ -104,7 +104,12 @@ fn wraps_properties(body: &SyntaxNode) -> bool {
         .collect();
     let (arms, rest) = parts.as_chunks::<2>();
     rest.is_empty()
-        && arms.iter().any(|[matcher, written]| {
+        // An invocation takes the first arm that matches, and only an arm
+        // that starts with a marker such as `@as_items` cannot match functions.
+        && arms
+            .iter()
+            .find(|[matcher, _]| !matcher[1..].starts_with('@'))
+            .is_some_and(|[matcher, written]| {
             let Some((name, after)) = matcher
                 .split_once("fn$")
                 .and_then(|(_, rest)| rest.split_once(":ident("))
@@ -122,7 +127,7 @@ fn wraps_properties(body: &SyntaxNode) -> bool {
             let held = written.find(&format!("{{$(${code})*}}"));
             matches!((test, function, held), (Some(test), Some(function), Some(held))
                 if test < function && function < held)
-                && (written.contains("quickcheck") || written.contains("proptest"))
+                && (written.contains("quickcheck(") || written.contains("proptest"))
                 && !["#[cfg", "#[ignore", "#[should_panic"]
                     .iter()
                     .any(|refused| written.contains(refused))

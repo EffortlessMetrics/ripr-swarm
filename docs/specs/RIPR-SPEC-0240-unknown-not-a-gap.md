@@ -430,29 +430,39 @@ December 2026 and hid 26 useful findings. So
 `transitive_reach::always_run::withhold_always_run_gap` needs each step shown
 from syntax:
 
-- **the line always runs** when its owner runs: no `if` branch, match arm,
-  loop body, closure, lazy operand, `let .. else`, `async` block, nested item
-  or attributed node encloses it, and no `return` or `?` comes before it. A bare
-  `assert..(..)` or `assert..!(..)` statement keeps its gap: on inputs that pass
-  it, it changes no outcome;
+- **the line always runs** when its owner runs: all of the line stands outside
+  every `if` branch, match arm, loop body, closure, lazy operand, `let .. else`,
+  `async` block, nested item and attributed node, and no `return`, `?`, or
+  `break` or `continue` of a loop around it comes before it. A macro other than
+  the usual std and logging ones may hold a `return`, so it counts as one. A
+  bare `assert..(..)` or `assert..!(..)` statement keeps its gap: on inputs that
+  pass it, it changes no outcome;
 - **each caller always calls** the next function from such a position, for at
-  most the hop bound of RIPR-SPEC-0114, and the call names that function by
-  identity: `Self::name`, `self.name`, a chain of `self` fields whose
-  declared types (behind `&` or `Box`) lead to the function's type, a receiver
-  or path of that type, or a free function that is the only one of its name and
-  that the caller's file holds or imports. A second definition on a type of the
-  same name refuses, and so do configured twins of a struct that disagree;
+  most the hop bound of RIPR-SPEC-0114, and awaits it when it is `async`. The
+  call names that function by identity: `Self::name`, `self.name`, a chain of
+  `self` fields whose declared types (behind `&` or `Box`) lead to the
+  function's type, a receiver or path of that type, or a free function that the
+  caller's file holds or imports. It refuses when another free function, or
+  another method on a type of the same name, has the function's name; when two
+  modules declare a type of that name; when an import renames something to
+  either name; when the name is a type parameter in the caller's file; and when
+  configured twins of a struct disagree on the field;
 - **a test always calls** the last of them. In a test an earlier `?` and a loop
-  over a non-empty list written in the test do not count as exits. An ignored,
-  `#[should_panic]` or `cfg`-gated test never counts. A property written in the
-  file's own quickcheck or proptest macro counts as a test when that
-  `macro_rules!` takes `fn $name(..) { $($code)* }` items and writes each body
-  under `#[test] fn $name()`. An earlier `return` in a property is not an exit,
-  because the framework runs the body on many inputs;
-- **the test checks that call's outcome** with an exact (`strong`) assertion
-  that always runs and reads the call itself, a binding made from it, or the
-  value it was called on or handed as `&mut`. Reading one field
-  of the outcome counts only when the changed statement names that field.
+  over a non-empty list written in the test do not count as exits. An ignored
+  or `#[should_panic]` test never counts, and neither does one that a `cfg`
+  other than `cfg(test)` on the test, its module or its file may remove. A
+  property written in the file's own quickcheck or proptest macro counts as a
+  test when that `macro_rules!` takes `fn $name(..) { $($code)* }` items and
+  writes each body under `#[test] fn $name()`. A conditional `return` in a
+  property is not an exit, because the framework runs the body on many inputs;
+- **the test checks that call's outcome** with an exact (`strong`) `assert!`,
+  `assert_eq!`, `assert_ne!` or `assert_matches!` that always runs and whose
+  compared operands read the call itself, a binding made from it, or the value
+  it was called on or handed as `&mut`. A failure message is no operand. The
+  value no longer counts once it is assigned, cleared, truncated, taken,
+  replaced or shadowed. Reading one field of the outcome counts only when the
+  changed statement names that field, and so does a method of the owner's own
+  type that reads only other fields.
 
 The finding becomes `static_unknown` under the existing
 `rust_transitive_reach_unresolved` or

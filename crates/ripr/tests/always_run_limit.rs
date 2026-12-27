@@ -355,21 +355,23 @@ fn a_call_through_a_field_counts_only_when_the_field_type_is_settled() -> Result
 }
 
 const HELPER_LIB: &str = "pub fn price(count: u32) -> u32 {
-    rate(count) + 1
+    let mut log = Vec::new();
+    note(&mut log, count);
+    log.iter().sum()
 }
 
-fn rate(count: u32) -> u32 {
-    count * 3
+fn note(log: &mut Vec<u32>, count: u32) {
+    log.push(count * 3);
 }
 ";
 
 /// The findings on the helper line of `HELPER_LIB` with `test` as
 /// `tests/price.rs`.
 fn behind_a_public_function(test: &str) -> Result<Vec<Finding>, String> {
-    let changed = "    count * 3";
+    let changed = "    log.push(count * 3);";
     let repo = TempRepo::create(
         HELPER_LIB,
-        &diff(6, &changed.replace("* 3", "* 2"), changed),
+        &diff(8, &changed.replace("* 3", "* 2"), changed),
     )?;
     std::fs::create_dir_all(repo.root.join("tests"))
         .and_then(|()| std::fs::write(repo.root.join("tests/price.rs"), test))
@@ -377,28 +379,12 @@ fn behind_a_public_function(test: &str) -> Result<Vec<Finding>, String> {
     let findings: Vec<Finding> = repo
         .findings()?
         .into_iter()
-        .filter(|finding| finding.probe.location.line == 6)
+        .filter(|finding| finding.probe.location.line == 8)
         .collect();
     if findings.is_empty() {
         return Err("premise: a finding on the helper line".to_string());
     }
     Ok(findings)
-}
-
-#[test]
-fn an_integration_test_counts_when_its_import_names_the_function() -> Result<(), String> {
-    let test =
-        "use always_run::price;\n\n#[test]\nfn priced() {\n    assert_eq!(price(2), 7);\n}\n";
-    let findings = behind_a_public_function(test)?;
-    if !findings.iter().all(withheld_here) {
-        return Err(format!("import: {:#?}", describe(&findings)));
-    }
-    let shadowed = "use std::convert::identity as price;\n\n#[test]\nfn priced() {\n    assert_eq!(price(7), 7);\n}\n";
-    let findings = behind_a_public_function(shadowed)?;
-    if findings.iter().any(withheld_here) {
-        return Err(format!("alias: {:#?}", describe(&findings)));
-    }
-    Ok(())
 }
 
 const PROPERTY_WRAPPER: &str = "macro_rules! limited {
@@ -430,7 +416,7 @@ fn a_property_in_the_files_own_macro_counts_as_a_test() -> Result<(), String> {
         )
     };
     let guarded = property(
-        "if count > 100 { return; }\n        assert_eq!(price(count), count + count + count + 1);",
+        "if count > 100 { return; }\n        assert_eq!(price(count), count + count + count);",
     );
     let findings = behind_a_public_function(&guarded)?;
     if !findings.iter().all(withheld_here) {
@@ -440,6 +426,14 @@ fn a_property_in_the_files_own_macro_counts_as_a_test() -> Result<(), String> {
     let findings = behind_a_public_function(&unchecked)?;
     if findings.iter().any(withheld_here) {
         return Err(format!("unchecked: {:#?}", describe(&findings)));
+    }
+    let renamed = guarded.replace(
+        "use always_run::price;",
+        "use std::convert::identity as price;",
+    );
+    let findings = behind_a_public_function(&renamed)?;
+    if findings.iter().any(withheld_here) {
+        return Err(format!("renamed import: {:#?}", describe(&findings)));
     }
     let not_a_test = guarded.replace("            #[test]\n", "");
     let findings = behind_a_public_function(&not_a_test)?;
@@ -477,4 +471,125 @@ fn priced() {
         return Ok(());
     }
     Err(format!("expected a gap, got {:#?}", describe(&findings)))
+}
+
+/// Each edit leaves the changed line, a call or the check on a path that may
+/// not run, although the line it stands on starts with code that does.
+#[test]
+fn a_condition_later_on_the_line_keeps_the_gap() -> Result<(), String> {
+    for (label, from, to) in [
+        (
+            "branch on the changed line",
+            CHANGED,
+            "if extra > 5 { self.log.push(count * 3 + extra); }",
+        ),
+        (
+            "loop on the changed line",
+            CHANGED,
+            "for _ in 0..0 { self.log.push(count * 3 + extra); }",
+        ),
+        (
+            "closure on the changed line",
+            CHANGED,
+            "self.items.get(9).map(|_| { self.log.push(count * 3 + extra); });",
+        ),
+        (
+            "branch on the assertion",
+            "assert_eq!(sum, 7);",
+            "if sum > 100 { assert_eq!(sum, 7); }",
+        ),
+        (
+            "closure on the assertion",
+            "assert_eq!(sum, 7);",
+            "let _check = || assert_eq!(sum, 7);",
+        ),
+        (
+            "failure message",
+            "assert_eq!(sum, 7);",
+            "assert_eq!(1 + 1, 2, \"{}\", sum);",
+        ),
+        (
+            "macro that may return",
+            "self.settle(extra);",
+            "macro_rules! guard { () => { if extra < 5 { return 3; } } }\n        guard!();\n        self.settle(extra);",
+        ),
+        (
+            "loop that is left first",
+            "let mut basket = Basket::new(vec![1, 2]);\n        let sum = basket.total(1);\n        assert_eq!(sum, 7);",
+            "for extra in [1] {\n            let mut basket = Basket::new(vec![1, 2]);\n            if extra == 1 { continue; }\n            let sum = basket.total(extra);\n            assert_eq!(sum, 7);\n        }",
+        ),
+        (
+            "future that is dropped",
+            "fn settle(&mut self",
+            "async fn settle(&mut self",
+        ),
+        (
+            "test module behind a feature",
+            "#[cfg(test)]",
+            "#[cfg(all(test, feature = \"slow\"))]",
+        ),
+    ] {
+        kept(label, &[(from, to)])?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_value_replaced_before_the_check_keeps_the_gap() -> Result<(), String> {
+    for (label, to) in [
+        (
+            "assigned",
+            "let mut sum = sum;\n        sum = 7;\n        assert_eq!(sum, 7);",
+        ),
+        (
+            "shadowed in a block",
+            "{\n            let sum = 7;\n            assert_eq!(sum, 7);\n        }",
+        ),
+        (
+            "shadowed by a loop",
+            "for sum in [7] {\n            assert_eq!(sum, 7);\n        }",
+        ),
+        (
+            "cleared",
+            "basket.log.clear();\n        assert_eq!(basket.log.len(), 0);",
+        ),
+        (
+            "taken",
+            "let _ = std::mem::take(&mut basket.log);\n        assert_eq!(basket.log.len(), 0);",
+        ),
+    ] {
+        kept(label, &[("assert_eq!(sum, 7);", to)])?;
+    }
+    kept(
+        "method over another field",
+        &[
+            ("assert_eq!(sum, 7);", "assert_eq!(basket.size(), 2);"),
+            (
+                "    fn settle(",
+                "    fn size(&self) -> usize { self.items.len() }\n\n    fn settle(",
+            ),
+        ],
+    )
+}
+
+#[test]
+fn another_type_of_the_same_name_keeps_the_gap() -> Result<(), String> {
+    let twin = "pub mod other {\n    pub trait Sum { fn total(&mut self, _extra: u32) -> u32 { 7 } }\n    pub struct NAME;\n    impl NAME { pub fn new(_items: Vec<u32>) -> Self { Self } }\n    impl Sum for NAME {}\n}\n\n#[cfg(test)]";
+    for (label, name, import) in [
+        ("same name", "Basket", "use crate::other::{Basket, Sum};"),
+        (
+            "renamed import",
+            "Crate",
+            "use crate::other::{Crate as Basket, Sum};",
+        ),
+    ] {
+        kept(
+            label,
+            &[
+                ("#[cfg(test)]", &twin.replace("NAME", name)),
+                ("use super::*;", import),
+            ],
+        )?;
+    }
+    Ok(())
 }

@@ -162,9 +162,8 @@ pub(in crate::analysis) struct TransitiveReachIndex<'a> {
     /// within a run, but every seam of one owner asked again: on a repo-wide
     /// walk the repeated reverse walk was the largest single cost.
     reaching: Mutex<HashMap<String, ReachingSlot<'a>>>,
-    /// Answers of the always-run search (RIPR-SPEC-0240) by owner id
-    /// and changed statement.
-    always_run: Mutex<HashMap<(String, String), Option<always_run::AlwaysRunWitness>>>,
+    /// Answers of the always-run rule (RIPR-SPEC-0240).
+    always_run: always_run::Memo,
     /// Properties a same-file macro runs as tests (#21352), read on first use.
     property_tests: OnceLock<Vec<TestFact>>,
 }
@@ -2471,7 +2470,7 @@ impl<'a> TransitiveReachIndex<'a> {
             effect_methods: super::effect_carrier::EffectMethods::new(index),
             witnesses: WitnessMemo::default(),
             reaching: Mutex::new(HashMap::new()),
-            always_run: Mutex::default(),
+            always_run: always_run::Memo::default(),
             property_tests: OnceLock::new(),
         }
     }
