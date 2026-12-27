@@ -97,6 +97,7 @@ fn check_stderr(cwd: &Path, extra_args: &[&str]) -> Result<String, String> {
 
 const NOTE: &str = "is a Python project (pyproject.toml)";
 
+#[cfg(feature = "lang-python")]
 #[test]
 fn a_run_inside_a_python_package_below_a_rust_root_names_the_package() -> Result<(), String> {
     let (_guard, root) = materialize(&[])?;
@@ -140,6 +141,7 @@ fn an_inherited_rust_only_language_list_is_named_instead_of_a_root() -> Result<(
 
 /// #17722 review: a pnpm workspace whose members live outside the directories
 /// JavaScript detection reads is not offered; the package itself is.
+#[cfg(feature = "lang-typescript")]
 #[test]
 fn a_pnpm_workspace_detection_skips_offers_the_package_instead() -> Result<(), String> {
     let (_guard, root) = materialize(&[

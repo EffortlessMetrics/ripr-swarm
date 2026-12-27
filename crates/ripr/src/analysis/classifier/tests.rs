@@ -3217,6 +3217,174 @@ fn property_macro_no_path_becomes_unknown_and_other_classes_are_untouched() {
     assert!(!finding.missing[0].contains("No detected boundary"));
 }
 
+/// The four abstentions that replace a ruled-out reach drop what claimed
+/// it: the missing-call notes, the "no path" lines and stages, and the stop
+/// reasons that no longer hold. What the finding established on its own stays.
+#[test]
+fn withheld_reach_drops_only_the_claims_that_rested_on_it() -> Result<(), String> {
+    let row = |miss| RelatedTest {
+        name: "row".to_string(),
+        file: PathBuf::from("tests/row.rs"),
+        line: 1,
+        oracle: None,
+        oracle_kind: OracleKind::Unknown,
+        oracle_strength: OracleStrength::None,
+        relation_reason: Some(RelationReason::SameModule),
+        relation_confidence: None,
+        miss: Some(miss),
+        miss_support: None,
+        role: crate::domain::RelatedTestRole::ExaminedOnly,
+    };
+    let no_path = || {
+        let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+            functions: vec![function("src/lib.rs", "fragile_fee")],
+            ..Default::default()
+        });
+        let probe = fragile_fee_probe(ProbeFamily::Predicate, "fragile_fee");
+        let mut finding = classify_probe(&probe, &index, true, None);
+        finding.ripr.propagate = StageEvidence::new(
+            StageState::Yes,
+            Confidence::Medium,
+            "the branch feeds the return value",
+        );
+        finding.evidence.push("a fact of its own".to_string());
+        finding.stop_reasons = vec![
+            StopReason::StaticProbeUnknown,
+            StopReason::MacroReachUnresolved,
+            StopReason::TransitiveReachUnresolved,
+            StopReason::FixtureOpaque,
+        ];
+        finding.related_tests = vec![
+            row(RelatedTestMiss::NoCallPath),
+            row(RelatedTestMiss::NoAssertion),
+        ];
+        finding
+    };
+    let premise = no_path();
+    if premise.class != ExposureClass::NoStaticPath
+        || premise.ripr.reach.state != StageState::No
+        || premise.ripr.reveal.observe.summary != NO_REACHABLE_TEST_OBSERVE_SUMMARY
+        || !premise
+            .evidence
+            .iter()
+            .any(|line| line.contains("No static test path"))
+    {
+        return Err(format!("premise: a ruled-out reach, got {premise:?}"));
+    }
+
+    let mut guarded = no_path();
+    withhold_compile_time_guard_as_unknown(&mut guarded);
+    let mut property = no_path();
+    withhold_property_macro_no_path_as_unknown(&mut property);
+    let mut unindexed = no_path();
+    withhold_unindexed_test_reach_as_unknown(&mut unindexed, "scope");
+    let root = crate::analysis::facts::drop_in::temp_workspace(
+        "withheld_reach",
+        &[("Cargo.toml", PROC_MACRO_MANIFEST)],
+    )?;
+    let mut derive_index = uncalled_owner_index("");
+    derive_index.member_crates = crate::analysis::facts::member_crates::MemberCrates::new(&root);
+    let mut proc_macro = no_path();
+    withhold_proc_macro_no_path_as_unknown(&mut proc_macro, &derive_index);
+    std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+    // A test that did supply evidence means the search found one.
+    let mut reached = no_path();
+    reached.related_tests[0].role = crate::domain::RelatedTestRole::Contributing;
+    withhold_unindexed_test_reach_as_unknown(&mut reached, "scope");
+    assert_eq!(reached.class, ExposureClass::NoStaticPath);
+
+    for (case, finding, stop_reasons) in [
+        (
+            "compile-time assertion",
+            &guarded,
+            vec![StopReason::StaticProbeUnknown, StopReason::FixtureOpaque],
+        ),
+        (
+            "proc macro",
+            &proc_macro,
+            vec![StopReason::StaticProbeUnknown, StopReason::FixtureOpaque],
+        ),
+        (
+            "property macro",
+            &property,
+            vec![
+                StopReason::MacroReachUnresolved,
+                StopReason::TransitiveReachUnresolved,
+                StopReason::FixtureOpaque,
+            ],
+        ),
+        (
+            "unindexed tests",
+            &unindexed,
+            vec![
+                StopReason::TransitiveReachUnresolved,
+                StopReason::FixtureOpaque,
+            ],
+        ),
+    ] {
+        assert_eq!(finding.class, ExposureClass::StaticUnknown, "{case}");
+        assert_eq!(finding.stop_reasons, stop_reasons, "{case}");
+        assert_eq!(
+            finding
+                .related_tests
+                .iter()
+                .map(|test| test.miss)
+                .collect::<Vec<_>>(),
+            [None, Some(RelatedTestMiss::NoAssertion)],
+            "{case}"
+        );
+        assert_eq!(
+            finding.ripr.propagate, premise.ripr.propagate,
+            "{case}: an established stage stays"
+        );
+        assert!(
+            finding
+                .evidence
+                .iter()
+                .any(|line| line == "a fact of its own"),
+            "{case}"
+        );
+        assert!(
+            !finding
+                .evidence
+                .iter()
+                .any(|line| line.contains("No static test path")
+                    || *line == premise.ripr.reveal.observe.summary),
+            "{case}: {:?}",
+            finding.evidence
+        );
+    }
+    assert_eq!(guarded.ripr.reach.state, StageState::Unknown);
+    assert_eq!(guarded.ripr.reveal.observe.state, StageState::Unknown);
+    Ok(())
+}
+
+/// A compile-time assertion replaces only a ruled-out reach. A finding that
+/// reached a test, or that never ruled reach out, is left as it was.
+#[test]
+fn a_compile_time_assertion_leaves_an_open_reach_alone() {
+    let index = uncalled_owner_index("");
+    let probe = fragile_fee_probe(ProbeFamily::Predicate, "fragile_fee");
+    let ruled_out = classify_probe(&probe, &index, true, None);
+
+    let mut weak = ruled_out.clone();
+    weak.class = ExposureClass::WeaklyExposed;
+    let mut open = ruled_out.clone();
+    open.class = ExposureClass::StaticUnknown;
+    open.ripr.reach = StageEvidence::new(StageState::Unknown, Confidence::Low, "reach unknown");
+    for mut finding in [weak, open] {
+        let before = serde_json::to_value(&finding).ok();
+        withhold_compile_time_guard_as_unknown(&mut finding);
+        assert_eq!(serde_json::to_value(&finding).ok(), before);
+    }
+
+    let mut unknown = ruled_out;
+    unknown.class = ExposureClass::StaticUnknown;
+    withhold_compile_time_guard_as_unknown(&mut unknown);
+    assert_eq!(unknown.ripr.reach.state, StageState::Unknown);
+    assert_eq!(unknown.missing.len(), 1);
+}
+
 #[test]
 fn unindexed_test_reach_withholds_definite_no_path_as_static_unknown() {
     let probe = fragile_fee_probe(ProbeFamily::Predicate, "fragile_fee");
