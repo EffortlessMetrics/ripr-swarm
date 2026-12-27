@@ -121,7 +121,7 @@ fn broken_manifest_is_a_limitation_not_a_complete_analysis() -> Result<(), Strin
         "{limitation}"
     );
     assert_eq!(limitation["kind"], "producer_failure", "{limitation}");
-    assert_eq!(limitation["producer_stage"], "language_adapter");
+    assert_eq!(limitation["producer_stage"], "analysis_pipeline");
     assert_eq!(limitation["recovery"]["kind"], "inspect_failure");
     assert!(
         !limitation["bounded_detail"]

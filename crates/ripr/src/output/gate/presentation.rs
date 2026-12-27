@@ -282,6 +282,20 @@ pub(crate) fn gate_decision_unavailable_inputs(report: &GateDecisionReport) -> V
     inputs
 }
 
+/// What the decision says was not judged (#21568), printed on stderr too.
+pub(crate) fn gate_decision_unjudged_warnings(report: &GateDecisionReport) -> Vec<&str> {
+    report
+        .warnings
+        .iter()
+        .map(String::as_str)
+        .filter(|warning| {
+            warning.starts_with("analysis_outcome lists ")
+                || warning.ends_with(super::UNANALYZED_BLOCK_WARNING)
+                || warning.contains("acknowledges the changed files ripr could not analyze")
+        })
+        .collect()
+}
+
 /// The warning that the guidance describes another commit, for stderr (#20359).
 pub(crate) fn gate_decision_other_commit_warning(report: &GateDecisionReport) -> Option<&str> {
     report
@@ -307,7 +321,8 @@ pub(crate) fn gate_decision_inline_detail(report: &GateDecisionReport) -> String
     if report.status == super::GATE_STATUS_CONFIG_ERROR
         && let Some(first) = report.config_errors.first()
     {
-        return format!(": {first}");
+        // The caller appends "; see ...", so a closing full stop would double.
+        return format!(": {}", first.trim_end_matches('.'));
     }
     if report.status == super::GATE_STATUS_BLOCKED {
         let blocking: Vec<&GateDecision> = report
@@ -412,6 +427,25 @@ pub(crate) fn gate_decision_inline_detail(report: &GateDecisionReport) -> String
                 .unwrap_or("");
             return format!(
                 ": a changed file is absent from the working tree, so nothing was judged for it; {files}"
+            );
+        }
+        // #21568: the same block for any other changed file ripr could not
+        // analyze; the warning after it names each one.
+        if report
+            .warnings
+            .iter()
+            .any(|warning| warning.ends_with(super::UNANALYZED_BLOCK_WARNING))
+        {
+            let files = report
+                .warnings
+                .iter()
+                .find(|warning| {
+                    warning.starts_with("analysis_outcome lists changes ripr could not")
+                })
+                .map(|warning| warning.trim_end_matches('.'))
+                .unwrap_or("");
+            return format!(
+                ": a changed file could not be analyzed, so nothing was judged for it; {files}"
             );
         }
     }

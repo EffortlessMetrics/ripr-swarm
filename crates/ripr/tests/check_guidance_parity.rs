@@ -132,6 +132,28 @@ fn run_ripr(root: &Path, args: &[&str]) -> Result<Output, String> {
         .map_err(|error| format!("spawn ripr {args:?} in {}: {error}", root.display()))
 }
 
+/// The guidance and gate steps of `ripr reports ci-packet` for a pull request
+/// against `base`, returning the decision they wrote (#21568).
+fn ci_packet_decision(root: &Path, base: &str) -> Result<Value, String> {
+    fixture_git_ok(root, &["update-ref", "refs/remotes/origin/ci-base", base])?;
+    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .args(["reports", "ci-packet", "--root", "."])
+        .args(["--step", "Run RIPR PR guidance report"])
+        .args(["--step", "Evaluate RIPR gate decision"])
+        .env("RIPR_GATE_MODE", "acknowledgeable")
+        .env("GITHUB_EVENT_NAME", "pull_request")
+        .env("GITHUB_BASE_REF", "ci-base")
+        .env_remove("GITHUB_STEP_SUMMARY")
+        .env_remove("GITHUB_OUTPUT")
+        .output()
+        .map_err(|error| format!("spawn ripr ci-packet in {}: {error}", root.display()))?;
+    if !output.status.success() {
+        return Err(diagnose("ci-packet", &output));
+    }
+    read_json(&root.join(GATE_JSON))
+}
+
 fn diagnose(label: &str, output: &Output) -> String {
     format!(
         "{label} exited {:?}\nstdout:\n{}\nstderr:\n{}",
@@ -975,6 +997,11 @@ fn gate_check_guidance_keeps_unsupported_scope_without_adding_comments() -> Resu
             markdown.contains("excluded language: go (unsupported)"),
             expect_go
         );
+        // #21568: the generated CI reaches the same decisions.
+        let ci = ci_packet_decision(root, base)?;
+        assert_eq!(ci["status"], decision["status"], "{ci:#}");
+        assert_eq!(ci["summary"], decision["summary"], "{ci:#}");
+        assert_eq!(ci["analysis_scope"], decision["analysis_scope"], "{ci:#}");
         Ok(guidance)
     };
 
@@ -1259,6 +1286,14 @@ fn ripr_zero_never_certifies_changed_source_excluded_from_analysis() -> Result<(
     );
     assert_eq!(mixed["status"], "incomplete", "{mixed:#}");
     assert!(excluded_warning(&mixed), "{mixed:#}");
+    // #21568: the generated CI keeps the Rust decisions beside the Go file.
+    let ci = ci_packet_decision(root, "HEAD~2")?;
+    assert_eq!(ci["status"], "advisory", "{ci:#}");
+    assert_eq!(
+        ci["summary"]["evaluated"].as_u64(),
+        rust["ripr_zero"]["visible_unresolved"].as_u64(),
+        "{ci:#}"
+    );
 
     // No changed source: the clean control still certifies.
     let empty = ripr_zero_after_gate(root, "HEAD", None)?;

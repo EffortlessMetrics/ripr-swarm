@@ -115,7 +115,7 @@ fn generator_header_limitation(
         AnalysisLimitationKind::LanguageScopeUnsupported,
         AnalysisStage::LanguageAdapter,
         AnalysisRecovery::new(
-            AnalysisRecoveryKind::InspectFailure,
+            AnalysisRecoveryKind::VerifySeparately,
             format!(
                 "Not analyzed because a comment in the first {HEADER_LINES} lines says a \
                  generator wrote them (`@generated` or `generated ... DO NOT EDIT`): {listed}. \

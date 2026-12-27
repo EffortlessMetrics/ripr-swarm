@@ -68,7 +68,7 @@ impl CappedWorkspaceSources {
 fn limitation(count: u64, detail: String, recovery: &str) -> Result<AnalysisLimitation, String> {
     AnalysisLimitation::new(
         AnalysisLimitationKind::LanguageScopeUnsupported,
-        AnalysisStage::LanguageAdapter,
+        AnalysisStage::AnalysisPipeline,
         AnalysisRecovery::new(AnalysisRecoveryKind::Retry, recovery)?,
     )
     .with_affected_items(count)?

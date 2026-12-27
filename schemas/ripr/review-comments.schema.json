@@ -68,6 +68,11 @@
     "analysis_outcome": {
       "$ref": "#/$defs/analysis_outcome_projection"
     },
+    "diff_paths": {
+      "description": "Every repository-relative path the diff touches, written when `analysis_outcome` is incomplete so a consumer can tell a limitation about a changed file from one about an unchanged file (#21568).",
+      "type": "array",
+      "items": { "type": "string" }
+    },
     "static_gap_fallback": {
       "$ref": "#/$defs/static_gap_fallback"
     },
