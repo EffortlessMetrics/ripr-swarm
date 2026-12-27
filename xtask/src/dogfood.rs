@@ -1178,7 +1178,7 @@ pub(crate) struct DogfoodPrInlineCommentRun {
 
 pub(crate) fn dogfood_impl() -> Result<(), String> {
     // Same shared-binary build as fixtures_impl (#2110).
-    run("cargo", &["build", "-p", "ripr"])?;
+    prepare_report_binary(None)?;
     let runs = dogfood_scenarios()
         .into_iter()
         .map(|scenario| dogfood_run(&scenario))
@@ -1507,6 +1507,9 @@ pub(crate) fn dogfood_gate_adoption_scenarios() -> Vec<DogfoodGateScenario> {
 pub(crate) fn dogfood_gate_adoption_run(
     scenario: &DogfoodGateScenario,
 ) -> Result<DogfoodGateRun, String> {
+    if let Some(binary) = crate::test_binary::packed_ripr_binary()? {
+        return dogfood_gate_adoption_run_with_binary(scenario, &binary);
+    }
     // Direct test callers must refresh the binary so gate receipts cannot
     // validate a stale artifact left by an earlier build.
     run("cargo", &["build", "-p", "ripr"])?;
@@ -2641,6 +2644,10 @@ pub(crate) const REPORT_PACKET_INDEX_PINNED_GENERATED_AT: &str = "unix_ms:0";
 /// than calling a renderer in-process: the report builders and renderers are
 /// `pub(crate)` to `ripr` and are not reachable from `xtask` at all.
 fn dogfood_ripr_binary() -> Result<PathBuf, String> {
+    #[cfg(test)]
+    if let Some(binary) = crate::test_binary::packed_ripr_binary()? {
+        return Ok(binary.into());
+    }
     static BINARY: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
     BINARY
         .get_or_init(|| {
@@ -3469,7 +3476,7 @@ pub(crate) fn dogfood_generated_ci_cockpit_run() -> Result<DogfoodGeneratedCiCoc
     .map(|value| (*value).to_string())
     .collect::<Vec<_>>();
     let started = Instant::now();
-    let workflow = run_output_owned("cargo", &args)?;
+    let workflow = run_report_ripr(&args)?;
     let summary = generated_ci_summary_for_cockpit()?;
     Ok(dogfood_generated_ci_cockpit_run_from_surfaces(
         "generated-pr-ci-review-workflow",
@@ -3549,7 +3556,7 @@ fn render_generated_ci_summary_at(root: &Path) -> Result<String, String> {
     .iter()
     .map(|value| (*value).to_string())
     .collect::<Vec<_>>();
-    run_output_owned("cargo", &args)
+    run_report_ripr(&args)
 }
 
 /// Slice of the generated `Add RIPR advisory summary` step, from its

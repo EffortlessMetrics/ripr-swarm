@@ -1133,7 +1133,9 @@ fn refusal_next(
         ),
         "worktree_source_not_committed" => (
             "commit_then_refresh",
-            "a saved-worktree snapshot is never repair-ready; commit the edit and run ripr_refresh with source committed",
+            // Either source can carry this reason (#20514), so the sentence
+            // names the shared cause; `ineligibility.detail` has the files.
+            "this snapshot is not repair-ready because its findings and the seam inventory were not shown to have read the same Rust source; `ineligibility.detail` names the cause. Commit the uncommitted Rust source and test files, untracked ones included, then run ripr_refresh with source committed",
             json!({ "tool": "ripr_refresh", "arguments": { "source": "committed" } }),
             Value::Null,
         ),
@@ -1699,6 +1701,12 @@ impl WorkspaceSession {
             if next["after_editing_tests"].is_object() {
                 next["after_editing_tests"] = verify_after_editing_tests(snapshot.base.as_deref());
             }
+            let source_unsettled = reason == super::repair_admission::SEAM_WORKTREE_SOURCE;
+            // The refresh follows this snapshot's base: without it the step
+            // would silently return to the default branch.
+            if source_unsettled && let Some(base) = snapshot.base.as_deref() {
+                next["mcp"]["arguments"]["base"] = json!(base);
+            }
             let terminal = next["kind"] == "terminal_static_limit";
             let document = json!({
                 "schema_version": REPAIR_PACKET_SCHEMA_VERSION,
@@ -1720,6 +1728,8 @@ impl WorkspaceSession {
                     "use next.cli_repair_route outside MCP; it starts the gap-bound CLI flow, not an MCP transaction"
                 } else if terminal {
                     "the producer named a typed static limit on this finding and ripr_prepare_repair does not override it; calling it again or refreshing on unchanged input changes nothing. Read `next.static_limit` and ripr_get_top_limitation instead of retrying"
+                } else if source_unsettled {
+                    "calling ripr_prepare_repair again on this snapshot returns the same refusal; take the step in `next`, then prepare against the new snapshot"
                 } else if reason.starts_with("seam_") {
                     "the shared repair gate refused this seam and ripr_prepare_repair does not override it; calling it again or re-running ripr_refresh on an unchanged tree changes nothing. See `next` for the one route to take"
                 } else {

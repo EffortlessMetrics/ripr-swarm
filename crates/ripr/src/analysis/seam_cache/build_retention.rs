@@ -94,7 +94,7 @@ pub(crate) fn integer_schema_rank(name: &str) -> Option<(u64, u64)> {
 pub(crate) fn analyzer_version_from_entry_prefix(path: &Path) -> Option<String> {
     use std::io::Read as _;
     let mut prefix = Vec::new();
-    std::fs::File::open(path)
+    crate::bounded_input::open_cache_file(path)
         .ok()?
         .take(ENTRY_PREFIX_BYTES)
         .read_to_end(&mut prefix)
