@@ -228,8 +228,8 @@ pub(in crate::analysis) fn current_path_witness_with_operators(
     })?;
 
     let edge_kind = edge_kind_for_sink(&sink.kind)?;
-    let source_identity = normalize_semantic_text(&probe.expression);
-    let sink_identity = normalize_semantic_text(&sink.text);
+    let source_identity = changed_behavior_identity(probe);
+    let sink_identity = flow_sink_identity(&sink.text);
     let edge_status = if is_question_mark_sink(sink)
         || returns_itself_on_its_line(probe, sink)
         || accumulates_into_returned_local(probe, sink)
@@ -239,7 +239,11 @@ pub(in crate::analysis) fn current_path_witness_with_operators(
             sink,
             declared_error_variant,
             offset_core_is_integer,
-        ) {
+        )
+        || (probe.family == ProbeFamily::ReturnValue
+            && sink.kind == FlowSinkKind::ReturnValue
+            && source_sink_tokens_overlap(&probe.expression, &sink.text))
+    {
         EdgeStatus::Established
     } else {
         edge_status_for_kind(&edge_kind, &source_identity, &sink_identity)
@@ -1655,8 +1659,8 @@ pub(in crate::analysis) fn complete_direct_witness(
         && witness.behavior.owner == *owner
         && witness.behavior.family == probe.family.as_str()
         && witness.behavior.delta == probe.delta.as_str()
-        && witness.behavior.expression == normalize_semantic_text(&probe.expression)
-        && witness.source.identity == normalize_semantic_text(&probe.expression)
+        && witness.behavior.expression == changed_behavior_identity(probe)
+        && witness.source.identity == changed_behavior_identity(probe)
         && witness.source.kind == "changed_behavior"
         && witness.completeness == PathCompleteness::Complete
         && witness.edges.len() == 1
@@ -1702,9 +1706,9 @@ pub(in crate::analysis) fn valid_owner_bound_partial_witness(
         && witness.behavior.owner == *owner
         && witness.behavior.family == probe.family.as_str()
         && witness.behavior.delta == probe.delta.as_str()
-        && witness.behavior.expression == normalize_semantic_text(&probe.expression)
+        && witness.behavior.expression == changed_behavior_identity(probe)
         && witness.source.kind == "changed_behavior"
-        && witness.source.identity == normalize_semantic_text(&probe.expression)
+        && witness.source.identity == changed_behavior_identity(probe)
         && witness.completeness == PathCompleteness::Partial
         && witness.edges.len() == 1
         && edge.status == EdgeStatus::Candidate
@@ -3451,7 +3455,8 @@ fn unchanged_closure_tail(probe: &Probe, sink: &FlowSinkFact) -> bool {
     if probe.family != ProbeFamily::ReturnValue
         || sink.kind != FlowSinkKind::ReturnValue
         || sink.line != probe.location.line
-        || normalize_semantic_text(&probe.expression) != normalize_semantic_text(&sink.text)
+        || normalize_semantic_text(&super::flow::return_value_probe_identity(probe))
+            != normalize_semantic_text(&sink.text)
     {
         return false;
     }
@@ -3576,13 +3581,18 @@ fn follows_operand(masked: &str, original: &str, at: usize) -> bool {
 }
 
 fn source_sink_tokens_overlap(source: &str, sink: &str) -> bool {
-    let source_tokens = semantic_tokens(source);
-    let source_path = qualified_path_identity(&path_identity_text(source));
-    let sink_path = qualified_path_identity(&path_identity_text(sink));
+    // Comments are not part of the returned expression; leaving them in would
+    // invent tokens and break overlap (for example a `// shallow` marker on a
+    // changed vec element, #21935).
+    let source = crate::analysis::extract::mask_comments_and_strings(source);
+    let sink = crate::analysis::extract::mask_comments_and_strings(sink);
+    let source_tokens = semantic_tokens(&source);
+    let source_path = qualified_path_identity(&path_identity_text(&source));
+    let sink_path = qualified_path_identity(&path_identity_text(&sink));
     !source_tokens.is_empty()
-        && receiver_identity(source) == receiver_identity(sink)
-        && paths_are_compatible(source, sink, source_path.as_deref(), sink_path.as_deref())
-        && semantic_tokens(sink)
+        && receiver_identity(&source) == receiver_identity(&sink)
+        && paths_are_compatible(&source, &sink, source_path.as_deref(), sink_path.as_deref())
+        && semantic_tokens(&sink)
             .iter()
             .any(|token| source_tokens.iter().any(|source| source == token))
 }
@@ -3796,6 +3806,20 @@ pub(in crate::analysis) fn normalize_semantic_text(text: &str) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Identity of the changed behavior for witness binding. Trailing line comments
+/// on a `return_value` probe are not part of the returned expression (#21935).
+pub(in crate::analysis) fn changed_behavior_identity(probe: &Probe) -> String {
+    let text = match probe.family {
+        ProbeFamily::ReturnValue => super::flow::return_value_probe_identity(probe),
+        _ => probe.expression.clone(),
+    };
+    normalize_semantic_text(&text)
+}
+
+pub(in crate::analysis) fn flow_sink_identity(text: &str) -> String {
+    normalize_semantic_text(&crate::analysis::extract::mask_comments_and_strings(text))
 }
 
 impl PropagationWitnessV1 {

@@ -48,6 +48,8 @@ mod framework_oracle;
 mod gap_admission;
 mod gated_doctest;
 mod generic_dispatch;
+#[cfg(all(test, feature = "lang-rust"))]
+mod issue_21935_tests;
 pub(in crate::analysis) use generic_dispatch::GenericDispatchReach;
 mod helper_transfer;
 mod hop_polling;
