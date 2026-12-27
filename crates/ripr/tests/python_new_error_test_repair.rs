@@ -991,3 +991,47 @@ fn no_start_when_a_library_may_call_the_way_in() -> Result<(), String> {
         },
     )
 }
+
+/// A tool calls a hook by its conventional name, and a template any function
+/// of a module it is handed.
+#[test]
+fn no_start_when_a_tool_may_call_the_way_in() -> Result<(), String> {
+    let hook = "from shop.core import area\n\n\ndef includeme(config):\n    config.size = area(config.width, 1)\n";
+    let hooked = "import pytest\nfrom loader import include\n\n\ndef test_low():\n    with pytest.raises(TypeError):\n        include(\"shop.routes\", -1)\n";
+    refuses(
+        "a plugin hook calls the function",
+        &Case {
+            extra: &[("shop/routes.py", hook), ("tests/test_routes.py", hooked)],
+            ..Case::default()
+        },
+    )?;
+    let page = "from shop import core\nfrom shop.engine import template\n\n\ndef page(w):\n    return template(\"size.html\").render(w=w, sizes=core)\n";
+    let paged = "import pytest\nfrom shop.page import page\n\n\ndef test_low():\n    with pytest.raises(TypeError):\n        page(-1)\n";
+    refuses(
+        "a template is handed the module",
+        &Case {
+            extra: &[("shop/page.py", page), ("tests/test_page.py", paged)],
+            ..Case::default()
+        },
+    )?;
+    let hook_owner = |statement: &str| guarded(statement).replace("area(w, h)", "includeme(w, h)");
+    refuses(
+        "the function is a plugin hook",
+        &Case {
+            base: hook_owner(OLD),
+            head: hook_owner(NEW),
+            tests: "from shop.core import includeme\n\n\ndef test_area():\n    assert includeme(2, 3) == 6\n",
+            ..Case::default()
+        },
+    )?;
+    let through_module =
+        "from shop import core\n\n\ndef test_module():\n    assert core.area(2, 3) == 6\n";
+    closes(
+        "a test reads the function from the module",
+        &Case {
+            extra: &[("tests/test_module.py", through_module)],
+            ..Case::default()
+        },
+        NEW_TEST,
+    )
+}

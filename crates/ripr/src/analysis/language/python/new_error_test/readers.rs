@@ -45,9 +45,15 @@ pub(super) fn exception_check_may_exist(
     let Some(unread) = unnamed.unread_files(root, sources) else {
         return true;
     };
+    if is_hook(owner.name) {
+        return true;
+    }
     let mut leading: BTreeSet<String> = BTreeSet::from([owner.name.to_string()]);
     let mut frontier = vec![owner.name.to_string()];
     let mut modules: BTreeMap<&Path, Option<Module<'_>>> = BTreeMap::new();
+    let mut called: BTreeSet<String> = BTreeSet::new();
+    let mut needs_a_call: BTreeSet<String> = BTreeSet::new();
+    let mut files: BTreeSet<&Path> = BTreeSet::from([owner.file]);
     while let Some(name) = frontier.pop() {
         if leading.len() > MAX_LEADING_NAMES {
             return true;
@@ -66,10 +72,47 @@ pub(super) fn exception_check_may_exist(
                 return true;
             };
             for lead in leads {
-                if leading.insert(lead.clone()) {
-                    frontier.push(lead);
+                if lead.name != name {
+                    called.insert(name.clone());
+                }
+                if !lead.run_by_pytest {
+                    needs_a_call.insert(lead.name.clone());
+                }
+                if !module.test_file {
+                    files.insert(file.as_path());
+                }
+                if leading.insert(lead.name.clone()) {
+                    frontier.push(lead.name);
                 }
             }
+        }
+    }
+    // Nothing ripr reads calls it, yet it calls the function: a plugin hook
+    // (`pytest_configure`, `includeme`), or an entry point from outside.
+    if !needs_a_call.is_subset(&called) {
+        return true;
+    }
+    // A template or a table handed the whole module can call any function in it.
+    let module_names: BTreeSet<&str> = files
+        .iter()
+        .flat_map(|file| file.iter().chain(file.file_stem()))
+        .filter_map(|name| name.to_str())
+        .collect();
+    for (file, source) in sources {
+        if !module_names
+            .iter()
+            .any(|name| mentions_identifier(source, name))
+        {
+            continue;
+        }
+        let read = modules
+            .entry(file.as_path())
+            .or_insert_with(|| Module::parse(file, source));
+        if read
+            .as_ref()
+            .is_none_or(|module| module.hands_over_a_module(&module_names))
+        {
+            return true;
         }
     }
     // Pytest may still run what the analysis left out, so it may not name the
@@ -79,6 +122,11 @@ pub(super) fn exception_check_may_exist(
             mentions_identifier(&String::from_utf8_lossy(&bytes), owner.name)
         })
     })
+}
+
+/// A name that a tool calls by convention, without a mention in the workspace.
+fn is_hook(name: &str) -> bool {
+    name.starts_with("pytest_") || matches!(name, "includeme" | "setup" | "load_ipython_extension")
 }
 
 /// What the workspace says about uses that no name shows. It is the same for
@@ -124,6 +172,7 @@ fn changes_how_tests_run(file: &Path, source: &str) -> bool {
             "resolve_name",
             "entry_points",
             "__import__",
+            "Fire",
         ]
         .iter()
         .any(|word| arguments_of(source, word).next().is_some())
@@ -265,6 +314,13 @@ struct Place<'a> {
     class: Option<&'a ast::StmtClassDef>,
 }
 
+/// A definition that passes the raise on to whatever calls it.
+struct Lead {
+    name: String,
+    /// pytest calls a test, a fixture or a setup function by itself.
+    run_by_pytest: bool,
+}
+
 impl<'a> Module<'a> {
     fn parse(file: &Path, source: &'a str) -> Option<Self> {
         let Ok(Mod::Module(module)) = parse_module_result(file, source) else {
@@ -286,7 +342,7 @@ impl<'a> Module<'a> {
         name: &str,
         owner: &Target<'_>,
         sources: &HashMap<PathBuf, String>,
-    ) -> Option<Vec<String>> {
+    ) -> Option<Vec<Lead>> {
         let mut leads = Vec::new();
         for stmt in &self.body {
             if !self.mentions(stmt, name) {
@@ -343,7 +399,7 @@ impl<'a> Module<'a> {
         name: &str,
         owner: &Target<'_>,
         sources: &HashMap<PathBuf, String>,
-    ) -> Option<Option<String>> {
+    ) -> Option<Option<Lead>> {
         let Stmt::FunctionDef(function) = stmt else {
             let read = is_docstring(stmt)
                 || self.only_imports(stmt, name)
@@ -408,7 +464,67 @@ impl<'a> Module<'a> {
             return None;
         }
         self.every_use_is_a_call(stmt, name, sources)?;
-        Some(Some(own_name.to_string()))
+        let by_name = ["test", "setup", "setUp", "teardown", "tearDown"]
+            .iter()
+            .any(|prefix| own_name.starts_with(prefix));
+        let fixture = function.decorator_list.iter().any(|decorator| {
+            let named = match decorator {
+                Expr::Call(call) => call.func.as_ref(),
+                other => other,
+            };
+            refers_to(named, "fixture")
+        });
+        Some(Some(Lead {
+            name: own_name.to_string(),
+            run_by_pytest: self.test_file && (by_name || fixture),
+        }))
+    }
+
+    /// Whether the file uses one of these modules, imported under a name of its
+    /// own, in another way than to read an attribute or to patch one.
+    fn hands_over_a_module(&self, modules: &BTreeSet<&str>) -> bool {
+        let mut bound: BTreeSet<String> = BTreeSet::new();
+        visit_statements(&self.body, &mut |stmt| {
+            let names = match stmt {
+                Stmt::Import(import) => &import.names,
+                Stmt::ImportFrom(import) => &import.names,
+                _ => return,
+            };
+            for alias in names {
+                let path = alias.name.as_str();
+                let (whole, first) = (path.rsplit('.').next(), path.split('.').next());
+                let (module, name) = match &alias.asname {
+                    Some(asname) => (whole, Some(asname.as_str())),
+                    None => (first, first),
+                };
+                if module.is_some_and(|module| modules.contains(module)) {
+                    bound.extend(name.map(str::to_string));
+                }
+            }
+        });
+        if bound.is_empty() {
+            return false;
+        }
+        let is_bound =
+            |expr: &Expr| matches!(expr, Expr::Name(name) if bound.contains(name.id.as_str()));
+        let (mut all, mut read) = (0, 0);
+        visit_exprs_in_statements(&self.body, &mut |expr| {
+            all += usize::from(is_bound(expr));
+            read += match expr {
+                Expr::Attribute(attribute) => usize::from(is_bound(&attribute.value)),
+                Expr::Call(call) => {
+                    let patches = [
+                        "setattr", "delattr", "getattr", "hasattr", "reload", "object",
+                    ]
+                    .iter()
+                    .any(|name| refers_to(&call.func, name));
+                    usize::from(is_bound(&call.func))
+                        + usize::from(patches && call.args.first().is_some_and(is_bound))
+                }
+                _ => 0,
+            };
+        });
+        all > read
     }
 
     /// `Some` when every mention of `name` in `stmt` is a plain call that

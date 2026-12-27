@@ -732,7 +732,10 @@ finding only when all of these hold:
   exception check, carries only `pytest` marks, and may be a method of a
   `Test` class or a `TestCase`. A name passed as a value, listed in a table,
   written in a string or called when production code is imported refuses. One
-  value passes: the `benchmark(area, 2, 3)` of pytest-benchmark;
+  value passes: the `benchmark(area, 2, 3)` of pytest-benchmark. Each function
+  on the way is itself called by code ripr reads, or run by pytest: one that
+  nothing calls, such as `pytest_configure` or `includeme`, is called by a tool.
+  A module that holds one of them is not passed on as a value, as to a template;
 - nothing in the workspace finds functions by a computed name (`getattr` with
   a name that is not a literal, `dir`, `vars`), marks a test `xfail` or hooks
   how pytest runs one;
