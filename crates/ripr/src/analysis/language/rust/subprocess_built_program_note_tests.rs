@@ -495,3 +495,73 @@ fn find_subprocess_accepts_src_bin_autodiscovered_binary() -> Result<(), String>
     let _ = std::fs::remove_dir_all(root);
     Ok(())
 }
+
+#[test]
+fn library_only_member_does_not_inherit_sibling_cli_subprocess_limit() -> Result<(), String> {
+    let root = temp_root("lib-only-workspace")?;
+    write(
+        &root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"libcrate\", \"app\"]\nresolver = \"2\"\n",
+    )?;
+    write(
+        &root.join("libcrate/Cargo.toml"),
+        "[package]\nname = \"libcrate\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    write(
+        &root.join("app/Cargo.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    write(
+        &root.join("libcrate/src/lib.rs"),
+        "pub fn work() -> i32 { 0 }\n",
+    )?;
+    write(&root.join("app/src/main.rs"), "fn main() {}\n")?;
+    write(&root.join("app/tests/cli.rs"), "")?;
+
+    let paths = [
+        "libcrate/src/lib.rs",
+        "app/src/main.rs",
+        "app/tests/cli.rs",
+        "libcrate/Cargo.toml",
+        "app/Cargo.toml",
+    ]
+    .map(PathBuf::from);
+    let mut index = RustIndex::default();
+    index.workspace_authority = Some(
+        crate::analysis::facts::WorkspaceRootAuthority::from_sources(
+            &root,
+            paths.iter().map(|path| (path, "")),
+        ),
+    );
+    wire_workspace(&mut index, &root);
+    index.push_test(TestFact {
+        name: "cli_smoke".to_string(),
+        file: PathBuf::from("app/tests/cli.rs"),
+        start_line: 1,
+        end_line: 1,
+        body: r#"Command::new(env!("CARGO_BIN_EXE_app")).output().unwrap();"#.into(),
+        calls: SharedFactSlice::empty(),
+        assertions: Vec::new(),
+        literals: SharedFactSlice::empty(),
+        attrs: SharedFactSlice::empty(),
+        nested_fn_names: SharedFactSlice::empty(),
+        let_bindings: SharedFactSlice::empty(),
+        generated: None,
+    });
+
+    assert!(
+        !index
+            .member_crates
+            .package_has_invocable_binary(Path::new("libcrate/src/lib.rs")),
+        "library-only member must not claim a default main.rs binary"
+    );
+    let mentions = PropertyMacroMentionIndex::new(&index, &root);
+    let limit = find_subprocess_binary_test(
+        &index,
+        Path::new("libcrate/src/lib.rs"),
+        mentions.subprocess_package_filter(Path::new("libcrate/src/lib.rs")),
+    );
+    assert!(limit.is_none());
+    let _ = std::fs::remove_dir_all(root);
+    Ok(())
+}

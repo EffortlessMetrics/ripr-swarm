@@ -950,12 +950,13 @@ impl MemberCrates {
         let Some(package_dir) = self.package_directory(file) else {
             return false;
         };
-        if self.is_binary_target_root(&package_dir.join("src/main.rs")) {
-            return true;
-        }
         let Some(read_root) = &self.root else {
             return false;
         };
+        let main_rs = read_root.join(&package_dir).join("src/main.rs");
+        if main_rs.is_file() && self.is_binary_target_root(&package_dir.join("src/main.rs")) {
+            return true;
+        }
         let root_lex = lexical(read_root);
         let package_lex = lexical(&read_root.join(&package_dir));
         if let Some((package, _)) = nearest_package(&root_lex, &package_lex)

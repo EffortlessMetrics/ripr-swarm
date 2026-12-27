@@ -1779,23 +1779,11 @@ fn find_related_tests_with_candidates<'a>(
                 test.calls.iter().any(|call| call.name == owner_name)
                     || body_contains_owner_call(&test.body, owner_name)
             };
-        let calls_owner_by_name = spells_owner_name
-            && owner_fn.is_none_or(|owner| {
-                owner_call_relation_reason(
-                    test,
-                    Some(owner),
-                    owner_name,
-                    &indexed_same_name_ids,
-                    index
-                        .files()
-                        .get(&test.file)
-                        .map(|facts| facts.data().source.as_ref()),
-                    index,
-                    false,
-                    workspace_complete,
-                )
-                .establishes_reach(is_established_free_function(owner))
-            });
+        // #21526: inherent/free call identity is enforced in
+        // `owner_call_relation_reason` when the relation is chosen; keeping
+        // `calls_owner_by_name` syntax-only here preserves SCIP admission for
+        // cross-package field-receiver calls (`wrapper.widget.refresh()`).
+        let calls_owner_by_name = spells_owner_name;
         // A formatting macro or `to_string()` on a value typed as the owner's
         // self type runs a changed `Display`/`Debug` `fmt` without naming it.
         let dispatches_to_fmt = !owner_line_is_dead_fmt_code
@@ -2424,13 +2412,29 @@ fn find_related_tests_with_candidates<'a>(
                 dispatches_to_fmt,
                 workspace_complete,
             );
-            // A name-only call (an unrelated same-named method) never hides
-            // the formatting reach of a helper-entry `fmt` (#8999).
+            // #21526: an inherent method call on another type is name-only;
+            // it must not enter `related_tests` unless SCIP (#8116) admits
+            // the call site to this owner.
             if by_name == RelationReason::WeakTokenSubstring
+                && owner_fn.is_some_and(requires_inherent_receiver_identity)
+                && !(dispatches_to_helper_fmt_entry
+                    || calls_helper_method_entry
+                    || reaches_owner_through_blanket_impl)
+            {
+                if owner_fn.is_some_and(|owner| {
+                    scip_reference_admits_owner_call(dependency_edges, owner, test, owner_name)
+                }) {
+                    RelationReason::DirectOwnerCall
+                } else {
+                    continue;
+                }
+            } else if by_name == RelationReason::WeakTokenSubstring
                 && (dispatches_to_helper_fmt_entry
                     || calls_helper_method_entry
                     || reaches_owner_through_blanket_impl)
             {
+                // A name-only call (an unrelated same-named method) never hides
+                // the formatting reach of a helper-entry `fmt` (#8999).
                 RelationReason::HelperOwnerCall
             } else {
                 by_name

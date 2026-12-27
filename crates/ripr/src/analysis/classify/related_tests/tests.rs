@@ -4739,6 +4739,190 @@ fn given_ambiguous_owner_when_cross_crate_dependent_test_calls_owner_then_edge_a
     assert_eq!(admitted[0].1, RelationReason::DirectOwnerCall);
 }
 
+/// #21526: SCIP admission must run before syntax-only inherent identity
+/// refuses a cross-package field-receiver call (`wrapper.widget.refresh()`).
+#[test]
+fn scip_relates_cross_package_field_receiver_without_syntax_direct_call() -> Result<(), String> {
+    use crate::analysis::scip::{
+        ScipReferenceBindings,
+        generated::scip::{Document, Index, Occurrence, PositionEncoding, SymbolRole},
+    };
+    use prost::Message;
+    use sha2::{Digest, Sha256};
+    let root = temp_dir("scip-field-receiver-21526")?;
+    write(
+        &root,
+        "Cargo.toml",
+        "[workspace]\nmembers=['alpha','consumer']\nresolver='2'\n",
+    )?;
+    write(
+        &root,
+        "alpha/Cargo.toml",
+        "[package]\nname='alpha'\nversion='0.0.0'\nedition='2024'\n",
+    )?;
+    write(
+        &root,
+        "consumer/Cargo.toml",
+        "[package]\nname='consumer'\nversion='0.0.0'\nedition='2024'\n[dev-dependencies]\nalpha={path='../alpha'}\n",
+    )?;
+    let alpha_source = "pub struct Widget;\nimpl Widget { pub fn refresh(&self) {} }\n";
+    let consumer_source = "#[test]\nfn via_field() {\n    struct Wrapper { widget: alpha::Widget }\n    let wrapper = Wrapper { widget: alpha::Widget };\n    wrapper.widget.refresh();\n}\n";
+    let alpha_path = write(&root, "alpha/src/lib.rs", alpha_source)?;
+    let consumer_path = write(&root, "consumer/tests/it.rs", consumer_source)?;
+    let index = crate::analysis::facts::build_index(&root, &[alpha_path, consumer_path])?;
+    let owner = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "refresh")
+        .ok_or("missing refresh owner")?;
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "via_field")
+        .ok_or("missing via_field test")?;
+    assert!(
+        !owner_call_relation_reason(
+            test,
+            Some(owner),
+            "refresh",
+            &[],
+            index
+                .files()
+                .get(&test.file)
+                .map(|facts| facts.data().source.as_ref()),
+            &index,
+            false,
+            true,
+        )
+        .establishes_reach(false),
+        "field-receiver call is name-only before SCIP"
+    );
+    let call_fact = test
+        .calls
+        .iter()
+        .find(|call| call.name == "refresh")
+        .ok_or("missing refresh call fact")?;
+    let call_source_line = index
+        .files()
+        .get(&test.file)
+        .and_then(|facts| {
+            facts
+                .data()
+                .source
+                .lines()
+                .nth(call_fact.line.saturating_sub(1))
+        })
+        .ok_or("missing refresh source line")?;
+    let call_column = call_source_line
+        .find("refresh")
+        .ok_or("missing refresh call column")? as i32;
+    let call_line = i32::try_from(call_fact.line.saturating_sub(1)).map_err(|_| "call line")?;
+    let impl_line = alpha_source
+        .lines()
+        .enumerate()
+        .find_map(|(line, text)| text.contains("fn refresh").then_some(line))
+        .ok_or("missing refresh definition line")?;
+    let def_column = alpha_source
+        .lines()
+        .nth(impl_line)
+        .and_then(|line| line.find("refresh"))
+        .ok_or("missing refresh definition column")? as i32;
+    let symbol = "scip rust-analyzer cargo alpha 0.0.0 alpha/Widget#refresh().";
+    let bytes = Index {
+        documents: vec![
+            Document {
+                relative_path: "alpha/src/lib.rs".into(),
+                position_encoding: PositionEncoding::Utf8CodeUnitOffsetFromLineStart as i32,
+                occurrences: vec![Occurrence {
+                    symbol: symbol.into(),
+                    range: vec![
+                        impl_line as i32,
+                        def_column,
+                        def_column + "refresh".len() as i32,
+                    ],
+                    symbol_roles: SymbolRole::Definition as i32,
+                    ..Occurrence::default()
+                }],
+                ..Document::default()
+            },
+            Document {
+                relative_path: "consumer/tests/it.rs".into(),
+                position_encoding: PositionEncoding::Utf8CodeUnitOffsetFromLineStart as i32,
+                occurrences: vec![Occurrence {
+                    symbol: symbol.into(),
+                    range: vec![call_line, call_column, call_column + "refresh".len() as i32],
+                    ..Occurrence::default()
+                }],
+                ..Document::default()
+            },
+        ],
+        ..Index::default()
+    }
+    .encode_to_vec();
+    let index_path = root.join("index.scip");
+    let manifest_path = root.join("manifest.json");
+    std::fs::write(&index_path, &bytes).map_err(|err| err.to_string())?;
+    let manifest = serde_json::json!({
+        "schema_version": "ripr-scip-admission-manifest-v1",
+        "index_sha256": format!("{:x}", Sha256::digest(&bytes)),
+        "producer": {"name":"synthetic-field-receiver-21526", "version":"1"},
+        "project_root_relative":".",
+        "source_files":[
+            {"relative_path":"alpha/src/lib.rs", "source_sha256":format!("{:x}",Sha256::digest(alpha_source.as_bytes()))},
+            {"relative_path":"consumer/tests/it.rs", "source_sha256":format!("{:x}",Sha256::digest(consumer_source.as_bytes()))}
+        ]
+    });
+    std::fs::write(&manifest_path, manifest.to_string()).map_err(|err| err.to_string())?;
+    let mut consumed = crate::analysis::consumed_source::ConsumedRustSources::default();
+    consumed.record(
+        std::path::Path::new("alpha/src/lib.rs"),
+        Some(alpha_source.as_bytes()),
+    );
+    consumed.record(
+        std::path::Path::new("consumer/tests/it.rs"),
+        Some(consumer_source.as_bytes()),
+    );
+    let bindings = ScipReferenceBindings::from_admitted_index(
+        &root,
+        &index_path,
+        &manifest_path,
+        &consumed,
+        index
+            .files()
+            .iter()
+            .map(|(path, facts)| (path.as_path(), facts.data().source.as_ref())),
+    )
+    .map_err(|err| err.reason())?;
+    let adjacency = adjacency_with(
+        "complete",
+        &[(
+            "consumer/Cargo.toml",
+            "alpha",
+            PathDependencySection::DevDependencies,
+            "alpha",
+        )],
+        false,
+    );
+    let prefixes = owned_prefixes(&["", "alpha/", "consumer/"]);
+    let mut context = edge_context(&adjacency, &prefixes, &index);
+    context.root = &root;
+    context.scip_bindings = Some(&bindings);
+    assert!(
+        scip_reference_admits_owner_call(Some(&context), owner, test, "refresh"),
+        "SCIP must admit the field-receiver refresh call"
+    );
+    let probe = probe(owner.file.to_str().unwrap(), "refresh body");
+    let related = find_related_tests(&probe, Some(owner), &index, true, None, Some(&context));
+    assert!(
+        related.iter().any(|(related_test, reason)| {
+            related_test.name == "via_field" && *reason == RelationReason::DirectOwnerCall
+        }),
+        "related tests must include SCIP-admitted field receiver: {related:?}"
+    );
+    std::fs::remove_dir_all(root).map_err(|err| err.to_string())?;
+    Ok(())
+}
+
 /// #2972 review: dev dependencies are callable from the declaring
 /// package's test targets — exactly the surface being classified — so a
 /// captured dev-dependency edge admits the same way a normal one does
