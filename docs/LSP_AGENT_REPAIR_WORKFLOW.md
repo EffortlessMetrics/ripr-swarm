@@ -9,6 +9,8 @@ The companion human-facing tutorial is
 [Editor First Run To First Receipt](EDITOR_FIRST_RUN_TO_FIRST_RECEIPT.md).
 That guide walks the one-time install-and-diagnose path. This guide assumes a
 working RIPR setup and describes the programmatic agent loop.
+In a repository that has no packet yet, or for a before snapshot, start with
+[Working order from a saved change](#working-order-from-a-saved-change).
 
 See [Agent Operating Model](AGENT_OPERATING_MODEL.md) for orchestration
 economics, the scoped-PR contract, and why constraints enable autonomy. See
@@ -71,6 +73,11 @@ Show Status
 
 ## Step 1 — Show Status (`ripr.collectWorkspaceStatus`)
 
+In VS Code, the Command Palette lists `ripr: Show Status`,
+`ripr: Refresh Full Analysis` and `ripr: Show Main Analysis Limit`. The other
+commands named in the steps below are hidden from it: assign a key to the
+command ID in Keyboard Shortcuts, or call the LSP command from your client.
+
 **Command palette:** `ripr: Show Status`
 **LSP executeCommand:** `ripr.collectWorkspaceStatus`
 
@@ -78,14 +85,18 @@ Run this first. The status panel reports:
 
 - The current workspace run status (`run_status`): whether evidence is fresh,
   stale, or incomplete.
-- The top actionable packet summary, if one is available: the target seam, the
-  exposure class, and the `repair_kind`.
+- The top actionable packet summary, if one is available: its canonical gap ID,
+  file and commands. Read the repair kind from the full packet; the summary's
+  `repair_kind` currently reads `actionable`.
 - The top limitation, if no actionable packet is available: a named gap with a
   `repair_route` that describes what is required to unlock delegation.
 
-Do not proceed to copy a packet if the status is stale or incomplete. Run
-`ripr check --base origin/main` first to refresh evidence, then re-run Show
-Status.
+Do not proceed to copy a packet if the status is stale or incomplete. Save your
+files, run `ripr: Refresh Full Analysis` (`ripr.refresh` over LSP), then re-run
+Show Status. A CLI `ripr check` does not update the running server.
+If you built a gap ledger and then edited a test, a refresh alone can leave the
+status `stale`: the ledger is older than your files. Rebuild it as described
+under [Working order from a saved change](#working-order-from-a-saved-change).
 
 If the status reports a limitation at the top, go to the
 [Limitation Path](#limitation-path) section below.
@@ -94,7 +105,8 @@ If the status reports a limitation at the top, go to the
 
 ## Step 2 — Copy Top Repair Packet (`ripr.collectRepairPacket`)
 
-**Command palette:** `ripr: Copy Top Repair Packet`
+**VS Code command:** `ripr.copyTopRepairPacket` (`Ctrl+Alt+P`, `Cmd+Alt+P` on
+macOS)
 **LSP executeCommand:** `ripr.collectRepairPacket`
 
 Only invoke this step when Show Status reported a complete, actionable packet.
@@ -156,14 +168,14 @@ requires a production change is not an actionable test-coverage packet.
 
 Run the `verify_command` from the packet exactly as provided.
 
-The verify command captures a static exposure snapshot after the edit. Its
-output feeds the receipt in step 5. Do not modify the command or substitute a
-different comparison; the packet's verify command is the canonical measure for
-this gap.
+When it is a static comparison (`ripr agent verify`), it compares a before and
+an after snapshot and captures neither. Write the after snapshot first (see
+[Working order from a saved change](#working-order-from-a-saved-change)). Do
+not modify the command or substitute a different comparison; the packet's verify
+command is the canonical measure for this gap.
 
-If the verify command fails (non-zero exit), inspect the output before
-proceeding. A compile error or test failure means the edit introduced a defect;
-fix it before recording a receipt.
+If the verify command fails (non-zero exit), check whether the edit, the setup
+or a missing input caused it. Do not record a successful run.
 
 ---
 
@@ -171,18 +183,15 @@ fix it before recording a receipt.
 
 Run the `receipt_command` from the packet to record the verify evidence.
 
-The receipt command is the canonical `ripr receipt write` / `ripr agent receipt`
-invocation. It writes a structured receipt artifact that records:
+The two receipt commands record different things:
 
-- which seam was targeted
-- the before/after exposure evidence
-- the static movement: `ripr agent receipt` records `provenance.movement`
-  (`improved`, `changed`, `regressed`, `unchanged`, `new`, or `resolved`);
-  `ripr receipt write` records `verify_status` (`passed`, `failed`, `not_run`,
-  or `unknown`)
+- `ripr receipt write`, which a gap-ledger packet supplies, records
+  `verify_status` (`passed`, `failed`, `not_run` or `unknown`) as you pass it.
+  The supplied command ends in `--status not_run`; set the real outcome.
+- `ripr agent receipt` records the static movement in `provenance.movement`
+  (`improved`, `changed`, `regressed`, `unchanged`, `new` or `resolved`).
 
-In the editor, `ripr: Show Result Record Status` projects the top gap's receipt
-movement as `receipt_status`. A receipt movement of `improved` means the static exposure evidence moved in the
+A movement of `improved` means the static exposure evidence moved in the
 expected direction. It does not mean the behavior is semantically verified or
 runtime-correct.
 
@@ -194,10 +203,12 @@ different outcome; inspect the route-quality guidance in step 7 instead.
 
 ## Step 6 — Show Result Record Status (`ripr.collectReceiptStatus`)
 
-**Command palette:** `ripr: Show Result Record Status`
+**VS Code command:** `ripr.showReceiptStatus`
 **LSP executeCommand:** `ripr.collectReceiptStatus`
 
-Run after the receipt command completes.
+Run after the receipt command completes. This reads the gap ledger and the
+attempt ledger, not the receipt files above, so it can report `not_available`
+after a receipt was written (a current limitation).
 
 The receipt status panel reports:
 
@@ -220,7 +231,7 @@ repeat the edit blindly. Proceed to step 7.
 
 ## Step 7 — Show Repair Route Summary (VS Code command)
 
-**Command palette:** `ripr: Show Repair Route Summary`
+**VS Code command:** `ripr.showRouteQuality`
 **Backing LSP executeCommand:** `ripr.collectReceiptStatus`
 
 Run when the receipt outcome is `unchanged`, `regressed`, or `unknown`, or any
@@ -276,7 +287,7 @@ explanation.
 
 ## Supporting Commands
 
-| Command palette title | LSP or VS Code command | When to use |
+| VS Code title | LSP or VS Code command | When to use |
 | --- | --- | --- |
 | `ripr: Show Status` | `ripr.collectWorkspaceStatus` | Start of every loop iteration |
 | `ripr: Copy Top Repair Packet` | `ripr.collectRepairPacket` | When an actionable packet is available |
@@ -300,12 +311,63 @@ Stop iterating when one of the following is true:
 | `receipt_status: improved`, `latest_attempt_outcome: evidence_improved` | Gap is validated by receipt evidence for this attempt. Record and move to the next gap. |
 | Route quality advises against this repair kind | Record the outcome, read the guidance, escalate or defer. |
 | Two consecutive `unchanged` or `regressed` outcomes | Do not iterate a third time without re-reading route quality and the packet. |
-| Status reports stale or incomplete evidence | Refresh evidence first (`ripr check --base origin/main`), then re-evaluate. |
+| Status reports stale or incomplete evidence | Save, run `ripr: Refresh Full Analysis` (`ripr.refresh`), then re-evaluate. A gap ledger older than your files must also be rebuilt (see Step 1). |
 | Limitation at top with no actionable packet | Follow the [Limitation Path](#limitation-path); do not attempt a bounded edit. |
 
 A receipt with movement `improved` states that evidence moved; it does not close
 the gap forever. Future diffs can re-expose the same behavior. The receipt is a
 point-in-time record, not a permanent guarantee.
+
+---
+
+## Working order from a saved change
+
+The server reads packet files; it does not create them. In a Rust repository
+there are two ways forward: a CLI repair attempt, which replaces the steps above
+(the server's packet and receipt-status commands do not read its files), or a
+gap ledger, which gives the server a packet for step 2.
+
+**Repair attempt.** Commit the production change on your branch. Start with the
+`ripr agent repair ... --phase before` command that `ripr pilot`, the
+`full`-profile hover or the `Start repair: copy repair command` action gives.
+Add the focused test and run it yourself, then run the
+`ripr continue --root <root> --attempt <id>` command the first step printed. It
+writes the after snapshot, verify result and receipt under `target/ripr/`,
+reports the static movement, and does not run your test.
+
+**LSP packet.** If `ripr.collectRepairPacket` returns no packet, build the gap
+ledger before editing the test:
+
+```bash
+mkdir -p target/ripr/pilot
+ripr check --root . --format repo-exposure-json > target/ripr/pilot/repo-exposure.json
+ripr reports gap-ledger --repo-exposure target/ripr/pilot/repo-exposure.json
+```
+
+The first file is also the before snapshot that the packet's `verify_command`
+reads. After editing the test, write the after snapshot, then run that command:
+
+```bash
+ripr check --root . --format repo-exposure-json > target/ripr/pilot/after.repo-exposure.json
+```
+
+Pass the same `--base` to both snapshots, or to neither.
+
+Keep the packet you collected before the edit. To clear a `stale` status after
+the edit, rebuild the ledger from the after snapshot, which leaves the before
+snapshot in place, then run `ripr.refresh`:
+
+```bash
+ripr reports gap-ledger --repo-exposure target/ripr/pilot/after.repo-exposure.json
+```
+
+A rebuilt ledger no longer holds a packet for a gap that the edit closed. The
+kept packet's `receipt_command` ends in `--status not_run`: replace that with
+`passed` or `failed` for the command named in `--verify-command`.
+`ripr receipt write` saves its record under `target/ripr/receipts/`, which
+`ripr.collectReceiptStatus` does not read, so that reply can stay
+`not_available` afterward (a current limitation). Read static movement from the
+verify output.
 
 ---
 

@@ -1538,7 +1538,15 @@ fn push_stub_preview(out: &mut String, preview: &crate::app::test_stub::StubPrev
 fn offers_test_stub(finding: &Finding) -> bool {
     finding.is_candidate_actionable()
         && finding.class != ExposureClass::Exposed
-        && finding.static_limit_kind != Some(StaticLimitKind::RustAssertionContextUnresolved)
+        // An FFI or binding owner is tested from the other language: its next
+        // step says so instead of a same-language test (#20899).
+        && !matches!(
+            finding.static_limit_kind,
+            Some(
+                StaticLimitKind::RustAssertionContextUnresolved
+                    | StaticLimitKind::CrossLanguageOracleVisibilityUnresolved
+            )
+        )
         // A gap the admission policy withheld states "no missing test" as its
         // non-claim, so neither a stub nor the hand-written test step may
         // follow it: its limitation guidance is the only next action.
