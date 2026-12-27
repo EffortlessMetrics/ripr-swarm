@@ -7047,15 +7047,19 @@ a branch that ends it, and it is the only line of the owner the diff changes.
 There is no credit when:
 
 - an argument or the pinned value is not a literal;
-- the owner has a `let`, a loop, a macro other than `format!`, a format
-  specification such as `{x:>4}`, or any other form not listed above;
+- the call runs a `let`, a loop, a macro other than `format!`, a format
+  specification such as `{x:>4}`, or any other form not listed above, in
+  either version. Such a form in a branch the call does not take is not read;
 - the owner's file gives `String`, `str`, `bool`, `format!` or an integer type
   another meaning, or calls a macro where items stand (outside a
   `#[cfg(test)]` module), since that macro may declare one of them;
 - the file starts from `use super::*` and the file that mounts it does any of
   this, or `ripr` cannot tell which file that is;
 - the workspace declares its own `to_string` or `to_owned`, or hands either
-  name to such a macro.
+  name to such a macro;
+- the call runs `to_string()` or `to_owned()` on anything but a `&str`
+  parameter or a string literal, and the owner's file imports from anywhere but
+  the standard library, since a dependency's trait may answer first.
 
 The same two runs answer for a last expression such as `!(x >= 100) && flag`,
 where no other reading shows that the changed line reaches the caller. When
@@ -7065,8 +7069,11 @@ credit). Where this witness is the only one, no other reading of an assertion
 stands in for the pin.
 
 The refusal for a call that never lets the changed comparison decide (#19523)
-also reads `(x >= 100) && flag` and `!(x >= 100) || flag` (#21403), and there it
-only takes back credit: a finding that already reads as a gap stays one. Readers
-that give credit keep the plain form.
+also reads `(x >= 100) && flag` and `!(x >= 100) || flag` (#21403), in any
+number of parentheses and with comments inside, and there it only takes back
+credit: a finding that already reads as a gap stays one. As in the form without
+parentheses, a call whose `flag` is not a literal does not settle it. A chain
+of three operands, `&`, and a call or a group as the other operand are not read.
+Readers that give credit keep the plain form.
 
 The tests are `crates/ripr/tests/entered_exit_credit.rs`.

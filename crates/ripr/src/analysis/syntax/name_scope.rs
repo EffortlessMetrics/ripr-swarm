@@ -837,7 +837,9 @@ pub(crate) fn expansion_declares_items(text: &str) -> bool {
     let Some(parse) = parse_clean_source_file(text) else {
         return true;
     };
-    parse.tree().syntax().descendants().any(|node| {
+    let tree = parse.tree();
+    let uses = std::cell::LazyCell::new(|| uses_beside_a_receiver(tree.syntax()));
+    tree.syntax().descendants().any(|node| {
         let top_level_fn = ast::Fn::can_cast(node.kind())
             && node
                 .parent()
@@ -846,42 +848,43 @@ pub(crate) fn expansion_declares_items(text: &str) -> bool {
             && !top_level_fn
             && !ast::MacroCall::can_cast(node.kind());
         item || opaque_macro_call(&node)
-            || (binds_outside_a_let(&node) && !is_only_a_closures_receiver(&node))
+            || (binds_outside_a_let(&node) && !is_only_a_closures_receiver(&node, &uses))
     })
+}
+
+/// How often each name of the expansion stands anywhere but before a `.`,
+/// tokens of a macro included.
+fn uses_beside_a_receiver(root: &SyntaxNode) -> HashMap<String, usize> {
+    let mut uses = HashMap::new();
+    let mut tokens = root
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !token.kind().is_trivia())
+        .peekable();
+    while let Some(token) = tokens.next() {
+        if tokens.peek().is_none_or(|next| next.text() != ".") {
+            *uses
+                .entry(token.text().trim_start_matches("r#").to_string())
+                .or_default() += 1;
+        }
+    }
+    uses
 }
 
 /// Whether `pattern` is a closure's parameter that the expansion only calls
 /// methods on. `.map(|uri| uri.to_string())` binds a name no call or path
-/// resolves through, so it rebinds nothing (#21380). Any other use of the
-/// name anywhere in the expansion, tokens of a macro included, counts.
-fn is_only_a_closures_receiver(pattern: &SyntaxNode) -> bool {
+/// resolves through, so it rebinds nothing (#21380). The binder itself is the
+/// one entry `uses` may hold for the name.
+fn is_only_a_closures_receiver(pattern: &SyntaxNode, uses: &HashMap<String, usize>) -> bool {
     let in_closure = pattern
         .ancestors()
         .find_map(ast::ParamList::cast)
         .and_then(|list| list.syntax().parent())
         .is_some_and(|parent| ast::ClosureExpr::can_cast(parent.kind()));
-    let Some(name) = ast::IdentPat::cast(pattern.clone())
-        .filter(|_| in_closure)
-        .and_then(|pattern| pattern.name())
-    else {
-        return false;
-    };
-    let bound = name.syntax().text_range();
-    let name = name.text().trim_start_matches("r#").to_string();
-    let Some(root) = pattern.ancestors().last() else {
-        return false;
-    };
-    root.descendants_with_tokens()
-        .filter_map(|element| element.into_token())
-        .filter(|token| {
-            token.text().trim_start_matches("r#") == name
-                && !bound.contains_range(token.text_range())
-        })
-        .all(|token| {
-            std::iter::successors(token.next_token(), |next| next.next_token())
-                .find(|next| !next.kind().is_trivia())
-                .is_some_and(|next| next.text() == ".")
-        })
+    in_closure
+        && ast::IdentPat::cast(pattern.clone())
+            .and_then(|pattern| pattern.name())
+            .is_some_and(|name| uses.get(name.text().trim_start_matches("r#")).copied() == Some(1))
 }
 
 /// Single-segment std macros that expand to expressions and bind no names.

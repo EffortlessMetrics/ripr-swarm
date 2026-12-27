@@ -174,8 +174,8 @@ fn a_test_generated_from_labelled_arguments_reads_like_the_hand_written_test() -
 }
 
 /// #21380: a closure in the macro's body binds a name no call resolves
-/// through, so the calls beside it are read. A closure that binds the owner's
-/// own name hides them.
+/// through, so the calls beside it are read. A test that binds the owner's own
+/// name earns nothing for a call of that name.
 #[test]
 fn a_closure_in_the_generated_body_hides_only_the_name_it_binds() -> Result<(), String> {
     let cases = |body: &str| {
@@ -192,6 +192,33 @@ fn a_closure_in_the_generated_body_hides_only_the_name_it_binds() -> Result<(), 
     ))?
     .predicate()?;
     assert_ne!(hidden.class, ExposureClass::Exposed, "{hidden:?}");
+    Ok(())
+}
+
+/// #21380: a generated test that calls a local of the owner's name is no test
+/// of the owner, whatever binds the local.
+#[test]
+fn a_generated_test_that_calls_a_local_of_the_owners_name_earns_nothing() -> Result<(), String> {
+    for generator in [GENERATOR, LABELLED] {
+        for body in [
+            "for gate in [|_: u32| true] { assert_eq!(gate($input), $want); }",
+            "(|gate: fn(u32) -> bool| assert_eq!(gate($input), $want))(|_| true);",
+        ] {
+            let call = if generator == LABELLED {
+                "gate_labelled!(ten, input = 10, want = true,);"
+            } else {
+                "gate_case!(ten, 10, true);"
+            };
+            let generator = generator.replace("assert_eq!(gate($input), $want);", body);
+            let read = TempRepo::create(&format!("{generator}    {call}\n"))?.predicate()?;
+            assert!(
+                read.related_tests.iter().all(|test| test.relation_reason
+                    == Some(ripr::domain::RelationReason::WeakTokenSubstring)),
+                "{call} {body}: {read:?}"
+            );
+            assert_ne!(read.class, ExposureClass::Exposed, "{call} {body}");
+        }
+    }
     Ok(())
 }
 

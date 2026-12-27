@@ -620,6 +620,8 @@ fn a_grouped_comparison_is_read_by_the_grouped_reader_alone() -> Result<(), Stri
         ("!(x >= 100) && flag", false),
         ("((x >= 100)) && flag", true),
         ("!(!(x >= 100)) && flag", true),
+        ("(x >= 100 /* (c) */) && flag", true),
+        ("(x >= 100) /* && */ && flag", true),
     ] {
         let owner = format!("fn own(x: i64, flag: bool) -> bool {{\n    {tail}\n}}");
         assert_eq!(ShortCircuitTail::parse(&owner, tail), None, "{tail}");

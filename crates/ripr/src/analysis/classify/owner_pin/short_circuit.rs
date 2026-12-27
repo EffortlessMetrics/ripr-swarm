@@ -99,7 +99,9 @@ impl ShortCircuitTail {
     /// `function` (the owner's text from `fn`) declares plain identifier
     /// parameters with no receiver.
     pub(in crate::analysis::classify) fn parse(function: &str, changed: &str) -> Option<Self> {
-        Self::parse_operands_by(function, changed, parse_operand)
+        Self::parse_chain_by(function, changed, |parameters| {
+            Self::from_chain(parameters, changed)
+        })
     }
 
     /// [`Self::parse`] that also reads a comparison written in parentheses,
@@ -110,13 +112,21 @@ impl ShortCircuitTail {
         function: &str,
         changed: &str,
     ) -> Option<Self> {
-        Self::parse_operands_by(function, changed, parse_grouped_operand)
+        Self::parse_chain_by(function, changed, |parameters| {
+            Self::grouped_chain(parameters, changed)
+        })
     }
 
-    fn parse_operands_by(
+    /// The chain with its comments removed, so none hides a parenthesis.
+    fn grouped_chain(parameters: Vec<String>, changed: &str) -> Option<Self> {
+        let plain = super::super::arm_selection::without_comments(changed)?;
+        Self::from_operands(parameters, &plain, parse_grouped_operand)
+    }
+
+    fn parse_chain_by(
         function: &str,
         changed: &str,
-        read: fn(&str, &[String]) -> Option<Operand>,
+        read: impl FnOnce(Vec<String>) -> Option<Self>,
     ) -> Option<Self> {
         let parameters = parameter_names(function)?;
         // The chain must be the whole body: an earlier statement could
@@ -125,7 +135,7 @@ impl ShortCircuitTail {
         if !is_whole_body(function, changed) {
             return None;
         }
-        let chain = Self::from_operands(parameters, changed, read)?;
+        let chain = read(parameters)?;
         // #15030: a string literal compares by its text only against a plain
         // string parameter; another type may carry its own
         // `PartialEq<&str>`, so its `==` is not text equality.
@@ -213,7 +223,7 @@ impl ShortCircuitTail {
 
     /// [`Self::with_chain`] for [`Self::parse_grouped`].
     pub(in crate::analysis::classify) fn with_grouped_chain(&self, chain: &str) -> Option<Self> {
-        Self::from_operands(self.parameters.clone(), chain, parse_grouped_operand)
+        Self::grouped_chain(self.parameters.clone(), chain)
     }
 
     /// The chain `changed` over the named `parameters`, with no claim about

@@ -88,6 +88,10 @@ struct Body {
     /// integer owner with two of them is not read, so every integer in the
     /// body is checked in this one.
     integer: Option<Type>,
+    /// Whether no trait from elsewhere can answer `to_string()` or
+    /// `to_owned()` first. A `&str` needs no such proof: a rival method on it
+    /// does not compile beside the standard one.
+    standard_conversions: bool,
     block: ast::BlockExpr,
 }
 
@@ -119,7 +123,10 @@ impl EnteredExit {
             return None;
         }
         let old_line = after.replacen(expression, before, 1);
-        let change = Self::read(&owner.body, changed_line, &old_line)?;
+        let mut change = Self::read(&owner.body, changed_line, &old_line)?;
+        let standard = standard_names::only_standard_imports(owner, index);
+        change.before.standard_conversions = standard;
+        change.after.standard_conversions = standard;
         (change.after.leaves_on(expression)
             && super::plain_guard_owner(owner, index)
             && !super::owner_trusted_macro_may_be_rebound(owner, index)
@@ -212,6 +219,7 @@ impl Body {
             parameters,
             returned,
             integer: integers.first().copied(),
+            standard_conversions: false,
             block: function.body()?,
         })
     }
@@ -338,6 +346,23 @@ impl Run<'_> {
             .cloned()
     }
 
+    /// A string literal or a `&str` parameter.
+    fn is_str(&self, expression: &ast::Expr) -> bool {
+        match expression {
+            ast::Expr::Literal(literal) => {
+                matches!(literal.kind(), ast::LiteralKind::String(_))
+            }
+            ast::Expr::PathExpr(path) => {
+                let name = path.syntax().text();
+                self.body
+                    .parameters
+                    .iter()
+                    .any(|(parameter, ty)| name == parameter.as_str() && *ty == Type::Str)
+            }
+            _ => false,
+        }
+    }
+
     /// An integer the body's one integer type holds.
     fn integer(&self, value: i128) -> Option<Value> {
         let value = Value::Int(value);
@@ -373,7 +398,11 @@ impl Run<'_> {
                 {
                     return None;
                 }
-                match (name.as_str(), value(call.receiver())?) {
+                let receiver = call.receiver()?;
+                if !self.body.standard_conversions && !self.is_str(&receiver) {
+                    return None;
+                }
+                match (name.as_str(), value(Some(receiver))?) {
                     (_, text @ Value::Text(_)) => Some(text),
                     ("to_string", other) => Some(Value::Text(displayed(&other))),
                     _ => None,

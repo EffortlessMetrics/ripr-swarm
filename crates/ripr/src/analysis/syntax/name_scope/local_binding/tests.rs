@@ -45,6 +45,21 @@ fn local_bindings_of_the_name_settle_every_mention() {
             true,
         ),
         (
+            "for pattern",
+            "for &dt in &[other] { assert_eq!(dt(1), 1); }",
+            true,
+        ),
+        (
+            "call in the iterated expression",
+            "for dt in [dt(1)] { let _ = dt; }",
+            false,
+        ),
+        (
+            "call after the for loop",
+            "for dt in [other] { dt(1); }\n    dt(2);",
+            false,
+        ),
+        (
             "call before the binding",
             "dt(1);\n    let dt = other;\n    dt(2);",
             false,

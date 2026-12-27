@@ -499,6 +499,62 @@ pub fn own(x: i64, s: &str) -> String {
     Ok(())
 }
 
+/// A dependency's trait can answer `x.to_string()` first, and its source is not
+/// read. A `&str` receiver and `format!` leave it no such chance.
+#[test]
+fn an_import_from_elsewhere_leaves_a_number_to_string_unread() -> Result<(), String> {
+    let exit = |import: &str, old: &str, new: &str| {
+        format!(
+            "{import}pub fn own(x: i64, s: &str) -> String {{\n    if x > 100 {{\n        return [[{old}|{new}]];\n    }}\n    String::from(s)\n}}\n"
+        )
+    };
+    let number = "x.to_string()";
+    let text = "String::from(\"zz\")";
+    for (name, source, credited) in [
+        ("plain", exit("", text, number), true),
+        ("standard", exit("use std::fmt;\n", text, number), true),
+        ("foreign", exit("use dep::Shown;\n", text, number), false),
+        (
+            "renamed",
+            exit("use dep::Shown as _;\n", text, number),
+            false,
+        ),
+        (
+            "string",
+            exit(
+                "use dep::Shown;\n",
+                text,
+                "String::from(\"101\").to_string()",
+            ),
+            false,
+        ),
+        (
+            "text",
+            exit("use dep::Shown;\n", text, "\"101\".to_string()"),
+            true,
+        ),
+        (
+            "formatted",
+            exit("use dep::Shown;\n", text, "format!(\"{x}\")"),
+            true,
+        ),
+    ] {
+        let assertion = "assert_eq!(own(101, \"ab\"), \"101\");";
+        let classes = classes(
+            &format!("import_{name}"),
+            &[row("guarded", &source, assertion, credited)],
+            "",
+        )?;
+        let found = classes.get("guarded").ok_or("no finding")?;
+        assert_eq!(
+            found.contains(&ExposureClass::Exposed),
+            credited,
+            "{name}: {found:?}"
+        );
+    }
+    Ok(())
+}
+
 /// A trait of the workspace can answer `s.to_string()` before the standard one.
 #[test]
 fn a_workspace_to_string_method_leaves_the_exit_unread() -> Result<(), String> {

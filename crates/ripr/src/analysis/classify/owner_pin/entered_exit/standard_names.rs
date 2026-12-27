@@ -91,6 +91,65 @@ fn file_keeps_names(file: &Path, index: &RustIndex) -> bool {
     }
 }
 
+/// Whether the owner's file, and each file a root `use super::*` opens, imports
+/// from the standard library alone. A trait from anywhere else may bring its
+/// own `to_string`, and a dependency's source is not read.
+pub(super) fn only_standard_imports(owner: &FunctionSummary, index: &RustIndex) -> bool {
+    let key = format!("entered_exit_imports:{}", owner.file.display());
+    index
+        .call_identity_memos
+        .memo_flag(key, || file_imports_are_standard(&owner.file, index))
+}
+
+fn file_imports_are_standard(file: &Path, index: &RustIndex) -> bool {
+    let files = index.files();
+    let Some(facts) = files.get(file) else {
+        return false;
+    };
+    let edges = facts.role_provenance.edges.iter().rev();
+    let mut parents = edges.map(|edge| edge.parent.as_path());
+    let mut current = file;
+    loop {
+        let Some(tree) = index
+            .source_syntax
+            .get(index, current)
+            .and_then(|snapshot| snapshot.tree())
+        else {
+            return false;
+        };
+        let mut opens_parent = false;
+        for item in tree.syntax().descendants().filter_map(ast::Use::cast) {
+            if in_test_module(item.syntax()) {
+                continue;
+            }
+            let path: String = item
+                .use_tree()
+                .map(|tree| tree.syntax().text().to_string())
+                .unwrap_or_default()
+                .split_whitespace()
+                .collect();
+            if path == "super::*" {
+                opens_parent |= item
+                    .syntax()
+                    .parent()
+                    .is_some_and(|parent| parent.kind() == SyntaxKind::SOURCE_FILE);
+            } else if !["std::", "core::", "alloc::"]
+                .iter()
+                .any(|root| path.trim_start_matches("::").starts_with(root))
+            {
+                return false;
+            }
+        }
+        if !opens_parent {
+            return true;
+        }
+        let Some(parent) = parents.next() else {
+            return false;
+        };
+        current = parent;
+    }
+}
+
 /// The macro calls that stand where items do.
 fn item_macro_calls(root: &SyntaxNode) -> impl Iterator<Item = SyntaxNode> {
     root.descendants().filter(|node| {

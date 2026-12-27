@@ -449,7 +449,10 @@ matcher does not end with must not, and `$(,)?` or `$(,)*` takes either.
 
 A generated body may hold a closure whose parameter it only calls methods on
 (#21380): `.map(|uri| uri.to_string())` hides no call. Any other name bound
-outside a `let` leaves the test's calls unread, as before.
+outside a `let` keeps the test from borrowing the names in scope at the
+invocation, so its calls relate by name alone, as before. A test whose every
+mention of the function is such a local (`for gate in ..`) does not call it, as
+in a hand-written test.
 
 A one-row matcher is the table row without the repetition (#18064), heck's
 `($t:ident : $s1:expr => $s2:expr)` invoked as `t!(test1: "CamelCase" =>

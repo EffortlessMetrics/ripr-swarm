@@ -1,6 +1,6 @@
 //! Whether a name in an authored function's body only ever means a local of
-//! that body (#14552): a `let` binding, a closure or function parameter, or
-//! a nested `fn`, read block by block from the parsed tree.
+//! that body (#14552): a `let` binding, a closure or function parameter, a
+//! `for` loop's variable, or a nested `fn`, read block by block from the parsed tree.
 //!
 //! Line-based shadow facts treat a `let` as binding to the end of the
 //! function, so they cannot tell `{ let dt = |x| x; } dt(1)` (the outer call
@@ -15,7 +15,7 @@ use super::{
 };
 use ra_ap_syntax::{
     AstNode, SyntaxKind, SyntaxNode, T,
-    ast::{self, HasAttrs, HasModuleItem, HasName},
+    ast::{self, HasAttrs, HasLoopBody, HasModuleItem, HasName},
 };
 
 /// For the authored function `fn_name` declared at `fn_line`: whether `name`
@@ -23,7 +23,7 @@ use ra_ap_syntax::{
 /// (#14552). The innermost scope decides each mention, as Rust resolves it:
 /// a block's own items, then the `let` statements before the mention's
 /// statement in that block, then an enclosing closure's or function's
-/// parameters. A `let` does not bind inside its own initializer, and a
+/// parameters or a `for` loop's pattern. A `let` does not bind inside its own initializer, and a
 /// binding does not reach past the end of its block.
 ///
 /// `false` (the caller keeps its prior reading) when there is no mention; a
@@ -31,7 +31,7 @@ use ra_ap_syntax::{
 /// holds an import, glob or non-`fn` item that may bind the name, or an item
 /// or `let` of the name under an attribute; a mention reaches a `mod`,
 /// `impl` or `trait` boundary, or a nested `fn` boundary, without a binding;
-/// the name is bound by any other pattern (a `match` arm, `if let`, `for`);
+/// the name is bound by any other pattern (a `match` arm, `if let`);
 /// or a mention sits inside a macro whose expansion may add bindings (any
 /// macro other than a bare std expression macro, or such a macro when the
 /// file chain may redefine it, which `ancestors` settles as for
@@ -251,6 +251,19 @@ fn bound_by_a_local(start: &SyntaxNode, name: &str) -> bool {
                 && closure
                     .param_list()
                     .is_some_and(|params| params_bind(&params, name))
+            {
+                return true;
+            }
+        } else if let Some(each) = ast::ForExpr::cast(up.clone()) {
+            // `for gate in gates { gate(1); }`: the iterated expression still
+            // sees the outer name.
+            let in_body = each
+                .loop_body()
+                .is_some_and(|body| body.syntax() == &current);
+            if in_body
+                && each
+                    .pat()
+                    .is_some_and(|pattern| pattern_binds(pattern.syntax(), name))
             {
                 return true;
             }
