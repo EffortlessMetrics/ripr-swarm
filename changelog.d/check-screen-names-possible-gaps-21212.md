@@ -1,0 +1,3 @@
+<!-- section: Changed -->
+- `ripr check` now leads its `Hidden:` block with the other possible test gaps: at most five rows, one per file and class, each naming its lines (their span and count when they are scattered). One more line counts what is left (changes `ripr` could not judge, changes the tests appear to notice, old code) and the printed `explain` command, given a FILE:LINE, prints the reason for a row. The JSON, SARIF and `human-full` reports still hold every finding (#21212).
+- When `ripr` cannot tell whether a test covers the change, the stub command stands under `If no existing test covers it, start one:` instead of `Write a test for it:` (#21212).
