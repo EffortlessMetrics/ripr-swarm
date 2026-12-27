@@ -482,6 +482,18 @@ fn a_structure_is_compared_as_one() {
             Some("1"),
             "expect(mk(1)).to.deep.equal(expected)",
         ),
+        (
+            Chai,
+            "expect(...).to.includes(...)",
+            Some("1"),
+            "expect(mk(1)).to.deep.equal(expected)",
+        ),
+        (
+            Chai,
+            "expect(...).contains(...)",
+            Some("1"),
+            "expect(mk(1)).to.deep.equal(expected)",
+        ),
         // `===` holds for no `NaN`, so Chai keeps its own deep check.
         (
             Chai,

@@ -302,8 +302,8 @@ pub(super) struct RelatedCheck<'a> {
     pub(super) text: &'a str,
     /// The expected value as written, where it is known.
     pub(super) expected: Option<&'a str>,
-    /// Whether the shape compares the whole result of a function whose changed
-    /// `return` builds an array or object.
+    /// Whether the shape compares a call of a function whose changed `return`
+    /// builds an array or object, or a test local, which may hold its result.
     pub(super) reads_a_structure: bool,
 }
 
