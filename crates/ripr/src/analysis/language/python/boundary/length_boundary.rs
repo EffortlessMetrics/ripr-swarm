@@ -52,6 +52,7 @@ use crate::analysis::language::python::related_tests::{
 };
 use crate::analysis::language::python::source_facts::parse_module_result;
 use crate::analysis::language::python::source_utils::SourceText;
+use crate::analysis::language::python::test_activation::never_runs;
 use crate::analysis::language::python::{OwnerKind, PythonOwner, PythonTest};
 use crate::domain::ValueContext;
 use crate::value_origins::LocatedValueFact as ValueFact;
@@ -646,11 +647,37 @@ fn lines_asserted_empty(test: &PythonTest, names: &[String]) -> Vec<usize> {
     let mut called = Vec::new();
     visit_exprs_in_statements(&module.body, &mut |expr| called.extend(named_line(expr)));
     let mut lines = Vec::new();
-    visit_statements(&module.body, &mut |stmt| {
-        lines.extend(value_asserted_empty(stmt).and_then(named_line));
-    });
+    for stmt in &module.body {
+        let body = match stmt {
+            Stmt::FunctionDef(function) => function.body.as_slice(),
+            Stmt::AsyncFunctionDef(function) => function.body.as_slice(),
+            _ => continue,
+        };
+        visit_statements_that_run(body, &mut |stmt| {
+            lines.extend(value_asserted_empty(stmt).and_then(named_line));
+        });
+    }
     lines.retain(|line| called.iter().filter(|other| *other == line).count() == 1);
     lines
+}
+
+/// Visit the statements of a test body no condition, empty loop or uncalled
+/// nested function can keep from running.
+fn visit_statements_that_run<'a>(body: &'a [Stmt], visit: &mut impl FnMut(&'a Stmt)) {
+    for stmt in body {
+        visit(stmt);
+        // A `with` or `try` block is read by `may_expect_an_exception`.
+        if let Stmt::For(each) = stmt {
+            let items = match each.iter.as_ref() {
+                Expr::List(list) => list.elts.as_slice(),
+                Expr::Tuple(tuple) => tuple.elts.as_slice(),
+                _ => continue,
+            };
+            if items.iter().any(|item| !matches!(item, Expr::Starred(_))) {
+                visit_statements_that_run(&each.body, visit);
+            }
+        }
+    }
 }
 
 /// `value` in `assert value is None`, `assert not value`,
@@ -886,7 +913,10 @@ pub(super) fn evidence(
     if !guard.arm_is_new
         && let Some((method_call, skip)) = call_form(owner)
     {
-        for candidate in related_candidates {
+        for candidate in related_candidates
+            .iter()
+            .filter(|candidate| never_runs(candidate.test).is_none())
+        {
             let raises = may_expect_an_exception(candidate.test);
             let empty = lines_asserted_empty(
                 candidate.test,

@@ -659,12 +659,32 @@ fn a_length_that_stays_out_and_raises_is_not_asked_for_again() -> Result<(), Str
         ("assert not other.pick(\n    CALL\n)", "weakly_exposed"),
         ("assert not other.pick(), CALL", "weakly_exposed"),
         (
+            "with contextlib.nullcontext():\n    assert not CALL",
+            "exposed",
+        ),
+        ("for _ in [1]:\n    assert not CALL", "exposed"),
+        // None of these runs.
+        ("for _ in []:\n    assert not CALL", "weakly_exposed"),
+        (
+            "if sys.version_info < (3,):\n    assert not CALL",
+            "weakly_exposed",
+        ),
+        ("def inner():\n    assert not CALL", "weakly_exposed"),
+        (
             "unittest.TestCase().assertFalse(CALL == 99)",
             "weakly_exposed",
         ),
     ] {
         let found = finding(&empty, "", line, &(five.clone() + &raising(body)))?;
         assert_eq!(class(&found), expected, "{body}: {}", missing(&found));
+    }
+    for body in [
+        "assert CALL is None",
+        "with pytest.raises(ValueError):\n    CALL",
+    ] {
+        let skipped = format!("@pytest.mark.skip\n{}", raising(body));
+        let found = finding(&empty, "", line, &(five.clone() + &skipped))?;
+        assert_eq!(class(&found), "weakly_exposed", "{body}");
     }
     // The exception expected here is another call's.
     let source = format!("def pick(xs):\n{RAISES}");

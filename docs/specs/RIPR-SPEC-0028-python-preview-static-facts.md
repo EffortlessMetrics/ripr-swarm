@@ -2240,7 +2240,8 @@ function, when no length stays out, or when a call already passes one in a test
 that may expect an exception (a `with` or `try` block, or the word `raises`):
 what that test pins is not read. A call there whose length is not read counts
 as one, and so does a call asserted empty (`assert f(x) is None`,
-`assert not f(x)`). Only that last length is waived: the bound and an entering
+`assert not f(x)`) where no condition, empty loop or uncalled function can keep
+it from running. A skipped test counts for neither. Only that last length is waived: the bound and an entering
 length always need a strong assertion. A condition is
 added when its line is new or replaces `else:` or a line with no comparison,
 colon, conditional expression, `len` or boolean operator (`return total`). Every length still
