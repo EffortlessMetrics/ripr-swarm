@@ -360,7 +360,9 @@ mod membership_constant;
 mod message_pin;
 mod module_entry;
 mod module_value;
+mod overload_stub;
 mod range_activation;
+mod returned_function;
 mod test_local_literal;
 mod type_checking_block;
 mod type_guard;
@@ -713,17 +715,21 @@ struct PythonOwner {
     /// Empty for class and module owners. Used only to bind literal test-call
     /// arguments to predicate boundary operands (`boundary.rs`).
     parameters: Vec<PythonParameter>,
-    /// Dotted package paths whose `__init__.py` re-exports this owner under
-    /// its own name (`reexports.rs`). Empty until the workspace pass fills it.
+    /// Dotted paths of the packages (through `__init__.py`) and of the modules
+    /// (through an explicit import) that re-export this owner under its own name (`reexports.rs`). Empty until the workspace pass fills it.
     reexport_modules: Vec<String>,
-    /// For a method owner whose class is defined at module top level: dotted
-    /// package paths whose `__init__.py` re-exports that class under its own
-    /// name (`reexports.rs`). With the owner's own module paths these are the
+    /// For a method owner whose class is defined at module top level: the same
+    /// for that class (`reexports.rs`). With the owner's own module paths these are the
     /// only modules a `from M import Class` may name and still mean the
     /// owner's class. Empty for other owners and until the workspace pass
     /// fills it.
     #[serde(default)]
     class_reexport_modules: Vec<String>,
+    /// Those of `reexport_modules` and `class_reexport_modules` that are plain
+    /// modules (`app/http.py`), which `from app import http` binds. Empty until
+    /// the workspace pass fills it.
+    #[serde(default)]
+    importing_modules: Vec<String>,
     /// Whether a `from <owner module> import *` binds this owner: the name is
     /// public and the module's `__all__` is absent or lists it. `false` until
     /// the workspace pass fills it, and when the module source is unavailable
@@ -890,6 +896,12 @@ struct PythonOwner {
     /// fills it, which keeps every consumer on today's reading.
     #[serde(default)]
     generated_machine_reach: Vec<generated_machine::PythonGeneratedMachineReach>,
+    /// Decorators of the owner that a workspace module defines and that hand
+    /// the function back, so a call runs its body as written
+    /// (`returned_function.rs`, #21266). Empty until the workspace pass fills
+    /// it, which keeps the decorator limit.
+    #[serde(default)]
+    returned_by_decorators: Vec<String>,
 }
 
 /// One declared parameter of a Python function owner.
@@ -1953,6 +1965,7 @@ impl PythonAdapter {
         > = BTreeMap::new();
         let mut limitations = Vec::new();
         let mut parse_failure_paths = BTreeSet::new();
+        let mut unparsed_tests = Vec::new();
         // The diff-scoped limitation set describes the changed scope (the
         // read-failure disclosure model below); parse-failure promotions
         // bind to the same admitted changed paths.
@@ -2002,9 +2015,10 @@ impl PythonAdapter {
                 // unchanged file's parse failure stays out of the diff-scoped
                 // limitation set (its context loss matches the Rust twin's
                 // unchanged-file behavior).
-                if changed_paths
+                let changed_file = changed_paths
                     .iter()
-                    .any(|changed| changed == &normalized_path(relative))
+                    .any(|changed| changed == &normalized_path(relative));
+                if changed_file
                     && let Some(limitation) = source_fact_parse_error_limitation(
                         relative,
                         workspace_read.sources.get(relative).map(String::as_str),
@@ -2013,6 +2027,22 @@ impl PythonAdapter {
                 {
                     parse_failure_paths.insert(normalized_path(relative));
                     limitations.push(limitation);
+                }
+                // #21360: an unchanged test file that does not parse keeps no
+                // tests; it is disclosed below if it calls a finding's owner.
+                if !changed_file
+                    && source_utils::is_test_file(relative)
+                    && let Some(parse_error) = source_facts::source_facts_syntax_parse_error(&facts)
+                {
+                    unparsed_tests.push(super::unparsed_test_files::UnparsedTestFile {
+                        path: normalized_path(relative),
+                        reason: parse_error
+                            .evidence
+                            .strip_prefix("source_fact_parse_error: ")
+                            .unwrap_or(parse_error.evidence.as_str())
+                            .to_string(),
+                        source_key: relative.clone(),
+                    });
                 }
                 if facts.route_apps != route_apps::RouteAppFacts::default() {
                     route_apps_by_file
@@ -2538,6 +2568,12 @@ impl PythonAdapter {
                 );
             }
             conditional_defs::retain_workspace_certain(&mut all_owners, &changed.path, &foreign);
+            returned_function::mark_returned_functions(
+                &mut all_owners,
+                &changed.path,
+                &workspace_read.sources,
+                &|file, name| foreign_of(file).may_rebind(name, file),
+            );
             for owner in all_owners
                 .iter_mut()
                 .filter(|owner| owner.is_module_owner() && owner.file == changed.path)
@@ -2770,6 +2806,12 @@ impl PythonAdapter {
                 line_is_in_ranges(*added, &new_export_ranges)
                     == line_is_in_ranges(removed.line, &old_export_ranges)
             });
+            // So was code whose place a docstring takes (#21458): the docstring is
+            // no edit of it, and naming it as the changed behavior is wrong.
+            counterparts.retain(|added, removed| {
+                !line_is_in_ranges(*added, new_docstring_ranges)
+                    || line_is_in_ranges(removed.line, &old_docstring_ranges)
+            });
             let counterparts = counterparts;
             let whole_match_arms = match_alternatives::whole_arm_edits(
                 &changed.path,
@@ -2829,7 +2871,7 @@ impl PythonAdapter {
                 .as_deref()
                 .and_then(no_behavior::multi_line_string_line_ranges);
             // #14156: the body of `if TYPE_CHECKING:` never runs, on either
-            // side of the diff.
+            // side of the diff, and no call runs an `@overload` stub (#21265).
             let typing_shadowed =
                 type_checking_block::workspace_may_shadow_typing(workspace_read.sources.keys());
             let type_checking_ranges = workspace_read
@@ -2837,14 +2879,26 @@ impl PythonAdapter {
                 .get(&changed.path)
                 .filter(|_| !typing_shadowed)
                 .map(|source| {
-                    type_checking_block::type_checking_only_line_ranges(&changed.path, source)
+                    let mut ranges =
+                        type_checking_block::type_checking_only_line_ranges(&changed.path, source);
+                    ranges.extend(overload_stub::overload_stub_line_ranges(
+                        &changed.path,
+                        source,
+                    ));
+                    ranges
                 })
                 .unwrap_or_default();
             let old_type_checking_ranges = old_source
                 .as_deref()
                 .filter(|_| !typing_shadowed)
                 .map(|source| {
-                    type_checking_block::type_checking_only_line_ranges(&changed.path, source)
+                    let mut ranges =
+                        type_checking_block::type_checking_only_line_ranges(&changed.path, source);
+                    ranges.extend(overload_stub::overload_stub_line_ranges(
+                        &changed.path,
+                        source,
+                    ));
+                    ranges
                 })
                 .unwrap_or_default();
             let entry = entry_tests.get(&changed.path).and_then(|tests| {
@@ -3058,12 +3112,9 @@ impl PythonAdapter {
                                     },
                                 )
                             }),
-                    compound_loop_edit: owner_for_changed_line(
-                        &changed.path,
-                        added.line,
-                        &all_owners,
-                    )
-                    .is_some_and(|owner| compound_loop_owners.contains(&owner.symbol_id())),
+                    loop_edit: owner_for_changed_line(&changed.path, added.line, &all_owners)
+                        .and_then(|owner| compound_loop_owners.get(&owner.symbol_id()).copied())
+                        .unwrap_or_default(),
                     removed_decorator: false,
                 };
                 if let Some(mut finding) = classify_change_with_value_origins(
@@ -3138,12 +3189,37 @@ impl PythonAdapter {
         // Resolve related pytest routes while the original test identities
         // are still available, including on findings without a repair.
         verify_interpreter::apply_at(&options.root, &mut findings, &all_tests);
+        // A project without tests has none to inspect: ask for a first one.
+        if all_tests.is_empty()
+            && refused_files == 0
+            && workspace_read.limits.is_empty()
+            && workspace_read.io_failures.is_empty()
+            && parse_failure_paths.is_empty()
+            && !workspace_files.iter().any(|file| is_test_file(file))
+            && !super::first_test::sources_may_hold_tests(
+                workspace_read.sources.values().map(String::as_str),
+            )
+        {
+            super::first_test::ask_for_first_test(
+                &mut findings,
+                &super::first_test::FirstTestWording {
+                    missing_prefix: classify::NO_PYTHON_TEST_REFERENCE_PREFIX,
+                    inspect: "check the existing tests for a call ripr does not trace, and if none runs it, ",
+                    no_tests: crate::domain::NO_PYTHON_TESTS,
+                },
+            );
+        }
         // Freeing the run's facts takes ~0.3 s on one thread for a large
         // workspace (#10914: pandas, ~23k tests). Nothing in the result
         // borrows them, so they are freed off the result path (`teardown`).
         drop(related_memo);
         drop(foreign_index);
         drop(import_roots);
+        limitations.extend(super::unparsed_test_files::limitation_for_unparsed_tests(
+            &unparsed_tests,
+            &findings,
+            |path| workspace_read.sources.get(path).map(String::as_str),
+        )?);
         let facts = (
             all_tests,
             all_owners,
@@ -3493,9 +3569,13 @@ mod import_adds_binding_tests;
 #[cfg(test)]
 mod loop_walk_tests;
 #[cfg(test)]
+mod overload_stub_tests;
+#[cfg(test)]
 mod range_activation_tests;
 #[cfg(test)]
 mod replaced_checks_tests;
+#[cfg(test)]
+mod returned_function_tests;
 #[cfg(test)]
 mod table_readers_tests;
 #[cfg(test)]

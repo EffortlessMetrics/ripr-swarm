@@ -1397,7 +1397,10 @@ This order is the existing behavior and is normative:
 - L10: `missing_import_graph` for a changed line that uses a name the
   owner's own module imports (mock constructors and the click, typer and
   `sys` output calls are exempt, including `print(..., file=sys.stderr)`
-  and `file=sys.stdout`, `py-fixtures-warning-stderr`);
+  and `file=sys.stdout`, `py-fixtures-warning-stderr`; so is a call of a
+  pure standard function bound by `from keyword import iskeyword` or
+  `issoftkeyword`, or `from typing import cast` or `typing_extensions`,
+  when the line uses that name in no other way, #21212);
 - L11: `unsupported_syntax` for `lambda`;
 - L12: the implicit dunder dispatch limit (RIPR-SPEC-0028), then
   `python_transitive_reach_unresolved` on `no_static_path`
@@ -2541,7 +2544,15 @@ mutant calibrates the rule; ripr reports only the static shape.
     or unittest mark (a registering decorator may keep and run it), and every
     mention of the name in the file is a statement that binds it (an alias
     such as `kept = test_x` keeps the definition collected). A finding beside any other
-    controlled test keeps the limit. Conditional `skipif`/`skipIf`/`skipUnless`,
+    controlled test keeps the limit, when that test's own relation, read as
+    if it ran, lends an oracle (it calls the owner directly, through an
+    import alias, a route client or another oracle-bearing relation), or
+    when no active test reaches the owner. Beside an active related test, a
+    controlled test linked only through a helper or a heuristic link would be
+    one more uncertain link, so it raises no limit and the finding keeps the
+    active tests' reading (#17646, #21212 cause 9:
+    fixtures `python_skipif_sibling_without_oracle` and
+    `python_skipif_direct_sibling_keeps_limit`). Conditional `skipif`/`skipIf`/`skipUnless`,
     every `xfail` (its outcome depends on `strict`, `raises` and the project's
     `xfail_strict`), `unittest.expectedFailure`, `importorskip`, an
     unresolved `__test__` binding and the project-level collection rules

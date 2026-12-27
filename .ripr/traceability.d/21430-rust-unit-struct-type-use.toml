@@ -1,0 +1,6 @@
+# Registers the #21430 control: a unit struct named as a type or a value elsewhere keeps its receiver reading.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/unit_struct_super_import.rs::a_type_use_beside_the_struct_keeps_the_receiver",
+]

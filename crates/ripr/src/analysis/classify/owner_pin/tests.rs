@@ -688,6 +688,15 @@ fn unit_struct_value_admits_only_spellings_nothing_else_can_bind() {
     assert!(decide(
         "// struct Unit { x: u32 }\npub struct Units;\nconst UNIT: u32 = 1;\nfn n() -> u32 {\n    let v = Unit;\n    Unit.advance() + v.advance()\n}\nimpl Unit {}\n"
     ));
+    // #21430: a use in a type or an expression declares nothing.
+    for used in [
+        "fn take(u: &mut Unit) {}\n",
+        "pub struct Shelf { unit: Unit, all: Vec<Unit> }\n",
+        "fn make() -> crate::Unit { let u: Unit = Unit; run(&u, &Unit, Unit); u }\n",
+        "impl Shelf<Unit> {}\nconst ALL: [Unit; 1] = [Unit];\n",
+    ] {
+        assert!(decide(used), "{used}");
+    }
     for rival in [
         // Another declaration, or a non-unit or generic one.
         "pub struct Unit;\n",
@@ -708,8 +717,13 @@ fn unit_struct_value_admits_only_spellings_nothing_else_can_bind() {
         "use self::Text::Unit;\n",
         "const r#Unit: &str = \"\";\n",
         "fn f(x: Kind) -> u32 { match x { Unit => 1 } }\n",
-        // Type positions and macro input are not read.
-        "fn take(u: &mut Unit) {}\n",
+        "fn f(x: Kind) { let Kind { a: Unit } = x; }\n",
+        "fn f() { [1].map(|Unit| Unit); }\n",
+        "fn f<Unit>(x: Unit) {}\n",
+        "use crate::m::{Unit};\n",
+        // A raw spelling, macro input and a file that does not parse.
+        "fn take(u: r#Unit) {}\n",
+        "fn take(u: Unit) {\n",
         "value!(Unit);\n",
         "constant!(= Unit);\n",
         // A macro that may declare any name it is given.
