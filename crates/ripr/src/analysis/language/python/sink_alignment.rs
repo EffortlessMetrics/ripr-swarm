@@ -1154,7 +1154,9 @@ pub(super) struct AlignmentSite<'a> {
     /// assertion observes the store only when it reads one of them.
     pub(super) self_returned_fields: &'a [String],
     /// The changed line stores a value that the owner's result cannot carry
-    /// and no test reads another way (#17962, [`super::result_unread_store`]).
+    /// and no test reads another way (#17962, [`super::result_unread_store`]),
+    /// or passes it to a call that leaves nothing the result carries (#21521,
+    /// [`super::unread_call_argument`]).
     pub(super) unread_store: bool,
 }
 

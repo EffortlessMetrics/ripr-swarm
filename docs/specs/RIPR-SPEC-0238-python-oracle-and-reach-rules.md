@@ -1594,7 +1594,17 @@ place and reads no more than other keys of it, or nothing after the call runs
 code or names it. A test naming a same-module caller of the owner, a same-file
 test helper that calls the owner, an object whose class intercepts the store or
 is not read, or any other reader of the module object keeps the credit. Its missing-check text names the slot to read after the
-call. A free-function owner's identity, delta-token and
+call. A changed
+argument of a call, on one line or several, reaches no result either when the
+call stands alone or binds a local nothing else in the owner mentions, and its
+callee leaves nothing behind (#21521): a same-module function, or one imported
+once from a single unshadowed workspace source, that is an undecorated function
+which only binds locals and returns, a plain class whose `__init__` only stores
+on `self`, or a plain dataclass without `__post_init__`. Neither value may run
+code, and neither the argument nor the callee may raise on one version only. A
+callee that calls, raises, mutates an argument, or writes module or class state
+keeps the credit, as does any other statement in it, a rebound or patched
+callee, and a related test that names it. A free-function owner's identity, delta-token and
 effect-channel credit need module identity. An empty owner or changed-sink token
 set does not itself establish observation. All owners, including `<module>` and
 one-letter free functions, require an assertion that satisfies a credit branch
