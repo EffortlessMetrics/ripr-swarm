@@ -197,6 +197,7 @@ fn make_snapshot_with_findings(root: &str, findings: Vec<Finding>) -> AnalysisSn
         untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     }
 }
 
