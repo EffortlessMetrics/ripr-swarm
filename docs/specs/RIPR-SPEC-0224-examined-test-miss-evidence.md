@@ -715,8 +715,9 @@ add_new_test`, and the verify command runs the whole test file. It marks a
 finding only when all of these hold:
 
 - the missing check is `raises <type> matching "<text>"`, where the text is
-  plain and at least four characters long, and the class shows it to a caller
-  (a builtin that keeps its message, or a project class whose body is empty);
+  plain, at least four characters long and part of a text literal that the
+  raise hands its exception, and the class shows it to a caller (a builtin
+  that keeps its message, or a project class whose body is empty);
 - the raise leaves the function: the owner is defined once, as an undecorated
   function of a module that takes an argument, and the statement is not in a
   `with`, a `try` body or a `finally`. A method refuses: a library may call it
@@ -748,7 +749,12 @@ finding only when all of these hold:
   how pytest runs one;
 - the workspace was read to the end, and each Python file left out of it
   (generated, vendored, ignored or excluded) is no test and does not name the
-  owner, and none is a script without `.py`.
+  owner, and none is a script without `.py`. A link that leads out of the
+  workspace is not opened and refuses.
+
+The gap ledger does not start this repair on Windows for a project below the
+workspace root: the command stays at the root there (#14230), and the new
+test has no node that the project-local form could name.
 
 Four things stay outside this rule. A check in a file that is not Python (a
 doctest in a README), or a call from one (a `_target_` in YAML), is not seen.

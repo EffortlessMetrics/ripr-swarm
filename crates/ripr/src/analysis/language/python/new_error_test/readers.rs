@@ -255,6 +255,14 @@ fn unread_python(root: &Path, sources: &HashMap<PathBuf, String>) -> Option<Vec<
             if kind.is_symlink() && path.is_dir() {
                 return None;
             }
+            if matches!(path.extension(), Some(extension) if extension != "py") {
+                continue;
+            }
+            // Only a file of this checkout is opened: a link may lead out of
+            // it, and a pipe never ends.
+            if !kind.is_file() && !(kind.is_symlink() && links_to_a_file_in(root, &path)) {
+                return None;
+            }
             let relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
             match path.extension() {
                 None if starts_python(&path) => return None,
@@ -271,6 +279,13 @@ fn unread_python(root: &Path, sources: &HashMap<PathBuf, String>) -> Option<Vec<
         }
     }
     Some(unread)
+}
+
+fn links_to_a_file_in(root: &Path, link: &Path) -> bool {
+    match (root.canonicalize(), link.canonicalize()) {
+        (Ok(root), Ok(target)) => target.starts_with(root) && target.is_file(),
+        _ => false,
+    }
 }
 
 /// Whether the file is a script that Python runs (`#!/usr/bin/env python3`).

@@ -2056,6 +2056,12 @@ fn python_new_error_test_opens_one_reason_for_the_named_test() {
     let other = "suggested_new_test_beside: test_other";
     assert!(!adds("add_new_test", "error_path", &[other]));
     assert!(!adds("add_new_test", "error_path", &[named, other]));
+    let nested_on_windows = "suggested_pytest_project_cwd: packages/shop";
+    assert!(!adds(
+        "add_new_test",
+        "error_path",
+        &[named, nested_on_windows]
+    ));
 }
 
 #[test]
@@ -2269,8 +2275,13 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
                 (_, Some("no_family_relevant_assertion"))
                 | (Some("unknown" | "direct"), Some("other_behavior_assertion_passed_over")) => {
                     *observed.entry((name.clone(), FamilySelection)).or_default() += 1;
-                    if eligible {
-                        return Err(format!("no-family-relevant fixture eligible: {name}"));
+                    // #22006: only a new test beside the related one starts here.
+                    if eligible
+                        != python_card_adds_new_error_test(finding, &finding["python_repair_card"])
+                    {
+                        return Err(format!(
+                            "no-family-relevant fixture eligibility is {eligible}: {name}"
+                        ));
                     }
                 }
                 (Some("orthogonal"), Some("strong_oracle_observes_different_sink")) => {

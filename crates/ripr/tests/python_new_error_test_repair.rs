@@ -270,6 +270,20 @@ fn a_changed_raise_no_test_checks_closes_with_the_new_test() -> Result<(), Strin
     )
 }
 
+/// The message is the raise's own text, whatever a comment beside it says.
+#[test]
+fn a_text_beside_a_value_and_a_comment_closes_with_the_new_test() -> Result<(), String> {
+    closes(
+        "a text beside a value and a comment",
+        &Case {
+            head: guarded("raise TypeError(f\"width is negative\", w)  # was \"below zero\""),
+            ..Case::default()
+        },
+        NEW_TEST,
+    )
+}
+
+/// A project class that adds nothing shows its message like a builtin.
 #[test]
 fn a_project_exception_closes_with_the_new_test() -> Result<(), String> {
     let class = "class SizeError(Exception):\n    \"\"\"A size that cannot be.\"\"\"\n\n\n";
@@ -345,6 +359,28 @@ fn no_start_when_the_named_check_cannot_tell_the_versions_apart() -> Result<(), 
         "the message holds a pattern",
         &with("", OLD, "raise ValueError(\"width (w) is below zero\")"),
     )?;
+    for (old, new) in [
+        ("width is below", "width.is below"),
+        ("width is below ", "width is below."),
+        ("width'is below", "width.is below"),
+    ] {
+        refuses(
+            &format!("`{new}` as a pattern matches `{old}`"),
+            &with(
+                "",
+                &format!("raise ValueError(\"{old}\")"),
+                &format!("raise ValueError(\"{new}\")"),
+            ),
+        )?;
+    }
+    for new in [
+        "raise TypeError()  # was \"width is negative\"",
+        "raise TypeError(w)  # was \"width is negative\"",
+        "raise TypeError(\"width is %d\" % w)",
+        "raise TypeError(str(\"width is negative\").upper())",
+    ] {
+        refuses(&format!("`{new}` shows another text"), &with("", OLD, new))?;
+    }
     refuses(
         "a second raise shows the same message",
         &Case {
@@ -1071,4 +1107,29 @@ fn no_start_when_a_tool_may_call_the_way_in() -> Result<(), String> {
         },
         NEW_TEST,
     )
+}
+
+/// A link inside the checkout is read like its target. One that leads out of
+/// it is not opened, so what it holds is unknown.
+#[cfg(unix)]
+#[test]
+fn a_linked_file_is_opened_only_inside_the_checkout() -> Result<(), String> {
+    for (name, target, starts) in [
+        ("shop/LICENSE", "../pyproject.toml", true),
+        ("shop/LICENSE", "../../outside", false),
+        ("shop/LICENSE", "/dev/zero", false),
+        ("shop/LICENSE", "missing", false),
+        ("shop/linked.py", "../../outside", false),
+    ] {
+        let (_guard, root) = repository(&Case::default())?;
+        write(&root, "../outside", "text\n")?;
+        std::os::unix::fs::symlink(target, root.join(name))
+            .map_err(|error| format!("link {name}: {error}"))?;
+        let (finding, _) = check(&root)?;
+        let action = &finding["python_repair_card"]["repair_action"];
+        if (action == "add_new_test") != starts {
+            return Err(format!("{name} -> {target}: the repair is {action}"));
+        }
+    }
+    Ok(())
 }

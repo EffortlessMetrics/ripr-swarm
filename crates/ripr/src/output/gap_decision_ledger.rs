@@ -2042,9 +2042,13 @@ fn python_card_unread_owner_result_field(finding: &Value, card: &Value) -> bool 
 pub(crate) const PYTHON_NEW_ERROR_TEST: &str = "python_new_error_test_beside_related_test";
 
 /// Whether the card adds a new test for a changed `raise` beside the related
-/// test the producer named for it (#22006).
+/// test the producer named for it (#22006). On Windows the command for a nested
+/// project stays at the root, where the project may not import, so none starts.
 fn python_card_adds_new_error_test(finding: &Value, card: &Value) -> bool {
     string_at(card, &["repair_action"]) == Some("add_new_test")
+        && !string_array_at(finding, &["evidence"])
+            .iter()
+            .any(|line| line.starts_with(crate::domain::WINDOWS_PYTEST_PROJECT_CWD))
         && string_at(finding, &["probe", "family"]) == Some("error_path")
         && string_at(card, &["suggested_location", "test_name"]).is_some_and(|name| {
             string_array_at(finding, &["evidence"])

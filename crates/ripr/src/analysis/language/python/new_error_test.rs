@@ -36,7 +36,7 @@ use crate::domain::{ExposureClass, Finding, PYTHON_NEW_TEST_BESIDE, ProbeFamily}
 pub(super) use readers::UnnamedUses;
 use readers::{Target, exception_check_may_exist, is_test_source};
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
@@ -161,6 +161,7 @@ fn placement(finding: &Finding, raise: &ChangedRaise<'_>) -> Option<Placement> {
     }
     let source = raise.sources.get(&raise.owner.file)?;
     if !raise_leaves_the_function(raise, source)
+        || !gives_the_message(raise, source, message)
         || !shows_its_message(class, raise.sources)
         || !names_the_same_class(class, raise.owner, source)
         || !fails_before_the_edit(raise, source, class, message)
@@ -233,6 +234,36 @@ fn raise_leaves_the_function(raise: &ChangedRaise<'_>, source: &str) -> bool {
         && !deferred_body(&function.body)
         && !ends_in_a_call(&function.body, &text, raise)
         && raise_is_open(&function.body, &text, raise.line, &mut Vec::new()) == Some(true)
+}
+
+/// Whether the changed `raise` hands `message` to its exception as text. The
+/// check names the first quoted text on the line, which may also stand in a
+/// comment, in a `%` format or in a lookup of the text.
+fn gives_the_message(raise: &ChangedRaise<'_>, source: &str, message: &str) -> bool {
+    let Ok(Mod::Module(module)) = parse_module_result(&raise.owner.file, source) else {
+        return false;
+    };
+    let text = SourceText::new(source);
+    let mut gives = false;
+    visit_statements(&module.body, &mut |stmt| {
+        if let Stmt::Raise(node) = stmt
+            && line_for_range_start(&text, node.range) == raise.line
+            && let Some(Expr::Call(call)) = node.exc.as_deref()
+        {
+            gives |= call.args.iter().any(|argument| match argument {
+                Expr::JoinedStr(joined) => {
+                    joined.values.iter().any(|part| is_text_with(part, message))
+                }
+                _ => is_text_with(argument, message),
+            });
+        }
+    });
+    gives
+}
+
+fn is_text_with(expr: &Expr, message: &str) -> bool {
+    matches!(expr, Expr::Constant(constant)
+        if matches!(&constant.value, Constant::Str(text) if text.contains(message)))
 }
 
 /// Whether the module binds `name` in another way than one `def`: an import
@@ -662,24 +693,45 @@ fn owner_text(owner: &PythonOwner, source: &str) -> String {
 }
 
 /// How often `text` can show `message`. Quotes and white space are dropped
-/// from both, so a message split over adjacent literals counts, and a `.` in
-/// the message stands for any character, as in a pattern.
+/// from both, so a message split over adjacent literals counts. A `.` in the
+/// message stands for any character, as in a pattern, also for a dropped one.
 fn occurrences(text: &str, message: &str) -> usize {
-    let squeeze = |text: &str| -> Vec<char> {
-        text.chars()
-            .filter(|ch| !ch.is_whitespace() && !matches!(ch, '"' | '\'' | '\\'))
-            .collect()
-    };
-    let (text, message) = (squeeze(text), squeeze(message));
-    if message.is_empty() {
+    let dropped = |ch: char| ch.is_whitespace() || matches!(ch, '"' | '\'' | '\\');
+    let message: Vec<char> = message.chars().filter(|ch| !dropped(*ch)).collect();
+    let Some(first) = message.first() else {
         return usize::MAX;
+    };
+    // Each kept character, and whether one was dropped before it.
+    let mut kept: Vec<(char, bool)> = Vec::new();
+    let mut gap = false;
+    for ch in text.chars() {
+        if dropped(ch) {
+            gap = true;
+        } else {
+            kept.push((ch, gap));
+            gap = false;
+        }
     }
-    text.windows(message.len())
-        .filter(|window| {
-            window
-                .iter()
-                .zip(&message)
-                .all(|(found, wanted)| *wanted == '.' || found == wanted)
-        })
+    let gap_before = |at: usize| kept.get(at).map_or(gap, |(_, gap)| *gap);
+    let shows_at = |start: usize| {
+        let mut ends = BTreeSet::from([start]);
+        for wanted in &message {
+            let mut next = BTreeSet::new();
+            for at in ends {
+                let found = kept.get(at).map(|(ch, _)| *ch);
+                if found.is_some_and(|ch| *wanted == '.' || ch == *wanted) {
+                    next.insert(at + 1);
+                }
+                if *wanted == '.' && gap_before(at) {
+                    next.insert(at);
+                }
+            }
+            ends = next;
+        }
+        !ends.is_empty()
+    };
+    kept.iter()
+        .enumerate()
+        .filter(|(at, (ch, _))| (*first == '.' || ch == first) && shows_at(*at))
         .count()
 }
