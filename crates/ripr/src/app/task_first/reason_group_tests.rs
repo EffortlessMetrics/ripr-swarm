@@ -43,7 +43,7 @@ fn refusal_evidence_words_the_test_link_codes() {
     );
     assert_eq!(
         super::refusal_evidence(&codes(&["producer-owned test symbol"])),
-        ["the name of the test that calls this code"]
+        ["an existing test of this code that ripr can build the repair on"]
     );
     assert_eq!(
         super::refusal_evidence(&codes(&["an unlisted code"])),

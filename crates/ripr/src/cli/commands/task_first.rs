@@ -1253,9 +1253,9 @@ fn no_eligible_seam_message(
             "Nothing to do for this change: the existing tests already check it, and `{check}` reports the same. To look for gaps elsewhere in the repository, run `ripr pilot --root {root}`"
         ),
         NoEligibleChange::NoRepairableCode => by_hand.trim_start_matches(". ").to_string(),
-        NoEligibleChange::OpenOnChange if reasons.is_empty() => format!(
-            "Next: write a test by hand for the changed spots; `{check}` shows what each one needs"
-        ),
+        NoEligibleChange::OpenOnChange if reasons.is_empty() => {
+            format!("Next: write a test by hand for the changed spots (`{check}` shows the detail)")
+        }
         NoEligibleChange::OpenOnChange => format!(
             "Next: each changed spot below says what it still needs; write that test by hand (`{check}` shows the detail)"
         ),
