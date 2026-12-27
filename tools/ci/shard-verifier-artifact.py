@@ -92,12 +92,16 @@ def select(pages, expected, prefix, run):
     artifact = candidates[attempt]
     require(artifact["expired"] is False, "selected executable artifact expired")
     require(type(artifact["size_in_bytes"]) is int and 0 < artifact["size_in_bytes"] <= LIMIT, "artifact size outside bound")
+    check_source(artifact, expected, run)
+    return artifact, attempt
+
+
+def check_source(artifact, expected, run):
     require(re.fullmatch(r"sha256:[0-9a-f]{64}", artifact["digest"] or "") is not None, "missing artifact digest")
     producer = artifact["workflow_run"]
     require(producer["id"] == expected["run_id"] and producer["head_sha"] == run["head_sha"]
             and producer["repository_id"] == run["repository"]["id"]
             and producer["head_repository_id"] == run["head_repository"]["id"], "wrong artifact run/source")
-    return artifact, attempt
 
 
 def unpack(archive, destination, artifact, expected):
