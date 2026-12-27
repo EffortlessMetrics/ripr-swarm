@@ -378,6 +378,43 @@ function installDir(request: ManagedServerInstallRequest): string {
   return finalDir;
 }
 
+/** Waits between rename attempts, about 1.3 s in total, as the CLI's atomic replace waits (#17912). */
+const RENAME_RETRY_WAITS_MS = [10, 20, 40, 80, 160, 320, 640];
+const RENAME_HOLDER_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+
+/**
+ * Renames a directory. Windows refuses while another program, usually a
+ * scanner or indexer, holds a file inside it open, so there a refusal with one
+ * of those codes is retried for a bounded time (#20660). Every other error,
+ * and every other platform, gets one attempt. `beforeAttempt` runs before each
+ * attempt, so a lock lost while waiting still stops the rename.
+ */
+export async function renameDirectoryWithRetry(
+  from: string,
+  to: string,
+  beforeAttempt: () => Promise<void> = async () => undefined,
+  platform: NodeJS.Platform = process.platform,
+  rename: (from: string, to: string) => Promise<void> = fs.promises.rename
+): Promise<void> {
+  const waits = platform === 'win32' ? RENAME_RETRY_WAITS_MS : [];
+  for (let attempt = 0; ; attempt += 1) {
+    await beforeAttempt();
+    try {
+      await rename(from, to);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code;
+      if (attempt >= waits.length || code === undefined || !RENAME_HOLDER_CODES.has(code)) {
+        throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, waits[attempt]));
+    }
+  }
+}
+
+/** Removal that waits out a short hold on a file inside the directory. */
+const REMOVE_DIRECTORY = { recursive: true, force: true, maxRetries: 5, retryDelay: 100 } as const;
+
 async function stageAndPromote(
   request: ManagedServerInstallRequest,
   operations: ManagedServerInstallOperations,
@@ -460,7 +497,7 @@ async function stageAndPromote(
       binaryVersion
     };
     await fs.promises.rm(archivePath, { force: true });
-    await fs.promises.rm(extractDir, { recursive: true, force: true });
+    await fs.promises.rm(extractDir, REMOVE_DIRECTORY);
     await fs.promises.writeFile(path.join(stagingDir, RECEIPT_FILE), `${JSON.stringify(receipt, null, 2)}\n`, {
       flag: 'wx'
     });
@@ -470,9 +507,8 @@ async function stageAndPromote(
       throw new Error('Staged managed server failed completed-receipt validation.');
     }
 
-    await assertLockHeld();
     try {
-      await fs.promises.rename(finalDir, displacedDir);
+      await renameDirectoryWithRetry(finalDir, displacedDir, assertLockHeld);
       displaced = true;
     } catch (error) {
       if (!isMissing(error)) {
@@ -480,11 +516,10 @@ async function stageAndPromote(
       }
     }
     try {
-      await assertLockHeld();
-      await fs.promises.rename(stagingDir, finalDir);
+      await renameDirectoryWithRetry(stagingDir, finalDir, assertLockHeld);
     } catch (error) {
       if (displaced) {
-        await fs.promises.rename(displacedDir, finalDir);
+        await renameDirectoryWithRetry(displacedDir, finalDir);
         displaced = false;
       }
       throw error;
@@ -503,7 +538,11 @@ async function stageAndPromote(
     }
     return promoted;
   } finally {
-    await fs.promises.rm(stagingDir, { recursive: true, force: true });
+    try {
+      await fs.promises.rm(stagingDir, REMOVE_DIRECTORY);
+    } catch {
+      // Keep the install's own error; a later install sweeps the leftover.
+    }
     if (displaced) {
       try {
         await fs.promises.rename(displacedDir, finalDir);

@@ -22800,6 +22800,7 @@ mod instance_factory_tests;
 mod issue10925_alias_resolution_tests;
 mod issue10925_shadow_index_tests;
 mod issue10925_shadow_scan_tests;
+mod issue11613_mask_memo_tests;
 mod issue7507_shadow_tests;
 mod js_sibling_shadow_tests;
 mod jsx_barrel_render_tests;
