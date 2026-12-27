@@ -1883,9 +1883,9 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    every call that may run a function of the file counts as doing so (a bare
    name it does not import, or a method it defines or an attribute it sets
    with a plain assignment). Not read: a helper of the file that another function runs
-   (`pool.submit(helper, Stats)`, `self.addCleanup(helper, Stats)`,
-   `list(map(helper, [Stats]))`), a parameter default or decorator argument of
-   a fixture or helper that nothing names (`def _x(v=install(Stats))`), a method
+   (`pool.submit(helper, Stats)`, `self.addCleanup(helper, Stats)`), a parameter
+   default of a fixture or helper that nothing names
+   (`def _x(v=install(Stats))`) or a decorator argument of such a fixture, a method
    the test class inherits from another file (`self.swap(Stats)`), a fixture
    or helper of the file that only another file names (a `conftest.py` fixture
    that asks for the fixture this file overrides, `usefixtures` in
