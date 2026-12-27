@@ -42,6 +42,18 @@ fn manual_mock_specifiers_skip_factories() {
 }
 
 #[test]
+fn manual_mock_specifiers_skip_async_function_and_binding_factories() {
+    let source = r#"import { vi } from 'vitest'
+vi.mock('../src/api')
+vi.mock('../src/one', async () => ({}))
+vi.mock('../src/two', function () { return {} })
+vi.mock('../src/three', factory)
+"#;
+    let mocks = manual_mock_specifiers(source);
+    assert_eq!(mocks, vec!["../src/api".to_string()]);
+}
+
+#[test]
 fn manual_mock_keys_find_adjacent_mock_files() {
     let mut texts = HashMap::new();
     texts.insert(

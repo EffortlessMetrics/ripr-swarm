@@ -1000,8 +1000,13 @@ fn manual_mock_specifiers(source: &str) -> Vec<String> {
             };
             let specifier = &body[..end];
             let tail = body[end + quote.len_utf8()..].trim_start();
-            let has_factory =
-                tail.starts_with(',') && tail[1..].trim_start().starts_with(['(', '{']);
+            let has_factory = tail
+                .strip_prefix(',')
+                .map(str::trim_start)
+                .is_some_and(|arg| {
+                    let end = arg.find(')').unwrap_or(arg.len());
+                    !arg[..end].trim().is_empty()
+                });
             if !has_factory {
                 out.push(specifier.to_string());
             }
