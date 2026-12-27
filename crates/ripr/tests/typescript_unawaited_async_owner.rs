@@ -511,3 +511,33 @@ fn an_async_iterator_gets_no_complete_packet() -> Result<(), String> {
     assert!(!check(&throwing, "json")?.contains(".rejects"));
     Ok(())
 }
+
+/// `toBe` fails for every object, awaited or not, so a test that compares
+/// structures keeps its own check.
+#[test]
+fn a_structural_check_stays_structural_in_the_shape() -> Result<(), String> {
+    for (body, wanted) in [
+        (
+            "expect(load(50)).toEqual({ id: 1 });",
+            "expect(await load(50)).toEqual(expected)",
+        ),
+        (
+            "expect(load(50)).toStrictEqual([1]);",
+            "expect(await load(50)).toStrictEqual(expected)",
+        ),
+        (
+            "const p = load(50); expect(p).toEqual({ id: 1 });",
+            "expect(await p).toEqual(expected)",
+        ),
+        (
+            "await expect(load(49)).resolves.toEqual({ id: 1 });",
+            "expect(await load(50)).toEqual(expected)",
+        ),
+    ] {
+        let test = vitest(body);
+        let (class, ready, shape) = reading(&vitest_case(ASYNC, &test))?;
+        assert_eq!((class.as_str(), ready), ("weakly_exposed", true), "{body}");
+        assert_eq!(shape.as_deref(), Some(wanted), "{body}");
+    }
+    Ok(())
+}

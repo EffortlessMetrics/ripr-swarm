@@ -1828,18 +1828,23 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
     let assertion_shape = assertion_shape.and_then(|shape| match call_result {
         None if rejection => Some(assertion_style::respell_rejection(&shape, style)),
         None => Some(assertion_style::respell(&shape, style)),
-        Some("promise") => assertion_style::respell_awaited(&shape, style, |value| {
-            if parse_static_call_expression(value)
-                .is_some_and(|call| call_callee_is_owner(&call.callee, callable))
-            {
-                return Some(true);
-            }
-            match observed_result {
-                Some("pending") if is_plain_identifier(value) => Some(true),
-                Some("settled") => Some(false),
-                _ => None,
-            }
-        }),
+        Some("promise") => assertion_style::respell_awaited(
+            &shape,
+            style,
+            related_test.oracle.as_deref(),
+            |value| {
+                if parse_static_call_expression(value)
+                    .is_some_and(|call| call_callee_is_owner(&call.callee, callable))
+                {
+                    return Some(true);
+                }
+                match observed_result {
+                    Some("pending") if is_plain_identifier(value) => Some(true),
+                    Some("settled") => Some(false),
+                    _ => None,
+                }
+            },
+        ),
         // An async iterator is not settled by `await`.
         Some(_) => None,
     });

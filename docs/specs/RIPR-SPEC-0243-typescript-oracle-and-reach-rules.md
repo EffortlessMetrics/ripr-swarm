@@ -1360,8 +1360,9 @@ check (#21887).** `expect(load(50)).toBe("ok")` compares the promise, not the
 value inside it, and fails on every version. An `exact_value` assertion with a
 literal expected value is re-read as `relational_check` / weak when both hold:
 
-1. the owner is declared `async`: a function, arrow, class method or
-   object-literal method. A `Promise<..>` annotation alone does not count, and
+1. the owner is declared `async`: a function, arrow, class method or a method
+   of an exported object literal (`module.exports = {..}`). A method of a named
+   object (`const api = {..}`) keeps its reading. A `Promise<..>` annotation alone does not count, and
    a decorated method is not read;
 2. the asserted subject is one direct call of that owner through a proven
    binding, or a local bound once to that call, with no `await`, `.then(..)`,
@@ -1371,7 +1372,9 @@ The rule covers `toBe`, `toEqual`, `toStrictEqual`, `node:assert`, AVA and
 chai equality. A non-literal expected value may itself be a promise and keeps
 its reading. The suggested shape for such an owner awaits the call in the
 related test's own style (`expect(await load(50)).toBe(expected)`,
-`assert.strictEqual(await load(50), expected)`), and a throw shape waits for
+`assert.strictEqual(await load(50), expected)`). A test that compares structures
+keeps its own check (`expect(await load(50)).toEqual(expected)`), because no
+object is identical to a literal. A throw shape waits for
 the rejection. A local that holds the promise is awaited too
 (`expect(await p).toBe(expected)`). A local is left as written when everything the
 test body writes to it is read as a plain value: an awaited expression, a
