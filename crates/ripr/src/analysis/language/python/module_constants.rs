@@ -43,6 +43,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 mod imported_patch;
+mod module_stand_in;
 
 /// A module-scope name bound once to a scalar literal and never rebound.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -823,6 +824,11 @@ pub(super) struct PythonTestRebinding {
     /// Shared by every test of the module: a per-test copy made a file with N
     /// tests hold N copies of N names (quadratic memory and sort time).
     pub(super) module_names: Arc<Vec<String>>,
+    /// The imported names this test calls after its module replaced them for
+    /// good, when the test can read nothing but those calls; empty for every
+    /// other test (`module_stand_in.rs`, #21626).
+    #[serde(default)]
+    pub(super) module_stand_ins: Vec<String>,
     /// Every name the test's module binds at least once (imports, `def`,
     /// `class`, assignments, loop and `with` targets), so a builtin it replaces
     /// is visible even when bound a single time.
@@ -1012,6 +1018,7 @@ pub(super) fn python_test_rebinding(
         opaque: locals.is_none() || contains_nested_scope(body) || body_text.contains(":="),
         names: locals.unwrap_or_default(),
         module_names: Arc::default(),
+        module_stand_ins: Vec::new(),
         module_bound: Arc::default(),
         noncallable_literals: Arc::default(),
         module_opaque: false,
@@ -1106,6 +1113,12 @@ pub(super) fn with_module_rebinding(
     module_names.sort();
     module_names.dedup();
     let module_names = Arc::new(module_names);
+    let mut stand_ins_called = if module.opaque || dynamic {
+        Vec::new()
+    } else {
+        module_stand_in::stand_ins_called(source, statements, &counts, &globals, &attributes, tests)
+    }
+    .into_iter();
     // `collect_scope_bindings` does not record `:=` targets, and a module
     // statement such as `if TypeError := Exception: pass` binds a module
     // name. Every walrus target in the source is counted as bound: a
@@ -1144,6 +1157,7 @@ pub(super) fn with_module_rebinding(
         rebinding.names.sort();
         rebinding.names.dedup();
         rebinding.module_names = Arc::clone(&module_names);
+        rebinding.module_stand_ins = stand_ins_called.next().unwrap_or_default();
         rebinding.module_opaque = module.opaque || dynamic;
         rebinding.unenumerable_bindings = module.opaque;
         rebinding.rewritten_names = Arc::clone(&rewritten_names);
