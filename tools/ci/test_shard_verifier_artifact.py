@@ -487,11 +487,18 @@ class PackedProductFixture(unittest.TestCase):
                                                                for bin in ("ripr", "xtask")]}}}
         units[-1]["target"].update(crate_types=["bin"], src_path=str(self.cwd / "crates/ripr/src/main.rs"))
         units[-1]["profile"].update(opt_level="0", debuginfo=0, debug_assertions=True, overflow_checks=True)
+        xtask_id = "path+" + (self.cwd / "xtask").as_uri() + "#0.1.0"
+        graph["packages"].append(dict(id=xtask_id, name="xtask", manifest_path=str(self.cwd / "xtask/Cargo.toml")))
         (root / "graph").write_text(json.dumps(graph))
         # Same direct CLI features, different dependency resolution and CLI bytes.
         dep = dict(units[1], package_id="dep", executable=None, profile=dict(test=False), features=[],
                    filenames=[str(target / "debug/deps/libdep-123.rlib")])
         package = [units[0], dep, units[-1], dict(reason="build-finished", success=True)]
+        tool_image = str(target / "debug/xtask")
+        tool = dict(units[-1], package_id=xtask_id, executable=tool_image, filenames=[tool_image],
+                    target=dict(units[-1]["target"], name="xtask", src_path=str(self.cwd / "xtask/src/main.rs")),
+                    features=["automation", "default", "policy", "product", "resident-session"])
+        (root / "driver").write_text("".join(json.dumps(u) + "\n" for u in (dep, tool, package[-1])))
         (root / "package").write_text("".join(json.dumps(u) + "\n" for u in package))
         units.append(dict(dep, features=["sibling"]))
         units.append(dict(units[1], package_id="tool", executable=str(tool_test), filenames=[str(tool_test)]))
@@ -508,6 +515,10 @@ class PackedProductFixture(unittest.TestCase):
 case "$*" in
   --version) echo cargo-fixture ;;
   metadata|"metadata --locked --offline --no-deps --format-version 1") cat "$HOME/graph" ;;
+  build*xtask*)
+    echo "$*" >> "$HOME/calls"
+    printf '%s\\n' '#!/bin/sh' 'echo "driver|$*|$(cat "$RIPR_BIN")"' > target/debug/xtask
+    cat "$HOME/driver" ;;
   build*) echo "$*" >> "$HOME/calls"; printf package > target/debug/ripr; cat "$HOME/package" ;;
   *) echo "$*" >> "$HOME/calls"; printf workspace > target/debug/ripr; cat "$HOME/units" ;;
 esac
@@ -587,6 +598,12 @@ esac
             result = json.loads((self.prepared / "producer.json").read_bytes())["package_cli"]
             issued = (root / "issued").read_text().strip().removeprefix("receipt=")
             self.assertEqual(result["transfer"] + ":" + result["sha256"], "24:" + issued)
+            # Result reconstructs the original gate upload from the worker's manifest.
+            gate = json.loads((package / "package.json").read_bytes())
+            for key in ("driver", "driver_libraries"):
+                self.assertEqual(result.pop(key), gate[key])
+            del result["transfer"], result["library_paths"]
+            self.assertEqual(result, gate["product"])
             self.prepare_readers()
 
     def prepare_readers(self):
@@ -608,6 +625,10 @@ class PackedNextest(PackedProductFixture):
         payload = root / "ripr-package"
         image = payload / "ripr"
         image.chmod(0o644)
+        driver = payload / "xtask"
+        self.assertTrue(driver.is_file(), "evidence would rebuild the gate xtask")
+        driver.chmod(0o644)
+        (self.cwd / "target/debug/xtask").unlink()
         (self.cwd / "target/debug/ripr").unlink()
         before = self.calls.read_bytes()
         issued = (root / "issued").read_text().strip().removeprefix("receipt=")
@@ -618,6 +639,22 @@ class PackedNextest(PackedProductFixture):
         self.invoke("evidence-cli", **env)
         output = root / "output"
         self.assertEqual(output.read_text().strip(), "binding=24:" + issued)
+        launch = dict(env, RIPR_BIN=str(image), ISSUED_CLI_ID="24", BOUND_CLI="24:" + issued, PARTITIONS="2")
+        self.assertEqual(self.invoke("run-evidence", "ripr-pr", "--check", **launch), "driver|ripr-pr --check|package\n")
+        self.invoke("run-evidence", "schema-producer-sweep", ok=False, **dict(launch, ISSUED_CLI_ID="25"))
+        self.invoke("run-evidence", "other-command", ok=False, **launch)
+        self.assertEqual(stat.S_IMODE(driver.stat().st_mode), 0o500)
+        driver_bytes = driver.read_bytes()
+        driver.chmod(0o700)
+        driver.write_bytes(b"#!/bin/sh\ntouch \"$HOME/started\"\n")
+        driver.chmod(0o500)
+        self.invoke("run-evidence", "ripr-pr", ok=False, **launch)
+        self.assertFalse((root / "started").exists())
+        self.invoke("evidence-cli", ok=False, **env)
+        driver.unlink()
+        self.invoke("evidence-cli", ok=False, **env)
+        driver.write_bytes(driver_bytes)
+        driver.chmod(0o500)
         self.assertEqual(image.read_bytes(), b"package")
         self.assertEqual(stat.S_IMODE(image.stat().st_mode), 0o500)
         output.unlink()
@@ -628,6 +665,21 @@ class PackedNextest(PackedProductFixture):
             self.invoke("evidence-cli", ok=False, **{**env, **bad})
         path = payload / "package.json"
         src = path.read_bytes()
+        for key, replacement in (("driver", None), ("driver_libraries", {"extra": 1})):
+            doc = dict(json.loads(src), **{key: replacement})
+            path.write_text(json.dumps(doc))
+            self.invoke("evidence-cli", ok=False, **env)
+        for key, value in (("cargo_argv", []), ("cargo_exit", False), ("sha256", ""), ("units", [])):
+            doc = json.loads(src)
+            doc["driver"][key] = value
+            path.write_text(json.dumps(doc))
+            self.invoke("evidence-cli", ok=False, **env)
+        for key, value in (("features", ["default"]), ("package_id", "ripr"), ("executable", str(driver)),
+                           ("fresh", None), ("profile", {"test": True})):
+            doc = json.loads(src)
+            doc["driver"]["units"][-1][key] = value
+            path.write_text(json.dumps(doc))
+            self.invoke("evidence-cli", ok=False, **env)
         for key in ("cargo_argv", "units", "cargo_exit", "sha256"):
             doc = json.loads(src)
             doc["product"][key] = False
@@ -722,6 +774,20 @@ case "$4" in
 esac
 """)
         gh.chmod(0o755)
+        cases = [
+            (dict(total_count=True, artifacts=[item]), run),
+            (dict(total_count=1, artifacts=[dict(item, size_in_bytes=True)]), run),
+            (dict(total_count=1, artifacts=[dict(item, size_in_bytes=1.5)]), run),
+            (dict(total_count=1, artifacts=[dict(item, id="24")]), run),
+            (dict(total_count=1, artifacts=[dict(item, workflow_run=dict(item["workflow_run"], id=17.0))]), run),
+            (dict(total_count=1, artifacts=[item]), dict(run, run_attempt="2")),
+        ]
+        for number, (record, request) in enumerate(cases):
+            with self.subTest(malformed=number):
+                (root / "run").write_text(json.dumps(request))
+                (root / "record").write_text(json.dumps(record))
+                self.invoke("locate", ok=False)
+        self.assertFalse((root / "output").exists())
         (root / "run").write_text(json.dumps(run))
         for items in [[item, item], [dict(item, expired=True)], [dict(item, name="wrong")],
                       [dict(item, digest=None)], [dict(item, workflow_run=dict(item["workflow_run"], id=18))],
@@ -742,6 +808,40 @@ esac
                 artifact = dict(item, workflow_run=dict(item["workflow_run"], head_sha=sha))
                 (root / "record").write_text(json.dumps(dict(total_count=1, artifacts=[artifact])))
                 self.invoke("locate", GITHUB_EVENT_NAME=event, ok=sha == expected)
+
+    def test_evidence_waits_only_for_this_attempts_gate(self):
+        spec = importlib.util.spec_from_file_location("packed_evidence", SCRIPT.with_name("packed-nextest.py"))
+        packed = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(packed)
+        api = mock.Mock()
+        gate = dict(name="Rust / Rust gates", run_id=17, run_attempt=2, head_sha=self.env["GITHUB_SHA"],
+                    status="in_progress", conclusion=None)
+        step = dict(name="Publish the package CLI for this attempt", conclusion="success")
+        for change in (dict(run_attempt=1), dict(run_id="17"), dict(head_sha="a" * 40),
+                       dict(status="completed", conclusion="failure"), dict(name="different"),
+                       dict(steps=[dict(step, conclusion="skipped")])):
+            api.api.return_value = dict(total_count=1, jobs=[dict(gate, **change)])
+            with self.assertRaises(ValueError):
+                packed.current_gate(api, "17", "2", gate["head_sha"])
+        for jobs in ([], [gate, gate]):
+            api.api.return_value = dict(total_count=len(jobs), jobs=jobs)
+            with self.assertRaises(ValueError):
+                packed.current_gate(api, "17", "2", gate["head_sha"])
+        for jobs, ready in (([gate], False), ([dict(gate, steps=[step])], True)):
+            api.api.return_value = dict(total_count=1, jobs=jobs)
+            self.assertIs(packed.current_gate(api, "17", "2", gate["head_sha"]), ready)
+        with mock.patch.dict(os.environ, {**self.env, "GITHUB_JOB": "pr-evidence"}, clear=True), \
+                mock.patch.object(packed.time, "sleep") as wait, \
+                mock.patch.object(packed.runpy, "run_path", return_value={"GitHub": lambda _: api}):
+            for changes, sleeps in ((dict(status="completed", conclusion="cancelled"), 0),
+                                    (dict(steps=[step]), 6), ({}, 114)):
+                api.api.side_effect = lambda url: (dict(total_count=1, jobs=[dict(gate, **changes)])
+                    if url == "runs/17/attempts/2/jobs?per_page=100" else dict(total_count=0, artifacts=[]))
+                wait.reset_mock()
+                with self.assertRaises(ValueError):
+                    packed.locate()
+                self.assertEqual(wait.call_count, sleeps)
+                self.assertFalse((self.calls.parent / "output").exists())
 
     def test_guide_uses_only_the_exact_locked_offline_package(self):
         self.prepare_pair()
@@ -852,10 +952,11 @@ esac
                 self.assertEqual([ino != image.stat().st_ino for ino, image in zip(before, images)],
                                  [operation == "run"] * len(images))
         calls = self.calls.read_text().splitlines()
-        self.assertEqual(len(calls), 7)
+        self.assertEqual(len(calls), 8)
         self.assertEqual(calls[0], "build --locked --offline -p ripr --bin ripr --message-format=json-render-diagnostics")
-        self.assertIn("test --no-run", calls[1])
-        self.assertTrue(all("--cargo-metadata " in c and "--binaries-metadata " in c for c in calls[2:]))
+        self.assertEqual(calls[1], "build --locked --offline -p xtask --bin xtask --message-format=json-render-diagnostics")
+        self.assertIn("test --no-run", calls[2])
+        self.assertTrue(all("--cargo-metadata " in c and "--binaries-metadata " in c for c in calls[3:]))
         self.assertEqual(json.loads((self.prepared / "producer.json").read_bytes())["package_cli"]["units"][0]["features"], [])
         self.assertEqual((self.cwd / "target/debug/ripr").read_bytes(), b"workspace")
         self.reject_environment("read", "2", "run", PACKED_PRODUCER="f" * 64, CARGO_PROFILE_DEV_DEBUG="2",

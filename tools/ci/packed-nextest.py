@@ -225,6 +225,8 @@ def prepared_cli(units, manifest):
 # Keep the package-specific dependency graph distinct from workspace feature unification.
 PACKAGE_ARGS = ["build", "--locked", "--offline", "-p", "ripr", "--bin", "ripr", "--message-format=json-render-diagnostics"]
 
+DRIVER_ARGS = ["build", "--locked", "--offline", "-p", "xtask", "--bin", "xtask", "--message-format=json-render-diagnostics"]
+
 
 def build_messages(raw):
     messages = list(map(json.loads, raw.splitlines()))
@@ -234,31 +236,34 @@ def build_messages(raw):
     return messages
 
 
-def package_cli(cargo, frozen):
+def package_cli(cargo, frozen, argv=PACKAGE_ARGS):
     start = time.monotonic()
-    build = subprocess.run([cargo, *PACKAGE_ARGS], stdout=subprocess.PIPE)
+    build = subprocess.run([cargo, *argv], stdout=subprocess.PIPE)
     if build.returncode:
         raise SystemExit(build.returncode)
     units = [r for r in build_messages(build.stdout) if r["reason"] == "compiler-artifact"]
-    binary = Path.cwd() / "target/debug/ripr"
+    binary = Path.cwd() / "target/debug" / frozen.name
     require([u["executable"] for u in units if u["executable"]] == [str(binary)]
-            and not binary.is_symlink() and binary.is_file(), "missing package-only ripr")
+            and not binary.is_symlink() and binary.is_file(), f"missing package-only {binary.name}")
+    capture = frozen.parent.parent / f"ripr-gate-{binary.name}.artifacts.jsonl"
+    with capture.open("xb") as out:
+        out.write(build.stdout)
     shutil.copyfile(binary, frozen)
     frozen.chmod(0o500)
     elapsed = round((time.monotonic() - start) * 1000)
-    print(f"package-only ripr: elapsed_ms={elapsed} units={len(units)} rebuilt={sum(not u['fresh'] for u in units)}",
+    print(f"package-only {binary.name}: elapsed_ms={elapsed} units={len(units)} rebuilt={sum(not u['fresh'] for u in units)}",
           file=sys.stderr)
-    return dict(cargo_argv=PACKAGE_ARGS, cargo_exit=0, units=units, elapsed_ms=elapsed, sha256=digest(frozen))
+    return dict(cargo_argv=argv, cargo_exit=0, units=units, elapsed_ms=elapsed, sha256=digest(frozen))
 
 
 def check_package_cli(package, manifest):
     check_image(package, ROOT / "ripr", prepared_cli(package["units"], manifest))
 
 
-def check_image(package, frozen, source):
-    require(package["cargo_argv"] == PACKAGE_ARGS and type(package["cargo_exit"]) is int and package["cargo_exit"] == 0
+def check_image(package, frozen, source, argv=PACKAGE_ARGS):
+    require(package["cargo_argv"] == argv and type(package["cargo_exit"]) is int and package["cargo_exit"] == 0
             and all(u["profile"]["test"] is False and type(u["fresh"]) is bool for u in package["units"])
-            and source == str(Path.cwd() / "target/debug/ripr")
+            and source == str(Path.cwd() / "target/debug" / argv[4])
             and not frozen.is_symlink() and frozen.is_file() and stat.S_IMODE(frozen.stat().st_mode) == 0o500
             and digest(frozen) == package["sha256"], "foreign or changed package-only CLI")
 
@@ -365,14 +370,41 @@ def package():
     dest.mkdir(mode=0o700)
     binary = dest / "ripr"
     product = package_cli("cargo", binary)
+    # The evidence commands use the gate's ordinary dev driver. The workspace
+    # test driver has a different dependency graph even with the same CLI flags.
+    driver = package_cli("cargo", dest / "xtask", DRIVER_ARGS)
+    driver_libraries = {p: file_identity(Path(p)) for p in resolved_libraries([dest / "xtask"])}
     libraries = {p: file_identity(Path(p)) for p in resolved_libraries([binary])}
     clean_source()
     require(issuer == subject(), "package build context changed")
     receipt = dest / "package.json"
-    receipt.write_text(json.dumps(dict(subject=issuer, product=product, libraries=libraries),
+    receipt.write_text(json.dumps(dict(subject=issuer, product=product, libraries=libraries,
+                                       driver=driver, driver_libraries=driver_libraries),
                                   sort_keys=True, separators=(",", ":")))
     with open(os.environ["GITHUB_OUTPUT"], "a") as out:
         print(f"receipt={digest(receipt)}:{product['sha256']}", file=out)
+
+
+def current_gate(github, run, attempt, head):
+    # Evidence can reach the exchange before a cold gate has even compiled
+    # its drivers. Spend that wait only on a live producer in this attempt.
+    page = github.api(f"runs/{run}/attempts/{attempt}/jobs?per_page=100")
+    jobs = page["jobs"]
+    require(type(page["total_count"]) is int and page["total_count"] == len(jobs) <= 100,
+            "incomplete job inventory while waiting for the gate")
+    gates = [j for j in jobs if j["name"].split(" / ")[-1] == "Rust gates"]
+    require(len(gates) == 1, "missing or ambiguous package producer")
+    gate = gates[0]
+    require(str(gate["run_id"]) == run and str(gate["run_attempt"]) == attempt
+            and type(gate["run_id"]) is int and type(gate["run_attempt"]) is int
+            and gate["head_sha"] == head, "different package producer")
+    require(gate["status"] in {"queued", "waiting", "pending", "in_progress", "completed"}
+            and (gate["conclusion"] == "success" if gate["status"] == "completed"
+                 else gate["conclusion"] is None), "package producer unavailable")
+    steps = [s for s in gate.get("steps", []) if s["name"] == "Publish the package CLI for this attempt"]
+    require(len(steps) <= 1 and (not steps or steps[0]["conclusion"] in {None, "success"}),
+            "package upload did not succeed")
+    return gate["status"] == "completed" or bool(steps and steps[0]["conclusion"] == "success")
 
 
 def locate():
@@ -385,25 +417,41 @@ def locate():
         head = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())["pull_request"]["head"]["sha"]
     require(event in {"merge_group", "pull_request", "workflow_dispatch"} and re.fullmatch("[0-9a-f]{40}", head),
             "unsupported package request")
-    for poll in range(25):
+    start = time.monotonic()
+    evidence = os.environ["GITHUB_JOB"] == "pr-evidence"
+    polls = 115 if evidence else 25
+    published = None
+    for poll in range(polls):
         result = github.api(f"runs/{run}/artifacts?name={name}&per_page=2")
         items = result["artifacts"]
-        require(result["total_count"] == len(items) <= 1, "ambiguous package upload")
+        require(type(result["total_count"]) is int and result["total_count"] == len(items) <= 1,
+                "ambiguous package upload")
         if items:
             item = items[0]
             require(item["name"] == name and item["expired"] is False
-                    and 0 < item["size_in_bytes"] <= transport["LIMIT"], "invalid package upload")
+                    and type(item["size_in_bytes"]) is int and 0 < item["size_in_bytes"] <= transport["LIMIT"],
+                    "invalid package upload")
             source = github.api(f"runs/{run}")
+            # Keep booleans, floats and numeric strings out of the REST identities.
+            producer = item["workflow_run"]
+            ids = (item["id"], producer["id"], producer["repository_id"], producer["head_repository_id"],
+                   source["id"], source["run_attempt"], source["repository"]["id"], source["head_repository"]["id"])
+            require(all(type(value) is int and value > 0 for value in ids), "invalid package source identity")
             require(source["repository"]["full_name"] == repo and str(source["id"]) == run
                     and source["event"] == event and source["head_sha"] == head
                     and str(source["run_attempt"]) == attempt, "superseded package request")
             transport["check_source"](item, {"run_id": int(run)}, source)
+            print(f"package transfer ready after {time.monotonic()-start:.3f}s, polls={poll + 1}", file=sys.stderr)
             artifact = transport["positive"](item["id"])
             require(artifact < 2**53, "invalid package upload ID")
             with open(os.environ["GITHUB_OUTPUT"], "a") as out:
                 print(f"id={artifact}", file=out)
             return
-        if poll < 24:
+        if evidence and poll % 6 == 0 and current_gate(github, run, attempt, head):
+            published = poll if published is None else published
+        if published is not None and poll >= published + 6:
+            break
+        if poll < polls - 1:
             time.sleep(10)
     raise ValueError("current attempt has no package CLI upload")
 
@@ -411,8 +459,10 @@ def locate():
 def package_files():
     dest = package_dir()
     receipt, binary = dest / "package.json", dest / "ripr"
-    require(not dest.is_symlink() and set(dest.iterdir()) == {receipt, binary}
-            and all(not p.is_symlink() and p.is_file() for p in (receipt, binary))
+    driver = dest / "xtask"
+    require(not dest.is_symlink() and set(dest.iterdir()) == {receipt, binary, driver}
+            and all(not p.is_symlink() and p.is_file() for p in (receipt, binary, driver))
+            and 0 < driver.stat().st_size <= 512 * 1024**2
             and 0 < receipt.stat().st_size <= 8 * 1024**2 and 0 < binary.stat().st_size <= 512 * 1024**2,
             "invalid package payload")
     return receipt, binary
@@ -423,10 +473,21 @@ def verify_evidence():
     require(os.environ["PARTITIONS"] == "2" and os.environ["GITHUB_JOB"] == "pr-evidence", "wrong evidence consumer")
     receipt, binary = package_files()
     artifact = os.environ["ISSUED_CLI_ID"]
+    driver = binary.with_name("xtask")
     require(re.fullmatch(r"[1-9][0-9]{0,15}", artifact) and int(artifact) < 2**53
             and os.environ["RIPR_BIN"] == str(binary) and stat.S_IMODE(binary.stat().st_mode) == 0o500
             and os.environ["BOUND_CLI"] == f"{artifact}:{digest(receipt)}:{digest(binary)}",
             "invalid evidence CLI binding")
+    require(stat.S_IMODE(driver.stat().st_mode) == 0o500
+            and digest(driver) == json.loads(receipt.read_bytes())["driver"]["sha256"], "changed evidence driver")
+    return driver
+
+
+def run_evidence(argv):
+    driver = verify_evidence()
+    require(argv and argv[0] in {"ripr-pr", "ripr-review-comments", "impacted-evidence", "ripr-pr-summary",
+                                "ripr-annotations", "schema-producer-sweep"}, "unexpected evidence command")
+    os.execv(driver, [str(driver), *argv])
 
 
 def receive_package(worker):
@@ -442,6 +503,24 @@ def receive_package(worker):
     return binary, doc, artifact + ":" + hashlib.sha256(raw).hexdigest()
 
 
+def check_driver(graph, driver, doc):
+    image = doc["driver"]
+    packages = [p["id"] for p in graph["packages"]
+                if p["name"] == "xtask" and p["manifest_path"] == str(Path.cwd() / "xtask/Cargo.toml")]
+    require(len(packages) == 1, "expected one xtask package")
+    images = [u for u in image["units"] if u["executable"]]
+    require(len(images) == 1, "expected one evidence driver")
+    unit = images[0]
+    require(unit["package_id"] == packages[0] and unit["target"]["kind"] == ["bin"]
+            and unit["target"]["name"] == "xtask"
+            and sorted(unit["features"]) == ["automation", "default", "policy", "product", "resident-session"],
+            "foreign evidence driver")
+    driver.chmod(0o500)
+    check_image(image, driver, unit["executable"], DRIVER_ARGS)
+    require({p: file_identity(Path(p)) for p in resolved_libraries([driver])} == doc["driver_libraries"],
+            "different evidence driver runtime")
+
+
 def evidence_cli():
     clean_source()
     worker = subject()
@@ -454,6 +533,7 @@ def evidence_cli():
     check_image(package, binary, cli_executable(package["units"], workspace_ripr(graph)))
     require({p: file_identity(Path(p)) for p in resolved_libraries([binary])} == doc["libraries"],
             "different package runtime")
+    check_driver(graph, binary.with_name("xtask"), doc)
     require(worker == subject(), "evidence checkout changed")
     clean_source()
     with open(os.environ["GITHUB_OUTPUT"], "a") as out:
@@ -476,6 +556,9 @@ def join_package():
     libraries = {p: file_identity(Path(p)) for p in resolved_libraries([frozen])}
     require(libraries == doc["libraries"] and all(p in manifest["native_libraries"]
             and manifest["files"][p] == meta for p, meta in libraries.items()), "different package runtime")
+    check_driver(json.loads(GRAPH.read_bytes()), binary.with_name("xtask"), doc)
+    package["driver"] = doc["driver"]
+    package["driver_libraries"] = doc["driver_libraries"]
     package["transfer"] = binding
     package["library_paths"] = sorted(libraries)
     manifest["package_cli"] = package
@@ -593,11 +676,14 @@ if __name__ == "__main__":
     }
     for name in commands:
         modes.add_parser(name)
+    modes.add_parser("run-evidence").add_argument("argv", nargs=argparse.REMAINDER)
     reader = modes.add_parser("read")
     reader.add_argument("partition", choices=["1", "2"])
     reader.add_argument("operation", choices=["list", "all", "run"])
     args = parser.parse_args()
-    if args.mode == "read":
+    if args.mode == "run-evidence":
+        run_evidence(args.argv)
+    elif args.mode == "read":
         read(args.partition, args.operation)
     else:
         commands[args.mode]()
