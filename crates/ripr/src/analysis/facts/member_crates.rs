@@ -114,6 +114,9 @@ pub(crate) struct LibraryExportSummary {
     pub(crate) value_names: OnceLock<BTreeSet<String>>,
 }
 
+mod test_profile;
+pub(crate) use test_profile::TestProfileOption;
+
 /// Per-analysis cache of member-crate import names, keyed by the test file's
 /// directory and the owner's crate root. Clones share the cache.
 #[derive(Clone, Debug, Default)]
@@ -160,6 +163,8 @@ pub(crate) struct MemberCrates {
     /// Per source directory: [`Self::features_possibly_enabled`] of its
     /// nearest package, read once per analysis (#17464).
     possible_features: Arc<Mutex<BTreeMap<PathBuf, Option<BTreeSet<String>>>>>,
+    /// Per source directory: [`Self::test_profile_keeps`] (#21481).
+    test_profiles: Arc<Mutex<BTreeMap<PathBuf, test_profile::TestProfile>>>,
     /// Every package or workspace manifest in the analyzed tree, by
     /// root-relative directory, read once per analysis (#17464).
     tree_manifests: Arc<OnceLock<Option<Arc<TreeManifests>>>>,
@@ -186,6 +191,7 @@ impl MemberCrates {
             foreign_dependencies: Arc::default(),
             native_host_test_build: Arc::default(),
             possible_features: Arc::default(),
+            test_profiles: Arc::default(),
             tree_manifests: Arc::default(),
         }
     }
