@@ -587,8 +587,9 @@ changed call's when all of these hold:
   the same value and without the literal: the same method on an instance of the
   same class, and an argument read from the same parameter or member. Every
   condition on the module below holds for both texts, and no removed line of
-  the file names the literal, with escapes or without. So the old code had no
-  such default to hand over;
+  the file names the literal. The old call's own default, if it has one, is
+  another string, also once its escapes are read. So the old code had no such
+  default to hand over;
 - the test names the literal only in that assertion;
 - `value` is what the caller passes: a parameter, a member of one
   (`props.position`), or a name taken from one (`const { position } = props`),
