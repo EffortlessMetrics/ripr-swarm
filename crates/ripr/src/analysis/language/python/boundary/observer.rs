@@ -83,9 +83,44 @@ fn calls(expr: &Expr, names: &[String]) -> bool {
         if spelling(&call.func).is_some_and(|name| names.contains(&name)))
 }
 
-/// Whether `text` is one statement that only makes the call.
+/// Whether evaluating `expr` runs no code that could raise: names, literals
+/// and displays of them.
+fn runs_nothing(expr: &Expr) -> bool {
+    match expr {
+        Expr::Constant(_) | Expr::Name(_) => true,
+        Expr::UnaryOp(_) => selection_literal(expr),
+        Expr::List(items) => items.elts.iter().all(runs_nothing),
+        Expr::Tuple(items) => items.elts.iter().all(runs_nothing),
+        Expr::Dict(items) => {
+            items
+                .keys
+                .iter()
+                .all(|key| matches!(key, Some(Expr::Constant(_))))
+                && items.values.iter().all(runs_nothing)
+        }
+        _ => false,
+    }
+}
+
+/// Whether `text` is one statement that only makes the call, with arguments
+/// that cannot raise before the owner runs (`total(3, fail())` can).
 pub(super) fn only_calls(text: &str, names: &[String]) -> bool {
-    matches!(statement(text), Some(Stmt::Expr(expr)) if calls(&expr.value, names))
+    fn plain_arguments(expr: &Expr) -> bool {
+        match expr {
+            Expr::Call(call) => {
+                plain_arguments(&call.func)
+                    && call.args.iter().all(runs_nothing)
+                    && call
+                        .keywords
+                        .iter()
+                        .all(|keyword| keyword.arg.is_some() && runs_nothing(&keyword.value))
+            }
+            Expr::Attribute(attribute) => plain_arguments(&attribute.value),
+            _ => true,
+        }
+    }
+    matches!(statement(text), Some(Stmt::Expr(expr))
+        if calls(&expr.value, names) && plain_arguments(&expr.value))
 }
 
 /// Whether the assertion compares the whole result of the call with a literal

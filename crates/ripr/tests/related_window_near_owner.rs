@@ -599,7 +599,10 @@ fn python_exception_test_is_named_by_the_call_in_its_block() -> Result<(), Strin
                 .to_owned(),
             "test_total",
         ),
+        (format!("{block}total(limit=3, name=\"b\")"), "test_total"),
         // Other code of the block, or another guard, raises.
+        (format!("{block}total(3, \"b\", fail())"), "test_zero"),
+        (format!("{block}total(3, note=fail())"), "test_zero"),
         (
             format!("{block}total(3); raise ValueError(\"too big\")"),
             "test_zero",
@@ -629,7 +632,7 @@ fn python_exception_test_is_named_by_the_call_in_its_block() -> Result<(), Strin
         let scratch = Scratch::create()?;
         scratch.write(
             "src/shop.py",
-            "def total(limit, name=\"a\"):\n    if not name:\n        raise ValueError(\"no name\")\n    if limit > 2:\n        raise ValueError(\"too big.\")\n    return limit\n",
+            "def total(limit, name=\"a\", note=None):\n    if not name:\n        raise ValueError(\"no name\")\n    if limit > 2:\n        raise ValueError(\"too big.\")\n    return limit\n",
         )?;
         scratch.write(
             "change.diff",
