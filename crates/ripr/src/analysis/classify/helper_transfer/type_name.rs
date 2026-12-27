@@ -51,20 +51,39 @@ fn type_name_may_be_ambiguous_uncached(name: &str, index: &RustIndex) -> bool {
                 .any(|masked| use_items(masked).any(|item| imports_variant(item, name, &enums))))
 }
 
-/// The first `{ .. }` block of `text`, or the rest of `text` when it does not
-/// close.
+/// The `{ .. }` body of the item that starts `text`, or the rest of `text`
+/// when none is found that closes. A block in the item's header, as in
+/// `trait Go<const N: usize = { 3 }>` or `where [(); { N }]:`, stands inside
+/// brackets and is no body.
 fn braced_block(text: &str) -> Option<&str> {
-    let body = &text[text.find('{')?..];
-    let mut depth = 0usize;
-    let end = body.char_indices().find_map(|(at, c)| {
+    let (mut brackets, mut depth, mut open) = (0usize, 0usize, None);
+    let mut before = ' ';
+    for (at, c) in text.char_indices() {
         match c {
-            '{' => depth += 1,
-            '}' => depth = depth.saturating_sub(1),
+            '{' => {
+                if depth == 0 && brackets == 0 {
+                    open = Some(at);
+                }
+                depth += 1;
+            }
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0
+                    && let Some(open) = open
+                {
+                    return text.get(open..at);
+                }
+            }
+            // What a block holds does not nest the header.
+            _ if depth > 0 => {}
+            '<' | '(' | '[' => brackets += 1,
+            '>' if before == '-' => {}
+            '>' | ')' | ']' => brackets = brackets.saturating_sub(1),
             _ => {}
         }
-        (depth == 0).then_some(at)
-    });
-    Some(&body[..end.unwrap_or(body.len())])
+        before = c;
+    }
+    text.get(open.or_else(|| text.find('{'))?..)
 }
 
 /// By-value methods of the std traits that any type may have: `Into` and

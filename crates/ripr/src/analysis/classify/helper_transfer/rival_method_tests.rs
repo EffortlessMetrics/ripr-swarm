@@ -170,6 +170,17 @@ fn a_trait_method_of_the_name_may_take_the_call() -> Result<(), String> {
             true,
             "trait Go { fn go(self) -> u64; }\nmacro_rules! im { ($t:ty) => { impl Go for $t { fn go(self) -> u64 { 77 } } } }\nim!(P);\n",
         ),
+        // A block in the trait's header is not its body.
+        (
+            "&self",
+            true,
+            "trait Go<const N: usize = { 3 }>: Sized { fn go(self) -> u64 { 77 } }\nimpl Go for P {}\n",
+        ),
+        (
+            "&self",
+            true,
+            "trait Go<F: Fn() -> u64>: Sized where [(); { 1 + 2 }]: Sized { const K: u64 = { 1 }; fn go(self) -> u64 { 77 } }\nimpl Go<fn() -> u64> for P {}\n",
+        ),
         // The lower hop.
         (
             "self",
@@ -181,6 +192,11 @@ fn a_trait_method_of_the_name_may_take_the_call() -> Result<(), String> {
             "&self",
             false,
             "trait Other: Sized { fn gone(self) -> u64 { 77 } /* fn go(self) */ }\nimpl Other for P {}\n",
+        ),
+        (
+            "&self",
+            false,
+            "trait Other<const N: usize = { 3 }>: Sized { fn gone(self) -> u64 { 77 } }\nimpl Other for P { }\nfn free() { fn go() {} }\n",
         ),
         (
             "&self",
