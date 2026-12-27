@@ -752,7 +752,7 @@ fn member_trait_names(directories: &[PathBuf]) -> HashSet<String> {
         let Ok(entries) = crate::analysis::committed_source::read_dir_at(directory) else {
             return;
         };
-        for entry in entries.into_iter().flatten() {
+        for entry in entries.flatten() {
             let path = entry.path();
             if entry.is_dir() {
                 let skipped = path

@@ -88,7 +88,7 @@ pub(super) fn visit_workspace_with_handwritten(
             && (!crate::config::is_detectable_excluded_python_path(relative)
                 || crate::config::is_declared_handwritten_python_path(handwritten, relative))
     };
-    for entry in entries.into_iter().flatten() {
+    for entry in entries.flatten() {
         let path = entry.path();
         let name = path
             .file_name()

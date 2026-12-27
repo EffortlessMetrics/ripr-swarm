@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a boundary input whose result is only checked for something every result passes no longer makes a changed comparison read `exposed`. With `if n > 5: return "big"` / `return "small"` edited to `n >= 5`, a test that binds `r = f(5)` and checks `r is not None`, `r` or `isinstance(r, str)`, or prints `f(5)`, passes on both versions, and now reads `weakly_exposed` even when another assertion pins `f(9)`. The same checks keep `exposed` when the function returns `None`, an empty value, another type, or anything the reader cannot place (#20311).

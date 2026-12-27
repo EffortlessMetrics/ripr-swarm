@@ -374,37 +374,29 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
         }
     }
 
+    let unread_conftest = |conftest: &Path| {
+        !read_conftests.contains(conftest)
+            && crate::analysis::committed_source::is_file_at(&root.join(conftest))
+    };
     super::super::fixture_substitution::apply_fixture_substitution(
         &mut all_tests,
         &substitution_by_file,
-        |conftest| {
-            !read_conftests.contains(conftest)
-                && crate::analysis::committed_source::is_file_at(&root.join(conftest))
-        },
+        unread_conftest,
     );
     super::super::fixtures::taint_admission_by_conftest(
         &mut all_tests,
         &implicit_conftests,
-        |conftest| {
-            !read_conftests.contains(conftest)
-                && crate::analysis::committed_source::is_file_at(&root.join(conftest))
-        },
+        unread_conftest,
     );
     super::super::fixtures::mark_implicit_reach_by_conftest(
         &mut all_tests,
         &reach_conftests,
-        |conftest| {
-            !read_conftests.contains(conftest)
-                && crate::analysis::committed_source::is_file_at(&root.join(conftest))
-        },
+        unread_conftest,
     );
     super::super::fixtures::taint_admission_by_conftest_declarations(
         &mut all_tests,
         &reach_conftests,
-        |conftest| {
-            !read_conftests.contains(conftest)
-                && crate::analysis::committed_source::is_file_at(&root.join(conftest))
-        },
+        unread_conftest,
     );
     super::super::fixtures::record_bare_sibling_imports(&mut all_tests, |path| {
         crate::analysis::disk_spelling::exists_exactly(&root.join(path))

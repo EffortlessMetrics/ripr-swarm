@@ -5408,7 +5408,7 @@ fn collect_named_workspace_files_by_name(
     let Ok(entries) = crate::analysis::committed_source::read_dir_at(directory) else {
         return;
     };
-    for entry in entries.into_iter().flatten() {
+    for entry in entries.flatten() {
         let path = entry.path();
         let name = path
             .file_name()
@@ -5482,7 +5482,7 @@ pub(super) fn collect_named_workspace_files(
     let Ok(entries) = crate::analysis::committed_source::read_dir_at(directory) else {
         return;
     };
-    for entry in entries.into_iter().flatten() {
+    for entry in entries.flatten() {
         let path = entry.path();
         let name = path
             .file_name()
@@ -5519,7 +5519,7 @@ fn collect_manifest_dir_prefixes(root: &Path, directory: &Path, prefixes: &mut V
     let Ok(entries) = crate::analysis::committed_source::read_dir_at(directory) else {
         return;
     };
-    for entry in entries.into_iter().flatten() {
+    for entry in entries.flatten() {
         let path = entry.path();
         let name = path
             .file_name()
