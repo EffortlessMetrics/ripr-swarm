@@ -50,6 +50,7 @@ fn a_bool_that_may_be_rebound_is_not() {
         "setattr(builtins, \"bool\", str)\n",
         "builtins.bool = str\n",
         "msg = f\"{(bool := 1)}\"\n",
+        "f\"{(bool := str)}\"\n",
         "exec(\"bool = str\")\n",
         "def f(:\n",
     ] {

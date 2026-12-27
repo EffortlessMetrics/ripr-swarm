@@ -308,10 +308,10 @@ fn statement_only_reads_bool(statement: &[Tok]) -> bool {
         return false;
     }
     let is_bool = |tok: &Tok| matches!(tok, Tok::Name { name } if name == "bool");
-    // A string on its own is documentation.
+    // A string on its own is documentation, and an f-string is code.
     let documents = statement
         .iter()
-        .all(|tok| matches!(tok, Tok::String { .. }));
+        .all(|tok| matches!(tok, Tok::String { kind, .. } if !kind.is_any_fstring()));
     // `case Flag(bool):` captures; `lambda bool:` and `for bool in` bind.
     let pattern = matches!(statement.first(), Some(Tok::Case));
     let binder = statement
