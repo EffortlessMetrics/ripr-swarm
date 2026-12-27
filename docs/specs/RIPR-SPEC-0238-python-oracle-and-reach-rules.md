@@ -1530,7 +1530,8 @@ This order is the existing behavior and is normative:
      of a `for` or a `with`, also when the code imports the name itself
      (#21099). Where the store is in a form this limit did not read before
      #21099, it keeps the limit only when it may meet the owner before or after
-     the edit (any name, when the old file cannot be rebuilt): it stores on
+     the edit (any name, when the old file cannot be rebuilt; only the
+     new names, when the edit adds or renames the owner): it stores on
      the owner's module a name that the owner, or a definition of its file the
      owner names, mentions; on a module the owner uses (for a standard library
      module, an attribute the owner names); on the test's module a name the
@@ -2120,7 +2121,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     comparison's operands are equal and every other comparison holds: the two
     versions then answer differently. Operands are bare names and numbers, and
     the two equal values must be numbers, bools or strings: `None < None` raises
-    on both versions. A trailing comment is not part of the condition.
+    on both versions. A trailing comment is not part of the condition,
+    and the changed line must hold the whole condition.
     A parameter rebound only by `n = int(n)` or `n = float(n)` keeps the
     integer a call passes, up to 2^53, unless the file binds that `int` or
     `float` itself or star-imports a module that has no standard library name. A float end is read below 2^53. This reading only adds credit to a changed `if`

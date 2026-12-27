@@ -68,10 +68,14 @@ fn read_under(
         .position(|line| line.trim() == "CHECK")
         .ok_or("premise: the module has the changed line")?
         + 1;
+    let indent = module
+        .lines()
+        .find_map(|line| line.strip_suffix("CHECK"))
+        .unwrap_or_default();
     write(
         "change.diff",
         &format!(
-            "diff --git a/demo.py b/demo.py\n--- a/demo.py\n+++ b/demo.py\n@@ -{at} +{at} @@\n-    {}\n+    {}\n",
+            "diff --git a/demo.py b/demo.py\n--- a/demo.py\n+++ b/demo.py\n@@ -{at} +{at} @@\n-{indent}{}\n+{indent}{}\n",
             edit.0, edit.1
         ),
     )?;
@@ -264,6 +268,51 @@ fn only_a_call_on_the_moved_end_notices_a_moved_range() -> Result<(), String> {
     Ok(())
 }
 
+/// One line of a longer condition does not decide it, an `elif (` stays an
+/// `elif`, and text in a string is no condition: both versions agree.
+#[test]
+fn only_a_line_that_is_the_whole_condition_is_read() -> Result<(), String> {
+    let multi = |keyword: &str, rest: &str| {
+        format!(
+            "def words(value, force=False):\n    if value == 10 and not force:\n        return \"ten\"\n    {keyword} (\n        CHECK\n        {rest}\n    ):\n        return \"in\"\n    return \"out\"\n"
+        )
+    };
+    let edit = ("0 <= value < 10", "0 <= value <= 10");
+    let text = "def words(value):\n    text = '''\n    CHECK\n    '''\n    return str(text.count(\"if\"))\n";
+    for (module, edit, call, result, class) in [
+        (multi("if", ""), edit, "10, True", "in", "exposed"),
+        (
+            multi("if", "or force"),
+            edit,
+            "10, True",
+            "in",
+            "weakly_exposed",
+        ),
+        (multi("elif", ""), edit, "10", "ten", "weakly_exposed"),
+        (
+            text.to_owned(),
+            ("if 0 <= value < 10:", "if 0 <= value <= 10:"),
+            "10",
+            "1",
+            "weakly_exposed",
+        ),
+        (
+            "def words(value):\n    CHECK\n".to_owned(),
+            (
+                r"return 'it\'s #1' if 0 <= value < 10 else 'b'",
+                r"return 'it\'s #1' if 0 <= value <= 10 else 'b'",
+            ),
+            "10",
+            "it's #1",
+            "exposed",
+        ),
+    ] {
+        let test = format!("def test_words():\n    assert demo.words({call}) == \"{result}\"\n");
+        assert_reads(&module, edit, &[&test], class, "")?;
+    }
+    Ok(())
+}
+
 /// An earlier branch answers the call, so both versions agree.
 #[test]
 fn an_elif_range_is_not_credited() -> Result<(), String> {
@@ -374,6 +423,15 @@ fn a_store_that_hides_what_the_old_version_called_keeps_the_limit() -> Result<()
         let found = read_under(&conftest, module, edit, &[test])?;
         assert_eq!(found, (class.to_owned(), limit.to_owned()), "{name}");
     }
+    // The old version had no such function, so nothing of it is hidden.
+    let conftest = "def pytest_configure(config):\n    import demo\n    demo.other = str\n";
+    let edit = (
+        "def word(value): return \"th\"",
+        "def words(value): return \"th\"",
+    );
+    let module = "def other():\n    return 1\n\n\nCHECK\n";
+    let found = read_under(conftest, module, edit, &[test])?;
+    assert_eq!(found, ("exposed".to_owned(), String::new()));
     Ok(())
 }
 

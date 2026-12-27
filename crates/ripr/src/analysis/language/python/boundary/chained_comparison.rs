@@ -15,7 +15,6 @@ use super::guarded_rebinding::owner_function;
 use super::{
     CallRow, bool_as_decimal, canonical_decimal, is_simple_operand, literals_equal,
     predicate_condition, python_string_literal_value, resolve_gate_operand,
-    without_trailing_comment,
 };
 use crate::analysis::language::python::PythonOwner;
 use crate::analysis::language::python::approx_band::parse_expression;
@@ -26,7 +25,11 @@ use crate::analysis::language::python::module_constants::{
 use crate::analysis::language::python::module_value::names_stdlib_module;
 use crate::analysis::language::python::related_tests::text_binds_name;
 use crate::analysis::language::python::source_facts::parse_module_result;
-use rustpython_parser::ast::{BoolOp, CmpOp, Constant, Expr, ExprContext, Mod, Stmt, UnaryOp};
+use crate::analysis::language::python::source_utils::text_for_range;
+use crate::analysis::language::python::truthiness_swap::strip_trailing_comment;
+use rustpython_parser::ast::{
+    BoolOp, CmpOp, Constant, Expr, ExprContext, Mod, Ranged, Stmt, UnaryOp,
+};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -55,8 +58,8 @@ impl MovedEnd {
             return None;
         }
         let (old_line, new_line) = (
-            &without_trailing_comment(old_line),
-            &without_trailing_comment(new_line),
+            strip_trailing_comment(old_line),
+            strip_trailing_comment(new_line),
         );
         let (old_condition, new_condition) =
             (predicate_condition(old_line), predicate_condition(new_line));
@@ -142,6 +145,33 @@ impl MovedEnd {
                     })
             })
     }
+}
+
+/// Whether `line` holds the whole test of an `if`, a `while` or an
+/// `a if test else b` of `source`: not one line of a longer condition, not an
+/// `elif (` whose keyword is on the line above, and not text in a string.
+pub(super) fn holds_a_whole_test(line: &str, source: &str) -> bool {
+    let Some(read) = links(&predicate_condition(strip_trailing_comment(line))) else {
+        return false;
+    };
+    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<module>"), source) else {
+        return false;
+    };
+    let is_read =
+        |test: &Expr| links(&text_for_range(source, test.range())).as_ref() == Some(&read);
+    let mut whole = false;
+    visit_statements(&module.body, &mut |statement| match statement {
+        Stmt::If(node) => {
+            whole |=
+                is_read(&node.test) && !text_for_range(source, node.range()).starts_with("elif");
+        }
+        Stmt::While(node) => whole |= is_read(&node.test),
+        _ => {}
+    });
+    visit_exprs_in_statements(&module.body, &mut |expr| {
+        whole |= matches!(expr, Expr::IfExp(node) if is_read(&node.test));
+    });
+    whole
 }
 
 /// Whether `<` reads `literal`: both versions of `None < None` raise.

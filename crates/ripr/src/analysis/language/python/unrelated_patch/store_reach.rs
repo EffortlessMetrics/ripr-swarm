@@ -68,7 +68,9 @@ impl<'a> StoreReach<'a> {
             if quiet(&module.body) && quiet(&old.body) {
                 reach.own_file = OwnFile::read(owner, &module.body, &old.body);
             }
+            // An owner that the edit adds or renames ran nothing before it.
             reach.names = reached_names(owner, source, &module.body)
+                .filter(|names| !names.is_empty())
                 .zip(reached_names(owner, old_source, &old.body))
                 .map(|(names, old)| &names | &old);
             reach
@@ -205,8 +207,8 @@ fn import_meets(
 }
 
 /// The names in the text of the owner and, through them, of the top-level
-/// definitions and assignments of its file. `None` when the owner is not
-/// found there or looks names up at run time.
+/// definitions and assignments of its file. Empty when the owner is not found
+/// there, `None` when it looks names up at run time.
 fn reached_names(owner: &PythonOwner, source: &str, body: &[Stmt]) -> Option<BTreeSet<String>> {
     let mut bound: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for stmt in body {
@@ -230,7 +232,7 @@ fn reached_names(owner: &PythonOwner, source: &str, body: &[Stmt]) -> Option<BTr
     }
     let mut pending = vec![owner.qualified_name.split('.').next()?.to_string()];
     if !bound.contains_key(&pending[0]) {
-        return None;
+        return Some(BTreeSet::new());
     }
     let mut names: BTreeSet<String> = BTreeSet::new();
     while let Some(name) = pending.pop() {

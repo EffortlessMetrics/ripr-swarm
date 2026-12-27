@@ -338,6 +338,8 @@ pub(super) fn python_boundary_evidence(
     if evidence.activation == BoundaryActivation::UnplacedOperand
         && let Some(moved_end) =
             old_line_text.and_then(|old| chained_comparison::MovedEnd::read(old, line_text))
+        && owner_source
+            .is_some_and(|source| chained_comparison::holds_a_whole_test(line_text, source))
         && let Some(placed) = read(Some(&moved_end))
             .filter(|placed| placed.activation == BoundaryActivation::Observed)
     {
