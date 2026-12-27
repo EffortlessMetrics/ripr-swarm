@@ -114,6 +114,7 @@ fn module_function_is_bound(
         && !declares_extern_crate(&helper_facts.source)
         && !super::test_file_declares_item_named(source, &helper.name)
         && root_mounts_module_once(source, &module)
+        && every_import_is_read(source)
         && binds(source, &module)
         && helper_is_the_visible_top_level_fn(index, helper)
 }
@@ -268,6 +269,20 @@ fn lone_import_is_the_module_item(source: &str, module: &str, test_name: &str, n
         .filter(|import| import.path.ends_with('*'))
         .count();
     top_level_import && super::top_level_globs_beside_test(source, test_name) == Some(globs)
+}
+
+/// Whether the shared import reader sees every `use` of the file: it skips
+/// `use{a::b as name};`.
+fn every_import_is_read(source: &str) -> bool {
+    use super::super::owner_pin::type_binding::import_is_unread;
+    crate::analysis::syntax::parse_clean_source_file(source).is_some_and(|parse| {
+        !parse
+            .tree()
+            .syntax()
+            .descendants()
+            .filter_map(ast::Item::cast)
+            .any(|item| import_is_unread(&item))
+    })
 }
 
 /// Whether some import of `source` binds `name` (by its last segment or an

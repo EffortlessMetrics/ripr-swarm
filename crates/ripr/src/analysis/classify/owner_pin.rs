@@ -73,7 +73,7 @@ mod shared_macro_scan;
 pub(super) mod short_circuit;
 mod single_exit_unwrap;
 mod tuple_receiver;
-mod type_binding;
+pub(super) mod type_binding;
 mod type_name_counts;
 mod unseen_member;
 mod unseen_rebinding;
@@ -11575,8 +11575,7 @@ impl FreeOwnerBinding<'_> {
                         Self::local_module_child(scope.file, scope.stack, first, index, syntax)?;
                     let scope_root = composed_root(scope.file, index);
                     if (scope.file != scope_root || !scope.stack.is_empty())
-                        && Self::local_module_child(&scope_root, &[], first, index, syntax)
-                            .is_some()
+                        && Self::root_binds(&scope_root, first, index, syntax)
                     {
                         return None;
                     }
@@ -11608,6 +11607,17 @@ impl FreeOwnerBinding<'_> {
         }
     }
 
+    /// Whether the crate root `root` holds a module or an import named `first`,
+    /// where a bare path of the 2015 edition starts.
+    fn root_binds(root: &Path, first: &str, index: &RustIndex, syntax: &OwnerPinSyntax) -> bool {
+        Self::local_module_child(root, &[], first, index, syntax).is_some()
+            || syntax.file_scopes(index, root).is_none_or(|scopes| {
+                scopes
+                    .scope_with_stack(&[])
+                    .is_none_or(|scope| !partition_name_uses(&scope.uses, first).0.is_empty())
+            })
+    }
+
     fn local_module_child(
         file: &Path,
         stack: &[String],
@@ -11621,7 +11631,8 @@ impl FreeOwnerBinding<'_> {
         if scopes.scope_with_stack(&child).is_some() {
             return Some((file.to_path_buf(), child));
         }
-        if scopes.only_other_modules_mount(stack, segment) {
+        // #20447: the table knows only what a file mounts at its top.
+        if !stack.is_empty() {
             return None;
         }
         let key = (file.to_path_buf(), segment.to_string());
@@ -11643,6 +11654,15 @@ impl FreeOwnerBinding<'_> {
     ) -> Option<(PathBuf, Vec<String>)> {
         let scopes = syntax.file_scopes(index, parent_scope.file)?;
         let module = scopes.scope_with_stack(parent_scope.stack)?;
+        // #20447: a re-export under a `cfg` may be compiled out where another
+        // import of the module supplies the name.
+        let (bindings, globs) = partition_name_uses(&module.uses, segment);
+        let conditional = !partition_name_uses(&module.conditional_uses, segment)
+            .0
+            .is_empty();
+        if bindings.len() > 1 || (conditional && !globs.is_empty()) {
+            return None;
+        }
         let reexports: Vec<&UsePath> = module
             .uses
             .iter()
@@ -11726,7 +11746,7 @@ impl FreeOwnerBinding<'_> {
                 continue;
             }
             let key = (file.clone(), segment.to_string());
-            if !scopes.only_other_modules_mount(&stack, segment)
+            if stack.is_empty()
                 && let Some(next) = syntax.mod_children(index).get(&key)
             {
                 file = next.clone()?;
@@ -18098,14 +18118,14 @@ struct ModuleScope {
     /// offset.
     macro_args: Vec<(u32, String)>,
     macro_defs: Vec<String>,
-    /// The names of its direct out-of-line `mod name;` declarations.
-    mounts: Vec<String>,
 }
 
 impl OwnerPinSyntax {
     /// #7097: out-of-line module children, built once per run from the
     /// recorded module edges. Two children under one (parent, name) —
-    /// cfg'd alternatives — resolve to neither.
+    /// cfg'd alternatives — resolve to neither. Edges record what a file
+    /// mounts at its top, so an inline module's `mod name;` is absent; a
+    /// `mod` in a function body is no module path's segment (#20447).
     fn mod_children(&self, index: &RustIndex) -> &BTreeMap<(PathBuf, String), Option<PathBuf>> {
         self.mod_children.get_or_init(|| {
             let mut children: BTreeMap<(PathBuf, String), Option<PathBuf>> = BTreeMap::new();
@@ -18117,6 +18137,9 @@ impl OwnerPinSyntax {
                 let (Some(edge), None) = (direct.next(), direct.next()) else {
                     continue;
                 };
+                if edge.block_level {
+                    continue;
+                }
                 let Some(name) = module_declaration_name(&edge.declaration) else {
                     continue;
                 };
@@ -18204,7 +18227,6 @@ impl FileScopes {
             twins: Vec::new(),
             macro_args: Vec::new(),
             macro_defs: Vec::new(),
-            mounts: Vec::new(),
         };
         let mut children = Vec::new();
         for item in container.children().filter_map(ast::Item::cast) {
@@ -18306,18 +18328,6 @@ impl FileScopes {
     fn scope_with_stack(&self, stack: &[String]) -> Option<&ModuleScope> {
         self.scopes.iter().find(|scope| scope.stack == stack)
     }
-
-    /// Whether the file declares `mod name;`, but only in other modules than
-    /// the one at `stack` (#20447): `mod clock;` at the top of a file is not
-    /// what `compat::clock` names, though both share the parent file.
-    fn only_other_modules_mount(&self, stack: &[String], name: &str) -> bool {
-        let mut mounting = self
-            .scopes
-            .iter()
-            .filter(|scope| scope.mounts.iter().any(|mount| mount == name))
-            .peekable();
-        mounting.peek().is_some() && mounting.all(|scope| scope.stack != stack)
-    }
 }
 
 impl ModuleScope {
@@ -18335,11 +18345,6 @@ impl ModuleScope {
                     self.conditional_uses.extend(imports.iter().cloned());
                 }
                 self.uses.extend(imports);
-            }
-            ast::Item::Module(item) if item.item_list().is_none() => {
-                if let Some(name) = item.name() {
-                    self.mounts.push(strip_raw(name.text()).to_string());
-                }
             }
             ast::Item::Static(item) => self.twin_name(item.name()),
             ast::Item::Const(item) => self.twin_name(item.name()),

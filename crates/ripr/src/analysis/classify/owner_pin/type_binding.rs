@@ -208,13 +208,23 @@ impl NameWalk<'_> {
                 }
                 let (first, middle) = split_binding_use(import, name)?;
                 let (file, modules) = self.used_module(first, &middle, context)?;
-                self.visibility_in(
-                    Place {
-                        file: &file,
-                        modules: &modules,
-                    },
-                    hops,
-                )?;
+                let target = Place {
+                    file: &file,
+                    modules: &modules,
+                };
+                self.visibility_in(target, hops)?;
+                // A constant or function of the name may be all it imports.
+                if self.module_items(target)?.iter().any(|item| {
+                    let named = match item {
+                        ast::Item::Const(item) => item.name(),
+                        ast::Item::Static(item) => item.name(),
+                        ast::Item::Fn(item) => item.name(),
+                        _ => None,
+                    };
+                    named.is_some_and(|found| strip_raw(found.text()) == name)
+                }) {
+                    return None;
+                }
                 import_visibility(&items, |uses| !partition_name_uses(uses, name).0.is_empty())
             }
             [] => {
@@ -290,6 +300,7 @@ impl NameWalk<'_> {
                         .is_none_or(|scope| !partition_name_uses(&scope.uses, first).0.is_empty())
                 });
             if imported
+                || FreeOwnerBinding::root_binds(&root, first, self.index, self.syntax)
                 || root == composed_root(&self.declaration.file, self.index)
                 || FreeOwnerBinding::local_module_child(
                     context.file,
@@ -400,7 +411,7 @@ impl NameWalk<'_> {
 
 /// Whether an item is a `use` without a space after the keyword
 /// (`use::std::time::Duration;`), which the shared import reader skips.
-fn import_is_unread(item: &ast::Item) -> bool {
+pub(in crate::analysis::classify) fn import_is_unread(item: &ast::Item) -> bool {
     match item {
         ast::Item::Use(item) => !item
             .use_token()

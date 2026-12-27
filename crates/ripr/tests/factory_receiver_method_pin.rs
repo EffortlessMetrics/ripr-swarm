@@ -274,7 +274,8 @@ fn a_test_module_helper_another_binding_may_replace_is_not_credited() -> Result<
     let rival_util = rival_util
         .replace("struct Rival", "pub struct Rival")
         .replace("    fn is_", "    pub fn is_");
-    let mention = "let _ = factory_receiver::Version::parse(\"1\").map(|v| v.is_prerelease());";
+    // The call that relates the test to the method, and asserts nothing.
+    let mention = "let _ = factory_receiver::version_of(\"\").is_prerelease();";
     for (util, items, body) in [
         // A nested scope of the test binds the name first.
         (
@@ -286,12 +287,6 @@ fn a_test_module_helper_another_binding_may_replace_is_not_credited() -> Result<
             &util,
             format!("mod rival {{\n{rival_util}}}\n"),
             "use rival::version;",
-        ),
-        // `r#version` is the same name.
-        (
-            &util,
-            format!("mod rival {{\n{rival_util}}}\n"),
-            "use rival::version as r#version;",
         ),
         (&util, RIVAL.to_string(), "let r#version = |_: &str| Rival;"),
         (&util, RIVAL.to_string(), "let version = |_: &str| Rival;"),
@@ -533,5 +528,218 @@ fn a_helper_that_returns_a_namesake_of_the_type_is_not_credited() -> Result<(), 
         )?,
         ExposureClass::Exposed
     );
+    Ok(())
+}
+
+/// The helper's file spells a module path that leads to the standard type,
+/// beside a module of the same name that holds the workspace's.
+#[test]
+fn a_module_path_that_may_lead_elsewhere_is_not_credited() -> Result<(), String> {
+    const STD: &str = "pub use std::time::Duration;\n";
+    let as_duration = |text: &str| {
+        text.replace("Version", "Duration")
+            .replace("is_prerelease", "is_zero")
+    };
+    let class = |declared: &str, built: &str, files: &[(&str, &str)]| {
+        let module = declared
+            .trim_start_matches("src/")
+            .trim_end_matches(".rs")
+            .replace('/', "::");
+        let test = format!(
+            "use factory_receiver::{built};\n\n#[test]\nfn reads_the_answer() {{\n    let _ = factory_receiver::{module}::version_of(\"\").is_zero();\n    assert_eq!(built().is_zero(), true);\n}}\n"
+        );
+        let mut files = files.to_vec();
+        files.push(("tests/answer.rs", &test));
+        TempRepo::create_named(declared, &as_duration, "", &files)?.class()
+    };
+    let helper = |uses: &str| {
+        format!("{uses}\npub fn built() -> Duration {{\n    Duration::from_secs(0)\n}}\n")
+    };
+    let direct = helper("use crate::clock::Duration;");
+    let nested = helper("use crate::compat::clock::Duration;");
+    let child = helper("pub mod clock;\nuse clock::Duration;");
+    let value = helper("use crate::a::Duration;\nuse std::time::*;");
+    let edition_2015 = "[package]\nname = \"factory_receiver\"\nversion = \"0.0.0\"\nedition = \"2015\"\n\n[workspace]\n";
+    // The controls: the same layouts with nothing in the way.
+    for (declared, built, files) in [
+        (
+            "src/clock.rs",
+            "h::built",
+            vec![
+                ("src/lib.rs", "pub mod clock;\npub mod h;\n"),
+                ("src/h.rs", &*direct),
+            ],
+        ),
+        (
+            "src/h/clock.rs",
+            "h::built",
+            vec![
+                ("Cargo.toml", edition_2015),
+                ("src/lib.rs", "pub mod h;\n"),
+                ("src/h.rs", &child),
+            ],
+        ),
+        (
+            "src/clock.rs",
+            "facade::h::built",
+            vec![
+                (
+                    "src/lib.rs",
+                    "pub mod clock;\npub mod h;\npub mod facade {\n    pub use crate::h;\n}\n",
+                ),
+                ("src/h.rs", &direct),
+            ],
+        ),
+    ] {
+        assert_eq!(
+            class(declared, built, &files)?,
+            ExposureClass::Exposed,
+            "{files:?}"
+        );
+    }
+    let mut credited = Vec::new();
+    for (case, declared, built, files) in [
+        (
+            "the root and an inline module both mount the name",
+            "src/clock.rs",
+            "h::built",
+            vec![
+                (
+                    "src/lib.rs",
+                    "pub mod clock;\npub mod compat {\n    pub mod clock;\n}\npub mod h;\n",
+                ),
+                ("src/compat/clock.rs", STD),
+                ("src/h.rs", &*nested),
+            ],
+        ),
+        (
+            "a function body mounts the file",
+            "src/clock.rs",
+            "h::built",
+            vec![
+                (
+                    "src/lib.rs",
+                    "pub use std::time as clock;\npub fn f() {\n    #[path = \"clock.rs\"]\n    mod clock;\n}\npub mod h;\n",
+                ),
+                ("src/h.rs", &direct),
+            ],
+        ),
+        (
+            "a 2015 path starts at the root, whose import has the name",
+            "src/h/clock.rs",
+            "h::built",
+            vec![
+                ("Cargo.toml", edition_2015),
+                ("src/lib.rs", "pub use std::time as clock;\npub mod h;\n"),
+                ("src/h.rs", &child),
+            ],
+        ),
+        (
+            "the module hands on a constant of the name",
+            "src/clock.rs",
+            "h::built",
+            vec![
+                ("src/lib.rs", "pub mod clock;\npub mod a;\npub mod h;\n"),
+                (
+                    "src/a.rs",
+                    "use crate::clock::*;\npub const Duration: u64 = 0;\n",
+                ),
+                ("src/h.rs", &value),
+            ],
+        ),
+        (
+            "a `cfg` picks the module by an alias",
+            "src/clock.rs",
+            "facade::h::built",
+            vec![
+                (
+                    "src/lib.rs",
+                    "pub mod clock;\npub mod h;\npub mod rival;\npub mod facade {\n    #[cfg(any())]\n    pub use crate::h;\n    #[cfg(all())]\n    pub use crate::rival as h;\n}\n",
+                ),
+                ("src/h.rs", &direct),
+                (
+                    "src/rival.rs",
+                    "pub fn other() -> std::time::Duration {\n    std::time::Duration::from_secs(0)\n}\npub use self::other as built;\n",
+                ),
+            ],
+        ),
+        (
+            "a `cfg` picks the module by a glob",
+            "src/clock.rs",
+            "facade::h::built",
+            vec![
+                (
+                    "src/lib.rs",
+                    "pub mod clock;\npub mod h;\npub mod rival {\n    pub mod h {\n        pub fn other() -> std::time::Duration {\n            std::time::Duration::from_secs(0)\n        }\n        pub use self::other as built;\n    }\n}\npub mod facade {\n    #[cfg(any())]\n    pub use crate::h;\n    #[cfg(all())]\n    pub use crate::rival::*;\n}\n",
+                ),
+                ("src/h.rs", &direct),
+            ],
+        ),
+    ] {
+        if class(declared, built, &files)? == ExposureClass::Exposed {
+            credited.push(case);
+        }
+    }
+    // An import in the test's body takes the helper's name.
+    let with_constructor = |text: &str| {
+        as_duration(text).replace(
+            "impl Duration {\n",
+            "impl Duration {\n    pub fn new() -> Duration {\n        version_of(\"\")\n    }\n",
+        )
+    };
+    let util = helper("use factory_receiver::Duration;");
+    for import in [
+        "",
+        "use rival::other as r#built;",
+        "use{rival::other as built};",
+    ] {
+        let test = format!(
+            "mod util;\nuse util::built;\n\nmod rival {{\n    pub fn other() -> std::time::Duration {{\n        std::time::Duration::from_secs(0)\n    }}\n}}\n\n#[test]\nfn reads_the_answer() {{\n    let _ = factory_receiver::Duration::new().is_zero();\n    {import}\n    assert_eq!(built().is_zero(), true);\n}}\n"
+        );
+        let repo = TempRepo::create_named(
+            "src/lib.rs",
+            &with_constructor,
+            "",
+            &[("tests/util/mod.rs", &util), ("tests/answer.rs", &test)],
+        )?;
+        let exposed = repo.class()? == ExposureClass::Exposed;
+        if import.is_empty() {
+            assert!(exposed, "the control: no import in the body");
+        } else if exposed {
+            credited.push(import);
+        }
+    }
+    // Another crate of the workspace reads its own root's module, not the
+    // library of that name.
+    for root in [
+        "mod factory_receiver {\n    pub use std::time::Duration;\n}\npub mod h;\n",
+        "pub use std::time as factory_receiver;\npub mod h;\n",
+    ] {
+        let repo = TempRepo::create_named(
+            "src/lib.rs",
+            &as_duration,
+            "",
+            &[
+                (
+                    "Cargo.toml",
+                    "[package]\nname = \"factory_receiver\"\nversion = \"0.0.0\"\nedition = \"2015\"\n\n[workspace]\nmembers = [\"b\"]\n",
+                ),
+                (
+                    "b/Cargo.toml",
+                    "[package]\nname = \"b\"\nversion = \"0.0.0\"\nedition = \"2015\"\n\n[dependencies]\nfactory_receiver = { path = \"..\" }\n",
+                ),
+                ("b/src/lib.rs", root),
+                ("b/src/h.rs", &helper("use factory_receiver::Duration;")),
+                (
+                    "b/tests/answer.rs",
+                    "extern crate b;\nextern crate factory_receiver;\nuse b::h::built;\n\n#[test]\nfn reads_the_answer() {\n    let _ = factory_receiver::version_of(\"\").is_zero();\n    assert_eq!(built().is_zero(), true);\n}\n",
+                ),
+            ],
+        )?;
+        if repo.class()? == ExposureClass::Exposed {
+            credited.push(root);
+        }
+    }
+    assert_eq!(credited, Vec::<&str>::new());
     Ok(())
 }
