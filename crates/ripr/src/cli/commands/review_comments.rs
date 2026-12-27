@@ -917,14 +917,31 @@ fn review_comments_with_admission(
     // Admit before either owner attribution or canonical inventory builds
     // an index. Changed paths can include generated/excluded files the
     // canonical corpus skips, so count their union without dropping owners.
+    let judged_diff_path = |path: &std::path::Path| {
+        !crate::app::review_config_scope::path_excluded_from_review_judgment(
+            path,
+            &judgment_excluded,
+        )
+    };
     let python_changed = parsed
         .changed_files
         .iter()
         .map(|file| &file.path)
-        .chain(&parsed.deleted_paths)
-        .chain(&parsed.pure_rename_paths)
-        .chain(&parsed.copy_destination_paths)
-        .chain(&parsed.binary_paths)
+        .filter(|path| judged_diff_path(path))
+        .chain(parsed.deleted_paths.iter().filter(|path| judged_diff_path(path)))
+        .chain(
+            parsed
+                .pure_rename_paths
+                .iter()
+                .filter(|path| judged_diff_path(path)),
+        )
+        .chain(
+            parsed
+                .copy_destination_paths
+                .iter()
+                .filter(|path| judged_diff_path(path)),
+        )
+        .chain(parsed.binary_paths.iter().filter(|path| judged_diff_path(path)))
         .any(|path| analysis::language::route(path) == Some(LanguageId::Python));
     let artifact_roots = analysis::ripr_artifact_roots(
         &input.root,

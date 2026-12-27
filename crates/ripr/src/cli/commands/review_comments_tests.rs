@@ -3867,12 +3867,11 @@ fn an_ordinary_changed_file_is_still_judged_when_sibling_is_linguist_generated()
         "Cargo.toml",
         "[package]\nname = \"linguist_review_control\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
     )?;
+    write("src/extra.rs", "pub fn bump(n: u32) -> u32 { n + 1 }\n")?;
     write(
         "src/lib.rs",
-        "pub fn is_large(n: u32) -> bool {\n    n > 10\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn large() {\n        assert!(is_large(50));\n    }\n}\n",
+        "pub mod extra;\n\npub fn is_large(n: u32) -> bool {\n    n > 10\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn large() {\n        assert!(is_large(50));\n    }\n}\n",
     )?;
-    write("src/extra.rs", "pub fn bump(n: u32) -> u32 { n + 1 }\n")?;
-    write("src/lib.rs", "pub mod extra;\n")?;
     write(".gitattributes", "src/extra.rs linguist-generated\n")?;
     fixture_git_ok(&root, &["add", "."])?;
     fixture_git_ok(&root, &["commit", "-q", "-m", "base"])?;
