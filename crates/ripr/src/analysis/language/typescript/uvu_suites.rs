@@ -11,7 +11,8 @@
 
 use super::*;
 use oxc_ast::ast::{Argument, CallExpression, ImportDeclarationSpecifier, VariableDeclarationKind};
-use oxc_ast_visit::Visit;
+use oxc_ast_visit::{Visit, walk};
+use std::collections::HashSet;
 
 /// A collector and whether it holds registrations no `run()` has taken yet.
 struct Collector {
@@ -48,7 +49,8 @@ pub(super) fn run_suites(statements: &[Statement<'_>]) -> Option<Vec<String>> {
                             pending: false,
                         }),
                         Some("suite") => factories.push(local),
-                        _ => return None,
+                        // Other named imports (`exec`, …) are unrelated to admission.
+                        _ => {}
                     }
                 }
             }
@@ -66,6 +68,12 @@ pub(super) fn run_suites(statements: &[Statement<'_>]) -> Option<Vec<String>> {
                     let BindingPattern::BindingIdentifier(name) = &declarator.id else {
                         return None;
                     };
+                    let bound = name.name.as_str();
+                    if factories.iter().any(|factory| factory == bound)
+                        || collectors.iter().any(|collector| collector.name == bound)
+                    {
+                        return None;
+                    }
                     let init = declarator.init.as_ref()?;
                     if is_suite(init, &factories) {
                         collectors.push(Collector {
@@ -182,12 +190,133 @@ fn runs_no_code(init: &Expression<'_>) -> bool {
     }
 }
 
-/// Every name a function refers to.
+/// Every name a function refers to outside its own bindings.
 #[derive(Default)]
 struct NamesUsed(Vec<String>);
+
+#[derive(Default)]
+struct ScopedNames {
+    scopes: Vec<HashSet<String>>,
+    names: Vec<String>,
+}
+
+impl ScopedNames {
+    fn push(&mut self) {
+        self.scopes.push(HashSet::new());
+    }
+
+    fn pop(&mut self) {
+        self.scopes.pop();
+    }
+
+    fn bind(&mut self, name: &str) {
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.insert(name.to_string());
+        }
+    }
+
+    fn reference(&mut self, name: &str) {
+        if !self.scopes.iter().any(|scope| scope.contains(name)) {
+            self.names.push(name.to_string());
+        }
+    }
+
+    fn into_outer(self) -> NamesUsed {
+        NamesUsed(self.names)
+    }
+}
+
+fn bind_binding_pattern(scopes: &mut ScopedNames, pattern: &BindingPattern<'_>) {
+    match pattern {
+        BindingPattern::BindingIdentifier(ident) => scopes.bind(ident.name.as_str()),
+        BindingPattern::ArrayPattern(array) => {
+            for binding in (&array.elements).into_iter().flatten() {
+                bind_binding_pattern(scopes, binding);
+            }
+        }
+        BindingPattern::ObjectPattern(object) => {
+            for property in &object.properties {
+                bind_binding_pattern(scopes, &property.value);
+            }
+            if let Some(rest) = &object.rest
+                && let BindingPattern::BindingIdentifier(ident) = &rest.argument
+            {
+                scopes.bind(ident.name.as_str());
+            }
+        }
+        BindingPattern::AssignmentPattern(assignment) => {
+            bind_binding_pattern(scopes, &assignment.left);
+        }
+    }
+}
+
+fn bind_formal_parameters(scopes: &mut ScopedNames, params: &oxc_ast::ast::FormalParameters<'_>) {
+    if let Some(rest) = &params.rest {
+        bind_binding_pattern(scopes, &rest.rest.argument);
+    }
+    for param in &params.items {
+        bind_binding_pattern(scopes, &param.pattern);
+    }
+}
+
+impl<'a> Visit<'a> for ScopedNames {
+    fn visit_binding_identifier(&mut self, ident: &oxc_ast::ast::BindingIdentifier<'a>) {
+        self.bind(ident.name.as_str());
+    }
+
+    fn visit_identifier_reference(&mut self, name: &oxc_ast::ast::IdentifierReference<'a>) {
+        self.reference(name.name.as_str());
+    }
+
+    fn visit_block_statement(&mut self, block: &oxc_ast::ast::BlockStatement<'a>) {
+        self.push();
+        walk::walk_block_statement(self, block);
+        self.pop();
+    }
+
+    fn visit_function(
+        &mut self,
+        function: &oxc_ast::ast::Function<'_>,
+        flags: oxc_syntax::scope::ScopeFlags,
+    ) {
+        self.push();
+        bind_formal_parameters(self, &function.params);
+        walk::walk_function(self, function, flags);
+        self.pop();
+    }
+
+    fn visit_arrow_function_expression(
+        &mut self,
+        arrow: &oxc_ast::ast::ArrowFunctionExpression<'a>,
+    ) {
+        self.push();
+        bind_formal_parameters(self, &arrow.params);
+        walk::walk_arrow_function_expression(self, arrow);
+        self.pop();
+    }
+}
+
+impl NamesUsed {
+    fn visit_argument(&mut self, callback: &Argument<'_>) {
+        let mut scopes = ScopedNames::default();
+        match callback {
+            Argument::ArrowFunctionExpression(arrow) => {
+                scopes.visit_arrow_function_expression(arrow);
+            }
+            Argument::FunctionExpression(function) => {
+                scopes.visit_function(function, oxc_syntax::scope::ScopeFlags::Function);
+            }
+            _ => return,
+        }
+        *self = scopes.into_outer();
+    }
+}
 
 impl<'a> Visit<'a> for NamesUsed {
     fn visit_identifier_reference(&mut self, name: &oxc_ast::ast::IdentifierReference<'a>) {
         self.0.push(name.name.to_string());
     }
 }
+
+#[cfg(test)]
+mod tests;

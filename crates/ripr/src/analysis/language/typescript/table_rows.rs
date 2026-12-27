@@ -18,7 +18,8 @@
 //! or shorthand, an assignment, a statement of its own), a parameter
 //! re-declared or shadowed in the body, a nested `function`, template
 //! substitutions, regular-expression literals, a non-ASCII parameter or
-//! body, and a substituted body that does not re-parse.
+//! body, a substituted body that does not re-parse, or a branch, guard,
+//! ternary, or early exit on a row parameter (#22013, #9533).
 
 use super::*;
 
@@ -390,7 +391,13 @@ pub(crate) fn table_row_assertions(
     if !row_text_is_inert(call_text) {
         return None;
     }
-    let Some(rows) = literal_table_rows(each_call, source) else {
+    let rows = literal_table_rows(each_call, source).or_else(|| {
+        let [Argument::ArrayExpression(table)] = each_call.arguments.as_slice() else {
+            return None;
+        };
+        literal_scalar_rows(table, source)
+    });
+    let Some(rows) = rows else {
         // RIPR-SPEC-0250 rule 4: a positional array cell is normally
         // unresolved. Admit it only for a confirmed Vitest string comparison.
         if bindings.vitest_string_equality()
@@ -587,7 +594,9 @@ fn substituted_case_assertions(
     bindings: &TypeScriptAssertionBindings,
     returns_to_runner: bool,
 ) -> Option<Vec<TypeScriptAssertion>> {
-    if has_unicode_space(body) {
+    if has_unicode_space(body)
+        || super::table_loop_rows::callback_body_has_disallowed_control_flow(body)
+    {
         return None;
     }
     if params
@@ -1315,7 +1324,12 @@ pub(crate) fn each_row_bodies(registration: &str) -> Option<Vec<String>> {
             return None;
         }
         let source = SourceText::new(registration);
-        let rows = literal_table_rows(each_call, &source)?;
+        let rows = literal_table_rows(each_call, &source).or_else(|| {
+            let [Argument::ArrayExpression(table)] = each_call.arguments.as_slice() else {
+                return None;
+            };
+            literal_scalar_rows(table, &source)
+        })?;
         let (params, _, body_span) = plain_callback_parameters(callback)?;
         if rows.iter().any(|row| row.len() != params.len())
             || callback_writes_row(callback, |name| params.iter().any(|p| p == name))
@@ -1324,6 +1338,7 @@ pub(crate) fn each_row_bodies(registration: &str) -> Option<Vec<String>> {
         }
         let body = registration.get(body_span)?;
         if has_unicode_space(body)
+            || super::table_loop_rows::callback_body_has_disallowed_control_flow(body)
             || params
                 .iter()
                 .any(|param| local_identifier_declared_in_test_body(body, param))

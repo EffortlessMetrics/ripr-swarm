@@ -24,7 +24,10 @@ use super::*;
 /// Whether a loop body block holds control flow the row substitution cannot
 /// linearize. Parsed blocks are judged on their syntax tree (#12572); text
 /// that does not parse keeps the raw-word backstop.
-fn loop_block_has_disallowed_control_flow(body: &str) -> bool {
+/// Whether a callback or loop body holds control flow row substitution cannot
+/// linearize (`if`, `?:`, `&&`/`||`, early exit, inner loops). Shared with
+/// inline `test.each` / `it.each` row reading (#22013, #9533).
+pub(crate) fn callback_body_has_disallowed_control_flow(body: &str) -> bool {
     match loop_block_disallowed_on_parse(body) {
         Some(found) => found,
         None => loop_block_disallowed_raw_fallback(body),
@@ -319,7 +322,7 @@ pub(crate) fn table_loop_assertions(
     let body = text.get(block.span.start as usize..block.span.end as usize)?;
     if !body.is_ascii()
         || !super::table_rows::block_text_is_inert(body)
-        || loop_block_has_disallowed_control_flow(body)
+        || callback_body_has_disallowed_control_flow(body)
         || params
             .iter()
             .any(|param| local_identifier_declared_in_test_body(body, param))
