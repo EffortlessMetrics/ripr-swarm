@@ -42,7 +42,7 @@ use super::table_reads::{
     unsafe_table_uses_lexed,
 };
 use super::{PythonAssertion, PythonOwner, PythonTest, expr_full_name};
-use crate::analysis::committed_source::read_dir_at;
+use crate::analysis::committed_source::{read_bytes_at, read_dir_at};
 use crate::analysis::disk_spelling::{is_dir_exactly, is_file_exactly};
 use crate::domain::{FlowSinkFact, FlowSinkKind, OwnerKind};
 use rayon::prelude::*;
@@ -1110,10 +1110,10 @@ pub(super) fn unchecked_bytecode<'a>(root: &Path, files: impl Iterator<Item = &'
 fn pyc_unchecked(pyc: &Path) -> bool {
     use std::io::Read;
     let mut header = [0_u8; 8];
-    let Ok(mut opened) = std::fs::File::open(pyc) else {
+    let Ok(opened) = read_bytes_at(pyc) else {
         return true;
     };
-    if opened.read_exact(&mut header).is_err() {
+    if opened.as_slice().read_exact(&mut header).is_err() {
         return true;
     }
     let flags = u32::from_le_bytes([header[4], header[5], header[6], header[7]]);

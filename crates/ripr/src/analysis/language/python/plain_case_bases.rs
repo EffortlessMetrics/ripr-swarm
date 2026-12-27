@@ -48,6 +48,7 @@ use super::related_tests::PythonHiddenCode;
 use super::source_facts::parse_module_result;
 use super::test_activation::binding_count;
 use super::{PythonFramework, PythonTest};
+use crate::analysis::committed_source::read_text_at;
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -321,13 +322,11 @@ fn collection_option_above(file: &Path, sources: &HashMap<PathBuf, String>, root
             };
             let found = match sources.get(&relative) {
                 Some(text) => mentions(text),
-                None => {
-                    match crate::analysis::committed_source::read_text_at(&root.join(&relative)) {
-                        Ok(text) => mentions(&text),
-                        // A file that exists but cannot be read may set the option.
-                        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
-                    }
-                }
+                None => match read_text_at(&root.join(&relative)) {
+                    Ok(text) => mentions(&text),
+                    // A file that exists but cannot be read may set the option.
+                    Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+                },
             };
             if found {
                 return true;

@@ -1311,9 +1311,10 @@ fn a_joined_path_reads_the_analysed_commit() -> Result<(), String> {
         assert!(!directory_absent_at_head(&root.join("kept")));
         assert!(!exists_at(&root.join("draft")));
         assert!(exists_at(&root.join("kept")));
-        let read = |path| crate::bounded_input::read_metadata_toml(root.join(path)).ok();
-        assert_eq!(read("Cargo.toml").as_deref(), Some("committed"));
-        assert_eq!(read("pytest.ini"), None);
+        let read =
+            |path| crate::bounded_input::read_metadata_toml(root.join(path)).map_err(|e| e.kind());
+        assert_eq!(read("Cargo.toml").as_deref(), Ok("committed"));
+        assert_eq!(read("pytest.ini"), Err(std::io::ErrorKind::NotFound));
         assert_eq!(names_at(&root.join("kept"))?, ["a.py", "n.so"]);
         Ok::<_, String>(())
     })?;

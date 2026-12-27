@@ -53,6 +53,7 @@ use super::collection_item_keywords::{Carriers, may_add_keyword, project_module}
 use super::source_facts::parse_module_result;
 use super::test_activation::{DeclarationSite, collection_control};
 use super::{PythonFramework, PythonTest};
+use crate::analysis::committed_source::{committed_text_at, is_file_at};
 use crate::analysis::path_glob::{path_glob_matches, segment_glob_matches};
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 use rustpython_parser::{Mode, Tok, lexer::lex};
@@ -548,7 +549,6 @@ enum Source {
 
 fn read_source(root: &Path, relative: &Path) -> Source {
     let full = root.join(relative);
-    use crate::analysis::committed_source::committed_text_at;
     if let Some(committed) = committed_text_at(&full, MAX_CONFIG_BYTES) {
         return match committed {
             Ok(text) => Source::Text(text),
@@ -994,9 +994,9 @@ fn select_directory_inifile(root: &Path, dir: &Path) -> ConfigCandidate {
 /// library identity unresolved.
 pub(super) fn library_import_roots(root: &Path, test_dir: &Path) -> Option<Vec<PathBuf>> {
     let mut roots = vec![root.to_owned(), root.join("src")];
-    let module_dir = test_dir.ancestors().find(|dir| {
-        !crate::analysis::committed_source::is_file_at(&root.join(dir).join("__init__.py"))
-    });
+    let module_dir = test_dir
+        .ancestors()
+        .find(|dir| !is_file_at(&root.join(dir).join("__init__.py")));
     if let Some(dir) = module_dir {
         roots.push(root.join(dir));
     }

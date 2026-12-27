@@ -63,12 +63,15 @@ pub(super) fn unseen_member_mounts(index: &RustIndex) -> Option<BTreeSet<PathBuf
     let root_canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let mut mounted = BTreeSet::new();
     for member_dir in &index.workspace_member_dirs {
-        let member_canon = canonicalize_at(member_dir).unwrap_or_else(|_| member_dir.to_path_buf());
+        let placed = canonicalize_at(member_dir);
+        let member_canon = placed.as_deref().unwrap_or(member_dir);
         let Some(relative) = member_canon
             .strip_prefix(&root_canon)
             .or_else(|_| member_canon.strip_prefix(root))
             .ok()
         else {
+            // Outside the workspace, unless its place is not known at all.
+            placed.ok()?;
             continue;
         };
         let indexed = index.files().iter().any(|(path, _)| {
@@ -79,7 +82,7 @@ pub(super) fn unseen_member_mounts(index: &RustIndex) -> Option<BTreeSet<PathBuf
         if indexed {
             continue;
         }
-        for file in member_mounts(&member_canon)? {
+        for file in member_mounts(member_canon)? {
             // A mount outside the repository is no indexed file.
             if let Ok(relative) = file.strip_prefix(&root_canon) {
                 mounted.insert(relative.to_path_buf());
@@ -200,7 +203,12 @@ fn manifest_targets(member_dir: &Path) -> Option<Vec<PathBuf>> {
         // Cargo joins the declared path verbatim, whitespace included.
         match canonicalize_at(&member_dir.join(&path)) {
             Ok(target) if target.starts_with(member_dir) => targets.push(target),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            // The overlay restores no lost file of another kind, and a lost
+            // directory can hide where a path with `..` leads.
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && path.ends_with(".rs")
+                    && !path.contains("..") => {}
             _ => return None,
         }
     }

@@ -18,6 +18,7 @@
 //! inferred from a function named `arbitrary`.
 
 use super::{FunctionContainer, FunctionFact, FunctionSourceRole, RustIndex};
+use crate::analysis::committed_source;
 use ra_ap_syntax::ast::{HasAttrs, HasModuleItem, HasName, HasVisibility};
 use ra_ap_syntax::{AstNode, SyntaxNode, ast};
 use std::collections::{BTreeMap, BTreeSet};
@@ -668,8 +669,9 @@ fn plain_compiler_configuration(root: &std::path::Path) -> bool {
             directory.join(".cargo/config.toml"),
         ]);
     }
-    paths.iter().all(
-        |path| match crate::analysis::committed_source::read_text_at(path) {
+    paths
+        .iter()
+        .all(|path| match committed_source::read_text_at(path) {
             Ok(text) => toml::from_str::<toml::Value>(&text)
                 .ok()
                 .is_some_and(|config| {
@@ -697,6 +699,5 @@ fn plain_compiler_configuration(root: &std::path::Path) -> bool {
                         })
                 }),
             Err(error) => error.kind() == std::io::ErrorKind::NotFound,
-        },
-    )
+        })
 }

@@ -611,9 +611,11 @@ fn a_lost_member_still_answers_for_the_commit() -> Result<(), String> {
     };
     let suite = "#[test]\nfn weighs() {\n    let _ = vec![0u8];\n    assert_eq!(crate::weight(4), 16);\n}\n";
     let target = "\n[[bin]]\nname = \"tool\"\npath = \"src/main.rs\"\n";
+    let above = target.replace("src/main", "../rayon/src/lib");
     for (class, more, main) in [
         ("static_unknown", "", INCLUDE),
         ("exposed", target, "fn main() {}\n"),
+        ("static_unknown", &above, "fn main() {}\n"),
     ] {
         let repo = TempRepo::create(
             &[
