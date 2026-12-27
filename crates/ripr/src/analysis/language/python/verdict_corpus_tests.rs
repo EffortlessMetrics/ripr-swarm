@@ -3923,6 +3923,36 @@ fn a_constructor_check_before_its_store_reads_the_call_argument() -> Result<(), 
             "retries",
             store,
         ),
+        // A stored value an `except` clause names.
+        (
+            "        self.kind = ValueError\n        try:\n            pass\n        except self.kind:\n            pass\n",
+            "retries",
+            store,
+        ),
+        // Another operand may decide the check for the call on the boundary.
+        ("", "retries is not None and retries", store),
+        ("", "retries == 9 or retries", store),
+        (
+            "        if retries == 9 and retries > 8:\n            pass\n",
+            "retries",
+            store,
+        ),
+        // A check the call on the boundary may not get to.
+        (
+            "        if self is None:\n            if retries < 9:\n                pass\n",
+            "retries",
+            store,
+        ),
+        (
+            "        if self is None:\n            return\n",
+            "retries",
+            store,
+        ),
+        (
+            "        def reset():\n            self.retries = 7\n",
+            "retries",
+            store,
+        ),
         // A call, a subscript or `in` in the check itself.
         ("", "int(retries)", store),
         ("", "[retries][0]", store),

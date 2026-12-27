@@ -60,7 +60,7 @@ pub(super) use receiver_fields::bind_receiver_fields;
 pub(super) fn constructor_call_rows(
     owner: &PythonOwner,
     owner_source: &str,
-    condition: &str,
+    changed: (&str, Option<&str>),
     constants: &[PythonModuleConstant],
     strong_candidates: &[&PythonRelatedCandidate<'_>],
 ) -> Option<Vec<CallRow>> {
@@ -74,7 +74,7 @@ pub(super) fn constructor_call_rows(
     let lines: Vec<&str> = owner_source.lines().collect();
     let (parameters, aliases) = match owner.name.as_str() {
         "__init__" => init_inputs(owner, owner_source, class)
-            .or_else(|| plain_check_inputs(owner, owner_source, class, condition))?,
+            .or_else(|| plain_check_inputs(owner, owner_source, class, changed))?,
         "__post_init__" => dataclass_inputs(owner, owner_source, &lines, class)?,
         _ => return None,
     };
@@ -191,14 +191,17 @@ fn init_inputs(owner: &PythonOwner, owner_source: &str, class: &str) -> Option<C
 /// in the body reads (#21868): `self.lock = Lock()` beside a check of a
 /// parameter, or the store of the checked parameter itself after the check.
 /// None when the body reads any `self` attribute that is not a plain copy of a
-/// parameter, or when `condition` holds a call, a subscript, `in` or a local
-/// the body computes. A name from outside the method (`LIMIT`, `Cache.LIMIT`)
+/// parameter, when a check in the body joins operands with `and` or `or` or
+/// stands inside another block, when the body returns or defines a function, or
+/// when `condition` holds a call, a subscript, `in` or a local the body
+/// computes. `condition` and `old_line` are the changed line's two versions. A
+/// name from outside the method (`LIMIT`, `Cache.LIMIT`)
 /// is left to the rows, as in a plain function.
 fn plain_check_inputs(
     owner: &PythonOwner,
     owner_source: &str,
     class: &str,
-    condition: &str,
+    (condition, old_line): (&str, Option<&str>),
 ) -> Option<ConstructorInputs> {
     let parameters: Vec<PythonParameter> = owner.parameters.iter().skip(1).cloned().collect();
     let (body, stored) = method_stores(owner, owner_source, class)?;
@@ -248,7 +251,57 @@ fn plain_check_inputs(
     // of one anywhere in the body refuses, not only one in `condition`. The
     // visitor skips a lambda's defaults, so a lambda with one refuses too.
     let mut reads_other_store = false;
+    // `strict and ttl < 0` takes the same branch before and after the edit
+    // for a call that leaves `strict` false, and the rule that withholds that
+    // (`operand_activation.rs`) reads no constructor calls.
+    let joined = |test: &Expr| {
+        let mut joined = false;
+        walk_expr(test, &mut |expression| {
+            joined |= matches!(expression, Expr::BoolOp(_));
+        });
+        joined
+    };
+    // A check inside another `if`, an `elif`, a loop or an `except` may not
+    // run for the call on the boundary.
+    let compares = |test: &Expr| {
+        let mut compares = false;
+        walk_expr(test, &mut |expression| {
+            compares |= matches!(expression, Expr::Compare(_));
+        });
+        compares
+    };
+    let at_top_level = |statement: &Stmt| body.iter().any(|other| std::ptr::eq(other, statement));
+    let mut call_may_miss_check = [Some(condition), old_line]
+        .into_iter()
+        .flatten()
+        .any(|line| mentions_identifier(line, "and") || mentions_identifier(line, "or"));
+    visit_statements(&body, &mut |statement| {
+        call_may_miss_check |= match statement {
+            Stmt::If(ast::StmtIf { test, .. }) | Stmt::While(ast::StmtWhile { test, .. }) => {
+                joined(test) || (compares(test) && !at_top_level(statement))
+            }
+            Stmt::Assert(statement) => joined(&statement.test),
+            // A `return` may take the call away first, and a nested function
+            // may store a field `method_stores` does not see.
+            Stmt::Return(_) | Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) => true,
+            _ => false,
+        };
+        // The expression visitor skips what an `except` clause names.
+        let handlers = match statement {
+            Stmt::Try(statement) => &statement.handlers,
+            Stmt::TryStar(statement) => &statement.handlers,
+            _ => return,
+        };
+        for ast::ExceptHandler::ExceptHandler(handler) in handlers {
+            if let Some(kind) = handler.type_.as_deref() {
+                walk_expr(kind, &mut |expression| {
+                    reads_other_store |= self_attribute(expression).is_some();
+                });
+            }
+        }
+    });
     visit_exprs_in_statements(&body, &mut |expression| {
+        call_may_miss_check |= matches!(expression, Expr::IfExp(choice) if joined(&choice.test));
         reads_other_store |= matches!(expression, Expr::Lambda(lambda)
             if lambda.args.defaults().next().is_some()
                 || lambda.args.kwonlyargs.iter().any(|arg| arg.default.is_some()));
@@ -265,7 +318,7 @@ fn plain_check_inputs(
         || stored
             .iter()
             .any(|target| !target.starts_with("self.") && mentions_identifier(condition, target));
-    if reads_other_store || compares_computed {
+    if reads_other_store || call_may_miss_check || compares_computed {
         return None;
     }
     Some((parameters, aliases))
