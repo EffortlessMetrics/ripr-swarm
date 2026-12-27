@@ -344,6 +344,20 @@ test holds such a check, the finding reads `static_unknown`, not
 `weakly_exposed`. Its missing line names the test, its line, and the matcher or
 query, and its next step asks for a check by hand, not for a new assertion.
 
+The check counts only when it may see the changed function: the observed
+expression or the matcher's argument reads its call, a local bound from it, or
+a value the test handed to it. A page query counts when the test rendered the
+component before it; a mock counts when the test passed it in or the component
+names it. A check of another function, of a literal, or of a project's own
+object with a `getByText` method keeps the finding as it is, and so does a
+check that runs before the function is first used. A name that neither the
+test file nor an import binds counts, since ripr cannot tell what it holds.
+
+A query for a literal text or accessible name that the changed line of a
+component spells, before or after the edit (`getByText("9+")` when `"9+"`
+becomes `"10+"`), is not an unread check: it can be compared with the edit, so
+the finding keeps its reading.
+
 The gap stands when no related call passes the boundary input of a changed
 comparison, or when no test input enters the changed branch: those readings do
 not depend on the matcher. This rule never adds credit.

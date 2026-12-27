@@ -6,4 +6,9 @@ tests = [
   "crates/ripr/tests/typescript_unread_check.rs::a_callback_the_component_calls_is_an_unread_check",
   "crates/ripr/tests/typescript_unread_check.rs::a_check_that_ripr_reads_keeps_its_verdict",
   "crates/ripr/tests/typescript_unread_check.rs::a_missed_boundary_stays_a_gap",
+  "crates/ripr/tests/typescript_unread_check.rs::an_unread_check_of_something_else_keeps_the_gap",
+  "crates/ripr/tests/typescript_unread_check.rs::an_unread_check_needs_the_component_on_the_page",
+  "crates/ripr/tests/typescript_unread_check.rs::a_missed_boundary_stays_a_gap_when_the_function_returns_text",
+  "crates/ripr/tests/typescript_unread_check.rs::a_query_for_the_changed_text_is_not_an_unread_check",
+  "crates/ripr/tests/typescript_unread_check.rs::a_page_without_the_changed_helper_is_no_check_of_it",
 ]
