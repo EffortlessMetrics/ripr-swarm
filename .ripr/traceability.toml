@@ -90,6 +90,8 @@ tests = [
   "crates/ripr/tests/slice_direct_calls.rs::nonempty_literals_keep_the_missing_empty_discriminator",
   "crates/ripr/tests/slice_direct_calls.rs::hidden_or_conditional_arguments_cannot_supply_a_length",
   "crates/ripr/tests/slice_direct_calls.rs::a_lone_empty_literal_call_credits_and_a_second_slice_does_not_pair",
+  "crates/ripr/tests/slice_direct_calls.rs::empty_vec_spellings_are_the_empty_boundary_input",
+  "crates/ripr/tests/slice_direct_calls.rs::a_rebound_or_built_vector_is_not_read_as_empty",
   "crates/ripr/tests/unindexed_guidance.rs::unindexed_doc_assertion_prompts_inspection_without_credit_or_gap_claim",
   "crates/ripr/tests/unindexed_guidance.rs::owner_named_test_that_never_calls_the_owner_prompts_inspection",
   "crates/ripr/tests/unindexed_guidance.rs::weak_direct_owner_assertion_keeps_exact_value_advice",
@@ -14997,6 +14999,13 @@ tests = [
   "crates/ripr/src/edit_cage/tests.rs::python_cache_exemption_skip_gate_observes_a_force_added_cache_file",
   "crates/ripr/src/edit_cage/tests.rs::python_cache_exemption_test_run_caches_are_not_an_attempt_edit",
   "crates/ripr/src/edit_cage/tests.rs::python_cache_exemption_stub_selected_target_also_expects_test_run_caches",
+  "crates/ripr/src/edit_cage/tests.rs::python_env_exemption_covers_reused_tox_run_output",
+  "crates/ripr/src/edit_cage/tests.rs::python_env_exemption_keeps_everything_off_the_allowlist_observed",
+  "crates/ripr/src/edit_cage/tests.rs::python_env_exemption_keeps_non_ignored_files_observed",
+  "crates/ripr/src/edit_cage/tests.rs::python_env_exemption_keeps_removed_legacy_executable_observed",
+  "crates/ripr/src/edit_cage/tests.rs::python_env_exemption_keeps_tracked_tox_file_observed",
+  "crates/ripr/src/edit_cage/tests.rs::python_env_exemption_never_covers_links_or_executables",
+  "crates/ripr/src/edit_cage/tests.rs::python_env_exemption_normalizes_legacy_baselines",
 ]
 fixtures = []
 code = [

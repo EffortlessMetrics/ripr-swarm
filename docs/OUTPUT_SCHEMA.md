@@ -13458,7 +13458,7 @@ Field contract:
 - `summary.evaluated` - candidate count considered after parsing inputs.
 - `summary.blocking` - count of candidate decisions that make the gate fail.
 - `summary.acknowledged` - count of candidate decisions made non-failing by an
-  acknowledgement label.
+  acknowledgement label or an `--acknowledgements` ledger row.
 - `summary.advisory` - count of visible non-blocking decisions.
 - `summary.suppressed` - count of suppressed or configured-hidden candidates
   preserved in the gate report.
@@ -13618,6 +13618,15 @@ list names exception ids that MUST be active. Each `[[exception]]` requires
 `removal_criteria`, and `YYYY-MM-DD` `created`, `review_after`, and `expires`
 dates; `issue` is optional metadata. Unknown keys, blank required fields,
 malformed dates, and duplicate ids are load errors.
+
+An exception never suppresses, acknowledges, or reclassifies a finding:
+`decisions[]`, `summary`, and `new_unsuppressed` do not depend on the ledger's
+entries. Its violations appear in the `exception_policy` section, add to gate
+`warnings` when non-blocking, and set the top-level `status` (and so the exit
+code) when blocking.
+`scope` is descriptive metadata: it must be non-blank and is copied to
+`active[].scope`, but it is not matched against any path, class, seam, or gap
+id.
 
 Enforcement, evaluated against today's UTC date; ripr owns these semantics
 while the consumer owns only the ledger content:
@@ -20134,9 +20143,9 @@ The JSON shape uses schema `0.2`:
     }
   ],
   "next": {
-    "inspect_packet": "mkdir -p /work/repo/target/ripr/workflow && ripr check --root /work/repo --mode draft --format agent-seam-packets-json > /work/repo/target/ripr/workflow/agent-seam-packets.json",
-    "before_snapshot_command": "mkdir -p /work/repo/target/ripr/workflow && ripr check --root /work/repo --mode draft --format repo-exposure-json > /work/repo/target/ripr/workflow/before.repo-exposure.json",
-    "after_snapshot_command": "mkdir -p /work/repo/target/ripr/workflow && ripr check --root /work/repo --mode draft --format repo-exposure-json > /work/repo/target/ripr/workflow/after.repo-exposure.json",
+    "inspect_packet": "ripr check --root /work/repo --mode draft --format agent-seam-packets-json > /work/repo/target/ripr/workflow/agent-seam-packets.json",
+    "before_snapshot_command": "ripr check --root /work/repo --mode draft --format repo-exposure-json > /work/repo/target/ripr/workflow/before.repo-exposure.json",
+    "after_snapshot_command": "ripr check --root /work/repo --mode draft --format repo-exposure-json > /work/repo/target/ripr/workflow/after.repo-exposure.json",
     "verify_after_edit": "ripr agent verify --root /work/repo --before target/ripr/workflow/before.repo-exposure.json --after target/ripr/workflow/after.repo-exposure.json --json"
   },
   "warnings": []
@@ -20182,11 +20191,15 @@ Field contract:
   result can be read (#14683).
 - `top_seams[].verification.suggested_test_command` — an optional focused test
   command. The shared snapshot and verify commands are under `next` and anchored
-  at the analyzed root, so they run from any directory; both snapshot commands
-  first create `target/ripr/workflow` under that root, because in a fresh
-  checkout the redirect alone fails (#4592, #7289), and `next.inspect_packet`
-  carries the same prefix so every printed command runs verbatim in document
-  order. `suggested_test_command` is a bare
+  at the analyzed root, so they run from any directory. `next.inspect_packet`
+  and both snapshot commands are each one plain `ripr check` command with a
+  single redirect (#20656, as in the seam packet `next` block): no `mkdir -p`
+  or `&&`, which cmd.exe and Windows PowerShell do not run. A shell redirect
+  creates no parent directories, so a brief that selects a seam creates
+  `target/ripr/workflow` under the analyzed root itself and each printed
+  command can be pasted first in a fresh checkout (#4592, #7289). If it cannot,
+  the brief still succeeds and `warnings` says to create the directory first.
+  `suggested_test_command` is a bare
   `cargo test <name>` and runs from the analyzed root.
 - When `top_seams` is empty, every `next` command is `null`: there is no
   packet to inspect and no focused test for the snapshot pair to measure, and
@@ -20302,7 +20315,9 @@ Configured-off or suppressed seams:
 ```
 
 The working-set brief must not write files, generate tests, change cache or LSP
-refresh behavior, or emit runtime mutation claims.
+refresh behavior, or emit runtime mutation claims. Creating the empty
+`target/ripr/workflow` directory for its `next` commands is its one directory
+step beside the analysis cache; it writes no artifact there (#20656).
 
 ## Pilot Summary
 
