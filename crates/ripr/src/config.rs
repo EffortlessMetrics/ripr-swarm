@@ -259,17 +259,26 @@ enabled = ["rust"]
 # Optional additive Rust generated-source globs. Built-in generated names and
 # directories remain excluded unless declared in handwritten_files. A pattern without `/` matches any filename;
 # patterns with `/` match the repository-relative path.
+# `handwritten_files` lists exact paths, which exempt naming conventions only;
+# patterns, headers and vendor markers win. Each entry must name an existing file,
+# so replace the placeholder path, then uncomment its line together with the
+# `[languages.rust]` header.
 #
 # [languages.rust]
 # generated_file_patterns = ["*.gen.rs", "src/generated/**/*.rs"]
-# handwritten_files = ["tests/generated_workflow.rs"]
-# Exact paths exempt naming conventions only; patterns, headers and vendor markers win.
+#
+# handwritten_files = ["path/to/your_handwritten_file.rs"]
 
 # Optional Python adapter settings (preview). Requires "python" in `enabled`.
+# `handwritten_files` lists hand-written files to analyze even though they sit in
+# an excluded directory such as `build/`. Each entry must name an existing file,
+# so replace the placeholder path, then uncomment its line together with the
+# `[languages.python]` header.
 #
 # [languages.python]
-# handwritten_files = ["src/pkg/generated_but_handwritten.py"]
 # excluded_file_patterns = ["build/**", "**/migrations/*.py"]
+#
+# handwritten_files = ["path/to/your_handwritten_module.py"]
 
 # Optional Bun stable-byte UB advisory profile. Leave this commented unless the
 # repository wants TypeScript-family preview evidence for Bun Rust/FFI seams.
