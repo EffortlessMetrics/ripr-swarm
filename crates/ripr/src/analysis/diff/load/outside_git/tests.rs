@@ -31,22 +31,30 @@ fn only_gits_no_repository_answer_counts() {
     }
 }
 
-fn temp_dir(label: &str) -> Result<std::path::PathBuf, String> {
-    let path = std::path::PathBuf::from(format!(
-        "/tmp/ripr-22108-{label}-{}-{}",
+struct Scratch(std::path::PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn temp_dir(label: &str) -> Result<Scratch, String> {
+    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let path = std::env::temp_dir().join(format!(
+        "ripr-22108-{label}-{}-{}",
         std::process::id(),
-        crate::testing::unique_temp_suffix()
+        SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
-    Ok(path)
+    Ok(Scratch(path))
 }
 
 /// A plain directory without `.git` is outside Git.
 #[test]
 fn a_plain_directory_is_outside_git() -> Result<(), String> {
     let dir = temp_dir("plain")?;
-    assert!(root_is_outside_git(&dir, None));
-    let _ = std::fs::remove_dir_all(dir);
+    assert!(root_is_outside_git(dir.0.as_path(), None));
     Ok(())
 }
 
@@ -54,13 +62,14 @@ fn a_plain_directory_is_outside_git() -> Result<(), String> {
 #[test]
 fn damaged_head_is_not_outside_git() -> Result<(), String> {
     use crate::testing::fixture_git::fixture_git_ok as run_git;
-    let repo = temp_dir("damaged-head")?;
-    run_git(&repo, &["init", "-q"])?;
-    run_git(&repo, &["symbolic-ref", "HEAD", "refs/heads/main"])?;
+    let dir = temp_dir("damaged-head")?;
+    let repo = dir.0.as_path();
+    run_git(repo, &["init", "-q"])?;
+    run_git(repo, &["symbolic-ref", "HEAD", "refs/heads/main"])?;
     std::fs::write(repo.join(".git/HEAD"), "garbage\n").map_err(|e| e.to_string())?;
-    assert!(!root_is_outside_git(&repo, None));
-    assert!(enclosing_git_marker_present(&repo));
-    let message = super::super::not_a_work_tree(&repo, None).ok_or("damaged HEAD must refuse")?;
+    assert!(!root_is_outside_git(repo, None));
+    assert!(enclosing_git_marker_present(repo));
+    let message = super::super::not_a_work_tree(repo, None).ok_or("damaged HEAD must refuse")?;
     assert!(
         message.contains("repository marker is present"),
         "{message}"
@@ -69,44 +78,44 @@ fn damaged_head_is_not_outside_git() -> Result<(), String> {
     let child = repo.join("src");
     std::fs::create_dir_all(&child).map_err(|e| e.to_string())?;
     assert!(!root_is_outside_git(&child, None));
-    let _ = std::fs::remove_dir_all(repo);
     Ok(())
 }
 
 /// A gitfile pointing at a missing gitdir is damage, not absence.
 #[test]
 fn dangling_gitfile_is_not_outside_git() -> Result<(), String> {
-    let root = temp_dir("dangling-gitfile")?;
+    let dir = temp_dir("dangling-gitfile")?;
+    let root = dir.0.as_path();
     std::fs::write(root.join(".git"), "gitdir: /no/such/worktree-admin\n")
         .map_err(|e| e.to_string())?;
-    assert!(!root_is_outside_git(&root, None));
-    let message = super::super::missing_gitdir_target_message(&root)
+    assert!(!root_is_outside_git(root, None));
+    let message = super::super::missing_gitdir_target_message(root)
         .ok_or("a dangling gitfile must be named")?;
     assert!(message.contains("gitdir"), "{message}");
-    let _ = std::fs::remove_dir_all(root);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn broken_git_symlink_is_a_present_marker_not_outside_git() -> Result<(), String> {
+    use std::os::unix::fs::symlink;
+    let dir = temp_dir("broken-symlink")?;
+    let root = dir.0.as_path();
+    symlink("missing-git-target", root.join(".git")).map_err(|e| e.to_string())?;
+    assert!(enclosing_git_marker_present(root));
+    assert!(!root_is_outside_git(root, None));
     Ok(())
 }
 
 #[test]
 fn a_repository_root_is_not_outside_git() -> Result<(), String> {
     use crate::testing::fixture_git::fixture_git_ok as run_git;
-    let dir = |name: &str| -> Result<std::path::PathBuf, String> {
-        let path = std::env::temp_dir().join(format!(
-            "ripr-17728-{name}-{}-{}",
-            std::process::id(),
-            crate::testing::unique_temp_suffix()
-        ));
-        std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
-        Ok(path)
-    };
-    let repo = dir("repo")?;
-    run_git(&repo, &["init", "-q"])?;
-    assert!(!root_is_outside_git(&repo, None));
+    let repo = temp_dir("repo")?;
+    run_git(repo.0.as_path(), &["init", "-q"])?;
+    assert!(!root_is_outside_git(repo.0.as_path(), None));
     // An invalid gitfile is damage, not absence.
-    let gitfile = dir("gitfile")?;
-    std::fs::write(gitfile.join(".git"), "not a gitfile\n").map_err(|e| e.to_string())?;
-    assert!(!root_is_outside_git(&gitfile, None));
-    let _ = std::fs::remove_dir_all(repo);
-    let _ = std::fs::remove_dir_all(gitfile);
+    let gitfile = temp_dir("gitfile")?;
+    std::fs::write(gitfile.0.join(".git"), "not a gitfile\n").map_err(|e| e.to_string())?;
+    assert!(!root_is_outside_git(gitfile.0.as_path(), None));
     Ok(())
 }

@@ -5,12 +5,8 @@ use crate::core_error::CoreError;
 use crate::domain::LanguageId;
 
 mod base_advice;
-mod editor_next_step;
-#[doc(hidden)]
-pub use editor_next_step::{editor_next_step_for_unresolved_base, editor_next_step_outside_git};
 mod outside_git;
-#[doc(hidden)]
-pub use outside_git::{enclosing_git_marker_present, root_is_outside_git};
+pub(crate) use outside_git::root_is_outside_git;
 mod binary_rendering;
 #[cfg(test)]
 mod contract_tests;
@@ -1574,7 +1570,7 @@ fn probe_git_root(root: &Path, git_timeout: Option<Duration>) -> GitRootProbe {
             if !inside && let Some(message) = unreadable_repository_message(root, &output) {
                 return GitRootProbe::Unreadable(message);
             }
-            if !inside && enclosing_git_marker_present(root) {
+            if !inside && outside_git::enclosing_git_marker_present(root) {
                 return GitRootProbe::Unreadable(present_git_marker_unreadable_message(
                     root, &output,
                 ));

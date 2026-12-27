@@ -1,2 +1,2 @@
 <!-- section: Fixed -->
-- Editor and CLI Git discovery: a folder whose `.git` exists but Git cannot read it is reported as a damaged or unreadable repository instead of "outside Git", and the editor no longer suggests `git init` for that case. Unborn repositories with a wrong editor base get one consistent next step (#22108).
+- Git discovery: a folder whose `.git` exists but Git cannot read it is reported as a damaged or unreadable repository instead of "outside Git", so repair guidance no longer suggests initializing a new repository in that case (#22108).

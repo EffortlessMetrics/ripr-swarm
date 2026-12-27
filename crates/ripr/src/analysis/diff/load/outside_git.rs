@@ -14,20 +14,22 @@
 use std::path::Path;
 use std::time::Duration;
 
+fn git_marker_present_at(ancestor: &Path) -> bool {
+    // A dangling `.git` symlink is still a present (damaged) marker (#22108).
+    ancestor.join(".git").symlink_metadata().is_ok()
+}
+
 /// Whether a `.git` file or directory exists on `root` or an ancestor.
 ///
 /// Git can answer "not a git repository" when that marker is present but
 /// unreadable (for example a corrupt `HEAD`), which is not the same as
 /// having no repository at all (#22108).
-#[doc(hidden)]
-pub fn enclosing_git_marker_present(root: &Path) -> bool {
-    root.ancestors()
-        .any(|ancestor| ancestor.join(".git").exists())
+pub(crate) fn enclosing_git_marker_present(root: &Path) -> bool {
+    root.ancestors().any(git_marker_present_at)
 }
 
 /// `true` only when Git ran in `root` and reported no repository there.
-#[doc(hidden)]
-pub fn root_is_outside_git(root: &Path, git_timeout: Option<Duration>) -> bool {
+pub(crate) fn root_is_outside_git(root: &Path, git_timeout: Option<Duration>) -> bool {
     if super::missing_gitdir_target_message(root).is_some() {
         return false;
     }
