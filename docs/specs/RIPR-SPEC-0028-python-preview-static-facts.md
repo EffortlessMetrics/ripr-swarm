@@ -3115,8 +3115,10 @@ before:
   `**kwargs` and only literal defaults. Its class is the only one of its name
   and has no decorator but `pytest.mark`, and neither it nor a base of this file
   spells `__dict__`, `__getattribute__` or `vars(` or takes a keyword such as
-  `metaclass=`; a base class in another file
-  that replaces its methods is not seen. The file defines the name once, and
+  `metaclass=`, nor is a base a name the module assigns; a base class in another
+  file that replaces its methods is not seen. A test that a class of another file
+  inherits keeps its `self.` calls, since that class may define the method
+  again. The file defines the name once, and
   mentions it otherwise only in direct calls, comments and docstrings;
 - the helper's body, after an optional docstring, only binds plain names, each
   once and none a parameter, asserts, or calls something as a statement, with at
@@ -3145,8 +3147,9 @@ before:
   helper runs anything. The result of a call must also be asserted on as it is.
   Inside a `with` or `try` block, or under a decorator other than a plain
   `pytest.mark`, which may handle the error, that last rule also holds for every
-  call and attribute, a name bound neither earlier in the test nor in the module, and a
-  dict key or set element that is not a literal.
+  call and attribute, a dict key or set element that is not a literal, and a
+  name bound neither in the module nor earlier in the test, by a statement of
+  the call's own block or one around it.
 
 The names that a helper's kept bindings leave in the test are read with the
 rest of its bindings: `first = f(n)` and `assert f(n) == first` compare the

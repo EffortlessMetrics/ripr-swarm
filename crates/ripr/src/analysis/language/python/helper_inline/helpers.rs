@@ -97,7 +97,7 @@ pub(super) fn collect_helpers(source: &str, body: &[Stmt]) -> Helpers {
     let mut classes: BTreeMap<&str, usize> = BTreeMap::new();
     // Classes that decide how their attributes are found, and the names each
     // class is built on.
-    let mut finders: BTreeSet<&str> = BTreeSet::new();
+    let mut finders: BTreeSet<String> = BTreeSet::new();
     let mut bases: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for stmt in body {
         if let Stmt::ClassDef(class) = stmt {
@@ -115,14 +115,17 @@ pub(super) fn collect_helpers(source: &str, body: &[Stmt]) -> Helpers {
             }
             // A keyword such as `metaclass=` may build another class.
             if !class.keywords.is_empty() {
-                finders.insert(class.name.as_str());
+                finders.insert(class.name.to_string());
             }
             if ["__dict__", "__getattribute__", "vars("]
                 .iter()
                 .any(|finder| text.contains(finder))
             {
-                finders.insert(class.name.as_str());
+                finders.insert(class.name.to_string());
             }
+        } else if !matches!(stmt, Stmt::Import(_) | Stmt::ImportFrom(_)) {
+            // A name the module computes (`Base = Fake`) may be any class.
+            finders.extend(super::names_bound_by(std::slice::from_ref(stmt)).unwrap_or_default());
         }
     }
     for stmt in body {
@@ -216,7 +219,7 @@ pub(super) fn collect_helpers(source: &str, body: &[Stmt]) -> Helpers {
 }
 
 /// Whether `class` or a class of the file it is built on is among `wanted`.
-fn reaches(class: &str, bases: &BTreeMap<&str, Vec<String>>, wanted: &BTreeSet<&str>) -> bool {
+fn reaches(class: &str, bases: &BTreeMap<&str, Vec<String>>, wanted: &BTreeSet<String>) -> bool {
     let mut pending = vec![class];
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     while let Some(class) = pending.pop() {

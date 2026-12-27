@@ -38,7 +38,17 @@ const PASSES: usize = 3;
 /// The source with each provable helper call of a test replaced by what the
 /// helper runs, or `None` when nothing qualifies.
 pub(super) fn inline_test_helpers(source: &str, body: &[Stmt]) -> Option<String> {
-    let mut pass = inline_once(source, body)?;
+    inline_outside(source, body, &BTreeSet::new())
+}
+
+/// The same, with the `self.` helpers of the `mixins` classes left as calls: a
+/// class of another file that inherits their tests may define the helper again.
+pub(super) fn inline_outside(
+    source: &str,
+    body: &[Stmt],
+    mixins: &BTreeSet<String>,
+) -> Option<String> {
+    let mut pass = inline_once(source, body, mixins)?;
     for _ in 1..PASSES {
         if !pass.calls_helpers {
             break;
@@ -47,7 +57,7 @@ pub(super) fn inline_test_helpers(source: &str, body: &[Stmt]) -> Option<String>
         else {
             break;
         };
-        let Some(next) = inline_once(&pass.source, &module.body) else {
+        let Some(next) = inline_once(&pass.source, &module.body, mixins) else {
             break;
         };
         pass = next;
@@ -61,7 +71,7 @@ struct Pass {
     calls_helpers: bool,
 }
 
-fn inline_once(source: &str, body: &[Stmt]) -> Option<Pass> {
+fn inline_once(source: &str, body: &[Stmt], mixins: &BTreeSet<String>) -> Option<Pass> {
     if file_rebinds_dynamically(source, body) {
         return None;
     }
@@ -73,7 +83,7 @@ fn inline_once(source: &str, body: &[Stmt]) -> Option<Pass> {
     for stmt in body {
         if let Stmt::ClassDef(class) = stmt {
             for member in &class.body {
-                let name = Some(class.name.as_str());
+                let name = Some(class.name.as_str()).filter(|name| !mixins.contains(*name));
                 inline_test(source, &helpers, name, member, &mut edits);
             }
         } else {
@@ -191,9 +201,11 @@ fn inline_test(
                     if matches!(name.id.as_str(), "staticmethod" | "classmethod"))
             })
     });
-    // Names that nothing up to the current statement has bound yet.
-    let mut late = assigned.clone();
-    late.retain(|name| !parameter_names(args).any(|parameter| parameter == *name));
+    // The names bound so far, each with the block that binds it, and every
+    // block seen.
+    let mut stores: Vec<(String, Block)> = Vec::new();
+    let mut blocks: Vec<Block> = Vec::new();
+    let assigned_names = assigned.clone();
     let bound = assigned.into_iter().chain(parameter_names(args)).collect();
     let (start, end) = span(function);
     let spelled: BTreeSet<&str> = source
@@ -212,11 +224,22 @@ fn inline_test(
             guarded.push(span(statement));
         }
         let Stmt::Expr(expr) = statement else {
+            let at = span(statement);
+            blocks.extend(blocks_of(statement));
+            // The target of a loop is bound where the loop runs.
+            let within = match statement {
+                Stmt::For(stmt) => block(&stmt.body),
+                Stmt::AsyncFor(stmt) => block(&stmt.body),
+                _ => blocks.iter().rev().find(|block| holds(block, at)).copied(),
+            };
             visit_statement_exprs(statement, &mut |target| {
-                if let Expr::Name(name) = target
-                    && matches!(name.ctx, ExprContext::Store)
-                {
-                    late.remove(name.id.as_str());
+                let Expr::Name(name) = target else { return };
+                match name.ctx {
+                    ExprContext::Store => {
+                        stores.push((name.id.to_string(), within.unwrap_or((0, usize::MAX))));
+                    }
+                    ExprContext::Del => stores.retain(|(stored, _)| stored != name.id.as_str()),
+                    ExprContext::Load => {}
                 }
             });
             return;
@@ -238,6 +261,17 @@ fn inline_test(
         {
             return;
         }
+        let sure: BTreeSet<&str> = stores
+            .iter()
+            .filter(|(_, block)| holds(block, (start, end)))
+            .map(|(name, _)| name.as_str())
+            .collect();
+        let late = assigned_names
+            .iter()
+            .filter(|name| !sure.contains(name.as_str()))
+            .filter(|name| !parameter_names(args).any(|parameter| parameter == **name))
+            .cloned()
+            .collect();
         let place = Place {
             source,
             bound: &bound,
@@ -259,6 +293,45 @@ fn inline_test(
             calls_helpers: helper.calls_helpers,
         });
     });
+}
+
+/// Where the statements of one block start and end.
+type Block = (usize, usize);
+
+fn holds(block: &Block, (start, end): (usize, usize)) -> bool {
+    block.0 <= start && end <= block.1
+}
+
+fn block(body: &[Stmt]) -> Option<Block> {
+    Some((span(body.first()?).0, span(body.last()?).1))
+}
+
+/// The blocks directly inside a statement.
+fn blocks_of(stmt: &Stmt) -> Vec<Block> {
+    let bodies: Vec<&[Stmt]> = match stmt {
+        Stmt::For(stmt) => vec![&stmt.body, &stmt.orelse],
+        Stmt::AsyncFor(stmt) => vec![&stmt.body, &stmt.orelse],
+        Stmt::While(stmt) => vec![&stmt.body, &stmt.orelse],
+        Stmt::If(stmt) => vec![&stmt.body, &stmt.orelse],
+        Stmt::With(stmt) => vec![&stmt.body],
+        Stmt::AsyncWith(stmt) => vec![&stmt.body],
+        Stmt::Try(stmt) => tried(&stmt.body, &stmt.handlers, &stmt.orelse, &stmt.finalbody),
+        Stmt::TryStar(stmt) => tried(&stmt.body, &stmt.handlers, &stmt.orelse, &stmt.finalbody),
+        _ => Vec::new(),
+    };
+    bodies.into_iter().filter_map(block).collect()
+}
+
+fn tried<'a>(
+    body: &'a [Stmt],
+    handlers: &'a [ast::ExceptHandler],
+    orelse: &'a [Stmt],
+    last: &'a [Stmt],
+) -> Vec<&'a [Stmt]> {
+    let handlers = handlers
+        .iter()
+        .map(|ast::ExceptHandler::ExceptHandler(handler)| handler.body.as_slice());
+    [body, orelse, last].into_iter().chain(handlers).collect()
 }
 
 /// The statements of a function's own scope, nested blocks included and

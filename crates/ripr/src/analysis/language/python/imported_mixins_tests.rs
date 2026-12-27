@@ -1180,3 +1180,34 @@ fn a_setup_skip_controls_an_inherited_test_from_the_collecting_module() -> Resul
     }
     Ok(())
 }
+
+/// The class that inherits the test may define `check` again, so the test
+/// keeps that call; a function of the mixin's module is the one that runs, and
+/// a subclass in the mixin's own file inherits the helper with the test
+/// (#21506).
+#[test]
+fn an_inherited_test_keeps_the_helper_calls_its_consumer_may_replace() {
+    let mixin = "import unittest\nfrom src.cache import f\n\n\ndef same(size, want):\n    assert f(size) == want\n\n\nclass Checks:\n    def check(self, size, want):\n        self.assertEqual(f(size), want)\n\n    def test_total(self):\n        self.check(0, 5)\n        same(1, 6)\n\n\nclass TestHere(Checks, unittest.TestCase):\n    pass\n";
+    let facts = extract_source_facts(Path::new("tests/__init__.py"), mixin);
+    let bodies = |tests: &[PythonTest]| -> Vec<(String, bool, bool)> {
+        tests
+            .iter()
+            .map(|test| {
+                let reads = |text: &str| test.body_text.contains(text);
+                (
+                    test.qualified_name.clone(),
+                    reads("self.assertEqual(f(0), 5)"),
+                    reads("assert f(1) == 6"),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        bodies(&facts.exported_mixin_tests),
+        [("Checks.test_total".to_string(), false, true)]
+    );
+    assert_eq!(
+        bodies(&facts.tests),
+        [("TestHere.test_total".to_string(), true, true)]
+    );
+}

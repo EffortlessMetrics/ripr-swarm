@@ -522,6 +522,7 @@ fn what_surrounds_a_call_is_read_before_it_is_replaced() -> Result<(), String> {
             "class Base(metaclass=Quiet):\n    size = 0\n".to_string(),
             "self.verify(0)",
         ),
+        (format!("{fake}\n\nBase = Fake\n"), "self.verify(0)"),
         (
             // pytest collects no class with its own `__init__`.
             format!(
@@ -540,6 +541,21 @@ fn what_surrounds_a_call_is_read_before_it_is_replaced() -> Result<(), String> {
             &format!("{helper}\n\ndef test_other():\n    key = 1\n    assert key\n"),
             "def test_total():\n    with raises(NameError):\n        verify(0, key)\n",
             "with raises(NameError):|verify(0, key)",
+        ),
+        (
+            helper,
+            "def test_total():\n    if MORE:\n        key = 1\n    with raises(NameError):\n        verify(0, key)\n",
+            "if MORE:|key = 1|with raises(NameError):|verify(0, key)",
+        ),
+        (
+            helper,
+            "def test_total():\n    key = 1\n    del key\n    with raises(NameError):\n        verify(0, key)\n",
+            "key = 1|del key|with raises(NameError):|verify(0, key)",
+        ),
+        (
+            helper,
+            "def test_total():\n    for key in ROWS:\n        with self.subTest():\n            verify(0, key)\n",
+            "for key in ROWS:|with self.subTest():|assert total(0) == False; assert key",
         ),
         (
             helper,

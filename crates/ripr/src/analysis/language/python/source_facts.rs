@@ -670,19 +670,25 @@ pub(super) fn source_facts_syntax_parse_error(
 /// [`extract_source_facts`] for a workspace file the foreign index will read:
 /// also lexes the source as written for that index (#10914).
 pub(super) fn extract_workspace_source_facts(file: &Path, source: &str) -> PythonSourceFacts {
-    let mut facts = extract_source_facts_with(file, source, true);
+    let mut facts = extract_source_facts_with(file, source, true, true);
     facts.foreign_lexes = Some(super::module_value::ForeignLexes::of(source));
     facts
 }
 
 pub(super) fn extract_source_facts(file: &Path, source: &str) -> PythonSourceFacts {
-    extract_source_facts_with(file, source, false)
+    extract_source_facts_with(file, source, false, true)
 }
 
 /// `workspace` also answers the star-export questions of the file's public
 /// owners from this parse, which the workspace re-export pass would otherwise
-/// parse the file again for.
-fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> PythonSourceFacts {
+/// parse the file again for. `inline` reads a test's calls of its file's own
+/// helpers as the helpers' statements; a source written that way is final.
+fn extract_source_facts_with(
+    file: &Path,
+    source: &str,
+    workspace: bool,
+    inline: bool,
+) -> PythonSourceFacts {
     let mut snapshot = PythonSourceFacts {
         file: file.to_path_buf(),
         language: DomainLanguageId::Python.as_str(),
@@ -739,13 +745,30 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
     // helper's asserts (#9636); extract from the rewritten source, which keeps
     // every line number. The foreign index reads the file as written, so the
     // assigned attributes stay those of the original source.
-    if is_test_file(file)
+    if inline
+        && is_test_file(file)
         && let Some(inlined) = super::helper_inline::inline_test_helpers(source, &module.body)
         // Defence in depth: a rewrite that fails to parse degrades to the
         // original source (unknown), never to a file with no tests.
         && let Ok(Mod::Module(inlined_module)) = parse_module_result(file, &inlined)
     {
-        let mut rewritten = extract_source_facts(file, &inlined);
+        let mut rewritten = extract_source_facts_with(file, &inlined, false, false);
+        // A class of another file that inherits these tests may define their
+        // `self.` helper again.
+        let mixins: std::collections::BTreeSet<String> = rewritten
+            .exported_mixin_tests
+            .iter()
+            .filter_map(|test| test.qualified_name.split_once('.'))
+            .map(|(class, _)| class.to_string())
+            .collect();
+        if !mixins.is_empty() {
+            let kept = super::helper_inline::inline_outside(source, &module.body, &mixins);
+            let kept = kept.as_deref().unwrap_or(source);
+            if kept != inlined {
+                rewritten.exported_mixin_tests =
+                    extract_source_facts_with(file, kept, false, false).exported_mixin_tests;
+            }
+        }
         // A test whose helper call was inlined no longer spells the helper;
         // read the file as written so it keeps the helper reach (#19567).
         super::admission::mark_helper_reach(source, &module.body, &mut rewritten.tests);
