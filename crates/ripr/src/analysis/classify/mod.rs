@@ -374,7 +374,7 @@ pub(in crate::analysis) use text::{
     changed_error_variant, enclosing_err_construction, enum_variant_values,
     error_constructor_call_paths, error_constructor_payloads, error_result_payload_literal_sets,
     error_result_payload_numeric_literals, exact_error_variant, is_wildcard_discard_binding,
-    one_line_call_text, rust_string_literals,
+    numeric_err_literals_equal, one_line_call_text, rust_string_literals,
 };
 // RIPR-SPEC-0114: bounded transitive-reach walk for Rust no_static_path findings.
 // RIPR-SPEC-0115: the walk now returns a witness so the limitation can name the

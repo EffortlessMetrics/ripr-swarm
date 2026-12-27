@@ -132,5 +132,14 @@ fn result_error_payload_numeric_literals_read_assertion_text() -> Result<(), Str
             "enum variants must not read as numeric: {variants:?}"
         ));
     }
+    if !numeric_err_literals_equal("404", "404u16") {
+        return Err("suffix spelling must not change the compared value".to_string());
+    }
+    if !numeric_err_literals_equal("0x194", "404") {
+        return Err("hex and decimal must compare equal when values match".to_string());
+    }
+    if numeric_err_literals_equal("404", "405") {
+        return Err("different values must not compare equal".to_string());
+    }
     Ok(())
 }

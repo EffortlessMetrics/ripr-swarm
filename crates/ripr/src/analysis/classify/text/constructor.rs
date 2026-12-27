@@ -72,53 +72,92 @@ fn numeric_err_payload_literal(arguments: &str) -> Option<String> {
     if compact.is_empty() || compact.contains("::") || compact.contains('(') {
         return None;
     }
-    if !numeric_literal_token(&compact) {
-        return None;
-    }
-    Some(if negative {
+    let signed = if negative {
         format!("-{compact}")
     } else {
-        compact
-    })
+        compact.clone()
+    };
+    parsed_numeric_err_literal(&signed)?;
+    Some(signed)
 }
 
-fn numeric_literal_token(text: &str) -> bool {
-    let (int, rest) = text.split_at(
-        text.find(|ch: char| !(ch.is_ascii_digit() || ch == '_'))
-            .unwrap_or(text.len()),
-    );
-    if int.is_empty() || !int.starts_with(|ch: char| ch.is_ascii_digit()) {
-        return false;
+/// Whether two numeric `Err(..)` payloads denote the same value (`404` vs `404u16`).
+pub(in crate::analysis) fn numeric_err_literals_equal(left: &str, right: &str) -> bool {
+    match (
+        parsed_numeric_err_literal(left),
+        parsed_numeric_err_literal(right),
+    ) {
+        (Some(left), Some(right)) => left == right,
+        _ => false,
     }
-    let suffix = match rest.strip_prefix('.') {
-        Some(fraction) => {
-            let digits = fraction
-                .find(|ch: char| !(ch.is_ascii_digit() || ch == '_'))
-                .unwrap_or(fraction.len());
-            if digits == 0 {
-                return false;
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct ParsedNumericErrLiteral {
+    negative: bool,
+    value: u128,
+}
+
+fn parsed_numeric_err_literal(text: &str) -> Option<ParsedNumericErrLiteral> {
+    let mut compact = text.trim();
+    let negative = compact.starts_with('-');
+    if negative {
+        compact = compact.strip_prefix('-')?;
+    }
+    let compact: String = compact.chars().filter(|ch| !ch.is_whitespace()).collect();
+    let (body, _suffix) = split_numeric_type_suffix(&compact)?;
+    let value = parsed_numeric_err_literal_body(body)?;
+    Some(ParsedNumericErrLiteral { negative, value })
+}
+
+const NUMERIC_ERR_SUFFIXES: &[&str] = &[
+    "u128", "i128", "usize", "isize", "u64", "i64", "u32", "i32", "u16", "i16", "u8", "i8", "f64",
+    "f32",
+];
+
+fn split_numeric_type_suffix(compact: &str) -> Option<(&str, Option<&str>)> {
+    if compact.is_empty() || compact.contains("::") {
+        return None;
+    }
+    for suffix in NUMERIC_ERR_SUFFIXES {
+        if let Some(body) = compact.strip_suffix(suffix) {
+            if body.is_empty() {
+                return None;
             }
-            &fraction[digits..]
+            return Some((body, Some(*suffix)));
         }
-        None => rest,
-    };
-    suffix.is_empty()
-        || matches!(
-            suffix,
-            "u8" | "u16"
-                | "u32"
-                | "u64"
-                | "u128"
-                | "usize"
-                | "i8"
-                | "i16"
-                | "i32"
-                | "i64"
-                | "i128"
-                | "isize"
-                | "f32"
-                | "f64"
-        )
+    }
+    Some((compact, None))
+}
+
+fn parsed_numeric_err_literal_body(body: &str) -> Option<u128> {
+    if let Some(hex) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
+        let mut value = 0u128;
+        for ch in hex.chars() {
+            if ch == '_' {
+                continue;
+            }
+            let digit = ch.to_digit(16)?;
+            value = value.checked_mul(16)?.checked_add(digit as u128)?;
+        }
+        return Some(value);
+    }
+    let mut value = 0u128;
+    let mut digits = false;
+    for ch in body.chars() {
+        if ch == '_' {
+            continue;
+        }
+        if ch.is_ascii_digit() {
+            digits = true;
+            value = value
+                .checked_mul(10)?
+                .checked_add(u128::from(ch.to_digit(10)?))?;
+        } else {
+            return None;
+        }
+    }
+    digits.then_some(value)
 }
 
 pub(in crate::analysis) fn rust_string_literals(text: &str) -> Vec<String> {

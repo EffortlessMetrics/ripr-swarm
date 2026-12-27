@@ -182,7 +182,9 @@ impl Guard {
                     && self.other_exits_differ()
             }
             ReturnedError::Numeric(literal) => {
-                oracle_err_numeric_literal(&oracle.text).as_deref() == Some(literal.as_str())
+                use crate::analysis::classify::numeric_err_literals_equal;
+                oracle_err_numeric_literal(&oracle.text)
+                    .is_some_and(|oracle| numeric_err_literals_equal(literal, &oracle))
                     && self.other_exits_differ()
             }
         }
@@ -247,7 +249,10 @@ fn differs(other: &ReturnedError, guard: &ReturnedError) -> bool {
             other != name
         }
         (ReturnedError::Message(other), ReturnedError::Message(message)) => other != message,
-        (ReturnedError::Numeric(other), ReturnedError::Numeric(literal)) => other != literal,
+        (ReturnedError::Numeric(other), ReturnedError::Numeric(literal)) => {
+            use crate::analysis::classify::numeric_err_literals_equal;
+            !numeric_err_literals_equal(other, literal)
+        }
         (ReturnedError::Numeric(_), other) | (other, ReturnedError::Numeric(_)) => {
             !matches!(other, ReturnedError::Numeric(_))
         }
