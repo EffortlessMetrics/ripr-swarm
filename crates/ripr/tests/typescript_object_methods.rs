@@ -173,6 +173,37 @@ fn a_method_that_may_be_replaced_earns_no_exact_credit() -> Result<(), String> {
             format!("def.init(); {AT_LIMIT}"),
         ),
         (
+            format!(
+                "export const def: any = {};\ndef.init();",
+                object("init() { super.code = () => true; },")
+            ),
+            AT_LIMIT.to_string(),
+        ),
+        (
+            format!(
+                "export const def: any = {OBJECT};\ndef.__defineGetter__('code', () => () => true);"
+            ),
+            AT_LIMIT.to_string(),
+        ),
+        (
+            format!(
+                "export const def: any = {OBJECT};\nObject.assign(exports.def, {{ code: () => true }});"
+            ),
+            AT_LIMIT.to_string(),
+        ),
+        (
+            format!(
+                "import * as me from './m';\nexport const def: any = {OBJECT};\nme.def.code = () => true;"
+            ),
+            AT_LIMIT.to_string(),
+        ),
+        (
+            format!(
+                "const def = {OBJECT};\nconst real = {{ code: () => true }};\nexport {{ def as other, real as def }};"
+            ),
+            AT_LIMIT.to_string(),
+        ),
+        (
             format!("export const def: any = {OBJECT};"),
             format!("vi.spyOn(def, 'code').mockReturnValue(true); {AT_LIMIT}"),
         ),

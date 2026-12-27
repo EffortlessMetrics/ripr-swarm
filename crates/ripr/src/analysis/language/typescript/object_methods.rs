@@ -11,8 +11,8 @@ use std::path::Path;
 use oxc_ast::ast::{
     AssignmentTarget, BindingPattern, Declaration, Expression, Function, ObjectExpression,
     ObjectProperty, ObjectPropertyKind, Program, PropertyKey, PropertyKind, SimpleAssignmentTarget,
-    Statement, StaticMemberExpression, TSType, ThisExpression, UnaryExpression, UnaryOperator,
-    UpdateExpression, VariableDeclaration, VariableDeclarationKind,
+    Statement, StaticMemberExpression, Super, TSType, ThisExpression, UnaryExpression,
+    UnaryOperator, UpdateExpression, VariableDeclaration, VariableDeclarationKind,
 };
 use oxc_ast_visit::{Visit, walk};
 
@@ -48,7 +48,7 @@ pub(crate) fn object_method_owners(
             (!methods.is_empty()).then_some((id.name.as_str(), methods))
         })
         .collect();
-    if constants.is_empty() {
+    if constants.is_empty() || imports_itself(program, file) {
         return Vec::new();
     }
     let mut uses = Uses::default();
@@ -59,7 +59,10 @@ pub(crate) fn object_method_owners(
     let text = &SourceText::new(source);
     let mut owners = Vec::new();
     for (constant, methods) in constants {
-        if uses.escaped.contains(constant) || uses.any_this_member {
+        let by_default = defaults.contains(constant);
+        let by_name = named.contains(constant);
+        // Another value may be exported under the name of the constant.
+        if uses.escaped.contains(constant) || uses.any_this_member || !(by_default || by_name) {
             continue;
         }
         for (name, property, function) in methods {
@@ -85,20 +88,38 @@ pub(crate) fn object_method_owners(
             owner.class_name = Some(constant.to_string());
             // The marker stops a named import from relating, so it is set
             // only where the default export is the one way out.
-            owner.class_default_export = defaults.contains(constant) && !named.contains(constant);
+            owner.class_default_export = by_default && !by_name;
             owners.push(owner);
         }
     }
     owners
 }
 
-/// The local names of the file's exports other than `default`.
+/// Whether the file loads a module named like itself: `me.def` is then `def`.
+fn imports_itself(program: &Program<'_>, file: &Path) -> bool {
+    let stem = file.file_stem().and_then(|stem| stem.to_str());
+    program.body.iter().any(|statement| {
+        let Statement::ImportDeclaration(import) = statement else {
+            return false;
+        };
+        let loaded = import.source.value.as_str();
+        let last = loaded.rsplit('/').next().unwrap_or(loaded);
+        matches!(last, "" | "." | "..")
+            || loaded.starts_with(['.', '#', '@', '~'])
+                && Path::new(last).file_stem().and_then(|name| name.to_str()) == stem
+    })
+}
+
+/// The constants of the file that are exported under their own name.
 fn exported_by_name(program: &Program<'_>) -> HashSet<String> {
     let mut names = HashSet::new();
     for statement in &program.body {
         let Statement::ExportNamedDeclaration(export) = statement else {
             continue;
         };
+        if export.source.is_some() {
+            continue;
+        }
         if let Some(Declaration::VariableDeclaration(declaration)) = &export.declaration {
             for declarator in &declaration.declarations {
                 let bound = declarator.id.get_binding_identifiers();
@@ -106,8 +127,9 @@ fn exported_by_name(program: &Program<'_>) -> HashSet<String> {
             }
         }
         for specifier in &export.specifiers {
-            if module_export_name_text(&specifier.exported).as_deref() != Some("default") {
-                names.extend(module_export_name_text(&specifier.local));
+            let local = module_export_name_text(&specifier.local);
+            if local == module_export_name_text(&specifier.exported) {
+                names.extend(local);
             }
         }
     }
@@ -191,8 +213,6 @@ struct Uses {
 impl Uses {
     fn write(&mut self, target: &Expression<'_>) {
         if let Some(root) = member_root_name(target) {
-            // `exports.def.code = ..` writes `def` under another name.
-            self.any_this_member |= matches!(root, "exports" | "module");
             self.escaped.insert(root.to_string());
         }
     }
@@ -227,18 +247,27 @@ impl Uses {
 
 impl<'a> Visit<'a> for Uses {
     fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
+        // `exports.def` is `def` under another name.
+        self.any_this_member |= matches!(id.name.as_str(), "exports" | "module");
         self.escaped.insert(id.name.to_string());
+    }
+
+    fn visit_super(&mut self, _: &Super) {
+        // `super.code = ..` writes on the object the method is called on.
+        self.any_this_member = true;
     }
 
     fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
         // `def.keyword`, `def.code(..)` and `this.limit` leave the object as
-        // it is; `def.valueOf()` is the object again.
-        if member.property.name == "valueOf"
-            || !matches!(
-                &member.object,
-                Expression::Identifier(_) | Expression::ThisExpression(_)
-            )
-        {
+        // it is; `def.valueOf()` is the object again, and
+        // `def.__defineGetter__(..)` replaces a member.
+        let name = member.property.name.as_str();
+        let leaves_object = match &member.object {
+            Expression::Identifier(object) => !matches!(object.name.as_str(), "exports" | "module"),
+            Expression::ThisExpression(_) => true,
+            _ => false,
+        };
+        if name == "valueOf" || name.starts_with("__") || !leaves_object {
             walk::walk_static_member_expression(self, member);
         }
     }
