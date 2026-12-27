@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0069"
+tests = [
+  "crates/ripr/tests/lsp_seam_degradation_spawn.rs::editor_points_at_the_finding_ripr_check_leads_with",
+]
+code = [
+  "crates/ripr/src/lsp/start_here.rs",
+  "crates/ripr/src/output/human/triage.rs",
+]

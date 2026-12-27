@@ -1400,7 +1400,10 @@ verify=complete|outcome=O|findings=N|exposed=N
   (below), or, in a limited-records report, the preview-only (Python,
   TypeScript, JavaScript) candidate-current `weakly_exposed` or
   `reachable_unrevealed` findings that are not static-limited, whatever the
-  repair route state. It is absent when a confirmed gap is listed (those
+  repair route state. A preview finding whose existing tests ripr could not
+  follow and that names no `missing=` value is not counted: its row,
+  class count and `limits=` entry stay, and `stop=` says to read the related
+  tests before adding one (#20570). It is absent when a confirmed gap is listed (those
   findings then appear only in `limits=`), for preview records when the
   analysis is incomplete (no limited records are listed then; reach-limited
   `open=` rows still print and still count), and for exposed or
@@ -2026,6 +2029,16 @@ the owner but those tests were not extracted), the Rust adapter emits one
 `rust_lexical_test_index_partial`. Unrelated parser-refused test files in the
 same crate do not make the run partial. Changed files that fall back lexically
 are a separate `producer_failure` lane (#4722), not this limitation.
+
+The Python, TypeScript and JavaScript adapters keep no tests from an
+*unchanged* test file they cannot parse. When such a file's text calls the
+owner of a classified finding (`fee(` or `.fee(`, not a declaration), the
+adapter emits one `language_scope_unsupported` limitation whose detail starts
+with `unchanged_test_file_unparsed` and names the file and the parser's reason
+(up to three files, with the rest counted in `affected_items`). Unrelated
+broken test files and broken production files outside the diff do not make
+the run partial (#21360). A changed file that does not parse keeps its own
+per-file `producer_failure` limitation.
 
 A Rust file outside the diff that a typed parse limit declined
 (`rust_nesting_budget`, or a source that is not UTF-8) makes the run partial
@@ -12226,6 +12239,10 @@ Field contract:
   Present on gap-ledger path cards when available. Deferred on the working-set
   path (no `CanonicalGapIdentity` is threaded through the working-set renderer
   today; planned for a future slice).
+- `comments[].changed_source` - on a Python or TypeScript gap-ledger card whose
+  record has `anchor.changed_expression`: `expression` (the changed line as
+  written) and `owner`. Such a card's `missing_discriminator` is the repair
+  route's missing check when there is one (#20338).
 - `summary_only[]` - same recommendation shape without `placement`. These rows
   still carry `source_location` for navigable Markdown and JSON parity. CI
   should show these in the Markdown/job summary but must not invent a
@@ -12250,6 +12267,12 @@ Field contract:
   Verify when the recorded nested package cannot be resolved safely under
   the selected root. The row retains its gap identity and directs the user
   to restore the package directory under that root and regenerate the ledger.
+  Gap-ledger rows also carry `finding` (the record's `finding_summary`:
+  `classification` and, when known, `owner`, `changed` and `may_miss`) for a
+  Python, TypeScript or JavaScript finding, and `gap_state:
+  "already_observed"` when the tests are read as already observing the change.
+  The summary surfaces word a row from `finding` and do not count an
+  already-observed one (#20330, #20331).
   A gap-class seam on a changed line or in a changed owner that selection
   withholds as a static limitation is itemized here with `seam_id`, `file`,
   `line`, its grip `class` (`ungripped`, `weakly_gripped`, ...; the vocabulary
@@ -13106,9 +13129,8 @@ with the regular RIPR artifact packet. When `gate-decision.json` and
 `RIPR_GATE_BASELINE` are available, generated CI also runs
 `ripr baseline diff` as a non-blocking movement report and uploads
 `baseline-debt-delta.{json,md}` with the same artifact packet. The job summary
-renders an at-a-glance projection of mode, status, decision counts, labels,
-waiver, baseline, calibration, blocking reason, debt movement counts, and
-artifact paths before appending the full Markdown decision report.
+shows the gate mode and status, plus the first blocking reason when blocked; the
+full Markdown decision report is in the `ripr-reports` artifact.
 `visible-only` remains advisory; blocking modes are opt-in.
 
 The CLI also prints a stderr warning when a completed `ripr gate evaluate`
@@ -14547,7 +14569,7 @@ Command:
 ripr policy history \
   --current target/ripr/reports/policy-operations.json \
   --history .ripr/policy-history.jsonl \
-  --commit HEAD \
+  --commit "$(git rev-parse HEAD)" \
   --pr-number 123 \
   --out target/ripr/reports/policy-history.json \
   --out-md target/ripr/reports/policy-history.md \
@@ -15349,7 +15371,8 @@ exists, adds optional gate, baseline delta, RIPR Zero, recommendation
 calibration, agent receipt, coverage, label, and history inputs when present,
 and may add a gap decision ledger input when an explicit ledger artifact exists.
 It uploads `pr-evidence-ledger.{json,md}` with the normal report packet and
-appends a PR movement card to the job summary. The report itself must not fail
+names the ledger report in the job summary (the movement card appears in
+`ripr reports ci-summary --full`). The report itself must not fail
 CI, rewrite baselines, post comments, edit source, generate tests, rerun
 analysis, call an LLM, or run mutation testing.
 
@@ -16500,7 +16523,8 @@ acting on the panel.
 
 Generated CI runs the producer only when configured input artifacts exist,
 uploads `pr-review-front-panel.{json,md}` with the normal report packet, and
-appends the Markdown plus compact at-a-glance fields to the job summary. The
+names the panel report in the job summary (the at-a-glance fields appear in
+`ripr reports ci-summary --full`). The
 projection is advisory: `ripr gate evaluate` remains the only configured
 pass/fail authority. See
 [PR review front panel workflow](PR_REVIEW_FRONT_PANEL_WORKFLOW.md) for the
@@ -21235,10 +21259,10 @@ JSON shape:
     "candidate_value": "discount_threshold (equality boundary)",
     "assertion_shape": "Assert the exact returned value."
   },
-  "agent_packet_command": "ripr agent packet --root . --seam-id 67fc764ba37d77bd --json > target/ripr/agent/agent-packet.json",
-  "agent_brief_command": "ripr agent brief --root . --seam-id 67fc764ba37d77bd --json > target/ripr/agent/agent-brief.json",
+  "agent_packet_command": "ripr agent packet --root . --seam-id 67fc764ba37d77bd --json --out target/ripr/agent/agent-packet.json",
+  "agent_brief_command": "ripr agent brief --root . --seam-id 67fc764ba37d77bd --json --out target/ripr/agent/agent-brief.json",
   "after_snapshot_command": "ripr check --root . --mode draft --format repo-exposure-json > target/ripr/pilot/after.repo-exposure.json",
-  "verify_command": "ripr agent verify --root . --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json > target/ripr/agent/agent-verify.json",
+  "verify_command": "ripr agent verify --root . --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json --out target/ripr/agent/agent-verify.json",
   "receipt_command": "ripr agent receipt --root . --verify-json target/ripr/agent/agent-verify.json --seam-id 67fc764ba37d77bd --json --out target/ripr/agent/agent-receipt.json",
   "limits_note": "Static evidence only; no runtime mutation execution."
 }
