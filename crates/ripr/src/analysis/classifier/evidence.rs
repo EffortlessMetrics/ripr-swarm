@@ -1669,7 +1669,7 @@ impl ClassifiedProbeEvidence {
         let owner_reach = std::cell::OnceCell::new();
         let pushed_path = std::cell::OnceCell::<Option<String>>::new();
         let assigned_path = std::cell::OnceCell::<Option<String>>::new();
-        let leading_calls = std::cell::OnceCell::new();
+        let written_field = std::cell::OnceCell::new();
         let owner_locals = context
             .owner_fn
             .map(owner_local_binding_names)
@@ -2632,11 +2632,11 @@ impl ClassifiedProbeEvidence {
                         &context.probe.expression,
                     );
                     context.owner_fn.zip(written).is_some_and(|(owner, path)| {
-                        let leading = leading_calls.get_or_init(|| {
-                            crate::analysis::classify::LeadingCalls::of(owner, context.index)
+                        let written = written_field.get_or_init(|| {
+                            crate::analysis::classify::WrittenField::of(owner, path, context.index)
                         });
                         crate::analysis::classify::assertion_misses_written_field(
-                            test, assertion, path, leading,
+                            test, assertion, written,
                         )
                     })
                 },

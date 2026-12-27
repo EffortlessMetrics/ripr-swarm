@@ -10,7 +10,13 @@
 //! written field after
 //! - a call of the owner on it, or with it as a `&mut` argument;
 //! - a store that takes from such a call or from another such local
-//!   ([`Store`]).
+//!   ([`Store`]), `write!` into a text included;
+//! - a call of the owner on a local that borrows from it mutably: `o` of
+//!   `let o = v.last_mut().unwrap();`.
+//!
+//! Such a local may hold the value itself, one that contains it or a part of
+//! it. So only the read of a field that the owner's struct declares beside the
+//! written one is known to miss the write: `x.size`, but not `app.opts`.
 //!
 //! It no longer does after a plain statement of the same block binds the name
 //! again, or writes the local or the field anew. Nothing is taken away in a
@@ -19,7 +25,8 @@
 //! A function that leads to the owner counts as the owner. A test that shares
 //! values (`Rc`, `RefCell`, a lock, a static) or uses a macro of its own keeps
 //! today's reading, and so does an assertion that is not one macro call on its
-//! line.
+//! line. So does one that names the owner in a way the reading does not follow:
+//! `<Opts>::named(..)`, or `Opts::named` as a value.
 
 use super::builder_override::{OwnerCall, assertion_macro_at_line, cached_test_body_syntax};
 use super::discarded_owner_value::{
@@ -30,7 +37,8 @@ use super::reach::invokes_opaque_macro;
 use crate::analysis::extract::{assertion_oracle_text, mask_comments_and_strings};
 use crate::analysis::facts::OracleFact;
 use crate::analysis::rust_index::{FunctionSummary, RustIndex, TestSummary};
-use ra_ap_syntax::{AstNode, SyntaxNode, TextRange, ast};
+use ra_ap_syntax::ast::HasName;
+use ra_ap_syntax::{AstNode, Edition, SourceFile, SyntaxNode, TextRange, ast};
 use std::collections::BTreeSet;
 
 /// Words of a body in which another local, or none, may hold the field.
@@ -53,12 +61,132 @@ const SHARED: [&str; 16] = [
     "unsafe",
 ];
 
+/// Methods of the standard library that put an argument into the receiver and
+/// nowhere else.
+const PUTS: [&str; 8] = [
+    "append",
+    "extend",
+    "insert",
+    "push",
+    "push_back",
+    "push_front",
+    "push_str",
+    "clone_from",
+];
+
+/// What the owner writes, as a test of it is read.
+pub(in crate::analysis) struct WrittenField {
+    /// `inner.name` for a write to `self.inner.name`.
+    path: String,
+    /// The owner itself: the type of an associated one, and the name.
+    owner: (Option<String>, String),
+    leading: LeadingCalls,
+    /// Fields the owner's struct declares beside the written one.
+    beside: BTreeSet<String>,
+    /// Functions of the crate that hand out a mutable borrow.
+    lending: BTreeSet<String>,
+    /// Every function of the crate, by name.
+    functions: BTreeSet<String>,
+}
+
+impl WrittenField {
+    pub(in crate::analysis) fn of(owner: &FunctionSummary, path: &str, index: &RustIndex) -> Self {
+        let owner_name = named(owner);
+        let mut beside = BTreeSet::new();
+        if let Some(self_type) = owner_name.0.as_deref() {
+            let own_file = index.files().get(&owner.file);
+            let own = own_file.map(|facts| fields_of(self_type, &facts.data().source));
+            beside = own.filter(|fields| !fields.is_empty()).unwrap_or_else(|| {
+                let files = index.files().values();
+                files
+                    .flat_map(|facts| fields_of(self_type, &facts.data().source))
+                    .collect()
+            });
+        }
+        beside.retain(|field| path.split('.').all(|part| part != field));
+        let lending = index.functions().iter().filter(|function| {
+            let head = function.body.split('{').next().unwrap_or_default();
+            let returned = head.split_once("->").map(|(_, returned)| returned);
+            // `-> Editor<'_>` holds one.
+            let borrows = ["mut ", "Mut", "<'"];
+            returned.is_some_and(|returned| borrows.iter().any(|part| returned.contains(part)))
+        });
+        let lending = lending.map(|function| function.name.clone()).collect();
+        Self {
+            path: path.to_string(),
+            owner: owner_name,
+            leading: LeadingCalls::of(owner, index),
+            beside,
+            lending,
+            functions: index
+                .functions()
+                .iter()
+                .map(|function| function.name.clone())
+                .collect(),
+        }
+    }
+
+    /// Whether masked `text` names the owner in a way [`Holders`] does not
+    /// follow: as a value, or through anything but its type.
+    fn named_otherwise_in(&self, text: &str) -> bool {
+        let (impl_type, name) = &self.owner;
+        text.match_indices(name.as_str()).any(|(at, _)| {
+            let before = text[..at].trim_end();
+            let after = &text[at + name.len()..];
+            if after.starts_with(is_ident) || !before.ends_with("::") {
+                return false;
+            }
+            let qualifier = before.trim_end_matches(':').trim_end();
+            let of_the_type = impl_type.as_deref().is_some_and(|impl_type| {
+                qualifier
+                    .strip_suffix(impl_type)
+                    .is_some_and(|rest| !rest.ends_with(is_ident))
+            });
+            !of_the_type || !after.trim_start().starts_with(['(', ':'])
+        })
+    }
+}
+
+/// The named fields `struct {name}` of `source` declares, apart from those
+/// that may hold another such struct.
+fn fields_of(name: &str, source: &str) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    if !source.contains(name) {
+        return found;
+    }
+    let tree = SourceFile::parse(source, Edition::CURRENT).tree();
+    for declared in tree.syntax().descendants().filter_map(ast::Struct::cast) {
+        if declared
+            .name()
+            .is_none_or(|declared| declared.text() != name)
+        {
+            continue;
+        }
+        let Some(ast::FieldList::RecordFieldList(list)) = declared.field_list() else {
+            continue;
+        };
+        for field in list.fields() {
+            let kind = field.ty().map(|ty| ty.syntax().text().to_string());
+            let mut words = kind.iter().flat_map(|kind| kind.split(|c| !is_ident(c)));
+            if words.any(|word| word == name || word == "Self") {
+                continue;
+            }
+            found.extend(
+                field
+                    .name()
+                    .map(|name| name.text().trim_start_matches("r#").to_string()),
+            );
+        }
+    }
+    found
+}
+
 /// The functions a test may call to run the owner, itself included: the type
 /// of an associated one, and the name.
-pub(in crate::analysis) struct LeadingCalls(BTreeSet<(Option<String>, String)>);
+struct LeadingCalls(BTreeSet<(Option<String>, String)>);
 
 impl LeadingCalls {
-    pub(in crate::analysis) fn of(owner: &FunctionSummary, index: &RustIndex) -> Self {
+    fn of(owner: &FunctionSummary, index: &RustIndex) -> Self {
         let mut leading = Self(BTreeSet::from([named(owner)]));
         loop {
             let before = leading.0.len();
@@ -108,26 +236,24 @@ fn within_braces(body: &str) -> String {
 }
 
 /// Whether `assertion` of `test`, which calls the owner, reads no value that
-/// may hold the field `path` the owner wrote.
+/// may hold the field the owner wrote.
 pub(in crate::analysis) fn assertion_misses_written_field(
     test: &TestSummary,
     assertion: &OracleFact,
-    path: &str,
-    leading: &LeadingCalls,
+    written: &WrittenField,
 ) -> bool {
-    misses(test, assertion, path, leading) == Some(true)
+    misses(test, assertion, written) == Some(true)
 }
 
 /// `None` where the reading is not certain.
-fn misses(
-    test: &TestSummary,
-    assertion: &OracleFact,
-    path: &str,
-    leading: &LeadingCalls,
-) -> Option<bool> {
+fn misses(test: &TestSummary, assertion: &OracleFact, written: &WrittenField) -> Option<bool> {
+    let leading = &written.leading;
     let body = mask_comments_and_strings(test.body.as_str());
     let mut words = body.split(|character| !is_ident(character));
-    if words.any(|word| SHARED.contains(&word)) || invokes_opaque_macro(&test.body) {
+    if words.any(|word| SHARED.contains(&word))
+        || invokes_opaque_macro(&test.body)
+        || written.named_otherwise_in(&body)
+    {
         return None;
     }
     let syntax = cached_test_body_syntax(test)?;
@@ -153,8 +279,8 @@ fn misses(
         names: BTreeSet::new(),
         only_read: BTreeSet::new(),
         lent: Vec::new(),
-        path,
-        leading,
+        escaped: false,
+        written,
     };
     holders.follow(&list, asserted.syntax().text_range())?;
     let reads: Vec<bool> = operands
@@ -162,7 +288,7 @@ fn misses(
         .map(|operand| holders.may_be_read_in(operand))
         .collect();
     if !reads.contains(&true) {
-        return Some(true);
+        return (!holders.escaped).then_some(true);
     }
     // `assert_eq!(x.name, x.clone().name)` holds whatever was written.
     let [left, right] = operands.as_slice() else {
@@ -188,8 +314,10 @@ struct Holders<'a> {
     only_read: BTreeSet<String>,
     /// `y` and `x` of `let y = &mut x;`.
     lent: Vec<(String, String)>,
-    path: &'a str,
-    leading: &'a LeadingCalls,
+    /// Whether a call took one of them to where it is not followed: a file, a
+    /// channel, another thread.
+    escaped: bool,
+    written: &'a WrittenField,
 }
 
 impl Holders<'_> {
@@ -243,9 +371,7 @@ impl Holders<'_> {
     fn stores(&mut self, nodes: &[SyntaxNode]) -> bool {
         let mut any = false;
         for node in nodes {
-            if let Some(pair) = lends(node) {
-                self.lent.push(pair);
-            }
+            self.lent.extend(self.lends(node));
             if let Some(bound) = ast::LetStmt::cast(node.clone()) {
                 let shared = match bound.initializer() {
                     Some(ast::Expr::Literal(_)) => true,
@@ -265,14 +391,15 @@ impl Holders<'_> {
                 self.names.insert(called);
             }
         }
-        let stores: Vec<Store> = nodes.iter().cloned().filter_map(Store::of).collect();
+        let mut stores: Vec<Store> = nodes
+            .iter()
+            .filter_map(|node| Store::of(node.clone()).or_else(|| written_text(node)))
+            .collect();
+        stores.extend(nodes.iter().filter_map(|node| self.filled_arguments(node)));
         loop {
             let before = self.names.len();
             for store in &stores {
-                let feeds = |source: &String| {
-                    self.leading.called_in(source) || self.mentions(source).next().is_some()
-                };
-                if store.sources.iter().any(feeds) {
+                if store.sources.iter().any(|source| self.feeds(source)) {
                     any = true;
                     self.names.extend(store.targets.iter().cloned());
                 }
@@ -283,9 +410,150 @@ impl Holders<'_> {
                 }
             }
             if self.names.len() == before {
+                self.escaped |= nodes.iter().any(|node| self.lets_escape(node));
                 return any;
             }
         }
+    }
+
+    /// Whether a value taken from `source` may hold the field.
+    fn feeds(&self, source: &str) -> bool {
+        self.written.leading.called_in(source)
+            || self.spelled_in_a_text_of(source)
+            || self.mentions(source).next().is_some()
+    }
+
+    /// `out` of `x.save(&mut out)`, filled by the receiver and the other
+    /// arguments.
+    fn filled_arguments(&self, node: &SyntaxNode) -> Option<Store> {
+        let (receiver, arguments) = call_parts(node)?;
+        let targets: Vec<String> = arguments
+            .iter()
+            .filter(|argument| match argument {
+                ast::Expr::RefExpr(lent) => lent.mut_token().is_some(),
+                ast::Expr::PathExpr(_) => root_local(argument)
+                    .is_some_and(|name| self.lent.iter().any(|(borrower, _)| *borrower == name)),
+                _ => false,
+            })
+            .filter_map(root_local)
+            .collect();
+        let sources = receiver.iter().chain(&arguments);
+        Some(Store {
+            sources: sources
+                .map(|source| source.syntax().text().to_string())
+                .collect(),
+            targets,
+        })
+    }
+
+    /// Whether `node` is a call that may take the field somewhere the locals
+    /// do not show: `x.save(&path)`, `sender.send(x)`.
+    fn lets_escape(&self, node: &SyntaxNode) -> bool {
+        if let Some(invoked) = ast::MacroCall::cast(node.clone()) {
+            let arguments = macro_arguments(&invoked).unwrap_or_default();
+            return arguments.iter().any(|argument| {
+                self.feeds(argument)
+                    && parse_expression(argument).is_some_and(|argument| {
+                        let mut nodes = argument.syntax().descendants();
+                        nodes.any(|node| self.lets_escape(&node))
+                    })
+            });
+        }
+        let Some((receiver, arguments)) = call_parts(node) else {
+            return false;
+        };
+        let holds = |part: &ast::Expr| self.feeds(&part.syntax().text().to_string());
+        let called = if let Some(call) = ast::MethodCallExpr::cast(node.clone()) {
+            call.name_ref().map(|name| name.text().to_string())
+        } else {
+            let callee = ast::CallExpr::cast(node.clone()).and_then(|call| call.expr());
+            callee.and_then(|callee| {
+                let callee = callee.syntax().text().to_string();
+                callee
+                    .rsplit("::")
+                    .next()
+                    .map(|name| name.trim().to_string())
+            })
+        };
+        let called = called.unwrap_or_default();
+        let owners = if receiver.is_some() {
+            format!(".{called}()")
+        } else {
+            format!("{called}()")
+        };
+        // `Some(x)` and `Wrapper(x)` hold it, and their value is followed.
+        let builds = receiver.is_none() && called.starts_with(char::is_uppercase);
+        let puts = receiver.is_some() && PUTS.contains(&called.as_str());
+        if builds || puts || self.written.leading.called_in(&owners) {
+            return false;
+        }
+        if arguments.iter().any(holds) {
+            return true;
+        }
+        let plain = |argument: &ast::Expr| matches!(argument, ast::Expr::Literal(_));
+        receiver.as_ref().is_some_and(holds)
+            && !arguments.is_empty()
+            && (self.written.functions.contains(&called) || !arguments.iter().all(plain))
+    }
+
+    /// The locals that `node` binds to a mutable borrow, each with a local it
+    /// may borrow from: `o` and `v` of `for o in &mut v`.
+    fn lends(&self, node: &SyntaxNode) -> Vec<(String, String)> {
+        let (patterns, source) = if let Some(bound) = ast::LetStmt::cast(node.clone()) {
+            (bound.pat().into_iter().collect(), bound.initializer())
+        } else if let Some(bound) = ast::LetExpr::cast(node.clone()) {
+            (bound.pat().into_iter().collect(), bound.expr())
+        } else if let Some(each) = ast::ForExpr::cast(node.clone()) {
+            (each.pat().into_iter().collect(), each.iterable())
+        } else if let Some(matched) = ast::MatchExpr::cast(node.clone()) {
+            let arms = matched.match_arm_list().into_iter();
+            let patterns: Vec<ast::Pat> = arms
+                .flat_map(|arms| arms.arms())
+                .filter_map(|arm| arm.pat())
+                .collect();
+            (patterns, matched.expr())
+        } else {
+            return Vec::new();
+        };
+        let Some(source) = source else {
+            return Vec::new();
+        };
+        let mut lenders = self.borrowed_in(&source);
+        let by_pattern = patterns.iter().any(|pattern| {
+            let mut bindings = pattern
+                .syntax()
+                .descendants()
+                .filter_map(ast::IdentPat::cast);
+            bindings.any(|bound| bound.ref_token().is_some() && bound.mut_token().is_some())
+        });
+        if by_pattern {
+            lenders.extend(root_local(&source));
+        }
+        patterns
+            .iter()
+            .flat_map(|pattern| pattern_names(pattern.syntax()))
+            .flat_map(|name| lenders.iter().map(move |from| (name.clone(), from.clone())))
+            .collect()
+    }
+
+    /// The locals that a value of `source` may borrow from mutably: `x` of
+    /// `Editor::new(&mut x)`, `v` of `v.last_mut()`.
+    fn borrowed_in(&self, source: &ast::Expr) -> Vec<String> {
+        let parts = source.syntax().descendants().filter_map(ast::Expr::cast);
+        parts
+            .filter(|part| match part {
+                ast::Expr::RefExpr(lent) => lent.mut_token().is_some(),
+                ast::Expr::MethodCallExpr(call) => call.name_ref().is_some_and(|name| {
+                    let name = name.text();
+                    // `m.entry(1).or_default()` borrows from the map.
+                    name.ends_with("_mut")
+                        || name == "entry"
+                        || self.written.lending.contains(&*name)
+                }),
+                _ => false,
+            })
+            .filter_map(|part| root_local(&part))
+            .collect()
     }
 
     /// The locals that `node`, a call that leads to the owner or one of a
@@ -295,14 +563,17 @@ impl Holders<'_> {
         if let Some(invoked) = ast::MacroCall::cast(node.clone()) {
             // `assert!(x.set(1).is_ok())`: any name in there may be written.
             let text = invoked.syntax().text().to_string();
-            if self.leading.called_in(&text) {
+            if self.written.leading.called_in(&text) {
                 let words = text.split(|character| !is_ident(character));
                 found.extend(words.filter(|word| !word.is_empty()).map(str::to_string));
             }
         } else if let Some(call) = ast::MethodCallExpr::cast(node.clone()) {
             let name = call.name_ref().map(|name| format!(".{}()", name.text()));
-            if name.is_some_and(|name| self.leading.called_in(&name)) {
-                found.extend(call.receiver().and_then(|on| root_local(&on)));
+            if name.is_some_and(|name| self.written.leading.called_in(&name)) {
+                if let Some(receiver) = call.receiver() {
+                    found.extend(root_local(&receiver));
+                    found.extend(self.borrowed_in(&receiver));
+                }
                 found.extend(self.lent_arguments(ast::HasArgList::arg_list(&call)));
             }
         } else if let Some(call) = ast::CallExpr::cast(node.clone())
@@ -310,7 +581,7 @@ impl Holders<'_> {
         {
             let callee = format!("{}()", callee.syntax().text());
             let held = callee.trim_end_matches("()").trim();
-            if self.leading.called_in(&callee) || self.names.contains(held) {
+            if self.written.leading.called_in(&callee) || self.names.contains(held) {
                 found.extend(self.lent_arguments(ast::HasArgList::arg_list(&call)));
             }
         }
@@ -359,7 +630,7 @@ impl Holders<'_> {
         let place: String = place.split_whitespace().collect();
         let mut names = self.names.iter().cloned().collect::<Vec<_>>();
         names.retain(|name| {
-            let field = format!("{name}.{}", self.path);
+            let field = format!("{name}.{}", self.written.path);
             *name == place || field == place || field.starts_with(&format!("{place}."))
         });
         for name in names {
@@ -370,20 +641,10 @@ impl Holders<'_> {
         }
     }
 
-    /// Whether `operand` reads the field, or a value that may hold it, of one
-    /// of the locals.
+    /// Whether `operand` reads one of the locals, other than for a field that
+    /// the owner's struct declares beside the written one.
     fn may_be_read_in(&self, operand: &str) -> bool {
-        let first = self.path.split('.').next().unwrap_or(self.path);
-        // `format!("{x:?}")` reads `x` in a text.
-        let in_a_text = |name: &String| {
-            operand.match_indices('{').any(|(at, _)| {
-                let after = operand[at + 1..].trim_start();
-                after
-                    .strip_prefix(name.as_str())
-                    .is_some_and(|rest| !rest.starts_with(is_ident))
-            })
-        };
-        self.names.iter().any(in_a_text)
+        self.spelled_in_a_text_of(operand)
             || self.mentions(operand).any(|after| {
                 let Some(member) = after.strip_prefix('.').filter(|rest| {
                     !rest.starts_with('.') // `x..` is a range
@@ -397,8 +658,20 @@ impl Holders<'_> {
                 let (name, rest) = member.split_at(end);
                 let rest = rest.trim_start();
                 let called = rest.starts_with('(') || rest.starts_with("::");
-                called || name == first
+                called || !self.written.beside.contains(name)
             })
+    }
+
+    /// `format!("{x:?}")` reads `x` in a text.
+    fn spelled_in_a_text_of(&self, source: &str) -> bool {
+        source.match_indices('{').any(|(at, _)| {
+            let after = source[at + 1..].trim_start();
+            self.names.iter().any(|name| {
+                after
+                    .strip_prefix(name.as_str())
+                    .is_some_and(|rest| !rest.starts_with(is_ident))
+            })
+        })
     }
 
     /// What follows each read of one of the locals in `text`.
@@ -421,13 +694,27 @@ impl Holders<'_> {
     }
 }
 
-/// The names of `let y = &mut x..;`.
-fn lends(node: &SyntaxNode) -> Option<(String, String)> {
-    let bound = ast::LetStmt::cast(node.clone())?;
-    let ast::Expr::RefExpr(lent) = bound.initializer()? else {
+/// The receiver and the arguments of a call.
+fn call_parts(node: &SyntaxNode) -> Option<(Option<ast::Expr>, Vec<ast::Expr>)> {
+    if let Some(call) = ast::MethodCallExpr::cast(node.clone()) {
+        let arguments = ast::HasArgList::arg_list(&call)?.args().collect();
+        return Some((call.receiver(), arguments));
+    }
+    let call = ast::CallExpr::cast(node.clone())?;
+    Some((None, ast::HasArgList::arg_list(&call)?.args().collect()))
+}
+
+/// `s` of `write!(s, ..)`, filled by the other arguments.
+fn written_text(node: &SyntaxNode) -> Option<Store> {
+    let invoked = ast::MacroCall::cast(node.clone())?;
+    let name = invoked.path()?.segment()?.name_ref()?;
+    if !matches!(&*name.text(), "write" | "writeln") {
         return None;
-    };
-    lent.mut_token()?;
-    let name = pattern_names(bound.pat()?.syntax()).into_iter().next()?;
-    Some((name, root_local(&lent.expr()?)?))
+    }
+    let mut arguments = macro_arguments(&invoked)?.into_iter();
+    let target = root_local(&parse_expression(&arguments.next()?)?)?;
+    Some(Store {
+        sources: arguments.collect(),
+        targets: vec![target],
+    })
 }

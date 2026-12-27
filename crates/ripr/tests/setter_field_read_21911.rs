@@ -18,6 +18,9 @@ impl Drop for TempRepo {
 const BORROWED: &str = "pub fn named(&mut self, name: &str) {";
 const BY_VALUE: &str = "pub fn named(mut self, name: &str) -> Self {";
 
+/// What the tests put an `Opts` into.
+const APP: &str = "impl Opts {\n    pub fn save(&self, out: &mut Vec<String>) {\n        out.push(self.name.clone());\n    }\n}\npub struct Editor<'a>(pub &'a mut Opts);\nimpl Editor<'_> {\n    pub fn rename(&mut self, name: &str) {\n        self.0.named(name);\n    }\n}\n#[derive(Default)]\npub struct App {\n    pub opts: Opts,\n    pub n: u32,\n}\n";
+
 /// Whether some finding of the changed line reads `exposed`.
 fn exposed(signature: &str, more: &str, test: &str) -> Result<bool, String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -48,11 +51,11 @@ fn exposed(signature: &str, more: &str, test: &str) -> Result<bool, String> {
     };
     write(
         "src/lib.rs",
-        &format!("{head}        {new}\n{tail}{more}}}\n"),
+        &format!("{head}        {new}\n{tail}{more}}}\n{APP}"),
     )?;
     write(
         "tests/it.rs",
-        &format!("use app::Opts;\n#[test]\nfn checks() {{\n    {test}\n}}\n"),
+        &format!("use app::{{App, Editor, Opts}};\n#[test]\nfn checks() {{\n    {test}\n}}\n"),
     )?;
     let context: String = head.lines().map(|line| format!(" {line}\n")).collect();
     let count = head.lines().count() + 1;
@@ -133,5 +136,32 @@ fn an_assertion_that_may_read_what_the_setter_wrote_keeps_its_reading() -> Resul
     let test =
         "let mut x = Opts::made(\" a \");\n    assert_eq!(x.name, \"a\");\n    x.named(\"b\");";
     assert!(exposed(BORROWED, made, test)?, "{test}");
+    Ok(())
+}
+
+/// The value sits in another one, the call goes through a borrow, or the text
+/// is written by `write!`.
+#[test]
+fn a_test_that_reaches_the_field_by_another_way_keeps_its_reading() -> Result<(), String> {
+    for test in [
+        "let mut x = Opts::default();\n    x.named(\" a \");\n    let a = App { opts: x, n: 1 };\n    assert_eq!(a.opts.name, \"a\");",
+        "let mut a = App::default();\n    a.opts.named(\" a \");\n    assert_eq!(a.opts.name, \"a\");",
+        "let mut t = (Opts::default(), 1);\n    t.0.named(\" a \");\n    assert_eq!(t.0.name, \"a\");",
+        "let mut v = vec![Opts::default()];\n    let o = v.last_mut().unwrap();\n    o.named(\" a \");\n    assert_eq!(v[0].name, \"a\");",
+        "let mut v = vec![Opts::default()];\n    for o in &mut v {\n        o.named(\" a \");\n    }\n    assert_eq!(v[0].name, \"a\");",
+        "let mut x = Some(Opts::default());\n    if let Some(o) = x.as_mut() {\n        o.named(\" a \");\n    }\n    assert_eq!(x.unwrap().name, \"a\");",
+        "let mut x = Some(Opts::default());\n    if let Some(o) = &mut x {\n        o.named(\" a \");\n    }\n    assert_eq!(x.unwrap().name, \"a\");",
+        "let mut x = Opts::default();\n    x.named(\"b\");\n    <Opts>::named(&mut x, \" a \");\n    assert_eq!(x.name, \"a\");",
+        "let mut x = Opts::default();\n    x.named(\"b\");\n    let set: fn(&mut Opts, &str) = Opts::named;\n    set(&mut x, \" a \");\n    assert_eq!(x.name, \"a\");",
+        "let mut x = Opts::default();\n    let mut e = Editor(&mut x);\n    e.rename(\" a \");\n    assert_eq!(x.name, \"a\");",
+        "let mut x = Opts::default();\n    Editor(&mut x).rename(\" a \");\n    assert_eq!(x.name, \"a\");",
+        "let mut x = Opts::default();\n    x.named(\" a \");\n    let mut name = Vec::new();\n    x.save(&mut name);\n    assert_eq!(name[0], \"a\");",
+        "let mut x = Opts::default();\n    let (sender, receiver) = std::sync::mpsc::channel();\n    x.named(\" a \");\n    sender.send(x).unwrap();\n    let got = receiver.recv().unwrap();\n    assert_eq!(got.name, \"a\");",
+        "use std::fmt::Write;\n    let mut x = Opts::default();\n    x.named(\" a \");\n    let mut name = String::new();\n    write!(name, \"{}\", x.name).unwrap();\n    assert_eq!(name, \"a\");",
+    ] {
+        // A plain call beside it relates the test to the setter.
+        let test = format!("let mut q = Opts::default();\n    q.named(\"b\");\n    {test}");
+        assert!(exposed(BORROWED, "", &test)?, "{test}");
+    }
     Ok(())
 }

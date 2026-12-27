@@ -1148,7 +1148,18 @@ the field after
 
 - a call of the owner on it, or with it as a `&mut` argument;
 - a store that takes from such a call or from another such local, as in the
-  rule above.
+  rule above, or a `write!` of one into a text;
+- a call of the owner on a local that borrows from it mutably (`o` of
+  `let o = v.last_mut().unwrap();`, `for o in &mut v` or
+  `if let Some(o) = x.as_mut()`), or on a value that holds such a borrow
+  (`Editor::new(&mut x)`);
+- a call that takes such a local together with a `&mut` argument, which it may
+  fill (`x.save(&mut out)`).
+
+Such a local may hold the value itself, one that contains it, or a part of it.
+So a member read of one is known to miss the write only for a field that the
+owner's own struct declares beside the written one: `x.size` misses it, while
+`app.opts.name` and `inner.name` may read it.
 
 It no longer may after a plain statement of the same block binds the name
 again (`let x = Opts::default();`) or writes the local or the field anew
@@ -1162,7 +1173,10 @@ Kept as before, because the write may still be seen: a read through a getter,
 the whole value, a call written inside the assertion, and a function of the
 workspace that leads to the owner. A test that shares values (`Rc`, `RefCell`,
 a lock, a static, `unsafe`) or uses a macro of its own keeps its reading, and
-so does an assertion that is not one macro call on its line.
+so does an assertion that is not one macro call on its line, or a test that
+names the owner as a value (`let f = Opts::named;`) or through anything but its
+type (`<Opts>::named(..)`), or that hands such a local to a call whose effect the
+locals do not show (`sender.send(x)`, `x.save(&path)`).
 
 The rule only withdraws credit. Not judged here: a test whose input gives the
 same field under both versions (`x.named("a")` above), a second call that
