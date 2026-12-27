@@ -172,6 +172,7 @@ fn fixture_with_assertions(assertions: Vec<TypeScriptAssertion>) -> TypeScriptTe
         barrel_namespace_members_in_file: Default::default(),
         barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
+        screen_query_unsafe_in_file: false,
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
         require_rebound_in_file: false,
