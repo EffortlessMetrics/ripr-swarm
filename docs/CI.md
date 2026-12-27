@@ -151,6 +151,13 @@ for every constituent. An invalid or exhausted deadline fails admission. The
 ten-minute job keeps about two minutes for the remaining checks. The timer
 does not apply to the separate product jobs or to ordinary PR requests.
 
+A failed-job retry can retain outputs from the previous admission. The
+merge-group Rust, Docs and extension E2E jobs compare the admission request
+with the current run ID and attempt before allocating product work. A stale
+request skips those jobs. Result still rechecks eligibility and refuses the
+stale request. Follow the [merge flow](MERGE_FLOW.md) to qualify a fresh
+group. An attempt that also runs admission can produce a fresh request.
+
 Hosted gate and shard jobs recheck their own exact native queue ref before
 their next expensive phase (#16731). The shared `queue-group-current` action
 binds `merge_group/checks_requested`, repository, `main` base, queue ref, event

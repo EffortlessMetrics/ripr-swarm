@@ -1477,6 +1477,8 @@ class QueuePredecessorResult(unittest.TestCase):
                 policy = job(name).split("    steps:", 1)[0].split("    uses:", 1)[0]
                 self.assertIn("needs.admission.result == 'success'", policy)
         self.assertIn("needs.vscode-select.result == 'success'", job("vscode-e2e"))
+        self.assertIn("needs: [vscode-select, admission]", job("vscode-e2e"))
+        self.assertIn('[[ "$EXPECTED_REQUEST" == "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ]]', job("result"))
         self.assertIn("github.event_name == 'pull_request'", job("admission-refusal-hygiene").split("    runs-on:", 1)[0])
 
     def test_predecessor_guard_has_no_write_or_cancel_authority(self):
