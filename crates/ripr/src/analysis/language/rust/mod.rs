@@ -482,6 +482,8 @@ fn drop_unreached_test_files(
             }
         }
     }
+    // The mentions above scanned every loaded file.
+    workspace::keep_module_tree_scans(root);
     if orphans.is_empty() {
         return loaded_files;
     }
@@ -754,10 +756,10 @@ struct FileMentions {
     targets: Vec<PathBuf>,
 }
 
-/// Reads one file's [`FileMentions`]. A pure function of `path` and `bytes`
-/// (no file system, no run state), so the files of one run can be read on
-/// any thread in any order.
-fn file_mentions(path: &Path, bytes: &[u8]) -> FileMentions {
+/// Reads one file's [`FileMentions`]. The answer depends on `path` and `bytes`
+/// alone, so the files of one run can be read on any thread in any order;
+/// `root` only names the stored scans that may spare a parse (#11613).
+fn file_mentions(root: &Path, path: &Path, bytes: &[u8]) -> FileMentions {
     let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
     let mut declared = Vec::new();
     let mut path_stems = Vec::new();
@@ -808,7 +810,7 @@ fn file_mentions(path: &Path, bytes: &[u8]) -> FileMentions {
     // The exact files this file's module edges resolve to (#19984), so
     // the spare above can compare resolved targets instead of names.
     let directory = path.parent().unwrap_or_else(|| Path::new(""));
-    let edges = crate::analysis::syntax::rust_module_tree_edges(&String::from_utf8_lossy(bytes));
+    let edges = workspace::stored_module_tree_edges(root, &String::from_utf8_lossy(bytes));
     // The directory this file's modules resolve below: its own
     // directory, plus its stem when it is not a root or `mod.rs`
     // (#19984; the landed scan carries the inline prefix on the edge,
@@ -894,16 +896,20 @@ fn file_mentions(path: &Path, bytes: &[u8]) -> FileMentions {
 /// reads were the longest single-threaded stretch of a warm `check`
 /// (#13738). `parallel` maps them over the rayon pool; the result is the
 /// same vector either way.
-fn read_file_mentions(files: &[&(PathBuf, Vec<u8>)], parallel: bool) -> Vec<FileMentions> {
+fn read_file_mentions(
+    root: &Path,
+    files: &[&(PathBuf, Vec<u8>)],
+    parallel: bool,
+) -> Vec<FileMentions> {
     if parallel {
         files
             .par_iter()
-            .map(|(path, bytes)| file_mentions(path, bytes))
+            .map(|(path, bytes)| file_mentions(root, path, bytes))
             .collect()
     } else {
         files
             .iter()
-            .map(|(path, bytes)| file_mentions(path, bytes))
+            .map(|(path, bytes)| file_mentions(root, path, bytes))
             .collect()
     }
 }
@@ -918,7 +924,7 @@ fn mentioned_module_names<'a>(
     // siblings, and a nested fan-out would steal their work onto its stack.
     let parallel =
         files.len() >= MENTION_FAN_OUT_MIN_FILES && rayon::current_thread_index().is_none();
-    let parts = read_file_mentions(&files, parallel);
+    let parts = read_file_mentions(root, &files, parallel);
     let mut mentioned = MentionedModules::default();
     for ((path, _), part) in files.iter().zip(parts) {
         let package = owning_manifest_dir(root, path, manifests);
@@ -3338,6 +3344,37 @@ fn diff_needs_rust_workspace(options: &AnalysisOptions, changed_rust_paths: &[Pa
         || matches!(options.mode, AnalysisMode::Deep | AnalysisMode::Ready)
 }
 
+/// The probes of each of `files` (indices into the changed files), read on a
+/// pool of workers. Empty, so the caller reads each file in line, for fewer
+/// than two files or when the pool cannot be built. A cancelled run leaves
+/// out the files it did not reach.
+fn probes_read_ahead(
+    files: &[usize],
+    read: impl Fn(usize) -> Vec<analysis_probes::SeededProbe> + Sync,
+) -> BTreeMap<usize, Vec<analysis_probes::SeededProbe>> {
+    if files.len() < 2 {
+        return BTreeMap::new();
+    }
+    let token = cancellation::current_token();
+    let overlay = committed_source::current_overlay();
+    let read_one = |&file: &usize| {
+        cancellation::with_optional_token(token.as_ref(), || {
+            committed_source::with_overlay(overlay.clone(), || {
+                cancellation::checkpoint()
+                    .is_ok()
+                    .then(|| (file, read(file)))
+            })
+        })
+    };
+    // Reading recurses over source nesting, as classification does.
+    rayon::ThreadPoolBuilder::new()
+        .stack_size(CLASSIFY_WORKER_STACK_BYTES)
+        .thread_name(|worker| format!("ripr-probes-{worker}"))
+        .build()
+        .map(|pool| pool.install(|| files.par_iter().filter_map(read_one).collect()))
+        .unwrap_or_default()
+}
+
 impl RustAdapter {
     /// Diff analysis with the enabled-language set the pipeline will
     /// dispatch, so the partial-diff partition (RIPR-PROP-0019) never selects
@@ -3770,7 +3807,7 @@ impl RustAdapter {
         // the changed packages' index, reuse it as the main index: only
         // the admitted extras (and any file whose bytes moved since the
         // probe read them) are parsed, through the same fact cache, and
-        // post-processing re-runs once over the merged index. Without an
+        // post-processing runs once over the merged parsed index. Without an
         // admission probe the main build is the only build, as before.
         let main_index_started = std::time::Instant::now();
         let admission_reused = admission_core.is_some();
@@ -3821,6 +3858,16 @@ impl RustAdapter {
             index.tests().iter(),
         );
         let transitive_reach = classify::TransitiveReachIndex::new(&index);
+        // #20854: what else the diff changes may be what a test expects.
+        let moved_expectations = classify::MovedExpectations::new(
+            crate::analysis::diff::moved_declarations::MovedDeclarations::read(
+                &analyzable_changed_files,
+                |file| {
+                    rust_index::find_file_facts(&index, file)
+                        .map(|facts| facts.data().source.to_string())
+                },
+            ),
+        );
         // #9278: the scope's shared full-selection index and the lookups
         // derived from it, built once for every finding that searches it.
         let shared_reach_index: std::sync::OnceLock<std::sync::Arc<RustIndex>> =
@@ -4059,15 +4106,39 @@ impl RustAdapter {
                 self.accepts_path(&file.path) && generated_sources.contains(&file.path)
             });
         let mut panicked_files: BTreeSet<PathBuf> = BTreeSet::new();
+        let in_scope = |file: &ChangedFile| {
+            self.accepts_path(&file.path)
+                && partial_scope
+                    .as_ref()
+                    .is_none_or(|scope| scope.selects(&file.path))
+        };
+        // Reading a changed file's two sides costs the same whatever the
+        // other files hold, so a diff over several files reads them on every
+        // core first (#11613). The loop below still decides what each file
+        // reports, in diff order, and reads any file this skipped itself.
+        let seeding: Vec<usize> = analyzable_changed_files
+            .iter()
+            .enumerate()
+            .filter(|(_, changed)| {
+                in_scope(changed)
+                    && !non_utf8_changed_rust_paths.contains(&changed.path)
+                    && !absent_changed_set.contains(&workspace::normalize_path(&changed.path))
+                    && workspace::seeds_diff_probes(&changed.path, &source_role_context)
+            })
+            .map(|(changed_index, _)| changed_index)
+            .collect();
+        let mut read_ahead = probes_read_ahead(&seeding, |changed_index| {
+            analysis_probes::probes_for_file_with_relations(
+                &options.root,
+                &analyzable_changed_files[changed_index],
+                &index,
+                &options.test_harnesses,
+            )
+        });
         for (changed_index, changed) in analyzable_changed_files
             .iter()
             .enumerate()
-            .filter(|(_, file)| self.accepts_path(&file.path))
-            .filter(|(_, file)| {
-                partial_scope
-                    .as_ref()
-                    .is_none_or(|scope| scope.selects(&file.path))
-            })
+            .filter(|(_, file)| in_scope(file))
         {
             changed_rust_files += 1;
             // Producer-owned source role (#3283): production subjects and
@@ -4139,12 +4210,14 @@ impl RustAdapter {
                 any_non_evidence_file = true;
                 continue;
             }
-            let probes = analysis_probes::probes_for_file_with_relations(
-                &options.root,
-                changed,
-                &index,
-                &options.test_harnesses,
-            );
+            let probes = read_ahead.remove(&changed_index).unwrap_or_else(|| {
+                analysis_probes::probes_for_file_with_relations(
+                    &options.root,
+                    changed,
+                    &index,
+                    &options.test_harnesses,
+                )
+            });
             if !probes.is_empty() {
                 files_with_findings.insert(changed.path.clone());
             }
@@ -4200,6 +4273,7 @@ impl RustAdapter {
             let related_test_candidate_index = classify::RelatedTestCandidateIndex::new(&index)
                 .with_analysis_root(&options.root)
                 .with_withheld_macro_bindings(std::mem::take(&mut withheld_macro_bindings))
+                .with_moved_expectations(moved_expectations.clone())
                 .with_diff_touched(diff_touched.clone())
                 // #18826: every changed file, for the Display rendering gate.
                 // `None` when the pipeline set a section aside before this

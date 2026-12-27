@@ -16,6 +16,7 @@ mod old_condition;
 mod opening_lines;
 mod path_only_argument;
 mod propagation_boundary;
+mod reindented_lines;
 mod repo;
 mod rewrapped_statement;
 mod self_type_respelling;

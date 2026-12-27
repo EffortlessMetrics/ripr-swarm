@@ -124,6 +124,11 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// stands for its single immutable initializer (#12056).
     pub(in crate::analysis) assertion_pins_other_function:
         &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
+    /// #5334: whether the assertion's test reaches the owner only by
+    /// `.parse::<T>()` and the assertion does not compare that result. No
+    /// owner call is spelled for the name-based readings to bind, so such an
+    /// assertion neither confirms the change nor counts above weak.
+    pub(in crate::analysis) parse_result_unobserved: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// #17875: whether every call of the owner's name in this assertion (and
     /// in the single initializer of each local it reads) is a method call on
     /// a value of another workspace type with its own method of that name
@@ -182,6 +187,14 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// type a call names (`Money` in `Money::new(8)`), when it names one:
     /// such a call reaches the owner only through that type's function.
     pub(in crate::analysis) expected_reaches_owner: &'a dyn Fn(Option<&str>, &str) -> bool,
+    /// Whether the diff itself lets the assertion hold on both versions: its
+    /// expected side depends on another declaration the diff changes
+    /// ([`MovedExpectations`], #20854), it compares only values the test wrote
+    /// itself ([`super::sealed_assertion`], #21140), or it passes an argument
+    /// the added or dropped cleaning method gives back unchanged
+    /// ([`super::unmoved_argument`], #20444).
+    pub(in crate::analysis) equality_may_hold_on_both:
+        &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// RIPR-SPEC-0035: the value an expected operand `(test, operand)`
     /// stands for when it names a test `let` binding or a workspace
     /// `const`/`static` the scan can read, so the equality is judged as if
@@ -320,6 +333,7 @@ fn reveal_evidence_closed_constant(
             proximity_calls_owner_reaching: &|_| false,
             assertion_pins_other_function: &|_, _| false,
             assertion_reads_other_receiver_method: &|_, _| false,
+            parse_result_unobserved: &|_, _| false,
             closed_constant_call,
             arm_float_change: None,
             owner_parameters: &[],
@@ -328,6 +342,7 @@ fn reveal_evidence_closed_constant(
             asserted_operand_collapses_change: &|_, _| false,
             asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
+            equality_may_hold_on_both: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| EffectObservation::Possible,
             setter_writes_field: &|_, _, _| true,
@@ -386,6 +401,7 @@ fn reveal_evidence_with_exit(
             proximity_calls_owner_reaching: &|_| false,
             assertion_pins_other_function: &|_, _| false,
             assertion_reads_other_receiver_method: &|_, _| false,
+            parse_result_unobserved: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             arm_float_change: None,
             owner_parameters: &[],
@@ -394,6 +410,7 @@ fn reveal_evidence_with_exit(
             asserted_operand_collapses_change: &|_, _| false,
             asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
+            equality_may_hold_on_both: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| EffectObservation::Possible,
             setter_writes_field: &|_, _, _| true,
@@ -472,6 +489,7 @@ fn reveal_evidence_proximity_reach_pinning(
             proximity_calls_owner_reaching: &|_| false,
             assertion_pins_other_function,
             assertion_reads_other_receiver_method: &|_, _| false,
+            parse_result_unobserved: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             arm_float_change: None,
             owner_parameters: &[],
@@ -480,6 +498,7 @@ fn reveal_evidence_proximity_reach_pinning(
             asserted_operand_collapses_change: &|_, _| false,
             asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
+            equality_may_hold_on_both: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| EffectObservation::Possible,
             setter_writes_field: &|_, _, _| true,
@@ -5257,7 +5276,7 @@ fn analyze_related_assertions(
             let name = path.rsplit("::").next().unwrap_or(path);
             !same_name_import_defeats(test, name)
                 && !cross_package_name_defeats(test, name)
-                && (path != name || !test_body_shadows_owner(test, name))
+                && (path != name || !super::arm_selection::test_shadows_owner(test, name))
                 && (return_admission.closed_constant_call)(test, assertion, path)
         };
         // Only a test tied to the owner by a call, helper chain or other
@@ -5403,7 +5422,7 @@ fn analyze_related_assertions(
             }),
             owner_shadowed: match_context
                 .owner_callee
-                .is_some_and(|owner| test_body_shadows_owner(test, owner)),
+                .is_some_and(|owner| super::arm_selection::test_shadows_owner(test, owner)),
             proximity_token_withheld,
             ..match_context
         };
@@ -6102,6 +6121,7 @@ fn analyze_related_assertions(
                 && !(return_admission.self_copy_comparison_admitted)(test, assertion)
                 && compares_value_with_its_own_copy(&assertion.text);
             let self_computed = self_computed
+                || matched && (return_admission.equality_may_hold_on_both)(test, assertion)
                 || empty_after_skipped_push
                 || seeded_after_skipped_push
                 || compared_with_own_copy;
@@ -6155,8 +6175,9 @@ fn analyze_related_assertions(
                 // #14562: a predicate that sets one field of the owner's
                 // returned record (`big: n >= 10,`) is observed only through
                 // that field or the whole record.
-                let owner_value_masked = predicate_family
-                    && match_context.owner_callee.is_some_and(|owner| {
+                let owner_value_masked = (return_admission.parse_result_unobserved)(test, assertion)
+                    || predicate_family
+                        && match_context.owner_callee.is_some_and(|owner| {
                         owner_field_value_flow(
                             test,
                             assertion,
@@ -7329,6 +7350,9 @@ mod bound_wrapped_operand;
 mod helper_literal_argument;
 mod twin_resolve;
 mod use_tree;
+
+mod moved_expectation;
+pub(in crate::analysis) use self::moved_expectation::MovedExpectations;
 
 mod owner_selected_expected;
 

@@ -767,6 +767,23 @@ wrong credits.
    unrelated `let (want, _) = (12, 0);` keeps the pin. Residual, shared with
    the bare call on main: an item `const` or `static` initialized from a
    `const fn` owner (`const W: u32 = crate::weight(4);`) is not followed.
+   A local that only stands for a function is read as that function (#21498):
+   with `let f = Meter::cost;`, each `f(..)` of the test reads as
+   `Meter::cost(..)` and the binding as absent, for every rule of this spec.
+   The `let` must be a plain, untyped, unattributed statement of the test's
+   outermost block that binds a path without generic arguments and with a
+   lowercase last segment. Nothing else in the test may bind that name or the
+   path's first segment, no `use` may mention that segment, and the test may
+   hold no other item and no glob import. Every later mention must be a call
+   in code or in the arguments of a standard expression macro
+   (`assert_eq!`, `matches!`, `vec!`, `format!` and the like). If any of this
+   fails, the test keeps its own text. So does a test with a production function
+   after it in the file, because that function's seam id and stub go by its
+   byte place: any function outside the test code when the test is in a test
+   module, and a function with a visibility when it is not (a private one below
+   a test in a test file is a helper). Lines keep their numbers. ripr stores
+   the source as it reads it, so a comparison with the file on disk reads the
+   disk text the same way first.
    A sync free function returning a primitive scalar may also be pinned through
    `let f: fn(..) -> Scalar = owner_path; assert_eq!(f(args), literal)`
    (#9478), with either operand order. The shared local-alias reader requires
@@ -881,6 +898,57 @@ wrong credits.
      `an_out_of_line_super_glob_pins_past_the_declaring_parent`,
      `an_out_of_line_super_use_pins_past_the_declaring_parent`,
      `an_out_of_line_super_glob_refuses_past_a_parent_twin`).
+     The library's name at the head of a `use` may be bound to
+     something the scope table does not show (#21514). The reading
+     withholds only on what this workspace's source spells, and leaves
+     everything it cannot follow as it was read before. When the scope
+     declares a module of that name, or the scope or the test body
+     imports one by a path this workspace resolves (`use common::fx;`
+     beside `mod common { pub mod fx .. }`, through `self`, `super` and
+     `crate`, across files, also a helper file that several targets
+     mount, and through further imports and globs for a bounded number
+     of steps), the `use` refuses when that module hands out another
+     item of the owner's name: a constant, static, tuple struct or unit
+     struct declared there, or a re-export or glob that leads to one in
+     this workspace (an explicit re-export, a function of the name, or
+     anything that binds the name under a `cfg` or `cfg_attr` shadows a
+     glob beside it; a function
+     counts only under another name). For a longer path
+     (`use fx::math::scale;`) the module it ends in is the one asked,
+     and a path this reading cannot follow keeps the library. A module that holds no such item
+     keeps the library, so a module that forwards the real function
+     keeps its pin. Only what the importing module can see counts, by
+     the item's visibility (`pub(crate)`, `pub(super)`, `pub(in ..)`,
+     private from the module itself and its descendants). A module,
+     import or item under `cfg` or `cfg_attr` is not read, except
+     `cfg(all())` and, inside one crate, `cfg(test)`. A body import
+     counts only when written in the body's own block, and any `use`
+     or `extern crate` there that binds the name, read or not and under
+     whatever attribute, shadows the module scope's binding unless it
+     is shown to lead to such an item (also a function of the name,
+     which leaves the module's binding in force for the compiler: a
+     look-alike beside it stays credited). A module that a glob brings to
+     the scope (`use super::*;`) is read like an imported one, unless
+     the scope writes `extern crate` of the library or an import of the
+     name under a `cfg`. An import of a
+     function, constant or macro of the name keeps the library, a plain
+     path through another crate stays unread, and so do a module whose
+     file the index does not hold and a `crate::` path in a file that
+     several targets mount.
+     The `use` also refuses when the name is bound to another crate's
+     item through `self` (`use helper::fx::{self};`) or under a raw
+     alias, to another crate (`use helper as r#fx;`), or by
+     `extern crate other as fx;` among the top-level items of the file
+     or the target root, under no `cfg` (`extern crate self as fx;` is
+     the library). A first
+     line the compiler reads as an inner `cfg` or `cfg_attr` and the
+     parser as a shebang (`#!/**/[cfg(any())]`), in the test's file or a
+     file that mounts it, refuses the tests, whatever the predicate; a
+     doc comment keeps the line a shebang. `r#cfg` and `r#cfg_attr` are
+     read as `cfg` and `cfg_attr`, and are never taken as always on
+     (`a_library_name_bound_to_something_else_is_not_the_library`,
+     `a_first_line_the_compiler_reads_as_an_attribute_is_not_a_shebang`,
+     `a_cfg_under_its_raw_spelling_is_a_cfg`).
    - A path call `a::b::name(..)` (#6974) names the same free function only
      when the path resolves to exactly the module that declares the owner.
      There an explicit `fn name` takes the value name from every glob, and
@@ -2016,7 +2084,12 @@ declarations cannot be read, no witness completes and propagation reads
 `x.map(double)`) asks the same question only when the owner's file holds
 another function of the same attribute-free path (#15198): for a gated or
 mounted owner with no such twin, the rules that read its tests and gates
-decide. Ungated owners, an owner beside an unrelated
+decide. Every other probe in the owner asks it under the same condition
+(#20366): a deleted call or a side-effect change in the twin a test build
+leaves out is in no test binary, so its `call_deletion` and `side_effect`
+findings read `propagation_unknown` (`cfg_gated_owner`) instead of taking
+the credit of a test that runs the other twin. A file that does not spell
+`fn <name>` twice holds no twin and is not parsed for one. Ungated owners, an owner beside an unrelated
 `cfg(test)` module and a same-named function on another path keep the
 credit. A `#[path]` module declaration gates the owners it may reach:
 the file its relative literal names, resolved against the declaring file's
@@ -2032,6 +2105,13 @@ an inline module, a non-literal value, an empty literal or one ending in
 as does an unparseable declaring file. Limit:
 the declarations inside a target file are not followed, so every file under
 its directory is gated.
+
+(#20462) An owner pin accepts a `cfg` gate on the owner that a plain
+`cargo test` turns on: `cfg(feature = "x")` with `x` in the package's default
+features, directly or through another feature, and `any`/`all` over such
+gates. A feature outside that set, a missing feature table, a target the gate
+leaves open, a `cfg_attr` and any gate that names `test` keep the pin
+withheld, so the function a default build leaves out earns nothing.
 
 ### Format owner tails (#6578)
 
@@ -6070,6 +6150,60 @@ call in a row is admitted only when its same-scope helper takes no arguments
 and has a literal tail with no statements. An earlier macro that may rebind
 an immutable input leaves that input unread.
 
+#### Through std methods and `format!` (#20337)
+
+The integer fold reads no slice, text or `Option`, so a changed literal in a
+std method argument kept `yes` whatever the input: `take(2)` raised to
+`take(3)` under `assert_eq!(f(&[1]), vec![1])`, `replace('x', "")` changed to
+`replace('y', "")` under `f("a")`, `{n:>3}` widened to `{n:>4}` under
+`f(12345)`. When no reading above answers, the owner's body is run on the
+values the test spells, once per version. The stage reads `weak`, with the
+equal-value summary, when all of the following hold:
+
+1. The owner is a free or associated function without a receiver, not `async`
+   and without type parameters. Its parameters are integers up to 64 bits,
+   `bool`, `char`, `str`, `String`, and slices, arrays, `Vec` or `Option` of
+   those, by value or by shared reference. An array type keeps its length,
+   which must be a literal. The return type decides what a bare `collect()`
+   builds. A target other than `Vec` or `String` is compared by its items.
+2. Its body is plain immutable `let` statements and a tail made of literals,
+   comparisons, `Some`/`Ok`/`Err`, `String::from`, `vec!`, `format!`,
+   one-parameter closures and a listed set of integer, `char`, text, slice,
+   iterator and `Option` methods
+   (`test_grip_evidence/value_contradiction/evaluated_std_call/methods.rs`),
+   each only on a receiver std gives it to: `skip` on an iterator is read,
+   `skip` on a slice is some trait's own and is not.
+   At least one version calls a method or a macro: a change to a plain
+   comparison or constant is left to the readings above.
+   `format!` reads literal fill, alignment, sign, zero flag, width and
+   precision, and the `x`, `X`, `o` and `b` types; not `{:?}`, `#` or a `$`
+   width.
+3. Every mention of the owner in the code of every related test that names it
+   is a call whose arguments are literals, `vec!` or array expressions,
+   listed conversions, or names one immutable `let` binds to such a value.
+   An attribute on any part of an argument or of the owner's body stops the
+   reading, since `#[cfg]` can take that part out.
+4. Both versions return the same value at each of those calls.
+5. A sample input, built from the parameter types and from the lengths,
+   characters and texts both versions spell, makes them return different
+   values. An equivalent rewrite (`{:4}` to `{:>4}` for an integer) has none
+   and keeps its reading. For a `collect` whose target is not read, the values
+   must differ in a set or a map of the items too.
+6. Neither the owner's file nor a file of those tests redefines a name the
+   reading takes from std, uses `#[macro_use]`, or declares a trait with a
+   method the owner's or the test's body calls.
+
+A value that may panic or overflow, at any step of a `sum` or `product` too, a
+float, a pointer-sized integer outside
+the range a 32-bit target holds, and any other method or expression leave the
+finding as it was. A trait from another file that gives a type a method std
+already gives it is not looked for. Conditions 2 and 5 of the reading above
+apply unchanged. Like the rest of this section, this only downgrades.
+
+Proof: `crates/ripr/tests/std_call_change_20337.rs`, the unit rows in
+`value_contradiction/evaluated_std_call/tests.rs`, and the
+`invisible_change_iterator_take` and `invisible_change_format_width` fixtures.
+
 #### Through one forwarding wrapper (#15034)
 
 Condition 2 declines whenever another function holds the owner, because that
@@ -6078,9 +6212,8 @@ owner only what the tests write: a forwarding wrapper. The owner's only holder
 must be a free production function `w` whose whole body is one call
 `owner(e1, .., en)`. Each `ei` is `w`'s own plain parameter or a closed integer
 expression over those parameters and integer literals (`+ - * / %` and
-parentheses), and every parameter of `w` reaches some argument. Nothing else
-may hold `w` (no function, test helper or `macro_rules!` body). When the
-arguments are `w`'s parameters in declaration order, a test's `w(args)` is
+parentheses). Nothing else may hold `w` (no function, test helper or
+`macro_rules!` body). When the arguments are `w`'s parameters in declaration order, a test's `w(args)` is
 `owner(args)` and the reading folds the owner as written. Otherwise each owner
 parameter in the owner's body, the change and its baseline is replaced by its
 argument expression, and the reading folds that composition at the test's
@@ -6098,10 +6231,10 @@ owner, ...", or "which computes the owner's arguments from its own").
 versions. It stays `yes` under `assert_eq!(cash_total(103), 105)`. Through
 `round_to_nickel(cents + 1)`, `cash_total(105)` hands the owner 106, where both
 versions give 105, so it reads `weak`. `cash_total(103)` hands it 104, where
-they give 100 and 105, so it stays `yes`. A wrapper that drops a parameter
-(`fn w(a, b) { owner(b) }`), passes anything but a closed integer expression
-(`owner(c.min(3))`, `owner(LIMIT)`, `owner(c as u32)`), or is itself called by
-another function keeps today's reading. So does a wrapper whose name or the
+they give 100 and 105, so it stays `yes`. A wrapper that passes anything but a
+closed integer expression (`owner(c.min(3))`, `owner(LIMIT)`,
+`owner(c as u32)`), or is itself called by a function other than the further
+wrapper described below, keeps today's reading. So does a wrapper whose name or the
 owner's name is declared by another function anywhere in the index, a body
 that is not a single expression (`return owner(c);`, a block, a statement), a
 body holding a comment or a string or char literal, a generic signature, or a
@@ -6110,6 +6243,40 @@ text of the owner, `w` and the related tests, other than on a single-line
 plain unaliased `use`: a `static TOTAL: fn(u32) -> u32 = w;` or a `const`
 could feed `w` an input the reading never sees, even on `w`'s own closing
 line. Like the rest of this section, this only downgrades.
+
+##### Fixed arguments, dropped parameters and more hops (#20135)
+
+`fn weight(count: u32) -> u32 { 3 * count }`, changed from `2 * count` and
+reached through `pub fn heavy(count: u32) -> u32 { weight(0) }`, read `exposed`
+under `assert_eq!(heavy(5), 0)`, although both versions return 0 for 0 and the
+test cannot fail. Four readings close it:
+
+- **Fixed arguments.** When no argument reads a parameter of `w`, the owner
+  receives one input whatever the tests write. The reading folds both versions
+  at that input and does not need the shape of the assertions or of the
+  callers of `w`. The summary names the call: "Every related test reaches the
+  owner through `heavy`, which always calls `weight(0)`; ...". Through
+  `weight(7)` the versions give 14 and 21, so it stays `yes`.
+- **A dropped parameter.** `fn w(a, b) { owner(b) }` is read when `w` and the
+  owner declare the same set of parameter types, because the fold reads integer
+  widths off the declared parameters. With other types it keeps today's
+  reading.
+- **More hops.** When the one holder of `w` is itself a forwarding wrapper of
+  `w`, the reading composes both, and so on outward. The chain ends at a
+  wrapper that nothing holds, or at one that passes fixed arguments. No related
+  test may name the owner or a wrapper inside the last one.
+- **A hidden difference.** `weight(count - count)` gives the owner 0 at every
+  input of `w`, so no input of `w` separates the versions. The small grid that
+  tells a real change from an equivalent rewrite is therefore read on the owner
+  itself as well. `count * 3` changed to `3 * count` still keeps today's reading.
+
+Each of these also folds an owner that calls a local helper (#18353, next
+section) or spells a byte literal (#19705).
+
+A second function that holds the owner or a passed-through wrapper still keeps
+today's reading, even when no test calls it. So does a suffixed literal
+(`weight(0u32)`), a `let` or a named constant in the wrapper; those read
+`infection_unknown`.
 
 #### Through a local helper call (#18353)
 
@@ -6683,6 +6850,39 @@ apart.
 
 The rule only withholds the exact reading. The tests are
 `crates/ripr/tests/collapsed_owner_operand.rs`.
+
+### A `use super::*;` inside the test body (#20503)
+
+`ripr agent stub` writes `use super::*;` inside the `#[test]` function. A
+`use` in a block may bind any name, so the receiver walk used to stop there
+and the finding said no test was seen calling the method. The body import is
+now passed over, and the call is read as it is with the import at the top of
+the test module, only when all of these hold:
+
+- The import is exactly `use super::*;` with no attribute and no visibility,
+  and a `let` in the same block binds the receiver. A `let` of that name
+  under an attribute (`#[cfg(windows)]`) leaves the import unread.
+- The test sits in an inline module, and the module's parent, in the same
+  file, declares the owner type as a struct, enum or union under no `cfg`
+  and holds the inherent `impl` of that bare type name that the changed
+  method is in. A name the test calls (`make()`, `Set(0)`) is read in the
+  value namespace: the parent must declare it as a function or a tuple
+  struct, since a record struct leaves the call to a same-named constant.
+- The test module has no other import or item that may bind the name, no
+  macro call in item position and no `extern crate`.
+- The body has no other import that may bind the name (an import the reader
+  cannot split counts as one), no item of the name, and no macro call other
+  than a std assertion, printing or formatting macro. A bare std macro name
+  counts only when the file has no `macro_rules!` or rename of that name and
+  no import of it other than an unaliased import of the same name from
+  another crate; `std::` and `core::` paths count only when the file gives
+  those names no other meaning.
+
+Every other shape keeps the earlier reading. Known limits: a std macro name
+that another file rebinds through `#[macro_use]` or through a module import
+is not seen, and two `impl` blocks that share a source line are not told
+apart. The receiver through a `Deref` wrapper does not read the body import.
+The tests are `crates/ripr/tests/test_body_parent_glob_receiver.rs`.
 
 ### A bare `assert!` on a changed condition takes the context gate (#19988)
 

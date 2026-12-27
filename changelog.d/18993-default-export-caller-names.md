@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript and JavaScript preview: when the related tests reach a changed function only through default-exported callers in other modules, the limit sentence now names each caller by its file ("the default export of `src/v3.ts`") instead of printing `default` for every one; a default-exported caller in the changed function's own module reads "the module's default export" (#18993).

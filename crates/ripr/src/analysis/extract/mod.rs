@@ -12,6 +12,7 @@ mod text;
 pub(in crate::analysis) use calls::path_value_map::{
     IteratorChain, integer_element, parse_iterator_chain,
 };
+pub(crate) use calls::stringify_ranges;
 pub(crate) use calls::{
     MAX_CALL_FACTS_PER_LINE, attribute_ranges, call_name_bounds_before_paren, extract_call_facts,
     has_saturated_line, line_at_call_budget, local_fn_pointer_call,
