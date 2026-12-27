@@ -1974,7 +1974,8 @@ impl MemberCrates {
     /// running the tests of `file`: `test = false`, `harness = false` or any
     /// `required-features` on `[lib]`, or on a `[[test]]` or `[[bin]]` that
     /// `file` or a directory around it is named after. A file under `tests/`
-    /// that is no target itself may be a module of any switched-off `[[test]]`.
+    /// or beside a switched-off `[[test]]` that is no target itself may be a
+    /// module of one. Examples and benches run no tests by default.
     pub(crate) fn may_skip_tests_of(&self, file: &Path) -> bool {
         let Some(root) = self.root.as_deref().map(lexical) else {
             return false;
@@ -2012,12 +2013,19 @@ impl MemberCrates {
             != Some(false)
             && (own.parent() == Some(Path::new("tests")) || own.ends_with("main.rs"));
         manifest.get("lib").is_some_and(off) && own.starts_with("src")
-            || own.starts_with("tests")
-                && !discovered
+            || own.starts_with("examples")
+            || own.starts_with("benches")
+            || !discovered
                 && !tests
                     .iter()
                     .any(|target| !off(target) && is_at_path(target))
-                && tests.iter().any(off)
+                && tests.iter().filter(|target| off(target)).any(|target| {
+                    let path = text(target, "path").unwrap_or_default();
+                    let beside = Path::new(&path)
+                        .parent()
+                        .filter(|dir| *dir != Path::new(""));
+                    own.starts_with("tests") || beside.is_some_and(|dir| own.starts_with(dir))
+                })
             || ["test", "bin"]
                 .iter()
                 .filter_map(|kind| manifest.get(*kind).and_then(toml::Value::as_array))

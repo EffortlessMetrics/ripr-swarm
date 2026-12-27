@@ -455,7 +455,7 @@ from syntax:
   or `#[should_panic]` test never counts, and neither does one that a `cfg`
   other than `cfg(test)` on the test, its module or its file may remove, or one in
   a file that a macro's `mod` item loads, or one whose target the manifest gives `test = false`, `harness = false` or
-  `required-features`. Of one function, the first 64 calls and assertions are
+  `required-features`, or one in `examples/` or `benches/`. Of one function, the first 64 calls and assertions are
   read. A
   property written in the file's own quickcheck or proptest macro counts as a
   test when that `macro_rules!` takes `fn $name(..) { $($code)* }` items and
@@ -470,8 +470,9 @@ from syntax:
   Reading one field of the outcome counts only when the changed statement names
   that field, and so does a method of the owner's own type that reads only other
   fields. The list of discarding methods is not complete, so a test can run the
-  line and compare a value that no longer depends on it. Nor does the rule see a
-  process that ends inside a helper or through another name for `exit`.
+  line and compare a value that no longer depends on it. A std type
+  that another file re-exports through a renamed module is not recognised. Nor
+  does the rule see a process that ends inside a helper or through another name for `exit`.
 
 The finding becomes `static_unknown` under the existing
 `rust_transitive_reach_unresolved` or

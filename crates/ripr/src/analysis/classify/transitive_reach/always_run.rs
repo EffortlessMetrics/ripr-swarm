@@ -392,20 +392,25 @@ impl TransitiveReachIndex<'_> {
     }
 
     /// Whether an import path in `file` starts neither in std nor in a
-    /// dependency outside the workspace, also not through `use std::io;`.
+    /// dependency outside the workspace, nor leads through a name that the file
+    /// binds to one: `use std::io::{self}; use io::Cursor;`.
     fn is_own_path(&self, file: &Path, path: &str) -> bool {
         let foreign = self.index.member_crates.foreign_dependency_names(file);
         let own = |path: &str| {
             let first = path.split("::").next().unwrap_or("");
             !matches!(first, "" | "std" | "core" | "alloc") && !foreign.foreign.contains(first)
         };
-        let first = path.split("::").next();
+        let segments: Vec<&str> = path.split("::").collect();
         own(path)
             && self.shape(file).is_none_or(|shape| {
                 shape
                     .imports
                     .iter()
-                    .filter(|import| import.path.rsplit("::").next() == first)
+                    .filter(|import| {
+                        let last = import.path.trim_end_matches("::self").rsplit("::").next();
+                        let bound = import.alias.as_deref().or(last);
+                        bound.is_some_and(|bound| segments[..segments.len() - 1].contains(&bound))
+                    })
                     .all(|import| own(&import.path))
             })
     }

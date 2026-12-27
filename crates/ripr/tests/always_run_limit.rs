@@ -614,7 +614,7 @@ fn rings() {{
             "import through an import",
             own_set(
                 "HashSet<u32>",
-                "use std::collections; use collections::HashSet;",
+                "use std::collections::{self}; use collections::HashSet;",
             ),
         ),
         (
