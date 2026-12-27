@@ -911,8 +911,8 @@ collection of the workspace that ignores the items it is given.
 Measured by editing changed lines of published crates and running their own
 tests. On 12 crates used while writing the rule, it moves 39 lines with a known
 answer: tests notice an edit of 37, and run 2 without noticing it. On 25 other
-crates it moves 26 lines, all in four crates, and 24 have an answer. Tests run
-23: an edit of 16 is noticed and of 1 is not, and for 6 only a panic was tried.
+crates it moves 27 lines, all in five crates, and 25 have an answer. Tests run
+24: an edit of 17 is noticed and of 1 is not, and for 6 only a panic was tried.
 No test runs the last one.
 
 ### Owners reached without a call ripr can place (#9442, #9443)
@@ -1707,7 +1707,9 @@ Tests in `crates/ripr/src/analysis/classify/implicit_call.rs` and
 - `operator_syntax_is_read_per_trait`
 - `a_returned_iterator_used_from_the_back_is_not_a_gap`,
   `a_returned_iterator_not_used_that_way_stays_a_gap`,
-  `a_returned_iterator_whose_impl_may_not_run_stays_a_gap` and
+  `a_returned_iterator_whose_impl_may_not_run_stays_a_gap`,
+  `a_returned_iterator_in_a_test_that_may_not_run_stays_a_gap`,
+  `an_own_method_that_runs_instead_keeps_the_gap` and
   `a_returned_guard_is_dropped_unless_the_test_keeps_it` (#22116)
 - `a_scope_end_carrier_credits_the_destructor`,
   `a_destructor_without_a_scope_end_carrier_is_never_credited`,
