@@ -2507,7 +2507,7 @@ A call that gets there and gives the two comparisons different results with
 unequal numbers (`n < 5` to `n >= 5`, also when the edit rewrites an operand)
 is a witness too when a strong assertion reads it: the call is the only owner
 call of that assertion or of the test, the assertion is an `assert` whose every
-`and` operand is one `==` or `is` comparison, or the call's result is bound to a
+`and` operand is one `==` or `is` comparison of two different texts, or the call's result is bound to a
 name the assertion mentions. When the assertion also calls the owner, that name
 must be compared with a constant by `==`, be bound to exactly the call and
 appear nowhere else in the test. A call inside an `assert` statement's failure message is not read. When the

@@ -1169,6 +1169,11 @@ fn a_call_no_exact_check_reads_is_no_witness_beside_an_unread_call() -> Result<(
         // Compared with itself, bound again, or not the bare result.
         (
             "",
+            "    assert pick(5) == pick(5) and pick(*args) == \"none\"",
+            "weakly_exposed",
+        ),
+        (
+            "",
             "    got = pick(5)\n    assert got == got and pick(*args) == \"none\"",
             "weakly_exposed",
         ),

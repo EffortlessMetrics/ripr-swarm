@@ -256,10 +256,18 @@ fn compares_name(text: &str, name: &str) -> bool {
 /// comparison, so that each call in it is compared (`assert (pick(9),
 /// pick(1)) == (...)`). A call in the failure message only repeats one.
 fn compares_every_operand(text: &str) -> bool {
-    sole_assert(text.trim()).is_some_and(|assertion| {
+    let text = text.trim();
+    let written =
+        |side: &Expr| text.get(usize::from(side.range().start())..usize::from(side.range().end()));
+    sole_assert(text).is_some_and(|assertion| {
         and_operands(&assertion).iter().all(|operand| {
+            // `f(5) == f(5)` holds whatever the owner returns.
             matches!(operand, Expr::Compare(comparison)
-                if matches!(comparison.ops.as_slice(), [CmpOp::Eq | CmpOp::Is]))
+                if matches!(comparison.ops.as_slice(), [CmpOp::Eq | CmpOp::Is])
+                    && comparison
+                        .comparators
+                        .iter()
+                        .all(|right| written(right) != written(&comparison.left)))
         })
     })
 }
