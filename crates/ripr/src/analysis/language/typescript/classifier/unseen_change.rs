@@ -150,16 +150,11 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
             return None;
         }
     }
-    let judged: Vec<(PathBuf, Vec<(String, Option<u32>)>)> = files
-        .iter()
-        .map(|file| {
-            let observed = file.observed.iter();
-            (
-                file.path.clone(),
-                observed.map(|o| (o.text.clone(), o.start)).collect(),
-            )
-        })
-        .collect();
+    let mut judged = Vec::new();
+    for file in &files {
+        let observed = file.observed.iter().map(|o| (o.text.clone(), o.start));
+        judged.push((file.path.clone(), observed.collect::<Vec<_>>()));
+    }
     let unseen = change_is_unseen(versions, files)?;
     let judged: Vec<(&Path, Vec<Read<'_>>)> = judged
         .iter()
