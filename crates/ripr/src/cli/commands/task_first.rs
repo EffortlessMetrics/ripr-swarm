@@ -1138,12 +1138,17 @@ fn start_with_repair_clause(root: &std::path::Path, root_arg: &str) -> String {
             );
             let mut text = format!("`ripr repair` starts nothing right now: {message}");
             if listed && reasons.is_empty() {
-                // The spots counted above may not be the change's own.
+                // The spots counted above may not be the change's own. The note
+                // names `--base`, which `continue` does not take, so the
+                // command that does follows it.
                 if let Some(note) = resolved.unscoped_note {
-                    text.push_str(&format!(". {note}"));
-                }
-                // An open change already ends on that command.
-                if change != crate::app::task_first::NoEligibleChange::OpenOnChange {
+                    let bound = crate::agent::loop_commands::bound_root(&root.to_string_lossy());
+                    text.push_str(&format!(
+                        ". {note}. `{}` lists the reasons for that base",
+                        crate::app::task_first::unscoped_base_command(&bound)
+                    ));
+                } else if change != crate::app::task_first::NoEligibleChange::OpenOnChange {
+                    // An open change already ends on that command.
                     text.push_str(&format!(
                         ". `ripr repair --root {root_arg}` lists the reasons"
                     ));
@@ -1264,7 +1269,7 @@ fn no_eligible_seam_message(
         // Some changed spots may be checked already, and one may be startable
         // by its ID, so the listing decides what to write by hand.
         NoEligibleChange::OpenOnChange if reasons.is_empty() => format!(
-            "Next: run `ripr repair --root {root}`, which says what the changed spots still need and whether one can be repaired by its ID"
+            "Next: run `ripr repair --root {root}`, which says what the changed spots still need"
         ),
         NoEligibleChange::OpenOnChange => format!(
             "Next: each changed spot below says what it still needs; write that test by hand (`{check}` shows the detail)"

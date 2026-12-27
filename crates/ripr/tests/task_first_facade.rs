@@ -434,6 +434,11 @@ fn repair_without_actionable_item_creates_no_attempt() -> Result<(), String> {
         cont.contains(reason) && !cont.contains("lists the reasons"),
         "continue must keep the only reason:\n{cont}"
     );
+    assert_eq!(
+        cont.matches("could not tell which lines").count(),
+        1,
+        "{cont}"
+    );
     Ok(())
 }
 
@@ -6742,6 +6747,16 @@ fn status_and_continue_do_not_offer_a_start_the_repair_gate_refuses() -> Result<
     assert!(
         bare_text.contains("the spots counted here are not narrowed"),
         "bare continue dropped the unscoped note:\n{bare_text}"
+    );
+    assert_eq!(
+        bare_text.matches("could not tell which lines").count(),
+        1,
+        "{bare_text}"
+    );
+    // `continue` takes no `--base`, so the command that does is named.
+    assert!(
+        bare_text.contains("`ripr repair --root ") && bare_text.contains(" --base <ref>` lists"),
+        "{bare_text}"
     );
     Ok(())
 }
