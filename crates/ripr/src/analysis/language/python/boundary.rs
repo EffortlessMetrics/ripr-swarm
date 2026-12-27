@@ -1538,7 +1538,7 @@ fn provably_unequal(left: &str, right: &str) -> bool {
 /// of the condition unchanged (`and flag` -> `or flag` is a behavior change)
 /// and the line around the condition unchanged (`return 0 if v >= 100 else 6`
 /// -> `return 0 if v > 99 else 5` changes a branch value).
-fn integer_equivalent_rewrite(new_line_text: &str, old_line_text: &str) -> bool {
+pub(super) fn integer_equivalent_rewrite(new_line_text: &str, old_line_text: &str) -> bool {
     let new_condition = predicate_condition(new_line_text);
     let old_condition = predicate_condition(old_line_text);
     let outside = |line: &str, condition: &str| {

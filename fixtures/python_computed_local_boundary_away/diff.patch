@@ -1,0 +1,10 @@
+diff --git a/src/labels.py b/src/labels.py
+--- a/src/labels.py
++++ b/src/labels.py
+@@ -1,5 +1,5 @@
+ def label(value):
+     text = value.strip()
+-    if len(text) <= 3:
++    if len(text) < 3:
+         return "short"
+     return text
