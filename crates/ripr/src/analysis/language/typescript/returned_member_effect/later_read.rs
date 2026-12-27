@@ -9,7 +9,7 @@
 //! side reads the order in which a test uses the result's members. Any other
 //! shape answers nothing, and the earlier reading stands.
 
-use super::{super::admission::REGISTRATION_MODIFIERS, *};
+use super::*;
 
 const REF_MAKERS: &[&str] = &["ref", "shallowRef", "computed"];
 
@@ -1093,26 +1093,25 @@ impl<'a> Visit<'a> for OrderReader<'_, '_> {
 }
 
 /// Whether a test file names the owner outside its imports and the tests that
-/// start on `test_lines`. A helper, a hook or a test ripr did not list could
+/// `tests` hold in full. A helper, a hook or a test ripr did not list could
 /// run the write, or read the ref, where no listed test body shows it.
 pub(crate) fn names_owner_outside_tests(
     file: &Path,
     source: &str,
     owner_names: &[&str],
-    test_lines: Vec<usize>,
+    tests: &[&super::super::TypeScriptTest],
 ) -> bool {
     let owners: Vec<String> = owner_names.iter().map(|name| (*name).to_string()).collect();
+    let bodies: Vec<String> = tests.iter().map(|test| test.body_text.clone()).collect();
     parse_on_worker(file, source, move |file, source, allocator| {
         let parsed = oxc_parser::Parser::new(allocator, source, source_type_for(file)).parse();
         if parsed.panicked || !parsed.errors.is_empty() {
             return true;
         }
-        let mut starts = vec![0];
-        starts.extend(source.match_indices('\n').map(|(at, _)| at + 1));
         let mut finder = OutsideUse {
             owners: &owners,
-            test_lines: &test_lines,
-            line_starts: &starts,
+            source,
+            bodies: &bodies,
             found: false,
         };
         finder.visit_program(&parsed.program);
@@ -1123,49 +1122,17 @@ pub(crate) fn names_owner_outside_tests(
 
 struct OutsideUse<'o> {
     owners: &'o [String],
-    test_lines: &'o [usize],
-    /// Where each line of the file starts.
-    line_starts: &'o [usize],
+    source: &'o str,
+    /// Each listed test's call, as the file spells it.
+    bodies: &'o [String],
     found: bool,
-}
-
-/// The name at the start of `test`, `it.only` and `test.each([..])`.
-fn callee_root<'e>(callee: &'e Expression<'_>) -> Option<&'e str> {
-    match callee {
-        Expression::Identifier(name) => Some(name.name.as_str()),
-        // `test.describe` holds tests, and ripr does not list `test.skipIf`.
-        Expression::StaticMemberExpression(member) => {
-            let name = member.property.name.as_str();
-            let test = matches!(name, "each" | "for") || REGISTRATION_MODIFIERS.contains(&name);
-            test.then(|| callee_root(&member.object))?
-        }
-        Expression::CallExpression(call) => callee_root(&call.callee),
-        _ => None,
-    }
-}
-
-impl OutsideUse<'_> {
-    fn is_listed(&self, span: Span) -> bool {
-        // The 1-based line a place is on.
-        let line = |at: u32| {
-            self.line_starts
-                .partition_point(|start| *start <= at as usize)
-        };
-        let lines = line(span.start)..=line(span.end);
-        self.test_lines.iter().any(|line| lines.contains(line))
-    }
 }
 
 impl<'a> Visit<'a> for OutsideUse<'_> {
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        let titled = matches!(
-            call.arguments.first(),
-            Some(Argument::StringLiteral(_) | Argument::TemplateLiteral(_))
-        );
-        if titled
-            && matches!(callee_root(&call.callee), Some("it" | "test"))
-            && self.is_listed(call.span)
-        {
+        // A listed test's own reads are judged with it, wherever its text is.
+        let text = call.span.source_text(self.source);
+        if self.bodies.iter().any(|body| body.starts_with(text)) {
             return;
         }
         walk::walk_call_expression(self, call);

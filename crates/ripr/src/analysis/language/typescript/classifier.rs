@@ -16386,7 +16386,6 @@ fn ts_unread_ref_write(
                 return false;
             };
             let names = ts_owner_names(context, first);
-            let lines: Vec<usize> = tests.iter().map(|test| test.line).collect();
             first.imports_in_file.iter().all(|import| {
                 is_test_library(&import.source) || names.contains(&import.local.as_str())
             }) && !first
@@ -16404,7 +16403,7 @@ fn ts_unread_ref_write(
                                 .iter()
                                 .any(|import| import.source == module)
                     })
-                && !names_owner_outside_tests(file, &source, &names, lines)
+                && !names_owner_outside_tests(file, &source, &names, &tests)
                 && tests.iter().all(|test| {
                     let body = ts_mask_literals_and_comments(&test.body_text);
                     !names
