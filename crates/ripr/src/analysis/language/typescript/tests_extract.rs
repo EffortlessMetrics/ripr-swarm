@@ -138,19 +138,37 @@ pub(crate) fn try_extract_tests_with_expansion(
     // #17557: a test's inline `require("<literal>").member` becomes a
     // file-level namespace binding appended after the last line, so the
     // ordinary import reader links it. No line moves.
-    let hoisted = if source.contains("require(") {
+    // #20704: a call bound in a `describe` body or at file level is copied into
+    // the tests that read it, on the line that opens each test.
+    let suite_values = super::suite_value::may_bind_suite_value(source);
+    let hoisted = if suite_values || source.contains("require(") {
         match parse_on_worker(file, source, move |file, source, allocator| {
             let ret = Parser::new(allocator, source, source_type_for(file)).parse();
             if !ret.errors.is_empty() {
                 return None;
             }
-            let hoisted = super::inline_require::hoist_inline_requires(&ret.program, source)?;
-            // A rewrite that fails to parse degrades to the original source.
-            Parser::new(allocator, &hoisted, source_type_for(file))
-                .parse()
-                .errors
-                .is_empty()
-                .then_some(hoisted)
+            // A rewrite that fails to parse degrades to the source before it.
+            let parses = |text: &String| {
+                Parser::new(allocator, text, source_type_for(file))
+                    .parse()
+                    .errors
+                    .is_empty()
+            };
+            let copied = suite_values
+                .then(|| super::suite_value::copy_suite_values_into_tests(&ret.program, source))
+                .flatten()
+                .filter(parses);
+            if !source.contains("require(") {
+                return copied;
+            }
+            let hoisted = match &copied {
+                Some(copied) => {
+                    let ret = Parser::new(allocator, copied, source_type_for(file)).parse();
+                    super::inline_require::hoist_inline_requires(&ret.program, copied)
+                }
+                None => super::inline_require::hoist_inline_requires(&ret.program, source),
+            };
+            hoisted.filter(parses).or(copied)
         }) {
             Err(reason) if super::parse::is_worker_failure(&reason) => return Err(reason),
             Ok(hoisted) => hoisted,

@@ -124,6 +124,10 @@ language on the shared analysis outcome (#4372):
 - `recovery`: `retry`, naming up to three skipped paths ("Not analyzed by the
   <Language> preview adapter: <paths>. ...")
 
+Long paths shorten the listing, ending in `…`, so that the whole recovery stays
+within the 512-character limit. They never remove the instruction or fail the
+run (#20741).
+
 This is the same shape the Rust adapter uses for skipped generated Rust files.
 The outcome therefore becomes `partial_with_limitations` (analysis incomplete),
 so an excluded-only diff is never a silently complete result. When the
@@ -256,6 +260,13 @@ Not-enabled (default) case:
 ```
 Note: this diff contains 1 TypeScript file. The TypeScript adapter is preview and not enabled, so these files were not analyzed — this is not an all-clear. Enable it in ripr.toml [languages] to analyze them.
 ```
+
+When no `languages.enabled` list is set, project detection made the choice, and
+one paragraph after the note says so (#17738): it names the project files and
+source directories detection looks for at the root, read from the lists
+detection itself uses, and that it found none. Beside a root `Cargo.toml` the
+`package.json` clause names only `src/`, as detection does. An explicit list
+prints no such paragraph: the edit below the note already names the list.
 
 The note names the language by its display name (`TypeScript`,
 `JavaScript`, `Python`, `Perl`, owned by `LanguageId::display_name`) and

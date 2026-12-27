@@ -120,15 +120,25 @@ Use:
 The workflow has no tag trigger; it runs only by `workflow_dispatch`, at the
 receipted release head. Each dispatch publishes to exactly one channel
 (`publish_vs_marketplace` or `publish_open_vsx`; zero or two is refused).
-The first dispatch packages the VSIX and attaches it to the existing
-`v<version>` GitHub Release (it never creates the Release). The second
-channel's dispatch reuses those attached bytes and must pass their digest as
-`vsix_sha256`. Each publish job waits for approval on its protected
-environment.
+It publishes the VSIX that is already on the `v<version>` GitHub Release and
+matches `vsix_sha256`. It never builds a VSIX and never writes to the Release.
+Each publish job waits for approval on its protected environment.
 
-Every dispatch requires `version`, `source_sha` (the 40-hex head the release
-tag peels to; dispatch with `--ref` at that commit) and `manifest_sha256` (raw
-bytes of the published `ripr-server-manifest-v<version>.json`). The workflow
+The VSIX is built once, before anything is published, by the read-only
+[`release-vsix.yml`](../.github/workflows/release-vsix.yml). Dispatch it at the
+release head with `version`, `source_sha`, `server_run_id` (the successful
+`release-server-binaries.yml` run at that commit) and `manifest_sha256`. It
+binds that run's manifest into the extension and keeps the VSIX as the
+`ripr-release-vsix` artifact, with the digest in the job summary. The release
+packet names that artifact as the VSIX's origin, and the
+[GitHub release transaction](RELEASE_GITHUB_TRANSACTION.md) uploads it with the
+other release files. If the authorization leaves the VSIX
+out, no later step can add it and neither marketplace can be published.
+
+Every marketplace dispatch requires `version`, `source_sha` (the 40-hex head the
+release tag peels to; dispatch with `--ref` at that commit), `manifest_sha256`
+(raw bytes of the published `ripr-server-manifest-v<version>.json`) and
+`vsix_sha256` (from the release authorization's subjects). The workflow
 normalizes tag names like `v0.8.0` to the package version `0.8.0` for the VSIX
 filename.
 
@@ -148,9 +158,9 @@ serves the uploaded VSIX byte for byte. That has not been observed against a
 live publish, so a rerun after a successful publish may fail on the comparison;
 it cannot report a different package as published.
 
-The attach job checks its own subject before it writes to the Release: the VSIX
-must match the digest the package job recorded and must embed `manifest_sha256`.
-It attaches that one file, never a glob.
+Before either publish job starts, the `package` job downloads the VSIX from the
+Release and requires it to match `vsix_sha256` and to embed `manifest_sha256`.
+A missing asset or other bytes stop the run.
 
 The exact commands for both channels, including the Open VSX dispatch with
 `--ref`, `source_sha`, `manifest_sha256` and `vsix_sha256`, are in

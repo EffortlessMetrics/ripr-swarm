@@ -379,13 +379,18 @@ what test is missing and why:
   diff-mode rule, `weak` when something could run the owner unseen (a
   doctest or caller names it, a trait impl, a test macro, an unresolved
   transitive path) and `no` otherwise, so the seam never reads
-  `strongly_gripped` from them (#5335). For a free function, a mention on a
+  `strongly_gripped` from them (#5335). For any function, a mention on a
   line that starts with a plain `//` (with no `*/`, `"` or `\` before the
   mention and no `\` continuation above, which could make the line code
   inside a block doc comment), or on a doc-comment line directly after one
   opening backtick (`` /// See `kb()` ``, `` [`crate::kb()`] ``; a backtick is
   not a Rust token, so such a name is never code, in or out of a doctest),
-  names nothing that can run, and a primitive-type spelling with no call
+  names nothing that can run (#19141 for a free function, #21271 for a method).
+  Docs pulled in with `include_str!` may call any function, except that when
+  every such doc in a file is exactly `include_str!("literal")` and ripr can read
+  the file, its text counts like a source (`#[doc = include_str!("../README.md")]`,
+  #21271): a README that never spells the name calls nothing.
+  For a free function, a primitive-type spelling with no call
   paren where a type stands (`-> f32`, `as f32`, `x: f32 =`, `Vec<f32>`,
   `f32::MAX`) does not name a function called `f32`; a call in any position
   (`x < f32()`), any turbofish (`f32::<T>`), a spelling with a comment

@@ -389,8 +389,7 @@ fn doctor_does_not_recommend_pilot_where_its_reports_are_refused() -> Result<(),
         if refused && !unborn {
             let verbose = fixture.run(&["doctor", "--root", ".", "--verbose"])?;
             let verbose = String::from_utf8_lossy(&verbose.stdout);
-            let line =
-                "- Safe next action: fix the Git check and the `ripr pilot` report location first";
+            let line = "- Safe next action: fix the `ripr pilot` report location (see below) to explore without Git history, or fix the Git check";
             for screen in [&stdout, &verbose] {
                 if !screen.contains(line) || screen.contains("run the recommended first command") {
                     return Err(format!("{label}: {screen}"));
@@ -400,7 +399,7 @@ fn doctor_does_not_recommend_pilot_where_its_reports_are_refused() -> Result<(),
             let json: serde_json::Value =
                 serde_json::from_slice(&json.stdout).map_err(|e| e.to_string())?;
             let stop = &json["canonical_next_action"]["stop"];
-            if stop["kind"] != "doctor_recovery" || stop["check_name"] != "git_repository" {
+            if stop["kind"] != "doctor_recovery" || stop["check_name"] != "pilot_output_location" {
                 return Err(format!("{label}: unexpected canonical stop: {stop}"));
             }
         }

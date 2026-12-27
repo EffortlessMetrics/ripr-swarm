@@ -54,6 +54,44 @@ fn a_plain_test_with_no_fixture_keeps_its_credit() -> Result<(), String> {
     assert_credited(&[("tests/test_calc.py", TEST)], "positive control")
 }
 
+/// The body's patch cannot reach the owner, and the fixture replaces it: the
+/// readings that clear a harmless body patch do not cover the fixture
+/// (#20841).
+#[test]
+fn a_harmless_body_patch_does_not_clear_a_substituting_fixture() -> Result<(), String> {
+    let conftest = autouse_fixture(PATCHING_BODY);
+    let test = "from unittest.mock import patch\n\nimport calc\n\n\ndef test_p():\n    with patch(\"os.getcwd\", return_value=\"/x\"):\n        assert calc.price(3) == 6\n";
+    let read = |files: &[(&str, &str)]| {
+        let mut all = vec![("calc.py", CALC)];
+        all.extend_from_slice(files);
+        let (owners, tests) = workspace(&all);
+        classify::classify_change_with_source(
+            Path::new("calc.py"),
+            2,
+            "    return x * 3",
+            Some("    return x * 2"),
+            &owners,
+            &tests,
+            Some(CALC),
+        )
+        .ok_or_else(|| "the changed line must classify".to_string())
+    };
+    let replaced = read(&[
+        ("tests/conftest.py", &conftest),
+        ("tests/test_calc.py", test),
+    ])?;
+    assert_eq!(
+        replaced.static_limit_kind,
+        Some(StaticLimitKind::MockedModule)
+    );
+    assert_ne!(replaced.class, ExposureClass::Exposed);
+    // Without the fixture the same patch keeps its credit (#9098).
+    let plain = read(&[("tests/test_calc.py", test)])?;
+    assert_eq!(plain.static_limit_kind, None, "{:?}", plain.evidence);
+    assert_eq!(plain.class, ExposureClass::Exposed);
+    Ok(())
+}
+
 #[test]
 fn an_autouse_conftest_fixture_that_patches_the_owner_keeps_the_limit() -> Result<(), String> {
     assert_mocked(

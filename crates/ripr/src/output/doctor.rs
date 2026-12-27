@@ -594,7 +594,7 @@ impl DoctorFirstCommand {
                 bare_root_work_tree_route_or_plain(root)
             )],
             Self::OutsideGit if pilot_location_refusal(root).is_some() => vec![
-                "- Recommended first command: fix the Git check and the `ripr pilot` report location above, then rerun `ripr doctor`"
+                "- Recommended first command: fix the `ripr pilot` report location above to explore without Git history, or fix the Git check, then rerun `ripr doctor`"
                     .to_string(),
             ],
             Self::OutsideGit => {
@@ -1818,7 +1818,8 @@ pub(crate) fn doctor_recovery_for_first_command(
             ),
         ),
         // #9365: outside Git the only route is pilot; where its reports are
-        // refused there is no command left, so the state is a recovery.
+        // refused there is no command left, so the state is a recovery. That
+        // location is the smaller fix: pilot then runs without Git.
         DoctorFirstCommand::OutsideGit
             if report
                 .checks
@@ -1826,8 +1827,8 @@ pub(crate) fn doctor_recovery_for_first_command(
                 .any(|check| check.name == PILOT_OUTPUT_LOCATION_CHECK) =>
         {
             (
-                "git_repository".to_string(),
-                "fix the Git check and the `ripr pilot` report location above, then rerun `ripr doctor`"
+                PILOT_OUTPUT_LOCATION_CHECK.to_string(),
+                "fix the `ripr pilot` report location above to explore without Git history, or fix the Git check, then rerun `ripr doctor`"
                     .to_string(),
             )
         }
@@ -1933,9 +1934,8 @@ pub(crate) fn safe_next_action_recovery_line(
         Err(_) => doctor_recovery_for_first_command(first, report, root)?.check_name,
     };
     Some(match check_name.as_str() {
-        // A bare repository shares this check name and keeps the general line.
-        "git_repository" if first == DoctorFirstCommand::OutsideGit => {
-            "- Safe next action: fix the Git check and the `ripr pilot` report location first (see below); no recommended command runs until then"
+        PILOT_OUTPUT_LOCATION_CHECK => {
+            "- Safe next action: fix the `ripr pilot` report location (see below) to explore without Git history, or fix the Git check"
         }
         "root_directory" => {
             "- Safe next action: fix the selected root first (see below); no check command can run until it exists"
@@ -2820,9 +2820,19 @@ fn evaluate_doctor_core_with_probe_for_detection(
     if let Some(refusal) = &pilot_refusal {
         record_pilot_location_refusal(&mut report, refusal);
     }
+    let empty_languages = config
+        .as_ref()
+        .ok()
+        .and_then(|config| crate::config::empty_enabled_languages_advisory(config, root));
     match &config {
-        Ok(config) if !config.load_warnings.is_empty() => {
-            report.add_advisory_check("config", config.load_warnings.join("; "))
+        Ok(config) if !config.load_warnings.is_empty() || empty_languages.is_some() => {
+            let warnings: Vec<&str> = config
+                .load_warnings
+                .iter()
+                .chain(&empty_languages)
+                .map(String::as_str)
+                .collect();
+            report.add_advisory_check("config", warnings.join("; "))
         }
         Ok(config) => report.add_check(
             "config",
@@ -3029,16 +3039,19 @@ fn doctor_tool_command(tool: impl AsRef<OsStr>) -> std::process::Command {
     {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let pathext = std::env::var("PATHEXT").ok();
-        let dirs: Vec<std::path::PathBuf> = std::env::split_paths(&path).collect();
+        // A relative entry would name a shim inside the analyzed checkout.
+        let dirs: Vec<std::path::PathBuf> = std::env::split_paths(&path)
+            .filter(|dir| dir.is_absolute())
+            .collect();
         if let Some(shim) =
             resolve_windows_batch_shim(tool, &dirs, pathext.as_deref(), &|p| p.is_file())
         {
-            // A relative PATH entry was checked against this process's
-            // directory; pin that before a probe moves the child's cwd.
-            program = std::path::absolute(&shim).unwrap_or(shim).into_os_string();
+            program = shim.into_os_string();
         }
     }
-    std::process::Command::new(program)
+    let mut command = std::process::Command::new(program);
+    crate::process_owner::program_path::drop_relative_path_entries(&mut command);
+    command
 }
 
 /// Resolve a Windows batch shim (`<tool>.cmd`/`<tool>.bat`) on PATH for a bare
