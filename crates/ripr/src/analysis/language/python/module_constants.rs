@@ -3049,6 +3049,7 @@ fn class_body_scalar_literals(
             }
             let target = &assign.targets[0];
             let Expr::Name(name) = target else {
+                invalidate_class_body_name(target, &mut literals, &mut rejected);
                 return;
             };
             let key = name.id.to_string();
@@ -3064,6 +3065,7 @@ fn class_body_scalar_literals(
         }
         Stmt::AnnAssign(assign) if assign.simple => {
             let Expr::Name(name) = assign.target.as_ref() else {
+                invalidate_class_body_name(&assign.target, &mut literals, &mut rejected);
                 return;
             };
             let key = name.id.to_string();
@@ -3119,8 +3121,20 @@ fn invalidate_class_body_name(
     literals: &mut std::collections::BTreeMap<String, String>,
     rejected: &mut std::collections::BTreeSet<String>,
 ) {
-    if let Expr::Name(name) = target {
-        reject_class_body_name(name.id.to_string(), literals, rejected);
+    match target {
+        Expr::Name(name) => reject_class_body_name(name.id.to_string(), literals, rejected),
+        Expr::Tuple(tuple) => tuple
+            .elts
+            .iter()
+            .for_each(|element| invalidate_class_body_name(element, literals, rejected)),
+        Expr::List(list) => list
+            .elts
+            .iter()
+            .for_each(|element| invalidate_class_body_name(element, literals, rejected)),
+        Expr::Starred(starred) => {
+            invalidate_class_body_name(starred.value.as_ref(), literals, rejected);
+        }
+        _ => {}
     }
 }
 

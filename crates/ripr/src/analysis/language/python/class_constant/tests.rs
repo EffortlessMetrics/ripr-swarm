@@ -287,6 +287,23 @@ class TestOk:
 }
 
 #[test]
+fn class_body_unpacking_rebind_stays_weakly_exposed() -> Result<(), String> {
+    let tests = "\
+from src.subject import ok
+
+class TestOk:
+    LIMIT = 10
+    LIMIT, other = 11, 2
+
+    def test_equal(self):
+        assert ok(self.LIMIT, 10) == \"yes\"
+";
+    let finding = classify_ok(tests)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
 fn setup_class_cls_override_stays_weakly_exposed() -> Result<(), String> {
     let tests = "\
 from src.subject import ok
