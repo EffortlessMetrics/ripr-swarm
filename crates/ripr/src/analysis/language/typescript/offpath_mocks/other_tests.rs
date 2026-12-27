@@ -69,14 +69,13 @@ pub(crate) fn module_loaded_by_other_tests(
     // A related test may still use a wrapper of the owner it does not import.
     for file in read_files {
         let text = project.texts.get(&normalized_module_path(file));
-        let Some(used) = text.and_then(|(file, source)| project.auto_imported(file, source)) else {
+        let used = text.and_then(|(file, source)| {
+            project.auto_imported(file, &source.replace(owner_name, ""))
+        });
+        let Some(used) = used else {
             return true;
         };
-        seen.extend(
-            used.into_iter()
-                .filter(|used| *used != owner_module)
-                .map(str::to_string),
-        );
+        seen.extend(used.into_iter().map(str::to_string));
     }
     let mut queue: Vec<String> = seen.iter().cloned().collect();
     while let Some(module) = queue.pop() {
@@ -364,8 +363,8 @@ impl<'a> Project<'a> {
             let (folder, _) = pattern.split_once('*')?;
             let (folder, _) = folder.rsplit_once('/')?;
             let folder = folder.trim_start_matches(['.', '/', '~', '@']);
-            let arguments = call.split_once('(')?.1.trim_start();
-            if folder.is_empty() || arguments.starts_with('[') {
+            let before = call.split(['"', '\'', '`']).next()?;
+            if folder.is_empty() || before.split_once('(')?.1.contains('[') {
                 return None;
             }
             let folder = format!("{folder}/");
@@ -387,7 +386,7 @@ impl<'a> Project<'a> {
             .filter(move |module| module.rsplit('/').skip(1).any(|part| part == name))
     }
 
-    /// The files a test runner config names under `setupFiles`.
+    /// The files a test runner config names after `setupFiles`, up to its aliases.
     fn setup_files(&self) -> impl Iterator<Item = &str> {
         self.texts
             .iter()
@@ -396,8 +395,8 @@ impl<'a> Project<'a> {
                 source
                     .split("setupFiles")
                     .skip(1)
-                    .flat_map(|list| list.split([']', '}']).next())
-                    .flat_map(|list| list.split(['"', '\'', '`']).skip(1).step_by(2))
+                    .flat_map(|list| list.split("alias").next())
+                    .flat_map(|list| list.split(['"', '\'', '`']))
                     .flat_map(|path| self.modules(file, path))
             })
     }
