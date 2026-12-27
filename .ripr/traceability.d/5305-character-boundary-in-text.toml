@@ -12,8 +12,10 @@ tests = [
   "crates/ripr/tests/text_input_character_boundary.rs::a_text_holding_the_changed_character_is_not_a_missing_input",
   "crates/ripr/tests/text_input_character_boundary.rs::other_inputs_keep_their_reading",
   "crates/ripr/tests/text_input_character_boundary.rs::a_call_that_nothing_checks_keeps_its_own_gap",
+  "crates/ripr/tests/text_input_character_boundary.rs::the_checked_call_passes_the_text_to_the_compared_parameter",
 ]
 code = [
   "crates/ripr/src/analysis/classify/text_boundary.rs",
+  "crates/ripr/src/analysis/classify/text_boundary/checked.rs",
   "crates/ripr/src/analysis/classify/text_boundary/origin.rs",
 ]

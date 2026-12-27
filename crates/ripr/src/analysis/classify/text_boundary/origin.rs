@@ -12,7 +12,7 @@ use crate::analysis::rust_index::FunctionSummary;
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::{
     AstNode, SyntaxKind, SyntaxNode, TextRange,
-    ast::{self, HasArgList, HasLoopBody, HasName},
+    ast::{self, HasArgList, HasLoopBody, HasName, RangeItem},
 };
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -70,6 +70,20 @@ const READING_METHODS: &[&str] = &[
     "get",
     "get_unchecked",
     "into_iter",
+    "is_alphabetic",
+    "is_alphanumeric",
+    "is_ascii",
+    "is_ascii_alphabetic",
+    "is_ascii_alphanumeric",
+    "is_ascii_digit",
+    "is_ascii_hexdigit",
+    "is_ascii_punctuation",
+    "is_ascii_whitespace",
+    "is_empty",
+    "is_none",
+    "is_numeric",
+    "is_some",
+    "is_whitespace",
     "iter",
     "last",
     "len",
@@ -91,6 +105,10 @@ const READING_METHODS: &[&str] = &[
     "strip_suffix",
     "take",
     "take_while",
+    "to_digit",
+    "to_owned",
+    "to_string",
+    "to_vec",
     "trim",
     "trim_end",
     "trim_end_matches",
@@ -106,6 +124,8 @@ pub(super) enum Position {
     /// A loop, a closure or a moving index picks it.
     Any,
     Byte(usize),
+    /// A moving index that starts at this byte picks it.
+    From(usize),
     Char(usize),
     Last,
 }
@@ -208,6 +228,10 @@ impl Walk {
         };
         for node in function.syntax().descendants() {
             if let Some(pattern) = ast::IdentPat::cast(node.clone()) {
+                // `ref mut` may change what it is bound from.
+                if pattern.ref_token().is_some() && pattern.mut_token().is_some() {
+                    return None;
+                }
                 let name = pattern.name()?.text().to_string();
                 let scope = scope(&pattern)?;
                 walk.bindings
@@ -377,22 +401,29 @@ impl Walk {
     fn element_at(&self, (parameter, view): Origin, index: &ast::Expr) -> Option<Origin> {
         let whole = matches!(view, View::Text | View::Chars | View::Bytes);
         let element = match index {
-            ast::Expr::RangeExpr(_) if whole || view == View::Part => View::Part,
-            ast::Expr::Literal(literal) if whole => {
-                let ast::LiteralKind::IntNumber(number) = literal.kind() else {
-                    return None;
-                };
-                let at = usize::try_from(number.value().ok()?).ok()?;
+            // A slice may leave the very character out. Only `[..]` keeps
+            // all of it, and `rest = &rest[1..]` is a cursor that moves on.
+            ast::Expr::RangeExpr(range)
+                if (whole || view == View::Part)
+                    && (parameter.is_none()
+                        || (range.start().is_none() && range.end().is_none())) =>
+            {
+                View::Part
+            }
+            ast::Expr::Literal(_) if whole => {
+                let at = number(index)?;
                 View::Element(if view == View::Chars {
                     Position::Char(at)
                 } else {
                     Position::Byte(at)
                 })
             }
-            ast::Expr::PathExpr(path)
-                if (whole || view == View::Part) && self.visits_many(path) =>
-            {
-                View::Element(Position::Any)
+            ast::Expr::PathExpr(path) if whole || view == View::Part => {
+                match (self.first_index(path)?, whole) {
+                    (0, _) => View::Element(Position::Any),
+                    (first, true) => View::Element(Position::From(first)),
+                    _ => return None,
+                }
             }
             _ => return None,
         };
@@ -411,30 +442,34 @@ impl Walk {
         })
     }
 
-    /// Whether the index `path` takes several values where it is read: a
-    /// `for` binds it, or a loop around the read assigns it.
-    fn visits_many(&self, path: &ast::PathExpr) -> bool {
-        let Some(binding) = self.binding_of(path) else {
-            return false;
-        };
-        if whole_pattern(binding)
-            .and_then(|(_, holder)| ast::ForExpr::cast(holder))
-            .is_some()
-        {
-            return true;
+    /// The first value of the index `path`, when it moves up from there to an
+    /// end that is no fixed number: `for i in 1..n`, or `i += 1` in a loop
+    /// around the read.
+    fn first_index(&self, path: &ast::PathExpr) -> Option<usize> {
+        let binding = self.binding_of(path)?;
+        let (outer, holder) = whole_pattern(binding)?;
+        if outer.syntax() != binding.syntax() {
+            return None;
         }
-        let assigned = self
-            .uses
-            .get(&single_name(path).unwrap_or_default())
-            .into_iter()
-            .flatten()
-            .filter(|other| self.binding_of(other) == Some(binding))
-            .filter(|other| assignment_of(other).is_some())
-            .collect::<Vec<_>>();
-        loops_around(path.syntax()).any(|body| {
-            !holds(&body, binding.syntax())
-                && assigned.iter().any(|other| holds(&body, other.syntax()))
-        })
+        if let Some(repeated) = ast::ForExpr::cast(holder.clone()) {
+            let ast::Expr::RangeExpr(range) = repeated.iterable()? else {
+                return None;
+            };
+            let bounded = matches!(range.end(), Some(ast::Expr::Literal(_)));
+            return (!bounded).then(|| number(&range.start()?))?;
+        }
+        let first = number(&ast::LetStmt::cast(holder)?.initializer()?)?;
+        let name = single_name(path)?;
+        loops_around(path.syntax())
+            .filter(|body| !holds(body, binding.syntax()))
+            .any(|body| {
+                self.uses.get(&name).into_iter().flatten().any(|other| {
+                    holds(&body, other.syntax())
+                        && self.binding_of(other) == Some(binding)
+                        && matches!(assignment_of(other), Some((Some(ast::ArithOp::Add), _)))
+                })
+            })
+            .then_some(first)
     }
 
     /// What the name `path` holds: the parameter itself, or what its binding
@@ -534,6 +569,16 @@ impl Walk {
     }
 }
 
+fn number(expr: &ast::Expr) -> Option<usize> {
+    let ast::Expr::Literal(literal) = expr else {
+        return None;
+    };
+    let ast::LiteralKind::IntNumber(number) = literal.kind() else {
+        return None;
+    };
+    usize::try_from(number.value().ok()?).ok()
+}
+
 /// One element of what `origin` iterates over.
 fn element((parameter, view): Origin) -> Origin {
     let view = match view {
@@ -548,7 +593,6 @@ fn element((parameter, view): Origin) -> Origin {
 fn projected(pattern: &ast::Pat, name: &str, origin: Origin) -> Option<Origin> {
     match pattern {
         ast::Pat::IdentPat(bound) => (bound.at_token().is_none()
-            && (bound.ref_token().is_none() || bound.mut_token().is_none())
             && bound.name().is_some_and(|bound| bound.text() == name))
         .then_some(origin),
         ast::Pat::RefPat(inner) => projected(&inner.pat()?, name, origin),
@@ -713,7 +757,7 @@ fn only_read(path: &ast::PathExpr) -> bool {
 }
 
 fn reads(method: &str) -> bool {
-    method.starts_with("is_") || method.starts_with("to_") || READING_METHODS.contains(&method)
+    READING_METHODS.contains(&method)
 }
 
 /// The parameters that are a text: `&str`, `&[u8]`, `String`, `Vec<u8>`.

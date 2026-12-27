@@ -14,24 +14,22 @@
 //! parameter ([`origin`]). A character of another parameter, or one at a
 //! fixed place where the text holds something else, keeps the gap.
 
+mod checked;
 mod origin;
 
 use super::activation::{
     ActivationWithBoundaryInput, UNRESOLVED_CALL_IDENTITY, comparison_operands,
     condition_without_layout, has_observed_boundary_equality, returned_comparison_view,
-    test_may_be_ignored,
 };
 use super::context::ProbeContext;
 use super::infection::boolean_conditions;
 use super::owner_value_sink::parse_expression;
-use crate::analysis::rust_index::TestSummary;
-use crate::analysis::syntax::parse_clean_source_file_memoized;
-use crate::domain::{DiscriminatorShape, OracleStrength, ProbeFamily, ValueContext};
-use crate::value_origins::LocatedValueFact;
+use crate::domain::{DiscriminatorShape, ProbeFamily, ValueContext};
+use checked::checked_arguments;
 use origin::{Position, text_origin};
 use ra_ap_syntax::{
-    AstNode, SyntaxKind, SyntaxNode,
-    ast::{self, HasArgList, HasName},
+    AstNode,
+    ast::{self, HasArgList},
 };
 
 /// Marks the reason in a stage summary, so a generic "no boundary input"
@@ -60,11 +58,12 @@ pub(in crate::analysis) fn refine_text_boundary(
         .activation
         .missing_discriminators
         .retain(|fact| fact.shape != DiscriminatorShape::Boundary);
-    // A reason already named (an operand ripr cannot read, a guard that
-    // decides) stays first: it says more about the condition.
+    // A reason already named, such as a guard that decides, stays first. One
+    // that calls the operand unknown is replaced: it is a character of the
+    // text, and more literal inputs would not settle it.
     gathered.unresolved_boundary = Some(match gathered.unresolved_boundary.take() {
-        Some(named) => format!("{named}; {reason}"),
-        None => reason,
+        Some(named) if !named.starts_with("boundary operand") => format!("{named}; {reason}"),
+        _ => reason,
     });
 }
 
@@ -101,23 +100,43 @@ fn held_boundary(
         wanted.push((position, character(literal)?));
     }
     let parameter = parameter?;
-    let text = gathered
+    // The value reader has placed these calls at the owner.
+    let passed = gathered
         .activation
         .observed_values
         .iter()
         .filter(|fact| fact.context == ValueContext::FunctionArgument)
         .filter_map(|fact| {
             let (name, value) = fact.value.split_once(" = ")?;
-            (name == parameter).then_some((fact, value))
+            (name == parameter).then_some((fact, holding_text(&wanted, value)?))
         })
-        .find_map(|(fact, value)| {
-            let text = holding_text(&wanted, value)?;
-            context
-                .related_tests
-                .iter()
-                .any(|(test, _)| checks_call(test, &owner.name, fact, &text))
-                .then_some(text)
-        })?;
+        .collect::<Vec<_>>();
+    if passed.is_empty() {
+        return None;
+    }
+    let text = context.related_tests.iter().find_map(|(test, _)| {
+        let mut passed = passed
+            .iter()
+            .filter(|(fact, _)| {
+                fact.file.as_ref() == Some(&test.file)
+                    && (test.start_line..=test.end_line).contains(&fact.line)
+            })
+            .peekable();
+        passed.peek()?;
+        let checked = checked_arguments(test, owner, &parameter)?;
+        passed
+            .find(|(_, text)| {
+                checked.iter().any(|argument| {
+                    holding_text(&wanted, argument)
+                        // The value reader drops the prefix of a byte string.
+                        // A raw string reads otherwise, so it matches nothing.
+                        .is_some_and(|written| {
+                            written.strip_prefix('b').unwrap_or(&written) == text
+                        })
+                })
+            })
+            .map(|(_, text)| text.clone())
+    })?;
     let quoted = if text.chars().count() <= QUOTED_TEXT_LIMIT && !text.contains('\n') {
         format!(" (`{text}`)")
     } else {
@@ -134,96 +153,6 @@ fn held_boundary(
         boundaries.join(", "),
         owner.name
     ))
-}
-
-/// Whether `test` runs and checks the call of `owner` that passes `text`: the
-/// call stands in a real assertion, or in the one `let` whose name such an
-/// assertion reads. A call nothing checks has a clearer gap: the assertion.
-fn checks_call(test: &TestSummary, owner: &str, fact: &LocatedValueFact, text: &str) -> bool {
-    if fact.file.as_ref() != Some(&test.file)
-        || !(test.start_line..=test.end_line).contains(&fact.line)
-        || test_may_be_ignored(test)
-    {
-        return false;
-    }
-    let asserted = test
-        .assertions
-        .iter()
-        .filter(|assertion| {
-            !matches!(
-                assertion.strength,
-                OracleStrength::Smoke | OracleStrength::None
-            )
-        })
-        .filter_map(|assertion| {
-            parse_clean_source_file_memoized(&format!(
-                "fn ripr_check() {{\n{};\n}}",
-                assertion.text
-            ))
-        })
-        .map(|parse| parse.tree().syntax().clone())
-        .collect::<Vec<_>>();
-    if asserted.iter().any(|check| calls_with(check, owner, text)) {
-        return true;
-    }
-    let Some(body) = parse_clean_source_file_memoized(test.body.as_str()) else {
-        return false;
-    };
-    let body = body.tree().syntax().clone();
-    let bound = |name: &str| {
-        body.descendants()
-            .filter_map(ast::IdentPat::cast)
-            .filter(|pattern| pattern.name().is_some_and(|bound| bound.text() == name))
-            .count()
-    };
-    body.descendants()
-        .filter_map(ast::LetStmt::cast)
-        .filter(|statement| {
-            statement
-                .initializer()
-                .is_some_and(|value| calls_with(value.syntax(), owner, text))
-        })
-        .filter_map(|statement| match statement.pat()? {
-            ast::Pat::IdentPat(pattern) => Some(pattern.name()?.text().to_string()),
-            _ => None,
-        })
-        .any(|name| {
-            bound(&name) == 1
-                && asserted.iter().any(|check| {
-                    check
-                        .descendants_with_tokens()
-                        .filter_map(|element| element.into_token())
-                        .any(|token| token.kind() == SyntaxKind::IDENT && token.text() == name)
-                })
-        })
-}
-
-/// Whether `node` calls `owner` with the literal `text` in its arguments.
-/// The operands of a macro are plain tokens, so the call is read as tokens.
-fn calls_with(node: &SyntaxNode, owner: &str, text: &str) -> bool {
-    node.descendants_with_tokens()
-        .filter_map(|element| element.into_token())
-        .filter(|token| token.kind() == SyntaxKind::IDENT && token.text() == owner)
-        .any(|name| {
-            let mut next = name.next_token();
-            while let Some(token) = next.as_ref().filter(|token| token.kind().is_trivia()) {
-                next = token.next_token();
-            }
-            next.filter(|open| open.kind() == SyntaxKind::L_PAREN)
-                .and_then(|open| open.parent())
-                .is_some_and(|arguments| {
-                    arguments
-                        .descendants_with_tokens()
-                        .filter_map(|element| element.into_token())
-                        .any(|token| {
-                            // The value reader drops the prefix of a byte
-                            // string. A raw string's escapes are not escapes,
-                            // so that one is not matched.
-                            token.kind().is_literal()
-                                && token.text().strip_prefix('b').unwrap_or(token.text()) == text
-                        })
-                })
-        })
 }
 
 /// The operand and the character literal of each changed comparison. `None`
@@ -326,11 +255,15 @@ fn holding_text(wanted: &[(Position, Character)], argument: &str) -> Option<Stri
                 Position::Any => text.contains(ch),
                 Position::Char(at) => text.chars().nth(at) == Some(ch),
                 Position::Last => text.ends_with(ch),
+                Position::From(at) => text
+                    .char_indices()
+                    .any(|(place, held)| place >= at && held == ch),
                 Position::Byte(at) => byte.is_some() && bytes.get(at).copied() == byte,
             },
             _ => match position {
                 Position::Any => byte.is_some_and(|byte| bytes.contains(&byte)),
                 Position::Last => byte.is_some() && bytes.last().copied() == byte,
+                Position::From(at) => bytes.iter().skip(at).any(|held| Some(*held) == byte),
                 Position::Byte(at) | Position::Char(at) => {
                     byte.is_some() && bytes.get(at).copied() == byte
                 }

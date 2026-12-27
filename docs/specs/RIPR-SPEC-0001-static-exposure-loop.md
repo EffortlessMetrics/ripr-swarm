@@ -839,7 +839,7 @@ apply, and the finding stays as it was, when:
   (`b.reverse()`, `b[0] = x`, a macro that names it);
 - the comparison reads one fixed place (`b[0]`, `chars().next()`) and the text
   holds something else there, or RIPR cannot tell which place it reads
-  (`b[k]`);
+  (`b[k]`, a slice such as `s[1..]`, `skip`, `take`);
 - the call changes the text first (`"192a".replace('9', "8")`), or the text is
   only a table cell, a comment, a message or an expected value;
 - no assertion checks that call, or the test is `#[ignore]`d, since that is

@@ -14,7 +14,7 @@ fn held(position: Position, boundaries: &[&str], argument: &str) -> Option<Strin
 
 #[test]
 fn a_text_holds_a_boundary_only_where_the_comparison_reads() {
-    use Position::{Any, Byte, Char, Last};
+    use Position::{Any, Byte, Char, From, Last};
     for (position, boundaries, argument, expected) in [
         (Any, &["b'9'"][..], r#""192a""#, Some(r#""192a""#)),
         (Any, &["'9'"], r#"&"192a".to_string()"#, Some(r#""192a""#)),
@@ -27,7 +27,11 @@ fn a_text_holds_a_boundary_only_where_the_comparison_reads() {
         (Byte(1), &["b'9'"], r#""192a""#, Some(r#""192a""#)),
         (Char(1), &["'9'"], r#""é9""#, Some(r#""é9""#)),
         (Last, &["'a'"], r#""192a""#, Some(r#""192a""#)),
+        (From(1), &["'9'"], r#""192a""#, Some(r#""192a""#)),
+        (From(1), &["b'9'"], r#""192a""#, Some(r#""192a""#)),
         // The text holds the character at another place.
+        (From(2), &["b'9'"], r#""192a""#, None),
+        (From(2), &["'9'"], r#""192a""#, None),
         (Byte(0), &["b'9'"], r#""192a""#, None),
         (Byte(1), &["'9'"], r#""é9""#, None),
         (Byte(9), &["b'9'"], r#""192a""#, None),
@@ -117,7 +121,7 @@ fn origin(signature: &str, body: &str, operand: &str) -> Option<Position> {
 
 #[test]
 fn a_compared_operand_is_traced_to_the_text_it_reads() {
-    use Position::{Any, Byte, Char, Last};
+    use Position::{Any, Byte, Char, From, Last};
     for (body, operand, expected) in [
         ("for c in s.chars() { ? }", "c", Any),
         ("for (i, c) in s.char_indices() { ? }", "c", Any),
@@ -138,6 +142,17 @@ fn a_compared_operand_is_traced_to_the_text_it_reads() {
             "b[i]",
             Any,
         ),
+        (
+            "let b = s.as_bytes();\nfor i in 2..b.len() { ? }",
+            "b[i]",
+            From(2),
+        ),
+        (
+            "let b = s.as_bytes();\nlet mut i = 3;\nwhile i < b.len() { ? i += 1; }",
+            "b[i]",
+            From(3),
+        ),
+        ("for c in s.as_bytes()[..].iter() { ? }", "c", Any),
         (
             "let mut i = 0;\nwhile let Some(c) = s.as_bytes().get(i).copied() { ? i += 1; }",
             "c",
@@ -261,6 +276,33 @@ fn an_operand_from_elsewhere_has_no_text_origin() {
             "c",
         ),
         ("s: &str", "for c in s.bytes().skip(1) { ? }", "c"),
+        // A slice or an index range that may leave the character out.
+        ("s: &str", "for c in s[2..].bytes() { ? }", "c"),
+        ("s: &str", "for c in s[..1].bytes() { ? }", "c"),
+        (
+            "s: &str",
+            "let rest = &s[1..]; for c in rest.bytes() { ? }",
+            "c",
+        ),
+        ("s: &str", "for c in s.get(1..).unwrap().bytes() { ? }", "c"),
+        ("s: &[u8]", "for i in 0..2 { ? }", "s[i]"),
+        ("s: &[u8]", "for i in [1] { ? }", "s[i]"),
+        ("s: &[u8]", "let mut k = 0; loop { k = 1; ? }", "s[k]"),
+        (
+            "s: &[u8]",
+            "let mut b = s.to_vec(); { let ref mut r = b; r.reverse(); }",
+            "b[0]",
+        ),
+        (
+            "s: &[u8]",
+            "let mut b = s.to_vec(); b.is_cleared();",
+            "b[0]",
+        ),
+        (
+            "s: &[u8]",
+            "let mut b = s.to_vec(); assert!(b.pop().is_some());",
+            "b[0]",
+        ),
         // An iterator that moved an unknown distance, with no loop.
         (
             "s: &str",

@@ -223,6 +223,24 @@ fn a_call_that_nothing_checks_keeps_its_own_gap() -> Result<(), String> {
             "        assert_eq!(\n            digits(\"192a\"),\n            3\n        );",
             true,
         ),
+        // The assertion reads something else of the same name.
+        (
+            "        let len = digits(\"192a\");\n        assert_eq!(\"ab\".len(), 2);",
+            false,
+        ),
+        (
+            "        let n = digits(\"192a\");\n        assert_eq!(1 + 1, 2, \"{}\", n);",
+            false,
+        ),
+        (
+            "        let n = digits(\"192a\");\n        let n = n * 0;\n        assert_eq!(n, 0);",
+            false,
+        ),
+        (
+            "        let _ = digits(\"192a\");\n        assert_eq!(stringify!(digits(\"192a\")).len(), 14);",
+            false,
+        ),
+        ("        assert!(matches!(digits(\"192a\"), 3));", true),
         // A raw string has no escapes: this one holds no `9`.
         ("        assert_eq!(digits(r\"1\\x39\"), 1);", false),
         (
@@ -231,6 +249,29 @@ fn a_call_that_nothing_checks_keeps_its_own_gap() -> Result<(), String> {
         ),
     ] {
         let finding = finding(DIGITS, "digit > b'9'", "digit >= b'9'", tests)?;
+        assert_eq!(
+            finding.ripr.infect.summary.contains(HELD),
+            held,
+            "{tests}: {}",
+            finding.ripr.infect.summary
+        );
+    }
+    Ok(())
+}
+
+/// The asserted call must pass the text to the parameter the comparison
+/// reads, not to another one.
+#[test]
+fn the_checked_call_passes_the_text_to_the_compared_parameter() -> Result<(), String> {
+    let labelled = DIGITS.replace("input: &str", "input: &str, _label: &str");
+    for (tests, held) in [
+        ("        assert_eq!(digits(\"192a\", \"\"), 3);", true),
+        (
+            "        let _ = digits(\"192a\", \"\");\n        assert_eq!(digits(\"1\", \"192a\"), 1);",
+            false,
+        ),
+    ] {
+        let finding = finding(&labelled, "digit > b'9'", "digit >= b'9'", tests)?;
         assert_eq!(
             finding.ripr.infect.summary.contains(HELD),
             held,
