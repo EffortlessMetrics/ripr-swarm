@@ -695,6 +695,10 @@ fn baseline_delta_treats_diverged_canonical_behind_shared_fallback_as_stale() ->
         markdown.contains("Canonical replacement candidate: pricing::discount::new_rule"),
         "{markdown}"
     );
+    assert!(
+        markdown.contains("then run `ripr baseline update --migrate-legacy-identities`"),
+        "{markdown}"
+    );
     Ok(())
 }
 
@@ -1120,6 +1124,19 @@ fn baseline_delta_markdown_lists_every_legacy_match() -> Result<(), String> {
     let markdown = render_baseline_delta_markdown(&report);
     assert!(
         markdown.contains("Legacy fallback matches (12 total):"),
+        "{markdown}"
+    );
+    // None of these has a canonical replacement, so the migration keeps them
+    // as they are and must not be named as the next step.
+    assert!(
+        !markdown.contains("run `ripr baseline update --migrate-legacy-identities`"),
+        "{markdown}"
+    );
+    assert_eq!(
+        markdown
+            .matches("ripr baseline create --from <current gate-decision> --force")
+            .count(),
+        12,
         "{markdown}"
     );
     for index in 0..12 {
