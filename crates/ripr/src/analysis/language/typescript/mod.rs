@@ -57,8 +57,6 @@ mod actionability_proptest_tests;
 mod added_alternative_guard;
 #[cfg(test)]
 mod added_alternative_guard_tests;
-mod vitest_reexport;
-
 mod admission;
 #[cfg(test)]
 mod admission_tests;
@@ -362,6 +360,8 @@ pub(crate) mod tsconfig;
 mod typed_loose_equality_guard;
 mod types;
 mod workspace_packages;
+
+mod vitest_reexport;
 
 // Re-export all submodule items unconditionally so that every sibling
 // submodule's `use super::*;` resolves, and so that `tests.rs` which
