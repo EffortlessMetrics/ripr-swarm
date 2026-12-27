@@ -125,12 +125,17 @@ impl MovedExpectations {
             // Neither names the owner. A side that moves may be the one that
             // observes it (`shipping(20)`, a caller), so the other side must
             // move too or read an effect (`cart.total`).
-            (false, false) => match (moves(&mut reader, &left), moves(&mut reader, &right)) {
-                (true, true) => true,
-                (true, false) => reads_effect(&right),
-                (false, true) => reads_effect(&left),
-                (false, false) => false,
-            },
+            (false, false) => {
+                let left_moves = moves(&mut reader, &left);
+                reader.seen.clear();
+                let right_moves = moves(&mut reader, &right);
+                match (left_moves, right_moves) {
+                    (true, true) => true,
+                    (true, false) => reads_effect(&right),
+                    (false, true) => reads_effect(&left),
+                    (false, false) => false,
+                }
+            }
         }
     }
 

@@ -141,6 +141,32 @@ fn equality_affecting_trait(trait_path: &str) -> bool {
     matches!(name, "PartialEq" | "Eq" | "Debug" | "Display")
 }
 
+/// Stable `Implements` key for equality traits: `PartialEq`, not `std::cmp::PartialEq`.
+fn impl_trait_key(trait_path: &str) -> String {
+    canonical_equality_trait_key(trait_path)
+        .unwrap_or_else(|| trait_path.chars().filter(|c| !c.is_whitespace()).collect())
+}
+
+fn canonical_equality_trait_key(trait_path: &str) -> Option<String> {
+    if !equality_affecting_trait(trait_path) {
+        return None;
+    }
+    let compact: String = trait_path.chars().filter(|c| !c.is_whitespace()).collect();
+    let without_generics = strip_generic_angle_brackets(&compact);
+    let name = without_generics.rsplit("::").next()?;
+    let suffix = generic_angle_contents(&compact);
+    Some(match suffix {
+        Some(args) => format!("{name}<{args}>"),
+        None => name.to_string(),
+    })
+}
+
+fn generic_angle_contents(compact: &str) -> Option<&str> {
+    let open = compact.find('<')?;
+    let close = compact.rfind('>')?;
+    (open < close).then(|| &compact[open + 1..close])
+}
+
 fn strip_generic_angle_brackets(path: &str) -> String {
     let mut out = String::new();
     let mut depth = 0usize;
@@ -203,9 +229,10 @@ fn collect(items: impl Iterator<Item = ast::Item>, found: &mut Declarations) {
                 };
                 if let Some(implemented) = item.trait_() {
                     let trait_path = tokens(implemented.syntax()).join(" ");
+                    let trait_key = impl_trait_key(&trait_path);
                     insert(
                         found,
-                        Key::Implements(ty.clone(), trait_path),
+                        Key::Implements(ty.clone(), trait_key),
                         tokens(item.syntax()).join(" "),
                     );
                 }
