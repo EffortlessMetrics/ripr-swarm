@@ -232,8 +232,13 @@ fn unentered_inputs_requires_every_call_to_miss_the_guard_exactly() -> Result<()
     // The owner is not named at all, or is named without a call.
     assert_eq!(inputs_of(&guard, "    let v: Vec<u32> = Vec::new();"), None);
     assert_eq!(
-        inputs_of(&guard, "    let f = add;\n    f(&mut Vec::new(), 1);"),
+        inputs_of(&guard, "    let f = [add][0];\n    f(&mut Vec::new(), 1);"),
         None
+    );
+    // A local bound to the owner and only called is the owner's call (#21498).
+    assert_eq!(
+        inputs_of(&guard, "    let f = add;\n    f(&mut Vec::new(), 1);"),
+        Some(vec!["1".to_string()])
     );
     // One entering call among missing ones spoils the test.
     assert_eq!(

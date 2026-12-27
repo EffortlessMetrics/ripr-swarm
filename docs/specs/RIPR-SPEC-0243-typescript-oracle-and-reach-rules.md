@@ -155,6 +155,11 @@ contradicting limitation. The rest is either correct but unstated
 
 ## Behavior
 
+A change that adds a case to a rule below, or narrows one, goes in an addendum
+file under `RIPR-SPEC-0243.d/` (see `docs/SPEC_FORMAT.md`, Addenda), not in this
+file. Addenda are normative and are read together with this spec. A change
+that replaces a rule, and every acceptance example, still edits this file.
+
 Paths are relative to `crates/ripr/src/analysis/language/typescript/`.
 Paragraphs headed Rule 1 to Rule 22 mark behavior changes. Rules 1 to 8
 are numbered in reading order; rules 9 to 11 were added later. Every other statement below is current behavior and is
@@ -1229,6 +1234,22 @@ after `^`. A class payload keeps its reading (`toThrow(RangeError)` reads
 `exact_error_variant`). A user error class may build its own message, so
 a change that involves one is not read as class-only and keeps the
 ladder's reading.
+
+An object payload of `.rejects.toMatchObject` compares only the fields it
+lists (#20319). When one replaced line edits the arguments of a thrown
+`new X(..)` or `Promise.reject(new X(..))`, the payload credits only when it
+lists a field those arguments can move. For a built-in error class these are
+`message`, `stack` and `cause`. For a class of the same file they are the
+fields its constructor builds from the edited argument: a parameter
+property, an assignment `this.x = ..`, and the arguments of `super(..)`
+followed into the parent. `toMatchObject({ code: "E_BAD" })` with
+`code = "E_BAD"` as a class field stays the same when the message changes and
+reads `broad_error` / weak. A class of another file, a constructor this
+reading does not follow, and a payload with any other matcher keep the
+ladder's reading. So does an error the test may not see as thrown: the throw
+stands in a `try` block or before a promise handler of the owner, inside a
+callback handed to another call, or the matched expression is not itself a
+call of the owner.
 
 Every error payload, on any change, also reads `broad_error` / weak when
 the test body names the owner as a whole word but the payload's actual

@@ -158,6 +158,11 @@ the highest strength, and sink alignment reads only that assertion's text.
 
 ## Behavior
 
+A change that adds a case to a rule below, or narrows one, goes in an addendum
+file under `RIPR-SPEC-0238.d/` (see `docs/SPEC_FORMAT.md`, Addenda), not in this
+file. Addenda are normative and are read together with this spec. A change
+that replaces a rule, and every acceptance example, still edits this file.
+
 ### One authority
 
 `python/oracles.rs` stays the single classifier of Python assertion kind
@@ -2763,6 +2768,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     counts. `setup_module` in a conftest, `pytest_runtest_setup` in a test
     module and `pytestmark` in a conftest have no effect in pytest and
     control nothing.
+    `pytest.xfail(...)` in setup code counts like a skip (#18278): it raises
+    before the test body runs.
 
     A decorator can use a runner alias imported earlier in the chosen arm of
     a literal boolean `if`, or in a `try` whose handlers consist solely of a
