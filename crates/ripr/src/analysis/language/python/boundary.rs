@@ -303,6 +303,17 @@ impl PythonBoundaryEvidence {
     }
 }
 
+/// What the diff added around a changed condition.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct AddedCode {
+    /// The 1-based line of the changed header when the diff inserts its whole
+    /// arm (`inserted_guard.rs`).
+    pub(super) arm: Option<usize>,
+    /// The diff adds the arm or the whole function, so the condition stands in
+    /// front of no old code (#21998).
+    pub(super) all_new: bool,
+}
+
 /// Boundary evidence for a changed Predicate line that contains a relational
 /// comparison (`<`, `<=`, `>`, `>=`), a same-operator equality (`==` ->
 /// `==`) or a changed same-operator inequality (`!=` -> `!=`). Returns None
@@ -310,8 +321,6 @@ impl PythonBoundaryEvidence {
 /// `if x != 5:`, or `if x is None:`), leaving the caller's
 /// existing classification untouched. `relational_operators` still skips
 /// `==`/`!=` so returned equalities stay return-value probes.
-/// `inserted_guard` is the 1-based line of the changed header when the diff
-/// inserts its whole arm (`inserted_guard.rs`).
 pub(super) fn python_boundary_evidence(
     line_text: &str,
     old_line_text: Option<&str>,
@@ -319,8 +328,9 @@ pub(super) fn python_boundary_evidence(
     owner_source: Option<&str>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
-    inserted_guard: Option<usize>,
+    added: AddedCode,
 ) -> Option<PythonBoundaryEvidence> {
+    let inserted_guard = added.arm;
     // The header of an inserted arm can stand where a comment was removed.
     let old_line_text = old_line_text.filter(|_| inserted_guard.is_none());
     let inserted_guard = inserted_guard.filter(|line| {
@@ -333,7 +343,10 @@ pub(super) fn python_boundary_evidence(
         owner_source,
         related_candidates,
         focus,
-        inserted_guard,
+        AddedCode {
+            arm: inserted_guard,
+            ..added
+        },
     )?;
     // "No test call sits on the boundary" covers the test calls only. An
     // owner that runs again inside one of them (recursion, a function of its
@@ -369,8 +382,9 @@ fn boundary_evidence_from_test_calls(
     owner_source: Option<&str>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
-    inserted_guard: Option<usize>,
+    added: AddedCode,
 ) -> Option<PythonBoundaryEvidence> {
+    let inserted_guard = added.arm;
     let condition = predicate_condition(line_text);
     if let Some(source) = owner_source
         && let Some(read) = length_boundary::evidence(
@@ -380,7 +394,7 @@ fn boundary_evidence_from_test_calls(
             source,
             related_candidates,
             focus,
-            inserted_guard,
+            added,
         )
     {
         return Some(read);

@@ -36,9 +36,9 @@
 use super::guarded_rebinding::owner_function;
 use super::inserted_guard::EnteringLength;
 use super::{
-    BoundaryActivation, CallRow, ObservedCalls, PythonBoundaryEvidence, discarded_call,
-    predicate_condition, setup_side, strong_owner_call_rows_detail, test_body_after_header,
-    unrebound_constants,
+    AddedCode, BoundaryActivation, CallRow, ObservedCalls, PythonBoundaryEvidence,
+    candidate_call_rows, discarded_call, predicate_condition, setup_side,
+    strong_owner_call_rows_detail, test_body_after_header, unrebound_constants,
 };
 use crate::analysis::language::python::approx_band::parse_expression;
 use crate::analysis::language::python::assertion_selection::PythonAssertionFocus;
@@ -217,8 +217,13 @@ struct LengthGuard {
     /// The diff inserts the whole arm and its comparison is strict, so the
     /// length at the bound runs the old code (`inserted_guard.rs`, #21929).
     entering_is_enough: bool,
-    /// The diff inserts the whole arm, so no old code is behind the condition.
+    /// The diff adds the arm or its whole function, so no old code is behind
+    /// the condition.
     arm_is_new: bool,
+    /// A test expects an exception from a call whose length stays out, so that
+    /// side is not asked for: what the test pins is not read, and a length
+    /// that raises has no other test.
+    stays_out_raises: bool,
 }
 
 /// The condition text of a line that is exactly one `if` / `elif` header.
@@ -359,6 +364,7 @@ impl LengthGuard {
             may_raise_first,
             entering_is_enough: false,
             arm_is_new: false,
+            stays_out_raises: false,
         })
     }
 
@@ -366,6 +372,10 @@ impl LengthGuard {
         self.earlier
             .iter()
             .all(|(earlier, needed)| earlier.takes(length) == *needed)
+    }
+
+    fn stays_out(&self, length: usize) -> bool {
+        self.reached(length) && self.new.holds(length) == Some(false)
     }
 
     /// Whether the old and the new comparison give `length` different results.
@@ -405,8 +415,7 @@ impl LengthGuard {
         let candidates = self.candidates();
         let entered =
             |length: &usize| self.reached(*length) && self.new.holds(*length) == Some(true);
-        let stays_out =
-            |length: &usize| self.reached(*length) && self.new.holds(*length) == Some(false);
+        let stays_out = |length: &usize| self.stays_out(*length);
         match &self.old {
             Some(old) => {
                 if seen.iter().any(|length| self.splits(old, *length)) {
@@ -431,7 +440,10 @@ impl LengthGuard {
                 if !seen.iter().chain(&lacking).any(entered) {
                     lacking.push(enters);
                 }
-                if !self.arm_is_new && !seen.iter().chain(&lacking).any(stays_out) {
+                if !self.arm_is_new
+                    && !self.stays_out_raises
+                    && !seen.iter().chain(&lacking).any(stays_out)
+                {
                     lacking.extend(self.candidates().into_iter().find(stays_out));
                 }
                 if lacking.is_empty() {
@@ -516,7 +528,8 @@ fn condition_on_line<'a>(
 
 /// Whether every statement a call runs before `start` is one that cannot
 /// raise on a readable argument: a docstring, a readable length condition that
-/// leaves or encloses `start`, or a plain, `str`, `list` or `tuple` copy.
+/// leaves or encloses `start`, a literal (`total = 0`, `found = []`), or a
+/// plain, `str`, `list` or `tuple` copy.
 fn only_plain_steps_before(body: &[Stmt], names: &[&str], start: usize) -> bool {
     body.iter()
         .take_while(|stmt| usize::from(stmt.range().start()) < start)
@@ -524,7 +537,7 @@ fn only_plain_steps_before(body: &[Stmt], names: &[&str], start: usize) -> bool 
             Stmt::Expr(expr) => matches!(expr.value.as_ref(), Expr::Constant(_)),
             Stmt::Assign(assign) => {
                 matches!(assign.targets.as_slice(), [Expr::Name(_)])
-                    && is_plain_copy(&assign.value, names)
+                    && (is_plain_copy(&assign.value, names) || is_plain_start(&assign.value))
             }
             Stmt::If(found) => {
                 usize::from(found.test.range().start()) == start
@@ -538,6 +551,17 @@ fn only_plain_steps_before(body: &[Stmt], names: &[&str], start: usize) -> bool 
             }
             _ => false,
         })
+}
+
+/// A constant or an empty display.
+fn is_plain_start(value: &Expr) -> bool {
+    match value {
+        Expr::Constant(_) => true,
+        Expr::List(list) => list.elts.is_empty(),
+        Expr::Tuple(tuple) => tuple.elts.is_empty(),
+        Expr::Dict(dict) => dict.keys.is_empty() && dict.values.is_empty(),
+        _ => false,
+    }
 }
 
 /// `list(name)`, `tuple(name)`, `[x for x in name]` or `[str(x) for x in name]`
@@ -597,6 +621,16 @@ pub(super) fn expects_an_exception(
                     }) && !line.starts_with("async def")
                 })
         })
+}
+
+/// Whether the line above the call opens a `raises` check
+/// (`with pytest.raises(ValueError):`).
+fn under_a_raises_check(row: &CallRow, candidate: &PythonRelatedCandidate<'_>) -> bool {
+    row.line
+        .checked_sub(candidate.test.line + 1)
+        .and_then(|above| candidate.test.body_text.lines().nth(above))
+        .map(str::trim)
+        .is_some_and(|line| line.starts_with("with ") && line.contains("aises"))
 }
 
 /// Whether a statement at any depth can end the call.
@@ -756,18 +790,19 @@ pub(super) fn evidence(
     source: &str,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
-    inserted_guard: Option<usize>,
+    added: AddedCode,
 ) -> Option<PythonBoundaryEvidence> {
     if !line_text.contains("len") {
         return None;
     }
     let mut guard = LengthGuard::read(line_text, old_line_text, owner, source)?;
     let module = super::super::module_parse::parse_module_shared(&owner.file, source).ok();
-    let entering = inserted_guard
+    let entering = added
+        .arm
         .zip(module.as_deref())
         .and_then(|(line, module)| EnteringLength::read(module, line, source, owner));
     guard.entering_is_enough = entering.is_some();
-    guard.arm_is_new = inserted_guard.is_some();
+    guard.arm_is_new = added.all_new;
     let constants = unrebound_constants(owner, related_candidates);
     let detail = strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false);
     let rows: Vec<(&CallRow, Option<usize>)> = detail
@@ -781,6 +816,20 @@ pub(super) fn evidence(
             (row, length)
         })
         .collect();
+    guard.stays_out_raises = !guard.arm_is_new
+        && (rows.iter().any(|(row, length)| {
+            length.is_none()
+                && row_length(row, &guard.parameter).is_some_and(|length| guard.stays_out(length))
+        }) || related_candidates.iter().any(|candidate| {
+            candidate_call_rows(owner, &constants, candidate, false, 0, false)
+                .0
+                .iter()
+                .any(|row| {
+                    under_a_raises_check(row, candidate)
+                        && row_length(row, &guard.parameter)
+                            .is_some_and(|length| guard.stays_out(length))
+                })
+        }));
     // A call that enters the added arm and gets the old value, or whose test
     // cannot see the body, tells nothing.
     let same = |row: &CallRow, length: usize| {

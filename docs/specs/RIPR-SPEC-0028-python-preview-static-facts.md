@@ -2192,8 +2192,8 @@ argument must be a list or tuple display without a starred item, or a plain
 string literal. A parametrize row's list counts only when the test body names
 its argname once. A call in a test that holds a `with` or `try`
 block or a `raises` check is read only when nothing above the condition can
-raise: a docstring, a readable length condition, or a plain, `str`, `list` or
-`tuple` copy. Every mention of the name up to the condition must be `len`,
+raise: a docstring, a readable length condition, a constant or an empty
+display bound to a name, or a plain, `str`, `list` or `tuple` copy. Every mention of the name up to the condition must be `len`,
 one of those copies, a subscript read, a loop or comprehension iterable, or a
 truth test, so nothing the owner does can change the length first. The name in a string or a
 trailing comment there is not told apart from a use and refuses too. An
@@ -2212,8 +2212,11 @@ with its whole body, whose result shows that body, needs only an entering
 length whose new and old result are not computed to be equal (#21929). Any other added
 condition may stand in front of old code, which a call that enters it runs as
 before, so it also needs a length that reaches the condition and does not enter
-(the bound of `<` and `>` is one). A condition is added when its line is new or
-replaces one that tested nothing (`return total`, `else:`). Every length still
+(the bound of `<` and `>` is one). That last length is not asked for in a new
+function, when no length stays out, or when a test already expects an exception
+from a call that passes one: what that test pins is not read. A condition is
+added when its line is new or replaces `else:` or a line with no comparison,
+colon, conditional expression, `len` or boolean operator (`return total`). Every length still
 missing is named at once, so a test that supplies what the finding names closes
 it (#21998): `len(items) == 5`, or, when both are missing,
 `len(items) == 5 and 6, one assertion each`. None is named when a strong call passes an input the

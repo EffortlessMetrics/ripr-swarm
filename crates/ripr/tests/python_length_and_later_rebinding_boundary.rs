@@ -66,6 +66,32 @@ fn finding(owner: &str, before: &str, after: &str, tests: &str) -> Result<Value,
     let diff = format!(
         "diff --git a/size.py b/size.py\n--- a/size.py\n+++ b/size.py\n@@ -{range} +{line},1 @@\n{removed}+{after}\n"
     );
+    let findings = findings_of(owner, &diff, tests)?;
+    let [finding] = findings.as_slice() else {
+        return Err(format!("expected one finding: {findings:?}"));
+    };
+    Ok(finding.clone())
+}
+
+/// The finding on `line` when the diff adds all of `owner`.
+fn in_a_new_function(owner: &str, line: &str, tests: &str) -> Result<Value, String> {
+    let added: String = owner.lines().map(|text| format!("+{text}\n")).collect();
+    let diff = format!(
+        "diff --git a/size.py b/size.py\n--- a/size.py\n+++ b/size.py\n@@ -0,0 +1,{} @@\n{added}",
+        owner.lines().count()
+    );
+    findings_of(owner, &diff, tests)?
+        .into_iter()
+        .find(|finding| {
+            finding["probe"]["expression"]
+                .as_str()
+                .is_some_and(|text| text.trim() == line.trim())
+        })
+        .ok_or_else(|| format!("no finding on `{line}`"))
+}
+
+/// Every finding for `diff` over `owner` and `tests`.
+fn findings_of(owner: &str, diff: &str, tests: &str) -> Result<Vec<Value>, String> {
     let scratch = Scratch::create()?;
     scratch.write("size.py", owner)?;
     scratch.write("tests/__init__.py", "")?;
@@ -73,7 +99,7 @@ fn finding(owner: &str, before: &str, after: &str, tests: &str) -> Result<Value,
         "tests/test_size.py",
         &format!("import pytest\nfrom size import pick\n\n\n{tests}"),
     )?;
-    scratch.write("change.diff", &diff)?;
+    scratch.write("change.diff", diff)?;
     let mut config = RiprConfig::default();
     config.languages.enabled = vec![LanguageId::Python];
     let report = check_workspace_with_config(
@@ -89,11 +115,10 @@ fn finding(owner: &str, before: &str, after: &str, tests: &str) -> Result<Value,
     )?;
     let json: Value = serde_json::from_str(&render_check(&report, &OutputFormat::Json)?)
         .map_err(|error| error.to_string())?;
-    let findings = json["findings"].as_array().ok_or("missing findings")?;
-    let [finding] = findings.as_slice() else {
-        return Err(format!("expected one finding: {json}"));
-    };
-    Ok(finding.clone())
+    json["findings"]
+        .as_array()
+        .cloned()
+        .ok_or_else(|| format!("missing findings: {json}"))
 }
 
 fn class(finding: &Value) -> &str {
@@ -509,6 +534,66 @@ fn a_condition_put_around_old_code_needs_a_length_on_each_side() -> Result<(), S
     );
     let found = taken(&(asserts(&[(FIVE, "big"), ("[1, 2, 3, 4, 5, 6, 7]", "small")]) + UNREAD))?;
     assert_eq!(class(&found), "exposed", "{}", missing(&found));
+    Ok(())
+}
+
+/// A test that expects an exception from the call with six items.
+fn raising(check: &str) -> String {
+    format!(
+        "def test_six():\n    with pytest.raises({check}):\n        pick([1, 2, 3, 4, 5, 6])\n\n\n"
+    )
+}
+
+#[test]
+fn a_length_that_stays_out_and_raises_is_not_asked_for_again() -> Result<(), String> {
+    const RAISES: &str =
+        "    if len(xs) <= 5:\n        return \"big\"\n    raise ValueError(\"too many\")\n";
+    let line = "    if len(xs) <= 5:";
+    let five = asserts(&[(FIVE, "big")]);
+    // `int` may raise above the condition, so the length of that call is unread.
+    for step in ["", "    total = 0\n", "    total = int(\"1\")\n"] {
+        let source = format!("def pick(xs):\n{step}{RAISES}");
+        let read = |tests: &str| finding(&source, "", line, tests);
+        let found = read(&five)?;
+        assert!(
+            missing(&found).contains("`len(xs) == 6`"),
+            "{step}: {}",
+            missing(&found)
+        );
+        for check in ["ValueError, match=\"too many\"", "ValueError"] {
+            let found = read(&(five.clone() + &raising(check)))?;
+            assert_eq!(
+                class(&found),
+                "exposed",
+                "{step} {check}: {}",
+                missing(&found)
+            );
+        }
+    }
+    // The exception expected here is another call's.
+    let source = format!("def pick(xs):\n{RAISES}");
+    let other = "def test_other():\n    with pytest.raises(ValueError):\n        int(\"x\")\n\n\n";
+    let found = finding(&source, "", line, &(five + other))?;
+    assert_eq!(class(&found), "weakly_exposed");
+    Ok(())
+}
+
+#[test]
+fn a_new_function_has_no_old_code_behind_its_condition() -> Result<(), String> {
+    let source =
+        "def pick(xs):\n    if len(xs) >= 5:\n        return \"big\"\n    return \"small\"\n";
+    let found = in_a_new_function(source, "    if len(xs) >= 5:", &asserts(&[(FIVE, "big")]))?;
+    assert_eq!(class(&found), "exposed", "{}", missing(&found));
+    let found = in_a_new_function(
+        source,
+        "    if len(xs) >= 5:",
+        &asserts(&[("[1]", "small")]),
+    )?;
+    assert!(
+        missing(&found).contains("`len(xs) == 5`"),
+        "{}",
+        missing(&found)
+    );
     Ok(())
 }
 
