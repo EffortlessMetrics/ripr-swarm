@@ -4085,14 +4085,21 @@ fn classify_change_for_owner_inner<'a>(
             })
         {
             // The boundary of an inserted strict guard does not enter it
-            // (#21929).
-            vec![MissingDiscriminatorFact::equality_spelled(
-                asked,
-                format!(
-                    "changed predicate at line {line} is a guard this change adds; a test needs an input that enters it"
-                ),
-                flow_sink.clone(),
-            )]
+            // (#21929). Nothing is asked for when no result shows its body.
+            let ask = |asked: String| {
+                MissingDiscriminatorFact::equality_spelled(
+                    asked,
+                    format!(
+                        "changed predicate at line {line} is a guard this change adds; a test needs an input that enters it"
+                    ),
+                    flow_sink.clone(),
+                )
+            };
+            Some(asked)
+                .filter(|asked| !asked.is_empty())
+                .map(ask)
+                .into_iter()
+                .collect()
         } else {
             python_missing_discriminators(
                 &family,

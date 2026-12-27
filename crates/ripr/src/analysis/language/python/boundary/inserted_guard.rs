@@ -484,16 +484,14 @@ impl<'a> Arm<'a> {
         let body = self.found.body.first().zip(self.found.body.last());
         let body = body.map_or("", |(first, last)| within(start_of(first), end_of(last)));
         calling_tests(row, related).any(|test| {
-            test.body_text
-                .lines()
-                .take((row.line + 1).saturating_sub(test.line))
-                .filter_map(|line| line.split_once("match=")?.1.trim_start_matches('r').get(..))
-                .last()
-                .and_then(|rest| {
+            expected_messages(&test.body_text, row.line.saturating_sub(test.line))
+                .into_iter()
+                .filter_map(|rest| {
+                    let rest = rest.trim_start_matches('r');
                     let quote = rest.chars().next().filter(|ch| matches!(ch, '"' | '\''))?;
                     rest[1..].split_once(quote)
                 })
-                .is_some_and(|(message, _)| {
+                .any(|(message, _)| {
                     !message.is_empty() && body.contains(message) && !before.contains(message)
                 })
         })
@@ -645,6 +643,32 @@ fn parameters(function: &ast::StmtFunctionDef) -> impl Iterator<Item = &str> {
         .chain(&function.args.args)
         .chain(&function.args.kwonlyargs)
         .map(|parameter| parameter.def.arg.as_str())
+}
+
+/// The text after `match=` on line `at` of a test and in the header of every
+/// `with` block that holds the line.
+fn expected_messages<'a>(test: &'a str, at: usize) -> Vec<&'a str> {
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let lines: Vec<&str> = test.lines().take(at + 1).collect();
+    let mut inner = usize::MAX;
+    let mut found = Vec::new();
+    for (index, line) in lines.iter().enumerate().rev() {
+        let code = line.trim_start();
+        let own = index == at;
+        if code.is_empty() || (!own && indent(line) >= inner) {
+            continue;
+        }
+        // A header over several lines closes with `):` where it opened.
+        inner = indent(line) + usize::from(code.starts_with(')'));
+        if own || code.starts_with("with ") {
+            let mut header = lines[index..].iter();
+            let end = header.position(|line| line.trim_end().ends_with(':'));
+            let header = &lines[index..=index + end.unwrap_or(0)];
+            let message = |line: &&'a str| line.split_once("match=").map(|(_, rest)| rest);
+            found.extend(header.iter().filter_map(message));
+        }
+    }
+    found
 }
 
 /// The related tests whose body holds the call.
@@ -899,6 +923,10 @@ pub(in crate::analysis::language::python) fn asked_input(
     let strict = arm.strict()?;
     if hides_a_binding(source, owner, line) {
         return None;
+    }
+    let shown = arm.shown();
+    if !shown.result && shown.attributes.is_empty() {
+        return Some(String::new());
     }
     let constants = super::unrebound_constants(owner, related);
     let condition = arm.text(&arm.found.test).to_string();

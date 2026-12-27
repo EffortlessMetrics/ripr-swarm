@@ -330,11 +330,14 @@ fn an_entered_arm_the_result_does_not_show_earns_no_credit() -> Result<(), Strin
     let raises = plain("if count < 0:\n    raise ValueError(\"negative\")");
     raises.reads("an exception", RAISES, EXPOSED)?;
     let asserts = plain("if count < 0:\n    assert count > -5, \"negative\"");
-    let raised = "with pytest.raises(AssertionError, match=\"negative\"):\n    pick(-9)";
-    asserts.reads("an assertion", raised, EXPOSED)?;
+    asserts.reads("an assertion", &RAISES.replace("-1", "-9"), EXPOSED)?;
+    let raised = "with pytest.raises(\n    AssertionError, match=\"negative\"\n):\n    pick(-9)";
+    asserts.reads("a header over lines", raised, EXPOSED)?;
     for holds in [
         "pytest.raises(TypeError, pick, None)\nassert pick(-1) == -2",
         "with pytest.raises(AssertionError, match=\"three\"):\n    pick(-3)",
+        "with pytest.raises(AssertionError, match=\"negative\"):\n    scale(-9)\nassert pick(-1) == -2",
+        "assert pick(-1)",
     ] {
         asserts.reads(holds, holds, weak(""))?;
     }
@@ -363,15 +366,11 @@ fn a_length_guard_needs_only_a_length_that_enters_it() -> Result<(), String> {
     edit.reads("above", "assert pick([1, 2, 3, 4]) == 7", EXPOSED)
 }
 
-/// No strong assertion was read, so the ask comes from the guard alone.
-#[test]
-fn a_weak_assertion_is_asked_for_an_entering_input_too() -> Result<(), String> {
-    PLAIN.reads("weak", "assert pick(3)", weak("count == -1"))
-}
-
 #[test]
 fn only_the_call_an_assertion_reads_can_enter_the_arm() -> Result<(), String> {
     let asked = weak("count == -1");
+    // No strong assertion: the ask comes from the guard alone.
+    PLAIN.reads("weak", "assert pick(3)", asked)?;
     PLAIN.reads("unread", "pick(-1)\nassert pick(3) == 6", asked)?;
     let loose = PLAIN.finding("assert pick(-1) is not None\nassert pick(3) == 6")?;
     assert_eq!(read(&loose).0, "weakly_exposed", "{}", loose["missing"]);
@@ -403,6 +402,13 @@ fn a_guard_that_replaces_old_code_keeps_the_boundary() -> Result<(), String> {
             "def pick(count):\n    if count < 0:\n        return 3 + 4\n    size = 1\n    return size\n",
             "assert pick(-1) == 7",
             "assert pick(0) == 1",
+        ),
+        (
+            "over moved code",
+            "def pick(count):\n    out = [count]\n    out.append(9)\n    out.append(8)\n    return out\n",
+            "def pick(count):\n    out = [count]\n    out.append(8)\n    if count > 0:\n        out.append(9)\n    return out\n",
+            "assert pick(3) == [3, 8, 9]",
+            "assert pick(0) == [0, 8]",
         ),
     ];
     for (name, before, after, past, boundary) in rows {
@@ -545,16 +551,6 @@ fn a_mention_or_a_removed_comment_above_the_guard_changes_nothing() -> Result<()
     ] {
         assert_eq!(read(&finding(old, new, tests)?), expected, "{tests}");
     }
-    Ok(())
-}
-
-/// A body line that repeats a removed one is old code moved under the guard.
-#[test]
-fn a_guard_over_moved_code_keeps_the_boundary() -> Result<(), String> {
-    let old = "def pick(count):\n    out = [count]\n    out.append(9)\n    out.append(8)\n    return out\n";
-    let new = "def pick(count):\n    out = [count]\n    out.append(8)\n    if count > 0:\n        out.append(9)\n    return out\n";
-    let past = finding(old, new, "assert pick(3) == [3, 8, 9]")?;
-    assert_eq!(read(&past), weak("count == 0"), "{}", past["missing"]);
     Ok(())
 }
 
