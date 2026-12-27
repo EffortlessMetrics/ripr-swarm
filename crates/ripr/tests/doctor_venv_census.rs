@@ -50,3 +50,57 @@ fn doctor_census_skips_virtualenvs_but_still_counts_real_scripts() -> Result<(),
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+/// #17341: on a `src/`-layout project the printed pytest command fails at
+/// import until the project is installed into the verify interpreter, so the
+/// passing pytest line names that step. An editable install already present
+/// in the project virtualenv clears it.
+#[cfg(not(windows))]
+#[test]
+fn doctor_names_the_install_a_src_layout_project_needs_before_verifying() -> Result<(), String> {
+    let dir = std::env::temp_dir().join(format!("ripr-doctor-src-layout-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    write(&dir, "pyproject.toml", "[project]\nname = \"shop\"\n")?;
+    write(&dir, "src/shop/__init__.py", "")?;
+    write(
+        &dir,
+        "src/shop/price.py",
+        "def over(n):\n    return n > 10\n",
+    )?;
+    write(
+        &dir,
+        "tests/test_price.py",
+        "from shop.price import over\n\n\ndef test_over():\n    assert over(11)\n",
+    )?;
+    write(&dir, ".venv/pyvenv.cfg", "home = /usr/bin\n")?;
+    write(&dir, ".venv/bin/python", "")?;
+    let site = ".venv/lib/python3.13/site-packages";
+    write(&dir, &format!("{site}/pytest/__init__.py"), "")?;
+    write(&dir, &format!("{site}/pytest-9.2.0.dist-info/METADATA"), "")?;
+
+    let pytest_line = |screen: &str| -> Result<String, String> {
+        screen
+            .lines()
+            .find(|line| line.contains("python verify-route runtime: pytest"))
+            .map(str::to_string)
+            .ok_or_else(|| format!("doctor printed no pytest line:\n{screen}"))
+    };
+    let hint = "src layout: install the project into that interpreter before running the printed verify command (`";
+    let needs_install = pytest_line(&doctor_stdout(&dir)?)?;
+    assert!(
+        needs_install.contains("project virtualenv")
+            && needs_install.contains(hint)
+            && needs_install.contains(".venv/bin/python -m pip install -e "),
+        "the passing pytest line names the editable install:\n{needs_install}"
+    );
+
+    // Discriminating control: the package is installed, so nothing to add.
+    write(&dir, &format!("{site}/__editable__.shop-0.1.0.pth"), "")?;
+    let installed = pytest_line(&doctor_stdout(&dir)?)?;
+    assert!(
+        installed.contains("project virtualenv") && !installed.contains("src layout"),
+        "an installed project gets no install step:\n{installed}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}

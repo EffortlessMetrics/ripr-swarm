@@ -65,6 +65,12 @@ fn sections_for_unlisted_languages_are_named_as_inert() -> Result<(), String> {
             "[languages]\nenabled = []\n\n[languages.rust]\ngenerated_file_patterns = [\"*.gen.rs\"]\n",
             vec![("[languages.rust]", "rust")],
         ),
+        // #20507: only the producer key is named; `--perl-facts` can still
+        // enable Perl and use the other `[perl]` keys.
+        (
+            "[languages]\nenabled = [\"rust\"]\n\n[perl]\nproducer = \"perl-ripr-facts\"\n",
+            vec![("[perl] producer", "perl")],
+        ),
     ] {
         let (code, stdout) = validate(toml)?;
         let expected: Vec<String> = sections
@@ -74,6 +80,9 @@ fn sections_for_unlisted_languages_are_named_as_inert() -> Result<(), String> {
         let warnings: Vec<&str> = stdout
             .lines()
             .filter(|line| line.starts_with("warning: "))
+            // The empty list has its own warning (#17363), pinned in
+            // `empty_enabled_languages_advisory.rs`.
+            .filter(|line| !line.starts_with("warning: `[languages] enabled` is empty"))
             .collect();
         if code != Some(0) || !stdout.starts_with("✓ ripr.toml valid") || warnings != expected {
             failures.push(format!(
@@ -93,6 +102,13 @@ fn listed_or_detected_languages_keep_their_sections_quiet() -> Result<(), String
     let mut failures = Vec::new();
     // A listed language must be compiled in, or the root file is refused.
     for (compiled, toml) in [
+        // #20507: `[perl]` keys other than `producer` draw no warning.
+        (
+            true,
+            "[languages]\nenabled = [\"rust\"]\n\n[perl]\ntimeout_ms = 1000\n",
+        ),
+        // No explicit list: the producer key is itself the opt-in.
+        (true, "[perl]\nproducer = \"perl-ripr-facts\"\n"),
         // No explicit list: detection decides, so the section may apply.
         (
             true,

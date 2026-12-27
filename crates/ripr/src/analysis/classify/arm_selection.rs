@@ -847,8 +847,10 @@ mod let_bound_input;
 mod parent_scope;
 use parent_scope::{ParentModule, ParentQuery, TestFileScopes};
 mod literal_payload;
+mod shared_result;
 mod tuple_return;
 pub(in crate::analysis) use guard_entry::{GuardEntry, GuardEntryEvidence, named_integer_bound};
+pub(in crate::analysis) use shared_result::shared_result_variants;
 
 /// #18663: the guard a test's input must enter to run the owner's changed
 /// unconditional `return Err(..)` line, for a free or inherent owner whose
