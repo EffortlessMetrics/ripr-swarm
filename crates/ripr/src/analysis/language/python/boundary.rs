@@ -43,6 +43,7 @@
 //! either direction; the verdict stays with the existing oracle rules and the
 //! finding carries a named `boundary_activation: unresolved` limitation.
 
+pub(super) mod chained_comparison;
 pub(super) mod identity_swap;
 pub(super) mod predicate_edit;
 pub(super) mod splat_length;
@@ -998,10 +999,16 @@ fn boundary_evidence_from_test_calls(
         }
         let left_candidates = candidates(&left, row);
         let right_candidates = candidates(&right, row);
+        let places_boundary = |left_value: &str, right_value: &str| {
+            literals_equal(left_value, right_value) == Some(true)
+                && (equality_gate
+                    || (chained_comparison::has_an_order(left_value)
+                        && chained_comparison::has_an_order(right_value)))
+        };
         let placed_new = left_candidates.iter().find_map(|left_value| {
             right_candidates
                 .iter()
-                .find(|right_value| literals_equal(left_value, right_value) == Some(true))
+                .find(|right_value| places_boundary(left_value, right_value))
                 .map(|right_value| (left_value, right_value))
         });
         let old_values = old_equality_operands
@@ -1014,7 +1021,7 @@ fn boundary_evidence_from_test_calls(
             });
         let placed_old = old_values
             .as_ref()
-            .filter(|(old_left, old_right)| literals_equal(old_left, old_right) == Some(true));
+            .filter(|(old_left, old_right)| places_boundary(old_left, old_right));
         // A changed comparison is witnessed by a different result. When both
         // sides are read, equal results credit nothing; an unread side keeps
         // the equality the call does place, except for `!=`, where only a
@@ -1121,9 +1128,11 @@ fn boundary_evidence_from_test_calls(
         })
         .filter(|step| {
             !rows.iter().any(|row| {
-                candidates(&step.variable, row)
-                    .iter()
-                    .any(|value| literals_equal(value, &step.value) == Some(true))
+                candidates(&step.variable, row).iter().any(|value| {
+                    literals_equal(value, &step.value) == Some(true)
+                        && chained_comparison::has_an_order(value)
+                        && chained_comparison::has_an_order(&step.value)
+                })
             })
         });
     if let Some(step) = step {
