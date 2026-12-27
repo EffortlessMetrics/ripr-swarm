@@ -889,5 +889,19 @@ fn no_start_when_something_else_runs_the_function() -> Result<(), String> {
             ],
             ..Case::default()
         },
+    )?;
+    refuses(
+        "a package that exports the function of another module",
+        &Case {
+            tests: "from shop.api import area\n\n\ndef test_area():\n    assert area(2, 3) == 6\n",
+            extra: &[
+                (
+                    "shop/api.py",
+                    "from shop.core import *\nfrom shop.fast import *\n",
+                ),
+                ("shop/fast.py", "def area(w, h):\n    return w * h\n"),
+            ],
+            ..Case::default()
+        },
     )
 }

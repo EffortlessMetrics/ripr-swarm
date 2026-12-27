@@ -199,6 +199,7 @@ pub(super) fn names_exception_check(text: &str) -> bool {
 }
 
 struct Module<'a> {
+    file: PathBuf,
     body: Vec<Stmt>,
     source: &'a str,
     text: SourceText<'a>,
@@ -216,6 +217,7 @@ impl<'a> Module<'a> {
             return None;
         };
         Some(Self {
+            file: file.to_path_buf(),
             body: module.body,
             source,
             text: SourceText::new(source),
@@ -296,7 +298,8 @@ impl<'a> Module<'a> {
             return read.then_some(None);
         };
         let own_name = function.name.as_str();
-        if owner.name == name
+        if self.file == owner.file
+            && owner.name == name
             && own_name == name
             && line_for_range_start(&self.text, function.range) == owner.line
         {
