@@ -55,7 +55,9 @@ mod facade_reach;
 mod implicit_call;
 mod indirect_owner;
 mod unowned_literal;
+mod untouched_part_read;
 pub(in crate::analysis) use unowned_literal::withhold_unowned_literal_gap;
+pub(in crate::analysis) use untouched_part_read::ReturnedParts;
 mod infection;
 mod literal_assertion;
 pub(in crate::analysis) use literal_assertion::{

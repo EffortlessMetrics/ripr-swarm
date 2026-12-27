@@ -816,6 +816,25 @@ operators, bit and shift operators, method forms (`.pow(100)`) and arithmetic
 inside a comparison keep the earlier token credit. Other routes, such as the
 owner-return and reached-tail pins, still credit an assertion they establish.
 
+A read of a part of the returned value that the change does not feed is not a
+read of the change (#22068). `Shape::new(self.width * 2, self.height)` changes
+what `width` holds, so `assert_eq!(Shape::new(5, 2).grown().height, 2)` passes
+on both versions, although its input spells `Shape::new`. When every use of the
+owner's result in a comparison picks such a part, the names that comparison
+shares with the changed line confirm nothing. The parts are the fields of a
+struct literal, the elements of a tuple or tuple struct, and the arguments of
+an inherent or free function whose body is only such a value, followed through
+at most three constructors; plain setters (`self.height = height; self`) may
+follow. The value must be what the owner returns, bare or in `Ok(..)` or
+`Some(..)`. A part is picked by a field read, by a getter that uses `self` only
+through parts the change does not feed, or by `map` with a closure that does
+the same, also through one immutable `let`. A constructor with statements, a
+macro, a `mut` local, a type or function declared twice, a trait getter and any
+other use of the result keep the earlier reading. A known limit is a type whose
+own `PartialEq` leaves the changed field out. Proof:
+`a_read_of_an_unchanged_part_does_not_confirm_the_change` and
+`a_read_of_the_changed_part_keeps_the_credit`.
+
 Proof for the wildcard distinction:
 `owner_binding_scan_never_treats_a_wildcard_as_a_bound_name` and
 `discarded_owner_result_cannot_confirm_an_unrelated_wildcard_assertion`.

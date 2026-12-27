@@ -1,0 +1,11 @@
+# An assertion on a part the change does not feed confirms nothing (#22068).
+[[extend]]
+id = "RIPR-SPEC-0094"
+tests = [
+  "crates/ripr/tests/untouched_part_read_22068.rs::a_read_of_an_unchanged_part_does_not_confirm_the_change",
+  "crates/ripr/tests/untouched_part_read_22068.rs::a_read_of_the_changed_part_keeps_the_credit",
+]
+code = [
+  "crates/ripr/src/analysis/classify/reveal.rs",
+  "crates/ripr/src/analysis/classify/untouched_part_read.rs",
+]

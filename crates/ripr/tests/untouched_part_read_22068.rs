@@ -1,0 +1,272 @@
+//! Public-API controls for an assertion that reads a part of the returned value
+//! the change does not feed (RIPR-SPEC-0094, #22068).
+//!
+//! Each row was run with `cargo test` on the old and the new code: a row that
+//! passes on both reads below `exposed`, a row that fails on the old code keeps
+//! it.
+
+use ripr::{CheckInput, ExposureClass, Finding, Mode, OutputFormat, check_workspace};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct TempRepo {
+    root: PathBuf,
+}
+
+impl TempRepo {
+    fn create(files: &[(&str, &str)], diff: &str) -> Result<Self, String> {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "ripr-untouched-part-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        let manifest =
+            "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n";
+        for (name, text) in [("Cargo.toml", manifest), ("diff.patch", diff)]
+            .iter()
+            .chain(files)
+        {
+            let path = root.join(name);
+            let folder = path.parent().ok_or("premise: a parent folder")?;
+            std::fs::create_dir_all(folder)
+                .and_then(|()| std::fs::write(&path, text))
+                .map_err(|error| format!("write {name} failed: {error}"))?;
+        }
+        Ok(Self { root })
+    }
+}
+
+impl Drop for TempRepo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// The findings on the line of `lib` that holds `after`, changed from `before`.
+fn findings(
+    lib: &str,
+    other: Option<(&str, &str)>,
+    before: &str,
+    after: &str,
+) -> Result<Vec<Finding>, String> {
+    let (index, line) = lib
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains(after))
+        .ok_or_else(|| format!("premise: the source holds {after:?}"))?;
+    let number = index + 1;
+    let old = line.replacen(after, before, 1);
+    let diff = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -{number},1 +{number},1 @@
+-{old}
++{line}
+"
+    );
+    let mut files = vec![("src/lib.rs", lib)];
+    files.extend(other);
+    let repo = TempRepo::create(&files, &diff)?;
+    let output = check_workspace(CheckInput {
+        root: repo.root.clone(),
+        base: None,
+        diff_file: Some(repo.root.join("diff.patch")),
+        mode: Mode::Ready,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    let on_line: Vec<Finding> = output
+        .findings
+        .into_iter()
+        .filter(|finding| finding.probe.location.line == number)
+        .collect();
+    if on_line.is_empty() {
+        return Err(format!("premise: a finding on line {number}"));
+    }
+    Ok(on_line)
+}
+
+const SHAPE: &str = "#[derive(Debug, Clone, PartialEq)]
+pub struct Shape {
+    pub width: i64,
+    pub height: i64,
+}
+
+impl Shape {
+    pub fn new(width: i64, height: i64) -> Self {
+        Self { width, height }
+    }
+
+    pub fn height(&self) -> i64 {
+        self.height
+    }
+
+    pub fn area(&self) -> i64 {
+        self.width * self.height
+    }
+
+    pub fn with_height(mut self, height: i64) -> Self {
+        self.height = height;
+        self
+    }
+
+    pub fn spread(mut self, by: i64) -> Self {
+        self.height = self.width + by;
+        self
+    }
+
+    pub fn grown(&self) -> Shape {
+        BUILT
+    }
+}
+";
+
+/// Whether the changed line of `built` (its `* 2` was `* 3`) reads `exposed`
+/// under a test with these statements.
+fn is_exposed(lib: &str, statements: &str) -> Result<bool, String> {
+    let suite = format!("use demo::*;\n\n#[test]\nfn grows() {{\n    {statements}\n}}\n");
+    let found = findings(lib, Some(("tests/shapes.rs", &suite)), "* 3", "* 2")?;
+    if found.is_empty() {
+        return Err(format!("premise: a finding under {statements}"));
+    }
+    Ok(found
+        .iter()
+        .any(|finding| finding.class == ExposureClass::Exposed))
+}
+
+fn expect(exposed: bool, rows: &[(String, &str)]) -> Result<(), String> {
+    for (lib, statements) in rows {
+        if is_exposed(lib, statements)? != exposed {
+            return Err(format!(
+                "expected exposed = {exposed} for {statements}\n{lib}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn shape(built: &str) -> String {
+    SHAPE.replace("BUILT", built)
+}
+
+const CONSTRUCTOR: &str = "Shape::new(self.width * 2, self.height)";
+const LITERAL: &str = "Shape { width: self.width * 2, height: self.height }";
+
+#[test]
+fn a_read_of_an_unchanged_part_does_not_confirm_the_change() -> Result<(), String> {
+    let several_lines = "Self::new(
+            self.width * 2,
+            self.height,
+        )";
+    let early_exit = "if self.height > 9 {
+            return Shape::new(0, 0);
+        }
+        Shape::new(self.width * 2, self.height)";
+    expect(
+        false,
+        &[
+            (shape(CONSTRUCTOR), "assert_eq!(Shape::new(5, 2).grown().height, 2);"),
+            (shape(CONSTRUCTOR), "assert_eq!(Shape::new(5, 2).grown().height(), 2);"),
+            (
+                shape(CONSTRUCTOR),
+                "let start = Shape::new(5, 2);\n    let end = start.grown();\n    assert_eq!(end.height, Shape::new(7, 2).height);",
+            ),
+            (
+                shape(CONSTRUCTOR),
+                "assert_eq!(Shape::new(5, 2).grown().with_height(3).height, 3);",
+            ),
+            (shape(several_lines), "assert_eq!(Shape::new(5, 2).grown().height, 2);"),
+            (shape(early_exit), "assert_eq!(Shape::new(5, 2).grown().height, 2);"),
+            (
+                shape("Shape::new(self.width * 2, 0).with_height(self.height)"),
+                "assert_eq!(Shape::new(5, 2).grown().height, 2);",
+            ),
+            (
+                shape(LITERAL),
+                "assert_eq!(Shape { width: 5, height: 2 }.grown().height, 2);",
+            ),
+            (
+                shape(CONSTRUCTOR).replace("Self { width, height }", "Self { width: height, height: width }"),
+                "assert_eq!(Shape::new(2, 5).grown().width, 2);",
+            ),
+            (
+                shape(&format!("Some({CONSTRUCTOR})")).replace("grown(&self) -> Shape", "grown(&self) -> Option<Shape>"),
+                "assert_eq!(Shape::new(5, 2).grown().map(|shape| shape.height), Some(2));",
+            ),
+            (
+                "pub fn split(total: i64, count: i64) -> (i64, i64) {\n    (total * 2, count)\n}\n".to_string(),
+                "let total = 5;\n    let count = 2;\n    assert_eq!(split(total, count).1, count);",
+            ),
+            (
+                "pub struct Pair(pub i64, pub i64);\n\npub fn grown(from: &Pair) -> Pair {\n    Pair(from.0 * 2, from.1)\n}\n".to_string(),
+                "let end = grown(&Pair(5, 2));\n    assert_eq!(end.1, Pair(7, 2).1);",
+            ),
+        ],
+    )
+}
+
+#[test]
+fn a_read_of_the_changed_part_keeps_the_credit() -> Result<(), String> {
+    expect(
+        true,
+        &[
+            (
+                shape(CONSTRUCTOR),
+                "assert_eq!(Shape::new(5, 2).grown().width, 10);",
+            ),
+            (
+                shape(CONSTRUCTOR),
+                "assert_eq!(Shape::new(5, 2).grown(), Shape::new(10, 2));",
+            ),
+            // The getter reads the changed field as well.
+            (
+                shape(CONSTRUCTOR),
+                "assert_eq!(Shape::new(5, 2).grown().area(), 20);",
+            ),
+            // One assertion compares both parts.
+            (
+                shape(CONSTRUCTOR),
+                "let end = Shape::new(5, 2).grown();\n    assert_eq!(end.height + end.width, Shape::new(10, 2).height + 10);",
+            ),
+            // The changed part reaches the read through another local.
+            (
+                shape(CONSTRUCTOR),
+                "let end = Shape::new(5, 2).grown();\n    let seen = end.width;\n    assert_eq!(seen, Shape::new(10, 2).width);",
+            ),
+            // A test that rewrites the result may store the changed part.
+            (
+                shape(CONSTRUCTOR),
+                "let mut end = Shape::new(5, 2).grown();\n    end.height = end.width;\n    assert_eq!(end.height, Shape::new(1, 10).height);",
+            ),
+            // The constructor and the setter mix their inputs.
+            (
+                shape(CONSTRUCTOR).replace(
+                    "Self { width, height }",
+                    "Self { width, height: height + width }",
+                ),
+                "assert_eq!(Shape::new(5, 2).grown().height, 17);",
+            ),
+            (
+                shape("Shape::new(self.width * 2, 0).spread(1)"),
+                "assert_eq!(Shape::new(5, 2).grown().height, 11);",
+            ),
+            (
+                shape(CONSTRUCTOR),
+                "assert_eq!(Shape::new(5, 2).grown().spread(1).height, 11);",
+            ),
+            (
+                shape(LITERAL),
+                "assert_eq!(Shape { width: 5, height: 2 }.grown().width, 10);",
+            ),
+            // Another assertion of the same test reads the changed part.
+            (
+                shape(CONSTRUCTOR),
+                "assert_eq!(Shape::new(5, 2).grown().height, 2);\n    assert_eq!(Shape::new(5, 2).grown().width, 10);",
+            ),
+        ],
+    )
+}
