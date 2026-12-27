@@ -243,6 +243,24 @@ fn only_a_call_on_the_moved_end_notices_a_moved_range() -> Result<(), String> {
     ] {
         assert_reads(MODULE, edit, &[&test(call, result)], class, "")?;
     }
+    // A comment on the line changes nothing. `None < None` raises on both
+    // versions, so its handler answers alike; equal strings do not.
+    let commented = (
+        "if not 0 <= value < 10:  # the range",
+        "if not 0 <= value <= 10:  # the range",
+    );
+    assert_reads(MODULE, commented, &[&test("10", "10")], "exposed", "")?;
+    let handled = "def words(value, low=None, high=None):\n    try:\n        CHECK\n            return \"in\"\n    except TypeError:\n        return \"none\"\n    return \"out\"\n";
+    let edit = (
+        "if 0 <= value and low < high:",
+        "if 0 <= value and low <= high:",
+    );
+    for (call, result, class) in [
+        ("10", "none", "weakly_exposed"),
+        ("10, 'a', 'a'", "in", "exposed"),
+    ] {
+        assert_reads(handled, edit, &[&test(call, result)], class, "")?;
+    }
     Ok(())
 }
 
@@ -342,6 +360,19 @@ fn a_store_that_hides_what_the_old_version_called_keeps_the_limit() -> Result<()
     ] {
         let found = read_under(conftest, module, (old, "return \"th\""), &[test])?;
         assert_eq!(found, (class.to_owned(), limit.to_owned()), "{old}");
+    }
+    // The same through an import that only the hook makes.
+    let module = "def suffix():\n    return \"xx\"\n\n\ndef other():\n    return \"xx\"\n\n\ndef words(value):\n    CHECK\n";
+    for (name, class, limit) in [
+        ("other", "exposed", ""),
+        ("suffix", "static_unknown", "mocked_module"),
+    ] {
+        let conftest = format!(
+            "def pytest_configure(config):\n    import demo\n    demo.{name} = lambda: \"th\"\n"
+        );
+        let edit = ("return suffix()", "return \"th\"");
+        let found = read_under(&conftest, module, edit, &[test])?;
+        assert_eq!(found, (class.to_owned(), limit.to_owned()), "{name}");
     }
     Ok(())
 }

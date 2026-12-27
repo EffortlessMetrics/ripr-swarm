@@ -13,7 +13,9 @@
 
 use super::guarded_rebinding::owner_function;
 use super::{
-    CallRow, is_simple_operand, literals_equal, predicate_condition, resolve_gate_operand,
+    CallRow, bool_as_decimal, canonical_decimal, is_simple_operand, literals_equal,
+    predicate_condition, python_string_literal_value, resolve_gate_operand,
+    without_trailing_comment,
 };
 use crate::analysis::language::python::PythonOwner;
 use crate::analysis::language::python::approx_band::parse_expression;
@@ -52,6 +54,10 @@ impl MovedEnd {
         if new_line.trim_start().starts_with("elif") {
             return None;
         }
+        let (old_line, new_line) = (
+            &without_trailing_comment(old_line),
+            &without_trailing_comment(new_line),
+        );
         let (old_condition, new_condition) =
             (predicate_condition(old_line), predicate_condition(new_line));
         let around = |line: &str, condition: &str| {
@@ -122,7 +128,11 @@ impl MovedEnd {
         };
         let equal = value(&self.moved.left)
             .zip(value(&self.moved.right))
-            .is_some_and(|(left, right)| literals_equal(&left, &right) == Some(true));
+            .is_some_and(|(left, right)| {
+                has_an_order(&left)
+                    && has_an_order(&right)
+                    && literals_equal(&left, &right) == Some(true)
+            });
         equal
             && self.others.iter().all(|link| {
                 value(&link.left)
@@ -132,6 +142,13 @@ impl MovedEnd {
                     })
             })
     }
+}
+
+/// Whether `<` reads `literal`: both versions of `None < None` raise.
+fn has_an_order(literal: &str) -> bool {
+    canonical_decimal(literal).is_some()
+        || bool_as_decimal(literal).is_some()
+        || python_string_literal_value(literal).is_some()
 }
 
 /// Whether the condition is negated, and its links in the order they are read.

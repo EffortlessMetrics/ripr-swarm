@@ -32,9 +32,10 @@ pub(in super::super) struct StoreReach<'a> {
     /// after the edit: a store can hide what the old version called.
     own_file: Option<OwnFile>,
     /// The names that the owner and the definitions of its file it names
-    /// mention. `None` when it can reach any name.
+    /// mention, before or after the edit. `None` when it can reach any name.
     names: Option<BTreeSet<String>>,
-    /// The file's imports, at any depth, that `names` can use.
+    /// The imports of both versions of the file, at any depth, that `names`
+    /// can use.
     imports: Vec<PythonImport>,
 }
 
@@ -58,15 +59,22 @@ impl<'a> StoreReach<'a> {
             return reach;
         };
         let quiet = |body: &[Stmt]| loud_imports(body).is_some_and(|loud| loud.is_empty());
-        let old = old_source.and_then(|old| parse_module_result(&owner.file, old).ok());
-        if let Some(Mod::Module(old)) = old
-            && quiet(&module.body)
-            && quiet(&old.body)
-        {
-            reach.own_file = OwnFile::read(owner, &module.body, &old.body);
-        }
-        reach.names = reached_names(owner, source, &module.body);
         reach.imports = with_own_imports(&[], &module.body).into_owned();
+        // What only the old version used can still be replaced: the edit then
+        // hides behind the store.
+        if let Some(old_source) = old_source
+            && let Ok(Mod::Module(old)) = parse_module_result(&owner.file, old_source)
+        {
+            if quiet(&module.body) && quiet(&old.body) {
+                reach.own_file = OwnFile::read(owner, &module.body, &old.body);
+            }
+            reach.names = reached_names(owner, source, &module.body)
+                .zip(reached_names(owner, old_source, &old.body))
+                .map(|(names, old)| &names | &old);
+            reach
+                .imports
+                .extend(with_own_imports(&[], &old.body).into_owned());
+        }
         reach.imports.retain(|import| {
             import.alias == "*"
                 || reach.names.as_ref().is_none_or(|names| {
