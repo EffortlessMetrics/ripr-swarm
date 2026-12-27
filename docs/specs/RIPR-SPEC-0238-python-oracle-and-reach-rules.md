@@ -1853,8 +1853,9 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    defined name counts. The method-result credit
    (`strong_oracle_observes_owner_method_result`) uses the same reading
    (#19495). A helper imported from another module that the test body calls is
-   not followed. A `patch(...)` whose target, or a `patch.object(...)` whose
-   name, is not spelled out may write the method. A write under `__class__`, `__code__` or `__getattribute__`
+   not followed. A `patch(...)` or `mock.patch(...)` whose target, or a
+   `patch.object(...)` whose name, is not spelled out may write the method;
+   `client.patch(url)` is no such call. A write under `__class__`, `__code__` or `__getattribute__`
    counts as a write of every method.
    Code of the test's own file outside its tests is read by the same rules, for
    both credits and for the operator and built-in calls that run a dunder
@@ -1863,19 +1864,21 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    class bodies, hooks, helpers, autouse fixtures) counts for every test of the
    file. Two things do not count: a write in a method on its own first
    parameter (`self.record = 3`), unless the method binds that name again, and
-   a fixture that runs on request, when neither the test nor code outside the
-   tests spells its name. A function of another test file is not read; handing it
+   a fixture that runs on request or a module-level helper, when neither the
+   test nor code outside the tests spells its name. A function of another test file is not read; handing it
    the owner's class withholds: bare, under an alias, in a literal container,
    through a parameter of a helper in the file or, in a call that is a whole
    statement, `with` item or decorator, named in a string
    (`install(Stats, record=fake)`, `with swapped(Stats):`). A call whose name
    starts with `assert` does not count, nor one inside an expression whose name
    starts with a capital (`CLIENT = Client(Stats)`). A module counts as another
-   test file when it is imported relative to the test or its dotted path has a
-   word of test support in it (`test`, `helper`, `fixture`, `support`, `stub`,
-   `fake`, `mock`, `double`, or a top-level `util...`) and it is not a known
-   library (`unittest`, `pytest`, `django`, ...); so does a function a fixture
-   or helper receives as a parameter. Not read: a function of another file that
+   test file when it is imported relative to the test or a word of its dotted
+   path, the imported name included, starts like test support (`test`,
+   `helper`, `fixture`, `support`, `stub`, `fake`, `mock`, `double`, or a
+   top-level `util...`) and it is not a known library (`unittest`, `pytest`,
+   `django`, ...); so does a function a fixture or helper receives as a
+   parameter. When a helper of the file hands its own parameter on like this,
+   every call that may run a function of the file counts as doing so. Not read: a function of another file that
    is not handed the class (`install("src.stats", record=fake)` names only the
    module), a test support module without such a name, an object of another
    file kept in a variable (`kit = Kit(); kit.install(Stats)`), a class that

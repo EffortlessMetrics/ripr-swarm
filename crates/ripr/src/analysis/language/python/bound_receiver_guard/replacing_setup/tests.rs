@@ -110,6 +110,10 @@ fn code_that_replaces_the_method_before_the_test_withholds() -> Result<(), Strin
         in_class("    def setup_method(self):\n        for cls in (Other, Stats):\n            cls.record = fake\n"),
         format!("@pytest.fixture(name=NAME)\ndef ready():\n    {alias}\n{TEST}"),
         format!("@install(Stats)\n{TEST}"),
+        // A fixture named like a test, and a parameter of a nested helper.
+        format!("@pytest.fixture(autouse=True)\ndef test_env():\n    {alias}\n{TEST}"),
+        format!("def setup_module():\n    def swap(each):\n        install(each)\n\n    swap(Stats)\n\n{TEST}"),
+        format!("import src.testing\n\nsrc.testing.stub(Stats)\n\n{TEST}"),
         in_class("    def setup_method(self):\n        self.target = Stats\n        install(self.target)\n"),
         format!("mock.patch.object(Stats, NAME, fake).start()\n\n{TEST}"),
         format!("for Stats.record in [fake]:\n    pass\n\n{TEST}"),
@@ -133,6 +137,8 @@ fn setup_that_leaves_the_method_alone_keeps_the_credit() -> Result<(), String> {
         // So does the package that defines it.
         format!("from src.registry import register\n\nregister(Stats)\n\n{TEST}"),
         in_class("    def setup_method(self):\n        self.record = 3\n"),
+        // A web request, not a mock.
+        in_class("    def change(self, data):\n        return self.client.patch(self.url, data)\n"),
         in_class(
             "    def setup_method(self):\n        self.kit = Stats(5)\n        for name in (\"a\", \"b\"):\n            setattr(self, name, 1)\n",
         ),

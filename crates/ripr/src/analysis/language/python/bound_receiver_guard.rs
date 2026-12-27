@@ -1212,16 +1212,6 @@ impl Replaced {
             }
             Stmt::AugAssign(stmt) => self.read_target(&stmt.target, receiver),
             Stmt::AnnAssign(stmt) => self.read_target(&stmt.target, receiver),
-            Stmt::For(stmt) => self.read_target(&stmt.target, receiver),
-            Stmt::With(stmt) => {
-                for target in stmt
-                    .items
-                    .iter()
-                    .filter_map(|item| item.optional_vars.as_ref())
-                {
-                    self.read_target(target, receiver);
-                }
-            }
             _ => {}
         });
         super::module_constants::visit_exprs_in_statements(body, &mut |expr| {
@@ -1230,6 +1220,11 @@ impl Replaced {
     }
 
     fn read_expr(&mut self, expr: &Expr, receiver: Option<&str>) {
+        // `for c.add in fakes:` and `with fake() as c.add:` write too.
+        if matches!(expr, Expr::Attribute(attribute) if matches!(attribute.ctx, ast::ExprContext::Store))
+        {
+            self.read_target(expr, receiver);
+        }
         let Expr::Call(call) = expr else {
             return;
         };
@@ -1537,9 +1532,11 @@ fn unreadable_setattr_name(callee: &str, args: &[Expr], keywords: &[ast::Keyword
 /// Whether `patch(target)` or `patch.object(c, name)` is given a target or a
 /// name whose last segment is not spelled out.
 fn unreadable_patch_target(callee: &str, call: &ast::ExprCall) -> bool {
-    let (position, keyword) = match callee.rsplit('.').next() {
-        Some("patch") => (0, "target"),
-        Some("object") => (1, "attribute"),
+    let mut names = callee.rsplit('.');
+    let (position, keyword) = match (names.next(), names.next()) {
+        // `client.patch(url)` sends a web request.
+        (Some("patch"), None | Some("mock" | "mocker")) => (0, "target"),
+        (Some("object"), Some("patch")) => (1, "attribute"),
         _ => return false,
     };
     let given = call.args.get(position).or_else(|| {

@@ -14,8 +14,8 @@ pub(super) struct CodeFacts {
     /// The names each name may be bound to: by an assignment, a loop or a
     /// parameter's default.
     pub(super) aliases: BTreeMap<String, BTreeSet<String>>,
-    /// Parameters of the code's functions, and the words of its strings: each
-    /// may name a fixture.
+    /// The names the code spells, its parameters and the words of its strings:
+    /// each may name a fixture or a helper.
     pub(super) words: BTreeSet<String>,
     parameters: BTreeSet<String>,
 }
@@ -26,6 +26,40 @@ pub(super) struct Call {
     /// a literal container and, in a call made only for its effect, the words
     /// of its strings.
     pub(super) handed: Vec<String>,
+}
+
+/// The modules each imported name may come from, as dotted paths that end in
+/// the imported name.
+pub(super) type Modules = BTreeMap<String, BTreeSet<String>>;
+
+impl Call {
+    fn root(&self) -> &str {
+        self.callee.split('.').next().unwrap_or(&self.callee)
+    }
+
+    /// Whether the call may run a function of this file: not one it imports,
+    /// and not a builtin that only reads.
+    pub(super) fn may_run_this_file(&self, modules: &Modules) -> bool {
+        const READING_BUILTINS: [&str; 16] = [
+            "callable",
+            "dict",
+            "dir",
+            "getattr",
+            "hasattr",
+            "id",
+            "isinstance",
+            "issubclass",
+            "len",
+            "list",
+            "print",
+            "repr",
+            "set",
+            "tuple",
+            "type",
+            "vars",
+        ];
+        !modules.contains_key(self.root()) && !READING_BUILTINS.contains(&self.callee.as_str())
+    }
 }
 
 impl CodeFacts {
@@ -41,18 +75,6 @@ impl CodeFacts {
 
     /// Read what a class or compound statement holds outside its suites.
     pub(super) fn read_header(&mut self, stmt: &Stmt) {
-        if let Stmt::For(stmt) = stmt {
-            self.replaced.read_target(&stmt.target, None);
-        }
-        if let Stmt::With(stmt) = stmt {
-            for target in stmt
-                .items
-                .iter()
-                .filter_map(|item| item.optional_vars.as_ref())
-            {
-                self.replaced.read_target(target, None);
-            }
-        }
         self.read_bindings(stmt);
         visit_statement_exprs(stmt, &mut |expr| {
             self.replaced.read_expr(expr, None);
@@ -104,7 +126,7 @@ impl CodeFacts {
 
     /// Whether a parameter, under any alias, is handed to a function that may
     /// write it.
-    pub(super) fn hands_parameters_on(&self, modules: &BTreeMap<String, String>) -> bool {
+    pub(super) fn hands_parameters_on(&self, modules: &Modules) -> bool {
         let mut pending: Vec<&String> = self
             .calls
             .iter()
@@ -125,17 +147,27 @@ impl CodeFacts {
 
     /// Whether `call` runs a function of another test file, which may replace
     /// what it is handed: one imported from a module that is named like test
-    /// support, one a fixture hands over, or a method this file does not
-    /// import the object of.
-    pub(super) fn may_write(&self, call: &Call, modules: &BTreeMap<String, String>) -> bool {
+    /// support, under any alias, or one the code receives as a parameter.
+    pub(super) fn may_write(&self, call: &Call, modules: &Modules) -> bool {
         if call.handed.is_empty() {
             return false;
         }
-        let root = call.callee.split('.').next().unwrap_or(&call.callee);
-        modules.get(root).map_or_else(
-            || call.callee == root && self.parameters.contains(root),
-            |module| is_test_support(module),
-        )
+        let root = call.root();
+        let is_bare = call.callee == root;
+        std::iter::once(root)
+            .chain(
+                self.aliases
+                    .get(root)
+                    .into_iter()
+                    .flatten()
+                    .map(String::as_str),
+            )
+            .any(|root| {
+                modules.get(root).map_or_else(
+                    || is_bare && self.parameters.contains(root),
+                    |modules| modules.iter().any(|module| is_test_support(module)),
+                )
+            })
     }
 
     fn read_bindings(&mut self, stmt: &Stmt) {
@@ -168,6 +200,14 @@ impl CodeFacts {
                 }
             }
             Stmt::FunctionDef(function) => {
+                // Nested functions too can hand a parameter on.
+                self.read_parameters(&function.args);
+                for decorator in &function.decorator_list {
+                    self.read_effect(decorator);
+                }
+            }
+            Stmt::AsyncFunctionDef(function) => {
+                self.read_parameters(&function.args);
                 for decorator in &function.decorator_list {
                     self.read_effect(decorator);
                 }
@@ -178,6 +218,9 @@ impl CodeFacts {
 
     fn read_expr(&mut self, expr: &Expr) {
         match expr {
+            Expr::Name(name) => {
+                self.words.insert(name.id.to_string());
+            }
             // `CLIENT = Client(Stats)` builds an object from the class, and
             // `assert_registered(Stats)` checks it.
             Expr::Call(call)
@@ -188,6 +231,7 @@ impl CodeFacts {
             {
                 self.push_call(call, false);
             }
+            Expr::Lambda(lambda) => self.read_parameters(&lambda.args),
             Expr::NamedExpr(named) => self.bind(&named.target, &named.value),
             Expr::ListComp(comp) => self.bind_generators(&comp.generators),
             Expr::SetComp(comp) => self.bind_generators(&comp.generators),
@@ -299,9 +343,8 @@ fn is_test_support(module: &str) -> bool {
         "twisted",
         "unittest",
     ];
-    const WORDS: [&str; 10] = [
+    const WORDS: [&str; 9] = [
         "test", "conftest", "helper", "fixture", "support", "stub", "fake", "mock", "double",
-        "util",
     ];
     let root = module.split('.').next().unwrap_or(module);
     if root.is_empty() {
@@ -310,16 +353,14 @@ fn is_test_support(module: &str) -> bool {
     if LIBRARIES.contains(&root) || root.starts_with("pytest_") {
         return false;
     }
-    // The last segment is the imported name unless it is the only one.
-    let path = module.rsplit_once('.').map_or(module, |(path, _)| path);
     // `app.utils` is the program's; `utils` stands beside the tests.
-    path.split('.').any(|segment| {
-        let segment = segment.to_ascii_lowercase();
-        WORDS
-            .iter()
-            .filter(|word| **word != "util" || path == root)
-            .any(|word| segment.contains(word))
-    })
+    root.starts_with("util")
+        || module.split('.').any(|segment| {
+            segment
+                .to_ascii_lowercase()
+                .split('_')
+                .any(|part| WORDS.iter().any(|word| part.starts_with(word)))
+        })
 }
 
 /// Whether `stmt`, a method, binds `name` again: `for cls in classes:`, or a
@@ -369,6 +410,7 @@ fn names_in(expr: &Expr) -> Vec<String> {
         Expr::Name(name) => vec![name.id.to_string()],
         Expr::Attribute(attribute) => vec![attribute.attr.to_string()],
         Expr::Starred(starred) => names_in(&starred.value),
+        Expr::IfExp(choice) => [names_in(&choice.body), names_in(&choice.orelse)].concat(),
         Expr::Tuple(ast::ExprTuple { elts, .. })
         | Expr::List(ast::ExprList { elts, .. })
         | Expr::Set(ast::ExprSet { elts, .. }) => elts.iter().flat_map(names_in).collect(),

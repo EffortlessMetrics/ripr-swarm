@@ -1,6 +1,7 @@
 <!-- section: Fixed -->
-- Python: a method the test file replaces before the test runs no longer reads
-  as tested. `Stats.record = fake` at module scope, in a class body or in a
-  setup hook or fixture, and a helper of another test file that is handed the
-  class (`install(Stats, record=fake)`), now withhold the credit, because the
-  assertion checks the replacement (#22176).
+- Python: an assertion on a method's result no longer counts as noticing a
+  change when the test file replaces that method outside its tests, as
+  `Stats.record = fake` at module scope, in a class body, hook or fixture, or
+  by handing the class to a helper of another test file
+  (`install(Stats, record=fake)`). The assertion then checks the replacement
+  (#22176).

@@ -2,8 +2,8 @@
   "schema_version": "0.2",
   "tool": "ripr",
   "mode": "fast",
-  "root": "fixtures/python_bound_receiver_helper_replaced_method_no_exposed_credit/input",
-  "config_path": "<cwd>/fixtures/python_bound_receiver_helper_replaced_method_no_exposed_credit/input/ripr.toml",
+  "root": "fixtures/python_bound_receiver_setup_replaced_method_no_exposed_credit/input",
+  "config_path": "<cwd>/fixtures/python_bound_receiver_setup_replaced_method_no_exposed_credit/input/ripr.toml",
   "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
   "analysis_outcome": {
     "analysis_complete": true,
@@ -56,11 +56,11 @@
         {"stage":"observe","state":"weak","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `bump`", "infection yes: Changed Python return expression can alter the owner return value: `return by + 2`", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches returned value: return by + 2 (line 3)", "related test tests/test_counter.py:12 test_bump uses strong exact value oracle: assert counter.bump(3) == 5", "missing discriminator return value == <expected value>: changed Python returned-value at line 3 lacks a concrete repair discriminator"],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `bump`", "infection yes: Changed Python return expression can alter the owner return value: `return by + 2`", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches returned value: return by + 2 (line 3)", "related test tests/test_counter.py:12 test_bump uses strong exact value oracle: self.assertEqual(counter.bump(3), 5)", "missing discriminator return value == <expected value>: changed Python returned-value at line 3 lacks a concrete repair discriminator"],
       "flow_sinks": [
         {"kind":"return_value","text":"return by + 2","line":3}
       ],
-      "evidence": ["owner: Counter.bump", "owner_kind: method", "missing_discriminator: return value == <expected value>", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_counter.py", "suggested_test_name: test_bump", "suggested_test_node_id: tests/test_counter.py::test_bump", "suggested_verify_command: python -m pytest tests/test_counter.py::test_bump", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_bump)", "test_verify_command: python -m pytest tests/test_counter.py::test_bump (test_bump)", "related_test_relation: syntactic_call (test_bump)", "test_oracle: exact_value strong (test_bump)"],
+      "evidence": ["owner: Counter.bump", "owner_kind: method", "missing_discriminator: return value == <expected value>", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_counter.py", "suggested_test_name: test_bump", "suggested_test_qualified_name: CounterTest.test_bump", "suggested_verify_command: python -m unittest tests.test_counter.CounterTest.test_bump", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak unittest relation", "test_framework: unittest (test_bump)", "test_verify_command: python -m unittest tests.test_counter.CounterTest.test_bump (test_bump)", "related_test_relation: syntactic_call (test_bump)", "test_oracle: exact_value strong (test_bump)"],
       "missing": ["A strong Python oracle reaches `bump`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
       "assertion_texts": {
       },
@@ -92,7 +92,7 @@
           "line": 12,
           "oracle_strength": "strong",
           "oracle_kind": "exact_value",
-          "oracle": "assert counter.bump(3) == 5",
+          "oracle": "self.assertEqual(counter.bump(3), 5)",
           "miss": "observation_unconfirmed",
           "why": "ripr could not confirm that this assertion observes the changed behavior"
         }
@@ -100,8 +100,7 @@
       "repair_placement": {
         "suggested_test_file": "tests/test_counter.py",
         "suggested_test_name": "test_bump",
-        "suggested_test_node_id": "tests/test_counter.py::test_bump",
-        "verify_command": "python -m pytest tests/test_counter.py::test_bump",
+        "verify_command": "python -m unittest tests.test_counter.CounterTest.test_bump",
         "verify_command_confidence": "high"
        },
       "python_repair_card": {
@@ -114,17 +113,16 @@
         "repair_action": "strengthen_existing_test",
         "changed_owner": "Counter.bump",
         "changed_behavior": "return_value changed at app/counter.py:3: `return by + 2`",
-        "current_test_evidence": "tests/test_counter.py:12 test_bump currently has oracle_strength=strong, oracle_kind=exact_value: assert counter.bump(3) == 5",
+        "current_test_evidence": "tests/test_counter.py:12 test_bump currently has oracle_strength=strong, oracle_kind=exact_value: self.assertEqual(counter.bump(3), 5)",
         "missing_discriminator": "return value == <expected value>",
-        "recommended_test_shape": "Strengthen the existing pytest exact return-value assertion for `return value == <expected value>`.",
+        "recommended_test_shape": "Strengthen the existing unittest exact return-value assertion for `return value == <expected value>`.",
         "suggested_assertion": "Assert the returned value equals the expected value for the changed inputs.",
         "suggested_location": {
           "test_file": "tests/test_counter.py",
-          "test_name": "test_bump",
-          "pytest_node_id": "tests/test_counter.py::test_bump"
+          "test_name": "test_bump"
          },
         "verify": {
-          "command": "python -m pytest tests/test_counter.py::test_bump",
+          "command": "python -m unittest tests.test_counter.CounterTest.test_bump",
           "confidence": "high"
          },
         "receipt": {
@@ -143,7 +141,7 @@
       "language": "python",
       "language_status": "preview",
       "owner_kind": "method",
-      "observed_sink": "assert counter.bump(3) == 5",
+      "observed_sink": "self.assertEqual(counter.bump(3), 5)",
       "oracle_alignment": "orthogonal",
       "alignment_reason": "strong_oracle_observes_different_sink",
       "source_currentness": "candidate_current"
@@ -160,5 +158,5 @@
       "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
     }
   ],
-  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"app/counter.py","digest":"sha256:03f9e0bc157c2cab72bfdd3cf26bb95d1db85bd0d241089238b9a18bcbe74254"},{"path":"tests/test_counter.py","digest":"sha256:f16204ad9aa7499e427d615322f14aec3a4b7fb7dce9cb5844be55af68f271ea"}]}
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"app/counter.py","digest":"sha256:03f9e0bc157c2cab72bfdd3cf26bb95d1db85bd0d241089238b9a18bcbe74254"},{"path":"tests/test_counter.py","digest":"sha256:22655fda44dfad3e7a9844b38780f244b0c7e4c6c98754d5b455de7f573ea7ae"}]}
 }

@@ -5,7 +5,7 @@
 //! sign of it. Which hooks, fixtures, helpers and context managers run before
 //! a test is not traced: following them left a hole for every way one can
 //! reach another. A write anywhere outside the tests counts for each test of
-//! the file, except in a fixture that only other tests name.
+//! the file, except in a fixture or a helper that only other tests name.
 //!
 //! Writes are read by the rules the test body is read by. A function of
 //! another test file is not read, but it may replace the class it is handed,
@@ -16,7 +16,7 @@
 
 mod code_facts;
 
-use self::code_facts::{CodeFacts, is_false};
+use self::code_facts::{CodeFacts, Modules, is_false};
 use super::super::fixture_substitution::{
     ANY_FIXTURE, fixture_aliases, fixture_decorator, renamed_to,
 };
@@ -32,7 +32,8 @@ use std::sync::Arc;
 pub(in super::super) struct SetupReplacements {
     /// By code that counts for every test of the module.
     shared: Arc<Part>,
-    /// By the test's own decorators and the fixtures only tests name.
+    /// By the test's own decorators, and the fixtures and helpers that only
+    /// tests name.
     own: Part,
 }
 
@@ -80,7 +81,7 @@ pub(in super::super) fn attach_setup_replacements(
         test_names,
         modules: BTreeMap::new(),
         shared: CodeFacts::default(),
-        fixtures: Vec::new(),
+        on_request: Vec::new(),
         own: BTreeMap::new(),
     };
     super::super::module_constants::visit_statements(module, &mut |stmt| {
@@ -90,7 +91,8 @@ pub(in super::super) fn attach_setup_replacements(
     outside.attach(tests);
 }
 
-struct Fixture {
+/// A fixture or a module-level helper, which runs only where it is named.
+struct OnRequest {
     /// The names it answers to.
     names: Vec<String>,
     facts: CodeFacts,
@@ -100,11 +102,11 @@ struct Outside<'a> {
     source: &'a str,
     fixture_aliases: Vec<String>,
     test_names: BTreeSet<String>,
-    /// The module each import of the file, at any depth, binds a name from.
-    modules: BTreeMap<String, String>,
+    /// The modules the imports of the file, at any depth, bind a name from.
+    modules: Modules,
     shared: CodeFacts,
-    /// Fixtures that run only when asked for by name.
-    fixtures: Vec<Fixture>,
+    /// Fixtures and helpers that run only where they are named.
+    on_request: Vec<OnRequest>,
     /// The decorators of each test, with their text.
     own: BTreeMap<String, (CodeFacts, String)>,
 }
@@ -119,7 +121,7 @@ impl Outside<'_> {
                         || module.split('.').next().unwrap_or_default().to_string(),
                         ToString::to_string,
                     );
-                    self.modules.insert(bound, module);
+                    self.modules.entry(bound).or_default().insert(module);
                 }
             }
             Stmt::ImportFrom(import) => {
@@ -136,7 +138,9 @@ impl Outside<'_> {
                     }
                     // `from tests import helpers` binds a module.
                     self.modules
-                        .insert(bound, format!("{module}.{}", name.name));
+                        .entry(bound)
+                        .or_default()
+                        .insert(format!("{module}.{}", name.name));
                 }
             }
             _ => {}
@@ -197,7 +201,10 @@ impl Outside<'_> {
         args: &ast::Arguments,
         is_member: bool,
     ) {
-        if self.test_names.contains(qualified) {
+        let fixture = fixture_decorator(decorators, &self.fixture_aliases);
+        // A fixture can be named like a test (`test_client`), and a test under
+        // an `if` is not on the list.
+        if fixture.is_none() && (self.test_names.contains(qualified) || name.starts_with("test")) {
             let (facts, text) = self.own.entry(qualified.to_string()).or_default();
             for decorator in decorators {
                 facts.read_decorator(decorator);
@@ -219,40 +226,55 @@ impl Outside<'_> {
         let mut facts = CodeFacts::default();
         facts.read_parameters(args);
         facts.read(stmt, receiver);
-        match fixture_decorator(decorators, &self.fixture_aliases)
-            .and_then(|decorator| requested_names(name, decorator))
-        {
-            Some(names) => self.fixtures.push(Fixture { names, facts }),
+        // The runner calls a hook, and a decorator may call what it wraps.
+        let is_helper = !is_member
+            && decorators.is_empty()
+            && !name.starts_with("pytest_")
+            && !name.to_ascii_lowercase().starts_with("setup");
+        let names = match fixture {
+            Some(decorator) => requested_names(name, decorator),
+            None => is_helper.then(|| vec![name.to_string()]),
+        };
+        match names {
+            Some(names) => self.on_request.push(OnRequest { names, facts }),
             None => self.shared.merge(facts),
         }
     }
 
     fn attach(mut self, tests: &mut [PythonTest]) {
-        // A fixture that code outside the tests names (another fixture's
-        // parameter, a `usefixtures` mark of a class or of the module) may run
-        // for any test.
-        loop {
-            let (named, unnamed): (Vec<Fixture>, Vec<Fixture>) =
-                self.fixtures.drain(..).partition(|fixture| {
-                    fixture
-                        .names
-                        .iter()
-                        .any(|name| self.shared.words.contains(name))
-                });
-            self.fixtures = unnamed;
-            if named.is_empty() {
-                break;
-            }
-            for fixture in named {
-                self.shared.merge(fixture.facts);
+        // One that code outside the tests names (another fixture's parameter,
+        // a call, a `usefixtures` mark of a class) may run for any test.
+        let mut waiting: Vec<Option<OnRequest>> = self.on_request.drain(..).map(Some).collect();
+        let mut by_name: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for (at, code) in waiting.iter().enumerate() {
+            for name in code.iter().flat_map(|code| &code.names) {
+                by_name.entry(name.clone()).or_default().push(at);
             }
         }
+        let mut words: Vec<String> = self.shared.words.iter().cloned().collect();
+        while let Some(word) = words.pop() {
+            for at in by_name.remove(&word).into_iter().flatten() {
+                if let Some(code) = waiting.get_mut(at).and_then(Option::take) {
+                    words.extend(code.facts.words.iter().cloned());
+                    self.shared.merge(code.facts);
+                }
+            }
+        }
+        self.on_request = waiting.into_iter().flatten().collect();
         let hands_on = std::iter::once(&self.shared)
-            .chain(self.fixtures.iter().map(|fixture| &fixture.facts))
+            .chain(self.on_request.iter().map(|fixture| &fixture.facts))
             .any(|facts| facts.hands_parameters_on(&self.modules));
         let shared = Arc::new(self.answer(&[&self.shared], hands_on));
+        let every_request = {
+            let facts: Vec<&CodeFacts> = self
+                .on_request
+                .iter()
+                .map(|fixture| &fixture.facts)
+                .collect();
+            self.answer(&facts, hands_on)
+        };
         let mut by_name: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
-        for (at, fixture) in self.fixtures.iter().enumerate() {
+        for (at, fixture) in self.on_request.iter().enumerate() {
             for name in &fixture.names {
                 by_name.entry(name).or_default().push(at);
             }
@@ -262,13 +284,13 @@ impl Outside<'_> {
             let mut names: Vec<&str> = test.fixtures.iter().map(String::as_str).collect();
             if let Some((own, text)) = self.own.get(&test.qualified_name) {
                 facts.push(own);
-                names.extend(text.split(|ch: char| !is_python_identifier_char(ch)));
+                names.extend(identifiers(text));
             }
-            let asks = test.body_text.contains("getfixturevalue");
+            names.extend(identifiers(&test.body_text));
             let mut taken: BTreeSet<usize> = BTreeSet::new();
             while let Some(name) = names.pop() {
                 for at in by_name.get(name).into_iter().flatten() {
-                    if let Some(fixture) = self.fixtures.get(*at)
+                    if let Some(fixture) = self.on_request.get(*at)
                         && taken.insert(*at)
                     {
                         names.extend(fixture.facts.words.iter().map(String::as_str));
@@ -276,24 +298,29 @@ impl Outside<'_> {
                     }
                 }
             }
-            if asks {
-                facts.extend(self.fixtures.iter().map(|fixture| &fixture.facts));
+            let mut own = self.answer(&facts, hands_on);
+            if test.body_text.contains("getfixturevalue") {
+                own.replaced.merge(&every_request.replaced);
+                own.handed.extend(every_request.handed.iter().cloned());
             }
             test.constant_rebinding.setup_replacements = Arc::new(SetupReplacements {
                 shared: shared.clone(),
-                own: self.answer(&facts, hands_on),
+                own,
             });
         }
     }
 
     /// What `code` may replace. With `hands_on`, some helper of the file hands
-    /// its own parameter to a function that may write it, so each call may.
+    /// its own parameter to a function that may write it, so each call of a
+    /// function of the file may.
     fn answer(&self, code: &[&CodeFacts], hands_on: bool) -> Part {
         let mut answer = Part::default();
         for facts in code {
             answer.replaced.merge(&facts.replaced);
             for call in &facts.calls {
-                if hands_on || facts.may_write(call, &self.modules) {
+                if (hands_on && call.may_run_this_file(&self.modules))
+                    || facts.may_write(call, &self.modules)
+                {
                     answer.handed.extend(call.handed.iter().cloned());
                 }
             }
@@ -332,6 +359,11 @@ fn requested_names(name: &str, decorator: &Expr) -> Option<Vec<String>> {
         }
     }
     Some(names)
+}
+
+fn identifiers(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|ch: char| !is_python_identifier_char(ch))
+        .filter(|word| !word.is_empty())
 }
 
 #[cfg(test)]
