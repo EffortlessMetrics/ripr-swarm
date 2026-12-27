@@ -5,12 +5,14 @@ use super::*;
 
 const NAMED: &str = "typescript_boundary_operand_derived_unresolved";
 
+/// The test expects the value the guarded arm returns, so the assertion itself
+/// does not show which way the call went (#21101).
 fn derived_finding(label: &str, source: &str, changed: &str) -> Result<Finding, String> {
     let root = ts_unique_tempdir(label)?;
     ts_write_file(&root.join("src/parse.ts"), source)?;
     ts_write_file(
         &root.join("tests/parse.test.ts"),
-        "import { parse } from \"../src/parse\";\ntest(\"parses\", () => {\n  expect(parse(\"a\", 1)).toBe(\"x\");\n});\n",
+        "import { parse } from \"../src/parse\";\ntest(\"parses\", () => {\n  expect(parse(\"a\", 1)).toBe(\"a\");\n});\n",
     )?;
     let line = source
         .lines()

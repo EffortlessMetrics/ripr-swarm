@@ -281,7 +281,7 @@ fn classify_with_owner(
     let (mut resolved_chain, private_rule_fired) = match owner_fn {
         Some(owner) => {
             let (chain, fired) = super::classify::resolve_chain_noting_private_rule(
-                &owner.name,
+                owner,
                 index,
                 workspace_complete,
             );
@@ -310,7 +310,7 @@ fn classify_with_owner(
         && let Some(owner) = owner_fn
     {
         resolved_chain = Some(super::classify::resolve_chain_without_private_rule(
-            &owner.name,
+            owner,
             index,
             workspace_complete,
         ));
@@ -679,6 +679,14 @@ fn classify_with_owner(
             });
     context.unmounted_build_script =
         candidate_index.probe_in_unmounted_build_script(probe, owner_fn, index);
+    context.moved_constant = owner_fn.and_then(|owner| {
+        super::classify::MovedConstant::of_comparison(
+            probe,
+            owner,
+            candidate_index.changed_consts(),
+            index,
+        )
+    });
     // #14815: a prefix `-`/`!` added to or removed from the owner's whole
     // one-line tail, read from the diff so the base-side owner is established.
     context.unary_tail = owner_fn.zip(changed_file).and_then(|(owner, changed)| {

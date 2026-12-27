@@ -145,6 +145,7 @@ fn smoke_assertion() -> TypeScriptAssertion {
         loose_number_expected: false,
         loose_literal_pin: false,
         expected_object_const: None,
+        settles_subject: false,
         compares_reference_identity: false,
     }
 }
@@ -324,6 +325,7 @@ fn mock_interaction_test_for(owner_name: &str) -> TypeScriptTest {
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     }
@@ -369,6 +371,7 @@ pub(super) fn direct_test_with_assertion(
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     }
@@ -401,6 +404,7 @@ fn heuristic_name_test_for(owner_name: &str) -> TypeScriptTest {
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     }
@@ -4374,6 +4378,7 @@ fn error_payload_whose_callback_runs_another_function_names_the_mismatch() -> Re
                 loose_number_expected: false,
                 loose_literal_pin: false,
                 expected_object_const: None,
+                settles_subject: false,
                 compares_reference_identity: false,
             },
             TypeScriptAssertion {
@@ -4400,6 +4405,7 @@ fn error_payload_whose_callback_runs_another_function_names_the_mismatch() -> Re
                 loose_number_expected: false,
                 loose_literal_pin: false,
                 expected_object_const: None,
+                settles_subject: false,
                 compares_reference_identity: false,
             },
         ])
@@ -4489,6 +4495,7 @@ fn unresolved_multiline_payload_local_downgrades_without_callback_mismatch_advic
                 loose_number_expected: false,
                 loose_literal_pin: false,
                 expected_object_const: None,
+                settles_subject: false,
                 compares_reference_identity: false,
             },
             TypeScriptAssertion {
@@ -4512,6 +4519,7 @@ fn unresolved_multiline_payload_local_downgrades_without_callback_mismatch_advic
                 loose_number_expected: false,
                 loose_literal_pin: false,
                 expected_object_const: None,
+                settles_subject: false,
                 compares_reference_identity: false,
             },
         ])
@@ -5717,6 +5725,7 @@ fn classify_change_returns_exposed_when_related_test_has_strong_oracle() -> Resu
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -5805,6 +5814,7 @@ fn classify_change_exposed_t_assertion_uses_execution_context_label() -> Result<
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -8884,6 +8894,7 @@ fn named_limitation_mock_only_observer_emitted_for_mocked_module_static_limit() 
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     }];
@@ -8985,6 +8996,7 @@ fn named_limitation_import_graph_unresolved_emitted_for_missing_import_graph() -
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     }];
@@ -9240,6 +9252,7 @@ fn named_limitation_oracle_based_not_emitted_for_heuristic_only_relation() -> Re
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -9878,6 +9891,7 @@ fn named_limitation_dynamic_assertion_emitted_for_dynamic_matcher_arg() -> Resul
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -9954,6 +9968,7 @@ fn named_limitation_dynamic_assertion_not_emitted_for_other_family_assertion() -
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -10014,6 +10029,7 @@ fn named_limitation_dynamic_assertion_emitted_for_error_family_assertion_on_erro
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -10071,6 +10087,7 @@ fn named_limitation_table_case_emitted_for_table_dynamic_matcher_arg() -> Result
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -10138,6 +10155,7 @@ fn named_limitation_dynamic_assertion_not_emitted_for_heuristic_only_relation() 
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -10720,6 +10738,7 @@ fn named_limitation_target_unresolved_emitted_for_cross_package_reference() -> R
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -11015,6 +11034,7 @@ fn ts_swallowed_console_log_exposed_downgrade() -> Result<(), String> {
                 loose_number_expected: false,
                 loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
             },
             TypeScriptAssertion {
@@ -11035,6 +11055,7 @@ fn ts_swallowed_console_log_exposed_downgrade() -> Result<(), String> {
                 loose_number_expected: false,
                 loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
             },
         ])
@@ -11140,6 +11161,7 @@ fn ts_returnvalue_genuinely_observed_control() -> Result<(), String> {
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -11236,6 +11258,7 @@ fn ts_returnvalue_unrelated_strong_assertion_downgrades() -> Result<(), String> 
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -11332,6 +11355,7 @@ fn ts_returnvalue_owner_call_observation_stays_exposed() -> Result<(), String> {
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -11426,6 +11450,7 @@ fn ts_returnvalue_owner_aliased_local_observation_stays_exposed() -> Result<(), 
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -11519,6 +11544,7 @@ fn ts_returnvalue_unrelated_aliased_local_observation_downgrades() -> Result<(),
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -11614,6 +11640,7 @@ fn ts_sibling_assertion_non_owner_prevents_downgrade() -> Result<(), String> {
                 loose_number_expected: false,
                 loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
             },
             TypeScriptAssertion {
@@ -11635,6 +11662,7 @@ fn ts_sibling_assertion_non_owner_prevents_downgrade() -> Result<(), String> {
                 loose_number_expected: false,
                 loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
             },
         ])
@@ -11740,6 +11768,7 @@ fn ts_sideeffect_imported_callee_observation_stays_exposed() -> Result<(), Strin
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -11835,6 +11864,7 @@ fn ts_sideeffect_compound_foreign_and_channel_observation_stays_exposed() -> Res
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -11932,6 +11962,7 @@ fn ts_sideeffect_unrelated_strong_assertion_downgrades() -> Result<(), String> {
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -12029,6 +12060,7 @@ fn ts_field_construction_observed_control() -> Result<(), String> {
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -12124,6 +12156,7 @@ fn ts_fieldconstruction_unrelated_strong_assertion_downgrades() -> Result<(), St
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -13566,6 +13599,7 @@ fn ts_side_effect_observed_by_mock_expectation_stays_exposed() -> Result<(), Str
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -13662,6 +13696,7 @@ fn ts_side_effect_includes_template_word_does_not_confirm() -> Result<(), String
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -13720,6 +13755,7 @@ fn strong_be_assertion() -> TypeScriptAssertion {
         loose_number_expected: false,
         loose_literal_pin: false,
         expected_object_const: None,
+        settles_subject: false,
         compares_reference_identity: false,
     }
 }
@@ -14989,6 +15025,7 @@ fn spec_0104_repro_cross_family_error_oracle_does_not_promote_return_value_seam(
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -15025,6 +15062,7 @@ fn spec_0104_repro_cross_family_error_oracle_does_not_promote_return_value_seam(
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -15122,6 +15160,7 @@ fn spec_0104_no_over_correct_return_value_with_exact_value_stays_exposed() -> Re
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -15216,6 +15255,7 @@ fn spec_0104_no_over_correct_error_path_with_exact_error_variant_stays_exposed()
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -15321,6 +15361,7 @@ fn spec_0104_single_test_both_assertions_retains_matching_family_assertion_stays
                 loose_number_expected: false,
                 loose_literal_pin: false,
                 expected_object_const: None,
+                settles_subject: false,
                 compares_reference_identity: false,
             },
             // Assertion 2: return-value observer (family-matching for ReturnValue seam).
@@ -15342,6 +15383,7 @@ fn spec_0104_single_test_both_assertions_retains_matching_family_assertion_stays
                 loose_number_expected: false,
                 loose_literal_pin: false,
                 expected_object_const: None,
+                settles_subject: false,
                 compares_reference_identity: false,
             },
         ])
@@ -16395,6 +16437,7 @@ fn parse_limit_owner_and_exact_value_test() -> (TypeScriptOwner, TypeScriptTest)
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -16498,6 +16541,7 @@ pub(super) fn exact_value_test(owner_name: &str, observed: &str, expected: &str)
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     }
@@ -22810,6 +22854,7 @@ mod caller_reach_tests;
 mod catch_arm_tests;
 mod changed_field_scope_tests;
 mod changed_field_tests;
+mod changed_return_field_tests;
 mod class_barrel_reexport_tests;
 mod class_entry_tests;
 mod class_receiver_overclaim_tests;
@@ -22837,6 +22882,7 @@ mod cross_module_entry_tests;
 mod custom_matcher_tests;
 mod decorated_reach_tests;
 mod default_class_declaration_tests;
+mod default_object_local_write_tests;
 mod default_object_member_tests;
 mod default_parameter_witness_tests;
 mod derived_operand_tests;
@@ -22912,6 +22958,7 @@ mod overloaded_method_factory_tests;
 mod overwritten_field_tests;
 mod overwritten_method_tests;
 mod passed_closure_tests;
+mod pending_promise_tests;
 mod plain_class_entry_tests;
 mod playwright_fixture_tests;
 mod playwright_unit_tests;
@@ -22924,6 +22971,7 @@ mod registration_table_tests;
 mod renamed_default_runner_tests;
 mod replaced_method_tests;
 mod require_member_import_tests;
+mod result_reach_tests;
 mod rethrow_catch_tests;
 mod returned_closure_count_tests;
 mod returned_dataflow_tests;

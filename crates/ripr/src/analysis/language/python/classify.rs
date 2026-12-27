@@ -26,6 +26,7 @@ use super::conditional_expression;
 use super::dataclass_default::dataclass_default_credits;
 use super::discriminators::{
     python_missing_discriminators, python_multiline_return_dict_entry_discriminator,
+    python_raised_message_discriminator,
 };
 use super::dunder_truthiness;
 use super::effect_alignment;
@@ -2074,6 +2075,21 @@ fn classify_change_for_owner_inner<'a>(
                 }
                 (evidence, _) => evidence,
             }
+            .or_else(|| {
+                super::boundary::predicate_edit::whole_condition_gap(
+                    (line, line_text, old_line_text?),
+                    owner,
+                    &related_candidates,
+                )
+                .filter(|_| {
+                    super::constant_arithmetic::owner_paths_enumerated(
+                        owner,
+                        owner_source,
+                        &related_candidates,
+                        (owners, all_tests),
+                    )
+                })
+            })
         })
         .flatten()
     });
@@ -2896,13 +2912,14 @@ fn classify_change_for_owner_inner<'a>(
         let missing = match never_run.as_slice() {
             [(test, control), ..] if never_run.len() == related_candidates.len() => {
                 format!(
-                    "Related test `{test}`{} never runs (`{control}`), so no test can notice this change to `{}`; remove the control or add an active pytest or unittest test with an exact-value assertion.",
+                    "Related test `{test}`{} never runs (`{control}`), so no test can notice this change to `{}`; {} an active pytest or unittest test with an exact-value assertion.",
                     if others == 0 {
                         String::new()
                     } else {
                         format!(" and {others} other related test(s)")
                     },
-                    owner.name
+                    owner.name,
+                    super::test_activation::how_to_run(control)
                 )
             }
             // #18015: every related test reaches the owner only through a
@@ -4176,6 +4193,19 @@ fn classify_change_for_owner_inner<'a>(
             flow_sink.as_ref(),
         ) {
             vec![fact]
+        } else if let Some(fact) = matches!(focus.observed_family(), ProbeFamily::ErrorPath)
+            .then(|| {
+                python_raised_message_discriminator(
+                    line,
+                    line_text,
+                    old_line_text,
+                    owner_source,
+                    flow_sink.as_ref(),
+                )
+            })
+            .flatten()
+        {
+            vec![fact]
         } else if focus.feeds_only_a_raise() {
             // The line's own shape would name a returned value, a call effect
             // or a boundary; `missing` already asks for the exception (#20284).
@@ -4256,6 +4286,9 @@ fn classify_change_for_owner_inner<'a>(
 
     let repair_family = if module_read.is_some() {
         ProbeFamily::ReturnValue
+    } else if focus.feeds_only_a_raise() {
+        // The card asks for the exception the value ends up in (#20284).
+        ProbeFamily::ErrorPath
     } else {
         family.clone()
     };
@@ -4920,7 +4953,18 @@ fn classify_change_for_owner_inner<'a>(
         source_currentness,
         base_line: None,
     };
-    if presentation_allowed && finding.canonical_gap.is_some() {
+    if focus.feeds_only_a_raise() && finding.canonical_gap.is_some() {
+        // One name whether or not a check is missing. A gap that changes its
+        // name once a test closes it can never be verified as closed.
+        finding.canonical_gap = Some(canonical_python_gap_for(
+            file,
+            owner,
+            &ProbeFamily::ErrorPath,
+            line_text,
+        ));
+        finding.probe.family = ProbeFamily::ErrorPath;
+        finding.probe.delta = crate::domain::DeltaKind::Control;
+    } else if presentation_allowed && finding.canonical_gap.is_some() {
         let (presented_family, presented_delta) = super::probe_shape::presented_python_shape(
             owner,
             &finding.probe.family,

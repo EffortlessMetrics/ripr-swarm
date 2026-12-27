@@ -733,6 +733,17 @@ relation set is unaffected. The rule only lowers confidence: it never produces
 `exposed` or a repair packet. Reading unmodelled-runner test files is future
 work.
 
+**An import path that re-exports Vitest is Vitest (#21309).** `vite-plus/test`
+is `export * from 'vitest'`, and `@effect/vitest` re-exports the same names and
+adds methods to `it`. A top-level import or re-export declaration from exactly
+one of these paths reads as one from `vitest`, so its tests, assertions and mocks follow every
+Vitest rule. `it.effect(..)` and the other added methods stay unread. A
+subpath (`vite-plus/test/browser`) and a mention that is not an import keep
+their own name, so an import line that a program returns as text stays that
+text. A package with `vite-plus` and no other runner in its
+dependencies takes the framework name `vite-plus` and the verify command
+`<launch> vp test run <file>`.
+
 **Rule 22. A test inside `describe.skipIf(cond)` / `describe.runIf(cond)` is reached, never credited (#10629).**
 Vitest's conditional suite factories take a runtime condition static analysis
 does not evaluate. A `describe.skipIf(cond)('name', () => { ... })` or
@@ -1397,6 +1408,49 @@ whether that rules out one value or pins the old one depends on the
 changed values, which rule 24 reads when both returns are literals. The shared reader is `demote_boolean_projection` in
 `typescript/boolean_projection_guard.rs`, called by `typescript/oracle.rs`
 and `typescript/assert_strict_equality.rs`.
+
+**Rule 9c. A literal compared with an `async` owner's promise is not an exact
+check (#21887).** `expect(load(50)).toBe("ok")` compares the promise, not the
+value inside it, and fails on every version. An `exact_value` assertion with a
+literal expected value is re-read as `relational_check` / weak when both hold:
+
+1. the owner is declared `async`: a function, arrow, class method or a method
+   of an exported object literal (`module.exports = {..}`). A method of a named
+   object (`const api = {..}`) keeps its reading. A `Promise<..>` annotation alone does not count, and
+   a decorated method is not read;
+2. the asserted subject is one direct call of that owner through a proven
+   binding, or a local bound once to that call, with no `await`, `.then(..)`,
+   `.resolves` or `.rejects` before the comparison.
+
+The rule covers `toBe`, `toEqual`, `toStrictEqual`, `node:assert`, AVA and
+chai equality. A non-literal expected value may itself be a promise and keeps
+its reading. The suggested shape for such an owner awaits the call in the
+related test's own style (`expect(await load(50)).toBe(expected)`,
+`assert.strictEqual(await load(50), expected)`). A test that compares a structure, or
+part of one (`toEqual`, `toMatchObject`, `deepEqual`), gets a structural check
+(`expect(await load(50)).toEqual(expected)`), because no object is identical to
+a literal. A throw shape waits for
+the rejection. A local that holds the promise is awaited too
+(`expect(await p).toBe(expected)`). A local is left as written when everything the
+test body writes to it is read as a plain value: an awaited expression, a
+literal, or a combination or member of such values, a known string, number,
+array or date method of one (`r.trim()`), or a plain global function of one
+(`String(r)`, `JSON.stringify(r)`). An async iterator, any other
+local (one that comes from an un-awaited helper, client method, constructor or
+callback, or is never written in the test body), and any form with no known
+awaited spelling get no complete packet.
+
+Neither does a changed predicate in an owner that has a `throw` statement or a
+`reject(..)` call on the changed line or after it, because the boundary call may
+reject and then no value comparison can pass. The packet and the next step say
+so, and ask for the rejection check instead. The exception is an owner whose only such throw stands
+directly in the branch of the changed `if`, with no `else` and one strict
+comparison (`n > 50`) as its condition, which is false at the boundary. A
+rejection raised earlier in the owner, or by a function it calls, is not read;
+the stop condition of an awaited shape covers it. `rejects.toThrow` still earns no credit (#13601).
+Not covered: a snapshot of the promise. Owners: `pending_promise_guard.rs`
+for the credit and `respell_awaited` in
+`output/typescript_packet_projection/assertion_style.rs` for the shape.
 
 ### Other assertion tables
 
@@ -2198,9 +2252,16 @@ Candidates come from the first non-empty tier:
    members retain their import identity. Rebinding, a mocked module or a
    replaced participant withholds the path. Comparing the predicate's
    identity, using it as an array search value, or supplying a method's
-   `thisArg` supplies no callback edge. A factory nested inside another
-   initializer call requires separate evidence that the wrapper preserves
-   the callback product.
+   `thisArg` supplies no callback edge. One enclosing same-module function can decorate the product
+   with `return Object.assign(input, { method: () => ...input... })`. Its
+   sole return preserves the input (the callback or matcher object) as its
+   target. Only plain named arrows capturing the input are supported. A
+   changed target, computed added key, spread, rebinding, or replacement
+   of a participant withholds this relation. A matcher object's sole
+   property must survive: its static name must differ from the added keys,
+   or its computed name must resolve to an unmocked workspace export built
+   by the intrinsic `Symbol.for`. An unresolved or overwritten key supplies
+   no path.
 
    **Exported object properties (#18333).** A function value stored as a
    property of an exported `const` object literal (`export const util = {
@@ -3166,7 +3227,7 @@ and a text is quoted only when it is all its element holds (not `Total:` in `Tot
 ### Changed-line shapes
 
 **Rule 15. A changed line whose value reaches the owner's return reads as a
-return-value change (#9435, 2026-10-22).** Four shapes carry no `return`
+return-value change (#9435, 2026-10-22).** Five shapes carry no `return`
 keyword, so the probe-shape classifier reads them as unrecognised and a
 strong exact assertion on the owner stays `weakly_exposed` with
 `preview_advisory_only`. Each now reads as `ReturnValue` when the structure
@@ -3266,6 +3327,34 @@ prove its condition costs an abstention or a gap, never a credit.
    a conditional `yield` and a non-generator owner keep the old reading:
    an extra iteration of a search or accumulation need not change the
    result.
+5. **Text only one version can return (#21009, #21141).** A strict equality
+   assertion (`toBe`, `toEqual`, `toStrictEqual` or an identity assertion) on
+   the owner's whole result expects a string literal, and exactly one version
+   of the owner can return it for the arguments of that call. The assertion
+   passes on that version, so it fails on the other. What a version can return
+   is an over-estimate. It is any sequence of the texts that reach a `return`
+   through `+`, templates, names, properties, `join`, `concat` and the
+   functions of the same module, whatever the conditions and the order. A text
+   that may be cut or recased on the way (`slice`, `replace`, an index)
+   counts as its characters in any letter case. So do the texts of the
+   arguments, property names where they are listed or serialised (the
+   positions of a text or an array are such names), patterns, and the digits of
+   numbers. Any member read may be a `length` or an `index`, and so gives
+   digits. `undefined`, `null`, `true`, `NaN` and the `typeof` words count
+   where such a value can appear: `JSON.stringify` writes `null` for `NaN`, and
+   a function with a block may end without a value. Code under a literal `if (false)`
+   does not run.
+   The reading is refused, and nothing is credited, when a value that reaches
+   the result comes from an import, a class instance, or a function, method or
+   syntax form the reader does not list. It is also refused for a method
+   owner, a generator, an argument that is not a literal in the assertion, an
+   object or array that an imported function may change or that code outside
+   the module can reach (exported, or passed on whole), a test that replaces
+   anything (`mock`, `spyOn`, `stubGlobal`), and an assertion that is not a
+   plain statement of a test body without branches, early exits or
+   assignments. An added or deleted line of a larger edit also needs the same
+   difference between its module with and without the line, and a line that
+   decides something (`if`, a loop, `case`, `?:`, `&&`) keeps its own reading.
 
 **Rule 16. Playwright Test specs of pure functions (#9434, #9651, #9652).** A spec
 that imports `expect` and `test` from `@playwright/test` reads like its
@@ -4616,6 +4705,36 @@ plain literal, an owner with a second `return`, a `return` inside a block, a
 nested function or class, a method, `async` or generator owner, a `finally`,
 any other projection (`.toUpperCase()`, `String(...)`, `.slice`), a local
 bound to the owner call, and a subject that is not exactly one owner call.
+
+The same computation reads one field of a returned object literal (#21734).
+When the owner passes the conditions above and its `return` is the whole
+literal (on one line or one field per line), a changed field whose old and new
+values are plain literals as above is projected from the subject
+`<one owner call>.<field>`: `make().label.length` reads 3 for `'yes'` and for
+`'yep'`, so it does not confirm the observation (`weakly_exposed` for a
+field change). Any other strong assertion that observes the change, such as
+`make().label` or `make()`, still confirms, and so does a projection that
+differs. The rule reads nothing when a member is a shorthand, spread, computed
+or quoted key, method or accessor, when a key repeats or is `__proto__`, when
+the two versions list different keys, when the literal holds a comment or has
+anything chained onto it, or when the subject reaches the field through `?.`,
+`!`, a cast, brackets or a local. It also reads nothing when a changed field is
+not a plain literal on both sides, or when anything outside the literal changed
+(`check(); return {..}` to `boom(); return {..}`), since the test can fail on
+that. An owner whose source holds any non-ASCII character is not read either.
+
+The rest of the assertion can still notice the change, so it keeps its credit
+when the expected side, a message that runs code, or an argument of the
+observed call reads the moved field again (`toBe(make().label === 'yep' ? 3 :
+4)`), directly or through one local. An owner that names itself is not read,
+nor is an index read of `-0` against `0`, which `toBe` tells apart. An
+assertion this rule withholds is passed over when the exact check on a
+destructured field (`const { label } = make(); expect(label).toBe('yep')`) is
+judged as the test's sole assertion.
+
+`toHaveLength(n)` and `toHaveSize(n)` are weak oracles: alone, or beside an
+equal projection, they do not report `exposed`, so no projection rule reads
+them.
 
 **Rule 25. A read of an unchanged child of a changed field is not witnessed
 (#14858).** When a changed field's new value is an object literal of simple
@@ -6852,6 +6971,16 @@ keys); do not take the next number.
   `typescript_vitest_reverse_prefix_predicate_control` and
   `typescript_vitest_loose_equality_predicate_control` keep `exposed` where a
   tested input changes the result without holding the added text.
+
+- #21887 (rule 9c, un-awaited `async` owner):
+  `crates/ripr/src/analysis/language/typescript/tests/pending_promise_tests.rs`
+  pins the withdrawn spellings beside awaited and synchronous twins;
+  `crates/ripr/tests/typescript_unawaited_async_owner.rs` runs `ripr check`
+  for each assertion library, a method, a CommonJS object method, an async
+  iterator and the suggested shape on each output format. Fixtures
+  `typescript_vitest_unawaited_async_owner` and
+  `typescript_vitest_awaited_async_owner_control` are RIPR-SPEC-0108
+  honesty-corpus cases.
 
 - #17759 (collapsed conditional):
   `crates/ripr/src/analysis/language/typescript/tests/collapsed_ternary_tests.rs`

@@ -174,6 +174,7 @@ A `verify_command` is emitted only when repo evidence supports it
 ```bash
 bun test <file>
 <launch> vitest run <file>
+<launch> vp test run <file>
 <launch> jest --coverage=false <file>
 <launch> ava <file>
 <launch> mocha <file>
