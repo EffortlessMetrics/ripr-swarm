@@ -2152,6 +2152,7 @@ fn check_inner(
                     worker_sink
                         .as_ref()
                         .map(|sink| &**sink as &dyn crate::app::AnalysisProgressSink),
+                    true,
                 )
             },
         )
@@ -2267,6 +2268,7 @@ fn check_inner(
                                 &retry_config,
                                 progress_scope,
                                 None,
+                                false,
                             )
                         });
                         result.map(|retried| (retried, disclosures))
@@ -2682,9 +2684,7 @@ fn check_inner(
         )?;
         note_unsupported_input_refusal(progress.as_deref(), &exit);
         exit?;
-        if let Some(sink) = &progress {
-            sink.commit_success();
-        }
+        finish_check_progress(progress.as_deref(), analysis_started, progress_scope);
         return Ok(());
     }
     // #10481: the ten-line Evidence legend explains the digest to a first-time
@@ -2800,10 +2800,19 @@ fn check_inner(
         note_unsupported_input_refusal(progress.as_deref(), &outcome_exit);
         outcome_exit?;
     }
-    if let Some(sink) = &progress {
+    finish_check_progress(progress.as_deref(), analysis_started, progress_scope);
+    Ok(())
+}
+
+fn finish_check_progress(
+    progress: Option<&crate::cli::progress::CliProgressSink>,
+    wall_started: std::time::Instant,
+    scope: app::AnalysisProgressScope,
+) {
+    if let Some(sink) = progress {
+        sink.finish_deferred_wall_clock(wall_started, scope);
         sink.commit_success();
     }
-    Ok(())
 }
 
 /// An `unsupported_input` exit refuses input the user can fix (a malformed,

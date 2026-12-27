@@ -134,6 +134,7 @@ fn check_progress_reports_real_boundaries_without_invented_totals() -> Result<()
         stages(&events),
         [
             AnalysisProgressStage::LoadingInput,
+            AnalysisProgressStage::PreparingWorkspace,
             AnalysisProgressStage::Analyzing,
             AnalysisProgressStage::BuildingOutput,
             AnalysisProgressStage::Completed,
@@ -210,6 +211,7 @@ fn suppression_policy_failure_after_analysis_is_failed_not_completed() -> Result
         stages(&events),
         [
             AnalysisProgressStage::LoadingInput,
+            AnalysisProgressStage::PreparingWorkspace,
             AnalysisProgressStage::Analyzing,
             AnalysisProgressStage::BuildingOutput,
             AnalysisProgressStage::Failed,
@@ -313,6 +315,7 @@ fn repo_scope_uses_the_same_producer_boundaries() -> Result<(), String> {
         stages(&events),
         [
             AnalysisProgressStage::LoadingInput,
+            AnalysisProgressStage::PreparingWorkspace,
             AnalysisProgressStage::Analyzing,
             AnalysisProgressStage::BuildingOutput,
             AnalysisProgressStage::Completed,
@@ -618,10 +621,19 @@ fn phase_timing_lines_name_the_previous_stage_duration_and_the_terminal_total() 
         phase_timing_lines(
             scope,
             Some((AnalysisProgressStage::LoadingInput, 5)),
-            AnalysisProgressStage::Analyzing,
-            17,
+            AnalysisProgressStage::PreparingWorkspace,
+            9,
         ),
-        vec!["ripr: timing [diff] loading_input took 12 ms".to_string()]
+        vec!["ripr: timing [diff] loading_input took 4 ms".to_string()]
+    );
+    assert_eq!(
+        phase_timing_lines(
+            scope,
+            Some((AnalysisProgressStage::PreparingWorkspace, 100)),
+            AnalysisProgressStage::Analyzing,
+            120,
+        ),
+        vec!["ripr: timing [diff] preparing_workspace took 20 ms".to_string()]
     );
     assert_eq!(
         phase_timing_lines(

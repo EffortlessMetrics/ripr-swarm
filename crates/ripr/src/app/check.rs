@@ -66,7 +66,7 @@ pub fn try_check_workspace_with_config(
     input: CheckInput,
     config: &RiprConfig,
 ) -> Result<CheckOutput, crate::RiprError> {
-    check_with_progress_core(input, config, AnalysisProgressScope::Diff, None)
+    check_with_progress_core(input, config, AnalysisProgressScope::Diff, None, false)
         .map_err(crate::RiprError::from_core)
 }
 
@@ -92,7 +92,7 @@ pub(crate) fn check_workspace_with_config_typed(
     CoreError,
 > {
     let (output, _, consumed_sources, view) =
-        check_with_progress_and_origins(input, config, AnalysisProgressScope::Diff, None)?;
+        check_with_progress_and_origins(input, config, AnalysisProgressScope::Diff, None, false)?;
     Ok((output, view, consumed_sources))
 }
 
@@ -117,8 +117,13 @@ pub(crate) fn check_workspace_worktree_with_config_typed(
     ),
     CoreError,
 > {
-    let (output, _, consumed_sources, view) =
-        check_with_progress_and_origins(input, config, AnalysisProgressScope::Worktree, None)?;
+    let (output, _, consumed_sources, view) = check_with_progress_and_origins(
+        input,
+        config,
+        AnalysisProgressScope::Worktree,
+        None,
+        false,
+    )?;
     Ok((output, view, consumed_sources))
 }
 
@@ -140,7 +145,7 @@ pub(crate) fn check_workspace_worktree_with_origins(
     ),
     String,
 > {
-    check_with_progress_and_origins(input, config, AnalysisProgressScope::Worktree, None)
+    check_with_progress_and_origins(input, config, AnalysisProgressScope::Worktree, None, false)
         .map(|(output, origins, _, _)| (output, origins))
         .map_err(Into::into)
 }
@@ -206,6 +211,7 @@ pub(crate) fn check_workspace_worktree_with_sources_open_rust_paths_and_progress
             sink,
             open_rust_index_paths,
             disclosure_probes,
+            false,
         );
     }
     check_with_progress_and_origins_with_open_rust_paths(
@@ -215,6 +221,7 @@ pub(crate) fn check_workspace_worktree_with_sources_open_rust_paths_and_progress
         sink,
         open_rust_index_paths,
         disclosure_probes,
+        false,
     )
 }
 
@@ -250,7 +257,7 @@ pub(crate) fn check_workspace_repo_with_origins(
     ),
     String,
 > {
-    check_with_progress_and_origins(input, config, AnalysisProgressScope::Repo, None)
+    check_with_progress_and_origins(input, config, AnalysisProgressScope::Repo, None, false)
         .map(|(output, origins, _, _)| (output, origins))
         .map_err(Into::into)
 }
@@ -262,7 +269,7 @@ pub(crate) fn check_with_progress(
     scope: AnalysisProgressScope,
     sink: Option<&dyn AnalysisProgressSink>,
 ) -> Result<CheckOutput, String> {
-    check_with_progress_core(input, config, scope, sink).map_err(Into::into)
+    check_with_progress_core(input, config, scope, sink, false).map_err(Into::into)
 }
 
 /// Typed core of [`check_with_progress`]: the same run, with failures kept
@@ -273,8 +280,9 @@ pub(crate) fn check_with_progress_core(
     config: &RiprConfig,
     scope: AnalysisProgressScope,
     sink: Option<&dyn AnalysisProgressSink>,
+    defer_terminal_to_cli: bool,
 ) -> Result<CheckOutput, CoreError> {
-    Ok(check_with_progress_and_origins(input, config, scope, sink)?.0)
+    Ok(check_with_progress_and_origins(input, config, scope, sink, defer_terminal_to_cli)?.0)
 }
 
 fn check_with_progress_and_origins(
@@ -282,6 +290,7 @@ fn check_with_progress_and_origins(
     config: &RiprConfig,
     scope: AnalysisProgressScope,
     sink: Option<&dyn AnalysisProgressSink>,
+    defer_terminal_to_cli: bool,
 ) -> Result<
     (
         CheckOutput,
@@ -298,6 +307,7 @@ fn check_with_progress_and_origins(
         sink,
         &Default::default(),
         crate::analysis::DisclosureProbes::Run,
+        defer_terminal_to_cli,
     )
 }
 
@@ -313,6 +323,7 @@ fn check_with_progress_and_origins_with_open_rust_paths(
     // `UntrackedOnEmptyScope` and pays no probe worker; every other consumer
     // renders the check output's disclosure fields and keeps `Run`.
     disclosure_probes: crate::analysis::DisclosureProbes,
+    defer_terminal_to_cli: bool,
 ) -> Result<
     (
         CheckOutput,
@@ -322,7 +333,11 @@ fn check_with_progress_and_origins_with_open_rust_paths(
     ),
     CoreError,
 > {
-    let mut progress = ProgressRun::new(sink, scope);
+    let mut progress = if defer_terminal_to_cli {
+        ProgressRun::new_deferring_terminal_to_cli(sink, scope)
+    } else {
+        ProgressRun::new(sink, scope)
+    };
     // #9922: a user-fixable input failure (unresolvable base, unusable root
     // or config, missing `--diff` file) is reported by the real error the
     // caller prints; the CLI progress sink must not also project `failed`.
@@ -463,21 +478,11 @@ fn check_with_progress_and_origins_run(
         );
     }
 
-    progress.emit(AnalysisProgressStage::Analyzing);
-    let mut analysis = match scope {
-        AnalysisProgressScope::Diff => run_analysis_with_oracle_policy_and_rust_config(
-            &options,
-            config.oracles(),
-            &languages,
-            &config.languages().rust,
-            config.languages(),
-            crate::analysis::DiffIntake {
-                perl_cache_dir: config.perl().cache_dir(),
-                scope: &input.scope,
-            },
-        )?,
-        AnalysisProgressScope::Worktree => {
-            run_worktree_analysis_with_oracle_policy_and_rust_config(
+    progress.emit(AnalysisProgressStage::PreparingWorkspace);
+    let prep_units = progress.workspace_prep_unit_emitter();
+    let analysis_result =
+        crate::analysis::workspace_prep_progress::with_listener(prep_units, || match scope {
+            AnalysisProgressScope::Diff => run_analysis_with_oracle_policy_and_rust_config(
                 &options,
                 config.oracles(),
                 &languages,
@@ -487,17 +492,32 @@ fn check_with_progress_and_origins_run(
                     perl_cache_dir: config.perl().cache_dir(),
                     scope: &input.scope,
                 },
-                disclosure_probes,
-            )?
-        }
-        AnalysisProgressScope::Repo => run_repo_analysis_with_oracle_policy_and_rust_config(
-            &options,
-            config.oracles(),
-            &languages,
-            &config.languages().rust,
-            config.languages(),
-        )?,
-    };
+            ),
+            AnalysisProgressScope::Worktree => {
+                run_worktree_analysis_with_oracle_policy_and_rust_config(
+                    &options,
+                    config.oracles(),
+                    &languages,
+                    &config.languages().rust,
+                    config.languages(),
+                    crate::analysis::DiffIntake {
+                        perl_cache_dir: config.perl().cache_dir(),
+                        scope: &input.scope,
+                    },
+                    disclosure_probes,
+                )
+            }
+            AnalysisProgressScope::Repo => run_repo_analysis_with_oracle_policy_and_rust_config(
+                &options,
+                config.oracles(),
+                &languages,
+                &config.languages().rust,
+                config.languages(),
+            )
+            .map_err(CoreError::from),
+        });
+    let mut analysis = analysis_result?;
+    progress.emit(AnalysisProgressStage::Analyzing);
     // #5988: the published identity block must distinguish runs whose loaded
     // `ripr.toml` differs — a config edit that flips findings used to leave
     // every identity field equal. Bind the canonical finding-affecting
@@ -620,7 +640,11 @@ fn check_with_progress_and_origins_run(
             eprintln!("{line}");
         }
     }
-    progress.complete();
+    if progress.defers_terminal_to_cli() {
+        // The CLI finishes wall-clock timing after post-analysis rendering.
+    } else {
+        progress.complete();
+    }
     Ok((output, origins, consumed_sources, language_view))
 }
 

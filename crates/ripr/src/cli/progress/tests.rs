@@ -1146,6 +1146,10 @@ fn projection_tokens_cover_the_closed_producer_vocabulary() {
         stage_token(AnalysisProgressStage::LoadingInput),
         "loading_input"
     );
+    assert_eq!(
+        stage_token(AnalysisProgressStage::PreparingWorkspace),
+        "preparing_workspace"
+    );
     assert_eq!(stage_token(AnalysisProgressStage::Analyzing), "analyzing");
     assert_eq!(
         stage_token(AnalysisProgressStage::BuildingOutput),

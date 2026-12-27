@@ -118,9 +118,9 @@ pub(crate) fn collect_context_with_config_worktree_and_progress(
         super::finding_navigation_with_worktree(&input, None, mode_explicit, false).list_command();
     let committed_history = input.diff_file.is_none() && input.git_candidate.is_none();
     let output = if worktree {
-        check_with_progress_core(input, config, AnalysisProgressScope::Worktree, sink)?
+        check_with_progress_core(input, config, AnalysisProgressScope::Worktree, sink, false)?
     } else {
-        check_with_progress_core(input, config, AnalysisProgressScope::Diff, sink)?
+        check_with_progress_core(input, config, AnalysisProgressScope::Diff, sink, false)?
     };
     match super::selector::select_finding_with_seam_reverse(
         &output.findings,

@@ -165,6 +165,9 @@ pub(crate) fn progress_silenced_with(
 /// on a non-terminal stderr without `RIPR_PROGRESS`. Stdout, exit codes and
 /// error text are unaffected.
 pub(crate) fn progress_silenced(quiet_flag: bool, machine_format: bool) -> bool {
+    if crate::stderr_diagnostics() {
+        return quiet_flag || quiet_env_value(std::env::var(QUIET_ENV).ok().as_deref());
+    }
     progress_silenced_with(
         quiet_flag,
         std::env::var(QUIET_ENV).ok().as_deref(),
@@ -441,8 +444,13 @@ impl Write for CaptureAwareStderr {
 
 impl CliProgressSink {
     pub(crate) fn for_stderr(tty: bool, policy: ProgressPolicy) -> Self {
-        let policy =
+        let mut policy =
             policy_with_progress_env(policy, tty, std::env::var(PROGRESS_ENV).ok().as_deref());
+        // `-v` / `RIPR_VERBOSE`: piped stderr still needs live workspace prep
+        // lines on cold large indexes without waiting for `non_tty_hold` (#21570).
+        if crate::stderr_diagnostics() {
+            policy.non_tty_hold = Duration::ZERO;
+        }
         let writer = capture_aware_stderr_writer();
         #[cfg(not(test))]
         let sink = Self::with_writer(writer, tty, policy);
@@ -881,8 +889,26 @@ impl AnalysisProgressSink for CliProgressSink {
     }
 
     fn unit_emitter(&self) -> Option<Arc<dyn Fn(u64, u64) + Send + Sync>> {
-        let inner = Arc::clone(&self.inner);
-        Some(Arc::new(move |completed, total| {
+        Some(Self::unit_emitter_for_stage(
+            Arc::clone(&self.inner),
+            AnalysisProgressStage::Analyzing,
+        ))
+    }
+
+    fn workspace_prep_unit_emitter(&self) -> Option<Arc<dyn Fn(u64, u64) + Send + Sync>> {
+        Some(Self::unit_emitter_for_stage(
+            Arc::clone(&self.inner),
+            AnalysisProgressStage::PreparingWorkspace,
+        ))
+    }
+}
+
+impl CliProgressSink {
+    fn unit_emitter_for_stage(
+        inner: Arc<SinkInner>,
+        stage: AnalysisProgressStage,
+    ) -> Arc<dyn Fn(u64, u64) + Send + Sync> {
+        Arc::new(move |completed, total| {
             let (scope, elapsed_ms) = {
                 let projection = CliProgressSink::lock_state(&inner);
                 let scope = projection
@@ -896,7 +922,7 @@ impl AnalysisProgressSink for CliProgressSink {
             CliProgressSink::emit_event_inner(
                 &inner,
                 AnalysisProgressEvent {
-                    stage: AnalysisProgressStage::Analyzing,
+                    stage,
                     scope,
                     completed_units: Some(completed),
                     total_units: Some(total),
@@ -906,7 +932,49 @@ impl AnalysisProgressSink for CliProgressSink {
             if !CliProgressSink::lock_state(&inner).terminal {
                 CliProgressSink::start_heartbeat_thread_inner(&inner);
             }
-        }))
+        })
+    }
+
+    /// Close a deferred terminal and print end-to-end `-v` timing (#21570).
+    pub(crate) fn finish_deferred_wall_clock(
+        &self,
+        wall_started: std::time::Instant,
+        scope: AnalysisProgressScope,
+    ) {
+        if !crate::stderr_diagnostics() {
+            return;
+        }
+        let projection = Self::lock_state(&self.inner);
+        if projection.terminal {
+            return;
+        }
+        let run_ms = u64::try_from(
+            (projection.now)()
+                .duration_since(projection.started)
+                .as_millis(),
+        )
+        .unwrap_or(u64::MAX);
+        let wall_ms = u64::try_from(wall_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        drop(projection);
+        if wall_ms > run_ms {
+            let gap_ms = wall_ms.saturating_sub(run_ms);
+            let _ = writeln!(
+                io::stderr(),
+                "ripr: timing [{}] finalizing took {gap_ms} ms",
+                scope.as_str()
+            );
+        }
+        let total = wall_ms.max(run_ms);
+        let _ = writeln!(
+            io::stderr(),
+            "ripr: timing [{}] completed after {total} ms total",
+            scope.as_str()
+        );
+        self.emit_event(AnalysisProgressEvent::boundary(
+            AnalysisProgressStage::Completed,
+            scope,
+            run_ms,
+        ));
     }
 }
 

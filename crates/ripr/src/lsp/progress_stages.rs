@@ -37,6 +37,7 @@ use crate::app::{AnalysisProgressEvent, AnalysisProgressSink, AnalysisProgressSt
 pub(super) fn stage_report_message(stage: AnalysisProgressStage) -> Option<&'static str> {
     match stage {
         AnalysisProgressStage::LoadingInput => Some("loading input"),
+        AnalysisProgressStage::PreparingWorkspace => Some("preparing workspace"),
         AnalysisProgressStage::Analyzing => Some("analyzing workspace"),
         AnalysisProgressStage::BuildingOutput => Some("building output"),
         AnalysisProgressStage::Completed
