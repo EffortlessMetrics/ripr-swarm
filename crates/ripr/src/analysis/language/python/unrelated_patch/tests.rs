@@ -115,6 +115,101 @@ fn patched(target: &str) -> String {
     ))
 }
 
+/// The owner never reads `src.subject.greet`, but what the test does with the
+/// answer may.
+#[test]
+fn an_answer_a_patch_can_agree_with_stays_limited() -> Result<(), String> {
+    let test = |value: &str, body: &str| {
+        format!(
+            "from unittest.mock import patch\n\n\ndef test_tax(self, monkeypatch):\n    monkeypatch.setattr(subject, \"greet\", {value})\n{body}"
+        )
+    };
+    let call = "tax_for(10, \"x\")";
+    for (value, body) in [
+        // The patch hands the test what the owner answers.
+        (call, "    assert 1 == 1\n"),
+        ("lambda: tax_for(10, \"x\")", "    assert 1 == 1\n"),
+        ("lambda n=tax_for(10, \"x\"): n", "    assert 1 == 1\n"),
+        ("fake", "    assert {} == subject.greet()\n"),
+        ("fake", "    assert {} == subject.show()\n"),
+        ("fake", "    assert {} == expected\n"),
+        ("fake", "    assert same({}, 30)\n"),
+        ("fake", "    self.check({}, 30)\n"),
+        ("fake", "    self.assertEqual({}, subject.greet())\n"),
+        ("fake", "    got = {}\n    assert got == subject.show()\n"),
+        (
+            "fake",
+            "    got = other = {}\n    assert other == subject.show()\n",
+        ),
+        (
+            "fake",
+            "    subject.kept = {}\n    assert subject.kept == 30\n",
+        ),
+        (
+            "fake",
+            "    got = {}\n    got = subject.show()\n    assert got == 30\n",
+        ),
+        (
+            "fake",
+            "    with patch(\"src.subject.other\") as seen:\n        assert {} == seen\n",
+        ),
+        (
+            "fake",
+            "    got = {}\n    with patch(\"src.subject.other\") as got:\n        assert got == 30\n",
+        ),
+        // The check may not run, or may be swallowed.
+        ("fake", "    if subject.ready():\n        assert {} == 30\n"),
+        (
+            "fake",
+            "    got = {}\n    if subject.ready():\n        assert got == 30\n",
+        ),
+        (
+            "fake",
+            "    if subject.ready():\n        return\n    assert {} == 30\n",
+        ),
+        (
+            "fake",
+            "    if subject.ready():\n        pytest.skip(\"no\")\n    assert {} == 30\n",
+        ),
+        (
+            "fake",
+            "    while subject.ready():\n        assert {} == 30\n",
+        ),
+        (
+            "fake",
+            "    try:\n        assert {} == 30\n    except AssertionError:\n        pass\n",
+        ),
+        (
+            "fake",
+            "    with subject.quiet():\n        assert {} == 30\n",
+        ),
+        ("fake", "    assert subject.ready() or {} == 30\n"),
+        ("fake", "    assert {} == 30 if subject.ready() else True\n"),
+    ] {
+        let source = test(value, &body.replace("{}", call));
+        assert!(!exempt(&source)?, "{source}");
+    }
+    for body in [
+        "    assert {} == 30, subject.greet()\n",
+        "    got = {}\n    assert got == 30 and got > 1\n",
+        "    self.assertEqual({}, 30)\n",
+        "    assert str({}).strip() == \"30\"\n",
+        "    assert {} == pytest.approx(30, abs=1)\n",
+        "    with pytest.raises(ValueError):\n        {}\n",
+        "    with patch(\"src.subject.other\") as seen:\n        assert {} == 30\n    seen.assert_not_called()\n",
+        // What the test does with other names is its own business.
+        "    assert subject.greet() == \"yo\"\n    assert {} == 30\n",
+        "    if subject.ready():\n        subject.show()\n    assert {} == 30\n",
+    ] {
+        let source = test("fake", &body.replace("{}", call));
+        assert!(exempt(&source)?, "{source}");
+    }
+    // A builtin the check itself uses, patched.
+    let source = "def test_tax(monkeypatch):\n    monkeypatch.setattr(\"builtins.len\", fake)\n    assert len(tax_for(10, \"x\")) == 2\n";
+    assert!(!exempt(source)?);
+    Ok(())
+}
+
 /// Python evaluates each of these while the test runs.
 #[test]
 fn a_patch_in_an_unusual_position_stays_limited() -> Result<(), String> {

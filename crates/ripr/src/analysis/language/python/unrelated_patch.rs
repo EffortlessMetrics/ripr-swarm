@@ -8,12 +8,15 @@
 //! is a single-line literal dotted target, the owner runs only code of its own
 //! file on literals ([`own_file`]), and no target names anything that code
 //! reads, the substitution cannot stand in for the owner. `demo.greet` is such
-//! a target for a `demo.apnumber` that never calls `greet` (#21999).
+//! a target for a `demo.apnumber` that never calls `greet` (#21999). The test
+//! may still read that name, so it must read the owner's answer beside
+//! literals only ([`answer`]).
 //! An owner that calls into another file keeps the limit, because that code
 //! may reach the patched name. So does every ambiguous shape (a non-literal
 //! or concatenated target, `patch.dict`, `patch.multiple`, a
 //! setitem/delattr, a patch decorator, an unread owner).
 
+mod answer;
 mod own_file;
 
 use super::related_tests::{is_python_identifier_char, owner_module_paths};
@@ -100,7 +103,9 @@ pub(super) fn unrelated_literal_patch(
     if refused || targets.is_empty() {
         return false;
     }
-    if !own_file::called_with_literals(owner, test, &module.body) {
+    if !own_file::called_with_literals(owner, test, &module.body)
+        || !answer::read_alone(owner, &module.body, &targets)
+    {
         return false;
     }
     let Some(run) = own_file::names_run(owner, owner_source, old_source, test) else {

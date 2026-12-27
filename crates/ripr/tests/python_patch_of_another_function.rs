@@ -280,6 +280,31 @@ fn an_integer_a_float_cannot_hold_is_not_on_the_end() -> Result<(), String> {
     Ok(())
 }
 
+/// #22047 review: the changed function never reads the patched name, but the
+/// test's own check does, so both versions pass.
+#[test]
+fn a_check_that_reads_the_patched_name_is_not_credited() -> Result<(), String> {
+    let module = MODULE.replace(
+        "def suffix",
+        "NAME = \"hi\"\n\n\ndef show():\n    return NAME\n\n\ndef suffix",
+    );
+    for body in [
+        "    with patch(\"demo.greet\", return_value=demo.words(10)):\n        assert demo.words(10) == demo.greet()\n",
+        "    with patch(\"demo.greet\", side_effect=lambda: demo.words(10)):\n        assert demo.words(10) == demo.greet()\n",
+        "    monkeypatch.setattr(demo, \"NAME\", demo.words(10))\n    assert demo.words(10) == demo.NAME\n",
+        "    got = demo.words(10)\n    monkeypatch.setattr(demo, \"NAME\", got)\n    assert got == demo.show()\n",
+        "    with patch(\"demo.greet\", return_value=\"x\"):\n        if demo.greet() == \"hi\":\n            assert demo.words(10) == \"1\"\n",
+        "    with patch(\"demo.NAME\", ANY) as seen:\n        assert demo.words(10) == seen\n",
+    ] {
+        let test =
+            format!("from unittest.mock import ANY\n\n\ndef test_words(monkeypatch):\n{body}");
+        for edit in [PLAIN, RANGE] {
+            assert_reads(&module, edit, &[&test], "static_unknown", "mocked_module")?;
+        }
+    }
+    Ok(())
+}
+
 /// The patched handler type catches what the edit makes the function raise,
 /// so both versions pass.
 #[test]

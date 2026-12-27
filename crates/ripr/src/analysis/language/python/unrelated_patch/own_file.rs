@@ -37,7 +37,7 @@ const REBINDING_BUILTINS: &[&str] = &[
 
 /// Builtins that run no code of their own beyond their arguments' operators.
 /// An exception class is recognized by its name.
-const BUILTINS: &[&str] = &[
+pub(super) const BUILTINS: &[&str] = &[
     "abs",
     "all",
     "any",
@@ -76,7 +76,7 @@ const BUILTINS: &[&str] = &[
 /// Methods of strings, numbers and the built-in containers that run no code
 /// but that of their arguments. `format`, `format_map` and `encode` are left
 /// out: a format field can walk attributes and a codec can be registered.
-const VALUE_METHODS: &[&str] = &[
+pub(super) const VALUE_METHODS: &[&str] = &[
     "add",
     "append",
     "capitalize",
@@ -155,9 +155,14 @@ pub(super) fn every_expr(body: &[Stmt], visit: &mut impl FnMut(&Expr)) {
             _ => return,
         };
         for expr in left_out {
-            walk_expr(expr, &mut |expr| with_defaults(expr, visit));
+            every_part(expr, visit);
         }
     });
+}
+
+/// Visit `expr` and every expression in it, lambda defaults included.
+pub(super) fn every_part(expr: &Expr, visit: &mut impl FnMut(&Expr)) {
+    walk_expr(expr, &mut |expr| with_defaults(expr, visit));
 }
 
 fn with_defaults(expr: &Expr, visit: &mut dyn FnMut(&Expr)) {
