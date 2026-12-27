@@ -37,7 +37,6 @@ const MAX_ENTRIES: usize = 200_000;
 /// Whether a test file other than `read_files` loads the owner's module, or
 /// code that names the owner: through a helper, a component, or a mount of its
 /// own. Its assertions may see an edit the files in `read_files` do not.
-///
 /// An import that does not resolve is followed to every module whose path ends
 /// with it. In a project with auto-imports, a name counts as an import of each
 /// module that exports it, and a component's tag as an import of its file.

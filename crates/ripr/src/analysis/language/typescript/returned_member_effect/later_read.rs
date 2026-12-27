@@ -1,27 +1,21 @@
 //! A write to an owner-local Vue ref that no test reads afterwards (#21299).
 //!
-//! `useSidebar()` returns `{ sidebar, toggle }`, and `toggle` writes a ref
-//! that only `sidebar` shows. A test that calls `toggle` and never reads
-//! `sidebar`, beside one that reads `sidebar` and never calls `toggle`, passes
-//! with the write deleted. Naming the member is not enough: the read has to
-//! follow the write.
+//! A test that calls `toggle` and never reads the `sidebar` it writes passes
+//! with the write deleted. The read has to follow the write.
 //!
 //! The owner side proves where the write can be seen: the ref is made in the
 //! owner from a literal, every use of it is a `.value` in a closure or a
-//! `computed`, and nothing in the closure that writes it reads it later. The
-//! test side reads the order in which a test uses the result's members. A
-//! watcher, an alias, a use inside a callback or a loop, and any shape not
-//! named here answer nothing, and the earlier reading stands.
+//! `computed`, and the closure that writes it does not read it later. The test
+//! side reads the order in which a test uses the result's members. Any other
+//! shape answers nothing, and the earlier reading stands.
 
-use super::*;
+use super::{super::admission::REGISTRATION_MODIFIERS, *};
 
 const REF_MAKERS: &[&str] = &["ref", "shallowRef", "computed"];
 
-/// Where a changed ref write can be seen, when the owner proves it.
-///
-/// `old_file` gives the file before the edit and the line a removed text stood
-/// on. A replaced or deleted line is read there too, where it still runs:
-/// another line of the same edit may have been its reader.
+/// Where a changed ref write can be seen, when the owner proves it. A replaced
+/// or deleted line is also read in `old_file`, the file before the edit with
+/// the line's place there: another edited line may have been its reader.
 pub(crate) fn later_read_scope<'s, F>(
     owner: OwnerPlace<'_>,
     change: ChangedText<'_>,
@@ -142,9 +136,8 @@ impl<'a> Visit<'a> for DeclaredNames {
 }
 
 /// Finds a write that is a statement of its own in a block. The line alone
-/// cannot show it: `count.value = on` may go on with `? a() : b()` on the next
-/// line, be the value of an arrow function, or be all of an `if` without
-/// braces, whose deletion moves the next statement under the `if`.
+/// cannot show it: it may go on with `? a() : b()`, be an arrow function's
+/// value, or be all of an `if` without braces.
 struct WholeWrite<'t> {
     line: Span,
     target: &'t str,
@@ -1100,9 +1093,8 @@ impl<'a> Visit<'a> for OrderReader<'_, '_> {
 }
 
 /// Whether a test file names the owner outside its imports and the tests that
-/// start on `test_lines`. A helper, a hook or a test ripr did not list
-/// (`test.skipIf(..)`) could run the write, or read the ref, where no listed
-/// test body shows it.
+/// start on `test_lines`. A helper, a hook or a test ripr did not list could
+/// run the write, or read the ref, where no listed test body shows it.
 pub(crate) fn names_owner_outside_tests(
     file: &Path,
     source: &str,
@@ -1141,7 +1133,12 @@ struct OutsideUse<'o> {
 fn callee_root<'e>(callee: &'e Expression<'_>) -> Option<&'e str> {
     match callee {
         Expression::Identifier(name) => Some(name.name.as_str()),
-        Expression::StaticMemberExpression(member) => callee_root(&member.object),
+        // `test.describe` holds tests, and ripr does not list `test.skipIf`.
+        Expression::StaticMemberExpression(member) => {
+            let name = member.property.name.as_str();
+            let test = matches!(name, "each" | "for") || REGISTRATION_MODIFIERS.contains(&name);
+            test.then(|| callee_root(&member.object))?
+        }
         Expression::CallExpression(call) => callee_root(&call.callee),
         _ => None,
     }

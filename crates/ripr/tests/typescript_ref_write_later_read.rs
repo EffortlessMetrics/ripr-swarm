@@ -252,6 +252,8 @@ exposed | a loose matcher |  | const { bump } = useCount(log); bump() | test('la
 exposed | a polled matcher |  | const { bump } = useCount(log); bump() | test('later', async () => { const { bump, count } = useCount([]); bump(); await vi.waitFor(() => expect(count.value).toBe(2)); })
 exposed | a throw |  | const { bump } = useCount(log); bump() | test('later', () => { const { bump, count } = useCount([]); bump(); if (count.value !== 2) throw new Error('not two'); })
 exposed | a test ripr does not list |  | const { bump } = useCount(log); bump() | test.skipIf(process.platform === 'win32')('later', () => { const { bump, count } = useCount([]); bump(); expect(count.value).toBe(2); })
+exposed | one in a `test.describe` |  | const { bump } = useCount(log); bump() | test.describe('d', () => { test('one', () => { expect(1).toBe(1); }); test.skipIf(process.env.CI)('later', () => { const { bump, count } = useCount([]); bump(); expect(count.value).toBe(2); }); })
+exposed | one beside a listed test |  | const { bump } = useCount(log); bump() | test('one', () => { expect(1).toBe(1); }); test.skipIf(process.env.CI)('later', () => { const { bump, count } = useCount([]); bump(); expect(count.value).toBe(2); })
 exposed | an import that only runs its module |  | const { bump } = useCount(log); bump() | import '../src/extra'
 exposed | a helper loaded while the test runs |  | const { bump } = useCount(log); bump() | test('later', async () => { const { run } = await import('./help'); expect(run()).toBe(2); })
 "#;

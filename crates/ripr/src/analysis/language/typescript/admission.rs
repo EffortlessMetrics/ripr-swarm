@@ -1647,7 +1647,7 @@ const DESCRIBE_ROOTS: &[&str] = &[
 /// Registration modifiers that keep a member chain a registration
 /// (`it.only`, `describe.skip`). `extend`, hook members (`test.beforeEach`)
 /// and anything unknown are not.
-const REGISTRATION_MODIFIERS: &[&str] = &[
+pub(super) const REGISTRATION_MODIFIERS: &[&str] = &[
     "concurrent",
     "failing",
     "fails",
