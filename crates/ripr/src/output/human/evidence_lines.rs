@@ -99,12 +99,38 @@ const STRONG_ASSERTION_ENTRY: &str = "No strong assertion was detected";
 const ERROR_VARIANT_DISCRIMINATOR_ENTRY: &str = "No exact error variant discriminator was detected";
 const ERROR_VARIANT_ASSERTION_ENTRY: &str = "No assertion of the exact error variant was detected";
 
+/// Other fixed classifier and adapter phrases that name the internal noun
+/// "discriminator" (#11619). JSON `missing` and `--format human-full` keep
+/// them byte-for-byte; the default digest and Hidden list say what a test
+/// would assert instead. A display mapping only: it decides nothing.
+const PLAIN_MISSING_PHRASES: &[(&str, &str)] = &[
+    (STRONG_DISCRIMINATOR_ENTRY, STRONG_ASSERTION_ENTRY),
+    (
+        ERROR_VARIANT_DISCRIMINATOR_ENTRY,
+        ERROR_VARIANT_ASSERTION_ENTRY,
+    ),
+    (
+        "an exact-value assertion for the changed discriminator",
+        "an exact-value assertion for the changed value",
+    ),
+    (
+        "already observes the changed discriminator",
+        "already checks the changed value",
+    ),
+    (
+        "generated cases include the changed discriminator",
+        "generated cases include the changed value",
+    ),
+];
+
 pub(crate) fn plain_default_missing(text: &str) -> String {
-    text.replace(STRONG_DISCRIMINATOR_ENTRY, STRONG_ASSERTION_ENTRY)
-        .replace(
-            ERROR_VARIANT_DISCRIMINATOR_ENTRY,
-            ERROR_VARIANT_ASSERTION_ENTRY,
-        )
+    let mut plain = text.to_string();
+    for (internal, replacement) in PLAIN_MISSING_PHRASES {
+        if plain.contains(internal) {
+            plain = plain.replace(internal, replacement);
+        }
+    }
+    plain
 }
 
 /// The next-step phrases `exact_oracle_gap_next_step` uses when a related test
@@ -113,6 +139,12 @@ const EXACT_ASSERTION_PRESENT_PHRASES: [&str; 2] = [
     "already has an exact assertion",
     "already asserts an exact value",
 ];
+
+/// The phrase of the `asserted_error_next_step` step (#15274): a related test
+/// asserts exactly the changed error, so "No assertion of the exact error
+/// variant was detected" would contradict it. The older steps above ask for
+/// another input's exact error, which that line does not contradict.
+const CHANGED_ERROR_ASSERTED_PHRASE: &str = "which this line returns, but ripr could not confirm";
 
 /// The banned snake_case state tokens (#10697). A classifier may lead a
 /// `missing` entry with one as a label (`propagation_unknown: changed value
@@ -154,11 +186,17 @@ pub(crate) fn plain_default_missing_for(finding: &crate::domain::Finding, text: 
                 .iter()
                 .any(|phrase| step.contains(phrase))
         });
-    if exact_assertion_present && text.contains(STRONG_DISCRIMINATOR_ENTRY) {
-        return text.replace(
-            STRONG_DISCRIMINATOR_ENTRY,
-            "No assertion was tied to the changed value",
-        );
+    let changed_error_asserted = finding
+        .recommended_next_step
+        .as_deref()
+        .is_some_and(|step| step.contains(CHANGED_ERROR_ASSERTED_PHRASE));
+    for (contradicted, entry) in [
+        (exact_assertion_present, STRONG_DISCRIMINATOR_ENTRY),
+        (changed_error_asserted, ERROR_VARIANT_DISCRIMINATOR_ENTRY),
+    ] {
+        if contradicted && text.contains(entry) {
+            return text.replace(entry, "No assertion was tied to the changed value");
+        }
     }
     plain_default_missing(text)
 }

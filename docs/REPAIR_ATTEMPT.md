@@ -18,6 +18,8 @@ The repair packet is written to `target/ripr/workflow/agent-packet.json`. By def
 
 `--seam-id <id> --phase after` remains a compatibility route. It succeeds only when exactly one awaiting attempt has that seam. Zero or multiple matches fail closed; RIPR does not guess which attempt is newest or intended.
 
+The after phase's `--test-result` option accepts a caller-run `cargo test` result for Rust test files only. A Python or TypeScript attempt that passes it is refused up front; finish those attempts without the flag. Once a compliant finish records the result, the finish summary, `ripr status` and `ripr agent status` report it as `Test run: reported by the caller, not run by ripr: N test(s) ran in <file> (P passed, F failed)` and name a reported failure; without one they say `Test run: none recorded`. The static movement is unaffected: a reported failure still reads `improved` when the static grip improved.
+
 To hand the seam to an external coding agent without the full packet,
 `ripr agent card --root . --seam-id <seam-id> --json` projects the compact
 default repair card (`RepairCardV1`, RIPR-SPEC-0194, #4667); the complete
@@ -26,8 +28,6 @@ canonical packet stays behind the card's explicit detail route and
 [Output Schema](OUTPUT_SCHEMA.md) § "Repair card" for the card fields.
 
 ## Governed Python sequence
-
-The after phase's `--test-result` option accepts a caller-run `cargo test` result for Rust test files only. A Python or TypeScript attempt that passes it is refused up front; finish those attempts without the flag. Once a compliant finish records the result, the finish summary, `ripr status` and `ripr agent status` report it as `Test run: reported by the caller, not run by ripr: N test(s) ran in <file> (P passed, F failed)` and name a reported failure; without one they say `Test run: none recorded`. The static movement is unaffected: a reported failure still reads `improved` when the static grip improved.
 
 Start with an accepted repair-trust selection manifest and its selected row ID
 ([RIPR-SPEC-0176](specs/RIPR-SPEC-0176-python-repair-trust-attempts.md)).
@@ -154,7 +154,7 @@ The manifest schema is `schemas/ripr/repair-attempt.schema.json` (`schema_versio
   default-store and legacy manifests so ordinary before → after bytes stay
   compatible).
 
-The before commitment is derived from the prepared manifest. Terminal updates may add after-phase evidence (`after`, `last_after_refusal`, `terminal_artifacts`), but they cannot silently rewrite the retained before identity or artifacts. `terminal_artifacts` is omitted from the before commitment, same as `after` and `last_after_refusal`.
+The before commitment is derived from the prepared manifest and is written before `attempt.json` (#20775): the inventory skips a directory without a manifest, so a process terminated between the two writes leaves a reservation every reader ignores rather than a manifest without its commitment. Terminal updates may add after-phase evidence (`after`, `last_after_refusal`, `terminal_artifacts`), but they cannot silently rewrite the retained before identity or artifacts. `terminal_artifacts` is omitted from the before commitment, same as `after` and `last_after_refusal`.
 
 When an after phase refuses after it selected the attempt (for example `agent verify` finds the pair incomparable or without movement, or the receipt is refused), the manifest gains an optional `last_after_refusal` object (`reason`, `repository_head`, `recorded_unix_ms`). The `reason` is the final error followed by the cause and recovery the after phase printed (the changed analysis inputs, or the rewritten history and its reset), bounded to 4096 bytes. It is an observation, not a state: it never changes `state` or `after`, the before commitment excludes it, and the next after phase that reaches the durable finish removes it. `ripr agent status` reports it instead of repeating the refused command unannotated. Manifests without a refusal omit the field.
 

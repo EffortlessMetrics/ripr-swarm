@@ -8,7 +8,7 @@
 //!
 //! This pass walks the module tree of the packages that could compile a
 //! changed file, from every Cargo target root, following `mod`, `#[path]` and
-//! literal `include!` edges, and records two facts on the source-role
+//! literal `include!` edges, and records these facts on the source-role
 //! context:
 //!
 //! - **orphans**: the owning package's walk is complete and does not reach
@@ -17,6 +17,9 @@
 //!   outside its own directory reaches the file from that root, or the
 //!   owning package's production root reaches it through `#[path]` from
 //!   outside `src/` (#15264). It seeds.
+//! - **benchmark modules**: a `src/` file that only the package's own
+//!   evidence roots compile, beside a `[[bench]]` root declared there
+//!   (#21212). It is benchmark code and seeds no probes.
 //! - **unresolved routes**: no resolved edge reaches the file, but a `mod`
 //!   the owning package's walk meets has an unresolved `#[path]` that spells
 //!   it (`#[cfg_attr(unix, path = "unix.rs")] mod sys;`), directly or through
@@ -61,7 +64,9 @@ use super::source_role::SourceRoleContext;
 use crate::analysis::seam_cache::{
     MODULE_TREE_SCAN_CACHE_MAX_ENTRIES, RepoModuleTreeScanCache, module_tree_scan_key,
 };
-use crate::analysis::syntax::{RustModuleTreeEdge, RustModuleTreeScan, rust_module_tree_scan};
+use crate::analysis::syntax::{
+    RustModuleTreeEdge, RustModuleTreeScan, rust_module_tree_edges, rust_module_tree_scan,
+};
 
 /// Files one package walk may visit before it stops and reports itself
 /// incomplete.
@@ -291,6 +296,9 @@ where
         let mut owner_walked = false;
         let mut reached = false;
         let mut owner_reaches_production = false;
+        // #21212: whether every owning walk that reached the file did so from
+        // evidence roots alone, with no unresolved edge on the way.
+        let mut owner_reach_is_evidence = true;
         for dir in &owners {
             let walk = match walks
                 .entry(dir.clone())
@@ -312,9 +320,13 @@ where
                 // root may still reach it as production.
                 Some(Origin::Evidence) => {
                     owner_proves_unreached = false;
+                    owner_reach_is_evidence &= walk.proves_unreached();
                     reached = true;
                 }
-                None => owner_proves_unreached &= walk.proves_unreached(),
+                None => {
+                    owner_reach_is_evidence &= walk.proves_unreached();
+                    owner_proves_unreached &= walk.proves_unreached();
+                }
             }
         }
         if owner_reaches_production {
@@ -329,17 +341,19 @@ where
         }
         // Only a package walk can prove a file unreached.
         owner_proves_unreached &= owner_walked;
+        let compiled_as_evidence_only = reached && owner_reach_is_evidence;
 
         // A package whose production root sits outside its own directory
         // can reach a file no layout or owning manifest attributes to it:
         // below the root's directory, or anywhere through `#[path]` and
         // `include!`. Such packages are rare, so each one is asked.
-        let listing = listing.get_or_insert_with(|| list_workspace(workspace_root));
+        let listing = listing.get_or_insert_with(|| list_workspace_at_head(workspace_root));
         let (declarers, declarers_listed) = external_declarers
             .get_or_insert_with(|| external_root_declarers(workspace_root, listing.as_ref()))
             .clone();
         let mut declarers_prove_unreached = declarers_listed;
         let mut declaring_packages = BTreeSet::new();
+        let mut reached_as_external_production = false;
         for package_dir in &declarers {
             let Ok(walk) = walks
                 .entry(package_dir.clone())
@@ -361,6 +375,7 @@ where
                 }
                 Some(Origin::Production) => {
                     declarers_prove_unreached = false;
+                    reached_as_external_production = true;
                     reached = true;
                 }
                 // Reached only from a test, bench or example root: compiled,
@@ -393,6 +408,21 @@ where
                 .is_some_and(|reach| reach.proves_unreached(workspace_root, &targets))
         {
             context.module_graph_orphans.insert(relative);
+        } else if compiled_as_evidence_only
+            && !reached_as_external_production
+            && is_module_beside_a_declared_bench(workspace_root, context, &relative)
+            && !resolved_escaping
+                .get_or_insert_with(|| {
+                    listing.as_ref().and_then(|listing| {
+                        EscapingReach::scan_resolved(workspace_root, listing, workspace_only)
+                    })
+                })
+                .as_mut()
+                .is_none_or(|reach| reach.walk.find(workspace_root, &targets).is_some())
+        {
+            // A module of a benchmark is benchmark code, like the
+            // `[[bench]]` root that declares it (#21212).
+            context.declared_bench_targets.insert(relative);
         } else if !reached {
             // No resolved edge reaches the file. The owners' walks are
             // exhausted, so every unresolved `#[path]` they could meet is
@@ -433,6 +463,39 @@ where
     }
     scan_store(workspace_root).flush();
     external_packages
+}
+
+/// Whether `relative` is a `src/` file at or below the directory of a
+/// `[[bench]]` root its own package declares there (`[[bench]] path =
+/// "src/bench.rs"`), in a package with no other evidence root that could be
+/// what compiles it: no build script and no `[[test]]` in that directory.
+/// The layout rule reads such a file as production; `benches/` files never
+/// need the question.
+fn is_module_beside_a_declared_bench(
+    workspace_root: &Path,
+    context: &SourceRoleContext,
+    relative: &Path,
+) -> bool {
+    let owner = |file: &Path| owning_package_dir(workspace_root, &workspace_root.join(file));
+    let Some(package) = owner(relative) else {
+        return false;
+    };
+    let same_package = |file: &&PathBuf| owner(file).as_ref() == Some(&package);
+    super::source_role::classify_with(relative, context).seeds_production_findings()
+        && !context.build_scripts.iter().any(|file| same_package(&file))
+        && context
+            .declared_bench_targets
+            .iter()
+            .filter(same_package)
+            .filter_map(|bench| bench.parent())
+            .any(|directory| {
+                relative.starts_with(directory)
+                    && !context
+                        .declared_test_targets
+                        .iter()
+                        .filter(same_package)
+                        .any(|test| test.starts_with(directory))
+            })
 }
 
 /// Whether the escaping scan skips `dir`: VCS metadata, and Cargo's build
@@ -490,9 +553,19 @@ pub(crate) fn target_manifest_directories(workspace_root: &Path) -> Option<Vec<P
     let lexical_root = lexical(&normalize(workspace_root));
     if !listing.symlink_targets.is_empty() {
         let canonical_root = std::fs::canonicalize(workspace_root).ok()?;
-        let inert = listing.symlink_targets.iter().all(|target| {
-            symlink_is_inert_for_rust_targets(target, &listing, &lexical_root, &canonical_root)
-        });
+        let inert = listing
+            .symlink_paths
+            .iter()
+            .zip(&listing.symlink_targets)
+            .all(|(link, target)| {
+                symlink_is_inert_for_rust_targets(
+                    link,
+                    target,
+                    &listing,
+                    &lexical_root,
+                    &canonical_root,
+                )
+            });
         if !inert {
             return None;
         }
@@ -593,13 +666,17 @@ fn symlink_identity_spelling(path: &Path) -> String {
     spelled
 }
 
-/// Whether a symlink with canonical `target` can neither hide a manifest nor
-/// alias a Rust source from the complete including-targets listing.
+/// Whether the symlink `link` with canonical `target` can neither hide a
+/// manifest nor alias a Rust source from the complete including-targets
+/// listing.
 ///
-/// Only a link to a directory can be inert: a file link's own name decides
-/// what Cargo reads through it (`sub/Cargo.toml -> ../tmpl/sub.toml` is a
-/// package manifest, `src/extra.rs -> ../notes/extra.txt` a Rust source),
-/// and neither name is listed (#17720 review).
+/// A file link's own name decides what Cargo reads through it
+/// (`sub/Cargo.toml -> ../tmpl/sub.toml` is a package manifest,
+/// `src/extra.rs -> ../notes/extra.txt` a Rust source), and neither name is
+/// listed (#17720 review). So a file link is inert only when neither its own
+/// name nor its target's is a manifest's or a Rust source's: the path through
+/// `url/LICENSE-MIT -> ../LICENSE-MIT` names what a plain file there would,
+/// which the listing never holds either (#20685).
 ///
 /// The walk never follows symlinks, so a listed path has no symlink below
 /// the root and its canonical spelling is the canonical root joined with its
@@ -608,9 +685,10 @@ fn symlink_identity_spelling(path: &Path) -> String {
 /// manifest or Rust file lies at or below it, every path through the link
 /// names a file that is neither, so the link adds no manifest owner and no
 /// spelling of a Rust file. ripgrep's `HomebrewFormula -> pkg/brew` is such a
-/// link. A file target, a target outside the root, or one holding a manifest
-/// or Rust file keeps the inventory open.
+/// link. A target outside the root, or a directory holding a manifest or Rust
+/// file, keeps the inventory open.
 fn symlink_is_inert_for_rust_targets(
+    link: &Path,
     target: &Path,
     listing: &WorkspaceListing,
     lexical_root: &Path,
@@ -622,9 +700,15 @@ fn symlink_is_inert_for_rust_targets(
     if relative
         .components()
         .any(|component| component.as_os_str() == ".git")
-        || !std::fs::metadata(target).is_ok_and(|metadata| metadata.is_dir())
     {
         return false;
+    }
+    match std::fs::metadata(target) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(metadata) if metadata.is_file() => {
+            return !names_manifest_or_rust_source(link) && !names_manifest_or_rust_source(target);
+        }
+        _ => return false,
     }
     let reaches = |listed: &PathBuf| {
         listed
@@ -632,6 +716,17 @@ fn symlink_is_inert_for_rust_targets(
             .is_ok_and(|listed| canonical_root.join(listed).starts_with(target))
     };
     !listing.manifest_dirs.iter().any(reaches) && !listing.rust_files.iter().any(reaches)
+}
+
+/// Whether `path` is named like a package manifest or a Rust source. ASCII
+/// case is ignored, because a case-insensitive file system opens
+/// `cargo.toml` as `Cargo.toml`.
+pub(crate) fn names_manifest_or_rust_source(path: &Path) -> bool {
+    path.file_name()
+        .is_none_or(|name| name.eq_ignore_ascii_case("Cargo.toml"))
+        || path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("rs"))
 }
 
 /// Manifest directories in the requested Cargo workspaces when the bounded
@@ -693,6 +788,48 @@ fn list_workspace(workspace_root: &Path) -> Option<WorkspaceListing> {
     list_workspace_including_targets(workspace_root, false)
 }
 
+/// [`list_workspace`] for the orphan verdict, which reads every listed file
+/// through the committed-source view: under a committed-source overlay, a
+/// Rust file or manifest that exists at `HEAD` but was deleted from the
+/// working tree is listed from `HEAD` instead of leaving the listing
+/// incomplete (#20777). An uncommitted delete in an unrelated package then no
+/// longer decides whether a file is compiled. A path inside a directory the
+/// walk skips stays out, as it would on disk.
+fn list_workspace_at_head(workspace_root: &Path) -> Option<WorkspaceListing> {
+    let missing = crate::analysis::committed_source::committed_workspace_paths_missing_on_disk(
+        workspace_root,
+    );
+    if missing.is_empty() {
+        return list_workspace(workspace_root);
+    }
+    let root = lexical(&normalize(workspace_root));
+    let mut listing = list_workspace_walk(false, vec![root.clone()])?;
+    for relative in missing {
+        let relative = Path::new(&relative);
+        let skipped = relative
+            .ancestors()
+            .skip(1)
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .any(|dir| escaping_scan_skips(&root.join(dir)));
+        if skipped {
+            continue;
+        }
+        let path = lexical(&normalize(&root.join(relative)));
+        if relative
+            .file_name()
+            .is_some_and(|name| name == "Cargo.toml")
+        {
+            let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+            if !listing.manifest_dirs.contains(&dir) {
+                listing.manifest_dirs.push(dir);
+            }
+        } else if !listing.rust_files.contains(&path) {
+            listing.rust_files.push(path);
+        }
+    }
+    Some(listing)
+}
+
 fn list_workspace_including_targets(
     workspace_root: &Path,
     include_targets: bool,
@@ -707,13 +844,22 @@ fn list_workspace_including_targets(
 fn list_workspace_from(
     workspace_root: &Path,
     include_targets: bool,
-    mut pending: Vec<PathBuf>,
+    pending: Vec<PathBuf>,
 ) -> Option<WorkspaceListing> {
     if !crate::analysis::committed_source::committed_workspace_paths_missing_on_disk(workspace_root)
         .is_empty()
     {
         return None;
     }
+    list_workspace_walk(include_targets, pending)
+}
+
+/// The working-tree walk behind [`list_workspace_from`], without its
+/// committed-source guard.
+fn list_workspace_walk(
+    include_targets: bool,
+    mut pending: Vec<PathBuf>,
+) -> Option<WorkspaceListing> {
     let mut listing = WorkspaceListing {
         rust_files: Vec::new(),
         manifest_dirs: Vec::new(),
@@ -857,7 +1003,11 @@ impl EscapingReach {
         for file in &listing.rust_files {
             let source = match read_source(workspace_root, file) {
                 SourceRead::Text(source) => source,
-                SourceRead::Absent => continue,
+                // rustc refuses a source file that is not UTF-8, so the file
+                // compiles nothing and declares no edge, wherever it is
+                // loaded from (#20777). An unrelated package's stray file no
+                // longer decides whether another package's file is compiled.
+                SourceRead::Absent | SourceRead::NotUtf8 => continue,
                 SourceRead::Unreadable => return None,
             };
             // Without a macro call, a `path` or an `include`, a file can
@@ -2762,6 +2912,20 @@ struct ScanStoreState {
     dirty: bool,
 }
 
+/// `text`'s module-tree edges, from the stored scans of `workspace_root` when
+/// they hold it (#11613). [`keep_module_tree_scans`] writes the new ones.
+pub(crate) fn stored_module_tree_edges(
+    workspace_root: &Path,
+    text: &str,
+) -> Vec<RustModuleTreeEdge> {
+    rust_module_tree_edges(text, |text| scan_store(workspace_root).scan(text))
+}
+
+/// Writes the scans made since the last write, for the next run.
+pub(crate) fn keep_module_tree_scans(workspace_root: &Path) {
+    scan_store(workspace_root).flush();
+}
+
 fn scan_store(workspace_root: &Path) -> Arc<ScanStore> {
     static STORES: OnceLock<Mutex<HashMap<PathBuf, Arc<ScanStore>>>> = OnceLock::new();
     let cache = RepoModuleTreeScanCache::at(workspace_root);
@@ -2840,6 +3004,8 @@ impl ScanStore {
 enum SourceRead {
     Text(String),
     Absent,
+    /// Read, but not UTF-8 (after any byte-order mark).
+    NotUtf8,
     Unreadable,
 }
 
@@ -2867,7 +3033,9 @@ fn read_module(workspace_root: &Path, file: &Path) -> ModuleRead {
     match read_source(workspace_root, file) {
         SourceRead::Text(source) => ModuleRead::Scanned(scan_store(workspace_root).scan(&source)),
         SourceRead::Absent => ModuleRead::Absent,
-        SourceRead::Unreadable => ModuleRead::Unreadable,
+        // A package walk keeps a non-UTF-8 module as doubt: it is still a
+        // file the walk could not read as its target compiles it.
+        SourceRead::NotUtf8 | SourceRead::Unreadable => ModuleRead::Unreadable,
     }
 }
 
@@ -2911,7 +3079,7 @@ fn read_source(workspace_root: &Path, file: &Path) -> SourceRead {
     }
     match String::from_utf8(bytes) {
         Ok(text) => SourceRead::Text(text),
-        Err(_) => SourceRead::Unreadable,
+        Err(_) => SourceRead::NotUtf8,
     }
 }
 

@@ -72,8 +72,10 @@ the finding is an unknown that names the limit.
 | --- | --- |
 | lexical fallback, unparsed file, stale source | `if` branch or other conditional path |
 | unplaced module, `include!`d file | closure that may not run or may exit early |
-| unidentified test (also the fallback when no gate explains a refusal), `async fn` test | opaque macro or macro operand that may leave the test |
+| unidentified test (also the fallback when no gate explains a refusal), `async fn` test | macro operand that may leave the test |
+| a macro ripr does not expand, when neither the call nor a definition in the same file spells an exit (#20465) | such a macro when one does: `return`, `break`, `continue`, `yield`, `?`, `exit`, `abort` or a panicking macro; a call whose operands hold the assertion, which it may discard; or another crate's macro named like a standard assertion (`similar_asserts::assert_eq!`), which may compare nothing |
 | any other test attribute: a feature `cfg`, `#[rstest]` | `#[ignore]`, `#[should_panic]`, or a `cfg`/`cfg_attr` the shared evaluator (`attribute_test_build_availability`) reads as disabled in every test build |
+| an assertion in a loop, branch or other conditional path of a same-file check helper the test calls; the refusal names the helper and the construct (#20463) | the same path in the test body itself |
 | the same assertion spelled twice on one line | test nested in a function body; gated enclosing module or gated `mod` declaration |
 | a binding that only may rebind the macro: foreign glob, unresolved `#[macro_use]`, macro argument, unparsed file, `no_implicit_prelude`, no site found | a `macro_rules!`/`macro` definition or `use` of the name in reach |
 
@@ -158,7 +160,10 @@ evaluate the literal, so a test gated only by it is withheld rather than kept.
 Likewise `#[cfg_attr(test, ignore)]` and `#[cfg_attr(test, should_panic)]`
 are not yet read as settling the outcome: the evaluator treats the introduced
 attribute as ordinary, so the gap is withheld. Both cases err toward an
-honest unknown, never toward a false gap.
+honest unknown, never toward a false gap. The atom `miri` is off: only the
+Miri interpreter sets it, so `#[cfg_attr(miri, ignore)]` ignores nothing under
+`cargo test` and its test keeps its credit, `#[cfg(not(miri))]` compiles the
+test in, and `#[cfg(miri)]` leaves it out (#17332).
 
 An earlier `return` is a gap-keeping shape, with one value-guard exception
 (trap-tally-reached-assert-control). The assertion is `assert_eq!(call, e)`
@@ -1253,6 +1258,14 @@ spacing. `Other::parse(..)` and `value.parse(..)` name a different function that
 the name, so a refusal on them never fronts for the owner in the disclosed
 "Not credited" note and never ranks ahead of the refusal that does call it. Method and
 associated-function owners keep the name-based reading.
+
+The same identity bounds the refusal scope. A refused assertion that calls only
+such a namesake is not the changed owner's refused context: it does not make the
+observe stage read `rust_assertion_context_unestablished`, it is not the
+"Not credited" note even when no assertion calls the owner, and it neither keeps
+nor withholds the gap through the analyzer-limit refusal scope. Its test row keeps
+its own refusal tag. A refused assertion that calls no `parse` at all keeps its
+reading.
 
 ### A TypeScript workspace walk cut short at its source cap or entry backstop (#11767)
 

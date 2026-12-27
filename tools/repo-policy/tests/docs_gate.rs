@@ -167,7 +167,8 @@ fn revision_docs_gate_reads_committed_role_bytes_under_autocrlf() -> TestResult 
     Ok(())
 }
 
-#[cfg(unix)]
+// APFS refuses a file name that is not valid UTF-8 (EILSEQ, os error 92).
+#[cfg(all(unix, not(target_vendor = "apple")))]
 #[test]
 fn unrelated_non_utf8_doc_name_keeps_the_scoped_role_verdict() -> TestResult {
     use std::os::unix::ffi::OsStrExt;

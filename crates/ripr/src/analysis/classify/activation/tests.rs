@@ -279,6 +279,36 @@ fn builder_pattern_matches_exactly_the_former_string_predicate() {
     assert_eq!(super::BuilderPattern::of("amount(100)"), None);
 }
 
+/// #20534: `builder` and `with_` count only as whole names, so a longer
+/// identifier that merely contains one is not read as a builder line.
+#[test]
+fn builder_pattern_matches_whole_names() {
+    for (line, expected) in [
+        (
+            "order_builder.total(5)",
+            Some(super::BuilderPattern::BuilderCall),
+        ),
+        (
+            "let b = builders::order().build();",
+            Some(super::BuilderPattern::BuilderCall),
+        ),
+        (
+            "Config::default().with_retries(3)",
+            Some(super::BuilderPattern::WithSetter),
+        ),
+        ("rebuilder.run(1)", None),
+        ("x.forthwith_send(1)", None),
+        ("report.starts_with_prefix(2)", None),
+        // Still read as a setter: one line cannot say whose method it is.
+        (
+            "ledger.amount(100)",
+            Some(super::BuilderPattern::NamedSetter),
+        ),
+    ] {
+        assert_eq!(super::BuilderPattern::of(line), expected, "{line}");
+    }
+}
+
 #[test]
 fn a_constant_the_file_imports_is_not_read_from_a_same_named_declaration() {
     let source = "mod a { pub const KB: u64 = 1000; }\nmod b {\n    use external::KB;\n}\n";
@@ -6814,6 +6844,58 @@ fn rebound_answers_are_reused_per_requested_name_set() {
 }
 
 #[test]
+fn a_repeat_check_reads_only_the_edited_file_for_rebound_macros() -> Result<(), String> {
+    // #11613: a check after a one-line edit parsed every file that may bind
+    // an assertion macro, once per name set asked. Each check has its own
+    // index, so only the stored scans can spare the unchanged files.
+    use crate::analysis::syntax::take_binding_free_index_count;
+    let root = std::env::temp_dir().join(format!(
+        "ripr-rebound-reuse-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    let check = |files: &[&str]| {
+        let mut index = crate::analysis::rust_index::RustIndex::default();
+        index.drop_in_manifests = crate::analysis::facts::drop_in::DropInManifests::new(&root);
+        for (number, source) in files.iter().enumerate() {
+            let path = PathBuf::from(format!("src/file{number}.rs"));
+            index.insert_file_only(
+                path.clone(),
+                crate::analysis::facts::FileFacts {
+                    path,
+                    source: (*source).into(),
+                    ..Default::default()
+                },
+            );
+        }
+        let _ = take_binding_free_index_count();
+        let rebound = macro_names_rebound(&index, &["assert", "assert_eq"]);
+        (rebound, take_binding_free_index_count())
+    };
+    let wrapper = "macro_rules! check { ($e:expr) => { assert!($e) }; }\n#[test]\nfn t() { check!(1 == 1); }\n";
+    let other = "macro_rules! same { ($e:expr) => { assert_eq!($e, 1) }; }\n#[test]\nfn u() { same!(1); }\n";
+    let edited = "macro_rules! check { ($e:expr) => { assert!($e) }; }\n#[test]\nfn t() { check!(2 == 2); }\n";
+    let rebinds = "macro_rules! assert { ($e:expr) => {}; }\n";
+    let first = check(&[wrapper, other]);
+    let repeat = check(&[wrapper, other]);
+    let after_edit = check(&[edited, other]);
+    let after_rebind = check(&[wrapper, rebinds]);
+    let rebind_again = check(&[wrapper, rebinds]);
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(first, (false, 2));
+    assert_eq!(repeat, (false, 0));
+    assert_eq!(after_edit, (false, 1));
+    // The stored answers still tell a file that rebinds the name.
+    assert_eq!(after_rebind, (true, 1));
+    assert_eq!(rebind_again, (true, 0));
+    Ok(())
+}
+
+#[test]
 fn rebound_memo_keeps_binding_detection_behavior() {
     // #10977: the memoized answer reports the same binding a fresh
     // scan would: a `macro_rules!` rebinding the name is rebound,
@@ -6907,4 +6989,15 @@ fn operator_edit_rows_at_equality_needs_a_row_off_equality() {
         operator_edit_rows_at_equality(&strict, &owner, &[&test]),
         None
     );
+}
+
+#[test]
+fn a_tuple_field_index_is_not_a_visible_operand() {
+    // #20424
+    for projection in ["p.1", "self.0", "pair().1", "rows[0].1", "p.0.1", "(p).0"] {
+        assert!(visible_operand(projection, None).is_none(), "{projection}");
+    }
+    for literal in ["10", "1.0", "-1.5"] {
+        assert!(visible_operand(literal, None).is_some(), "{literal}");
+    }
 }

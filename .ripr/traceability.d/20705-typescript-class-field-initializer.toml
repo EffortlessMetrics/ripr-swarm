@@ -1,0 +1,16 @@
+# #20705: integration test runs the worktree-built ripr binary against isolated temporary TypeScript fixtures with edited class fields.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_class_field_initializer.rs::a_changed_field_value_makes_the_run_incomplete",
+  "crates/ripr/tests/typescript_class_field_initializer.rs::an_edit_that_changes_no_field_value_keeps_the_run_complete",
+  "crates/ripr/tests/typescript_class_field_initializer.rs::a_method_beside_a_field_keeps_its_finding_on_a_complete_run",
+  "crates/ripr/src/analysis/language/typescript/class_field_values/tests.rs::type_syntax_and_comments_are_no_part_of_a_value",
+  "crates/ripr/src/analysis/language/typescript/class_field_values/tests.rs::a_changed_value_is_a_different_text",
+  "crates/ripr/src/analysis/language/typescript/class_field_values/tests.rs::a_line_that_holds_more_than_the_field_has_no_lines",
+  "crates/ripr/src/analysis/language/typescript/tests.rs::owner_extraction_gap_discloses_class_field_initializer",
+  "crates/ripr/src/analysis/language/typescript/tests.rs::no_owner_extraction_gap_for_a_typed_field_or_a_method_beside_one",
+]
+fixtures = [
+  "fixtures/typescript_class_field_initializer_partial",
+]

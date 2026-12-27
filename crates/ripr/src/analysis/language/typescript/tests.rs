@@ -12829,6 +12829,63 @@ fn ts_input_class_dropped_trim_without_padded_input_downgrades() -> Result<(), S
     Ok(())
 }
 
+/// The literal mask writes one space per character, so a multi-byte
+/// character in a string moved every later offset: `日本` on the changed
+/// line stopped the TypeScript analysis or read the wrong operand. The same
+/// change must read the same with either text.
+#[test]
+fn ts_input_class_reads_past_non_ascii_text_on_the_changed_line() -> Result<(), String> {
+    let class = |owner_line: &str, old: &str, new: &str, call: &str| {
+        let owner_src = format!("{owner_line}\n{new}\n}}\n");
+        let test_src = format!(
+            "import {{ f }} from \"./owner\";\ntest(\"t\", () => {{ expect({call}).toBe(\"x\"); }});\n"
+        );
+        let owners = extract_owners(Path::new("owner.ts"), &owner_src);
+        let tests = extract_tests(Path::new("owner.test.ts"), &test_src);
+        classify_change_with_alias_state(
+            Path::new("owner.ts"),
+            2,
+            new,
+            Some(old),
+            &owners,
+            &tests,
+            None,
+            &ReExportIndex::empty(),
+            None,
+            None,
+        )
+        .map(|finding| finding.class)
+        .ok_or_else(|| format!("expected a finding for {new}"))
+    };
+    for label in ["ab", "日本", "é", "👩‍👧"] {
+        let nullish = class(
+            "export function f(delimiter?: string): string {",
+            &format!("  return join(\"{label}\", delimiter ?? \" \");"),
+            &format!("  return join(\"{label}\", delimiter || \" \");"),
+            "f(\"-\")",
+        )?;
+        assert!(
+            matches!(nullish, ExposureClass::WeaklyExposed),
+            "`??` to `||` after \"{label}\" got {nullish:?}"
+        );
+        let destructured = class(
+            "export function f(options: Options): string {",
+            &format!(
+                "  const {{ mode = \"{label}\", size = 1 }} = options; return show(mode, size);"
+            ),
+            &format!(
+                "  const {{ mode = \"{label}\", size = 2 }} = options; return show(mode, size);"
+            ),
+            "f({ mode: \"m\", size: 5 })",
+        )?;
+        assert!(
+            matches!(destructured, ExposureClass::WeaklyExposed),
+            "a default after \"{label}\" got {destructured:?}"
+        );
+    }
+    Ok(())
+}
+
 /// #15285 control: a padded input discriminates a dropped `.trim()`.
 #[test]
 fn ts_input_class_dropped_trim_with_padded_input_stays_exposed() -> Result<(), String> {
@@ -20938,6 +20995,45 @@ fn owner_extraction_gap_discloses_arrow_function_class_field() -> Result<(), Str
     )
 }
 
+/// #20705: a field value runs at construction. The line was dropped without a
+/// finding or a limitation, so the run read complete with nothing to check.
+#[test]
+fn owner_extraction_gap_discloses_class_field_initializer() -> Result<(), String> {
+    assert_owner_extraction_gap_disclosed(
+        "owner-gap-field-initializer",
+        "src/history.ts",
+        "export class History {\n  log: number[] = [];\n  readonly limit = this.log.length > 1 ? 10 : 20;\n}\n",
+        (3, "  readonly limit = this.log.length > 1 ? 10 : 20;"),
+        "class field initializer",
+    )?;
+    // A Svelte rune field, changed on a continuation line.
+    assert_owner_extraction_gap_disclosed(
+        "owner-gap-rune-field",
+        "src/history.svelte.ts",
+        "export class History {\n  log = $state([]);\n  readonly canUndo = $derived(\n    this.log.length > 1,\n  );\n}\n",
+        (4, "    this.log.length > 1,"),
+        "class field initializer",
+    )
+}
+
+/// The negative side of #20705: a field with no value has no runtime
+/// behavior, and a method beside a valued field keeps its own owner.
+#[test]
+fn no_owner_extraction_gap_for_a_typed_field_or_a_method_beside_one() -> Result<(), String> {
+    let source = "export class History {\n  limit = 20;\n  size?: number;\n  full(n: number): boolean {\n    return n >= this.limit;\n  }\n}\n";
+    for line in [3, 5] {
+        let gap = detect_owner_extraction_gap(
+            Path::new("src/history.ts"),
+            source,
+            &[line],
+            Path::new("."),
+            None,
+        );
+        assert_eq!(gap.map(|gap| gap.shape), None, "line {line}");
+    }
+    Ok(())
+}
+
 #[test]
 fn owner_extraction_gap_discloses_string_literal_method_key() -> Result<(), String> {
     assert_owner_extraction_gap_disclosed(
@@ -22740,14 +22836,17 @@ mod error_payload_tests;
 mod export_equals_tests;
 mod export_value_alias_tests;
 mod exported_class_entry_tests;
+mod factory_pass_through_tests;
 mod field_shadowed_method_tests;
 mod floating_promise_tests;
 mod folded_module_constant_tests;
+mod function_member_entry_tests;
 mod function_reference_callback_tests;
 mod function_replacement_tests;
 mod gap_reach_config_tests;
 mod getter_matcher_key_tests;
 mod guard_entry_tests;
+mod hook_import_tests;
 mod hook_require_tests;
 mod implementation_table_tests;
 mod import_equals_runner_tests;
@@ -22759,6 +22858,7 @@ mod instance_factory_tests;
 mod issue10925_alias_resolution_tests;
 mod issue10925_shadow_index_tests;
 mod issue10925_shadow_scan_tests;
+mod issue11613_mask_memo_tests;
 mod issue7507_shadow_tests;
 mod js_sibling_shadow_tests;
 mod jsx_barrel_render_tests;
@@ -22772,6 +22872,7 @@ mod loop_count_tests;
 mod loop_declared_tests;
 mod loop_scale_tests;
 mod match_object_tests;
+mod method_result_side_channel_tests;
 mod mocha_hook_owner_tests;
 mod mock_call_count_tests;
 mod mock_form_tests;
@@ -22794,6 +22895,7 @@ mod object_row_tests;
 mod oracle_disclosure_tests;
 mod out_dir_specifier_tests;
 mod overloaded_method_factory_tests;
+mod overwritten_field_tests;
 mod overwritten_method_tests;
 mod passed_closure_tests;
 mod plain_class_entry_tests;
@@ -22831,6 +22933,7 @@ mod tool_config_tests;
 mod typed_loose_equality_tests;
 mod unemitted_stage_unknown_tests;
 mod unexported_class_import_tests;
+mod unnamed_default_export_tests;
 mod unused_default_tests;
 mod value_hiding_tests;
 mod var_runner_binding_tests;
@@ -23926,4 +24029,35 @@ fn verify_route_follows_the_package_that_can_run_the_related_test() -> Result<()
         let _ = std::fs::remove_dir_all(&root);
     }
     Ok(())
+}
+
+/// #17514: the character in front of a name can be wider than one byte.
+#[test]
+fn names_are_read_after_a_wide_character() {
+    let space = '\u{3000}';
+    let text = format!("x{space}limit < n");
+    let at = text.find('<').unwrap_or_default();
+    assert_eq!(
+        super::probe_shape::comparison_operand_before(&text, at),
+        Some("limit".to_string())
+    );
+    assert!(super::module_value_reads::is_member_dot("→other."));
+    assert!(!super::module_value_reads::is_member_dot("→1."));
+    assert!(super::effect_target::own_spy_stays_in_assertions(
+        &format!("const spy = make();{space}expect(spy);"),
+        "spy"
+    ));
+    assert!(!super::module_entries::hands_this_out(&format!(
+        "const handler = this[type];{space}handler.call(this)"
+    )));
+}
+
+/// #17514: a source line is cut to its length limit between two characters.
+#[test]
+fn a_long_source_line_is_cut_between_characters() {
+    for pad in 0..4 {
+        let line = format!("{}{}", "a".repeat(pad), "日".repeat(80));
+        let cut = super::bun_bridge::source_line_at_offset(&line, 0);
+        assert!(cut.ends_with("日...") && cut.len() <= 163, "{cut}");
+    }
 }

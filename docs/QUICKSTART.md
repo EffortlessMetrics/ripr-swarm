@@ -22,6 +22,9 @@ archives for Linux and macOS on x86-64 and ARM64 and for Windows on x86-64.
 `.github/workflows/first-run-archive.yml` runs exactly these two snippets on
 hosted runners when explicitly dispatched and records the timings (#5311).
 
+Both snippets leave the downloaded archive and checksum file in the current
+directory; delete them afterwards, or run the snippet outside your checkout.
+
 Linux and macOS (Bash or zsh):
 
 <!-- prebuilt-snippet:unix -->
@@ -29,12 +32,12 @@ Linux and macOS (Bash or zsh):
 v=0.10.0; case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) t=x86_64-unknown-linux-gnu;; Linux-aarch64) t=aarch64-unknown-linux-gnu;;
   Darwin-x86_64) t=x86_64-apple-darwin;; Darwin-arm64) t=aarch64-apple-darwin;;
-  *) echo "no prebuilt archive for this platform; install with cargo install ripr or build from source" >&2; exit 1;; esac
+  *) echo "no prebuilt archive for this platform; install with cargo install ripr or build from source" >&2; t=unsupported;; esac
 f=ripr-server-v$v-$t.tar.gz
 b=https://github.com/EffortlessMetrics/ripr/releases/download/v$v
 curl -fsSLO "$b/$f" && curl -fsSLO "$b/$f.sha256" && \
   echo "$(cat $f.sha256)  $f" | { sha256sum -c - || shasum -a 256 -c -; } \
-  && mkdir ripr-bin && tar xzf $f -C ripr-bin \
+  && mkdir -p ripr-bin && tar xzf $f -C ripr-bin \
   && export PATH="$PWD/ripr-bin:$PATH"   # ripr-bin/ripr is now first on PATH for this shell
 ```
 
@@ -119,9 +122,23 @@ Python (the PyPI name is `ripr-rs`; `pip install ripr` installs an unrelated
 project):
 
 ```bash
-uv tool install ripr-rs     # or: pipx install ripr-rs
-ripr --version
+uv tool install ripr-rs
+"$(uv tool dir --bin)/ripr" --version
 ```
+
+Or with pipx:
+
+```bash
+pipx install ripr-rs
+"$(pipx environment --value PIPX_BIN_DIR)/ripr" --version
+```
+
+Both put the executable into a directory of their own, which may not be on your
+PATH, so a bare `ripr` can be missing or can be another program. Either keep
+the full path above for every command below (including the follow-up commands
+`ripr check` prints, which start with a bare `ripr`), or run
+`uv tool update-shell` (for pipx, `pipx ensurepath`) once and open a new shell;
+it does not change the current one.
 
 JavaScript or TypeScript, as a project dev dependency:
 
@@ -370,6 +387,9 @@ On a clean checkout of the base branch, the diff against that base is empty.
 A plain human-format `ripr check` there analyzes the last commit instead
 (`--base HEAD~1`) when HEAD has a parent and that commit changes files, and
 prints `ripr: analyzed the last commit (--base HEAD~1)` on stderr.
+If that commit held nothing to check (docs, a version bump), the last line on
+stderr names the newest earlier commit that changed source and the
+`ripr check --base HEAD~N` command that checks it.
 Explicit `--base`, `--diff`, `--worktree` or `--scope` runs, output formats
 other than `human`, and `--output-dir` or `--write-artifact` runs keep the
 empty result. To analyze a saved patch,
@@ -522,6 +542,8 @@ source file at the root or under `src/`, `tests/` or `test/`; a symlink does not
 ```text
 Note: this diff contains 1 Python file. The Python adapter is preview and not enabled, so these files were not analyzed — this is not an all-clear. Enable it in ripr.toml [languages] to analyze them.
 
+ripr turns Python on by itself when the root has `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `noxfile.py`, or Python source at the root or under `src/`, `tests/` or `test/`. It found none of these.
+
 To enable, add to ripr.toml:
 
 [languages]
@@ -671,19 +693,28 @@ Review the generated files before committing them. `init` writes a `ripr.toml`
 beside the workflow. Its `[languages] enabled` list names the languages `init`
 detects: `python` or `typescript` for those projects, with `rust` first when the
 repository has Rust (for example `enabled = ["rust", "python"]`, or just
-`enabled = ["python"]` in a Python-only repository). Nothing detected keeps
+`enabled = ["python"]` in a Python-only repository). With no Rust, it also lists
+preview languages whose source files are present in layouts the project markers
+miss. Nothing detected keeps
 `["rust"]`. Once the file exists that list is
 authoritative: a preview language it does not name is no longer auto-enabled.
 Add a language you start using later. Marker-based detection applies
 whenever no `enabled` list is set, so a `ripr.toml` that only tunes other
-settings keeps the detected languages. On a PR, read the summary comment it posts on the
-conversation (one comment, updated on every push; same-repository PRs only), then the job summary
-and the linked artifacts for the evidence and suggested test.
-The summary comment and the changed-line annotations list Rust findings. For
-changed Python, TypeScript or JavaScript files, read the job summary: it
-counts their findings and names the first one, and the full list is
-`ripr/pr/check.json` in the `ripr-reports` artifact (with code scanning on,
-each also appears as a code-scanning comment on its line).
+settings keeps the detected languages.
+
+On a PR, start with the job summary. The diff check's findings are in
+`ripr/pr/check.json` in the `ripr-reports` artifact.
+For eligible findings, the workflow adds changed-line annotations and, by
+default, updates one summary comment on the conversation. Fork and
+Dependabot PRs skip the comment.
+
+A PR that changes only Python, TypeScript or JavaScript can get both
+[annotations and a summary comment](CI.md#pr-test-guidance-annotations).
+If the PR also changes Rust production code, the annotations and comment
+show Rust findings. Use the job summary and artifact for the other
+languages. With code scanning enabled, SARIF can also add comments on
+changed lines.
+
 The generated workflow is non-blocking by default; a policy gate is a separate,
 explicit adoption decision. It also uploads SARIF to the Security tab; that needs
 code scanning (free on public repositories, GitHub Code Security on private
@@ -717,8 +748,8 @@ edit-target file has uncommitted changes. When pilot recommends a repair, run th
 `ripr agent repair ... --phase before` command it prints. That printed command
 is the advanced spelling of the ordinary start `ripr repair <seam-id>`; both
 begin the same before/edit/after attempt, and the ordinary start additionally
-prints the repair card for the seam. The card is long; the command to run next
-is on the `Next, after the test edit:` line, printed just before the card.
+prints a short repair brief for the seam. The command to run next is on the
+`Next, after the test edit:` line, printed just before the brief.
 The printed command carries pilot's seam ID, which names a code
 location across the repository. A `probe:...` ID printed by `ripr check`
 names a finding in one diff; `ripr repair` resolves it to its seam but may then

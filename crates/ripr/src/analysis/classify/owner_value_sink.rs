@@ -31,7 +31,8 @@
 //! `Reaches` reading says the syntax carries the value, not that the test
 //! would fail.
 
-use super::super::rust_index::{OracleFact, RustIndex, TestSummary};
+use super::super::rust_index::{FunctionSummary, OracleFact, RustIndex, TestSummary};
+use super::call_identity::test_file_answer;
 use super::reveal::contains_as_whole_word;
 use crate::analysis::extract::{assertion_oracle_text, mask_comments_and_strings};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
@@ -89,6 +90,8 @@ const PAYLOAD_KEEPING_METHODS: &[&str] = &[
     "get",
     "pop",
     "next",
+    // #20329: polling a task hands back `Poll` around its output.
+    "poll",
 ];
 
 /// Methods whose result depends on their argument (`a.eq(&over(10))`).
@@ -555,7 +558,7 @@ pub(in crate::analysis) fn bool_field_assertion(
     };
     // A nested `fn owner` or a local named `owner` (`let opts = |n| ..;`)
     // makes `owner(..)` in the test another function.
-    if super::reveal::test_body_shadows_owner(test, owner) {
+    if super::arm_selection::test_shadows_owner(test, owner) {
         return false;
     }
     if read
@@ -581,6 +584,24 @@ pub(in crate::analysis) fn bool_field_assertion(
     reader.inner(read.expr(), 0) == Sink::Record
 }
 
+/// [`source_may_rebind_owner`] for the indexed file `test_file`.
+pub(in crate::analysis) fn use_may_rebind_owner(
+    test_file: &std::path::Path,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> bool {
+    let question = format!("use may rebind {}", owner.id.0);
+    test_file_answer(index, test_file, &question, |source| {
+        source_may_rebind_owner(
+            source,
+            &owner.name,
+            &owner.file,
+            owner.start_line,
+            test_file,
+        )
+    })
+}
+
 /// #14701: whether a `use` in `source` (the file `test_file`) may bind the
 /// bare name `owner` to a function other than the owner in `owner_file`.
 ///
@@ -595,7 +616,7 @@ pub(in crate::analysis) fn bool_field_assertion(
 /// `src/main.rs`); a rename to the name, an import from a deeper module, and
 /// a glob below the crate root (`use crate::rival::*`) may bind another
 /// function. Source that does not parse refuses.
-pub(in crate::analysis) fn use_may_rebind_owner(
+fn source_may_rebind_owner(
     source: &str,
     owner: &str,
     owner_file: &std::path::Path,
@@ -1408,6 +1429,11 @@ impl Reader<'_> {
         if name.starts_with(|first: char| first.is_ascii_uppercase()) {
             return self.container(parts);
         }
+        // #20329: `tokio::spawn(over(10))`, `join_all([over(10)])`,
+        // `stream::once(over(10))`: the result holds the owner's value.
+        if async_wrapper::call_wraps_output(&callee, &name) {
+            return self.container(parts);
+        }
         let qualifier = callee
             .qualifier()
             .and_then(|qualifier| qualifier.segment())
@@ -1526,6 +1552,16 @@ impl Reader<'_> {
                 Sink::Value
             }
             Sink::Record => Sink::Masked,
+            // #20329: `over(10).now_or_never()` is an `Option` around the
+            // owner's value.
+            Sink::Value
+                if async_wrapper::method_wraps_output(
+                    &name,
+                    call.arg_list().map_or(0, |list| list.args().count()),
+                ) =>
+            {
+                Sink::Payload
+            }
             // Any method of the owner's own value reads that value.
             Sink::Value => {
                 if self.kept_tuple_index.is_some()
@@ -2613,6 +2649,8 @@ fn parse_body(body: &str) -> Option<ra_ap_syntax::Parse<ra_ap_syntax::SourceFile
     parse_clean_source_file_memoized(body)
         .or_else(|| parse_clean_source_file_memoized(&format!("fn ripr_body() {{\n{body}\n}}")))
 }
+
+mod async_wrapper;
 
 #[cfg(test)]
 mod tests;
