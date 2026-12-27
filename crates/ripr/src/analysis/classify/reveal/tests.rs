@@ -2558,6 +2558,21 @@ fn a_payload_change_needs_the_whole_value_owner_pin() -> Result<(), String> {
             "assert!(matches!(parse(1), Err(ParseError::Syntax(_))));",
         ),
         (
+            "i.checked_sub(5).ok_or(ParseError::Syntax(i))",
+            "i.checked_sub(5).ok_or(ParseError::Syntax(i + 1))",
+            "assert!(matches!(parse(1), Err(ParseError::Syntax(_))));",
+        ),
+        (
+            "let v = i.checked_sub(5).ok_or(ParseError::Syntax { pos: i })?;",
+            "let v = i.checked_sub(5).ok_or(ParseError::Syntax { pos: i + 1 })?;",
+            "assert!(matches!(parse(1), Err(ParseError::Syntax { .. })));",
+        ),
+        (
+            "let v = i.checked_sub(5).ok_or(ParseError::Syntax { pos: i })?;",
+            "let v = i.checked_sub(5).ok_or(ParseError::Syntax { pos: i + 1 })?;",
+            "assert!(matches!(parse(1), Err(ParseError::Syntax { pos: _, })));",
+        ),
+        (
             "let v = i.checked_sub(5).ok_or_else(|| ParseError::Syntax(i))?;",
             "let v = i.checked_sub(5).ok_or_else(|| ParseError::Syntax(i + 1))?;",
             "assert!(matches!(parse(1), Err(ParseError::Syntax(_))));",

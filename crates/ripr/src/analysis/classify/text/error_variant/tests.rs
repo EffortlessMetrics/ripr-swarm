@@ -95,12 +95,21 @@ fn question_mark_error_variant_reads_ok_or_and_ok_or_else() {
         question_mark_error_variant("let n = v.first().ok_or(E::Wrap(1))?;").as_deref(),
         Some("E::Wrap")
     );
+    assert_eq!(
+        question_mark_error_variant("i.checked_sub(5).ok_or(ParseError::Syntax(i))").as_deref(),
+        Some("ParseError::Syntax")
+    );
+    assert_eq!(
+        question_mark_error_variant("slot.ok_or(ConfigError::MissingLine { line: idx })?")
+            .as_deref(),
+        Some("ConfigError::MissingLine")
+    );
 }
 
 #[test]
 fn question_mark_error_variant_refuses_every_other_shape() {
     for text in [
-        // No `?`: the error is a value, not a return.
+        // Bound without `?`: the conversion is stored, not a tail return.
         "let d = digit(c).ok_or(CodeError::NotDigit);",
         // `?` not on the ok_or call, or the statement continues.
         "let d = digit(c).ok_or(CodeError::NotDigit).map(f)?;",
@@ -271,6 +280,14 @@ fn standalone_error_variant_construction_reads_ok_or_arguments() {
     );
     assert_eq!(standalone_error_variant_construction("make_error()"), None);
     assert_eq!(standalone_error_variant_construction("digit(10)"), None);
+    assert_eq!(
+        standalone_error_variant_construction("ParseError::Syntax(i).foo()"),
+        None
+    );
+    assert_eq!(
+        standalone_error_variant_construction("ParseError::Syntax(i) + 1"),
+        None
+    );
 }
 
 /// #21893 / #7063: wildcard payload patterns do not observe payload changes.
@@ -281,6 +298,7 @@ fn assertion_ignores_error_variant_payload_reads_wildcard_shapes() {
         "assert!(matches!(parse(1), Err(ParseError::Syntax(_))));",
         "assert!(matches!(parse(1), Err(ParseError::Syntax(..))));",
         "assert!(matches!(parse(1), Err(ParseError::Syntax { .. })));",
+        "assert!(matches!(parse(1), Err(ParseError::Syntax { pos: _, })));",
         "let e = parse(1).unwrap_err(); assert!(matches!(e, ParseError::Syntax(_)));",
     ] {
         assert!(
@@ -292,10 +310,21 @@ fn assertion_ignores_error_variant_payload_reads_wildcard_shapes() {
         "assert_eq!(parse(1), Err(ParseError::Syntax(1)));",
         "assert!(matches!(parse(1), Err(ParseError::Syntax(1))));",
         "assert!(matches!(e, ParseError::Other));",
+        concat!(
+            "assert!(matches!(parse(1), Err(ParseError::Syntax(_)))",
+            " || matches!(parse(1), Err(ParseError::Syntax(1))));"
+        ),
     ] {
         assert!(
             !assertion_ignores_error_variant_payload(oracle, variant),
             "{oracle}"
         );
     }
+}
+
+#[test]
+fn payload_is_wildcard_only_accepts_trailing_comma_struct_fields() {
+    assert!(payload_is_wildcard_only("{ .. }"));
+    assert!(payload_is_wildcard_only("{ pos: _, }"));
+    assert!(!payload_is_wildcard_only("{ pos: 1, }"));
 }

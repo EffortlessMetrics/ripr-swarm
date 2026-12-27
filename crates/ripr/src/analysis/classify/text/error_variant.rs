@@ -96,7 +96,7 @@ pub(in crate::analysis) fn standalone_error_variant_construction(text: &str) -> 
         return None;
     }
     let payload = text[head.len()..].trim();
-    if !(payload.starts_with('(') || payload.starts_with('{')) {
+    if !balanced_variant_payload_spans_remainder(payload) {
         return None;
     }
     let values = enum_variant_values(&head);
@@ -121,7 +121,8 @@ pub(in crate::analysis) fn assertion_ignores_error_variant_payload(
         return false;
     };
     let masked = crate::analysis::extract::mask_comments_and_strings(assertion_text);
-    masked.match_indices(variant).any(|(start, _)| {
+    let mut found = false;
+    for (start, _) in masked.match_indices(variant) {
         let end = start + variant.len();
         let before_ok = !masked[..start]
             .chars()
@@ -132,11 +133,27 @@ pub(in crate::analysis) fn assertion_ignores_error_variant_payload(
             .next()
             .is_some_and(continues_identifier);
         if !before_ok || !after_ok {
+            continue;
+        }
+        found = true;
+        let payload = masked[end..].trim_start();
+        let ignores = payload_after_variant(payload)
+            .is_some_and(|payload| payload_is_wildcard_only(&payload));
+        if !ignores {
             return false;
         }
-        let payload = masked[end..].trim_start();
-        payload_after_variant(payload).is_some_and(|payload| payload_is_wildcard_only(&payload))
-    })
+    }
+    found
+}
+
+/// Whether `payload` is a single `(...)` or `{...}` group with nothing after it.
+fn balanced_variant_payload_spans_remainder(payload: &str) -> bool {
+    let payload = payload.trim();
+    if payload.is_empty() {
+        return true;
+    }
+    (payload.starts_with('(') || payload.starts_with('{'))
+        && delimited_contents_at(payload, 0).is_some_and(|inner| inner.len() + 2 == payload.len())
 }
 
 fn payload_after_variant(rest: &str) -> Option<String> {
@@ -178,7 +195,8 @@ fn payload_is_wildcard_only(payload: &str) -> bool {
             inner == ".."
                 || inner.split(',').all(|field| {
                     let field = field.trim();
-                    field == ".."
+                    field.is_empty()
+                        || field == ".."
                         || field
                             .split_once(':')
                             .is_some_and(|(_, value)| {
@@ -282,22 +300,23 @@ pub(in crate::analysis) fn variant_carries_payload(text: &str, variant_path: &st
     })
 }
 
-/// The error variant a statement-level `?` returns from an `Option`
-/// conversion (#6695): `<receiver>.ok_or(Type::Variant)?` or
-/// `<receiver>.ok_or_else(|| Type::Variant)?`, optionally bound
-/// (`let d = ..;`). On `None` that `?` returns `Err(Type::Variant)` from
-/// the enclosing function, so the variant is the changed error's identity.
+/// The error variant an `Option` conversion supplies (#6695, #21893):
+/// `<receiver>.ok_or(Type::Variant)?`, `<receiver>.ok_or_else(|| ..)?`, or
+/// a tail `<receiver>.ok_or(Type::Variant)` / `ok_or_else` without `?`.
+/// Optionally bound (`let d = ..;`). On `None` the conversion error is the
+/// changed identity.
 ///
 /// Fail-closed (`None`) unless every condition holds:
 /// - exactly one `.ok_or(`/`.ok_or_else(` call in the text, at delimiter
 ///   depth zero (not inside a call argument, closure body or block);
-/// - its `?` immediately follows the call's closing paren and ends the
-///   statement (only an optional `;` after it);
+/// - the call's closing paren ends the statement value (an optional `?`
+///   may follow, then only an optional `;` after the whole statement);
 /// - no `|` sits at depth zero before the call (a closure head would make
 ///   the `?` return from the closure, not the function);
 /// - the argument is a qualified variant path (`Type::Variant`, upper-case
-///   final segment), optionally with one balanced payload, and for
-///   `ok_or_else` it is the body of a parameterless `||` closure.
+///   final segment), optionally with one balanced `(...)` or `{...}`
+///   payload, and for `ok_or_else` it is the body of a parameterless `||`
+///   closure.
 ///
 /// Whether the line itself sits inside a closure or async block of the
 /// owner is a body-level question the caller decides (see
@@ -305,7 +324,7 @@ pub(in crate::analysis) fn variant_carries_payload(text: &str, variant_path: &st
 pub(in crate::analysis) fn question_mark_error_variant(text: &str) -> Option<String> {
     let text = text.trim();
     let statement = text.strip_suffix(';').unwrap_or(text).trim_end();
-    let body = statement.strip_suffix('?')?;
+    let body = statement.strip_suffix('?').unwrap_or(statement);
     let names = [".ok_or_else(", ".ok_or("];
     let (call_at, name) = names
         .iter()
@@ -334,10 +353,7 @@ pub(in crate::analysis) fn question_mark_error_variant(text: &str) -> Option<Str
         .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_' || *ch == ':')
         .collect();
     let payload = value[head.len()..].trim();
-    let payload_ok = payload.is_empty()
-        || (payload.starts_with('(')
-            && delimited_contents_at(payload, 0)
-                .is_some_and(|inner| inner.len() + 2 == payload.len()));
+    let payload_ok = balanced_variant_payload_spans_remainder(payload);
     let values = enum_variant_values(&head);
     (payload_ok && values.len() == 1 && values[0] == head).then_some(head)
 }
