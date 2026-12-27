@@ -6247,6 +6247,12 @@ keys); do not take the next number.
   comment before the parenthesis, an unbalanced argument); and a truncated
   scan or a skipped symlink. The advice asks for a test call that omits the
   argument.
+  #21843: a default on one side only (`ms: number` to `ms = 1000`, or back) is
+  the same edit, since a call that passes the argument never reads it. The
+  finding says whether the default is moved, added or removed. The parameter's
+  type and `?` may change with it. A call that omits the argument keeps the
+  verdict; the #14817 reading below stays limited to a moved default (#21892).
+  Honesty corpus case `typescript_vitest_unused_added_default`.
   Scope limit: the scan reads the TypeScript adapter's default handwritten
   workspace files and ignores configured handwritten overrides, so callers
   in pruned build directories, generated or minified files,

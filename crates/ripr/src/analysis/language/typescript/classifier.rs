@@ -16020,8 +16020,18 @@ fn ts_unrendered_jsx_arm(context: &TsPostLadderContext<'_>) -> Option<TsUnentere
 
 /// The finding line for a default no related call lets apply.
 fn ts_unused_default_missing(owner_name: &str, unused: &TsUnusedDefault) -> String {
+    use super::unused_default_guard::DefaultEdit;
+    let (verb, article, advice) = match unused.edit {
+        DefaultEdit::Moved => ("moves", "the", "Add a call that omits the argument."),
+        DefaultEdit::Added => ("adds", "a", "Add a call that omits the argument."),
+        DefaultEdit::Removed => (
+            "removes",
+            "the",
+            "If a caller may still omit the argument, add a call that does.",
+        ),
+    };
     format!(
-        "The change to `{owner_name}` only moves the default value of `{}`, and every related call passes that argument: {}. The default never applies under the tests, so no assertion can observe it. Add a call that omits the argument.",
+        "The change to `{owner_name}` only {verb} {article} default value of `{}`, and every related call passes that argument: {}. The default never applies under the tests, so no assertion can observe it. {advice}",
         unused.parameter, unused.observed
     )
 }
@@ -16029,11 +16039,12 @@ fn ts_unused_default_missing(owner_name: &str, unused: &TsUnusedDefault) -> Stri
 /// The default parameter no related call lets apply, and the calls seen.
 struct TsUnusedDefault {
     parameter: String,
+    edit: super::unused_default_guard::DefaultEdit,
     observed: String,
 }
 
-/// #15393: `Some` when the edit changes only one default parameter value of
-/// the owner, and every call that can reach the owner passes a value at that
+/// #15393: `Some` when the edit changes, adds (#21843) or removes only one
+/// default parameter value of the owner, and every call that can reach the owner passes a value at that
 /// position that cannot be `undefined`, so the default never applies. Calls
 /// are read from the direct related tests and from the owner's own module;
 /// any other workspace file that names the owner, a non-direct relation, a
@@ -16740,7 +16751,9 @@ fn ts_default_applied(context: &TsPostLadderContext<'_>) -> bool {
     // Binding the earlier parameters must not throw either: a destructured
     // earlier parameter or a throwing earlier default stops the call before
     // the changed default is read.
-    found.change.earlier_bindings_complete
+    // A default on one side only is not read here (#21892).
+    found.change.edit == super::unused_default_guard::DefaultEdit::Moved
+        && found.change.earlier_bindings_complete
         && found.calls.iter().all(|arguments| {
             arguments.len() <= found.change.index
                 && arguments.iter().all(|argument| {
@@ -16959,6 +16972,7 @@ fn ts_unused_default(context: &TsPostLadderContext<'_>) -> Option<TsUnusedDefaul
     observed.dedup();
     Some(TsUnusedDefault {
         parameter: change.name,
+        edit: change.edit,
         observed: format!(
             "observed `{}` calls: {}",
             owner.name,
