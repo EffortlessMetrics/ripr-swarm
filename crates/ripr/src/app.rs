@@ -290,6 +290,20 @@ pub(crate) fn env_or_default_git_timeout(
     Ok(git_timeout_from_env_value(env_value)?.unwrap_or(Some(default_cli_git_timeout())))
 }
 
+/// The deadline for the working-tree change probe of a command without a
+/// `--git-timeout` flag (`doctor`, `explain`; #20785): `RIPR_GIT_TIMEOUT`
+/// when set (`0` disables it), else the probe's one-minute default. The
+/// probe is a disclosure side channel, so an invalid value keeps the default
+/// here; `ripr check` is the command that refuses it.
+pub(crate) fn working_tree_probe_deadline(
+    env_value: Result<String, std::env::VarError>,
+) -> Option<std::time::Duration> {
+    match git_timeout_from_env_value(env_value) {
+        Ok(Some(deadline)) => deadline,
+        Ok(None) | Err(_) => Some(crate::analysis::WORKING_TREE_PROBE_DEADLINE),
+    }
+}
+
 /// Public analysis effort profile used by both CLI flags and library
 /// integrations.
 ///

@@ -36,9 +36,9 @@ Start here:
     assertion observes a `processData(...)` call at the changed predicate boundary `input.length ==
     0`; inputs on one side of the boundary do not discriminate the changed comparison
   Related test: tests/bridge.test.ts:6 processData trims and lowercases
-  Next step — TypeScript preview advisory: static limit `mocked_module`; Add a test that runs the
-    real implementation, with no mock replacing the changed module, and assert on its result; no
-    actionable repair packet is emitted
+  Next step — TypeScript preview advisory: static limit `mocked_module`; Assert the exact result
+    that the mocked data should give, or, if the mock replaces the changed code itself, add a test
+    that runs the real code; no actionable repair packet is emitted
   Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
     - reach yes: 1 related test(s) found for owner `processData`
     - infection unknown: TypeScript preview adapter does not yet model infection
@@ -54,4 +54,4 @@ More:
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
