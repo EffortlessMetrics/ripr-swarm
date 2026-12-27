@@ -43,7 +43,7 @@ use super::module_value::{Scope, Value, evaluate};
 use super::related_tests::{
     PythonRelatedCandidate, PythonRelationKind, cross_module_callers_exceed_cap,
     helper_caller_walk_incomplete, helper_owner_call_candidates,
-    import_source_module_matches_owner, owner_module_callees, unread_test_may_reach_owner,
+    import_source_module_matches_owner, owner_module_callees,
 };
 use super::{PythonOwner, PythonTest};
 use crate::domain::OwnerKind;
@@ -389,7 +389,7 @@ pub(super) fn owner_calls_all_read(
     run: RunOwnersAndTests<'_>,
 ) -> bool {
     paths_enumerated(owner, owner_source, related_candidates, run, true)
-        && !unread_test_may_reach_owner(owner, run.0, run.1, |file| {
+        && !super::related_tests::unread_test_may_reach_owner(owner, run.0, run.1, |file| {
             related_candidates
                 .iter()
                 .any(|candidate| candidate.test.file == file)

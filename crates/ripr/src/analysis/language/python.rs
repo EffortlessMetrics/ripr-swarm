@@ -3199,6 +3199,9 @@ mod parse_budget_limitation_tests;
 mod property_assertion_tests;
 
 #[cfg(test)]
+mod raising_calls_tests;
+
+#[cfg(test)]
 mod unreachable_assertion_tests;
 
 #[cfg(test)]
@@ -3446,8 +3449,6 @@ mod tests;
 mod import_adds_binding_tests;
 #[cfg(test)]
 mod loop_walk_tests;
-#[cfg(test)]
-mod raising_calls_tests;
 #[cfg(test)]
 mod range_activation_tests;
 #[cfg(test)]
