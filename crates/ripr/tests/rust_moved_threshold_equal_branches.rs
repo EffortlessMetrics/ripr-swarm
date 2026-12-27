@@ -69,7 +69,11 @@ fn class_of(
     moved: u32,
     assertion: &str,
 ) -> Result<ExposureClass, String> {
-    let (old, new) = (body(10, guard), body(moved, guard));
+    class_of_edit(&body(10, guard), &body(moved, guard), assertion)
+}
+
+/// The class of the changed comparison on line 2 when `old` becomes `new`.
+fn class_of_edit(old: &[String], new: &[String], assertion: &str) -> Result<ExposureClass, String> {
     let lib = format!(
         "{}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn boundary() {{\n        {assertion}\n    }}\n}}\n",
         new.join("\n")
@@ -78,7 +82,7 @@ fn class_of(
         "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,{len} +1,{len} @@\n",
         len = new.len()
     );
-    for (before, after) in old.iter().zip(&new) {
+    for (before, after) in old.iter().zip(new) {
         if before == after {
             patch.push_str(&format!(" {after}\n"));
         } else {
@@ -139,6 +143,63 @@ fn an_input_where_the_branches_differ_keeps_its_credit() -> Result<(), String> {
             class_of(body, guard, 12, assertion)?,
             ExposureClass::Exposed,
             "{assertion}"
+        );
+    }
+    Ok(())
+}
+
+/// `if n <comparison> { <taken> } else { <other> }`, as a guard or as a tail.
+fn cap(comparison: &str, taken: &str, other: &str, guard: bool) -> Vec<String> {
+    let mut lines = vec!["pub fn cap(n: u32) -> u32 {".to_string()];
+    if guard {
+        lines.push(format!("    if n {comparison} {{"));
+        lines.push(format!("        return {taken};"));
+        lines.push("    }".to_string());
+        lines.push(format!("    {other}"));
+    } else {
+        lines.push(format!(
+            "    if n {comparison} {{ {taken} }} else {{ {other} }}"
+        ));
+    }
+    lines.push("}".to_string());
+    lines
+}
+
+/// The threshold moved, but both versions return the same value for every
+/// input. The test at the new threshold used to keep the equality reading.
+#[test]
+fn a_move_no_input_tells_apart_credits_no_test() -> Result<(), String> {
+    for (old, new, taken, other, assertion) in [
+        (">= 10", ">= 11", "10", "n", "assert_eq!(cap(11), 10);"),
+        ("> 9", "> 10", "10", "n", "assert_eq!(cap(10), 10);"),
+        (">= 11", ">= 10", "10", "n", "assert_eq!(cap(10), 10);"),
+        ("< 10", "< 11", "n", "10", "assert_eq!(cap(11), 10);"),
+        (">= 10", ">= 12", "7", "7", "assert_eq!(cap(12), 7);"),
+        (">= 12", ">= 10", "7", "7", "assert_eq!(cap(10), 7);"),
+    ] {
+        for guard in [true, false] {
+            let class = class_of_edit(
+                &cap(old, taken, other, guard),
+                &cap(new, taken, other, guard),
+                assertion,
+            )?;
+            assert_eq!(
+                class,
+                ExposureClass::WeaklyExposed,
+                "`{old}` to `{new}`, guard {guard}: {assertion}"
+            );
+        }
+    }
+    // The branches differ at 10, the one input this move decides differently.
+    for guard in [true, false] {
+        assert_eq!(
+            class_of_edit(
+                &cap(">= 10", "9", "n", guard),
+                &cap(">= 11", "9", "n", guard),
+                "assert_eq!(cap(10), 10);",
+            )?,
+            ExposureClass::Exposed,
+            "guard {guard}"
         );
     }
     Ok(())

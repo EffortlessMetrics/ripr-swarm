@@ -128,6 +128,8 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// from the new line in the threshold alone. `None` keeps
     /// [`Self::probe`].
     pub moved_threshold_probe: Option<Probe>,
+    /// #20308: the threshold moved, and no input tells the versions apart.
+    pub moved_threshold_agrees: bool,
     /// #17347: the new-side lines the diff adds or removes in the probe's
     /// file. `None` when the diff is not at hand.
     pub owner_file_changed_lines: Option<Vec<usize>>,
@@ -219,6 +221,7 @@ impl<'a> ProbeContext<'a> {
             tier_flow: None,
             owner_sole_change: None,
             moved_threshold_probe: None,
+            moved_threshold_agrees: false,
             owner_file_changed_lines: None,
             owner_old_body: None,
             owner_suffix_unchanged: false,

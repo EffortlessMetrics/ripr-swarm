@@ -4542,6 +4542,16 @@ pub(super) fn moved_limit_inputs(
     Some(inputs.iter().map(i128::to_string).collect())
 }
 
+/// What a moved threshold's boundary is read from.
+pub(in crate::analysis) enum MovedThreshold {
+    /// The comparison at an input where the two versions differ.
+    ReadAt(Probe),
+    /// The branches the comparison picks between return the same value at
+    /// every input it now decides differently (`if n >= 11 { return 10; } n`
+    /// moved from 10), so no input tells the versions apart (#20308).
+    NoInputDiffers,
+}
+
 /// The probe to read a moved threshold's boundary from (#19067): the new
 /// comparison with its threshold replaced by an input the old and the new
 /// line treat differently, so the equality reading asks for a row that
@@ -4566,7 +4576,7 @@ pub(in crate::analysis) fn moved_threshold_boundary_probe(
     related_tests: &[&TestSummary],
     old_line: &str,
     new_line: &str,
-) -> Option<Probe> {
+) -> Option<MovedThreshold> {
     if !matches!(probe.family, ProbeFamily::Predicate) {
         return None;
     }
@@ -4589,7 +4599,11 @@ pub(in crate::analysis) fn moved_threshold_boundary_probe(
     let agreement =
         branch_agreement::BranchAgreement::read(owner, probe.location.line, &moved.left);
     let differs = |value: i128| !agreement.as_ref().is_some_and(|read| read.agrees_at(value));
-    let named = moved.separating_input_where(differs)?;
+    // An edit whose comparisons agree everywhere keeps the equality reading.
+    moved.separating_input()?;
+    let Some(named) = moved.separating_input_where(differs) else {
+        return Some(MovedThreshold::NoInputDiffers);
+    };
     let value = observed_separating_inputs(&moved, probe, owner, related_tests, false)
         .into_iter()
         .filter(|value| differs(*value))
@@ -4597,7 +4611,7 @@ pub(in crate::analysis) fn moved_threshold_boundary_probe(
         .unwrap_or(named);
     let mut stand_in = probe.clone();
     stand_in.expression = moved.comparison_at(value);
-    Some(stand_in)
+    Some(MovedThreshold::ReadAt(stand_in))
 }
 
 #[allow(
