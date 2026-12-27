@@ -1,0 +1,44 @@
+{
+  "case_id": "real-route-prefix-text-after-capture",
+  "subject_id": "authored-real-route-prefix",
+  "diff": "cases/real-route-prefix-text-after-capture.diff",
+  "anchor": {
+    "file": "src/lib.rs",
+    "line": 22
+  },
+  "edit_kind": "behavior_preserving_rewrite",
+  "behavior_family": "return_value",
+  "test_shape": "in_module_exact_option",
+  "hard_case": "Reduced from axum pull request 3926 (`prefix_matches`), one of the changes on 30 real pull requests (#21212) that no test in the project catches. The diff keeps the shape of the pull request.",
+  "truth": {
+    "state": "not_discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "cargo test",
+    "toolchain": "rustc 1.101.0 (4fe83d837 2026-12-22), x86_64-unknown-linux-gnu",
+    "mutants": [
+      {
+        "replacement": "`bytes.next_back() == Some(byte)` becomes `true`",
+        "mutated_line": "&& after.bytes().rev().all(|byte| true)",
+        "outcome": "tests_passed",
+        "failing_test": null,
+        "equivalence_review": "not equivalent: strip_route_prefix(\"/{id}.json\", \"/7.html\") is Some(\"\") instead of None; a scratch test of that call fails on the mutant"
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "gap",
+    "acceptable_verdicts": [
+      "gap",
+      "limited"
+    ]
+  },
+  "reasoning": "The one test with text after the capture uses a path that ends with the same text, so accepting any ending passes.",
+  "labeling_observation": {
+    "ripr_commit": "7746df14",
+    "full_checkout_verdict": "gap",
+    "full_checkout_classifications": [
+      "weakly_exposed"
+    ],
+    "excerpt_parity": "matched"
+  }
+}

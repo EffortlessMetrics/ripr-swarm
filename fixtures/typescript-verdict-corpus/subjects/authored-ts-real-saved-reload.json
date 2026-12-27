@@ -1,0 +1,33 @@
+{
+  "subject_id": "authored-ts-real-saved-reload",
+  "origin": "authored",
+  "version_label": "authored@40ccb2a9",
+  "license": "MIT OR Apache-2.0",
+  "shared_corpus": null,
+  "retained_files": [
+    {
+      "path": "package.json",
+      "sha256": "4d2a19d4ea9c1e12df2637874f15c4bfdb66ba72b9c9438a48e8029fc7d3430a"
+    },
+    {
+      "path": "ripr.toml",
+      "sha256": "27f3758ca9cce54d063a7f0daddc95f0940433563d4869a9e5a7c622ae961381"
+    },
+    {
+      "path": "src/index.ts",
+      "sha256": "1693b71244f1eb6e6b5bfcd7ac6ae97caf3314579825211f4e58413c693c2aef"
+    },
+    {
+      "path": "src/saved.ts",
+      "sha256": "d49cdf78d003183802ce1c57813c1ab5fbba04390ab51f2b6c314ac75ec8ba2f"
+    },
+    {
+      "path": "tests/saved.test.ts",
+      "sha256": "f8dbd3e002f0dceda89f35c31595618b68bcb9adddc18f9e137bb01ac950d6fc"
+    },
+    {
+      "path": "tsconfig.json",
+      "sha256": "f7d70f12da25f3c59623f8f7f117ccd689e08a839be40dee3937d2a783e75745"
+    }
+  ]
+}

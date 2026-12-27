@@ -1,0 +1,44 @@
+{
+  "case_id": "real-ordered-set-comparator-arguments",
+  "subject_id": "authored-real-ordered-set",
+  "diff": "cases/real-ordered-set-comparator-arguments.diff",
+  "anchor": {
+    "file": "src/set.rs",
+    "line": 69
+  },
+  "edit_kind": "behavior_preserving_rewrite",
+  "behavior_family": "call_deletion",
+  "test_shape": "sibling_type_tested_only",
+  "hard_case": "Reduced from indexmap pull request 456 (`IndexSet::select_nth_unstable*`), one of the changes on 30 real pull requests (#21212) that no test in the project catches. The diff keeps the shape of the pull request.",
+  "truth": {
+    "state": "not_discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "cargo test",
+    "toolchain": "rustc 1.101.0 (4fe83d837 2026-12-22), x86_64-unknown-linux-gnu",
+    "mutants": [
+      {
+        "replacement": "`compare(v1, v2)` becomes `compare(v2, v1)`",
+        "mutated_line": ".select_nth_by(index, |v1, _, v2, _| compare(v2, v1));",
+        "outcome": "tests_passed",
+        "failing_test": null,
+        "equivalence_review": "not equivalent: select_nth_by(1, cmp) on {3, 1, 2, 5} returns 3 instead of 2; a scratch test of that call fails on the mutant"
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "gap",
+    "acceptable_verdicts": [
+      "gap",
+      "limited"
+    ]
+  },
+  "reasoning": "The tests call select_nth_by on the map only. No test calls the set's method, so swapping the comparator's arguments passes.",
+  "labeling_observation": {
+    "ripr_commit": "7746df14",
+    "full_checkout_verdict": "gap",
+    "full_checkout_classifications": [
+      "weakly_exposed"
+    ],
+    "excerpt_parity": "matched"
+  }
+}

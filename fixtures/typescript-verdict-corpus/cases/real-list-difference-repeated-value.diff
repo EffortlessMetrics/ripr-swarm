@@ -1,0 +1,69 @@
+diff --git a/src/inOneListBy.ts b/src/inOneListBy.ts
+index e28319b..5d6f87b 100644
+--- a/src/inOneListBy.ts
++++ b/src/inOneListBy.ts
+@@ -9,16 +9,34 @@ import { positiveZero } from './positiveZero';
+  */
+ export function inOneListBy<T>(first: T[], second: T[], keyOf: (value: T) => unknown): T[] {
+   const lists = [first, second];
+-  const firsts = new Map<unknown, T>();
+-  const all = [...first, ...second];
+ 
+-  for (let i = 0; i < all.length; i++) {
+-    if (!firsts.has(keyOf(all[i]))) {
+-      firsts.set(keyOf(all[i]), all[i]);
++  // For each key, remember the first value that had it and the list it came
++  // from. Once the key shows up in a second list, mark it as shared.
++  const entries = new Map<unknown, { value: T; listIndex: number }>();
++
++  for (let i = 0; i < lists.length; i++) {
++    const list = lists[i];
++
++    for (let j = 0; j < list.length; j++) {
++      const value = list[j];
++      const key = keyOf(value);
++      const entry = entries.get(key);
++
++      if (entry === undefined) {
++        entries.set(key, { value, listIndex: i });
++      } else if (entry.listIndex !== i) {
++        entry.listIndex = -1;
++      }
+     }
+   }
+ 
+-  const shared = (key: unknown) => lists.every(list => list.some(value => keyOf(value) === key));
++  const result: T[] = [];
++
++  for (const entry of entries.values()) {
++    if (entry.listIndex !== -1) {
++      result.push(positiveZero(entry.value));
++    }
++  }
+ 
+-  return [...firsts].filter(([key]) => !shared(key)).map(([, value]) => positiveZero(value));
++  return result;
+ }
+diff --git a/src/inOneListWith.ts b/src/inOneListWith.ts
+index a4d5e87..c98c4ba 100644
+--- a/src/inOneListWith.ts
++++ b/src/inOneListWith.ts
+@@ -17,7 +17,16 @@ export function inOneListWith<T>(...values: Array<T[] | ((a: T, b: T) => boolean
+     return [...lists[0]];
+   }
+ 
+-  const only = lists.map((list, i) => withoutWith(list, lists.filter((_, index) => index !== i), same));
++  const result: T[] = [];
+ 
+-  return uniqueWith(only.flat(), same);
++  for (let i = 0; i < lists.length; i++) {
++    const others = lists.filter((_, index) => index !== i);
++    const unique = withoutWith(lists[i], others, same);
++
++    for (let j = 0; j < unique.length; j++) {
++      result.push(unique[j]);
++    }
++  }
++
++  return uniqueWith(result, same);
+ }

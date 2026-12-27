@@ -1,0 +1,23 @@
+{
+  "case_id": "real-list-difference-repeated-value",
+  "subject_id": "authored-ts-real-list-difference",
+  "origin": "authored",
+  "anchor": "src/inOneListWith.ts:31",
+  "behavior_family": "return_value",
+  "test_shape": "vitest_exact_array",
+  "hard_case": true,
+  "truth": "not_discriminated",
+  "ideal_verdict": "gap",
+  "observed_verdict": "credited",
+  "followed_retarget": false,
+  "changed_since_labeling": false,
+  "observed_classifications": [
+    "exposed"
+  ],
+  "stop_reasons": [],
+  "outcome": "false_exposed",
+  "contradictions": [],
+  "findings_scored": 23,
+  "findings_contradicted": 0,
+  "contradiction_counts": {}
+}

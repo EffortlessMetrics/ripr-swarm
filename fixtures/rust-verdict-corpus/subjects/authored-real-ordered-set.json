@@ -1,0 +1,33 @@
+{
+  "subject_id": "authored-real-ordered-set",
+  "origin": "authored",
+  "version_label": "authored@40ccb2a9",
+  "license": "MIT OR Apache-2.0",
+  "shared_corpus": null,
+  "retained_files": [
+    {
+      "path": "Cargo.toml",
+      "sha256": "5c26b50f2bd1169e69b1b8c62bd351814d29484589e6010a9b22ddaf97e074d0"
+    },
+    {
+      "path": "src/lib.rs",
+      "sha256": "6dbc1f82a3794b89bab9ffb2d50feecfd74ed422b03c7e64291831047e5f314b"
+    },
+    {
+      "path": "src/map.rs",
+      "sha256": "744e74ce8a0ede20e8d0decedbff1daa192346e3c0472a32c8dfc110b30c22b9"
+    },
+    {
+      "path": "src/set.rs",
+      "sha256": "49dadfec585c9e1a99454eabc71bca885a5dd37a65673b79cfa7593377556794"
+    },
+    {
+      "path": "tests/map.rs",
+      "sha256": "01f26a5c95ccf2be39caf398cf07f1c045020b49a965a37fabf5efa820772a5e"
+    },
+    {
+      "path": "tests/set.rs",
+      "sha256": "2c453af4a4128ea7a32ffa0653bf4af54b82bb9d731a77b22a6bec1540295f23"
+    }
+  ]
+}
