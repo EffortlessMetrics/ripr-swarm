@@ -79,7 +79,7 @@ pub(in crate::cli) fn init(args: &[String]) -> Result<(), String> {
                     "ripr: note: this build of ripr ({generator}) is a development version, so the generated workflow installs ripr {pinned}, the latest published release. That release lacks what this workflow uses (its `ripr-check` action's `install-only` input, `ripr reports ci-packet`, `ripr pr-comments summary`), so its CI run fails until {generator} is published: hold off committing the workflow, or use it only to review the template. Once {generator} is published, {follow_up}"
                 ),
                 InitCi::Gitlab => format!(
-                    "ripr: note: this build of ripr ({generator}) is a development version, so the generated pipeline installs ripr {pinned}, the latest published release. Once {generator} is published, {follow_up}"
+                    "ripr: note: this build of ripr ({generator}) is a development version, so the generated pipeline installs ripr {pinned}, the latest published release, and runs `ripr review-comments` without `--check-output`, which that release may not accept (ripr 0.10.0 rejects it), so `review-comments` analyzes the diff again itself. Once {generator} is published, {follow_up}"
                 ),
             };
             eprintln!("{note}");
@@ -204,7 +204,7 @@ fn detected_preview_language_warning(root: &Path, plan: &[InitTarget]) -> Option
             && matches!(target.action, InitAction::Create | InitAction::Overwrite)
     });
     if !writes_generated_config
-        || !crate::config::detect_python_project(root)
+        || !crate::config::init_detects_python(root)
         || crate::domain::LanguageId::Python.is_available()
     {
         return None;

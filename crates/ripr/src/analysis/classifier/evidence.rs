@@ -700,8 +700,8 @@ impl ClassifiedProbeEvidence {
         // identical evidence reaches one verdict on both surfaces. A clean
         // or not-evaluable test keeps today's credit, so the fold can only
         // withhold, and a contradiction whose reading the owner pin refuses
-        // is not established (RIPR-SPEC-0240): such a test keeps its credit
-        // and the refusal's own named-limit reading stands.
+        // is not established (RIPR-SPEC-0240): it counts for neither version,
+        // and the refusal's own named-limit reading stands (#21553).
         let activation_credited: Vec<&TestSummary> = context
             .owner_fn
             .map(|owner| {
@@ -709,22 +709,23 @@ impl ClassifiedProbeEvidence {
                     .iter()
                     .copied()
                     .filter(|test| {
-                        use crate::analysis::test_grip_evidence::{
-                            contradicted_assertion_reading_is_established,
-                            test_fails_on_both_diff_versions,
-                        };
-                        !test_fails_on_both_diff_versions(
+                        !crate::analysis::test_grip_evidence::test_fails_on_both_diff_versions(
                             test,
                             owner,
                             context.probe.before.as_deref(),
                             context.probe.after.as_deref(),
                             context.index,
-                        ) || !contradicted_assertion_reading_is_established(
-                            test,
-                            owner,
-                            context.probe,
-                            pin_syntax,
-                            context.index,
+                            |assertion| {
+                                pin_syntax
+                                    .equality_assertion_refusal(
+                                        context.probe,
+                                        Some(owner),
+                                        test,
+                                        assertion,
+                                        context.index,
+                                    )
+                                    .is_none()
+                            },
                         )
                     })
                     .collect()
@@ -927,13 +928,12 @@ impl ClassifiedProbeEvidence {
             &activation,
             gathered.unresolved_boundary.as_deref(),
             OwnerInputs {
-                integer_names_rebound: context.probe.family == ProbeFamily::ReturnValue
-                    && context.owner_fn.is_some_and(|owner| {
-                        crate::analysis::classify::owner_uses_rebound_integer_name(
-                            owner,
-                            context.index,
-                        )
-                    }),
+                integer_names_rebound: matches!(
+                    context.probe.family,
+                    ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction
+                ) && context.owner_fn.is_some_and(|owner| {
+                    crate::analysis::classify::owner_uses_rebound_integer_name(owner, context.index)
+                }),
                 owner: context.owner_fn,
                 literal_length_boundary: gathered.literal_length_boundary.as_ref(),
                 slice_counter_boundary: gathered.slice_counter_boundary.as_ref(),

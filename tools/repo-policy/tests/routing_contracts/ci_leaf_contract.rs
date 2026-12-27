@@ -598,6 +598,7 @@ fn without_pr_owned_steps(job_name: &str, scripts: Vec<String>) -> Vec<String> {
     scripts
         .into_iter()
         .filter(|script| !PR_OWNED_STEPS.contains(&(job_name, script.as_str())))
+        .filter(|script| !(SWAP_JOBS.contains(&job_name) && script == SWAP_HEADROOM))
         .collect()
 }
 #[test]
@@ -772,7 +773,47 @@ fn explicit_msrv_selection(source: &str) -> bool {
             "uses: dtolnay/rust-toolchain@035fceb3c12fb0c6a9461b52775e16473133e591 # 1.95.0",
         )
         && run_blocks(child)
-            == ["cargo +1.95.0 check --locked --workspace --all-targets".to_owned()]
+            == [
+                SWAP_HEADROOM.to_owned(),
+                "cargo +1.95.0 check --locked --workspace --all-targets".to_owned(),
+            ]
+}
+
+/// The 8 GB swap block of rust-test-shards.yml, for the jobs whose build of the
+/// `ripr` lib tests can exhaust a hosted runner. It warns instead of failing.
+const SWAP_HEADROOM: &str = r#"swapfile=/mnt/ci-swapfile-8g
+if [ ! -d /mnt ]; then swapfile=/ci-swapfile-8g; fi
+if sudo fallocate -l 8G "$swapfile" && sudo chmod 600 "$swapfile" && sudo mkswap "$swapfile" > /dev/null && sudo swapon "$swapfile"; then
+  echo "swap enabled:"; swapon --show
+else
+  echo "::warning::could not enable swap; the lib-test build runs without extra headroom (#15935)"
+fi
+free -m"#;
+const SWAP_JOBS: &[&str] = &["release-proof", "msrv"];
+
+/// The first run block adds the swap, so every build in the job has it.
+fn swap_precedes_every_build(source: &str, name: &str) -> bool {
+    let scripts = run_blocks(job(source, name));
+    scripts.first().map(String::as_str) == Some(SWAP_HEADROOM)
+        && scripts
+            .iter()
+            .skip(1)
+            .any(|script| script.starts_with("cargo "))
+}
+
+#[test]
+fn lib_test_builds_get_swap_before_they_compile() {
+    for name in SWAP_JOBS {
+        assert!(swap_precedes_every_build(WORKFLOW, name), "{name}");
+        let without = WORKFLOW.replace("fallocate -l 8G", "fallocate -l 1G");
+        assert!(!swap_precedes_every_build(&without, name), "{name} smaller");
+        let swap = "      - name: Add swap headroom for the ripr lib-test build\n";
+        let late =
+            job(WORKFLOW, name).replacen(swap, &format!("      - run: cargo build\n{swap}"), 1);
+        let late = WORKFLOW.replace(job(WORKFLOW, name), &late);
+        assert_ne!(late, WORKFLOW, "mutation must reach {name}");
+        assert!(!swap_precedes_every_build(&late, name), "{name} late");
+    }
 }
 
 #[test]
