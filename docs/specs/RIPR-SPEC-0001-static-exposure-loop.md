@@ -823,7 +823,7 @@ exact input value.
 A changed comparison with a character (`digit > b'9'` to `digit >= b'9'`) often
 reads one character of a text parameter. RIPR traces the compared operand back
 through the owner's body to a `&str`, `&[u8]`, `String` or `Vec<u8>` parameter.
-When a related test with a real assertion passes that parameter a text literal
+When a call that a real assertion checks passes that parameter a text literal
 that holds every changed character where the comparison can read it
 (`digits("192a")`), RIPR reports `infection unknown`, names the text, and says
 that it does not follow which characters reach the comparison (#5305). It then
@@ -835,13 +835,16 @@ apply, and the finding stays as it was, when:
 
 - the operand reaches the comparison another way: from another parameter, a
   field, a helper call, `len()`, `map`, or arithmetic;
+- the owner may change the text or the character in place on the way
+  (`b.reverse()`, `b[0] = x`, a macro that names it);
 - the comparison reads one fixed place (`b[0]`, `chars().next()`) and the text
-  holds something else there;
+  holds something else there, or RIPR cannot tell which place it reads
+  (`b[k]`);
 - the call changes the text first (`"192a".replace('9', "8")`), or the text is
   only a table cell, a comment, a message or an expected value;
-- the test makes no assertion beyond running the code, since that is the
-  clearer gap;
-- another changed condition compares with something other than a character.
+- no assertion checks that call, or the test is `#[ignore]`d, since that is
+  the clearer gap;
+- a condition was removed, or another changed condition compares with something other than a character.
 
 Every readable direct free-owner call contributes its own input row, including
 repeated or nested calls on one source line (#13373). The source line shared by

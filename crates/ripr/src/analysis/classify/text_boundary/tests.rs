@@ -73,6 +73,13 @@ fn only_the_changed_comparisons_name_a_character_boundary() {
         ("i >= 2 && b == b'f'", Some("i > 2 && b == b'f'"), None),
         ("done && b == b'f'", Some("!open && b == b'f'"), None),
         ("i >= 2 && b == b'f'", None, None),
+        // A removed condition has no comparison left to read.
+        ("d <= b'9'", Some("d >= b'0' && d <= b'9'"), None),
+        (
+            "d >= b'0' && d <= b'9'",
+            Some("d <= b'9'"),
+            Some(vec![("d", "b'0'")]),
+        ),
         ("c == separator", Some("c != separator"), None),
         ("c >= b'a' + offset", Some("c > b'a' + offset"), None),
         ("n > 9", Some("n >= 9"), None),
@@ -88,13 +95,21 @@ fn only_the_changed_comparisons_name_a_character_boundary() {
     }
 }
 
+/// Reads the operand where `f` compares it with `b'9'`. A row places the
+/// comparison with `?`, or it stands after `body`.
 fn origin(signature: &str, body: &str, operand: &str) -> Option<Position> {
+    let compared = format!("if {operand} > b'9' {{ hit(); }}");
+    let body = if body.contains('?') {
+        body.replacen('?', &compared, 1)
+    } else {
+        format!("{body}\n{compared}")
+    };
     let source = format!("fn f({signature}) {{\n{body}\n}}\n");
     let owner = summarize_file(PathBuf::from("src/lib.rs"), source)
         .functions
         .into_iter()
         .find(|function| function.name == "f")?;
-    text_origin(&owner, operand).map(|(parameter, position)| {
+    text_origin(&owner, operand, "b'9'").map(|(parameter, position)| {
         assert_eq!(parameter, "s");
         position
     })
@@ -102,50 +117,60 @@ fn origin(signature: &str, body: &str, operand: &str) -> Option<Position> {
 
 #[test]
 fn a_compared_operand_is_traced_to_the_text_it_reads() {
+    use Position::{Any, Byte, Char, Last};
     for (body, operand, expected) in [
-        ("for c in s.chars() { hit(c); }", "c", Position::Any),
+        ("for c in s.chars() { ? }", "c", Any),
+        ("for (i, c) in s.char_indices() { ? }", "c", Any),
+        ("s.bytes().all(|c| { ? true });", "c", Any),
+        ("s.trim_matches(|c: char| { ? true });", "c", Any),
         (
-            "for (i, c) in s.char_indices() { hit(i, c); }",
+            "let mut it = s.chars().peekable();\nwhile let Some(&c) = it.peek() { ? it.next(); }",
             "c",
-            Position::Any,
-        ),
-        ("s.bytes().all(|c| c > b'9')", "c", Position::Any),
-        ("s.trim_matches(|c: char| c == '.')", "c", Position::Any),
-        (
-            "let mut it = s.chars().peekable();\nwhile let Some(&c) = it.peek() { hit(c); }",
-            "c",
-            Position::Any,
+            Any,
         ),
         (
-            "let mut it = s.chars();\nloop { match it.next() { Some('[') => { let c = it.next().unwrap(); hit(c) } _ => break } }",
+            "let mut it = s.chars();\nloop { match it.next() { Some('[') => { let c = it.next().unwrap(); ? } _ => break } }",
             "c",
-            Position::Any,
+            Any,
         ),
         (
-            "let b = s.as_bytes();\nfor i in 0..b.len() { hit(b[i]); }",
+            "let b = s.as_bytes();\nfor i in 0..b.len() { ? }",
             "b[i]",
-            Position::Any,
+            Any,
         ),
         (
-            "let mut i = 0;\nwhile let Some(c) = s.as_bytes().get(i).copied() { i += 1; }",
+            "let mut i = 0;\nwhile let Some(c) = s.as_bytes().get(i).copied() { ? i += 1; }",
             "c",
-            Position::Any,
+            Any,
         ),
         (
-            "let mut rest = s.as_bytes();\nwhile let Some(c) = rest.first() { rest = &rest[1..]; }",
+            "let mut rest = s.as_bytes();\nwhile let Some(c) = rest.first() { ? rest = &rest[1..]; }",
+            "*c",
+            Any,
+        ),
+        ("let b = s.as_bytes();", "b[4]", Byte(4)),
+        ("", "s.as_bytes()[0]", Byte(0)),
+        ("let c = s.chars().next().unwrap();", "c", Char(0)),
+        ("", "s.chars().nth(2).unwrap()", Char(2)),
+        ("", "unsafe { *s.as_bytes().get_unchecked(0) }", Byte(0)),
+        ("", "s.bytes().last().unwrap()", Last),
+        // Another binding of the name elsewhere is another value.
+        (
+            "let c = s.chars().next().unwrap(); ? s.chars().all(|c| c.is_ascii());",
             "c",
-            Position::Any,
+            Char(0),
         ),
-        ("let b = s.as_bytes();", "b[4]", Position::Byte(4)),
-        ("", "s.as_bytes()[0]", Position::Byte(0)),
-        ("let c = s.chars().next().unwrap();", "c", Position::Char(0)),
-        ("", "s.chars().nth(2).unwrap()", Position::Char(2)),
         (
-            "",
-            "unsafe { *s.as_bytes().get_unchecked(0) }",
-            Position::Byte(0),
+            "let c = s.as_bytes()[0]; ? { let c = s.as_bytes()[1]; }",
+            "c",
+            Byte(0),
         ),
-        ("", "s.bytes().last().unwrap()", Position::Last),
+        // Reading a `mut` buffer leaves it as it was.
+        (
+            "let mut b = s.as_bytes().to_vec(); b.len();",
+            "b[1]",
+            Byte(1),
+        ),
     ] {
         assert_eq!(
             origin("s: &str", body, operand),
@@ -163,46 +188,104 @@ fn an_operand_from_elsewhere_has_no_text_origin() {
         ("s: &str, v: (u8, u8)", "", "v.0"),
         (
             "s: &str, v: u32",
-            "for d in v.to_string().chars() { hit(d); }",
+            "for d in v.to_string().bytes() { ? }",
             "d",
         ),
-        // The caller picks the place.
+        ("s: Wrapper", "let c = s.as_bytes()[0];", "c"),
+        ("s: &mut [u8]", "", "s[0]"),
+        ("s: &str", "", "self.sep"),
+        // The caller, a constant or the length picks the place.
+        ("s: &str, i: usize", "loop { ? }", "s.as_bytes()[i]"),
         (
-            "s: &str, i: usize",
-            "loop { hit(s.as_bytes()[i]); }",
+            "s: &str, k: usize",
+            "let i = k; loop { ? }",
             "s.as_bytes()[i]",
+        ),
+        (
+            "s: &str",
+            "const AT: usize = 0; loop { ? }",
+            "s.as_bytes()[AT]",
+        ),
+        (
+            "s: &str",
+            "let i = s.len() - 1; loop { ? }",
+            "s.as_bytes()[i]",
+        ),
+        // A loop that does not move the iterator.
+        (
+            "s: &str",
+            "for _ in 0..2 { n(); } let c = s.bytes().skip(1).next().unwrap();",
+            "c",
+        ),
+        (
+            "s: &str",
+            "loop { let c = s.trim().bytes().next().unwrap(); ? }",
+            "c",
         ),
         // A step that gives another value.
         ("s: &str", "let n = s.len() as u8;", "n"),
         ("s: &str", "let c = first_of(s);", "c"),
-        ("s: &str", "s.chars().map(up).all(|c| c > '9')", "c"),
+        ("s: &str", "s.bytes().map(up).all(|c| { ? true });", "c"),
         ("s: &str", "let c = s.as_bytes()[0] + 1;", "c"),
-        // One of its bindings comes from elsewhere.
+        // The value changes on the way.
+        ("s: &str", "let mut c = s.as_bytes()[0]; c = b'x';", "c"),
+        ("s: &str", "let mut c = s.as_bytes()[0]; c += 1;", "c"),
         (
             "s: &str",
-            "for c in s.chars() { hit(c); }\nfor c in OTHER.chars() { hit(c); }",
+            "let mut c = s.as_bytes()[0]; *(&mut c) = 1;",
             "c",
         ),
-        ("s: &str", "let mut c = s.as_bytes()[0];\nc = b'x';", "c"),
-        ("s: &str", "let mut c = s.as_bytes()[0];\nc += 1;", "c"),
+        ("s: &[u8]", "let mut b = s.to_vec(); b.reverse();", "b[0]"),
+        ("s: &[u8]", "let mut b = s.to_vec(); b[..].fill(1);", "b[0]"),
+        ("s: &[u8]", "let mut b = s.to_vec(); b[0] = 1;", "b[0]"),
+        (
+            "s: &[u8]",
+            "let mut b = s.to_vec(); for x in b.iter_mut() { *x = 0; }",
+            "b[0]",
+        ),
+        (
+            "s: &[u8], t: &[u8]",
+            "let mut a = s; let mut b = t; (a, b) = (b, a);",
+            "a[0]",
+        ),
+        ("s: &[u8]", "let mut b = s.to_vec(); set!(b);", "b[0]"),
+        (
+            "s: &[u8]",
+            "let mut b = s.to_vec(); macro_rules! set { () => { b = Vec::new() } } set!();",
+            "b[0]",
+        ),
+        // The same comparison reads two different places.
+        (
+            "s: &str",
+            "{ let c = s.as_bytes()[0]; ? } let c = s.as_bytes()[1]; if c > b'9' { hit(); }",
+            "c",
+        ),
+        ("s: &str", "for c in s.bytes().skip(1) { ? }", "c"),
         // An iterator that moved an unknown distance, with no loop.
         (
             "s: &str",
-            "let mut it = s.chars();\nit.next();\nlet c = it.next().unwrap();",
+            "let mut it = s.bytes(); it.next(); let c = it.next().unwrap();",
             "c",
         ),
-        ("s: &str", "", "self.sep"),
-        ("s: Wrapper", "let c = s.as_bytes()[0];", "c"),
     ] {
         assert_eq!(origin(signature, body, operand), None, "{body} {operand}");
-        // The owner itself was read: a plain element in it is traced.
-        let read = format!("{body}\nlet plain = s.as_bytes()[0];");
-        if signature.starts_with("s: &str") {
-            assert_eq!(
-                origin(signature, &read, "plain"),
-                Some(Position::Byte(0)),
-                "{body}"
-            );
+    }
+}
+
+/// Each name is bound from the one before it three times, so the paths
+/// multiply. The walk stops instead.
+#[test]
+fn a_walk_over_many_rebindings_ends() {
+    let mut body = String::from("let mut v0 = s.as_bytes();\n");
+    for level in 1..40 {
+        body += &format!("let mut v{level} = v{0};\n", level - 1);
+        for _ in 0..3 {
+            body += &format!("v{level} = v{0};\n", level - 1);
         }
     }
+    assert_eq!(origin("s: &str", &body, "v39[0]"), None);
+    assert_eq!(
+        origin("s: &str", "let v = s.as_bytes();", "v[0]"),
+        Some(Position::Byte(0))
+    );
 }

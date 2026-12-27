@@ -205,20 +205,38 @@ fn other_inputs_keep_their_reading() -> Result<(), String> {
     Ok(())
 }
 
-/// A test that checks nothing needs an assertion first, so the finding keeps
-/// saying that.
+/// A call that nothing checks needs an assertion first, so the finding keeps
+/// saying what it said. The same call in an assertion is read.
 #[test]
-fn a_test_that_checks_nothing_keeps_its_own_gap() -> Result<(), String> {
-    let finding = finding(
-        DIGITS,
-        "digit > b'9'",
-        "digit >= b'9'",
-        "        digits(\"192a\");",
-    )?;
-    assert!(
-        !finding.ripr.infect.summary.contains(HELD),
-        "{}",
-        finding.ripr.infect.summary
-    );
+fn a_call_that_nothing_checks_keeps_its_own_gap() -> Result<(), String> {
+    for (tests, held) in [
+        ("        digits(\"192a\");", false),
+        (
+            "        let _ = digits(\"192a\");\n        assert_eq!(digits(\"1\"), 1);",
+            false,
+        ),
+        (
+            "        let count = digits(\"192a\");\n        assert_eq!(count, 3);",
+            true,
+        ),
+        (
+            "        assert_eq!(\n            digits(\"192a\"),\n            3\n        );",
+            true,
+        ),
+        // A raw string has no escapes: this one holds no `9`.
+        ("        assert_eq!(digits(r\"1\\x39\"), 1);", false),
+        (
+            "    }\n    #[test]\n    #[ignore]\n    fn skipped() {\n        assert_eq!(digits(\"192a\"), 3);",
+            false,
+        ),
+    ] {
+        let finding = finding(DIGITS, "digit > b'9'", "digit >= b'9'", tests)?;
+        assert_eq!(
+            finding.ripr.infect.summary.contains(HELD),
+            held,
+            "{tests}: {}",
+            finding.ripr.infect.summary
+        );
+    }
     Ok(())
 }

@@ -17,19 +17,21 @@
 mod origin;
 
 use super::activation::{
-    ActivationWithBoundaryInput, comparison_operands, condition_without_layout,
-    has_observed_boundary_equality, returned_comparison_view,
+    ActivationWithBoundaryInput, UNRESOLVED_CALL_IDENTITY, comparison_operands,
+    condition_without_layout, has_observed_boundary_equality, returned_comparison_view,
+    test_may_be_ignored,
 };
 use super::context::ProbeContext;
 use super::infection::boolean_conditions;
 use super::owner_value_sink::parse_expression;
-use crate::analysis::language::mask_rust_comments;
+use crate::analysis::rust_index::TestSummary;
+use crate::analysis::syntax::parse_clean_source_file_memoized;
 use crate::domain::{DiscriminatorShape, OracleStrength, ProbeFamily, ValueContext};
 use crate::value_origins::LocatedValueFact;
 use origin::{Position, text_origin};
 use ra_ap_syntax::{
-    AstNode,
-    ast::{self, HasArgList},
+    AstNode, SyntaxKind, SyntaxNode,
+    ast::{self, HasArgList, HasName},
 };
 
 /// Marks the reason in a stage summary, so a generic "no boundary input"
@@ -46,6 +48,8 @@ pub(in crate::analysis) fn refine_text_boundary(
     if gathered.literal_length_boundary.is_some()
         || gathered.slice_counter_boundary.is_some()
         || has_observed_boundary_equality(&gathered.activation)
+        // The call that passes the text may be another function's.
+        || gathered.unresolved_boundary.as_deref() == Some(UNRESOLVED_CALL_IDENTITY)
     {
         return;
     }
@@ -90,7 +94,7 @@ fn held_boundary(
     let mut parameter = None;
     let mut wanted = Vec::new();
     for (operand, literal) in &characters {
-        let (source, position) = text_origin(owner, operand)?;
+        let (source, position) = text_origin(owner, operand, literal)?;
         if parameter.get_or_insert_with(|| source.clone()) != &source {
             return None;
         }
@@ -102,22 +106,16 @@ fn held_boundary(
         .observed_values
         .iter()
         .filter(|fact| fact.context == ValueContext::FunctionArgument)
-        .filter(|fact| {
-            context
-                .related_tests
-                .iter()
-                .any(|(test, _)| checks_result(test, fact))
-        })
         .filter_map(|fact| {
             let (name, value) = fact.value.split_once(" = ")?;
             (name == parameter).then_some((fact, value))
         })
         .find_map(|(fact, value)| {
             let text = holding_text(&wanted, value)?;
-            // The value reader also sees a literal in a comment beside the
-            // argument; the call does not pass that one.
-            mask_rust_comments(&fact.text)
-                .contains(&text)
+            context
+                .related_tests
+                .iter()
+                .any(|(test, _)| checks_call(test, &owner.name, fact, &text))
                 .then_some(text)
         })?;
     let quoted = if text.chars().count() <= QUOTED_TEXT_LIMIT && !text.contains('\n') {
@@ -138,16 +136,93 @@ fn held_boundary(
     ))
 }
 
-/// Whether `fact` lies in `test` and that test checks something. A test with
-/// no real assertion has a clearer gap: the assertion.
-fn checks_result(test: &crate::analysis::rust_index::TestSummary, fact: &LocatedValueFact) -> bool {
-    fact.file.as_ref() == Some(&test.file)
-        && (test.start_line..=test.end_line).contains(&fact.line)
-        && test.assertions.iter().any(|assertion| {
+/// Whether `test` runs and checks the call of `owner` that passes `text`: the
+/// call stands in a real assertion, or in the one `let` whose name such an
+/// assertion reads. A call nothing checks has a clearer gap: the assertion.
+fn checks_call(test: &TestSummary, owner: &str, fact: &LocatedValueFact, text: &str) -> bool {
+    if fact.file.as_ref() != Some(&test.file)
+        || !(test.start_line..=test.end_line).contains(&fact.line)
+        || test_may_be_ignored(test)
+    {
+        return false;
+    }
+    let asserted = test
+        .assertions
+        .iter()
+        .filter(|assertion| {
             !matches!(
                 assertion.strength,
                 OracleStrength::Smoke | OracleStrength::None
             )
+        })
+        .filter_map(|assertion| {
+            parse_clean_source_file_memoized(&format!(
+                "fn ripr_check() {{\n{};\n}}",
+                assertion.text
+            ))
+        })
+        .map(|parse| parse.tree().syntax().clone())
+        .collect::<Vec<_>>();
+    if asserted.iter().any(|check| calls_with(check, owner, text)) {
+        return true;
+    }
+    let Some(body) = parse_clean_source_file_memoized(test.body.as_str()) else {
+        return false;
+    };
+    let body = body.tree().syntax().clone();
+    let bound = |name: &str| {
+        body.descendants()
+            .filter_map(ast::IdentPat::cast)
+            .filter(|pattern| pattern.name().is_some_and(|bound| bound.text() == name))
+            .count()
+    };
+    body.descendants()
+        .filter_map(ast::LetStmt::cast)
+        .filter(|statement| {
+            statement
+                .initializer()
+                .is_some_and(|value| calls_with(value.syntax(), owner, text))
+        })
+        .filter_map(|statement| match statement.pat()? {
+            ast::Pat::IdentPat(pattern) => Some(pattern.name()?.text().to_string()),
+            _ => None,
+        })
+        .any(|name| {
+            bound(&name) == 1
+                && asserted.iter().any(|check| {
+                    check
+                        .descendants_with_tokens()
+                        .filter_map(|element| element.into_token())
+                        .any(|token| token.kind() == SyntaxKind::IDENT && token.text() == name)
+                })
+        })
+}
+
+/// Whether `node` calls `owner` with the literal `text` in its arguments.
+/// The operands of a macro are plain tokens, so the call is read as tokens.
+fn calls_with(node: &SyntaxNode, owner: &str, text: &str) -> bool {
+    node.descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| token.kind() == SyntaxKind::IDENT && token.text() == owner)
+        .any(|name| {
+            let mut next = name.next_token();
+            while let Some(token) = next.as_ref().filter(|token| token.kind().is_trivia()) {
+                next = token.next_token();
+            }
+            next.filter(|open| open.kind() == SyntaxKind::L_PAREN)
+                .and_then(|open| open.parent())
+                .is_some_and(|arguments| {
+                    arguments
+                        .descendants_with_tokens()
+                        .filter_map(|element| element.into_token())
+                        .any(|token| {
+                            // The value reader drops the prefix of a byte
+                            // string. A raw string's escapes are not escapes,
+                            // so that one is not matched.
+                            token.kind().is_literal()
+                                && token.text().strip_prefix('b').unwrap_or(token.text()) == text
+                        })
+                })
         })
 }
 
@@ -165,7 +240,18 @@ fn changed_characters(expression: &str, before: Option<&str>) -> Option<Vec<(Str
             .map(|(new, _)| *new)
             .collect::<Vec<_>>()
     } else {
-        new
+        let has = |all: &[&str], one: &str| {
+            all.iter()
+                .any(|other| condition_without_layout(other) == condition_without_layout(one))
+        };
+        // The boundary of a removed condition stands in no comparison left.
+        if old.iter().any(|condition| !has(&new, condition)) {
+            return None;
+        }
+        new.iter()
+            .filter(|condition| !has(&old, condition))
+            .copied()
+            .collect()
     };
     changed
         .into_iter()
