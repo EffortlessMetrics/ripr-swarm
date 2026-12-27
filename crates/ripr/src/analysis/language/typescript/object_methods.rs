@@ -18,7 +18,7 @@ use oxc_ast_visit::{Visit, walk};
 
 use super::owners::{
     default_exported_locals, extract_imports_from_statements, member_root_name,
-    named_exported_locals, owner_from_function,
+    module_export_name_text, owner_from_function,
 };
 use super::paths::SourceText;
 use super::types::TypeScriptOwner;
@@ -54,7 +54,7 @@ pub(crate) fn object_method_owners(
     let mut uses = Uses::default();
     uses.visit_program(program);
     let defaults = default_exported_locals(&program.body);
-    let named: HashSet<&str> = named_exported_locals(&program.body).into_iter().collect();
+    let named = exported_by_name(program);
     let imports = extract_imports_from_statements(&program.body);
     let text = &SourceText::new(source);
     let mut owners = Vec::new();
@@ -90,6 +90,28 @@ pub(crate) fn object_method_owners(
         }
     }
     owners
+}
+
+/// The local names of the file's exports other than `default`.
+fn exported_by_name(program: &Program<'_>) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for statement in &program.body {
+        let Statement::ExportNamedDeclaration(export) = statement else {
+            continue;
+        };
+        if let Some(Declaration::VariableDeclaration(declaration)) = &export.declaration {
+            for declarator in &declaration.declarations {
+                let bound = declarator.id.get_binding_identifiers();
+                names.extend(bound.iter().map(|id| id.name.to_string()));
+            }
+        }
+        for specifier in &export.specifiers {
+            if module_export_name_text(&specifier.exported).as_deref() != Some("default") {
+                names.extend(module_export_name_text(&specifier.local));
+            }
+        }
+    }
+    names
 }
 
 /// The method of `owners` whose lines hold `line`, when no other one shares

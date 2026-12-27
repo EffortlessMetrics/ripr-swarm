@@ -743,7 +743,7 @@ fn dead_reassigned_esm_bindings<'a>(body: &'a [Statement<'a>]) -> Vec<&'a str> {
 /// bindings: `export let|var|function name`, `export { name }` and
 /// `export { name as alias }` (but not `as default`, which the caller treats
 /// separately).
-pub(super) fn named_exported_locals<'a>(body: &'a [Statement<'a>]) -> Vec<&'a str> {
+fn named_exported_locals<'a>(body: &'a [Statement<'a>]) -> Vec<&'a str> {
     let mut out: Vec<&'a str> = Vec::new();
     for stmt in body {
         let Statement::ExportNamedDeclaration(export) = stmt else {
