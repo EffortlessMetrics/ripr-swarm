@@ -1144,17 +1144,18 @@ fn start_with_repair_clause(root: &std::path::Path, root_arg: &str) -> String {
             if listed && reasons.is_empty() {
                 // The spots counted above may not be the change's own. The note
                 // names `--base`, which `continue` does not take, so the
-                // command that does follows it.
-                if let Some(note) = resolved.unscoped_note {
-                    let bound = crate::agent::loop_commands::bound_root(&root.to_string_lossy());
+                // command that does follows it. An open change already ends on
+                // that command.
+                let takes_base = match resolved.unscoped_note {
+                    Some(note) => {
+                        text.push_str(&format!(". {note}"));
+                        " and takes `--base <ref>`"
+                    }
+                    None => "",
+                };
+                if change != crate::app::task_first::NoEligibleChange::OpenOnChange {
                     text.push_str(&format!(
-                        ". {note}. `{}` lists the reasons for that base",
-                        crate::app::task_first::unscoped_base_command(&bound)
-                    ));
-                } else if change != crate::app::task_first::NoEligibleChange::OpenOnChange {
-                    // An open change already ends on that command.
-                    text.push_str(&format!(
-                        ". `ripr repair --root {root_arg}` lists the reasons"
+                        ". `ripr repair --root {root_arg}` lists the reasons{takes_base}"
                     ));
                 }
             }

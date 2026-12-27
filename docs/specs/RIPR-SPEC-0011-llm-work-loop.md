@@ -1499,8 +1499,9 @@ count and the next step, and names the `ripr repair` command that lists the
 reasons instead of repeating the list. It keeps the reasons where they are the
 only answer: when the code under the root has no spot at all, and under a
 subdirectory root, where `ripr repair` refuses before it lists anything
-(#15488). When no change was readable it still says so once. Bare
-`ripr repair`, eligibility and the refusal codes are unchanged.
+(#15488). When no change was readable it still says so once. Which spots are
+eligible, the reasons `ripr repair` lists and the refusal codes are unchanged;
+a reason names the missing test link in plain words.
 
 ## Test Mapping
 

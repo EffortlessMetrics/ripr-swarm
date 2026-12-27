@@ -6752,7 +6752,8 @@ fn status_and_continue_do_not_offer_a_start_the_repair_gate_refuses() -> Result<
     );
     // `continue` takes no `--base`, so the command that does is named.
     assert!(
-        bare_text.contains("`ripr repair --root ") && bare_text.contains(" --base <ref>` lists"),
+        bare_text.contains("`ripr repair --root ")
+            && bare_text.contains("` lists the reasons and takes `--base <ref>`"),
         "{bare_text}"
     );
     Ok(())
