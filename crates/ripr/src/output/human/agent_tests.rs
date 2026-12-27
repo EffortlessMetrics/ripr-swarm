@@ -1721,7 +1721,7 @@ fn explain_agent_rust_gap_without_a_value_says_which_test_to_write() {
 
 #[test]
 fn explain_agent_typescript_gap_carries_its_missing_check_beside_the_value() {
-    let mut gap = weak_gap("probe:a", 2);
+    let mut gap = preview_weak_gap("probe:a", 2);
     gap.language = Some(crate::domain::LanguageId::TypeScript);
     gap.probe.location.file = "src/round.ts".into();
     gap.missing = vec!["Add a case whose input changes the prefix.".to_string()];
@@ -1731,6 +1731,18 @@ fn explain_agent_typescript_gap_carries_its_missing_check_beside_the_value() {
         text.contains("\nadvice=Add a case whose input changes the prefix\n"),
         "{text}"
     );
+
+    // ripr did not follow the related tests, so it cannot say what they miss.
+    gap.evidence.push(format!(
+        "{}line_shape_unrecognised",
+        crate::domain::UNTIED_STRONG_ORACLE_PREFIX
+    ));
+    let text = explained(&gap);
+    assert!(
+        text.contains("cannot tell whether an existing test"),
+        "{text}"
+    );
+    assert!(!text.contains("advice="), "{text}");
 }
 
 /// The reader wrote an assertion ripr could not use: the record says which one

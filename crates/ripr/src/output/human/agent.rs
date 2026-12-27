@@ -780,6 +780,13 @@ fn place_line(finding: &Finding, root: &Path) -> Option<String> {
 /// code while the text names the input to add.
 fn advice_line(finding: &Finding) -> Option<String> {
     let advice = match finding.language {
+        // That text says no related assertion observes the change, which ripr
+        // cannot say about tests it did not follow (#20570).
+        Some(LanguageId::TypeScript | LanguageId::JavaScript)
+            if existing_tests_not_followed(finding) =>
+        {
+            None
+        }
         Some(LanguageId::TypeScript | LanguageId::JavaScript) => {
             let (label, text) = super::sections::digest_missing_entry(finding)?;
             label.starts_with("Missing check").then_some(text)

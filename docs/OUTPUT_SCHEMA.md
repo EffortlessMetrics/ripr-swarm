@@ -1557,7 +1557,8 @@ next=ripr context ... --at SELECTOR
   `missing=`. A Rust `open=` record that names no concrete discriminator
   prints `advice=` too: the test default `check` output says to write by
   hand. A TypeScript/JavaScript `open=` record prints its `Missing check`
-  text there beside `missing=`, whose value can restate the changed code.
+  text there beside `missing=`, whose value can restate the changed code,
+  unless ripr could not follow the related tests.
   `not_credited=` prints on an `open=` record when ripr
   read an assertion and refused it, with the reason; human output labels it
   `Not credited`.
