@@ -50,6 +50,7 @@
 //! surfaces reach the same verdict for the same file and neither pays for
 //! packages the diff never touched.
 
+use crate::analysis::committed_source::{is_dir_at, is_file_at, read_dir_at};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -503,9 +504,9 @@ fn is_module_beside_a_declared_bench(
 fn escaping_scan_skips(dir: &Path) -> bool {
     match dir.file_name().and_then(|name| name.to_str()) {
         Some(".git") => true,
-        Some("target") => dir.parent().is_some_and(|parent| {
-            crate::analysis::committed_source::is_file_at(&parent.join("Cargo.toml"))
-        }),
+        Some("target") => dir
+            .parent()
+            .is_some_and(|parent| is_file_at(&parent.join("Cargo.toml"))),
         _ => false,
     }
 }
@@ -815,7 +816,7 @@ fn list_workspace_from(
         } else {
             dir.as_path()
         };
-        for entry in crate::analysis::committed_source::read_dir_at(read_from).ok()? {
+        for entry in read_dir_at(read_from).ok()? {
             crate::analysis::cancellation::checkpoint().ok()?;
             visited_entries += 1;
             if visited_entries > MAX_ESCAPING_SCAN_ENTRIES {
@@ -1640,7 +1641,7 @@ fn declared_test_entry_points_at_file(
         return false;
     }
     let twin = if file == flat { &nested } else { &flat };
-    !crate::analysis::committed_source::is_file_at(twin)
+    !is_file_at(twin)
 }
 
 /// Whether a declared `[[test]]` entry runs through libtest under the
@@ -2115,7 +2116,7 @@ fn root_present(workspace_root: &Path, file: &Path) -> Option<bool> {
 /// Cargo's autodiscovery shapes under one directory: `<dir>/<name>.rs` and
 /// `<dir>/<name>/main.rs`.
 fn autodiscovered(dir: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = crate::analysis::committed_source::read_dir_at(dir) else {
+    let Ok(entries) = read_dir_at(dir) else {
         return Vec::new();
     };
     let mut roots = Vec::new();
@@ -2665,10 +2666,7 @@ pub(super) fn declared_library_modules(
                     };
                     let flat = stem.with_extension("rs");
                     let nested = stem.join("mod.rs");
-                    match (
-                        crate::analysis::committed_source::is_file_at(&flat),
-                        crate::analysis::committed_source::is_file_at(&nested),
-                    ) {
+                    match (is_file_at(&flat), is_file_at(&nested)) {
                         (true, false) => pending.push((flat, ChildAnchor::Stem)),
                         (false, true) => pending.push((nested, ChildAnchor::Directory)),
                         _ => {}
@@ -2676,7 +2674,7 @@ pub(super) fn declared_library_modules(
                 }
                 LibraryModulePath::Literal(file) => {
                     if let Some(resolved) = library_child_path(package, &file)
-                        && crate::analysis::committed_source::is_file_at(&file)
+                        && is_file_at(&file)
                     {
                         pending.push((resolved, ChildAnchor::Directory));
                     }
@@ -2695,10 +2693,8 @@ pub(super) fn library_child_path(package: &Path, path: &Path) -> Option<PathBuf>
         match component {
             std::path::Component::Normal(name) => {
                 dir.push(name);
-                let real = std::fs::symlink_metadata(&dir).map_or_else(
-                    |_| crate::analysis::committed_source::is_dir_at(&dir),
-                    |metadata| metadata.is_dir(),
-                );
+                let real = std::fs::symlink_metadata(&dir)
+                    .map_or_else(|_| is_dir_at(&dir), |metadata| metadata.is_dir());
                 if !real {
                     return None;
                 }

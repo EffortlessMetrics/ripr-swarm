@@ -756,17 +756,16 @@ impl ManifestInventory {
         if let Some(cached) = self.manifests.get(dir) {
             return cached.clone();
         }
-        let parsed =
-            match crate::analysis::committed_source::read_metadata_toml_at(dir.join("Cargo.toml"))
-                .ok()
-                .and_then(|text| toml::from_str::<toml::Value>(&text).ok())
-            {
-                Some(value) => OwnedManifest::Parsed {
-                    root: dir.to_path_buf(),
-                    value,
-                },
-                None => OwnedManifest::Unresolvable,
-            };
+        let parsed = match crate::bounded_input::read_metadata_toml(dir.join("Cargo.toml"))
+            .ok()
+            .and_then(|text| toml::from_str::<toml::Value>(&text).ok())
+        {
+            Some(value) => OwnedManifest::Parsed {
+                root: dir.to_path_buf(),
+                value,
+            },
+            None => OwnedManifest::Unresolvable,
+        };
         self.manifests.insert(dir.to_path_buf(), parsed.clone());
         parsed
     }
@@ -1712,9 +1711,7 @@ where
     let packages: BTreeSet<PathBuf> = owners.into_values().flatten().collect();
     let mut roots = BTreeSet::new();
     for package in packages {
-        let Ok(text) =
-            crate::analysis::committed_source::read_metadata_toml_at(package.join("Cargo.toml"))
-        else {
+        let Ok(text) = crate::bounded_input::read_metadata_toml(package.join("Cargo.toml")) else {
             continue;
         };
         let anchored = declared_crate_root_paths_from_manifest(&text, &package)
@@ -1781,9 +1778,7 @@ where
             continue;
         };
         if !manifests.contains_key(&root) {
-            let text =
-                crate::analysis::committed_source::read_metadata_toml_at(root.join("Cargo.toml"))
-                    .ok();
+            let text = crate::bounded_input::read_metadata_toml(root.join("Cargo.toml")).ok();
             let targets = text
                 .as_deref()
                 .map(|text| declared_targets_from_manifest(text, &root))

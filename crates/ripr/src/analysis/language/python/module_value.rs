@@ -1153,7 +1153,7 @@ pub(super) fn import_path_configured<'a>(
         .any(|name| {
             let path = base.join(name);
             let text = match crate::analysis::committed_source::committed_bytes_at(&path) {
-                Some(_) => crate::analysis::committed_source::read_metadata_toml_at(&path),
+                Some(_) => crate::bounded_input::read_metadata_toml(&path),
                 None => crate::bounded_input::read_repository_artifact(&path),
             };
             match text {

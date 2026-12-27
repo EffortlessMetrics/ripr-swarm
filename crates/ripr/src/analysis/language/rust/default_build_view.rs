@@ -423,7 +423,11 @@ fn authority_views(root: &Path, relative: &Path) -> Option<Vec<String>> {
     let path = root.join(relative);
     match path.symlink_metadata() {
         Ok(meta) if meta.is_file() => {
-            let text = crate::bounded_input::read_metadata_toml(&path).ok()?;
+            let text = crate::bounded_input::read_metadata_toml_with_limit(
+                &path,
+                crate::bounded_input::MAX_METADATA_TOML_BYTES,
+            )
+            .ok()?;
             if !views.contains(&text) {
                 views.push(text);
             }

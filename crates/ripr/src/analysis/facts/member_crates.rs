@@ -2653,10 +2653,7 @@ fn snapshot_root(root: &Path) -> Option<PathBuf> {
 
 fn read_manifest(root: &Path, directory: &Path, snapshot: bool) -> std::io::Result<Option<String>> {
     if !snapshot {
-        return crate::analysis::committed_source::read_metadata_toml_at(
-            directory.join("Cargo.toml"),
-        )
-        .map(Some);
+        return crate::bounded_input::read_metadata_toml(directory.join("Cargo.toml")).map(Some);
     }
     let Some(read_root) = snapshot_root(root) else {
         return Err(std::io::Error::other("workspace root unavailable"));

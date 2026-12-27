@@ -93,7 +93,7 @@ pub(super) fn never_compiled(
     let mut manifests = BTreeMap::new();
     for dir in dirs {
         let path = workspace_root.join(&dir).join("Cargo.toml");
-        match crate::analysis::committed_source::read_metadata_toml_at(&path) {
+        match crate::bounded_input::read_metadata_toml(&path) {
             Ok(text) => {
                 let Ok(manifest) = toml::from_str::<toml::Value>(&text) else {
                     return BTreeSet::new();

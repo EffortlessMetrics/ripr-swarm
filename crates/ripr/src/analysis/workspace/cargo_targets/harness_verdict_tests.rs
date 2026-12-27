@@ -1179,35 +1179,26 @@ harness=false
     Ok(())
 }
 
-fn git_in(dir: &Path, args: &[&str]) -> Result<(), String> {
-    let output = std::process::Command::new("git")
-        .current_dir(dir)
-        .args(args)
-        .output()
-        .map_err(|error| error.to_string())?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        ))
-    }
-}
-
 /// Commit `dir` as it is, but with `after` left uncommitted, and return the
 /// overlay a committed-history run installs.
 fn overlay_before(
     dir: &Path,
     after: &[(&str, &str)],
 ) -> Result<crate::analysis::committed_source::CommittedSourceOverlay, String> {
-    let git = |args: &[&str]| git_in(dir, args);
-    git(&["-c", "init.templateDir=", "init", "-q"])?;
-    git(&["config", "user.email", "t@example.com"])?;
-    git(&["config", "user.name", "t"])?;
-    git(&["config", "commit.gpgSign", "false"])?;
-    git(&["add", "-A"])?;
-    git(&["commit", "-qm", "base"])?;
+    let identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+    for args in [
+        &["init", "-q"][..],
+        &["add", "-A"],
+        &["commit", "-qm", "base"],
+    ] {
+        let status = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(["-c", "init.templateDir=", "-c", "commit.gpgSign=false"])
+            .args(identity)
+            .args(args)
+            .status();
+        assert!(status.is_ok_and(|status| status.success()), "git {args:?}");
+    }
     for (path, text) in after {
         let path = dir.join(path);
         if let Some(parent) = path.parent() {
@@ -1267,7 +1258,7 @@ name='smoke'
 #[test]
 fn committed_git_probe_enables_name_only_test_target() -> Result<(), String> {
     let dir = unique_workspace("git-probe-16054");
-    make_dir(&dir, "pkg/tests")?;
+    make_dir(&dir, "pkg/tests/smoke")?;
     write_file(
         &dir,
         "Cargo.toml",
@@ -1288,16 +1279,40 @@ autotests=false
 name='smoke'
 ",
     )?;
-    let main = "pkg/tests/smoke/main.rs";
-    let _ = overlay_before(&dir, &[(main, "#[test]\nfn smoke_dir() {}\n")])?;
-    git_in(&dir, &["add", main])?;
+    let git = |args: &[&str]| -> Result<(), String> {
+        let output = std::process::Command::new("git")
+            .current_dir(&dir)
+            .args(args)
+            .output()
+            .map_err(|error| error.to_string())?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ))
+        }
+    };
+    git(&["-c", "init.templateDir=", "init", "-q"])?;
+    git(&["config", "user.email", "t@example.com"])?;
+    git(&["config", "user.name", "t"])?;
+    git(&["config", "commit.gpgSign", "false"])?;
+    git(&["add", "-A"])?;
+    git(&["commit", "-qm", "base"])?;
+    write_file(
+        &dir,
+        "pkg/tests/smoke/main.rs",
+        "#[test]\nfn smoke_dir() {}\n",
+    )?;
+    git(&["add", "pkg/tests/smoke/main.rs"])?;
     assert_eq!(
         cargo_test_target_harness_verdict(&dir, Path::new("pkg/tests/smoke.rs")),
         CargoHarnessVerdict::NotDeclared,
     );
-    let overlay = crate::analysis::committed_source::probe(&dir, None)
-        .map_err(|error| error.to_string())?
-        .ok_or("staged alternate layout must install a committed overlay")?;
+    let overlay =
+        crate::analysis::committed_source::probe(&dir, None).map_err(|error| error.to_string())?;
+    let overlay = overlay.ok_or("staged alternate layout must install a committed overlay")?;
     let committed =
         crate::analysis::committed_source::with_overlay(Some(std::sync::Arc::new(overlay)), || {
             cargo_test_target_harness_verdict(&dir, Path::new("pkg/tests/smoke.rs"))

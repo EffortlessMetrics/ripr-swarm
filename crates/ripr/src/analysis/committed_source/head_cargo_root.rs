@@ -5,8 +5,7 @@
 //! uncommitted `Cargo.toml`. When a file Cargo reads differs from `HEAD`, the
 //! probe runs in a temporary copy instead: the committed manifests, lockfile,
 //! configuration and toolchain files, plus an empty file for every committed
-//! Rust source Cargo could discover as a target. Cargo only asks whether
-//! those sources exist, so their content is not copied.
+//! Rust source, since Cargo only asks whether a target's source exists.
 
 use super::{CommittedSourceOverlay, git_bytes, is_regular_file_mode, normalized_key};
 use std::collections::BTreeSet;
@@ -104,13 +103,12 @@ pub(crate) fn cargo_metadata_root(root: &Path) -> CargoMetadataRoot {
 }
 
 impl CommittedSourceOverlay {
-    /// Whether a file `cargo metadata` reads, or a source it could discover
-    /// as a target, differs between the working tree and `HEAD`.
+    /// Whether a file `cargo metadata` reads differs from `HEAD`, or a source
+    /// it could take for a target was added or removed.
     fn cargo_layout_differs(&self) -> bool {
         self.entries.iter().any(|(path, content)| {
-            cargo_reads(path)
-                || (discoverable_source(path)
-                    && (content.is_none() || !self.root.join(path).exists()))
+            let moved = || content.is_none() || !self.root.join(path).exists();
+            cargo_reads(path) || (path.ends_with(".rs") && moved())
         }) || self.ignored.files.iter().any(|path| cargo_reads(path))
             || member_glob_meets_a_new_directory(&self.root, |key| self.holds_files_in(key))
     }
@@ -154,26 +152,6 @@ fn cargo_reads(path: &str) -> bool {
     super::cargo_authority_input(path.as_bytes()) || super::cargo_lock_input(path.as_bytes())
 }
 
-/// Whether some package's target discovery could look for this source:
-/// `build.rs`, `src/*.rs`, `src/bin/**`, and one or two levels below `tests/`,
-/// `examples/` and `benches/`. The package may sit in any directory.
-fn discoverable_source(path: &str) -> bool {
-    let Some((directory, name)) = path.rsplit_once('/') else {
-        return path.ends_with(".rs");
-    };
-    if !name.ends_with(".rs") {
-        return false;
-    }
-    if name == "build.rs" || directory == "src" || directory.ends_with("/src") {
-        return true;
-    }
-    let mut parents = directory.rsplit('/');
-    let near = [parents.next(), parents.next()];
-    near.iter()
-        .flatten()
-        .any(|parent| matches!(*parent, "bin" | "tests" | "examples" | "benches"))
-}
-
 fn build(overlay: &CommittedSourceOverlay) -> Option<HeadCargoRoot> {
     let root = overlay.canonical_root.as_deref()?;
     let mut files = BTreeSet::new();
@@ -188,7 +166,7 @@ fn build(overlay: &CommittedSourceOverlay) -> Option<HeadCargoRoot> {
             continue;
         };
         if is_regular_file_mode(mode) {
-            if cargo_reads(path) || discoverable_source(path) {
+            if cargo_reads(path) || path.ends_with(".rs") {
                 files.insert(path.to_string());
             }
         } else if cargo_reads(path) || path.ends_with(".rs") {

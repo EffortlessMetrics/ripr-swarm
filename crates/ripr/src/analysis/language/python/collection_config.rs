@@ -547,10 +547,10 @@ enum Source {
 
 fn read_source(root: &Path, relative: &Path) -> Source {
     let full = root.join(relative);
-    if let Some(committed) = crate::analysis::committed_source::committed_bytes_at(&full) {
+    use crate::analysis::committed_source::committed_text_at;
+    if let Some(committed) = committed_text_at(&full, MAX_CONFIG_BYTES) {
         return match committed {
-            Ok(bytes) if bytes.len() as u64 > MAX_CONFIG_BYTES => Source::Unreadable,
-            Ok(bytes) => String::from_utf8(bytes).map_or(Source::Unreadable, Source::Text),
+            Ok(text) => Source::Text(text),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Source::Missing,
             Err(_) => Source::Unreadable,
         };

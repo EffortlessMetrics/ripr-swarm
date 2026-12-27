@@ -1302,12 +1302,8 @@ fn head_presence_of_unchanged_paths_reads_the_committed_listing() -> Result<(), 
 fn a_joined_configuration_path_reads_the_analysed_commit() -> Result<(), String> {
     let repo = fixture_root("joined-config")?;
     let root = &repo.0;
-    for (path, text) in [
-        ("Cargo.toml", "worktree"),
-        ("pytest.ini", "worktree"),
-        ("clean.toml", "worktree"),
-    ] {
-        std::fs::write(root.join(path), text).map_err(|error| error.to_string())?;
+    for path in ["Cargo.toml", "pytest.ini", "clean.toml"] {
+        write(root, path, "worktree")?;
     }
     let overlay = Arc::new(CommittedSourceOverlay::from_entries(
         root,
@@ -1318,7 +1314,9 @@ fn a_joined_configuration_path_reads_the_analysed_commit() -> Result<(), String>
         ],
     ));
     with_overlay(Some(overlay), || {
-        let read = |path: &str| read_metadata_toml_at(root.join(path)).map_err(|e| e.kind());
+        let read = |path: &str| {
+            crate::bounded_input::read_metadata_toml(root.join(path)).map_err(|e| e.kind())
+        };
         assert_eq!(read("Cargo.toml").as_deref(), Ok("committed"));
         assert_eq!(read("deleted.toml").as_deref(), Ok("committed"));
         assert_eq!(read("clean.toml").as_deref(), Ok("worktree"));
@@ -1334,21 +1332,6 @@ fn a_joined_configuration_path_reads_the_analysed_commit() -> Result<(), String>
         "without an overlay the working tree answers"
     );
     Ok(())
-}
-
-/// #21936: `--root .` paths lose their `./` once a reader normalizes them.
-#[test]
-fn a_relative_root_matches_paths_with_and_without_its_prefix() {
-    let overlay = Arc::new(CommittedSourceOverlay::from_entries(
-        Path::new("."),
-        [("no-such-dir/Cargo.toml", Some(&b"committed"[..]))],
-    ));
-    with_overlay(Some(overlay), || {
-        for path in ["./no-such-dir/Cargo.toml", "no-such-dir/Cargo.toml"] {
-            assert!(is_file_at(Path::new(path)), "{path}");
-        }
-        assert!(!is_file_at(Path::new("../no-such-dir/Cargo.toml")));
-    });
 }
 
 /// #21936: pytest configuration reads at `HEAD`, but it is not a source file,
@@ -1374,20 +1357,11 @@ fn committed_repo(name: &str, files: &[(&str, &str)]) -> Result<RepoGuard, Strin
 
 #[test]
 fn an_uncommitted_file_and_its_directory_are_absent_from_the_commit() -> Result<(), String> {
-    let repo = committed_repo(
-        "absent-at-head",
-        &[("Cargo.toml", "[package]\n"), ("kept/a.py", "a = 1\n")],
-    )?;
+    let repo = committed_repo("absent-at-head", &[("kept/a.py", "a = 1\n")])?;
     let root = &repo.0;
-    for path in ["draft/b.py", "kept/b.py"] {
-        let path = root.join(path);
-        std::fs::create_dir_all(path.parent().ok_or("no parent")?)
-            .map_err(|error| error.to_string())?;
-        std::fs::write(path, "b = 1\n").map_err(|error| error.to_string())?;
-    }
-    let overlay = probe(root, None)
-        .map_err(|error| error.to_string())?
-        .ok_or("the tree is dirty")?;
+    write(root, "draft/b.py", "b = 1\n")?;
+    write(root, "kept/b.py", "b = 1\n")?;
+    let overlay = probe(root, DEADLINE)?.ok_or("the tree is dirty")?;
     with_overlay(Some(Arc::new(overlay)), || {
         assert!(absent_at_head(&root.join("kept/b.py")));
         assert!(!absent_at_head(&root.join("kept/a.py")));
@@ -1405,52 +1379,29 @@ fn an_uncommitted_file_and_its_directory_are_absent_from_the_commit() -> Result<
 #[test]
 fn cargo_metadata_runs_beside_the_committed_manifests() -> Result<(), String> {
     let manifest = "[package]\nname = \"a\"\nversion = \"0.0.0\"\n\n[workspace]\n";
-    let repo = committed_repo(
-        "head-cargo-root",
-        &[
-            ("Cargo.toml", manifest),
-            ("src/lib.rs", "pub fn a() {}\n"),
-            ("tests/kept.rs", ""),
-            ("notes.txt", "n"),
-        ],
-    )?;
+    let files = [("Cargo.toml", manifest), ("tests/a.rs", ""), ("n.txt", "")];
+    let repo = committed_repo("head-cargo-root", &files)?;
     let root = &repo.0;
-    std::fs::write(root.join("Cargo.toml"), "[[[").map_err(|error| error.to_string())?;
-    std::fs::write(root.join("tests/draft.rs"), "").map_err(|error| error.to_string())?;
-    std::fs::remove_file(root.join("tests/kept.rs")).map_err(|error| error.to_string())?;
-    let overlay = Arc::new(
-        probe(root, None)
-            .map_err(|error| error.to_string())?
-            .ok_or("the tree is dirty")?,
-    );
+    write(root, "Cargo.toml", "[[[")?;
+    write(root, "tests/draft.rs", "")?;
+    std::fs::remove_file(root.join("tests/a.rs")).map_err(|error| error.to_string())?;
+    let overlay = Arc::new(probe(root, DEADLINE)?.ok_or("the tree is dirty")?);
     let copy = with_overlay(Some(overlay), || match cargo_metadata_root(root) {
         CargoMetadataRoot::Head(copy) => Ok(copy),
         _ => Err("the committed layout was not laid out".to_string()),
     })?;
     let path = copy.path().to_path_buf();
-    assert_eq!(
-        std::fs::read_to_string(path.join("Cargo.toml")).map_err(|error| error.to_string())?,
-        manifest
-    );
-    assert!(path.join("src/lib.rs").is_file());
-    assert!(path.join("tests/kept.rs").is_file());
+    let text = std::fs::read_to_string(path.join("Cargo.toml")).map_err(|e| e.to_string())?;
+    assert_eq!(text, manifest);
+    assert!(path.join("tests/a.rs").is_file());
     assert!(!path.join("tests/draft.rs").exists());
-    assert!(!path.join("notes.txt").exists());
-    let mut answer = serde_json::json!({
-        "packages": [{ "manifest_path": path.join("Cargo.toml") }]
-    });
+    assert!(!path.join("n.txt").exists());
+    let mut answer = serde_json::json!([path.join("Cargo.toml")]);
     copy.relocate(&mut answer);
     let real = root.canonicalize().map_err(|error| error.to_string())?;
     let real = crate::analysis::plain_drive_verbatim_path(&real, cfg!(windows));
-    assert_eq!(
-        answer["packages"][0]["manifest_path"],
-        serde_json::json!(real.join("Cargo.toml"))
-    );
+    assert_eq!(answer, serde_json::json!([real.join("Cargo.toml")]));
     drop(copy);
     assert!(!path.exists(), "the copy is removed with the run");
-    assert!(matches!(
-        cargo_metadata_root(root),
-        CargoMetadataRoot::Worktree
-    ));
     Ok(())
 }

@@ -134,8 +134,11 @@ pub(crate) const MAX_METADATA_TOML_BYTES: u64 = 2 * 1024 * 1024;
 /// `--diff <(git diff)`), this refuses anything that is not a regular file
 /// before opening it, so a FIFO planted as `ripr.toml` or `Cargo.toml` cannot
 /// block the run forever, and caps the read at [`MAX_METADATA_TOML_BYTES`].
+/// A committed-history analysis reads the file as `HEAD` holds it (#21936).
 pub(crate) fn read_metadata_toml(path: impl AsRef<Path>) -> std::io::Result<String> {
-    read_metadata_toml_with_limit(path, MAX_METADATA_TOML_BYTES)
+    let limit = MAX_METADATA_TOML_BYTES;
+    crate::analysis::committed_source::committed_text_at(path.as_ref(), limit)
+        .unwrap_or_else(|| read_metadata_toml_with_limit(path, limit))
 }
 
 /// Read `relative_path` under `root` as repository metadata TOML, refusing

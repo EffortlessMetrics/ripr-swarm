@@ -971,7 +971,7 @@ struct SkipPremise {
 /// skip a crate root's unit tests, so no `cargo metadata` subprocess is
 /// spent. An unreadable or unparsable manifest is no premise.
 fn manifest_skip_premise(workspace_root: &Path, package_dir: &Path) -> SkipPremise {
-    let Some(value) = crate::analysis::committed_source::read_metadata_toml_at(
+    let Some(value) = crate::bounded_input::read_metadata_toml(
         workspace_root.join(package_dir).join("Cargo.toml"),
     )
     .ok()
@@ -1002,7 +1002,7 @@ fn manifest_skip_premise(workspace_root: &Path, package_dir: &Path) -> SkipPremi
                     package_dir,
                     package,
                     |dir| {
-                        crate::analysis::committed_source::read_metadata_toml_at(
+                        crate::bounded_input::read_metadata_toml(
                             workspace_root.join(dir).join("Cargo.toml"),
                         )
                         .ok()?
@@ -2136,7 +2136,7 @@ impl CrateRoots {
         if let Some(declared) = self.declared_roots.get(package_dir) {
             return declared.clone();
         }
-        let declared = crate::analysis::committed_source::read_metadata_toml_at(
+        let declared = crate::bounded_input::read_metadata_toml(
             workspace_root.join(package_dir).join("Cargo.toml"),
         )
         .map(|text| {

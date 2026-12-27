@@ -48,7 +48,7 @@ use super::doctest_eval::{Function, Value, literal};
 use super::module_constants::mentions_identifier;
 use super::source_facts::{extract_source_facts, parse_module_result};
 use super::source_utils::SourceText;
-use crate::analysis::committed_source::{committed_bytes_at, exists_at};
+use crate::analysis::committed_source::{committed_text_at, exists_at};
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
 use std::path::{Component, Path, PathBuf};
 
@@ -328,11 +328,8 @@ impl PytestSection {
 
 fn read_bounded(path: &Path) -> Option<String> {
     use std::io::Read;
-    if let Some(committed) = committed_bytes_at(path) {
-        let bytes = committed.ok()?;
-        return (bytes.len() as u64 <= MAX_CONFIG_BYTES)
-            .then(|| String::from_utf8(bytes).ok())
-            .flatten();
+    if let Some(committed) = committed_text_at(path, MAX_CONFIG_BYTES) {
+        return committed.ok();
     }
     let metadata = std::fs::symlink_metadata(path).ok()?;
     if !metadata.file_type().is_file() || metadata.len() > MAX_CONFIG_BYTES {

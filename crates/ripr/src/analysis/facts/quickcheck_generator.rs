@@ -182,10 +182,9 @@ pub(super) fn verified_impls(index: &RustIndex) -> GeneratorImpls {
     if !candidate {
         return verified;
     }
-    let Some(manifest) =
-        crate::analysis::committed_source::read_metadata_toml_at(root.join("Cargo.toml"))
-            .ok()
-            .and_then(|text| toml::from_str::<toml::Value>(&text).ok())
+    let Some(manifest) = crate::bounded_input::read_metadata_toml(root.join("Cargo.toml"))
+        .ok()
+        .and_then(|text| toml::from_str::<toml::Value>(&text).ok())
     else {
         return verified;
     };

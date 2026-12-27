@@ -8,7 +8,7 @@ use super::module_value::{self, ForeignWrites};
 use super::related_tests::owner_module_paths;
 use super::source_facts::parse_module_result;
 use crate::analysis::committed_source::{
-    EntryKind, committed_bytes_at, entry_kind_at, read_dir_at,
+    EntryKind, committed_bytes_at, committed_text_at, entry_kind_at, read_dir_at,
 };
 use crate::analysis::disk_spelling::entry_kind_exactly;
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
@@ -95,11 +95,8 @@ pub(super) fn import_path_admission(
 /// most [`MAX_CONFIG_BYTES`] long.
 fn root_pyproject_text(root: &Path) -> Option<String> {
     let path = root.join("pyproject.toml");
-    if let Some(committed) = committed_bytes_at(&path) {
-        let bytes = committed.ok()?;
-        return (bytes.len() as u64 <= MAX_CONFIG_BYTES)
-            .then(|| String::from_utf8(bytes).ok())
-            .flatten();
+    if let Some(committed) = committed_text_at(&path, MAX_CONFIG_BYTES) {
+        return committed.ok();
     }
     if std::fs::metadata(&path).ok()?.len() > MAX_CONFIG_BYTES {
         return None;

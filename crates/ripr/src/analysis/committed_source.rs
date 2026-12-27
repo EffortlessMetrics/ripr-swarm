@@ -808,21 +808,17 @@ pub(crate) fn read_text_at(path: &Path) -> std::io::Result<String> {
     }
 }
 
-/// [`crate::bounded_input::read_metadata_toml`] of a joined path at the
-/// analysed snapshot, under the same size cap.
-pub(crate) fn read_metadata_toml_at(path: impl AsRef<Path>) -> std::io::Result<String> {
-    let path = path.as_ref();
-    let Some(bytes) = committed_bytes_at(path) else {
-        return crate::bounded_input::read_metadata_toml(path);
-    };
-    let bytes = bytes?;
-    if bytes.len() as u64 > crate::bounded_input::MAX_METADATA_TOML_BYTES {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "committed metadata TOML exceeds the size limit",
-        ));
-    }
-    utf8_text(bytes)
+/// The committed text of a joined `path`, `None` when the working tree answers
+/// for it. More than `limit` bytes is an error, as text that is not UTF-8 is.
+pub(crate) fn committed_text_at(path: &Path, limit: u64) -> Option<std::io::Result<String>> {
+    Some(committed_bytes_at(path)?.and_then(|bytes| {
+        if bytes.len() as u64 > limit {
+            return Err(std::io::Error::other(
+                "committed file is over the size limit",
+            ));
+        }
+        utf8_text(bytes)
+    }))
 }
 
 fn utf8_text(bytes: Vec<u8>) -> std::io::Result<String> {
@@ -886,21 +882,16 @@ pub(crate) fn directory_absent_at_head(path: &Path) -> bool {
         let Some((overlay, key)) = found else {
             return false;
         };
-        let inside = |file: &str| is_below(file, key);
+        let ignored = &overlay.ignored;
         // Only a directory with something uncommitted in it can be new.
-        let suspect = overlay.ignored.contains(key)
-            || overlay.ignored.contains(&format!("{key}/_"))
-            || overlay.ignored.files.iter().any(|file| inside(file))
-            || overlay.ignored.links.iter().any(|file| inside(file))
-            || overlay
-                .ignored
-                .nested_repositories
-                .iter()
-                .any(|dir| inside(dir))
-            || overlay
-                .entries
-                .iter()
-                .any(|(file, content)| content.is_none() && inside(file));
+        let mut names = (ignored.files.iter())
+            .chain(&ignored.links)
+            .chain(&ignored.nested_repositories);
+        let suspect = ignored.contains(key)
+            || ignored.contains(&format!("{key}/_"))
+            || names.any(|name| is_below(name, key))
+            || (overlay.entries.iter())
+                .any(|(file, content)| content.is_none() && is_below(file, key));
         suspect && !overlay.holds_files_in(key)
     })
 }
@@ -1660,40 +1651,25 @@ fn cargo_authority_input(path: &[u8]) -> bool {
             .is_some_and(|name| name == "config" || name == "config.toml"))
 }
 
-/// A file pytest may take its configuration from, below any directory. It
-/// decides which tests are collected, so a committed-history run reads it at
-/// `HEAD` (#21936). `conftest.py` and `setup.py` are routed.
-fn pytest_config_input(path: &[u8]) -> bool {
-    std::str::from_utf8(path).is_ok_and(|path| {
-        Path::new(path)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| crate::config::PYTEST_CONFIG_FILE_NAMES.contains(&name))
-    })
-}
-
 /// A `Cargo.lock`, which pins the dependency versions some readings audit.
 fn cargo_lock_input(path: &[u8]) -> bool {
-    std::str::from_utf8(path).is_ok_and(|path| {
-        Path::new(path)
-            .file_name()
-            .is_some_and(|name| name == "Cargo.lock")
-    })
+    file_name(path) == Some("Cargo.lock")
 }
 
-/// A JSON file. A `tsconfig.json` decides which module an import names, and
-/// the configuration it extends can have any name.
-fn json_input(path: &[u8]) -> bool {
-    std::str::from_utf8(path).is_ok_and(|path| path.ends_with(".json"))
+fn file_name(path: &[u8]) -> Option<&str> {
+    std::str::from_utf8(path).ok()?.rsplit('/').next()
 }
 
-/// A path whose `HEAD` content the overlay holds when it is dirty.
+/// A path whose `HEAD` content the overlay holds when it is dirty: a source,
+/// or a file that decides what is built, collected or imported (#21936). A
+/// configuration `tsconfig.json` extends can have any name.
 fn overlay_input(path: &[u8]) -> bool {
     routed(path)
         || cargo_authority_input(path)
         || cargo_lock_input(path)
-        || pytest_config_input(path)
-        || json_input(path)
+        || file_name(path).is_some_and(|name| {
+            name.ends_with(".json") || crate::config::PYTEST_CONFIG_FILE_NAMES.contains(&name)
+        })
 }
 
 /// A file the TypeScript committed-snapshot reading reads (a `.ts` or `.js`
