@@ -150,7 +150,6 @@ fn an_unreadable_fixture_receiver_keeps_property_specific_advice() -> Result<(),
 }
 
 #[test]
-#[test]
 fn a_conftest_literal_instance_fixture_without_test_import_is_exposed() -> Result<(), String> {
     let source = owner_source("10");
     let conftest =
@@ -167,6 +166,21 @@ fn a_conftest_literal_instance_fixture_without_test_import_is_exposed() -> Resul
         )?,
         "conftest fixture",
     )?;
+    Ok(())
+}
+
+#[test]
+fn a_reimported_class_alias_does_not_credit_property_reads() -> Result<(), String> {
+    let source = owner_source("10");
+    let test_src = "from m import Box as B\nfrom other import Box as B\n\n\ndef test_room():\n    assert B(12).room == 10\n";
+    let finding = classify_box(test_src, &source)?;
+    if finding.class == ExposureClass::Exposed
+        && finding.alignment_reason.as_deref() == Some(CREDIT)
+    {
+        return Err(
+            "competing class aliases must not credit property reads through a shared name".into(),
+        );
+    }
     Ok(())
 }
 

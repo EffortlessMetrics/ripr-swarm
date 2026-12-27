@@ -653,9 +653,10 @@ fn property_read_class_locals(test: &PythonTest, owner: &PythonOwner, class: &st
     owner_class_locals(test, owner, class)
         .into_iter()
         .filter(|local| {
-            local
+            let alias = local
                 .split_once('.')
-                .map_or(true, |(alias, _)| import_alias_is_unique(test, alias))
+                .map_or(local.as_str(), |(alias, _)| alias);
+            import_alias_is_unique(test, alias)
         })
         .collect()
 }
@@ -697,6 +698,9 @@ fn fixture_class_locals(def: &PythonFixtureDef, owner: &PythonOwner, class: &str
     locals
 }
 
+/// The test's reads of the owner property, when every use of the attribute,
+/// the class and the bound locals is one this module reads; `None` refuses
+/// the test.
 fn property_reads(test: &PythonTest, owner: &PythonOwner) -> Option<PropertyReads> {
     if test.framework != PythonFramework::Pytest
         || !property_read_decorators_allowed(&test.decorators)
