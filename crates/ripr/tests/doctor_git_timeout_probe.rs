@@ -1,5 +1,5 @@
 //! #20785: `ripr doctor` bounds its working-tree change probe by
-//! `RIPR_GIT_TIMEOUT`. A FIFO `.gitattributes` makes `git status` block; the
+//! `RIPR_GIT_TIMEOUT`. Reading a FIFO `.gitattributes` blocks `git status`; the
 //! probe used a fixed one-minute deadline, so `RIPR_GIT_TIMEOUT=2 ripr doctor`
 //! still waited 60 s.
 
@@ -9,7 +9,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 /// Well under the old one-minute probe deadline, generous over the 2 s one.
 const BUDGET: Duration = Duration::from_secs(40);
@@ -40,6 +40,12 @@ fn run(root: &Path, program: &str, args: &[&str]) -> Result<(), String> {
     }
 }
 
+fn set_mtime(path: &Path, seconds: u64) -> Result<(), String> {
+    std::fs::File::open(path)
+        .and_then(|file| file.set_modified(UNIX_EPOCH + Duration::from_secs(seconds)))
+        .map_err(|error| format!("set mtime of {}: {error}", path.display()))
+}
+
 #[test]
 fn doctor_probe_honours_the_configured_git_timeout() -> Result<(), String> {
     let root = std::env::temp_dir().join(format!("ripr-doctor-git-timeout-{}", std::process::id()));
@@ -52,6 +58,10 @@ fn doctor_probe_honours_the_configured_git_timeout() -> Result<(), String> {
     .map_err(|error| error.to_string())?;
     std::fs::write(root.join("src/lib.rs"), "pub fn f() {}\n")
         .map_err(|error| error.to_string())?;
+    // Keep both timestamps older than the index. Otherwise Git may recheck
+    // either file just because it was written in the same tick as the index.
+    set_mtime(&root.join("Cargo.toml"), 60)?;
+    set_mtime(&root.join("src/lib.rs"), 60)?;
     run(&root, "git", &["init", "-q", "-b", "main"])?;
     run(&root, "git", &["add", "-A"])?;
     run(
@@ -67,6 +77,9 @@ fn doctor_probe_honours_the_configured_git_timeout() -> Result<(), String> {
             "a",
         ],
     )?;
+    // An unchanged stat lets Git skip attributes entirely. Change only the
+    // mtime so status must compare the contents and read the FIFO (#17438).
+    set_mtime(&root.join("src/lib.rs"), 120)?;
     run(&root, "mkfifo", &[".gitattributes"])?;
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_ripr"))
