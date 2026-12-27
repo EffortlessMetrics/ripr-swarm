@@ -1,0 +1,2 @@
+<!-- section: Internal / CI -->
+- Merge flow: `docs/MERGE_FLOW.md` and the `finish-pr` skills say when to withdraw a queued PR. A withdrawal rebuilds every group behind the entry, so a PR whose group is already building is withdrawn only when it will fail, would break `main`, or carries a defect that must not land (a false promotion, a wrong actionable signal, a security or data-loss defect); other findings are repaired in a follow-up PR with the thread answered and resolved, and a PR removed for a runner failure is enqueued again (#20587).

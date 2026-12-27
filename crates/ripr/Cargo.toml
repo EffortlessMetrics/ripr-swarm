@@ -730,6 +730,7 @@ include = [
   "!src/analysis/verification_plan/resources.rs",
   "!src/analysis/witness/language_projection_fixtures.rs",
   "!src/analysis/witness/parity.rs",
+  "!src/cli/exit_proof_domain.rs",
   "!src/lsp/saved_edit_measurement.rs",
   "!src/lsp/saved_edit_sequence.rs",
   "!src/analysis/latency_phase_status/parse.rs",

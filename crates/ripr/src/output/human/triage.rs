@@ -1471,7 +1471,7 @@ fn grouped_hidden_row(
     if members.len() < 2 || (first_line == last_line && kinds.len() == 1) {
         return None;
     }
-    let lines = grouped_line_text(members.iter().map(|f| f.probe.location.line));
+    let lines = grouped_line_text(members.iter().flat_map(|f| finding_lines(f)));
     let currentness = if label_currentness {
         format!(", {}", hidden_bullet_currentness(first))
     } else {
@@ -2295,14 +2295,35 @@ fn no_selection_mix(omitted: &[&Finding]) -> NoSelectionMix {
     }
 }
 
+/// Python's grouped diff probe carries the exact, wholly added source
+/// span. Name its continuation lines even when it moves into Hidden.
+fn finding_lines(finding: &Finding) -> std::ops::RangeInclusive<usize> {
+    let start = finding.probe.location.line;
+    let extra = if crate::output::flow_sink_line::wrapped_python_preview(finding).is_some() {
+        finding.probe.expression.lines().count().saturating_sub(1)
+    } else {
+        0
+    };
+    start..=start.saturating_add(extra)
+}
+
+pub(super) fn finding_line_text(finding: &Finding) -> String {
+    let lines = finding_lines(finding);
+    if lines.start() == lines.end() {
+        lines.start().to_string()
+    } else {
+        format!("{}-{}", lines.start(), lines.end())
+    }
+}
+
 /// #17421: the line part of a single `Hidden:` row. A finding on a removed
 /// line names its old-file line the way the `Removed code` rows do
 /// (#15335), because the head anchor points at code that was never removed;
-/// every other finding keeps `:line`.
+/// every other finding names its candidate line or statement span.
 fn hidden_row_line_text(finding: &Finding) -> String {
     match finding.base_line {
         Some(old) => format!(" (old line {old})"),
-        None => format!(":{}", finding.probe.location.line),
+        None => format!(":{}", finding_line_text(finding)),
     }
 }
 

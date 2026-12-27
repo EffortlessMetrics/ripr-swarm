@@ -5896,6 +5896,27 @@ fn seam_start_tracked_dirty_paths(root: &Path) -> Result<Vec<String>, String> {
     tracked_dirty_paths(root, &head)
 }
 
+/// The edit-cage policy a default-store start of `entry` would run under, from
+/// the seam's own packet.
+pub(crate) fn seam_start_edit_cage_policy(
+    root: &Path,
+    entry: &crate::analysis::ClassifiedSeam,
+) -> Result<EditCagePolicy, String> {
+    let packet = crate::output::agent_seam_packets::render_agent_seam_packet_json_with_context(
+        entry,
+        crate::output::agent_seam_packets::PacketCommandContext::Portable,
+    );
+    let mut policy = edit_cage_policy_from_packet_in(root, &packet, entry.seam.id().as_str())?;
+    include_resolved_explicit_store_operational_write(
+        &mut policy,
+        root,
+        None,
+        None,
+        RepairAttemptStoreAccess::Open,
+    )?;
+    Ok(policy)
+}
+
 /// The files the before phase's exact surface check refuses a start of
 /// `entry` over (#16519), which [`seam_start_dirty_premise`] defers so it
 /// never pre-empts that check. These are the same calls, in the same order,
@@ -5930,18 +5951,7 @@ fn seam_start_surface_refusals(
     ) {
         files.push(file);
     }
-    let packet = crate::output::agent_seam_packets::render_agent_seam_packet_json_with_context(
-        entry,
-        crate::output::agent_seam_packets::PacketCommandContext::Portable,
-    );
-    let mut policy = edit_cage_policy_from_packet_in(root, &packet, seam_id)?;
-    include_resolved_explicit_store_operational_write(
-        &mut policy,
-        root,
-        None,
-        None,
-        RepairAttemptStoreAccess::Open,
-    )?;
+    let policy = seam_start_edit_cage_policy(root, entry)?;
     for path in trusted_head_surface_violations_in(root, &policy, &[], tracked.to_vec())? {
         if !files.contains(&path) {
             files.push(path);
