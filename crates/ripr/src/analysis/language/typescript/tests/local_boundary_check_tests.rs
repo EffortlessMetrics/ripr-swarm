@@ -19,6 +19,7 @@ fn run(label: &str, signature: &str, body: &str, tests: &str) -> Result<Finding,
         "{signature} {{\n  {body}\n{NEW}\n    return \"in\";\n  }}\n  return \"out\";\n}}\n"
     );
     ts_write_file(&root.join("src/f.ts"), &source)?;
+    ts_write_file(&root.join("src/index.ts"), "export { f } from \"./f\";\n")?;
     // A row that writes its own imports stands alone.
     let head = if tests.starts_with("import") {
         ""
@@ -106,6 +107,14 @@ fn the_readable_check_is_named_beside_an_unreadable_one() -> Result<(), String> 
                 LITERAL.replace("expect(f(", "expect(real(")
             ),
             Some("1 at test/f.test.ts:13"),
+        ),
+        // A re-export of the owner is no other module.
+        (
+            "barrel",
+            format!(
+                "import {{ expect, test }} from \"vitest\";\nimport {{ f }} from \"../src\";\n{SPREAD}{LITERAL}"
+            ),
+            Some("1 at test/f.test.ts:9"),
         ),
         (
             "other-callee",

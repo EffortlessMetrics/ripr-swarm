@@ -8795,13 +8795,14 @@ fn ts_readable_exact_checks(
             continue;
         }
         // `import { f as real } from owner` beside `import { f } from other`:
-        // the bare name is another function's.
-        let bare_is_unrelated =
-            owner_name_shadowed_by_unrelated_import(test, owner, alias_map, workspace_root);
-        let names: Vec<&str> = ts_owner_call_names(candidate, owner, alias_map, workspace_root)
-            .into_iter()
-            .filter(|name| !(bare_is_unrelated && *name == owner.name.as_str()))
-            .collect();
+        // the bare name is another function's. When it is the only name, it is
+        // how the test reaches the owner, also through a re-export.
+        let mut names = ts_owner_call_names(candidate, owner, alias_map, workspace_root);
+        if names.len() > 1
+            && owner_name_shadowed_by_unrelated_import(test, owner, alias_map, workspace_root)
+        {
+            names.retain(|name| *name != owner.name.as_str());
+        }
         let receivers =
             unshadowed_owner_namespace_receivers(test, owner, alias_map, workspace_root);
         for assertion in &test.assertions {
