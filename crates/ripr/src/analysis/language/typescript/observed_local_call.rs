@@ -12,9 +12,10 @@ use super::parse::parse_on_worker;
 use super::{TypeScriptAssertion, TypeScriptOwner, TypeScriptTest, source_type_for};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    ArrowFunctionExpression, AssignmentExpression, AssignmentTarget, BindingIdentifier,
-    BindingPattern, CallExpression, Expression, Function, IdentifierReference, Program,
-    ReturnStatement, VariableDeclarator,
+    ArrowFunctionExpression, AssignmentExpression, AssignmentTarget,
+    AssignmentTargetPropertyIdentifier, BindingIdentifier, BindingPattern, CallExpression,
+    Expression, Function, IdentifierReference, Program, ReturnStatement, SimpleAssignmentTarget,
+    VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -29,7 +30,7 @@ use std::path::{Path, PathBuf};
 /// are left out. Anything else, such as `area(2, 3) + 1`, is `None`. So is any
 /// local of a test that waits through a matcher (`expect(p).resolves`): the
 /// local is then a promise, which `toBe` never equals. So is a call that reads
-/// a name the test binds twice.
+/// a name the test binds twice or assigns to.
 pub(super) fn observed_local_call(
     test: &TypeScriptTest,
     assertion: &TypeScriptAssertion,
@@ -80,7 +81,7 @@ pub(super) fn observed_local_call(
         Some((format!("{wait}{callee}({arguments})"), read.0))
     })
     .ok()??;
-    (!any_bound_twice(test, names)).then_some(call)
+    (!any_may_change(test, names)).then_some(call)
 }
 
 #[derive(Default)]
@@ -92,19 +93,36 @@ impl<'a> Visit<'a> for ReadNames {
     }
 }
 
-/// Whether the test binds one of `names` more than once, so that a call copied
-/// to the assertion may read another value there.
-fn any_bound_twice(test: &TypeScriptTest, names: HashSet<String>) -> bool {
+/// Whether the test binds one of `names` more than once or assigns to it, so
+/// that a call copied to the assertion may read another value there.
+fn any_may_change(test: &TypeScriptTest, names: HashSet<String>) -> bool {
     struct Bindings {
         names: HashSet<String>,
         seen: HashSet<String>,
-        twice: bool,
+        may_change: bool,
     }
     impl<'a> Visit<'a> for Bindings {
         fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
             if self.names.contains(id.name.as_str()) {
-                self.twice |= !self.seen.insert(id.name.to_string());
+                self.may_change |= !self.seen.insert(id.name.to_string());
             }
+        }
+
+        // `h = 4`, `h++`, `[h] = [4]` and `for (h of rows)`.
+        fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
+            self.may_change |= target
+                .get_identifier_name()
+                .is_some_and(|name| self.names.contains(name));
+            walk::walk_simple_assignment_target(self, target);
+        }
+
+        // `({ h } = row)`.
+        fn visit_assignment_target_property_identifier(
+            &mut self,
+            target: &AssignmentTargetPropertyIdentifier<'a>,
+        ) {
+            self.may_change |= self.names.contains(target.binding.name.as_str());
+            walk::walk_assignment_target_property_identifier(self, target);
         }
     }
     if names.is_empty() {
@@ -115,10 +133,10 @@ fn any_bound_twice(test: &TypeScriptTest, names: HashSet<String>) -> bool {
         let mut bindings = Bindings {
             names,
             seen: HashSet::new(),
-            twice: false,
+            may_change: false,
         };
         bindings.visit_program(&parsed.program);
-        parsed.panicked || bindings.twice
+        parsed.panicked || bindings.may_change
     })
     .unwrap_or(true)
 }

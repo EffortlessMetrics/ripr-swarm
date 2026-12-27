@@ -2304,6 +2304,11 @@ fn an_argument_that_misses_a_keyword_boundary_gets_no_complete_packet() -> Resul
             "typescript_boundary_keyword: parameter=value;index={index};operand={keyword};replaced='z'"
         ))
     };
+    let replaced = |value: &str| {
+        Some(format!(
+            "typescript_boundary_keyword: parameter=value;index=0;operand=null;replaced={value}"
+        ))
+    };
     for (observed, keyword, fact, misses) in [
         ("login('a')", "null", fact(0, "null"), true),
         ("login(3)", "undefined", fact(0, "undefined"), true),
@@ -2351,6 +2356,19 @@ fn an_argument_that_misses_a_keyword_boundary_gets_no_complete_packet() -> Resul
         ),
         ("login('a/b', 'c')", "null", fact(1, "null"), true),
         ("login('a')", "null", None, false),
+        // One JavaScript number, and two.
+        (
+            "login(9007199254740993)",
+            "null",
+            replaced("9007199254740992"),
+            false,
+        ),
+        (
+            "login(9007199254740990)",
+            "null",
+            replaced("9007199254740991"),
+            true,
+        ),
     ] {
         let mut finding = boundary_finding(observed, "'x'", &format!("value == {keyword}"));
         // `boundary_finding` writes the producer's witness for a bare call only.
@@ -2624,7 +2642,7 @@ fn a_comparison_the_missing_check_leaves_out_does_not_keep_the_local() -> Result
             false,
         ),
         ("return { m: [h, n <= 10] };", "m == [h", false),
-        ("return { m: h };", "m == h", true),
+        ("return { m: 7 };", "m == 7", true),
         (
             "return h.map((x) => x + 1);",
             "return value == h.map((x) => x + 1)",

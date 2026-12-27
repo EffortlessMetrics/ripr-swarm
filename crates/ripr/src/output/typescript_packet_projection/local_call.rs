@@ -263,7 +263,11 @@ fn meets_missing_check(facts: &BoundaryFacts<'_>, call: &str) -> bool {
             let argument = argument.trim();
             let literal = parse_static_literal(argument);
             values.iter().any(|value| {
-                argument == *value || (literal.is_some() && parse_static_literal(value) == literal)
+                argument == *value
+                    || literal
+                        .as_ref()
+                        .zip(parse_static_literal(value))
+                        .is_some_and(|(literal, value)| literal.runs_as(&value))
             })
         });
     }

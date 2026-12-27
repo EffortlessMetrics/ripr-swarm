@@ -321,12 +321,47 @@ fn the_repair_fits_the_test_it_targets() -> Result<(), String> {
         );
     }
     // The copied argument means something else where the assertion is.
+    for test in [
+        "it('a', () => { const x = 3; const r = area(2, x); { const x = 'q'; expect(r).toBe(1); } });",
+        "it('a', () => { let x: any = 3; const r = area(2, x); x = 'q'; expect(r).toBe(1); });",
+        "it('a', () => { let x = 3; const r = area(2, x); x++; expect(r).toBe(1); });",
+        "it('a', () => { let x: any = 3; const r = area(2, x); ({ x } = { x: 'q' }); expect(r).toBe(1); });",
+        "it('a', () => { let x: any = 3; const r = area(2, x); for (x of ['q']) {} expect(r).toBe(1); });",
+    ] {
+        assert_eq!(area(test)?, None, "{test}");
+    }
     assert_eq!(
         area(
-            "it('a', () => { const x = 3; const r = area(2, x); { const x = 'q'; expect(r).toBe(1); } });"
+            "it('a', () => { let x = 3; const r = area(2, x); const y = x; expect(r).toBe(1); });"
         )?,
-        None
+        Some("expect(area(10, x)).toBe(expected)".to_string())
     );
+    Ok(())
+}
+
+/// A comma that separates no arguments would put the boundary value in the
+/// wrong place, as in `area(/a, 10, 2)`.
+#[test]
+fn a_comma_inside_an_argument_does_not_move_the_boundary() -> Result<(), String> {
+    for (first, ready) in [
+        ("/a,b/", false),
+        ("m as Map<A, B>", false),
+        ("`${`p,q`}`", false),
+        ("'a/b,<c'", true),
+        ("{ url: '/a,b' }", true),
+        ("`p,q`", true),
+    ] {
+        let shape = ready_shape(
+            "export function area(k: unknown, w: number): number {",
+            "if (w < 10) {",
+            "if (w <= 10) {",
+            &format!(
+                "{IMPORT}it('a', () => {{ const r = area({first}, 2); expect(r).toBe(1); }});\n"
+            ),
+        )?;
+        let wanted = ready.then(|| format!("expect(area({first}, 10)).toBe(expected)"));
+        assert_eq!(shape, wanted, "{first}");
+    }
     Ok(())
 }
 

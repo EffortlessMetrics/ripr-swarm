@@ -1106,6 +1106,11 @@ fn a_keyword_boundary_names_the_argument_it_reads() {
         ),
         named("true", "';'")
     );
+    // `undefined` is a value of the module's own.
+    assert_eq!(
+        fact("  const undefined = first;", old, line, "value == null"),
+        Some(None)
+    );
     // The parameter is written before the comparison reads it.
     assert_eq!(
         fact("  value = first;", old, line, "value == null"),

@@ -277,6 +277,9 @@ that ineligibility and remains the sole packet-readiness authority.
   observed integer-literal arguments at those positions decide hit or miss,
   and a missed equality boundary is derived by giving the receiver the
   boundary's argument (`discount(50, 100)` becomes `discount(100, 100)`).
+  No call is derived from one with a spread, an escape, or an argument that
+  holds `/`, `<` or the code of a template outside of plain quotes, because its
+  commas may hide the position (`area(/a,b/, 2)`).
   Without that evidence, or without literal arguments at both positions, the
   packet fails closed with the boundary placeholder.
   A dotted member-path boundary (`pricingConfig.discountThreshold`,
@@ -305,7 +308,8 @@ that ineligibility and remains the sole packet-readiness authority.
   to the owner once and, for another test of the file, the call holds only
   literals and no `await`; `expect(r)` itself is never asked of another test.
   Otherwise the packet fails closed with the boundary placeholder. So
-  it does where the local holds anything but one whole owner call, and where the
+  it does where the local holds anything but one whole owner call, where the test
+  binds a name of that call twice or assigns to it, and where the
   test waits through `.resolves` or `.rejects`.
 
 - **G-H. Refused strong effect observer (#7514).** For `SideEffect` and

@@ -1061,6 +1061,17 @@ enum StaticBoundary {
     Parameter(String),
 }
 
+impl StaticBoundary {
+    /// Whether two literals are one value at run time. Integers are JavaScript
+    /// numbers, so `9007199254740993` is `9007199254740992`.
+    fn runs_as(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Int(left), Self::Int(right)) => *left as f64 == *right as f64,
+            _ => self == other,
+        }
+    }
+}
+
 struct StaticComparison {
     receiver: String,
     receiver_is_length: bool,
@@ -1353,9 +1364,9 @@ fn argument_equals_none(call: &StaticCall, index: usize, values: [&str; 2]) -> b
         return false;
     };
     if let Some(argument) = parse_static_literal(argument) {
-        return values
-            .iter()
-            .all(|value| parse_static_literal(value).as_ref() != Some(&argument));
+        return values.iter().all(|value| {
+            parse_static_literal(value).is_none_or(|value| !value.runs_as(&argument))
+        });
     }
     match argument {
         "null" | "true" | "false" => !values.contains(&argument),
@@ -1464,14 +1475,37 @@ fn derived_boundary_call(
     Some(format!("{}({})", call.callee, args.join(", ")))
 }
 
-/// A spread argument shifts every later position; refuse to bind. An escape
-/// anywhere in the arguments makes the split uncertain, and a rebuilt call
-/// copies the other arguments verbatim, so refuse that too.
+/// A spread argument shifts every later position; refuse to bind. An escape or
+/// a comma that separates no arguments makes the split uncertain, and a rebuilt
+/// call copies the other arguments verbatim, so refuse that too.
 fn call_positions_are_stable(call: &StaticCall) -> bool {
-    !call
-        .args
-        .iter()
-        .any(|argument| argument.trim_start().starts_with("...") || argument.contains('\\'))
+    !call.args.iter().any(|argument| {
+        argument.trim_start().starts_with("...")
+            || argument.contains('\\')
+            || may_hide_a_comma(argument)
+    })
+}
+
+/// Whether `argument`, which has no escape, holds a `/` (`/a,b/`), a `<`
+/// (`x as Map<a, b>`) or the code of a template outside of plain quotes. A comma
+/// in there splits one argument in two.
+fn may_hide_a_comma(argument: &str) -> bool {
+    let mut quote = None;
+    let mut before = ' ';
+    for ch in argument.chars() {
+        match quote {
+            Some('`') if before == '$' && ch == '{' => return true,
+            Some(open) if ch == open => quote = None,
+            Some(_) => {}
+            None => match ch {
+                '/' | '<' => return true,
+                '\'' | '"' | '`' => quote = Some(ch),
+                _ => {}
+            },
+        }
+        before = ch;
+    }
+    false
 }
 
 /// The receiver's argument position and the integer-literal arguments bound
