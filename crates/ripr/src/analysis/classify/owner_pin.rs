@@ -682,6 +682,9 @@ pub(in crate::analysis) struct OwnerPinSyntax {
     /// RIPR-SPEC-0225 decision 9: whether the workspace is closed for
     /// iteration, a whole-index scan computed once per run.
     iteration_closed: OnceLock<bool>,
+    /// #21357: whether a workspace file gives a std variant or `format!`
+    /// another meaning, a whole-index scan computed once per run.
+    std_names_rebound: OnceLock<bool>,
     /// The same closed-field premise without the array iteration restriction.
     field_projection_workspace_closed: OnceLock<bool>,
     /// RIPR-SPEC-0225 decision 9: the names a workspace macro may declare a
@@ -1024,6 +1027,11 @@ impl OwnerPinSyntax {
     /// The run's memo of a whole-index verdict that `compute` reads once.
     pub(in crate::analysis) fn iteration_closed(&self, compute: impl FnOnce() -> bool) -> bool {
         *self.iteration_closed.get_or_init(compute)
+    }
+
+    /// #21357: the once-per-run answer of `arm_value_flow`'s name scan.
+    pub(super) fn std_names_rebound(&self, compute: impl FnOnce() -> bool) -> bool {
+        *self.std_names_rebound.get_or_init(compute)
     }
 
     /// #15277: the run's memo of [`closed_dispatch::sources_closed`].
@@ -9777,10 +9785,7 @@ impl OwnerReturnPin {
             // lends no golden-file pin.
             if is_golden_file_comparison(&assertion.text)
                 && (test_may_write_files(&test.body)
-                    || index
-                        .files()
-                        .get(&test.file)
-                        .is_none_or(|facts| file_renames_fs_or_env_import(&facts.source)))
+                    || test_file_renames_fs_or_env_import(test, index))
             {
                 return false;
             }
@@ -10070,10 +10075,7 @@ impl OwnerReturnPin {
         // before comparing, so every mutant of the owner survives.
         // Fail-closed like the neighbouring golden guard: unknown file
         // facts cannot prove the import set is rename-free.
-        let renamed_fs_import = index
-            .files()
-            .get(&test.file)
-            .is_none_or(|facts| file_renames_fs_or_env_import(&facts.source));
+        let renamed_fs_import = test_file_renames_fs_or_env_import(test, index);
         if expected_reads_written_file(test, renamed_fs_import, expected) {
             return false;
         }
@@ -10333,12 +10335,13 @@ impl OwnerReturnPin {
                 // `source_declares_value_name`.
                 if ["Some", "None", "Ok", "Err"].iter().any(|name| {
                     starts_with_word(expected.trim(), name)
-                        && (index
-                            .files()
-                            .get(&test.file)
-                            .is_none_or(|facts| source_declares_value_name(&facts.source, name))
-                            || doctest
-                                .is_some_and(|source| source_declares_value_name(source, name)))
+                        && (super::call_identity::test_file_answer(
+                            index,
+                            &test.file,
+                            &format!("declares {name}"),
+                            |source| source_declares_value_name(source, name),
+                        ) || doctest
+                            .is_some_and(|source| source_declares_value_name(source, name)))
                 }) {
                     return false;
                 }
@@ -16750,6 +16753,16 @@ fn file_renames_fs_or_env_import(source: &str) -> bool {
         let tree: Vec<&str> = words.collect();
         tree.iter().any(|word| matches!(*word, "fs" | "env")) && tree.contains(&"as")
     })
+}
+
+/// [`file_renames_fs_or_env_import`] for the file of `test`.
+fn test_file_renames_fs_or_env_import(test: &TestSummary, index: &RustIndex) -> bool {
+    super::call_identity::test_file_answer(
+        index,
+        &test.file,
+        "renames an fs or env import",
+        file_renames_fs_or_env_import,
+    )
 }
 
 /// Whether an expect-test comparison's receiver is `expect_file!`.
