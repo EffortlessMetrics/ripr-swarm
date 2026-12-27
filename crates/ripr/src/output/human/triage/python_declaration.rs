@@ -34,8 +34,8 @@ pub(super) fn is_python_declaration(finding: &Finding) -> bool {
             && after_header_colon(line).is_none_or(is_blank)
 }
 
-/// `)`, `),`, `):`, `) -> int:` or `) as name:`. In `) + 2` or `][:11]` the
-/// line holds a part of the value (#21952).
+/// `)`, `),`, `):`, `) -> int:` or `) as name:`. In `) + 2`, `][:11]` or
+/// `) as name: return 1` the line holds a part of the value (#21952).
 fn closes_a_header_or_call(line: &str) -> bool {
     let rest = line.trim_start_matches([')', ']', '}']);
     if rest.len() == line.len() {
@@ -45,7 +45,11 @@ fn closes_a_header_or_call(line: &str) -> bool {
     is_blank(closed)
         || closed.strip_prefix(',').is_some_and(is_blank)
         || closed.strip_prefix(':').is_some_and(is_blank)
-        || closed.starts_with("as ")
+        || closed.strip_prefix("as ").is_some_and(|named| {
+            let name = |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '.');
+            let after = named.trim_start().trim_start_matches(name).trim_start();
+            is_blank(after.strip_prefix([':', ',']).unwrap_or(after))
+        })
         || closed.starts_with("->") && after_header_colon(closed).is_none_or(is_blank)
 }
 

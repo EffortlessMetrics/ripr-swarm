@@ -23,7 +23,7 @@ fn selected(findings: Vec<Finding>) -> Option<usize> {
         .map(|finding| finding.probe.location.line)
 }
 
-const DECLARATIONS: [(&str, &str); 15] = [
+const DECLARATIONS: [(&str, &str); 17] = [
     ("module_function", "from app.limits import limit, limit_all"),
     ("class", "class Conf(Base):"),
     ("class", "    key: str"),
@@ -32,6 +32,8 @@ const DECLARATIONS: [(&str, &str); 15] = [
     ("function", "    @wraps(inner)"),
     ("module_function", "about = {"),
     ("method", "        ) as customer:"),
+    ("method", "        ) as self.out,  # note"),
+    ("method", "        ) as customer"),
     (
         "function",
         "def load(key, sep=\":\", kinds={1: 2}) -> dict:  # note",
@@ -72,6 +74,8 @@ fn code_inside_a_function_keeps_line_order() {
         "    ) from error",
         "    from error",
         "    from users where age > 18",
+        "    ) as out: return 2",
+        "    ) as out, open(\"b\") as log:",
     ] {
         let first = python(2, "function", expression);
         assert!(!is_python_declaration(&first), "{expression}");
