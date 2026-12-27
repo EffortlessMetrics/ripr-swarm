@@ -9,8 +9,11 @@ tests = [
   "crates/ripr/tests/rust_function_end_alignment.rs::a_deleted_statement_the_test_repeats_is_still_reported",
   "crates/ripr/tests/rust_function_end_alignment.rs::a_deleted_last_value_is_still_reported",
   "crates/ripr/tests/rust_function_end_alignment.rs::a_moved_branch_end_is_still_reported",
+  "crates/ripr/tests/rust_function_end_alignment.rs::an_added_impl_and_match_report_only_what_they_open",
+  "crates/ripr/tests/rust_function_end_alignment.rs::an_opening_line_that_can_change_a_result_is_still_reported",
 ]
 code = [
+  "crates/ripr/src/analysis/probes/container_lines.rs",
   "crates/ripr/src/analysis/probes/function_tail.rs",
   "crates/ripr/src/analysis/probes/diff.rs",
   "crates/ripr/src/analysis/language/rust/mod.rs",

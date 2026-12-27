@@ -1455,6 +1455,22 @@ next function uses the same name (`self`), and so does a statement moved into a
 helper right below the function. A tail expression replaced by a call to a new
 helper that holds it keeps its own rule (#17432).
 
+An added line that only opens a container whose contents carry their own probes
+seeds none (#22053, #22051). There are two:
+
+- the header of an inherent `impl` block with no attribute but doc comments,
+  when every line of the block is added;
+- the opening line of a `match` whose scrutinee only names a value (a path or a
+  field read, behind `&`, `*` or parentheses), when every line of the enclosing
+  function is added and no removed line of the file declares a function of that
+  name.
+
+In both, each item or arm must hold a probe that stays, the opening brace must
+end its line, and a blank line or a lone closer may read as unchanged. The file
+must parse. An `impl Trait for V {` header, a scrutinee that computes something
+and an opening line with an old text keep their probes. A function moved from
+another file with its scrutinee edited on the way reads as a new function here.
+
 A changed line that opens with the `impl` keyword (optionally `unsafe`) and holds
 no body brace, `;` or `fn ` is the first line of a rustfmt-wrapped `impl` header
 (`impl<Item, const N: usize> Drop` before `for Holder<Item, N>` and `{` on later

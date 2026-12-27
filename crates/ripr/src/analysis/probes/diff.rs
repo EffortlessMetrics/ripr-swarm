@@ -1477,6 +1477,12 @@ pub(crate) fn probes_for_file_with_relations(
         }
     }
 
+    // #22053, #22051: the opening line of an added `impl` block or `match`
+    // whose contents are all probed adds nothing to them.
+    if let Some(facts) = find_file_facts(index, &changed.path) {
+        super::container_lines::drop_container_line_probes(changed, &facts.source, &mut probes);
+    }
+
     // Post-hoc collision de-dup: if two probes got the same id, append .2, .3, …
     // to the 2nd+ occurrences (the first keeps its id as-is, i.e. ordinal 1).
     dedup_probe_ids(&mut probes);

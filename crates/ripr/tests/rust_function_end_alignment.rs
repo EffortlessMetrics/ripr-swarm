@@ -2,6 +2,9 @@
 //! the function's unchanged end (`}`, `Ok(())`) as its own in Git's diff. The
 //! edit then reports what it reports without the appended code. Each case is
 //! a real Git commit pair read through `check_workspace`.
+//!
+//! #22053, #22051: the opening line of an added `impl` block or `match` gets
+//! no finding beside the findings of what it opens.
 
 use ripr::{CheckInput, Mode, OutputFormat, check_workspace};
 use std::path::{Path, PathBuf};
@@ -251,4 +254,64 @@ fn a_moved_branch_end_is_still_reported() -> Result<(), String> {
     let after = "pub fn g(a: bool, n: &mut u8) {\n    if a {\n        *n += 1;\n    } else {\n    *n += 2;\n    }\n}\n#[test]\nfn t() {\n    let mut n = 0;\n    if n == 0 {\n        g(true, &mut n);\n    }\n}\n";
     assert_reports(before, after, 4)?;
     assert_reports(before, after, 6)
+}
+
+const KIND: &str = "pub enum V {\n    Red,\n    Blue,\n    Num(u32),\n}\n";
+
+fn lines_reported(before: &str, after: &str) -> Result<Vec<usize>, String> {
+    let mut lines = checked(before, after)?
+        .probes
+        .into_iter()
+        .map(|(line, _)| line)
+        .collect::<Vec<_>>();
+    lines.dedup();
+    Ok(lines)
+}
+
+fn assert_lines(before: &str, after: &str, expected: &[usize]) -> Result<(), String> {
+    let found = lines_reported(before, after)?;
+    if found == expected {
+        return Ok(());
+    }
+    Err(format!(
+        "expected {expected:?}, found {found:?} in:\n{after}"
+    ))
+}
+
+/// The arms are reported on their own lines, tested or not.
+#[test]
+fn an_added_impl_and_match_report_only_what_they_open() -> Result<(), String> {
+    let method = "impl V {\n    pub fn code(&self) -> u32 {\n        match self {\n            V::Red => 2,\n            _ => 9,\n        }\n    }\n}\n";
+    assert_lines(KIND, &format!("{KIND}{method}"), &[9, 10])?;
+    let test = "\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn codes() {\n        assert_eq!(V::Red.code(), 2);\n        assert_eq!(V::Blue.code(), 9);\n    }\n}\n";
+    assert_lines(KIND, &format!("{KIND}{method}{test}"), &[9, 10])?;
+    // One `match` inside another: neither opening line speaks for the other.
+    let nested = "pub fn pick(a: u8, b: u8) -> u8 {\n    match a {\n        0 => match b {\n            0 => 1,\n            _ => 2,\n        },\n        _ => 3,\n    }\n}\n";
+    assert_lines(KIND, &format!("{KIND}{nested}"), &[9, 10, 12])
+}
+
+/// Controls: the opening line can carry a change of its own.
+#[test]
+fn an_opening_line_that_can_change_a_result_is_still_reported() -> Result<(), String> {
+    let chosen = |name: &str| {
+        format!(
+            "pub fn f(a: u8, b: u8) -> u8 {{\n    match {name} {{\n        0 => 1,\n        _ => 2,\n    }}\n}}\n"
+        )
+    };
+    // The scrutinee of an existing function changed.
+    assert_lines(&chosen("a"), &chosen("b"), &[2])?;
+    // It changed while the function moved below another one.
+    let other = "pub fn one(q: &str) -> usize {\n    q.len() + 77\n}\npub fn two(q: &str) -> usize {\n    q.len() + 78\n}\n";
+    let before = format!("{}{other}", chosen("a"));
+    let after = format!("{other}{}", chosen("b"));
+    assert_reports(&before, &after, 8)?;
+    // It computes something.
+    assert_reports(KIND, &format!("{KIND}{}", chosen("a / 2")), 7)?;
+    // The block implements a trait, or wraps a function that was there.
+    let dropped =
+        "impl Drop for V {\n    fn drop(&mut self) {\n        println!(\"x\");\n    }\n}\n";
+    assert_reports(KIND, &format!("{KIND}{dropped}"), 6)?;
+    let free = "pub struct A;\npub fn go(a: u8) -> u8 {\n    a + 1\n}\n";
+    let wrapped = "pub struct A;\nimpl A {\npub fn go(a: u8) -> u8 {\n    a + 1\n}\n}\n";
+    assert_reports(free, wrapped, 2)
 }
