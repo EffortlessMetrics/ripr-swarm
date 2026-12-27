@@ -415,17 +415,13 @@ impl Answer<'_> {
             None => return false,
         };
         call.args.len() <= most
-            && call
-                .args
-                .iter()
-                .enumerate()
-                .all(|(at, arg)| {
-                    if at == 0 {
-                        matches!(arg, Expr::Constant(_)) || self.names_attribute(arg)
-                    } else {
-                        quiet_argument(arg)
-                    }
-                })
+            && call.args.iter().enumerate().all(|(at, arg)| {
+                if at == 0 {
+                    matches!(arg, Expr::Constant(_)) || self.names_attribute(arg)
+                } else {
+                    quiet_argument(arg)
+                }
+            })
             && call.keywords.iter().all(|word| match word.arg.as_deref() {
                 Some("new" | "return_value" | "side_effect") => quiet_argument(&word.value),
                 Some("autospec" | "create" | "raising") => {
