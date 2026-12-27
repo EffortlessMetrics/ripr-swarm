@@ -2112,6 +2112,8 @@ id = "RIPR-SPEC-0011"
 name = "LLM work loop"
 spec = "docs/specs/RIPR-SPEC-0011-llm-work-loop.md"
 tests = [
+  "crates/ripr/tests/task_first_facade.rs::continue_keeps_the_reasons_where_repair_refuses_the_root",
+  "crates/ripr/tests/task_first_facade.rs::continue_on_a_checked_change_names_the_command_that_lists_the_reasons",
   "crates/ripr/tests/mcp_cli_repair_parity.rs::six_step_agent_contract_holds_through_cli_and_mcp",
   "crates/ripr/src/app/focused_run/tests.rs::a_retained_record_reads_back_only_for_its_own_attempt_and_kind",
   "crates/ripr/src/cli/commands/agent_repair_summary_tests.rs::repair_summary_reports_a_recorded_caller_run_instead_of_none_recorded",
