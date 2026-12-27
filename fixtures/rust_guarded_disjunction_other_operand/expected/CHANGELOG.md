@@ -35,3 +35,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — rust_guarded_disjunction_other_operand (4)
+
+Reason:
+RIPR-SPEC-0001: #20231 the repair route no longer says the tests notice a boundary another || operand decides
+
+Command:
+`cargo xtask goldens bless rust_guarded_disjunction_other_operand --reason "..."`
+
+Updated:
+- `expected/human.txt`

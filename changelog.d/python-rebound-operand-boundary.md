@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a parameter rebound by integer arithmetic of itself before a changed `in (...)` test (`number = abs(int(number))` then `number % 100 in (11, 12, 13)`, seen on inflection `ordinal`) is now followed, so the suggested test `ordinal(13)` clears the finding. When ripr cannot follow the rebinding or evaluate the operand, the advice now says the finding will stay after the test is added and to confirm it by running the test, instead of repeating the same request (#20617).

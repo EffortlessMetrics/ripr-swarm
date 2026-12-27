@@ -5375,16 +5375,17 @@ fn doctor_has_no_typescript_tip_after_init_for_typescript_under_web() -> Result<
 /// A mixed repository keeps its crate under `backend/`: the root has no
 /// Rust marker, `ripr check` analyzes the Rust all the same, and the list
 /// the tip prints must keep `rust`. The control drops the crate.
-#[cfg(feature = "lang-python")]
+#[cfg(feature = "lang-typescript")]
 #[test]
 fn doctor_tip_keeps_rust_for_a_crate_nested_below_the_root() -> Result<(), String> {
     let dir = unique_command_test_dir("suggest-keeps-nested-rust");
     std::fs::create_dir_all(dir.join("backend/src")).map_err(|err| format!("create dir: {err}"))?;
-    std::fs::create_dir_all(dir.join("scripts")).map_err(|err| format!("create dir: {err}"))?;
+    std::fs::create_dir_all(dir.join("web")).map_err(|err| format!("create dir: {err}"))?;
     for (path, text) in [
         ("backend/Cargo.toml", "[package]\nname = \"backend\"\n"),
         ("backend/src/lib.rs", "pub fn f() {}\n"),
-        ("scripts/pyproject.toml", "[project]\nname = \"tools\"\n"),
+        ("package.json", "{}\n"),
+        ("web/pricing.ts", "export const p = 1;\n"),
     ] {
         std::fs::write(dir.join(path), text).map_err(|err| format!("write {path}: {err}"))?;
     }
@@ -5395,13 +5396,47 @@ fn doctor_tip_keeps_rust_for_a_crate_nested_below_the_root() -> Result<(), Strin
     assert!(
         nested
             .iter()
-            .any(|line| line.contains("`enabled = [\"rust\", \"python\"]`")),
+            .any(|line| line.contains("`enabled = [\"rust\", \"typescript\"]`")),
         "{nested:?}"
     );
     assert!(
         control
             .iter()
-            .any(|line| line.contains("`enabled = [\"python\"]`")),
+            .any(|line| line.contains("`enabled = [\"typescript\"]`")),
+        "{control:?}"
+    );
+    Ok(())
+}
+
+/// #20828: Python packages below a root no other language claims are on
+/// without a `ripr.toml`, beside a nested crate too, so doctor asks for no
+/// edit. The control's config leaves Python out and gets the tip.
+#[cfg(feature = "lang-python")]
+#[test]
+fn doctor_has_no_tip_for_python_packages_that_are_already_on() -> Result<(), String> {
+    let dir = unique_command_test_dir("nested-python-on");
+    std::fs::create_dir_all(dir.join("backend/src")).map_err(|err| format!("create dir: {err}"))?;
+    std::fs::create_dir_all(dir.join("scripts")).map_err(|err| format!("create dir: {err}"))?;
+    for (path, text) in [
+        ("backend/Cargo.toml", "[package]\nname = \"backend\"\n"),
+        ("backend/src/lib.rs", "pub fn f() {}\n"),
+        ("scripts/pyproject.toml", "[project]\nname = \"tools\"\n"),
+    ] {
+        std::fs::write(dir.join(path), text).map_err(|err| format!("write {path}: {err}"))?;
+    }
+    let on = test_enablement_suggestions(&dir);
+    std::fs::write(
+        dir.join(crate::config::CONFIG_FILE_NAME),
+        "[languages]\nenabled = [\"rust\"]\n",
+    )
+    .map_err(|err| format!("write config: {err}"))?;
+    let control = test_enablement_suggestions(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(on.is_empty(), "{on:?}");
+    assert!(
+        control
+            .iter()
+            .any(|line| line.contains("`enabled = [\"rust\", \"python\"]`")),
         "{control:?}"
     );
     Ok(())
@@ -6294,5 +6329,53 @@ fn node_modules_probe_accepts_pnp_and_hoisted_workspace_dependencies() -> Result
     assert!(evidence.contains("Plug'n'Play"), "{evidence}");
 
     std::fs::remove_dir_all(&outer).map_err(|err| format!("remove: {err}"))?;
+    Ok(())
+}
+
+/// The writability probe creates a file, so a linked cache folder is reported
+/// before it: the producers refuse that link too.
+#[cfg(unix)]
+#[test]
+fn a_cache_folder_linked_out_of_the_repository_is_reported_unprobed() -> Result<(), String> {
+    let base = std::env::temp_dir().join(format!("ripr-doctor-cache-link-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let root = base.join("repo");
+    let outside = base.join("outside");
+    let cache = root.join("target/ripr/cache");
+    std::fs::create_dir_all(&outside).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+    let clean = default_cache_link_reason(&root, false);
+    let (layer, _) = analysis::seam_cache::production_entry_dirs(&cache).remove(0);
+    let parent = layer.parent().ok_or("the layer needs a parent")?;
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    std::os::unix::fs::symlink(&outside, &layer).map_err(|e| e.to_string())?;
+    let linked = default_cache_link_reason(&root, false);
+    let relocated = default_cache_link_reason(&root, true);
+    // One level down: a sharded store writes in every per-key folder.
+    let (sharded, _) = analysis::seam_cache::production_entry_dirs(&cache)
+        .into_iter()
+        .find(|(dir, makes_subdirs)| *makes_subdirs && !dir.starts_with(&layer))
+        .ok_or("a sharded store is expected")?;
+    std::fs::remove_file(&layer).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(sharded.join("real-key")).map_err(|e| e.to_string())?;
+    let real_key = default_cache_link_reason(&root, false);
+    std::os::unix::fs::symlink(&outside, sharded.join("key")).map_err(|e| e.to_string())?;
+    let linked_key = default_cache_link_reason(&root, false);
+    std::fs::remove_dir_all(&base).map_err(|e| e.to_string())?;
+    assert_eq!(clean, None);
+    assert!(
+        linked
+            .as_deref()
+            .is_some_and(|reason| reason.contains("outside")),
+        "{linked:?}"
+    );
+    assert_eq!(relocated, None);
+    assert_eq!(real_key, None);
+    assert!(
+        linked_key
+            .as_deref()
+            .is_some_and(|reason| reason.contains("outside")),
+        "{linked_key:?}"
+    );
     Ok(())
 }
