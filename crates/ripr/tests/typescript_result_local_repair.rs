@@ -249,6 +249,16 @@ fn a_comparison_inside_a_returned_value_does_not_repeat_an_exact_check() -> Resu
         )?,
         None
     );
+    // The missing check names only the first part of these values.
+    for (new, old) in [
+        ("return { a: [h, w <= 10] };", "return { a: [h, w < 10] };"),
+        (
+            "return { a: 'x,' + (w <= 10) };",
+            "return { a: 'x,' + (w < 10) };",
+        ),
+    ] {
+        assert_eq!(shape(new, old, "toBeLessThan(100)")?, None, "{new}");
+    }
     // The repair would go to the first test and repeat the second one's check.
     let twice = "const r = area(2, 3); expect(r).toBe(true);";
     assert_eq!(

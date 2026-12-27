@@ -2612,6 +2612,45 @@ fn a_missing_check_on_the_result_keeps_the_local() -> Result<(), String> {
     Ok(())
 }
 
+/// The missing check may name only the first part of the changed value, so the
+/// changed line is read. The condition of an `if` is not part of the value.
+#[test]
+fn a_comparison_the_missing_check_leaves_out_does_not_keep_the_local() -> Result<(), String> {
+    for (line, missing, ready) in [
+        ("out.push(h, n <= 10);", "call out.push includes h", false),
+        (
+            "console.log(n <= 10 ? 'a' : 'b');",
+            "log contains 'a'",
+            false,
+        ),
+        ("return { m: [h, n <= 10] };", "m == [h", false),
+        ("return { m: h };", "m == h", true),
+        (
+            "return h.map((x) => x + 1);",
+            "return value == h.map((x) => x + 1)",
+            true,
+        ),
+        ("if (n <= 10) return 7;", "return value == 7", true),
+        (
+            "} else if (f(n) <= 10) { return 7; }",
+            "return value == 7",
+            true,
+        ),
+        ("if (n) return h <= 10;", "return value == h", false),
+    ] {
+        let mut finding = boundary_finding("r", "9", missing);
+        finding.probe.family = ProbeFamily::ReturnValue;
+        finding.probe.expression = line.to_string();
+        finding
+            .evidence
+            .push("typescript_oracle_local_call: login('b', 3)".to_string());
+        let record = typescript_gap_record_for(&finding).ok_or("no record")?;
+        let ok = validate_agent_gap_record_packet(&record).is_ok();
+        assert_eq!(ok, ready, "{line}");
+    }
+    Ok(())
+}
+
 /// #22152: nothing runs after a returned assertion, and one more assertion
 /// breaks a test that counts them.
 #[test]

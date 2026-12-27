@@ -41,7 +41,7 @@ pub(super) fn judge_local_call(
     let discriminator = facts.discriminator;
     let operand = match split_static_comparison(discriminator) {
         Some((operand, ..)) => operand,
-        None if holds_a_comparison(discriminator) => "the changed value",
+        None if holds_a_comparison(facts) => "the changed value",
         None => return shape,
     };
     if !matches!(shape, TargetAssertionShape::Observed { .. }) {
@@ -154,26 +154,53 @@ fn names_an_input(facts: &BoundaryFacts<'_>) -> bool {
         || facts.input.is_some()
         || facts.parameters.is_some()
         || typescript_boundary_keyword_fact(facts.finding).is_some()
-        || holds_a_comparison(facts.discriminator)
+        || holds_a_comparison(facts)
 }
 
-/// Whether the value that the missing check names has a comparison in it, as in
-/// `return value == (w <= 10 || h > 100)` or `call out.push includes w <= 10`:
-/// the call may give it the same answer on both versions. A shift, a type
+/// Whether the changed value has a comparison in it, as in
+/// `return w <= 10 || h > 100;` or `out.push(h, w <= 10);`: the call may give it
+/// the same answer on both versions. The whole changed line is read, because
+/// the missing check may name only the first part of the value. A shift, a type
 /// argument and markup outside of a string count too.
-fn holds_a_comparison(discriminator: &str) -> bool {
-    // `<what> == <value>`, unless `==` belongs to the value.
-    let value = match discriminator.split_once(" == ") {
-        Some((what, value)) if !what.contains(['<', '>', '=', '`', '\'', '"']) => {
-            if what.starts_with("call ") {
-                return true;
-            }
-            value
-        }
-        _ => discriminator,
+fn holds_a_comparison(facts: &BoundaryFacts<'_>) -> bool {
+    let compares = |text: &str| {
+        let code = code_of(text).replace("=>", "");
+        code.contains(['<', '>']) || code.contains("==") || code.contains("!=")
     };
-    let code = code_of(value).replace("=>", "");
-    code.contains(['<', '>']) || code.contains("==") || code.contains("!=")
+    let missing = facts.discriminator;
+    // `return value == <value>`: that `==` is the missing check's own.
+    let value = missing.strip_prefix("return value == ").unwrap_or_else(|| {
+        match missing.split_once(" == ") {
+            Some((name, value)) if super::is_plain_identifier(name) => value,
+            _ => missing,
+        }
+    });
+    compares(value) || compares(behind_condition(&facts.finding.probe.expression))
+}
+
+/// The statement of `if (...) statement`, or the whole line. The condition says
+/// when the changed value is used, not what it is.
+fn behind_condition(line: &str) -> &str {
+    let line = line.trim();
+    let start = line.trim_start_matches(['}', ' ']);
+    let start = start.strip_prefix("else ").unwrap_or(start).trim_start();
+    let Some(condition) = start
+        .strip_prefix("if")
+        .map(str::trim_start)
+        .filter(|rest| rest.starts_with('('))
+    else {
+        return line;
+    };
+    let mut depth = 0usize;
+    for (at, c) in condition.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' if depth == 1 => return &condition[at + 1..],
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    ""
 }
 
 /// `expression` without the text of its strings and templates. The code inside
