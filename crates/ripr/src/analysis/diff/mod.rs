@@ -20,6 +20,7 @@ pub(crate) use separator::separator_only_lines;
 pub(crate) use source::{reconstruct_old_lines_with_origins, reconstruct_old_source};
 pub mod records;
 
+pub(crate) use load::WORKING_TREE_PROBE_DEADLINE;
 #[cfg(test)]
 pub(crate) use load::bare_repository_message;
 pub(crate) use load::editor_root_remedies;

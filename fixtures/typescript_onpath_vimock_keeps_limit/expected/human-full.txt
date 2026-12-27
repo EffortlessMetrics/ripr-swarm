@@ -66,8 +66,8 @@ Stop reasons:
     Next: Assert on the value the change flows into (the return value or an observable field), not only on success.
 
 Static limitation
-  mocked_module — A mocked module replaces the real implementation, so a passing test may not observe the actual changed behavior.
-  Next: Add a test that runs the real implementation, with no mock replacing the changed module, and assert on its result.
+  mocked_module — A related test replaces a module with a mock, so a passing test may not observe the actual changed behavior.
+  Next: Assert the exact result that the mocked data should give, or, if the mock replaces the changed code itself, add a test that runs the real code.
 
 TypeScript preview card (advisory)
   card version: typescript_preview_card.v1
@@ -94,10 +94,10 @@ TypeScript repair packet (advisory)
   next capability needed: resolve the named static limit and re-run TypeScript preview evidence extraction
 
 Next step
-  TypeScript preview advisory: static limit `mocked_module`; Add a test that runs the real implementation, with no mock replacing the changed module, and assert on its result; no actionable repair packet is emitted
+  TypeScript preview advisory: static limit `mocked_module`; Assert the exact result that the mocked data should give, or, if the mock replaces the changed code itself, add a test that runs the real code; no actionable repair packet is emitted
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_onpath_vimock_keeps_limit/input --diff <cwd>/fixtures/typescript_onpath_vimock_keeps_limit/diff.patch --mode fast probe:src_filter.ts:typescript_preview:f00a6287
   ripr context --root <cwd>/fixtures/typescript_onpath_vimock_keeps_limit/input --diff <cwd>/fixtures/typescript_onpath_vimock_keeps_limit/diff.patch --mode fast --at probe:src_filter.ts:typescript_preview:f00a6287
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

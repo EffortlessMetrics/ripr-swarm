@@ -1640,7 +1640,11 @@ Candidates come from the first non-empty tier:
      `ImportAliasOwnerCall` (`import { owner as local }` and `local(`);
      `ImportedOwnerCall` (a named or namespace import, a default import
      only when the owner is the default export, or
-     `const m = await import("<owner module>")` with `m.owner(`); and
+     `const m = await import("<owner module>")` with `m.owner(`). A `let`
+     of the test file reads as such an import when every write of it is the
+     same literal `await import(..)`, in a hook or elsewhere: `{ owner } =`,
+     `m =`, or `owner = (await import(..)).owner`; another write or a second
+     binding of the name leaves it unlinked (#21253); and
      `ReExportChainFollowed` (RIPR-SPEC-0095, at most 4 hops; since #6940
      a body-local `const { owner } = require("<barrel>")` follows the chain
      like a named import of the barrel when the destructure binds the
@@ -3690,6 +3694,11 @@ unresolved bare specifier whose last segment names the module sought (a bundler 
 test-runner alias such as `@app/store` that tsconfig does not carry), a
 computed, glob (`import.meta.glob`) or `require.context` load, and a walk
 past 512 modules all keep the mock.
+
+A mock of the package `server-only` or `client-only` is dropped as well, also
+when runner setup declares it (#21410). Both packages export nothing, so the
+mock replaces no value; tests declare it only to be able to import the owner.
+A project that maps the name to a workspace file keeps the rules above.
 
 **Rule 19. A `require()` of a CommonJS function export is that function
 (#9181).** `module.exports = function (...) {}`, `module.exports = function

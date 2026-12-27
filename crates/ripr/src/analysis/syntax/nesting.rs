@@ -19,6 +19,9 @@
 
 use ra_ap_syntax::{AstNode, Edition, Parse, SourceFile, ast};
 
+mod shared_parses;
+pub(crate) use shared_parses::share_parses;
+
 #[cfg(all(test, feature = "lang-python"))]
 mod preview_diff_tests;
 
@@ -225,7 +228,7 @@ pub(crate) fn parse_source_file_checked(text: &str) -> (Parse<SourceFile>, usize
             cache.insert(0, entry);
             return result;
         }
-        let (parse, error_count) = parse_source_file_uncached(text);
+        let (parse, error_count) = shared_parses::parse_shared(text, parse_source_file_uncached);
         cache.insert(
             0,
             ParseCacheEntry {

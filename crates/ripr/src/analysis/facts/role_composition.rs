@@ -131,6 +131,9 @@ pub(super) fn compose_index_source_roles(index: &mut RustIndex, workspace_root: 
             read_fragment(workspace_root, &fragment).map(|source| (fragment, source))
         })
         .collect();
+    let (external_docs_read, external_docs) = readable_external_docs(index, workspace_root);
+    index.external_docs_read = external_docs_read;
+    index.unindexed_fragment_sources.extend(external_docs);
     // Phase 1 (immutable): resolve every file's context and provenance.
     // The resolver borrows `include_parents`, so all mutations wait for it
     // to go out of scope.
@@ -1670,6 +1673,38 @@ fn unindexed_include_fragments(index: &RustIndex) -> Vec<(PathBuf, usize, PathBu
                 .map(|fragment| (limitation.parent.clone(), limitation.line, fragment))
         })
         .collect()
+}
+
+/// The files whose external docs ripr can read in full, with the text of each
+/// file they include (#21271). A file with one unreadable include stays out,
+/// so its docs may still call any function.
+fn readable_external_docs(
+    index: &RustIndex,
+    workspace_root: &Path,
+) -> (BTreeSet<PathBuf>, BTreeMap<PathBuf, String>) {
+    let mut read = BTreeSet::new();
+    let mut texts = BTreeMap::new();
+    for (path, file) in &index.files {
+        if file.external_docs != Some(true) {
+            continue;
+        }
+        let included = crate::analysis::syntax::external_docs::literal_doc_includes(&file.source)
+            .and_then(|targets| {
+                targets
+                    .iter()
+                    .map(|target| {
+                        let target = super::includes::repository_relative_target(path, target)?;
+                        let text = read_fragment(workspace_root, &target)?;
+                        Some((target, text))
+                    })
+                    .collect::<Option<Vec<_>>>()
+            });
+        if let Some(included) = included {
+            read.insert(path.clone());
+            texts.extend(included);
+        }
+    }
+    (read, texts)
 }
 
 /// The text of an unindexed `include!` fragment, or `None` when it cannot be

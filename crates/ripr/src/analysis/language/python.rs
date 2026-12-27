@@ -360,7 +360,9 @@ mod membership_constant;
 mod message_pin;
 mod module_entry;
 mod module_value;
+mod overload_stub;
 mod range_activation;
+mod returned_function;
 mod test_local_literal;
 mod type_checking_block;
 mod type_guard;
@@ -890,6 +892,12 @@ struct PythonOwner {
     /// fills it, which keeps every consumer on today's reading.
     #[serde(default)]
     generated_machine_reach: Vec<generated_machine::PythonGeneratedMachineReach>,
+    /// Decorators of the owner that a workspace module defines and that hand
+    /// the function back, so a call runs its body as written
+    /// (`returned_function.rs`, #21266). Empty until the workspace pass fills
+    /// it, which keeps the decorator limit.
+    #[serde(default)]
+    returned_by_decorators: Vec<String>,
 }
 
 /// One declared parameter of a Python function owner.
@@ -1953,6 +1961,7 @@ impl PythonAdapter {
         > = BTreeMap::new();
         let mut limitations = Vec::new();
         let mut parse_failure_paths = BTreeSet::new();
+        let mut unparsed_tests = Vec::new();
         // The diff-scoped limitation set describes the changed scope (the
         // read-failure disclosure model below); parse-failure promotions
         // bind to the same admitted changed paths.
@@ -2002,9 +2011,10 @@ impl PythonAdapter {
                 // unchanged file's parse failure stays out of the diff-scoped
                 // limitation set (its context loss matches the Rust twin's
                 // unchanged-file behavior).
-                if changed_paths
+                let changed_file = changed_paths
                     .iter()
-                    .any(|changed| changed == &normalized_path(relative))
+                    .any(|changed| changed == &normalized_path(relative));
+                if changed_file
                     && let Some(limitation) = source_fact_parse_error_limitation(
                         relative,
                         workspace_read.sources.get(relative).map(String::as_str),
@@ -2013,6 +2023,22 @@ impl PythonAdapter {
                 {
                     parse_failure_paths.insert(normalized_path(relative));
                     limitations.push(limitation);
+                }
+                // #21360: an unchanged test file that does not parse keeps no
+                // tests; it is disclosed below if it calls a finding's owner.
+                if !changed_file
+                    && source_utils::is_test_file(relative)
+                    && let Some(parse_error) = source_facts::source_facts_syntax_parse_error(&facts)
+                {
+                    unparsed_tests.push(super::unparsed_test_files::UnparsedTestFile {
+                        path: normalized_path(relative),
+                        reason: parse_error
+                            .evidence
+                            .strip_prefix("source_fact_parse_error: ")
+                            .unwrap_or(parse_error.evidence.as_str())
+                            .to_string(),
+                        source_key: relative.clone(),
+                    });
                 }
                 if facts.route_apps != route_apps::RouteAppFacts::default() {
                     route_apps_by_file
@@ -2542,6 +2568,12 @@ impl PythonAdapter {
                 );
             }
             conditional_defs::retain_workspace_certain(&mut all_owners, &changed.path, &foreign);
+            returned_function::mark_returned_functions(
+                &mut all_owners,
+                &changed.path,
+                &workspace_read.sources,
+                &|file, name| foreign_of(file).may_rebind(name, file),
+            );
             for owner in all_owners
                 .iter_mut()
                 .filter(|owner| owner.is_module_owner() && owner.file == changed.path)
@@ -2833,7 +2865,7 @@ impl PythonAdapter {
                 .as_deref()
                 .and_then(no_behavior::multi_line_string_line_ranges);
             // #14156: the body of `if TYPE_CHECKING:` never runs, on either
-            // side of the diff.
+            // side of the diff, and no call runs an `@overload` stub (#21265).
             let typing_shadowed =
                 type_checking_block::workspace_may_shadow_typing(workspace_read.sources.keys());
             let type_checking_ranges = workspace_read
@@ -2841,14 +2873,26 @@ impl PythonAdapter {
                 .get(&changed.path)
                 .filter(|_| !typing_shadowed)
                 .map(|source| {
-                    type_checking_block::type_checking_only_line_ranges(&changed.path, source)
+                    let mut ranges =
+                        type_checking_block::type_checking_only_line_ranges(&changed.path, source);
+                    ranges.extend(overload_stub::overload_stub_line_ranges(
+                        &changed.path,
+                        source,
+                    ));
+                    ranges
                 })
                 .unwrap_or_default();
             let old_type_checking_ranges = old_source
                 .as_deref()
                 .filter(|_| !typing_shadowed)
                 .map(|source| {
-                    type_checking_block::type_checking_only_line_ranges(&changed.path, source)
+                    let mut ranges =
+                        type_checking_block::type_checking_only_line_ranges(&changed.path, source);
+                    ranges.extend(overload_stub::overload_stub_line_ranges(
+                        &changed.path,
+                        source,
+                    ));
+                    ranges
                 })
                 .unwrap_or_default();
             let entry = entry_tests.get(&changed.path).and_then(|tests| {
@@ -3148,6 +3192,11 @@ impl PythonAdapter {
         drop(related_memo);
         drop(foreign_index);
         drop(import_roots);
+        limitations.extend(super::unparsed_test_files::limitation_for_unparsed_tests(
+            &unparsed_tests,
+            &findings,
+            |path| workspace_read.sources.get(path).map(String::as_str),
+        )?);
         let facts = (
             all_tests,
             all_owners,
@@ -3497,9 +3546,13 @@ mod import_adds_binding_tests;
 #[cfg(test)]
 mod loop_walk_tests;
 #[cfg(test)]
+mod overload_stub_tests;
+#[cfg(test)]
 mod range_activation_tests;
 #[cfg(test)]
 mod replaced_checks_tests;
+#[cfg(test)]
+mod returned_function_tests;
 #[cfg(test)]
 mod table_readers_tests;
 #[cfg(test)]
