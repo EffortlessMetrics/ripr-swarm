@@ -593,6 +593,46 @@ fn the_lint_cap_holds_beside_flags_of_the_project() -> Outcome<()> {
     Ok(())
 }
 
+/// Every build of this project holds the time, so the head version never comes
+/// back. No command reads an answer from such a receipt.
+#[test]
+fn a_receipt_whose_head_did_not_come_back_is_refused_everywhere() -> Outcome<()> {
+    let build = "fn main() {\n    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();\n    \
+                 println!(\"cargo:rustc-env=BUILT={now}\");\n}\n";
+    let case = Case {
+        name: "time",
+        manifest: NO_DOCTESTS,
+        same: &[
+            ("build.rs", build),
+            (
+                "tests/t.rs",
+                "#[test]\nfn t() { assert!(!shop::built().is_empty()); shop::f(); }\n",
+            ),
+        ],
+        file: "src/lib.rs",
+        old: "pub fn built() -> &'static str { env!(\"BUILT\") }\npub fn f() -> u32 {\n    1\n}\n",
+        new: "pub fn built() -> &'static str { env!(\"BUILT\") }\npub fn f() -> u32 {\n    2\n}\n",
+        mutants: &[],
+    };
+    let shop = case.shop()?;
+    let refused = "did not come back";
+    match shop.measure("first", &[]) {
+        Err(why) => {
+            assert!(why.contains(refused), "{why}");
+            assert!(!why.contains("no test result"), "cards were printed: {why}");
+        }
+        Ok((receipt, _)) => return Err(format!("accepted: {receipt:#}")),
+    }
+    let cards = Command::new(env!("CARGO_BIN_EXE_rust-truth"))
+        .args(["cards", "--receipt"])
+        .arg(shop.0.join("first/receipt.json"))
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(!cards.status.success() && cards.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&cards.stderr).contains(refused));
+    Ok(())
+}
+
 /// A name means what it means in the caller's repository, and the caller's git
 /// settings do not change the diff.
 #[test]

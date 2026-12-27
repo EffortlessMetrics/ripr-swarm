@@ -718,6 +718,9 @@ mod tests {
             other[part][key] = json!("other");
             assert!(verify_repair(&before, &other).is_err(), "{key}");
         }
+        let mut lost = before.clone();
+        lost["restored"] = json!(false);
+        assert!(verify_repair(&lost, &after).is_err());
         after["restored"] = json!(false);
         assert!(verify_repair(&before, &after).is_err());
         Ok(())
