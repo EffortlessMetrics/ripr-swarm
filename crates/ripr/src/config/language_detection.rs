@@ -156,6 +156,41 @@ fn nested_python_packages_if_unclaimed(
     super::python::nested_python_package_roots_bounded(root, &mut || budget.step())
 }
 
+/// Doctor can report Python packages under a Rust or web root without changing
+/// that root's default configuration or requesting Python runtime probes.
+/// Spend only the entries remaining after root detection. Keep its original
+/// scope separate so that a listing cutoff cannot alter a core check.
+pub(crate) fn doctor_language_inventory(
+    root: &Path,
+    detection: &LanguageDetectionOutcome,
+) -> LanguageDetectionOutcome {
+    let detected = &detection.languages;
+    let claimed = shallow_has_file(root, "jsconfig.json")
+        || detected.iter().any(|id| {
+            matches!(
+                id,
+                LanguageId::Rust | LanguageId::TypeScript | LanguageId::JavaScript
+            )
+        });
+    if detection.partial || detected.contains(&LanguageId::Python) || !claimed {
+        return detection.clone();
+    }
+    let mut budget = WalkBudget::new(detection.entry_budget);
+    budget.visited = detection.entries_visited;
+    let nested_python =
+        !super::python::nested_python_package_roots_bounded(root, &mut || budget.step()).is_empty();
+    let languages = LanguageId::ALL
+        .into_iter()
+        .filter(|id| detected.contains(id) || (*id == LanguageId::Python && nested_python))
+        .collect();
+    LanguageDetectionOutcome {
+        languages,
+        partial: budget.partial,
+        entries_visited: budget.visited,
+        entry_budget: detection.entry_budget,
+    }
+}
+
 /// Detect which languages have concrete file markers in this workspace.
 /// Returns detected `LanguageId`s in a stable order (Rust first, then
 /// TypeScript, JavaScript, Python, Perl). Test-only since #16387:

@@ -67,7 +67,21 @@ const TAIL_ONLY: &str = "diff --git a/src/lib.rs b/src/lib.rs
 /// Removed lines that cannot decide the return: a comment, a blank line, the
 /// old tail wrapped over two lines, a print and a `let` the old tail does not
 /// read. The test fails on the old version.
-const REMOVED_INERT_LINES: [(&str, &str); 5] = [
+const REMOVED_INERT_LINES: [(&str, &str); 6] = [
+    (
+        // Below the owner, a line that parses only where it stood.
+        "removed blank line, and one more removed line below",
+        "diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -4,2 +4 @@ impl N {
+-
+-        self.0 > 10
++        self.0 >= 10
+@@ -16 +14,0 @@ mod tests {
+-        let _spare = 1;
+",
+    ),
     (
         "removed blank line",
         "diff --git a/src/lib.rs b/src/lib.rs

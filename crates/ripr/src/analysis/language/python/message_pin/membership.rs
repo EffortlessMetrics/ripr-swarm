@@ -15,6 +15,7 @@
 
 use super::{
     changed_message, changed_raise_line, expected_classes,
+    local_read::RaiseChange,
     owner_run::{OwnerRun, is_signed_number},
     owner_scope_leaves_unbound, test_side_may_translate,
 };
@@ -40,6 +41,8 @@ pub(in crate::analysis::language::python) struct MembershipPin {
     test_line: usize,
     assertion_line: usize,
     gate_text: String,
+    /// The comparison through a local that joins the gate text of the copy.
+    comparison: Option<String>,
 }
 
 impl MembershipPin {
@@ -55,7 +58,8 @@ impl MembershipPin {
     }
 }
 
-/// Every membership check of the related tests that pins the changed raise.
+/// Every membership check of the related tests that pins the changed raise,
+/// and every comparison through a local that does (`local_read.rs`).
 pub(in crate::analysis::language::python) fn membership_pins(
     line_text: &str,
     old_line_text: Option<&str>,
@@ -66,26 +70,44 @@ pub(in crate::analysis::language::python) fn membership_pins(
     focus: &PythonAssertionFocus,
 ) -> Vec<MembershipPin> {
     let mut pins = Vec::new();
-    if !has_membership(related_candidates) {
-        return pins;
-    }
-    let Some(change) = old_line_text
-        .and_then(|old| MembershipChange::read(line_text, old, owner, owner_source, line))
-    else {
-        return pins;
+    let mut add = |test: &PythonTest, assertion: &PythonAssertion, comparison: Option<String>| {
+        pins.push(MembershipPin {
+            file: test.file.clone(),
+            test_line: test.line,
+            assertion_line: assertion.line,
+            gate_text: assertion.gate_text.clone(),
+            comparison,
+        });
     };
-    for candidate in related_candidates
-        .iter()
-        .filter(|candidate| candidate.relation.uses_oracle())
+    let assertions = || {
+        related_candidates
+            .iter()
+            .filter(|candidate| candidate.relation.uses_oracle())
+            .flat_map(|candidate| {
+                candidate
+                    .test
+                    .assertions
+                    .iter()
+                    .map(move |assertion| (candidate, assertion))
+            })
+            .filter(|(_, assertion)| focus.admits(assertion))
+    };
+    if assertions().any(|(_, assertion)| !assertion.exception_local_pins.is_empty())
+        && let Some(change) = RaiseChange::read(line_text, old_line_text, owner, owner_source, line)
     {
-        for assertion in &candidate.test.assertions {
-            if focus.admits(assertion) && change.is_pinned_by(candidate, assertion) {
-                pins.push(MembershipPin {
-                    file: candidate.test.file.clone(),
-                    test_line: candidate.test.line,
-                    assertion_line: assertion.line,
-                    gate_text: assertion.gate_text.clone(),
-                });
+        for (candidate, assertion) in assertions() {
+            if let Some(pin) = change.pinned_by(candidate.test, assertion) {
+                add(candidate.test, assertion, Some(pin.comparison.clone()));
+            }
+        }
+    }
+    if has_membership(related_candidates)
+        && let Some(change) = old_line_text
+            .and_then(|old| MembershipChange::read(line_text, old, owner, owner_source, line))
+    {
+        for (candidate, assertion) in assertions() {
+            if change.is_pinned_by(candidate, assertion) {
+                add(candidate.test, assertion, None);
             }
         }
     }
@@ -98,13 +120,20 @@ pub(in crate::analysis::language::python) fn pinned_test(
     test: &PythonTest,
     pins: &[MembershipPin],
 ) -> Option<PythonTest> {
-    let pinned = |assertion: &PythonAssertion| pins.iter().any(|pin| pin.names(test, assertion));
-    if !test.assertions.iter().any(pinned) {
+    let pin_of = |assertion: &PythonAssertion| pins.iter().find(|pin| pin.names(test, assertion));
+    if !test
+        .assertions
+        .iter()
+        .any(|assertion| pin_of(assertion).is_some())
+    {
         return None;
     }
     let mut copy = test.clone();
     for (assertion, original) in copy.assertions.iter_mut().zip(&test.assertions) {
-        if pinned(original) {
+        if let Some(pin) = pin_of(original) {
+            if let Some(comparison) = &pin.comparison {
+                assertion.gate_text = format!("{}\n{comparison}", assertion.gate_text);
+            }
             assertion.oracle_kind = OracleKind::ExactErrorVariant;
             assertion.oracle_strength = OracleStrength::Strong;
         }

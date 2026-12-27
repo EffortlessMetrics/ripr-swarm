@@ -36,6 +36,9 @@ pub(super) struct ValidatedGapArtifactCommon {
     /// Root-relative directory the first verify command runs from for a
     /// nested project (#18020); absent when it runs from the selected root.
     pub(super) verify_cwd: Option<String>,
+    /// The repair kind of the gap `identities().first()` names, when the
+    /// report carries one per gap (#20523).
+    pub(super) repair_kind: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -183,6 +186,10 @@ impl ValidatedGapArtifact {
 
     pub(super) fn gap_state(&self) -> Option<&str> {
         self.common().gap_state.as_deref()
+    }
+
+    pub(super) fn repair_kind(&self) -> Option<&str> {
+        self.common().repair_kind.as_deref()
     }
 
     pub(super) fn related_paths(&self) -> &[String] {
@@ -808,6 +815,7 @@ fn validate_first_useful_action(
     Ok(PendingGapArtifact::FirstUsefulAction(
         ValidatedFirstUsefulActionArtifact {
             common: ValidatedGapArtifactCommon {
+                repair_kind: None,
                 root: report_root.map(ToOwned::to_owned),
                 language: language_from_value(artifact)?,
                 language_status: language_status_from_value(artifact)?,
@@ -827,6 +835,21 @@ fn validate_first_useful_action(
             receipt_command_specs,
         },
     ))
+}
+
+/// The rows with the first one that offers a repair moved to the front. The
+/// editor's status reads the first identity, repair kind, file and commands
+/// of a report as one gap, but a row with nothing to repair carries no
+/// receipt command, so in file order those firsts could name different gaps
+/// (#20523). The other rows keep their order.
+fn offered_first(rows: &[Value], offers: impl Fn(&Value) -> bool) -> impl Iterator<Item = &Value> {
+    let lead = rows.iter().position(offers);
+    lead.and_then(|lead| rows.get(lead)).into_iter().chain(
+        rows.iter()
+            .enumerate()
+            .filter(move |(index, _)| Some(*index) != lead)
+            .map(|(_, row)| row),
+    )
 }
 
 fn validate_gap_decision_ledger(
@@ -851,7 +874,23 @@ fn validate_gap_decision_ledger(
     let mut has_actionable_record = false;
     let mut no_action_records = 0usize;
     let mut verify_cwd = None;
-    for record in records {
+    let mut repair_kind = None;
+    for record in offered_first(records, |record| {
+        record_is_actionable_for_editor(record)
+            && record
+                .get("receipt_command")
+                .and_then(Value::as_str)
+                .is_some()
+            && record
+                .get("verification_commands")
+                .and_then(Value::as_array)
+                .is_some_and(|commands| commands.iter().any(Value::is_string))
+    }) {
+        if identities.is_empty() {
+            repair_kind = path_value(Some(record), &["repair_route", "route_kind"])
+                .and_then(Value::as_str)
+                .and_then(non_empty);
+        }
         identities.push(
             identity_from_sources(&[Some(record)]).ok_or(GapArtifactRejection::MissingIdentity)?,
         );
@@ -916,6 +955,7 @@ fn validate_gap_decision_ledger(
     };
     Ok(PendingGapArtifact::GapDecisionLedger {
         common: ValidatedGapArtifactCommon {
+            repair_kind,
             root: report_root.map(ToOwned::to_owned),
             language,
             language_status,
@@ -963,7 +1003,24 @@ fn validate_actionable_gaps(
     let mut no_action_packets = 0usize;
     let mut verify_cwd = None;
 
-    for packet in packets {
+    let mut repair_kind = None;
+
+    for packet in offered_first(packets, |packet| {
+        packet_is_actionable(packet)
+            && packet
+                .get("verify_command")
+                .and_then(Value::as_str)
+                .is_some()
+            && packet
+                .get("receipt_command_or_path")
+                .and_then(Value::as_str)
+                .is_some_and(looks_like_command_payload)
+    }) {
+        if identities.is_empty() {
+            repair_kind = path_value(Some(packet), &["repair_kind"])
+                .and_then(Value::as_str)
+                .and_then(non_empty);
+        }
         let packet_language = language_from_actionable_packet(packet)?;
         let packet_language_status = language_status_from_actionable_packet(packet)?;
         validate_actionable_packet_languages(context, packet)?;
@@ -1072,6 +1129,7 @@ fn validate_actionable_gaps(
 
     Ok(PendingGapArtifact::ActionableGaps {
         common: ValidatedGapArtifactCommon {
+            repair_kind,
             root: report_root.map(ToOwned::to_owned),
             language,
             language_status,
@@ -1512,6 +1570,7 @@ fn validate_evidence_record(
     Ok(PendingGapArtifact::EvidenceRecord(
         ValidatedEvidenceRecordArtifact {
             common: ValidatedGapArtifactCommon {
+                repair_kind: None,
                 root: report_root.map(ToOwned::to_owned),
                 language: language_from_value(artifact)?,
                 language_status: language_status_from_value(artifact)?,
@@ -1546,6 +1605,7 @@ fn validate_agent_receipt(
     Ok(PendingGapArtifact::AgentReceipt(
         ValidatedAgentReceiptArtifact {
             common: ValidatedGapArtifactCommon {
+                repair_kind: None,
                 root: report_root.map(ToOwned::to_owned),
                 language: language_from_value(artifact)?,
                 language_status: language_status_from_value(artifact)?,
@@ -1580,8 +1640,12 @@ fn command_specs_from_value(
 }
 
 /// Return only the typed routes already validated from the matched snapshot
-/// artifact. Request-side diagnostic data is never authoritative here.
-pub(super) fn command_specs_for_projection(artifact: &ValidatedGapArtifact) -> Option<Value> {
+/// artifact, with their displays bound to `root` (#4001). Request-side
+/// diagnostic data is never authoritative here.
+pub(super) fn command_specs_for_projection(
+    root: &Path,
+    artifact: &ValidatedGapArtifact,
+) -> Option<Value> {
     let verify = artifact.verify_command_specs();
     let receipt = artifact.receipt_command_specs();
     validate_typed_command_specs(verify, crate::domain::CommandRole::Verify).ok()?;
@@ -1589,10 +1653,40 @@ pub(super) fn command_specs_for_projection(artifact: &ValidatedGapArtifact) -> O
     if verify.is_empty() || receipt.is_empty() {
         return None;
     }
+    let verify = bound_command_specs(root, verify)?;
+    let receipt = bound_command_specs(root, receipt)?;
     Some(serde_json::json!({
-        "verify": command_spec_collection_value(verify),
-        "receipt": command_spec_collection_value(receipt),
+        "verify": command_spec_collection_value(&verify),
+        "receipt": command_spec_collection_value(&receipt),
     }))
+}
+
+/// Bind one recorded command to the selected root (#4001), or `None` when it
+/// is unsafe or names another root. The binder returns an unsafe payload
+/// unchanged, so safety is checked first.
+pub(super) fn bound_editor_command(root: &Path, command: &str) -> Option<String> {
+    editor_command_is_safe(root, command)
+        .then(|| bind_portable_command(root, command))
+        .flatten()
+}
+
+/// One typed route with its display bound to `root` (#4001). Only the display
+/// changes: the argv, working directory and expected writes stay portable, so
+/// relocated checkouts keep one route identity. `None` when the display cannot
+/// be bound, or the spec no longer validates once bound.
+pub(super) fn bound_command_spec(root: &Path, spec: &CommandSpec) -> Option<CommandSpec> {
+    let mut bound = spec.clone();
+    bound.display = bound_editor_command(root, &spec.display)?;
+    bound.validate().is_ok().then_some(bound)
+}
+
+/// Every route bound to `root`, or `None` when one of them cannot be: a
+/// partial set would read as the whole recorded route.
+pub(super) fn bound_command_specs(root: &Path, specs: &[CommandSpec]) -> Option<Vec<CommandSpec>> {
+    specs
+        .iter()
+        .map(|spec| bound_command_spec(root, spec))
+        .collect()
 }
 
 fn command_spec_collection_value(specs: &[CommandSpec]) -> Value {
@@ -2615,11 +2709,19 @@ fn test_runner_arguments<'a>(words: &'a [&'a str]) -> Option<&'a [&'a str]> {
         | ["pnpm", "exec", binary @ ..]
         | ["bun", "run", binary @ ..]
         | ["yarn", binary @ ..] => match binary {
-            // The one option a producer emits: a single-file Jest run turns
-            // coverage off so a global threshold cannot fail it (#17346).
-            ["jest", "--coverage=false", arguments @ ..]
+            // The two options a producer emits: a single-file Jest run turns
+            // coverage off so a global threshold cannot fail it (#17346), and
+            // names a path Jest would misread as a pattern literally (#20657).
+            [
+                "jest",
+                "--coverage=false",
+                "--runTestsByPath",
+                arguments @ ..,
+            ]
+            | ["jest", "--coverage=false", arguments @ ..]
             | ["jest" | "ava" | "mocha", arguments @ ..]
-            | ["vitest", "run", arguments @ ..] => Some(arguments),
+            | ["vitest", "run", arguments @ ..]
+            | ["vp", "test", "run", arguments @ ..] => Some(arguments),
             _ => None,
         },
         _ => None,

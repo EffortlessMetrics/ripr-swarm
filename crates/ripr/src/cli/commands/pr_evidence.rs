@@ -16,7 +16,6 @@ pub(crate) fn pr_evidence(args: &[String]) -> Result<(), String> {
 
 pub(crate) fn parse_options(args: &[String]) -> Result<PrEvidenceOptions, String> {
     let mut options = PrEvidenceOptions::default();
-    let mut root_explicit = false;
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
@@ -29,12 +28,12 @@ pub(crate) fn parse_options(args: &[String]) -> Result<PrEvidenceOptions, String
                 // error naming both values.
                 let reconciled = reconcile_root(
                     std::path::Path::new(&options.root),
-                    root_explicit,
+                    options.root_explicit,
                     value,
                     "pr-evidence",
                 )?;
                 options.root = reconciled.display().to_string();
-                root_explicit = true;
+                options.root_explicit = true;
             }
             "--base" => {
                 i += 1;
