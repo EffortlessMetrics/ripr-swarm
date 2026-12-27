@@ -742,12 +742,13 @@ pub(super) fn evidence(
             (row, length)
         })
         .collect();
-    // A call that enters the added arm and gets the old value tells nothing.
+    // A call that enters the added arm and gets the old value, or whose test
+    // cannot see the body, tells nothing.
     let same = |row: &CallRow, length: usize| {
         guard.new.holds(length) == Some(true)
             && entering
                 .as_ref()
-                .is_some_and(|entering| entering.same_result(owner, row))
+                .is_some_and(|entering| entering.tells_nothing(owner, row, related_candidates))
     };
     let any_same = rows
         .iter()
@@ -828,7 +829,10 @@ pub(super) fn evidence(
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join(", ");
-    let already = any_same && seen.contains(&needed);
+    let already = (any_same && seen.contains(&needed))
+        || entering
+            .as_ref()
+            .is_some_and(EnteringLength::helps_no_length);
     let reason = if let Some(channel) = &channel {
         format!(
             "{channel}, so static evidence cannot determine whether a call there reaches the changed boundary of `{condition}`"
@@ -839,7 +843,7 @@ pub(super) fn evidence(
         )
     } else if already {
         format!(
-            "The strong related test calls for which the added `{condition}` holds get the value they got before the change; observed {operand} values: {list}"
+            "static evidence finds no length for which the added `{condition}` holds and changes what a test checks; observed {operand} values: {list}"
         )
     } else {
         format!(

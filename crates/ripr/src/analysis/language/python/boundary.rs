@@ -323,6 +323,9 @@ pub(super) fn python_boundary_evidence(
 ) -> Option<PythonBoundaryEvidence> {
     // The header of an inserted arm can stand where a comment was removed.
     let old_line_text = old_line_text.filter(|_| inserted_guard.is_none());
+    let inserted_guard = inserted_guard.filter(|line| {
+        owner_source.is_some_and(|source| !inserted_guard::hides_a_binding(source, owner, *line))
+    });
     let mut evidence = boundary_evidence_from_test_calls(
         line_text,
         old_line_text,
@@ -570,8 +573,8 @@ fn boundary_evidence_from_test_calls(
                 .any(|parameter| parameter.name == operand)
                 && name_rebound_in_owner(source, owner, operand)
                 && walk.is_none()
-                && !(inserted_guard.is_some()
-                    && inserted_guard::never_binds(source, owner, operand))
+                && inserted_guard
+                    .is_none_or(|line| inserted_guard::binds_above(source, owner, line, operand))
                 && !numeric_coercion_rebinding(source, owner, operand, &rows, small_bound)
                 && (split_off_boundary
                     || (!guarded_rebinding::never_runs(source, owner, operand, &rows)

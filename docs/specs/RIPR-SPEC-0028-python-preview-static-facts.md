@@ -2127,12 +2127,14 @@ The comparison is the whole condition or an operand of its `and` / `or`. There
   changes a name, attribute or constant-key item that a later `return`, `raise`,
   condition or loop reads, directly or through what is computed from it. A value
   that is only printed or logged, or bound again before it is read, does not
-  show. A body that leaves an attribute changed (`self.total = 0`) shows in a
+  show. A branch or handler that reads it counts whether or not the call takes
+  it. A body that leaves an attribute changed (`self.total = 0`) shows in a
   test that asserts on the call's result and, from the call on, on that
   attribute (`assert cart.total == 0`);
 - the new and the old result are not computed to be equal. They are computed
   when the body is one `return` or one assignment and a `return` stands right
-  below the arm. Two `return`s spelled alike are equal. Results that are not computed (`return sum(items)`, a later
+  below the arm, for numbers and strings. Two `return`s spelled alike are
+  equal, and so are `return []` and a `return items` that was passed no item. Results that are not computed (`return sum(items)`, a later
   `if` that returns the same) are taken to differ, so a guard that repeats what
   the old code did in such a way still earns `exposed`.
 
@@ -2140,7 +2142,7 @@ Otherwise the finding is `weakly_exposed` and names the nearest integer past
 the bound for which the whole condition holds, that gets to the arm and is not
 computed to return the old value (`v == -1`), or the condition itself when
 neither operand is a number (`a < b`), when a part of it is not read, or when a
-call already passes that value. An arm whose body the result does not show (a
+call whose result is asserted already passes that value. An arm whose body the result does not show (a
 log line, a nested `if` that may do nothing), or a call that is not read, names
 no input. These keep the equality rule: an inclusive comparison (`v <= 0`), a
 comparison under `not`, a condition over several lines, a guard wrapped around
