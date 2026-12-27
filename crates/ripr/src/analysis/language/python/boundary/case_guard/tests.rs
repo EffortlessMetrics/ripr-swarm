@@ -332,3 +332,26 @@ fn a_leaving_call_or_a_length_that_may_mean_something_else_is_open() -> Result<(
     assert_eq!(classify(filled)?, ExposureClass::Exposed);
     Ok(())
 }
+
+/// #21867: a case passed as the whole argument list is an input only where the
+/// call runs and an assertion reads it.
+#[test]
+fn a_skipped_case_of_an_argument_list_is_no_input() -> Result<(), String> {
+    let test = |rows: &str, body: &str| {
+        format!(
+            "@pytest.mark.parametrize(\"row, mode, expected\", [{rows}])\ndef test_fee(row, mode, expected):\n{body}"
+        )
+    };
+    let guarded = "    if mode:\n        assert fee(*row) == expected\n";
+    let late = "    got = fee(*row)\n    if mode:\n        assert got == expected\n";
+    for body in [guarded, late] {
+        let skipped = test("((100,), False, 5), ((101,), True, 0)", body);
+        assert_eq!(classify(&skipped)?, ExposureClass::WeaklyExposed, "{body}");
+        let run = test("((100,), True, 5), ((101,), False, 0)", body);
+        assert_eq!(classify(&run)?, ExposureClass::Exposed, "{body}");
+    }
+    let undecided = guarded.replace("mode", "ready(mode)");
+    let open = test("((100,), False, 5), ((101,), True, 0)", &undecided);
+    assert_eq!(classify(&open)?, ExposureClass::Exposed);
+    Ok(())
+}

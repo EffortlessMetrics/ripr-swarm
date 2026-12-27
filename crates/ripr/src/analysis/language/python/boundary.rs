@@ -2769,15 +2769,52 @@ fn candidate_call_rows(
                 }) {
                     continue;
                 }
+                // A case whose own values skip the call passes no input
+                // (#21693).
+                let guards = call_start
+                    .filter(|_| !matches!(cases, CaseReading::All))
+                    .and_then(|start| case_guard::CallGuards::around(candidate.test, start));
+                let runs = |case: &BTreeMap<String, String>| {
+                    !guards.as_ref().is_some_and(|guards| guards.rule_out(case))
+                };
+                // A case that makes the call and asserts nothing observes
+                // nothing at its input (#21693).
+                let silent = || {
+                    call_start?;
+                    let CaseReading::Observed(source) = cases else {
+                        return None;
+                    };
+                    case_guard::SilentCases::read(
+                        candidate.test,
+                        offset + name.len(),
+                        case_guard::OwnerText {
+                            owner,
+                            source,
+                            constants,
+                        },
+                    )
+                };
                 // `f(*row)` over a table of argument lists is one written-out
                 // call per case (#20516).
                 if let Some(cases) = splat_case_arguments(candidate.test, arglist) {
+                    if guards
+                        .as_ref()
+                        .is_some_and(|guards| guards.never_pass(candidate.test))
+                    {
+                        candidate_rows += usize::from(case_guard::asserts_nothing(candidate.test));
+                        continue;
+                    }
+                    let silent = silent();
                     candidate_rows += 1;
                     let line = first_line + text[..offset].matches('\n').count();
                     let arglist_end =
                         arglist.as_ptr().addr() - text.as_ptr().addr() + arglist.len();
                     let text = call_line_text(text, offset, arglist_end + 1 - offset);
-                    for (index, (shown, arguments)) in cases.into_iter().enumerate() {
+                    for (index, (case, shown, arguments)) in cases
+                        .into_iter()
+                        .enumerate()
+                        .filter(|(_, (case, ..))| runs(case))
+                    {
                         // An item of the row is module-scope text, so no test
                         // local or argname gives it a value.
                         let bound = arguments.and_then(|arguments| {
@@ -2799,7 +2836,7 @@ fn candidate_call_rows(
                             continue;
                         };
                         unbound |= unread_name;
-                        rows.push(CallRow {
+                        let row = CallRow {
                             expansion: Some(CaseExpansion {
                                 first: index == 0,
                                 statement_len: text.len(),
@@ -2812,7 +2849,13 @@ fn candidate_call_rows(
                             elements,
                             dict_keys,
                             lengths,
-                        });
+                        };
+                        if !silent
+                            .as_ref()
+                            .is_some_and(|silent| silent.passes_unread(case, &row))
+                        {
+                            rows.push(row);
+                        }
                     }
                     continue;
                 }
@@ -2838,14 +2881,6 @@ fn candidate_call_rows(
                     unbound = true;
                     continue;
                 };
-                // A case whose own values skip the call passes no input
-                // (#21693).
-                let guards = call_start
-                    .filter(|_| !matches!(cases, CaseReading::All))
-                    .and_then(|start| case_guard::CallGuards::around(candidate.test, start));
-                let runs = |case: &BTreeMap<String, String>| {
-                    !guards.as_ref().is_some_and(|guards| guards.rule_out(case))
-                };
                 if guards
                     .as_ref()
                     .is_some_and(|guards| guards.never_pass(candidate.test))
@@ -2866,27 +2901,12 @@ fn candidate_call_rows(
                 unbound |= unread_name;
                 candidate_rows += 1;
                 let line = first_line + text[..offset].matches('\n').count();
-                // A case that makes the call and asserts nothing observes
-                // nothing at its input (#21693).
-                let silent = call_start.and_then(|_| {
-                    let CaseReading::Observed(source) = cases else {
-                        return None;
-                    };
-                    case_guard::SilentCases::read(
-                        candidate.test,
-                        offset + name.len(),
-                        case_guard::OwnerText {
-                            owner,
-                            source,
-                            constants,
-                        },
-                    )
-                });
                 // The call runs from its name to its closing parenthesis,
                 // the byte after the arglist; whitespace between the name
                 // and `(` is part of it.
                 let arglist_end = arglist.as_ptr().addr() - text.as_ptr().addr() + arglist.len();
                 let text = call_line_text(text, offset, arglist_end + 1 - offset);
+                let silent = silent();
                 match (&candidate.test.parametrize, case_arguments.is_empty()) {
                     (Some(parametrize), false) => {
                         // A case row naming a value (`(MUSL_AMD64, (1, 2))`)
@@ -2972,15 +2992,16 @@ fn candidate_call_rows(
     (rows, gaps, unbound)
 }
 
-/// Each parametrize case of a call whose whole argument list is `*NAME`, as
+/// One case of a table passed as `f(*NAME)`: the case, the text to show and the
+/// arguments it spells out.
+type SplatCase<'t> = (&'t BTreeMap<String, String>, String, Option<&'t str>);
+
+/// Each parametrize case of a call whose whole argument list is `*NAME`, with
 /// the text to show and the arguments the case's list or tuple display spells
 /// out (`None` for a case with any other value). `None` when `NAME` is no
 /// argname of every case, or the test names it anywhere else and so may change
 /// the list before the call.
-fn splat_case_arguments<'t>(
-    test: &'t PythonTest,
-    arglist: &str,
-) -> Option<Vec<(String, Option<&'t str>)>> {
+fn splat_case_arguments<'t>(test: &'t PythonTest, arglist: &str) -> Option<Vec<SplatCase<'t>>> {
     let name = arglist
         .trim()
         .trim_end_matches(',')
@@ -2999,7 +3020,7 @@ fn splat_case_arguments<'t>(
         let value = case.get(name)?.trim();
         let items = length_boundary::display_length(value)
             .and_then(|_| value.get(1..value.len().checked_sub(1)?));
-        Some((format!("{name}={value}"), items))
+        Some((case, format!("{name}={value}"), items))
     });
     Some(cases.collect())
 }

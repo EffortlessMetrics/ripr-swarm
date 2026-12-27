@@ -179,7 +179,11 @@ impl<'a> SilentCases<'a> {
                 self.builds_owner_class(expr)
                     || (spelled(self.text, self.shift, &call.func) == Some(self.callee)
                         && self.plain_callee(&call.func)
-                        && call.args.iter().all(|argument| self.plain(argument))
+                        && call.args.iter().all(|argument| match argument {
+                            // The row spells out what `*row` holds (#20516).
+                            Expr::Starred(list) => matches!(*list.value, Expr::Name(_)),
+                            _ => self.plain(argument),
+                        })
                         && call
                             .keywords
                             .iter()
