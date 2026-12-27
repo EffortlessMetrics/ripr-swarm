@@ -326,6 +326,30 @@ fn source_initializer(root: &Path, directory: &Path) -> Option<bool> {
     Some(source)
 }
 
+/// Test discovery can import a containing package before the test runs.
+/// An ordinary test directory needs no initializer. If present, it must be
+/// readable and inert, since even an import can install a pytest hook.
+pub(super) fn inert_test_directory(
+    root: &Path,
+    directory: &Path,
+    sources: &HashMap<PathBuf, String>,
+) -> bool {
+    if !regular_path(root, directory, false) {
+        return false;
+    }
+    match source_initializer(root, directory) {
+        Some(false) => true,
+        Some(true) => {
+            let path = directory.join("__init__.py");
+            sources
+                .get(&path)
+                .is_some_and(|text| !module_value::names_may_differ(text))
+                && inert_initializer(root, &path, sources)
+        }
+        None => false,
+    }
+}
+
 fn inert_initializer(root: &Path, file: &Path, sources: &HashMap<PathBuf, String>) -> bool {
     let Some(source) = sources.get(file) else {
         return false;

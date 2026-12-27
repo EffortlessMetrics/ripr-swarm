@@ -691,10 +691,16 @@ impl ModuleBindingFacts {
     /// Whether `name` is bound exactly once at module scope and nothing in
     /// the module can rebind it.
     pub(super) fn bound_once(&self, name: &str) -> bool {
+        self.bound_exactly(name, 1)
+    }
+
+    /// All bindings must be accounted for, including repeated imports of
+    /// the same object. Keep the same rebinding guards as a single import.
+    pub(super) fn bound_exactly(&self, name: &str, count: usize) -> bool {
         !self.opaque
             && !self.rebound.contains(name)
             && !self.may_assign_attribute(name)
-            && self.counts.get(name) == Some(&1)
+            && self.counts.get(name) == Some(&count)
     }
 
     /// Whether a builtin name is untouched by this module's bindings or writes.
@@ -871,6 +877,10 @@ pub(super) struct PythonTestRebinding {
     /// before the test's own lines.
     #[serde(default)]
     pub(super) setup_reach: bool,
+    /// The module is limited to simple definitions, direct imports and
+    /// at most literal local setup. Conftest setup invalidates this.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) plain_wildcard_scope: bool,
     /// A module `def`/`class` header (decorator, default, annotation, base) or
     /// a conditional import can run code at import (#10040 `no_call_path`).
     pub(super) header_reach: bool,
@@ -1030,6 +1040,7 @@ pub(super) fn python_test_rebinding(
         edited_in_diff: false,
         implicit_reach: false,
         setup_reach: false,
+        plain_wildcard_scope: false,
         header_reach: false,
         plain_test_module: false,
         fixture_substitution: false,
@@ -1787,7 +1798,7 @@ pub(super) fn body_rebinds_name(body: &[Stmt], name: &str) -> bool {
 
 /// Parameters plus every name bound in a function's own scope, or None when
 /// the scope binds names the walk cannot enumerate.
-fn function_scope_names(args: &ast::Arguments, body: &[Stmt]) -> Option<Vec<String>> {
+pub(super) fn function_scope_names(args: &ast::Arguments, body: &[Stmt]) -> Option<Vec<String>> {
     let mut locals = ScopeBindings::default();
     collect_scope_bindings(body, &mut locals);
     if locals.opaque {
@@ -1803,14 +1814,6 @@ fn function_scope_names(args: &ast::Arguments, body: &[Stmt]) -> Option<Vec<Stri
             .chain(args.kwarg.iter().map(|arg| arg.arg.to_string())),
     );
     Some(locals.names)
-}
-
-/// Whether `name` is bound exactly once in this function's own scope
-/// (parameters included), or false when the scope binds names the walk
-/// cannot enumerate (#17967).
-pub(super) fn function_binds_name_once(args: &ast::Arguments, body: &[Stmt], name: &str) -> bool {
-    function_scope_names(args, body)
-        .is_some_and(|names| names.iter().filter(|bound| bound.as_str() == name).count() == 1)
 }
 
 /// Whether a function or class body at any depth may bind `name` itself, so

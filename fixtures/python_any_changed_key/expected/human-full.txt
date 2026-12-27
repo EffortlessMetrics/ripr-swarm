@@ -1,0 +1,60 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/python_any_changed_key/input
+config: <cwd>/fixtures/python_any_changed_key/input/ripr.toml
+
+Summary: 1 changed behavior(s) checked: 1 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Changed file(s) by language: python = 1
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+
+INFO src/lib.py:2
+  id: probe:src_lib.py:python_preview:46b3bccc
+
+Changed
+  after:      return {"b": n}
+
+Change type
+  a constructed field changed
+  family: field_construction
+  delta:  value (changes a computed value)
+  owner:  python:src/lib.py::f
+  gap id (for scripts): gap:python:src/lib.py:f:field_value:field_construction:return_b_n
+
+Language
+  language: python
+  status: preview
+  owner kind: function
+
+Static exposure
+  exposed (info, confidence 0.60)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution. Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 1 related Python test(s) found for owner `f`
+  - infection yes: Changed Python field or attribute construction can alter object state: `return {"b": n}`
+  - propagation weak: Changed Python field construction can propagate through returned or retained object state; exact runtime object flow is not resolved
+  - observation yes: Strongest extracted Python oracle kind: `whole_object_equality` (rank 5)
+  - discriminator yes: Related Python test uses a `whole_object_equality` oracle; static evidence suggests the changed behavior is discriminated
+  - local flow reaches constructed field: return {"b": n} (line 2)
+  - related test tests/test_lib.py:4 test_f uses strong whole object equality oracle: assert f(2) == {"a": ANY}
+
+Weakness
+  - Related Python test compares the result of `f` with a wildcard display. Exactly one return shape matches. The wildcard leaves the contents unchecked
+
+Next step
+  Python preview: changed behavior is observed under a strong oracle; verify the assertion targets the changed behavior
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_any_changed_key/input --diff <cwd>/fixtures/python_any_changed_key/diff.patch --mode fast probe:src_lib.py:python_preview:46b3bccc
+  ripr context --root <cwd>/fixtures/python_any_changed_key/input --diff <cwd>/fixtures/python_any_changed_key/diff.patch --mode fast --at probe:src_lib.py:python_preview:46b3bccc
+
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

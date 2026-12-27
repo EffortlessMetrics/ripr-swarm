@@ -736,7 +736,7 @@ fn safe_base_spellings(imports: &[PythonImport]) -> BTreeSet<String> {
 
 /// unittest, pytest xunit-style and nose setup/teardown hooks the runner
 /// calls around a test without the test naming them.
-const LIFECYCLE_HOOKS: &[&str] = &[
+pub(super) const LIFECYCLE_HOOKS: &[&str] = &[
     "setUp",
     "tearDown",
     "setUpClass",
@@ -2258,6 +2258,17 @@ fn module_helper_heuristics(statements: &[Stmt]) -> bool {
     defines_assertion_like_helper(statements) || has_non_test_class_method(statements)
 }
 
+pub(super) struct ModuleSetup {
+    pub(super) present: bool,
+    pub(super) literal_assignments_only: bool,
+}
+
+pub(super) fn literal_local_assignment(stmt: &Stmt) -> bool {
+    let Stmt::Assign(a) = stmt else { return false };
+    matches!(a.targets.as_slice(), [Expr::Name(n)] if !n.id.starts_with("__"))
+        && matches!(a.value.as_ref(), Expr::Constant(_))
+}
+
 /// The narrower half of the broad `implicit_reach` fact (#19567): code in this
 /// module that the runner executes around a test without the test body naming
 /// it. Everything `implicit_reach` counts except its two helper
@@ -2272,18 +2283,17 @@ pub(super) fn module_setup_reach(
     source: &str,
     statements: &[Stmt],
     imports: &[PythonImport],
-) -> bool {
+) -> ModuleSetup {
     let mut context = PythonAdmissionContext {
         safe_bases: safe_base_spellings(imports),
         ..PythonAdmissionContext::default()
     };
     let mut lifecycle = Vec::new();
     context.collect(statements, &mut lifecycle);
-    context.has_implicit_fixture
+    let other_setup = context.has_implicit_fixture
         || context.has_plugins
         || context.has_runtest_hook
         || !context.opaque_classes.is_empty()
-        || !lifecycle.is_empty()
         // A star import can bring an autouse fixture or hook into the module.
         || imports
             .iter()
@@ -2299,7 +2309,17 @@ pub(super) fn module_setup_reach(
             Stmt::AsyncFunctionDef(function) => function.name.as_str().starts_with("pytest_"),
             _ => false,
         })
-        || module_level_effects(source, statements)
+        || module_level_effects(source, statements);
+    ModuleSetup {
+        present: other_setup || !lifecycle.is_empty(),
+        // Class attributes also enter `lifecycle`. A plain `ANY = 2` there
+        // writes a class local, leaving a sibling's module import intact.
+        literal_assignments_only: !other_setup
+            && !lifecycle.is_empty()
+            && lifecycle
+                .iter()
+                .all(|body| matches!(*body, [s] if literal_local_assignment(s))),
+    }
 }
 
 /// Whether module-import-time code can reach the owner through a `def` or

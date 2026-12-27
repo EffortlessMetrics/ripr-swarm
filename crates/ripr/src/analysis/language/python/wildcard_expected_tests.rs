@@ -1,4 +1,5 @@
-//! #17967: an expected side made only of `ANY` pins no value.
+//! RIPR-SPEC-0238 rule 1. A wildcard pins no value (#17967), but a
+//! display of wildcards can still distinguish two return shapes (#21970).
 
 use super::owners_tests::extract_tests;
 use crate::domain::{OracleKind, OracleStrength};
@@ -466,4 +467,361 @@ fn a_parameter_named_like_the_wildcard_stays_exact() {
         })
         .collect();
     assert_eq!(grades, vec![EXACT]);
+}
+
+#[test]
+fn repeated_imports_preserve_the_wildcard_only_in_the_scope_that_reads_it() {
+    for (header, body, kind) in [
+        ("", "        assert f(2) == unittest.mock.ANY\n", WEAK),
+        (
+            "import unittest.mock\n",
+            "        assert f(2) == [unittest.mock.ANY]\n",
+            WEAK,
+        ),
+        (
+            "import unittest as u\n",
+            "        assert f(2) == u.mock.ANY\n",
+            WEAK,
+        ),
+        (
+            "from unittest.mock import ANY\nfrom unittest.mock import ANY\n",
+            "        assert f(2) == ANY\n",
+            WEAK,
+        ),
+        (
+            "",
+            "        from unittest.mock import ANY\n        from unittest.mock import ANY\n        assert f(2) == ANY\n",
+            WEAK,
+        ),
+        (
+            "from unittest.mock import ANY\ndef helper():\n    from unittest.mock import ANY\n",
+            "        assert f(2) == ANY\n",
+            WEAK,
+        ),
+        (
+            "from unittest import mock\ndef helper():\n    import unittest.mock as mock\n",
+            "        assert f(2) == mock.ANY\n",
+            WEAK,
+        ),
+        (
+            "from unittest.mock import ANY\nfrom unittest.mock import ANY\nANY = 8\n",
+            "        assert f(2) == ANY\n",
+            EXACT,
+        ),
+        (
+            "from unittest.mock import ANY\n",
+            "        from unittest.mock import ANY\n        ANY = 8\n        assert f(2) == ANY\n",
+            EXACT,
+        ),
+        (
+            "",
+            "        from unittest.mock import ANY\n        from unittest.mock import ANY\n        saved = [ANY := 2]\n        assert f(2) == [ANY]\n",
+            EXACT,
+        ),
+        (
+            "from unittest.mock import ANY\nfrom unittest.mock import ANY\nsaved = [ANY  # reset\n    := 2]\n",
+            "        assert f(2) == [ANY]\n",
+            EXACT,
+        ),
+        (
+            "def other():\n    saved = [ANY := 2]\n",
+            "        from unittest.mock import ANY\n        from unittest.mock import ANY\n        assert f(2) == [ANY]\n",
+            WEAK,
+        ),
+        (
+            "",
+            "        from unittest.mock import ANY\n        from unittest.mock import ANY\n        ＡＮＹ = 2\n        assert f(2) == [ANY]\n",
+            EXACT,
+        ),
+        (
+            "import unittest.mock\nimport unittest.mock\nclass Other:\n    ANY = 2\nunittest.mock = Other\n",
+            "        assert f(2) == [unittest.mock.ANY]\n",
+            EXACT,
+        ),
+        (
+            "import unittest as u\nu = project\n",
+            "        assert f(2) == u.mock.ANY\n",
+            EXACT,
+        ),
+        (
+            "class Other:\n    ANY = 2\n",
+            "        import unittest as u\n        u.mock = Other\n        assert f(2) == u.mock.ANY\n",
+            EXACT,
+        ),
+    ] {
+        assert_eq!(strengths_with(header, body), vec![kind], "{header}{body}");
+    }
+}
+
+fn shape_finding(
+    old: &str,
+    new: &str,
+    header: &str,
+    body: &str,
+) -> Result<crate::domain::Finding, String> {
+    shape_from_source(
+        &format!("    return {old}"),
+        2,
+        &format!("def f(n):\n    return {new}\n"),
+        &format!("{header}from src.lib import f\n\ndef test_f():\n{body}\n"),
+    )
+}
+
+fn shape_from_source(
+    old: &str,
+    line: usize,
+    source: &str,
+    test: &str,
+) -> Result<crate::domain::Finding, String> {
+    use super::classify::{PythonNoBehaviorContext, classify_change_with_context};
+    use super::owners_tests::extract_owners;
+    let file = Path::new("src/lib.py");
+    let new = source.lines().nth(line - 1).ok_or("missing return")?;
+    let owners = extract_owners(file, source);
+    let tests = extract_tests(Path::new("tests/test_lib.py"), test);
+    assert!(owners.iter().any(|owner| owner.name == "f"));
+    assert_eq!(tests.len(), 1);
+    classify_change_with_context(
+        file,
+        line,
+        new,
+        Some(old),
+        &owners,
+        &tests,
+        PythonNoBehaviorContext {
+            sole_line_replacement: true,
+            module_import_unshadowed: true,
+            unittest_import_unshadowed: true,
+            ..Default::default()
+        },
+        Some(source),
+    )
+    .ok_or_else(|| format!("missing finding for {old} -> {new}"))
+}
+
+#[test]
+fn wildcard_equality_can_tell_exactly_one_return_shape() -> Result<(), String> {
+    for (old, new, expected) in [
+        ("{'a': n}", "{'a': n, 'b': n}", "{'a': ANY}"),
+        ("{'a': n, 'b': n}", "{'a': n}", "{'b': ANY, 'a': ANY}"),
+        ("{'a': n}", "{'b': n}", "{'b': ANY}"),
+        ("[n]", "[n, n]", "[ANY]"),
+        ("(n, n)", "(n,)", "(ANY, ANY)"),
+        ("(n,)", "[n]", "(ANY,)"),
+        ("None", "{'a': n}", "{'a': ANY}"),
+        ("[n]", "None", "[ANY]"),
+        ("(n,)", "None", "(ANY,)"),
+    ] {
+        for (header, local) in [
+            ("from unittest.mock import ANY\n", ""),
+            ("", "    from unittest.mock import ANY\n"),
+        ] {
+            let finding = shape_finding(
+                old,
+                new,
+                header,
+                &format!("{local}    assert f(2) == {expected}"),
+            )?;
+            assert_eq!(
+                finding.class,
+                crate::domain::ExposureClass::Exposed,
+                "{finding:?}"
+            );
+            let [row] = finding.related_tests.as_slice() else {
+                return Err("expected one related test".into());
+            };
+            assert_eq!(row.oracle_kind, OracleKind::WholeObjectEquality);
+            assert_eq!(row.oracle_strength, OracleStrength::Strong);
+            assert_eq!(finding.observed_sink.as_deref(), row.oracle.as_deref());
+            assert!(finding.missing.iter().any(|line| line.contains("shape")));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn wildcard_equality_needs_a_known_shape_and_a_deciding_assertion() -> Result<(), String> {
+    for (old, new, assertion) in [
+        ("{'a': n}", "{'a': n * 2}", "f(2) == {'a': ANY}"),
+        ("{'a': n}", "{'b': n}", "f(2) == {'c': ANY}"),
+        ("[n]", "[n, n]", "f(2) == [ANY, ANY, ANY]"),
+        ("[n]", "None", "f(2) == ANY"),
+        ("[n]", "None", "f(2) == (ANY,)"),
+        ("[n]", "[n, n]", "f(2)[:1] == [ANY]"),
+        ("[n]", "[n, n]", "f(2) == [ANY] or True"),
+        ("[n]", "[n, *[]]", "f(2) == [ANY]"),
+        ("{'a': n}", "{'a': n, **{}}", "f(2) == {'a': ANY}"),
+        ("{'a': n}", "{'a': n, 'a': n}", "f(2) == {'a': ANY}"),
+        ("{'a': n}", "{key: n}", "f(2) == {'a': ANY}"),
+        ("[n]", "factory(n)", "f(2) == [ANY]"),
+        ("[n]", "[n, n]", "f(custom()) == [ANY]"),
+        ("[custom()]", "[n, n]", "f(2) == [ANY]"),
+        (r"{'\ud800': n}", "{'b': n}", r"f(2) == {'\ufffd': ANY}"),
+    ] {
+        let finding = shape_finding(
+            old,
+            new,
+            "from unittest.mock import ANY\n",
+            &format!("    assert {assertion}"),
+        )?;
+        assert_eq!(
+            finding.class,
+            crate::domain::ExposureClass::WeaklyExposed,
+            "{finding:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_wildcard_shape_needs_the_real_import_and_no_replacing_setup() -> Result<(), String> {
+    use crate::domain::ExposureClass::Exposed;
+    for (header, leaf, exposed) in [
+        ("import unittest.mock\n", "unittest.mock.ANY", true),
+        ("import unittest.mock\n", "unittest.mock().ANY", false),
+        ("from unittest import mock\n", "mock().ANY", false),
+        ("import unittest.mock as m\n", "m().ANY", false),
+        ("import unittest\n", "unittest.mock.ANY", false),
+        ("from unittest.mock import ANY as A\n", "A", true),
+        (
+            "from unittest.mock import ANY\nfrom unittest.mock import ANY\n",
+            "ANY",
+            true,
+        ),
+        (
+            "from unittest.mock import ANY\nclass C:\n    ANY = 2\n",
+            "ANY",
+            true,
+        ),
+        (
+            "from unittest.mock import ANY\nclass C:\n    ANY = 2\ndef setup_module():\n    global f\n    f = lambda n: [n]\n",
+            "ANY",
+            false,
+        ),
+        (
+            "from unittest.mock import ANY\nclass C:\n    item = str(2)\n",
+            "ANY",
+            false,
+        ),
+        ("from unittest.mock import ANY\nW = ANY\n", "W", false),
+        (
+            "from unittest.mock import ANY\nclass Matcher:\n    def __eq__(self, other):\n        return isinstance(other, str)\n",
+            "Matcher()",
+            false,
+        ),
+    ] {
+        let finding = shape_finding(
+            "[n]",
+            "[n, n]",
+            header,
+            &format!("    assert f(2) == [{leaf}]"),
+        )?;
+        assert_eq!(finding.class == Exposed, exposed, "{header}: {finding:?}");
+        if exposed {
+            assert!(
+                finding
+                    .related_tests
+                    .iter()
+                    .any(|t| t.oracle_kind == OracleKind::WholeObjectEquality)
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn shape_credit_requires_the_same_owner_and_an_executable_test() -> Result<(), String> {
+    let imports = "from unittest.mock import ANY\nfrom src.lib import f\n";
+    let test = "def test_f():\n    assert f(2) == [ANY]\n";
+    let owner = "def f(n):\n    return [n, n]\n";
+    for body in [
+        format!("def other(n): return [n]\nsaved = [f := other]\n{test}"),
+        format!("def other(n): return [n]\ndef h(arg=(f := other)): pass\n{test}"),
+        format!("@(lambda fn: lambda: None)\n{test}"),
+        format!("ＡＮＹ = 2\n{test}"),
+        format!("class setup_function:\n    value = 1\n{test}"),
+        format!("def pytestmark(): pass\n{test}"),
+        format!("def setup_module(x, y):\n    value = 1\n{test}"),
+        format!("async {test}"),
+        test.replace("test_f()", "test_f(self)"),
+        test.replace("    assert", "    import unrelated\n    assert"),
+        test.replace("    assert", "    from ..unittest import mock\n    assert"),
+        test.replace(
+            "    assert",
+            "    from unittest.mock import unknown\n    assert",
+        ),
+        test.replace("== [ANY]", "== [ANY], 1 / 0"),
+    ] {
+        let finding = shape_from_source("    return [n]", 2, owner, &format!("{imports}{body}"))?;
+        assert_ne!(
+            finding.class,
+            crate::domain::ExposureClass::Exposed,
+            "{body}"
+        );
+    }
+    for header in [
+        imports.replace("src.lib", "..src.lib"),
+        imports.replace("src.lib", "lib"),
+        format!("{imports}from unittest.mock import ANY as pytestmark\n"),
+        format!("# coding: cp1252\n{imports}"),
+    ] {
+        let finding = shape_from_source("    return [n]", 2, owner, &format!("{header}{test}"))?;
+        assert_ne!(
+            finding.class,
+            crate::domain::ExposureClass::Exposed,
+            "{header}"
+        );
+    }
+    for (old, line, source) in [
+        ("    return [n]", 3, format!("# coding: cp1252\n{owner}")),
+        (
+            "def f(x): return [n]",
+            1,
+            "def f(n): return [n, n]\n".to_owned(),
+        ),
+        (
+            "    return [n]",
+            3,
+            format!("@(lambda fn: lambda n: [n])\n{owner}"),
+        ),
+        (
+            "    return [n]",
+            2,
+            format!("{owner}def g(n): return [n]\nf.__code__ = g.__code__\n"),
+        ),
+    ] {
+        let finding = shape_from_source(old, line, &source, &format!("{imports}{test}"))?;
+        assert_ne!(
+            finding.class,
+            crate::domain::ExposureClass::Exposed,
+            "{source}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn wildcard_shape_requires_inert_test_packages() -> std::io::Result<()> {
+    use super::import_identity::inert_test_directory;
+    let root = tempfile::tempdir()?;
+    let directory = Path::new("tests");
+    let init = directory.join("__init__.py");
+    std::fs::create_dir(root.path().join(directory))?;
+    let mut sources = std::collections::HashMap::new();
+    assert!(inert_test_directory(root.path(), directory, &sources));
+    for (text, expected) in [
+        ("pass\n", true),
+        ("'A test package.'\n", true),
+        ("from .missing import setup\n", false),
+        ("def setup_module():\n    raise RuntimeError()\n", false),
+    ] {
+        std::fs::write(root.path().join(&init), text)?;
+        sources.insert(init.clone(), text.to_owned());
+        assert_eq!(
+            inert_test_directory(root.path(), directory, &sources),
+            expected,
+            "{text}"
+        );
+    }
+    Ok(())
 }

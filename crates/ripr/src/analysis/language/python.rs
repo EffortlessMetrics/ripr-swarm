@@ -456,6 +456,7 @@ mod table_reads;
 mod table_rows;
 mod uncredited_membership;
 mod value_helpers;
+mod wildcard_shape;
 #[cfg(test)]
 use discriminators::{
     first_python_keyword_argument, is_literal_python_model_field_value,
@@ -2501,6 +2502,16 @@ impl PythonAdapter {
                 extension_names.as_ref(),
                 Path::new("pytest.py"),
             );
+        // Only an unshadowed standard-library mock can establish the
+        // equality semantics of a wildcard in a structural assertion.
+        let unittest_import_unshadowed = import_path_admission.admitted()
+            && all_tests.iter().any(wildcard_shape::candidate)
+            && import_identity::external_module_unshadowed(
+                &options.root,
+                &import_roots,
+                extension_names.as_ref(),
+                Path::new("unittest.py"),
+            );
         let import_shadow_for = |file: &Path| {
             shadowed_import
                 || module_value::extension_beside(&options.root, file)
@@ -2550,7 +2561,7 @@ impl PythonAdapter {
             if module_import_unshadowed {
                 unshadowed_modules.insert(changed.path.clone());
             }
-            // Keep the legacy refusal on the shared owner. Only the two
+            // Keep the legacy refusal on the shared owner. Only the
             // bounded readings receive the separate positive import fact.
             if import_shadow_for(&changed.path) {
                 foreign.mark_compiled_shadow();
@@ -2654,7 +2665,22 @@ impl PythonAdapter {
                 .map(|changed| changed.path.clone())
                 .collect(),
         );
+        let mut inert_test_directories = BTreeMap::new();
         for test in &mut all_tests {
+            if test.constant_rebinding.plain_wildcard_scope {
+                test.constant_rebinding.plain_wildcard_scope = unittest_import_unshadowed
+                    && test.file.ancestors().skip(1).all(|directory| {
+                        *inert_test_directories
+                            .entry(directory.to_owned())
+                            .or_insert_with(|| {
+                                import_identity::inert_test_directory(
+                                    &options.root,
+                                    directory,
+                                    &workspace_read.sources,
+                                )
+                            })
+                    });
+            }
             // A doctest example's file is where its prompt is written (a
             // docstring prompt sits in the changed module itself), not an
             // edited test, so it never takes the edited-test path.
@@ -3120,6 +3146,7 @@ impl PythonAdapter {
                     inserted_guard: inserted_guards.contains(&added.line),
                     module_import_unshadowed: unshadowed_modules.contains(&changed.path),
                     pytest_import_unshadowed,
+                    unittest_import_unshadowed,
                     entry_test_indices: entry
                         .filter(|(lines, _)| lines.contains(&added.line))
                         .map_or(&[], |(_, tests)| tests.as_slice()),

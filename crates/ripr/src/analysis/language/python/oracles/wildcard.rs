@@ -10,9 +10,10 @@
 use super::super::exception_variant::identifier_count;
 use super::super::expr_full_name;
 use super::super::module_constants::{
-    ModuleBindingFacts, function_binds_name_once, nested_scope_may_bind, visit_exprs_in_statements,
+    ModuleBindingFacts, function_scope_names, nested_scope_may_bind, visit_exprs_in_statements,
     visit_statements,
 };
+use super::super::module_value::names_may_differ;
 use super::super::source_facts::parse_module_result;
 use super::super::source_utils::WildcardBindings;
 use rustpython_parser::ast::{Constant, Expr, Mod, Ranged, Stmt};
@@ -47,15 +48,19 @@ pub(super) fn could_be_wildcard_only(expr: &Expr) -> bool {
 /// Such a side fixes a shape and dict keys but no value. A display that mixes
 /// `ANY` with pinned values keeps the exact reading.
 pub(super) fn is_wildcard_only(expr: &Expr, bindings: &WildcardBindings) -> bool {
+    let imported = |name: &str, module: &[String], local: &[(String, TextRange)]| {
+        let in_scope = |(bound, scope): &(String, TextRange)| {
+            bound == name && scope.contains_range(expr.range())
+        };
+        local.iter().any(in_scope)
+            || (module.iter().any(|bound| bound == name) && !bindings.shadowed.iter().any(in_scope))
+    };
     let all = |items: &[Expr]| {
         !items.is_empty() && items.iter().all(|item| is_wildcard_only(item, bindings))
     };
     match expr {
         Expr::Name(name) => {
-            bindings.names.iter().any(|bound| bound == name.id.as_str())
-                || bindings.scoped_names.iter().any(|(bound, scope)| {
-                    bound == name.id.as_str() && scope.contains_range(name.range())
-                })
+            imported(name.id.as_str(), &bindings.names, &bindings.scoped_names)
                 || bindings
                     .matcher_names
                     .iter()
@@ -64,10 +69,7 @@ pub(super) fn is_wildcard_only(expr: &Expr, bindings: &WildcardBindings) -> bool
         Expr::Attribute(attribute) => {
             attribute.attr.as_str() == "ANY"
                 && expr_full_name(attribute.value.as_ref()).is_some_and(|receiver| {
-                    bindings.receivers.contains(&receiver)
-                        || bindings.scoped_receivers.iter().any(|(bound, scope)| {
-                            *bound == receiver && scope.contains_range(attribute.range())
-                        })
+                    imported(&receiver, &bindings.receivers, &bindings.scoped_receivers)
                 })
         }
         Expr::Call(call) => match call.func.as_ref() {
@@ -129,19 +131,14 @@ fn has_permissive_eq(body: &[Stmt]) -> bool {
 /// The names and receivers `text` binds to `unittest.mock.ANY` and to the
 /// mock module.
 ///
-/// Only an `import` or `from ... import` of `unittest.mock` counts, plus a
-/// module-level assignment aliasing one of the module's bindings or a
-/// wildcard-only display of them that nothing can change. A top-level `mock`
+/// Follow imports of `unittest.mock`, qualified reads through `unittest`,
+/// and stable module-level aliases of those bindings or of a display
+/// containing only those wildcards. A top-level `mock`
 /// is not read: it may be the backport or a project module of that name
 /// (`tests/mock.py` on pytest's rootdir path), and this scan cannot tell them
-/// apart, so it keeps the exact reading. The bound name counts only while it
-/// is bound once in the module, nothing can rebind it, and no function or
-/// class body binds the same name. An import inside a module-level `try` or
-/// `if` binds the same module global and counts the same way; an import
-/// inside a function counts only inside that function, while the function
-/// binds the name once and no nested scope in it binds the same name.
-/// Anything else (a second binding, a parameter of that name, an assignment
-/// to an `ANY` attribute) yields no binding, which keeps the exact reading.
+/// apart, so it keeps the exact reading. Repeated imports count only if
+/// every binding in the same scope names the same wildcard or receiver.
+/// A local binding hides the global only inside its function (#21970).
 ///
 /// It also names module-level classes whose `__eq__` is shown permissive
 /// (see [`has_permissive_eq`]) and module names bound once to an instance of
@@ -162,23 +159,51 @@ pub(super) fn scan(text: &str) -> WildcardBindings {
         {
             bindings.matcher_classes.push(class.name.to_string());
         }
-        record_import(stmt, &mut bindings.names, &mut bindings.receivers);
     }
     // An import inside a module-level `try` or `if` suite binds the same
-    // module global; the `bound_once` retain below still drops the name
-    // when another branch or statement binds it.
-    for stmt in &module.body {
-        for suite in suites_of(stmt) {
-            collect_imports_in_scope(suite, &mut bindings.names, &mut bindings.receivers);
-        }
+    // module global. A branch that binds anything else rules it out.
+    let names_agree = !names_may_differ(text);
+    let read_package = names_agree && !facts.may_assign_attribute("mock");
+    // The target can be separated from `:=` by a comment or continuation.
+    // Combining imports requires the AST spelling as well as the usual
+    // binding counts. A possible write alone proves no exact value.
+    let mut writes = std::collections::BTreeMap::<String, Vec<TextRange>>::new();
+    if text.contains(":=") {
+        visit_exprs_in_statements(&module.body, &mut |expr| {
+            if let Expr::NamedExpr(named) = expr
+                && let Expr::Name(target) = named.target.as_ref()
+            {
+                writes
+                    .entry(target.id.to_string())
+                    .or_default()
+                    .push(target.range());
+            }
+        });
     }
-    collect_local_imports(&module.body, &mut bindings);
+    let can_combine = |root: &str, scope: Option<TextRange>| {
+        names_agree
+            && writes.get(root).is_none_or(|targets| {
+                scope.is_some_and(|scope| !targets.iter().any(|range| scope.contains_range(*range)))
+            })
+    };
+    collect_imports_in_scope(
+        &module.body,
+        &mut bindings.names,
+        &mut bindings.receivers,
+        read_package,
+    );
+    let accounted = |root: &str, count| {
+        facts.bound_exactly(root, count)
+            && (can_combine(root, None)
+                || (count == 1 && !nested_scope_may_bind(&module.body, root)))
+    };
+    retain_imports(&mut bindings.names, read_package, accounted);
+    retain_imports(&mut bindings.receivers, read_package, accounted);
+    collect_local_imports(&module.body, &mut bindings, read_package, can_combine);
     let stable = |spelled: &String| {
         let root = spelled.split('.').next().unwrap_or_default();
         facts.bound_once(root) && !nested_scope_may_bind(&module.body, root)
     };
-    bindings.names.retain(stable);
-    bindings.receivers.retain(stable);
     bindings.matcher_classes.retain(stable);
     if !bindings.matcher_classes.is_empty() {
         for stmt in &module.body {
@@ -268,7 +293,12 @@ fn suites_of(stmt: &Stmt) -> Vec<&[Stmt]> {
 
 /// Records the `unittest.mock` bindings of one import statement: the names
 /// it binds to `ANY` and the receivers it binds to the mock module.
-fn record_import(stmt: &Stmt, names: &mut Vec<String>, receivers: &mut Vec<String>) {
+fn record_import(
+    stmt: &Stmt,
+    names: &mut Vec<String>,
+    receivers: &mut Vec<String>,
+    read_package: bool,
+) {
     match stmt {
         Stmt::ImportFrom(import) if import.level.is_none_or(|level| level.to_u32() == 0) => {
             let from = import.module.as_ref().map_or("", |module| module.as_str());
@@ -283,17 +313,14 @@ fn record_import(stmt: &Stmt, names: &mut Vec<String>, receivers: &mut Vec<Strin
         }
         Stmt::Import(import) => {
             for alias in &import.names {
-                if alias.name.as_str() != "unittest.mock" {
-                    continue;
+                let bound = alias.asname.as_ref().unwrap_or(&alias.name);
+                match alias.name.as_str() {
+                    // The submodule can already be loaded by another import.
+                    // This alone cannot prove that a comparison runs.
+                    "unittest" if read_package => receivers.push(format!("{bound}.mock")),
+                    "unittest.mock" => receivers.push(bound.to_string()),
+                    _ => {}
                 }
-                // `import unittest.mock` binds `unittest`; the receiver
-                // is still spelled `unittest.mock`.
-                receivers.push(
-                    alias
-                        .asname
-                        .as_ref()
-                        .map_or_else(|| alias.name.to_string(), ToString::to_string),
-                );
             }
         }
         _ => {}
@@ -306,24 +333,54 @@ fn collect_imports_in_scope(
     statements: &[Stmt],
     names: &mut Vec<String>,
     receivers: &mut Vec<String>,
+    read_package: bool,
 ) {
     for stmt in statements {
         match stmt {
-            Stmt::Import(_) | Stmt::ImportFrom(_) => record_import(stmt, names, receivers),
+            Stmt::Import(_) | Stmt::ImportFrom(_) => {
+                record_import(stmt, names, receivers, read_package)
+            }
             Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_) => {}
             _ => {
                 for suite in suites_of(stmt) {
-                    collect_imports_in_scope(suite, names, receivers);
+                    collect_imports_in_scope(suite, names, receivers, read_package);
                 }
             }
         }
     }
 }
 
-/// The wildcard spellings each function in the module binds for itself: an
-/// import counts only inside its function, while that function binds the
-/// name once and no nested scope in it binds the same name.
-fn collect_local_imports(body: &[Stmt], bindings: &mut WildcardBindings) {
+/// Count equivalent imports together, retaining a spelling only if these
+/// imports account for every binding of its root in this scope.
+fn retain_imports(
+    imports: &mut Vec<String>,
+    read_package: bool,
+    accounted: impl Fn(&str, usize) -> bool,
+) {
+    imports.sort_unstable();
+    *imports = imports
+        .chunk_by(|a, b| a == b)
+        .filter_map(|group| {
+            let name = group.first()?;
+            // A possible write stops us combining repeated package reads.
+            // It cannot turn a single existing weak reading into a value
+            // check. An unrelated object could have received the write.
+            if group.len() > 1 && name.ends_with(".mock") && !read_package {
+                return None;
+            }
+            accounted(name.split('.').next()?, group.len()).then(|| name.clone())
+        })
+        .collect();
+}
+
+/// Function locals hide globals even when they are parameters or assignments.
+/// A local import can supply its own scoped wildcard.
+fn collect_local_imports(
+    body: &[Stmt],
+    bindings: &mut WildcardBindings,
+    read_package: bool,
+    can_combine: impl Fn(&str, Option<TextRange>) -> bool,
+) {
     visit_statements(body, &mut |stmt| {
         let (args, function_body, scope): (&rustpython_parser::ast::Arguments, &[Stmt], TextRange) =
             match stmt {
@@ -335,22 +392,38 @@ fn collect_local_imports(body: &[Stmt], bindings: &mut WildcardBindings) {
             };
         let mut names = Vec::new();
         let mut receivers = Vec::new();
-        collect_imports_in_scope(function_body, &mut names, &mut receivers);
-        for name in names {
-            if function_binds_name_once(args, function_body, &name)
-                && !nested_scope_may_bind(function_body, &name)
+        collect_imports_in_scope(function_body, &mut names, &mut receivers, read_package);
+        if names.is_empty()
+            && receivers.is_empty()
+            && bindings.names.is_empty()
+            && bindings.receivers.is_empty()
+        {
+            return;
+        }
+        let locals = function_scope_names(args, function_body);
+        for name in bindings.names.iter().chain(&bindings.receivers) {
+            let root = name.split('.').next().unwrap_or_default();
+            if locals
+                .as_ref()
+                .is_none_or(|bound| bound.iter().any(|s| s == root))
             {
-                bindings.scoped_names.push((name, scope));
+                bindings.shadowed.push((name.clone(), scope));
             }
         }
-        for receiver in receivers {
-            let root = receiver.split('.').next().unwrap_or_default();
-            if function_binds_name_once(args, function_body, root)
+        let Some(locals) = locals else { return };
+        let accounted = |root: &str, count| {
+            locals.iter().filter(|s| *s == root).count() == count
+                && (count == 1 || can_combine(root, Some(scope)))
                 && !nested_scope_may_bind(function_body, root)
-            {
-                bindings.scoped_receivers.push((receiver, scope));
-            }
-        }
+        };
+        retain_imports(&mut names, read_package, accounted);
+        retain_imports(&mut receivers, read_package, accounted);
+        bindings
+            .scoped_names
+            .extend(names.into_iter().map(|name| (name, scope)));
+        bindings
+            .scoped_receivers
+            .extend(receivers.into_iter().map(|name| (name, scope)));
     });
 }
 
