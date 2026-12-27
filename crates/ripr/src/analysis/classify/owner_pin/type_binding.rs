@@ -271,6 +271,7 @@ impl NameWalk<'_> {
         context: ScopeContext<'_>,
     ) -> Option<(PathBuf, Vec<String>)> {
         let walk = FreeOwnerBinding {
+            body_binds_head: false,
             doctest: false,
             name: &self.declaration.name,
             owner_file: &self.declaration.file,
