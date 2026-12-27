@@ -95,7 +95,7 @@ pub fn from_messages(stream: &str, root: &Path) -> Result<Vec<Product>, String> 
         }
     }
     // Unit tests first: they are the cheapest place to notice a change.
-    products.sort_by_key(|p| (!p.label.contains("lib:"), p.label.clone()));
+    products.sort_by_key(|p| (!is_library_test(&p.label), p.label.clone()));
     products.dedup_by(|a, b| a.label == b.label && a.path == b.path);
     Ok(products)
 }
@@ -144,9 +144,13 @@ impl Runner<'_> {
             return Ok(None);
         }
         let names = libtest::parse_list(&all.stdout);
-        if names.is_empty() && !all.stdout.trim().is_empty() && !all.stdout.contains(": benchmark")
-        {
-            return Ok(None);
+        if names.is_empty() && !all.stdout.contains(": benchmark") {
+            // A program that ignores its arguments may print nothing at all.
+            // Only libtest says that it ran nothing.
+            let run = self.run(product, None, limit, None)?;
+            if !all.stdout.trim().is_empty() || !run.stdout.contains("running 0 tests") {
+                return Ok(None);
+            }
         }
         let ignored: BTreeSet<String> = libtest::parse_list(&ignored.stdout).into_iter().collect();
         Ok(Some(
@@ -172,12 +176,23 @@ impl Runner<'_> {
     }
 }
 
+/// Whether a label is `package:kind:name:form` for the unit tests of a library
+/// of any kind. A package or program may have "lib" in its name.
+pub fn is_library_test(label: &str) -> bool {
+    let mut parts = label.rsplit(':');
+    let (form, _, kind) = (parts.next(), parts.next(), parts.next());
+    form == Some("test") && kind.is_some_and(|kind| kind.ends_with("lib"))
+}
+
 /// Name used for an executable without libtest results.
 pub const WHOLE: &str = "<whole executable>";
 
 pub fn results_of(run: &proc::Finished, listed: bool) -> BTreeMap<String, TestResult> {
     if listed {
         return libtest::parse_results(&run.stdout);
+    }
+    if run.cut_short() {
+        return BTreeMap::new();
     }
     let result = if run.success() {
         TestResult::Passed
@@ -190,6 +205,13 @@ pub fn results_of(run: &proc::Finished, listed: bool) -> BTreeMap<String, TestRe
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_library_is_known_by_its_kind() {
+        assert!(is_library_test("a:lib:a:test") && is_library_test("a:rlib:a:test"));
+        assert!(!is_library_test("a/foolib:bin:foolib:test"));
+        assert!(!is_library_test("a:lib:a:build"));
+    }
 
     #[test]
     fn keeps_workspace_products_and_binds_them_to_their_bytes() -> Result<(), String> {

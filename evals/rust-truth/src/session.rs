@@ -50,6 +50,9 @@ pub struct Session<'a> {
     target: PathBuf,
     scratch: PathBuf,
     library_path: String,
+    /// Cargo reads one place for compiler flags. This is the one the project
+    /// uses, so that its own flags stay.
+    flags_key: &'static str,
 }
 
 /// Outcome of the tests on one variant, before it is written down.
@@ -142,6 +145,7 @@ impl<'a> Session<'a> {
             root,
             scratch,
             library_path: String::new(),
+            flags_key: "build.rustflags",
         };
         let repo = options.repo.canonicalize().map_err(io(&options.repo))?;
         let limit = Duration::from_secs(300);
@@ -178,6 +182,22 @@ impl<'a> Session<'a> {
             let mut copy = Command::new("cp");
             copy.arg("-R").arg(overlay.join(".")).arg(&session.root);
             session.must(&mut copy, limit)?;
+        }
+        let mut config = Command::new("cargo");
+        config
+            .args([
+                "-Zunstable-options",
+                "config",
+                "get",
+                "--format=json",
+                "target",
+            ])
+            .env("RUSTC_BOOTSTRAP", "1")
+            .current_dir(&session.root);
+        // It fails when no `target` table is set.
+        let config = proc::run(&mut config, &session.scratch, limit)?;
+        if config.stdout.contains("\"rustflags\"") {
+            session.flags_key = "target.'cfg(all())'.rustflags";
         }
         let mut sysroot = Command::new("rustc");
         sysroot
@@ -265,7 +285,7 @@ impl<'a> Session<'a> {
             }
             Err(_) => {
                 command.arg("--config");
-                command.arg(format!("build.rustflags={flags:?}"));
+                command.arg(format!("{}={flags:?}", self.flags_key));
             }
         }
         command
@@ -386,15 +406,18 @@ impl<'a> Session<'a> {
                     format!("new target {}", product.label),
                 );
             };
-            let names = runner.list(product, Duration::from_secs(60))?;
-            let is_listed = names.is_some();
-            let names: Option<BTreeSet<String>> = names.map(|n| n.into_iter().collect());
-            if listed.get(&product.label) != Some(&names) {
-                return stop(
-                    seen,
-                    "inconclusive",
-                    format!("{} lists other tests", product.label),
-                );
+            // A program without a list ignores the question and just runs.
+            let known = listed.get(&product.label).cloned().flatten();
+            let is_listed = known.is_some();
+            if let Some(known) = known {
+                let names = runner.list(product, limit)?.unwrap_or_default();
+                if names.into_iter().collect::<BTreeSet<_>>() != known {
+                    return stop(
+                        seen,
+                        "inconclusive",
+                        format!("{} lists other tests", product.label),
+                    );
+                }
             }
             let run = runner.run(product, None, limit, None)?;
             seen.test_ms += run.elapsed.as_millis();
@@ -417,11 +440,11 @@ impl<'a> Session<'a> {
             if seen.noticed.is_some() {
                 return stop(seen, "caught", format!("{} tests failed", failed.len()));
             }
-            if run.stopped_by_system() {
+            if run.stopped_by_system() || run.out_of_memory() {
                 return stop(
                     seen,
                     "inconclusive",
-                    "the system ended the test process".to_string(),
+                    "the test process ran out of memory".to_string(),
                 );
             }
             if !failed.is_empty() {
@@ -438,7 +461,7 @@ impl<'a> Session<'a> {
                 for name in silent.iter().take(200) {
                     let alone = runner.run(product, Some(name), limit, None)?;
                     seen.test_ms += alone.elapsed.as_millis();
-                    if !alone.success() && !alone.timed_out() && !alone.stopped_by_system() {
+                    if !alone.success() && !alone.cut_short() {
                         seen.noticed = Some(Noticed::Test(product.label.clone(), name.to_string()));
                         return stop(seen, "caught", "the test process aborted".to_string());
                     }
@@ -607,8 +630,15 @@ impl<'a> Session<'a> {
             std::fs::create_dir_all(&raw).map_err(io(&raw))?;
             let pattern = raw.join("%p-%m.profraw");
             let env = Some(("LLVM_PROFILE_FILE", pattern.as_path()));
-            self.runner()
-                .run(product, only, Duration::from_secs(300), env)?;
+            let done = self
+                .runner()
+                .run(product, only, Duration::from_secs(600), env)?;
+            if done.cut_short() {
+                return Err(format!(
+                    "{}: the coverage run did not finish",
+                    product.label
+                ));
+            }
             let mut merge = Command::new(&profdata);
             merge.args(["merge", "-sparse", "--failure-mode=all", "-o"]);
             merge.arg(&merged).arg(&raw);
@@ -1036,9 +1066,7 @@ impl<'a> Session<'a> {
         // other answer needs the complete roster. A build of the library alone
         // leaves other programs as the last variant made them, so it is no
         // shortcut where a test could start one.
-        let has_lib = before
-            .keys()
-            .any(|label| label.contains("lib:") && label.ends_with(":test"));
+        let has_lib = before.keys().any(|label| product::is_library_test(label));
         let more = before
             .keys()
             .filter(|label| label.ends_with(":test"))

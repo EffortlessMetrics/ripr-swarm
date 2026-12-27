@@ -28,6 +28,17 @@ impl Finished {
         false
     }
 
+    /// Whether the limits set here ended it: time, memory, or the system.
+    /// Then its failure says nothing about the code.
+    pub fn cut_short(&self) -> bool {
+        self.timed_out() || self.stopped_by_system() || self.out_of_memory()
+    }
+
+    /// Rust's own message before it aborts on a refused allocation.
+    pub fn out_of_memory(&self) -> bool {
+        !self.success() && self.stderr.contains("memory allocation of ")
+    }
+
     pub fn timed_out(&self) -> bool {
         self.status.is_none()
     }

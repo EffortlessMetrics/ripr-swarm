@@ -469,6 +469,33 @@ fn a_test_that_flickers_notices_nothing() -> Outcome<()> {
     Ok(())
 }
 
+/// The same for a documentation test. The unit test asserts nothing, so the
+/// answer rests on the documentation test alone.
+#[test]
+fn a_documentation_test_that_flickers_notices_nothing() -> Outcome<()> {
+    let count = std::env::temp_dir().join(format!("rust-truth-doc-{}", std::process::id()));
+    let _ = std::fs::remove_file(&count);
+    let doc = format!(
+        "/// ```\n/// let runs = std::fs::read_to_string({count:?}).unwrap_or_default();\n\
+         /// std::fs::write({count:?}, format!(\"{{runs}}x\")).unwrap();\n\
+         /// assert_ne!(runs.len(), 2);\n/// ```\npub fn f() -> u32 {{\n"
+    );
+    let case = Case {
+        name: "doc",
+        manifest: "",
+        same: &[("tests/t.rs", "#[test]\nfn t() { shop::f(); }\n")],
+        file: "src/lib.rs",
+        old: &format!("{doc}    1\n}}\n"),
+        new: &format!("{doc}    2\n}}\n"),
+        mutants: &[],
+    };
+    let measured = case.shop()?.measure("first", &[]);
+    let _ = std::fs::remove_file(&count);
+    let (receipt, _) = measured?;
+    assert_eq!(verdict(&receipt, "put the old")?, "flaky", "{receipt:#}");
+    Ok(())
+}
+
 /// A version that aborts takes the whole test program down; one that hangs
 /// settles nothing.
 #[test]
@@ -498,6 +525,71 @@ fn an_abort_is_noticed_and_a_hang_is_not() -> Outcome<()> {
     let shop = case.shop()?;
     let (receipt, _) = shop.measure("first", &["--only", "line 2", "--limit-secs", "2"])?;
     assert_eq!(verdict(&receipt, "line 2")?, "timeout", "{receipt:#}");
+    Ok(())
+}
+
+/// A test program of its own kind prints nothing and only its exit status
+/// speaks, unless a limit ended it.
+#[test]
+fn a_silent_test_program_counts_as_one_test() -> Outcome<()> {
+    let case = Case {
+        name: "silent",
+        manifest: "[lib]\ndoctest = false\n[[test]]\nname = \"t\"\nharness = false\n",
+        same: &[("tests/t.rs", "fn main() { assert_eq!(shop::f(1), 0); }\n")],
+        file: "src/lib.rs",
+        old: "pub fn f(mut x: u32) -> u32 {\n    while x > 5 {}\n    x -= x;\n    x\n}\n",
+        new: "pub fn f(mut x: u32) -> u32 {\n    while x > 4 {}\n    x -= 1;\n    x\n}\n",
+        mutants: &[(2, ">", "<"), (3, "-=", "+=")],
+    };
+    let (receipt, _) = case.shop()?.measure("first", &["--limit-secs", "2"])?;
+    assert_eq!(verdict(&receipt, "line 3")?, "caught", "{receipt:#}");
+    assert_eq!(verdict(&receipt, "line 2")?, "timeout", "{receipt:#}");
+    Ok(())
+}
+
+/// The memory limit is this tool's, so running into it is no answer.
+#[test]
+fn a_version_that_runs_out_of_memory_settles_nothing() -> Outcome<()> {
+    let case = Case {
+        name: "memory",
+        manifest: NO_DOCTESTS,
+        same: &[(
+            "tests/t.rs",
+            "#[test]\nfn t() { assert_eq!(shop::f(3), 3); }\n",
+        )],
+        file: "src/lib.rs",
+        old: "pub fn f(gb: usize) -> usize {\n    let v = vec![1u8; gb];\n    v.len()\n}\n",
+        new: "pub fn f(gb: usize) -> usize {\n    let v = vec![1u8; gb + 0];\n    v.len()\n}\n",
+        mutants: &[(2, "+ 0", "<< 33")],
+    };
+    let (receipt, _) = case.shop()?.measure("first", &["--memory-gb", "2"])?;
+    assert_eq!(verdict(&receipt, "line 2")?, "inconclusive", "{receipt:#}");
+    Ok(())
+}
+
+/// Flags set for a target would push out flags set for every build.
+#[test]
+fn the_lint_cap_holds_beside_flags_of_the_project() -> Outcome<()> {
+    for (name, table) in [("build", "[build]"), ("target", "[target.'cfg(unix)']")] {
+        let config = format!("{table}\nrustflags = [\"--cfg\", \"own\", \"-Dwarnings\"]\n");
+        let case = Case {
+            name,
+            manifest: NO_DOCTESTS,
+            same: &[
+                (".cargo/config.toml", &config),
+                (
+                    "tests/t.rs",
+                    "#[test]\nfn t() { assert_eq!(shop::f(), 3); assert!(cfg!(own)); }\n",
+                ),
+            ],
+            file: "src/lib.rs",
+            old: "pub fn f() -> u32 {\n    let a = 2;\n    let _b = 1;\n    a\n}\n",
+            new: "pub fn f() -> u32 {\n    let a = 2; let b = 1;\n    let _b = 1;\n    a + b\n}\n",
+            mutants: &[],
+        };
+        let (receipt, _) = case.shop()?.measure("first", &["--only", ":4-4"])?;
+        assert_eq!(verdict(&receipt, ":4-4")?, "caught", "{name}: {receipt:#}");
+    }
     Ok(())
 }
 

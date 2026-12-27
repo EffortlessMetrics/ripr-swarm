@@ -111,10 +111,13 @@ fn run(raw: &[String]) -> Result<(), String> {
         base: args.need("--base")?,
         head: args.need("--head")?,
         out: PathBuf::from(args.need("--out")?),
-        mutants_bin: PathBuf::from(
-            args.one("--cargo-mutants")
-                .unwrap_or_else(|| "cargo-mutants".to_string()),
-        ),
+        mutants_bin: match args.one("--cargo-mutants") {
+            // Commands run in another directory.
+            Some(path) if path.contains(std::path::MAIN_SEPARATOR) => {
+                std::path::absolute(&path).map_err(|e| format!("{path}: {e}"))?
+            }
+            name => PathBuf::from(name.unwrap_or_else(|| "cargo-mutants".to_string())),
+        },
         packages: args.all("--package"),
         cargo_args: args.all("--cargo-arg"),
         budget: Duration::from_secs(args.number("--budget-secs", 600)?),
@@ -130,12 +133,10 @@ fn run(raw: &[String]) -> Result<(), String> {
     let path: &Path = &options.out.join("receipt.json");
     let text = serde_json::to_string_pretty(&receipt).map_err(|e| e.to_string())?;
     std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
-    print!("{}", score::render(&score::cards(&receipt, 2), &receipt));
     println!("Receipt: {}", path.display());
-    if receipt["restored"] == true {
-        return Ok(());
-    }
-    Err("the head version did not come back byte-identical; do not use this receipt".to_string())
+    score::usable(&receipt)?;
+    print!("{}", score::render(&score::cards(&receipt, 2), &receipt));
+    Ok(())
 }
 
 fn main() -> ExitCode {
@@ -151,6 +152,7 @@ fn main() -> ExitCode {
         }),
         Some("cards") => Args::parse(rest, &["--receipt", "--limit"], &[]).and_then(|args| {
             let receipt = read(&args.need("--receipt")?)?;
+            score::usable(&receipt)?;
             let limit = usize::try_from(args.number("--limit", 2)?).map_err(|e| e.to_string())?;
             print!(
                 "{}",

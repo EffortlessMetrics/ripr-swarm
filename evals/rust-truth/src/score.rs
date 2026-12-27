@@ -133,13 +133,19 @@ fn is_removed(finding: &Value) -> bool {
     )
 }
 
-pub fn score(receipt: &Value, check: &Value) -> Result<Value, String> {
+/// Refuses a receipt that no answer may be read from.
+pub fn usable(receipt: &Value) -> Result<(), String> {
     if receipt["schema"] != "rust-truth/1" {
         return Err("not a rust-truth/1 receipt".to_string());
     }
     if receipt["restored"] != true {
-        return Err("the receipt's head version did not come back; refusing to score".to_string());
+        return Err("the head version did not come back; this receipt is no use".to_string());
     }
+    Ok(())
+}
+
+pub fn score(receipt: &Value, check: &Value) -> Result<Value, String> {
+    usable(receipt)?;
     let variants = receipt["variants"]
         .as_array()
         .ok_or("receipt has no variants")?;
@@ -267,6 +273,9 @@ pub fn cards(receipt: &Value, limit: usize) -> Vec<Value> {
     let mut places: BTreeSet<(String, u64)> = BTreeSet::new();
     let mut picked = Vec::new();
     for gap in gaps {
+        if picked.len() >= limit {
+            break;
+        }
         let first = gap["first_line"].as_u64().unwrap_or(0);
         let last = gap["last_line"].as_u64().unwrap_or(first);
         let file = text(gap, "file").to_string();
@@ -275,9 +284,6 @@ pub fn cards(receipt: &Value, limit: usize) -> Vec<Value> {
         }
         places.extend((first..=last).map(|line| (file.clone(), line)));
         picked.push(gap.clone());
-        if picked.len() == limit {
-            break;
-        }
     }
     picked
 }
@@ -409,14 +415,14 @@ pub fn verify_repair(before: &Value, after: &Value) -> Result<Value, String> {
         "/subject/base",
         "/build/rustc",
         "/build/selection",
+        "/tests/doctests",
     ] {
         if before.pointer(key) != after.pointer(key) {
             return Err(format!("the receipts differ in {key}"));
         }
     }
-    if before["restored"] != true || after["restored"] != true {
-        return Err("a receipt's head version did not come back".to_string());
-    }
+    usable(before)?;
+    usable(after)?;
     let names = |receipt: &Value| -> BTreeSet<String> {
         let targets = receipt["tests"]["names"].as_object().into_iter().flatten();
         targets
@@ -681,6 +687,8 @@ mod tests {
             .map(|c| c["kind"].clone())
             .collect();
         assert_eq!(kinds, ["unrun_lines", "deleted_statement"]);
+        assert_eq!(cards(&receipt, 1).len(), 1);
+        assert!(cards(&receipt, 0).is_empty());
     }
 
     #[test]
@@ -701,9 +709,13 @@ mod tests {
         assert!(verify_repair(&before, &after).is_err());
         after["tests"]["names"]["t"] = json!(["new", "old"]);
         assert!(verify_repair(&before, &after).is_ok());
-        for key in ["head", "base"] {
+        for (part, key) in [
+            ("subject", "head"),
+            ("subject", "base"),
+            ("tests", "doctests"),
+        ] {
             let mut other = after.clone();
-            other["subject"][key] = json!("other");
+            other[part][key] = json!("other");
             assert!(verify_repair(&before, &other).is_err(), "{key}");
         }
         after["restored"] = json!(false);

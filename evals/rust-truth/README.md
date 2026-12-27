@@ -87,7 +87,7 @@ ends by force writes no coverage; its lines stay open only when no line of the
 file ran. Also functions that return `Poll` or another type cargo-mutants
 cannot make up, gaps in type bounds (the programs stay byte-identical), and
 versions that hang (`timeout` settles nothing). Each test process gets 8 GiB of
-address space by default; one the system kills is `inconclusive`.
+address space by default; one that runs out of it is `inconclusive`.
 
 Results on real and held-out pull requests are in [EVIDENCE.md](EVIDENCE.md).
 
