@@ -25,12 +25,22 @@ const REMOVED_ABOVE: [&str; 5] = [
     "    // c\n\n    // d\n",
 ];
 
+/// Diff lines below the old tail: removed ones, and kept ones that stay below
+/// the new tail too.
+const BELOW: [&str; 4] = [
+    "",
+    "-    // gone\n",
+    "     // keep\n",
+    "     // keep\n-    // gone\n",
+];
+
 /// The class of the changed tail `n` of `cut`, whose old body is `above` and
-/// `old_tail`. With `neighbours`, the function before `cut` and the one
+/// `old_tail`, with the diff lines `below` after it. With `neighbours`, the function before `cut` and the one
 /// after it each lose a comment in the same diff.
 fn class_of(
     above: &str,
     old_tail: &str,
+    below: &str,
     assertion: &str,
     neighbours: bool,
 ) -> Result<ExposureClass, String> {
@@ -47,22 +57,30 @@ fn class_of(
         .lines()
         .map(|line| format!("-{line}\n"))
         .collect();
-    let count = removed.lines().count();
+    let kept: String = below
+        .lines()
+        .filter_map(|line| line.strip_prefix(' '))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let stays = kept.lines().count();
+    let count = removed.lines().count() + below.lines().count();
     let extra = if neighbours { "-    // gone\n" } else { "" };
     let around = 3 + usize::from(neighbours);
     let shift = usize::from(neighbours);
     let diff = format!(
         "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n\
          @@ -1,{around} +1,3 @@\n pub fn first() -> u8 {{\n{extra}     1\n }}\n\
-         @@ -{},{} +4,3 @@\n pub fn cut(n: i32, m: i32) -> i32 {{\n{removed}+    n\n }}\n\
-         @@ -{},{around} +7,3 @@\n pub fn last() -> u8 {{\n{extra}     2\n }}\n",
+         @@ -{},{} +4,{} @@\n pub fn cut(n: i32, m: i32) -> i32 {{\n{removed}+    n\n{below} }}\n\
+         @@ -{},{around} +{},3 @@\n pub fn last() -> u8 {{\n{extra}     2\n }}\n",
         4 + shift,
         2 + count,
+        3 + stays,
         6 + shift + count,
+        7 + stays,
     );
     let source = format!(
         "pub fn first() -> u8 {{\n    1\n}}\n\
-         pub fn cut(n: i32, m: i32) -> i32 {{\n    n\n}}\n\
+         pub fn cut(n: i32, m: i32) -> i32 {{\n    n\n{kept}}}\n\
          pub fn last() -> u8 {{\n    2\n}}\n\
          #[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn t() {{\n        {assertion}\n    }}\n}}\n"
     );
@@ -92,11 +110,15 @@ fn readings(rows: &[(&str, &str)]) -> Result<Vec<(String, ExposureClass)>, Strin
     let mut out = Vec::new();
     for (old_tail, assertion) in rows {
         for above in REMOVED_ABOVE {
-            for neighbours in [false, true] {
-                out.push((
-                    format!("{above:?} above `{old_tail}`, {assertion}, neighbours {neighbours}"),
-                    class_of(above, old_tail, assertion, neighbours)?,
-                ));
+            for below in BELOW {
+                for neighbours in [false, true] {
+                    out.push((
+                        format!(
+                            "{above:?} above `{old_tail}`, {below:?} below, {assertion}, neighbours {neighbours}"
+                        ),
+                        class_of(above, old_tail, below, assertion, neighbours)?,
+                    ));
+                }
             }
         }
     }
