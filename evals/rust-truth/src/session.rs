@@ -214,6 +214,15 @@ impl<'a> Session<'a> {
             }
             session.flags_key = "target.'cfg(all())'.rustflags";
         }
+        if options
+            .cargo_args
+            .iter()
+            .any(|arg| arg.contains("rustflags"))
+        {
+            return Err(
+                "compiler flags in --cargo-arg would replace others; use RUSTFLAGS".to_string(),
+            );
+        }
         if std::env::var_os("CARGO_ENCODED_RUSTFLAGS").is_some() {
             return Err(
                 "CARGO_ENCODED_RUSTFLAGS hides every other flag; use RUSTFLAGS".to_string(),
