@@ -99,7 +99,7 @@ fn stands_in_a_conditional_module(item: &SyntaxNode) -> bool {
     })
 }
 
-fn is_inert(attribute: &ast::Attr) -> bool {
+pub(super) fn is_inert(attribute: &ast::Attr) -> bool {
     attribute
         .simple_name()
         .is_some_and(|name| INERT.contains(&name.as_str()))
@@ -168,7 +168,7 @@ pub(in crate::analysis) fn readers_are_unedited(
 }
 
 /// The names of the items around `item`.
-fn enclosing(item: &SyntaxNode) -> Vec<String> {
+pub(super) fn enclosing(item: &SyntaxNode) -> Vec<String> {
     item.ancestors()
         .skip(1)
         .filter_map(|node| Some(ast::AnyHasName::cast(node)?.name()?.text().to_string()))

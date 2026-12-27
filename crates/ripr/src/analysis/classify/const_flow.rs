@@ -18,6 +18,7 @@
 mod admission;
 mod assoc;
 pub(super) mod expr;
+mod routes;
 
 pub(in crate::analysis) use self::admission::{
     const_items_are_plain, readers_are_unedited, test_calls_the_readers,
@@ -42,6 +43,7 @@ const TEST_LIMIT: usize = 8;
 #[derive(Clone, Debug, Default)]
 pub(in crate::analysis) struct ChangedConsts {
     by_line: BTreeMap<(String, usize), ConstChange>,
+    routes: routes::ChangedRoutes,
 }
 
 #[derive(Clone, Debug)]
@@ -58,7 +60,8 @@ impl ChangedConsts {
         files: impl IntoIterator<Item = &'a ChangedFile>,
     ) -> Self {
         let mut by_line = BTreeMap::new();
-        for file in files {
+        let files: Vec<&ChangedFile> = files.into_iter().collect();
+        for file in &files {
             let declared = |lines: &[crate::analysis::diff::ChangedLine]| {
                 let mut seen: BTreeMap<String, Vec<usize>> = BTreeMap::new();
                 for (at, line) in lines.iter().enumerate() {
@@ -91,7 +94,28 @@ impl ChangedConsts {
                 );
             }
         }
-        Self { by_line }
+        // Only a changed constant asks where the names led.
+        let files = match by_line.is_empty() {
+            true => Vec::new(),
+            false => files.into_iter().cloned().collect(),
+        };
+        Self {
+            by_line,
+            routes: routes::ChangedRoutes::new(files),
+        }
+    }
+
+    /// Whether the names `test` calls `readers` by led to them before the
+    /// diff too.
+    pub(in crate::analysis) fn routes_are_unedited(
+        &self,
+        test: &TestSummary,
+        readers: &[&FunctionSummary],
+        index: &crate::analysis::facts::RustIndex,
+    ) -> bool {
+        readers
+            .iter()
+            .all(|reader| self.routes.keep(test, reader, index))
     }
 
     pub(in crate::analysis) fn lookup(

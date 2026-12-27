@@ -58,7 +58,7 @@ impl Repo {
         repo.git(&["branch", "-M", "main"])?;
         repo.git(&["checkout", "-qb", "feature"])?;
         repo.write("src/lib.rs", new_src)?;
-        repo.git(&["commit", "-qam", "change"])?;
+        repo.git(&["commit", "--allow-empty", "-qam", "change"])?;
         Ok(repo)
     }
 
@@ -1157,6 +1157,74 @@ fn a_module_that_loses_its_cfg_does_not_clear_the_constant() -> Result<(), Strin
             check.contains("holds with FACTOR = 5 and fails with 3"),
             cleared,
             "{old}\n{check}"
+        );
+    }
+    Ok(())
+}
+
+/// #21255: the test's name may have led to another function before the diff,
+/// one that already gave the new result, while the reader stands unedited.
+#[test]
+fn a_name_the_diff_points_at_the_reader_does_not_clear_the_constant() -> Result<(), String> {
+    let rates = |factor: u32| {
+        format!(
+            "pub const FACTOR: u32 = {factor};\n\npub fn scale(n: u32) -> u32 {{\n    n * FACTOR\n}}\n"
+        )
+    };
+    let twin = "pub static scale: fn(u32) -> u32 = |n| n * 5;\n";
+    let mods = "pub mod rates;\npub mod tw;\n";
+    let direct = "pub use self::rates::scale;\n";
+    let renamed = "pub use self::r::scale;\n";
+    for (old, new, import, cleared) in [
+        (direct.to_string(), direct.to_string(), "fx::scale", true),
+        ("pub use self::tw::scale;\n".to_string(), direct.to_string(), "fx::scale", false),
+        ("pub use self::tw::*;\n".to_string(), direct.to_string(), "fx::scale", false),
+        (
+            format!("#[cfg(windows)]\n{direct}#[cfg(not(windows))]\npub use self::tw::scale;\n"),
+            direct.to_string(),
+            "fx::scale",
+            false,
+        ),
+        // Other names may come, go and move.
+        (
+            format!("{direct}use std::fmt::*;\nmod a {{}}\n"),
+            "pub use self::rates::{FACTOR, scale};\nuse std::fmt::Debug;\n#[cfg(unix)]\nmod a {}\nmod b {}\n".to_string(),
+            "fx::scale",
+            true,
+        ),
+        // The file behind a `mod`, which the test or a `use` goes through.
+        (String::new(), String::new(), "fx::rates::scale", true),
+        (
+            "#[path = \"tw.rs\"]\npub mod rates;\n".to_string(),
+            mods.to_string(),
+            "fx::rates::scale",
+            false,
+        ),
+        (
+            format!("#[path = \"tw.rs\"]\npub mod r;\n{renamed}"),
+            format!("#[path = \"rates.rs\"]\npub mod r;\n{renamed}"),
+            "fx::scale",
+            false,
+        ),
+    ] {
+        // A row that mounts a module itself brings all of them.
+        let source = |routes: &str| match routes.contains("pub mod r") {
+            true => routes.to_string(),
+            false => format!("{mods}{routes}"),
+        };
+        let test = format!(
+            "use {import};\n\n#[test]\nfn scales() {{\n    assert_eq!(scale(2), 10);\n}}\n"
+        );
+        let files = [("src/rates.rs", rates(3)), ("src/tw.rs", twin.to_string())];
+        let files = files.each_ref().map(|(name, text)| (*name, text.as_str()));
+        let repo = Repo::create_with_files(&source(&old), &source(&new), &test, &files)?;
+        repo.write("src/rates.rs", &rates(5))?;
+        repo.git(&["commit", "-qam", "rate"])?;
+        let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+        assert_eq!(
+            check.contains("holds with FACTOR = 5 and fails with 3"),
+            cleared,
+            "{old} to {new}\n{check}"
         );
     }
     Ok(())

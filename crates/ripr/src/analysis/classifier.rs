@@ -493,6 +493,10 @@ fn classify_with_owner(
                                 &const_readers,
                                 index,
                                 syntax,
+                            ) && candidate_index.changed_consts().routes_are_unedited(
+                                test,
+                                &const_readers,
+                                index,
                             )
                         },
                     )
