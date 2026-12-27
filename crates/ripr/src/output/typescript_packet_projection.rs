@@ -18,7 +18,7 @@ use crate::domain::{Finding, OracleKind, OracleStrength, ProbeFamily, StageState
 use crate::output::gap_decision_ledger::{
     GapAnchor, GapRecord, GapRepairRoute, ProjectionEligibility, preview_receipt_write_command,
 };
-use observed_value::{ObservedOwnerValue, observed_owner_value};
+use observed_value::{ObservedOwnerValue, observed_owner_value, value_preserving_core};
 use ripr_contract::domain::language_capability::{
     CapabilityFamily, cell_state, state_establishes_capability,
 };
@@ -225,6 +225,21 @@ impl TypeScriptBoundaryParametersFact {
             None
         }
     }
+}
+
+/// The analysis-side fact that a keyword took the place of a literal that a
+/// read-only owner parameter is strictly compared with
+/// (`typescript_boundary_keyword: parameter=<p>;index=<i>;operand=null;replaced="a"`,
+/// #21888), as `(index, [operand, replaced])`.
+fn typescript_boundary_keyword_fact(finding: &Finding) -> Option<(usize, [&str; 2])> {
+    let line = single_evidence_line(finding, "typescript_boundary_keyword: ")?;
+    // The replaced text comes last because it may hold a `;`.
+    let mut fields = line.split_once(": ")?.1.splitn(4, ';');
+    fields.next()?.strip_prefix("parameter=")?;
+    let index = fields.next()?.strip_prefix("index=")?.parse().ok()?;
+    let keyword = fields.next()?.strip_prefix("operand=")?;
+    let replaced = fields.next()?.strip_prefix("replaced=")?;
+    Some((index, [keyword, replaced]))
 }
 
 fn typescript_boundary_parameters_fact(
@@ -1312,6 +1327,50 @@ fn is_parameter_shaped_operand(operand: &str) -> bool {
         && !VALUE_KEYWORDS.contains(&operand)
 }
 
+/// Whether the argument that the changed comparison reads is a literal that is
+/// strictly equal to none of `values`. A call that leaves the argument out,
+/// passes `undefined` (a default may replace it), spreads, or passes any other
+/// spelling (`NaN`, `1.0`, a template, an escape) is not decided.
+fn argument_equals_none(call: &StaticCall, index: usize, values: [&str; 2]) -> bool {
+    if call
+        .args
+        .iter()
+        .take(index + 1)
+        .any(|argument| argument.trim_start().starts_with("..."))
+    {
+        return false;
+    }
+    // A comma in a regular expression (`/a,b/`), in type arguments
+    // (`x as Map<a, b>`) or in a nested template splits one argument in two,
+    // so behind such text the position is unknown.
+    if call.args.iter().take(index).any(|argument| {
+        argument.contains(['/', '<', '`']) && parse_static_literal(argument.trim()).is_none()
+    }) {
+        return false;
+    }
+    let Some(argument) = call.args.get(index).map(|argument| argument.trim()) else {
+        return false;
+    };
+    if let Some(argument) = parse_static_literal(argument) {
+        return values
+            .iter()
+            .all(|value| parse_static_literal(value).as_ref() != Some(&argument));
+    }
+    match argument {
+        "null" | "true" | "false" => !values.contains(&argument),
+        "{}" | "[]" => true,
+        // A fraction. `f64` also parses the names `nan` and `inf`.
+        _ => {
+            argument
+                .trim_start_matches('-')
+                .starts_with(|c: char| c.is_ascii_digit() || c == '.')
+                && argument
+                    .parse::<f64>()
+                    .is_ok_and(|value| value.is_finite() && value.fract() != 0.0)
+        }
+    }
+}
+
 fn apply_static_comparison(op: StaticComparisonOp, lhs: i64, rhs: i64) -> bool {
     match op {
         StaticComparisonOp::Equal => lhs == rhs,
@@ -1817,6 +1876,39 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         missing_discriminator.as_deref(),
         callable,
     );
+    // #21888: a complete packet would ask for `ser("a")` where the missing check
+    // is `value == null`, a call that both versions answer alike.
+    let target_shape = match (
+        target_shape,
+        typescript_boundary_keyword_fact(finding),
+        missing_discriminator.as_deref(),
+    ) {
+        (TargetAssertionShape::Observed { shape }, Some((index, values)), Some(discriminator)) => {
+            // The shape repeats the owner call inside `!ser("c")`,
+            // `ser("c") === false` or `ser("c") as T`, so judge that call.
+            let call = match observed_owner_value(observed, callable) {
+                ObservedOwnerValue::Text(text) => {
+                    value_preserving_core(&text).and_then(parse_static_call_expression)
+                }
+                ObservedOwnerValue::NotWholeOwnerCall => None,
+            };
+            match call.filter(|call| {
+                call_callee_is_owner(&call.callee, callable)
+                    && argument_equals_none(call, index, values)
+            }) {
+                Some(call) => TargetAssertionShape::Unreachable {
+                    shape: format!(
+                        "expect({}(/* boundary input for {discriminator} */)).toBe(expected)",
+                        call.callee
+                    ),
+                    observed_call: observed.to_string(),
+                    discriminator: discriminator.to_string(),
+                },
+                None => TargetAssertionShape::Observed { shape },
+            }
+        }
+        (shape, _, _) => shape,
+    };
     if unresolved_owner
         && !matches!(
             target_shape,

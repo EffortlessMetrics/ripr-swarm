@@ -417,6 +417,22 @@ pub(in crate::analysis) fn constant_tail_witness(
     direct_tail_witness(probe, owner, sinks, tail_line, limitation)
 }
 
+/// #21971: the whole-body field read of an added owner (`self.size`, `self.0 *
+/// 2`) is the value the owner returns, though `self` and a tuple index hold no
+/// word [`current_path_witness`] could pair with the sink. Whether a test
+/// observes the value is the owner pin's question, not this edge's.
+pub(in crate::analysis) fn field_read_tail_witness(
+    probe: &Probe,
+    owner: &crate::analysis::facts::FunctionSummary,
+    sinks: &[FlowSinkFact],
+    tail: &super::FieldReadTail,
+) -> Option<PropagationWitnessV1> {
+    if probe.family != ProbeFamily::ReturnValue || probe.owner.as_ref() != Some(&owner.id) {
+        return None;
+    }
+    direct_tail_witness(probe, owner, sinks, tail.line, "field_read_owner_tail")
+}
+
 /// #14852: a changed whole-body constant tail the classifier read as
 /// replacing a different base-side constant tail
 /// ([`super::ConstantTailChange`]). Nothing sits between the tail and the

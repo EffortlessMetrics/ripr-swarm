@@ -186,30 +186,32 @@ pub(crate) fn render_agent_seam_packets_json(
     render_agent_seam_packets_json_with_causal(classified, limit_info, None, None)
 }
 
-pub(crate) fn render_agent_seam_packets_json_with_causal(
+pub(crate) fn render_agent_seam_packets_json_with_causal<'g>(
     classified: &[ClassifiedSeam],
     limit_info: Option<RepoExposureLimit<'_>>,
     causal_projection: Option<&CausalDeltaArtifact>,
-    repair_start_config: Option<&crate::config::RiprConfig>,
+    repair_start_gate: impl Into<crate::output::evidence_record::RepairStartVeto<'g>>,
 ) -> String {
+    let repair_start_gate = repair_start_gate.into();
     render_agent_seam_packets_json_with_causal_and_outcome(
         classified,
         limit_info,
         causal_projection,
         None,
         false,
-        repair_start_config,
+        repair_start_gate,
     )
 }
 
-pub(crate) fn render_agent_seam_packets_json_with_causal_and_outcome(
+pub(crate) fn render_agent_seam_packets_json_with_causal_and_outcome<'g>(
     classified: &[ClassifiedSeam],
     limit_info: Option<RepoExposureLimit<'_>>,
     causal_projection: Option<&CausalDeltaArtifact>,
     analysis_outcome: Option<&AnalysisOutcome>,
     analysis_outcome_required: bool,
-    repair_start_config: Option<&crate::config::RiprConfig>,
+    repair_start_gate: impl Into<crate::output::evidence_record::RepairStartVeto<'g>>,
 ) -> String {
+    let repair_start_gate = repair_start_gate.into();
     render_agent_seam_packets_json_with_root(
         classified,
         limit_info,
@@ -220,7 +222,7 @@ pub(crate) fn render_agent_seam_packets_json_with_causal_and_outcome(
         &[],
         None,
         &[],
-        repair_start_config,
+        repair_start_gate,
     )
 }
 
@@ -247,7 +249,7 @@ pub(crate) fn render_agent_seam_packets_json_for_root(
         declined,
         bound,
         &[],
-        None,
+        None.into(),
     )
 }
 
@@ -306,7 +308,7 @@ fn render_agent_seam_packets_json_with_root(
     declined: &[crate::analysis::DeclinedRustFile],
     bound: Option<PacketBound>,
     evidence_limitations: &[AnalysisLimitation],
-    repair_start_config: Option<&crate::config::RiprConfig>,
+    repair_start_gate: crate::output::evidence_record::RepairStartVeto<'_>,
 ) -> String {
     let canonical_gaps = canonical_gap_identities(classified);
     let mut out = String::new();
@@ -462,7 +464,7 @@ fn render_agent_seam_packets_json_with_root(
             embedded_verify
                 .as_ref()
                 .map(|(command, root)| (command.as_str(), Path::new(*root))),
-            repair_start_config,
+            repair_start_gate,
         );
         if idx + 1 != rendered.len() {
             out.push_str(",\n");
@@ -642,7 +644,7 @@ pub(crate) fn render_agent_seam_packet_json_with_context(
         &[],
         None,
         &[],
-        None,
+        None.into(),
     )
 }
 
@@ -2646,7 +2648,7 @@ fn push_packet_json(
     canonical_gap: Option<&CanonicalGapIdentity>,
     causal_projection: Option<&CausalDeltaArtifact>,
     verify: Option<(&str, &Path)>,
-    repair_start_config: Option<&crate::config::RiprConfig>,
+    repair_start_gate: crate::output::evidence_record::RepairStartVeto<'_>,
 ) {
     let seam = &entry.seam;
     let evidence = &entry.evidence;
@@ -3075,7 +3077,7 @@ fn push_packet_json(
                 |(_, root)| root,
             ),
         )
-        .with_repair_start_config(entry, repair_start_config),
+        .with_repair_start_gate(entry, repair_start_gate),
     );
     out.push_str("      \"evidence_record\": ");
     out.push_str(&evidence_record.to_string());
