@@ -782,11 +782,16 @@ const UNREAD_BOUNDARY_LITERAL: &str = "A related test passes the changed boundar
 
 /// Whether `infect` is an [`opaque_boundary_input`] reading (#15343,
 /// #15344): its summary already names why the input is unknown, so a
-/// generic "no detected boundary input" line would contradict it.
+/// generic "no detected boundary input" line would contradict it. The same
+/// holds when a related test passes the boundary character inside a text
+/// (#5305).
 pub(super) fn is_opaque_boundary_input(infect: &StageEvidence) -> bool {
     infect.state == StageState::Unknown
         && (infect.summary.starts_with(RSTEST_FIXTURE_INPUT)
-            || infect.summary.starts_with(UNREAD_BOUNDARY_LITERAL))
+            || infect.summary.starts_with(UNREAD_BOUNDARY_LITERAL)
+            || infect
+                .summary
+                .contains(super::text_boundary::TEXT_HOLDS_BOUNDARY))
 }
 
 /// Why a related test's input to `owner` is unreadable when no boundary
@@ -2866,7 +2871,7 @@ fn signed_comparisons(text: &str) -> Vec<(bool, String)> {
 /// c)` -> `a > 1`, `b < 2`, `c`. Enclosing parentheses and a leading `!`
 /// are peeled before cutting; `&&`/`||` inside strings, comments, nested
 /// parentheses, brackets, or braces are not cuts.
-fn boolean_conditions(expression: &str) -> Vec<&str> {
+pub(super) fn boolean_conditions(expression: &str) -> Vec<&str> {
     signed_conditions(expression, false)
         .into_iter()
         .map(|(_, condition)| condition)

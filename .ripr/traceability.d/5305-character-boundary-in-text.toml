@@ -1,0 +1,14 @@
+# Registers the character-inside-a-text infection reading (#5305): a related
+# test that passes the changed character inside a text reads unknown, not a
+# missing boundary input, under RIPR-SPEC-0001.
+[[extend]]
+id = "RIPR-SPEC-0001"
+tests = [
+  "crates/ripr/src/analysis/classify/text_boundary/tests.rs::a_text_holds_a_boundary_only_when_it_holds_every_changed_one",
+  "crates/ripr/src/analysis/classify/text_boundary/tests.rs::only_the_changed_comparisons_name_a_character_boundary",
+  "crates/ripr/tests/text_input_character_boundary.rs::a_text_holding_the_changed_character_is_not_a_missing_input",
+  "crates/ripr/tests/text_input_character_boundary.rs::other_inputs_keep_their_reading",
+]
+code = [
+  "crates/ripr/src/analysis/classify/text_boundary.rs",
+]
