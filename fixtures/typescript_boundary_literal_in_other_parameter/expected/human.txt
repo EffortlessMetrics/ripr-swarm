@@ -24,7 +24,7 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: ripr cannot tell whether an existing test covers this change: `formatShort` sets `msAbs` itself, and ripr does not follow a test's input to that value; the exact check it can read is at `test/format.test.ts:4`; run the related tests with only this line, and any name it needs, as it was before, then as it is now: if an assertion fails on exactly one of the two, the change is covered and needs no new test; if none does, add an exact test whose input makes them differ. No repair is started for this finding: `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it
+  Safe next action: ripr cannot tell whether an existing test covers this change: `formatShort` sets `msAbs` itself, and ripr does not follow a test's input to that value; the exact check it can read is at `test/format.test.ts:4`; run the related tests with only this line as it was before (adding back any name it needs that no longer exists), then as it is now: if an assertion fails on exactly one of the two, the change is covered and needs no new test; if none does, add an exact test whose input makes them differ. No repair is started for this finding: `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it
   File: src/format.ts:3
   Language: typescript
   Language status: preview
