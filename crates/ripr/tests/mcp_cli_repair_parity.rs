@@ -1090,9 +1090,11 @@ fn prepare_names_the_runnable_python_gap_route() -> Result<(), String> {
         "{route}"
     );
     fixture.write_all(&[("pricing.py", python_source(">="))])?;
+    // A source or related test edited after the refresh is refused as a
+    // stale snapshot (#20432), so no route is offered over it.
     let dirty = mcp.tool("ripr_prepare_repair", json!({"canonical_id": id}))?;
-    assert_eq!(dirty["next"]["kind"], "write_test_by_hand", "{dirty}");
-    assert!(dirty["next"].get("cli_repair_route").is_none(), "{dirty}");
+    assert!(dirty.to_string().contains("stale_snapshot"), "{dirty}");
+    assert!(dirty.pointer("/next/cli_repair_route").is_none(), "{dirty}");
     fixture.write_all(&[("pricing.py", python_source(">"))])?;
 
     let gap_id = route["gap_id"].as_str().ok_or("missing route gap id")?;
@@ -1122,9 +1124,11 @@ fn prepare_names_the_runnable_python_gap_route() -> Result<(), String> {
         stderr.contains("the repair packet is not ready"),
         "{stderr}"
     );
+    // A source or related test edited after the refresh is refused as a
+    // stale snapshot (#20432), so no route is offered over it.
     let dirty = mcp.tool("ripr_prepare_repair", json!({"canonical_id": id}))?;
-    assert_eq!(dirty["next"]["kind"], "write_test_by_hand", "{dirty}");
-    assert!(dirty["next"].get("cli_repair_route").is_none(), "{dirty}");
+    assert!(dirty.to_string().contains("stale_snapshot"), "{dirty}");
+    assert!(dirty.pointer("/next/cli_repair_route").is_none(), "{dirty}");
 
     fixture.write_all(&[("test_p.py", committed_tests)])?;
     let restored = mcp.tool("ripr_prepare_repair", json!({"canonical_id": id}))?;
