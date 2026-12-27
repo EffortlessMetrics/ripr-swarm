@@ -1375,7 +1375,11 @@ fn gate_check_leaves_out_linguist_generated_changed_files() -> Result<(), String
         "--out",
         &out_arg,
     ]));
-    assert_eq!(result, Ok(()), "linguist-generated weak boundary must not block");
+    assert_eq!(
+        result,
+        Ok(()),
+        "linguist-generated weak boundary must not block"
+    );
     let text = std::fs::read_to_string(root.join("out/gate-decision.json"))
         .map_err(|err| format!("read gate decision: {err}"))?;
     let document: serde_json::Value =

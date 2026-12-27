@@ -928,7 +928,12 @@ fn review_comments_with_admission(
         .iter()
         .map(|file| &file.path)
         .filter(|path| judged_diff_path(path))
-        .chain(parsed.deleted_paths.iter().filter(|path| judged_diff_path(path)))
+        .chain(
+            parsed
+                .deleted_paths
+                .iter()
+                .filter(|path| judged_diff_path(path)),
+        )
         .chain(
             parsed
                 .pure_rename_paths
@@ -941,7 +946,12 @@ fn review_comments_with_admission(
                 .iter()
                 .filter(|path| judged_diff_path(path)),
         )
-        .chain(parsed.binary_paths.iter().filter(|path| judged_diff_path(path)))
+        .chain(
+            parsed
+                .binary_paths
+                .iter()
+                .filter(|path| judged_diff_path(path)),
+        )
         .any(|path| analysis::language::route(path) == Some(LanguageId::Python));
     let artifact_roots = analysis::ripr_artifact_roots(
         &input.root,

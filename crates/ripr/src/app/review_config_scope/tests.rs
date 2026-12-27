@@ -1,7 +1,7 @@
 #![cfg(not(ripr_lib_test_skip = "app::review_config_scope::tests"))]
 
 use super::{
-    diff_scoped_review_exclusions, path_excluded_from_review_judgment, DiffScopedReviewExclusions,
+    DiffScopedReviewExclusions, diff_scoped_review_exclusions, path_excluded_from_review_judgment,
 };
 use crate::analysis::parse_unified_diff_with_metadata;
 use crate::config::{RiprConfig, RustLanguageConfig};
@@ -65,19 +65,15 @@ impl TempRepo {
     }
 
     fn diff_text(&self) -> Result<String, String> {
-        crate::git::run_git_output_with_deadline(
-            &self.root,
-            &["diff", "HEAD~1...HEAD"],
-            None,
-        )
-        .map_err(|error| error.to_string())
-        .and_then(|output| {
-            if output.status.success() {
-                String::from_utf8(output.stdout).map_err(|error| error.to_string())
-            } else {
-                Err("git diff failed".to_string())
-            }
-        })
+        crate::git::run_git_output_with_deadline(&self.root, &["diff", "HEAD~1...HEAD"], None)
+            .map_err(|error| error.to_string())
+            .and_then(|output| {
+                if output.status.success() {
+                    String::from_utf8(output.stdout).map_err(|error| error.to_string())
+                } else {
+                    Err("git diff failed".to_string())
+                }
+            })
     }
 }
 
@@ -92,7 +88,10 @@ fn git(root: &Path, args: &[&str]) -> Result<(), String> {
     crate::testing::fixture_git::fixture_git_ok(root, &full)
 }
 
-fn exclusions_for(repo: &TempRepo, config: &RiprConfig) -> Result<DiffScopedReviewExclusions, String> {
+fn exclusions_for(
+    repo: &TempRepo,
+    config: &RiprConfig,
+) -> Result<DiffScopedReviewExclusions, String> {
     let diff_text = repo.diff_text()?;
     let diff = parse_unified_diff_with_metadata(&diff_text);
     diff_scoped_review_exclusions(&repo.root, config, &diff, "HEAD~1", "HEAD", true, None)
@@ -149,7 +148,10 @@ fn generated_file_patterns_compose_with_gitattributes_exclusions() -> Result<(),
         ..RustLanguageConfig::default()
     };
     let exclusions = exclusions_for(&repo, &config)?;
-    assert_eq!(exclusions.scope.excluded_files, vec!["src/lib.rs".to_string()]);
+    assert_eq!(
+        exclusions.scope.excluded_files,
+        vec!["src/lib.rs".to_string()]
+    );
     assert_eq!(
         exclusions.scope.gitattributes_excluded_files,
         vec!["src/extra.rs".to_string()]

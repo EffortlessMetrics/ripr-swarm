@@ -32,7 +32,10 @@ impl ReviewConfigScope {
     pub(super) fn insert_into(&self, scope: &mut Value) {
         for (key, files) in [
             (CONFIG_EXCLUDED_FILES, &self.excluded_files),
-            (GITATTRIBUTES_EXCLUDED_FILES, &self.gitattributes_excluded_files),
+            (
+                GITATTRIBUTES_EXCLUDED_FILES,
+                &self.gitattributes_excluded_files,
+            ),
             (CONFIG_CHANGED_FILES, &self.changed_config_files),
         ] {
             if !files.is_empty() {

@@ -59,7 +59,9 @@ pub(crate) fn diff_scoped_review_exclusions(
     })
 }
 
-fn materially_changed_paths(diff: &crate::analysis::ParsedDiff) -> Vec<crate::analysis::ChangedFile> {
+fn materially_changed_paths(
+    diff: &crate::analysis::ParsedDiff,
+) -> Vec<crate::analysis::ChangedFile> {
     diff.changed_files
         .iter()
         .filter(|file| !(file.added_lines.is_empty() && file.removed_lines.is_empty()))
@@ -68,7 +70,10 @@ fn materially_changed_paths(diff: &crate::analysis::ParsedDiff) -> Vec<crate::an
         .collect()
 }
 
-pub(crate) fn path_excluded_from_review_judgment(path: &Path, excluded: &BTreeSet<PathBuf>) -> bool {
+pub(crate) fn path_excluded_from_review_judgment(
+    path: &Path,
+    excluded: &BTreeSet<PathBuf>,
+) -> bool {
     excluded.contains(path)
 }
 

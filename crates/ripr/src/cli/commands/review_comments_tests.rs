@@ -3815,14 +3815,7 @@ fn linguist_generated_changed_file_is_not_judged_by_review_comments() -> Result<
     let out_arg = out.display().to_string();
     review_comments_with_diff_loader(
         &args(&[
-            "--root",
-            &root_arg,
-            "--base",
-            "HEAD~1",
-            "--head",
-            "HEAD",
-            "--out",
-            &out_arg,
+            "--root", &root_arg, "--base", "HEAD~1", "--head", "HEAD", "--out", &out_arg,
         ]),
         load_review_comments_diff,
     )?;
@@ -3847,7 +3840,8 @@ fn linguist_generated_changed_file_is_not_judged_by_review_comments() -> Result<
 }
 
 #[test]
-fn an_ordinary_changed_file_is_still_judged_when_sibling_is_linguist_generated() -> Result<(), String> {
+fn an_ordinary_changed_file_is_still_judged_when_sibling_is_linguist_generated()
+-> Result<(), String> {
     use crate::testing::fixture_git::{fixture_git_ok, remove_fixture_tree};
 
     let root = unique_command_test_dir("review-comments-linguist-control");
