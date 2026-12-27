@@ -337,6 +337,7 @@ fn pilot_offers_no_start_that_repair_refuses_for_an_unreached_called_function() 
     let rows = json["top_actionable_seams"].as_array().ok_or("no rows")?;
     let order: Vec<_> = rows
         .iter()
+        .take(2) // The unchanged call in `total` follows.
         .map(|row| (row["line"].as_u64(), row["repair_eligible"].as_bool()))
         .collect();
     assert_eq!(
